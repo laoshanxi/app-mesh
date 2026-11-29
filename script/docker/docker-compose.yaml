@@ -56,6 +56,8 @@ services:
       # Bind the Dex listener to the protected compose network for followers.
       # Never publish this plaintext listener beyond a protected network.
       - APPMESH_AUTH_LISTEN=0.0.0.0:6065
+      # Test environment: the UI stays enabled. Production sets
+      # APPMESH_AUTH_ADMIN_UI=off: the 443 /dexuser/ proxy admits every account.
       # Cluster authorization replication (owner side): the accept list at
       # APPMESH_AUTH_REPLICATION_TOKEN_FILE holds one bearer per follower
       # ("<token> <label>").

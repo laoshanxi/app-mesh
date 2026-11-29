@@ -178,10 +178,11 @@ The `dexuser` administration UI listens on `127.0.0.1:6068`. Its administration 
 - The gRPC listener (`127.0.0.1:6067`) is protected only by mutual TLS. A caller who can read `ssl/client.pem` and `ssl/client-key.pem` can invoke the gRPC administration API directly, without the UI.
 - A local process that can reach the UI and holds an access token of this deployment can reach the same administrative operations. The UI therefore grants no privilege beyond what local access to the node already provides.
 
-Two rules follow from this model:
+Three rules follow from this model:
 
 1. Never bind the UI to a non-loopback interface (`APPMESH_AUTH_ADMIN_LISTEN`) and never place it behind a reverse proxy. Doing so exposes user and client management to every account that can reach it.
 2. When no operator needs the UI, disable it with `APPMESH_AUTH_ADMIN_UI=off`. The `dexuser` App is a system App, so a disabled UI cannot be re-enabled through the application API. See [Authentication](Authentication.md#disabling-the-administration-ui).
+3. A production deployment sets `APPMESH_AUTH_ADMIN_UI=off`. `add-user` needs the UI: set it to `on`, add the user, then set it back to `off`. A test deployment can keep the UI enabled for the web UI **Security > Users** page.
 
 ## Secret protection
 
