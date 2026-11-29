@@ -160,7 +160,9 @@ public:
 												 std::string &resolvedOut);
 	// Create every missing component of `dirPath` below a verified jail ancestor; each component is
 	// opened with O_NOFOLLOW so no directory is ever created outside the jail.
-	static bool createDirectoriesWithinJail(const std::string &dirPath, const std::string &allowedBaseDir);
+	// explicitDirMode != 0: created components are fchmod'd to it (umask-immune), for shared exchange areas.
+	static bool createDirectoriesWithinJail(const std::string &dirPath, const std::string &allowedBaseDir,
+											uint16_t explicitDirMode = 0);
 	static bool createDirectory(const std::string &path, fs::perms perms = fs::perms::owner_all | fs::perms::group_all |
 																		   fs::perms::others_read | fs::perms::others_exec);
 	static bool createRecursiveDirectory(const std::string &path,

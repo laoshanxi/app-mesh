@@ -293,8 +293,9 @@ pub async fn loginfo(cli: &Cli, _args: &LoginfoArgs) -> Result<i32> {
     let client = build_client_with_auth(cli).await?;
     let principal =
         client.client().get_current_principal().await.context("The stored sign-in session is not valid at the Engine")?;
-    let session = config::load_session(&engine_endpoint)?
-        .ok_or_else(|| anyhow::anyhow!("No sign-in session is configured for {}", engine_endpoint))?;
+    // Bearer-token automation carries no local sign-in session; token expiry is
+    // only reported when one exists.
+    let session = config::load_session(&engine_endpoint)?;
 
     println!("Engine: {}", engine_endpoint);
     if let Some(principal_id) = principal.get("principal_id").and_then(serde_json::Value::as_str) {
@@ -305,7 +306,7 @@ pub async fn loginfo(cli: &Cli, _args: &LoginfoArgs) -> Result<i32> {
     {
         println!("Display name: {}", display_name);
     }
-    if let Some(expires_at) = session.tokens.expires_at {
+    if let Some(expires_at) = session.and_then(|session| session.tokens.expires_at) {
         println!("Access token expires at: {}", format_token_expiry(expires_at));
     }
     Ok(0)

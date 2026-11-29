@@ -174,9 +174,12 @@ TEST_CASE("The application sandbox follows the node policy", "[process][sandbox]
 	SECTION("containers and system applications are never sandboxed")
 	{
 		configure(dir.path, "write");
+		// Registration demands a Docker endpoint; this policy check never touches one.
+		::setenv("DOCKER_HOST", "tcp://127.0.0.1:1", 1);
 		const auto container = define(object({"docker_image", "alpine:3.19"}));
 		REQUIRE(container->effectiveSandboxMode() == SandboxMode::Off);
 		REQUIRE_FALSE(container->AsJson(true).isMember("sandbox_mode"));
+		::unsetenv("DOCKER_HOST");
 
 		auto system = object({"owner_principal_id", "system:appmesh"});
 		system["system"] = true;

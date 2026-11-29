@@ -728,7 +728,26 @@ func (h *TaskHandler) handleRuns(req Request) Response {
 	if runs == nil {
 		runs = []workdir.RunIndex{}
 	}
+	for i := range runs {
+		runs[i].Inputs = maskInputs(runs[i].Inputs)
+	}
 	return Response{Status: "ok", Data: runs}
+}
+
+// maskedInputValue replaces every input value in API responses (runs list and run_detail);
+// rerun replays the plaintext from storage, so only this display layer redacts.
+const maskedInputValue = "***"
+
+// maskInputs returns a copy with every value redacted; nil stays nil.
+func maskInputs(inputs map[string]string) map[string]string {
+	if inputs == nil {
+		return nil
+	}
+	masked := make(map[string]string, len(inputs))
+	for key := range inputs {
+		masked[key] = maskedInputValue
+	}
+	return masked
 }
 
 func (h *TaskHandler) handleRunDetail(req Request) Response {
@@ -738,6 +757,7 @@ func (h *TaskHandler) handleRunDetail(req Request) Response {
 
 	// Try checkpoint first (running run).
 	if rec := h.svc.Checkpoint().GetRunRecord(req.Workflow, req.RunID); rec != nil {
+		rec.Inputs = maskInputs(rec.Inputs)
 		return Response{Status: "ok", Data: rec}
 	}
 
@@ -745,6 +765,7 @@ func (h *TaskHandler) handleRunDetail(req Request) Response {
 	runs := h.wdir.ListRuns(req.Workflow)
 	for _, r := range runs {
 		if r.RunID == req.RunID {
+			r.Inputs = maskInputs(r.Inputs)
 			return Response{Status: "ok", Data: r}
 		}
 	}

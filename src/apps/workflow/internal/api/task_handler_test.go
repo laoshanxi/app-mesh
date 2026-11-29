@@ -115,6 +115,44 @@ func TestAuthorizeActionMatrix(t *testing.T) {
 	}
 }
 
+// run_detail must redact input values (they may carry secret_env material) on both response
+// paths, while leaving the stored plaintext intact for rerun replay.
+func TestRunDetailMasksInputs(t *testing.T) {
+	h := newTestHandler(t)
+	secret := "s3cret-value"
+	h.svc.Checkpoint().SaveRunning("wf", "running-1", "manual", "p1",
+		map[string]string{"token": secret}, []string{"build"})
+	h.wdir.AddRunToIndex("wf", workdir.RunIndex{RunID: "done-1", Workflow: "wf", Status: "success",
+		StartedAt: "2026-11-29T00:00:00Z", Inputs: map[string]string{"token": secret}})
+
+	for _, runID := range []string{"running-1", "done-1"} {
+		resp := h.handleRunDetail(Request{Workflow: "wf", RunID: runID})
+		if resp.Status != "ok" {
+			t.Fatalf("%s: run_detail failed: %s", runID, resp.Message)
+		}
+		data, err := json.Marshal(resp.Data)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(string(data), secret) {
+			t.Errorf("%s: run_detail leaked the input value: %s", runID, data)
+		}
+		if !strings.Contains(string(data), `"token":"***"`) {
+			t.Errorf("%s: run_detail must keep the key with a masked value, got %s", runID, data)
+		}
+	}
+
+	// Storage keeps the plaintext that rerun replays.
+	if rec := h.svc.Checkpoint().GetRunRecord("wf", "running-1"); rec == nil || rec.Inputs["token"] != secret {
+		t.Error("checkpoint Inputs must stay plaintext in storage")
+	}
+	for _, r := range h.wdir.ListRuns("wf") {
+		if r.RunID == "done-1" && r.Inputs["token"] != secret {
+			t.Error("runs.json Inputs must stay plaintext in storage")
+		}
+	}
+}
+
 // writeDaemonConfig writes a daemon config.yaml under a fresh config root and
 // returns that root.
 func writeDaemonConfig(t *testing.T, content string) string {

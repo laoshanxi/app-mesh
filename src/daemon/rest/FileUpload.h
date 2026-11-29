@@ -141,7 +141,11 @@ struct FileUploadInfo
 		// Missing parent directories are created for every transport surface; the
 		// jailed component walk keeps creation inside the jail even on a symlink swap.
 		const auto parentDir = std::filesystem::path(uploadFilePath).parent_path().string();
-		if (!parentDir.empty() && !Utility::createDirectoriesWithinJail(parentDir, allowedBaseDir))
+		// share/ is the cross-principal exchange area: keep its auto-created entries readable despite the umask.
+		const auto shareRoot = (std::filesystem::path(allowedBaseDir) / APPMESH_WORK_SHARE_DIR).string();
+		m_sharedArea = !allowedBaseDir.empty() && Utility::isPathTraversalSafe(shareRoot, uploadFilePath);
+		if (!parentDir.empty() &&
+			!Utility::createDirectoriesWithinJail(parentDir, allowedBaseDir, m_sharedArea ? 0755 : 0))
 		{
 			m_rejected = true;
 			return;
@@ -275,6 +279,7 @@ struct FileUploadInfo
 				return CommitResult::Failed;
 			m_committed = true;
 			restorePreservedAttributes();
+			applySharedDefaultMode();
 			return CommitResult::Committed;
 		}
 		if (::linkat(m_dirFd, tempLeaf.c_str(), m_dirFd, destLeaf.c_str(), 0) == 0)
@@ -298,6 +303,7 @@ struct FileUploadInfo
 				return CommitResult::Failed;
 		}
 		m_committed = true;
+		applySharedDefaultMode();
 		return CommitResult::Committed;
 #endif
 	}
@@ -311,6 +317,7 @@ struct FileUploadInfo
 	bool m_committed = false;
 	bool m_overwrite = false;
 	bool m_rejected = false; // the resolved temp location failed the jail check
+	bool m_sharedArea = false; // the destination lives in the jail's share/ exchange subtree
 #if !defined(_WIN32)
 	// Attributes of the replaced file, replayed onto the committed inode when the client sent none.
 	struct stat m_preservedSt
@@ -338,4 +345,14 @@ struct FileUploadInfo
 			::fchmod(m_file.fd(), m_preservedSt.st_mode & 07777);
 	}
 #endif
+
+	// Default share/ uploads to 0644 despite the umask; an explicit header or replayed mode wins.
+	void applySharedDefaultMode()
+	{
+#if !defined(_WIN32)
+		const auto modeIt = m_requestHeaders.find(HTTP_HEADER_KEY_file_mode);
+		if (m_sharedArea && !m_hasPreserved && (modeIt == m_requestHeaders.end() || modeIt->second.empty()))
+			::fchmod(m_file.fd(), 0644);
+#endif
+	}
 };

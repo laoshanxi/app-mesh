@@ -398,7 +398,7 @@ paths:
         required: true
         content:
           application/json:
-            schema: { $ref: "#/components/schemas/Application" }
+            schema: { $ref: "#/components/schemas/RunRequest" }
       responses:
         "200": { description: Run identifier and process metadata. }
         "400": { $ref: "#/components/responses/BadRequest" }
@@ -429,7 +429,7 @@ paths:
         required: true
         content:
           application/json:
-            schema: { $ref: "#/components/schemas/Application" }
+            schema: { $ref: "#/components/schemas/RunRequest" }
       responses:
         "200": { description: Command output and exit status. }
         "400": { $ref: "#/components/responses/BadRequest" }
@@ -1439,6 +1439,21 @@ components:
             Count of rotated stdout files currently kept. This property is a
             file count, not a byte size.
       additionalProperties: true
+    RunRequest:
+      description: >-
+        Application body of the run and syncrun endpoints, plus the run-only
+        timeout knob those two bodies accept.
+      allOf:
+        - $ref: "#/components/schemas/Application"
+        - type: object
+          properties:
+            timeout:
+              type: integer
+              minimum: 0
+              description: >-
+                Seconds the daemon waits before it kills the run, 0 to the
+                maximum run timeout. Used when the timeout query parameter is
+                absent; an explicit query parameter takes precedence.
     Error:
       type: object
       properties:

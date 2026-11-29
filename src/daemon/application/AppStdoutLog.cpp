@@ -3,6 +3,16 @@
 
 #include "../../common/Utility.h"
 
+namespace
+{
+	// Shared by AppLogFile::getFileName() and the queue's disk scan; the scan must not
+	// probe through an AppLogFile instance because its destructor deletes the file.
+	std::string logFileName(const std::string &baseFileName, int index)
+	{
+		return index ? Utility::stringFormat("%s.%d", baseFileName.c_str(), index) : baseFileName;
+	}
+} // namespace
+
 AppLogFile::AppLogFile(const std::string &appName, int index) : m_fileName(appName), m_index(index) {}
 
 AppLogFile::~AppLogFile()
@@ -36,19 +46,19 @@ void AppLogFile::increaseIndex()
 
 const std::string AppLogFile::getFileName() const
 {
-	if (m_index)
-	{
-		return Utility::stringFormat("%s.%d", m_fileName.c_str(), m_index);
-	}
-	else
-	{
-		return m_fileName;
-	}
+	return logFileName(m_fileName, m_index);
 }
 
 LogFileQueue::LogFileQueue(const std::string &baseFileName, int queueSize)
 	: m_baseFileName(baseFileName), m_queueSize(queueSize + 1)
 {
+	// Adopt files left by a previous daemon run so the first enqueue() rolls them;
+	// otherwise the next spawn's truncating open would erase the previous output.
+	for (int i = 0; i < m_queueSize; i++)
+	{
+		if (Utility::isFileExist(logFileName(m_baseFileName, i)))
+			m_fileQueue.push_back(std::make_shared<AppLogFile>(m_baseFileName, i));
+	}
 }
 
 LogFileQueue::~LogFileQueue()
@@ -86,6 +96,14 @@ void LogFileQueue::enqueue()
 	// insert top
 	auto file = std::make_shared<AppLogFile>(m_baseFileName);
 	m_fileQueue.insert(m_fileQueue.begin(), file);
+}
+
+void LogFileQueue::ensureHead()
+{
+	std::lock_guard guard(m_mutex);
+	// Attach paths never rotate: the surviving process keeps writing the adopted head file.
+	if (m_fileQueue.empty())
+		m_fileQueue.insert(m_fileQueue.begin(), std::make_shared<AppLogFile>(m_baseFileName));
 }
 
 int LogFileQueue::size()

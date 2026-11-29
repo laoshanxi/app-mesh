@@ -26,6 +26,10 @@ constexpr const char *const DOCKER_LABEL_NODE = "appmesh.node";
 // daemon and the embedded agent derive the same value on the same host).
 std::string dockerNodeIdentity();
 
+// Why container applications cannot run on this node (Docker.Enable, then a Docker
+// endpoint); empty when usable. Registration refuses new ones with this reason.
+std::string dockerUnavailableReason();
+
 // High-risk host-facing settings the Docker.HostSecurityPolicy gate looks for
 // in a container definition.
 std::vector<std::string> dockerHostSecurityFindings(const Json::Value &createBody);

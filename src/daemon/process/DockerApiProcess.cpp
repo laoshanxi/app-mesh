@@ -67,17 +67,6 @@ namespace
 			   std::to_string(Configuration::instance()->getRestListenPort());
 	}
 
-	// Why container applications cannot run here: the Docker.Enable switch,
-	// then a Docker endpoint. Mirrors the agent's own gates.
-	std::string dockerUnavailableReason()
-	{
-		if (!Configuration::instance()->getDockerEnabled())
-			return "Docker support is disabled by configuration (Docker.Enable: false)";
-		if (::getenv("DOCKER_HOST") == nullptr && !Utility::isFileExist("/var/run/docker.sock"))
-			return "no Docker endpoint on this node (no /var/run/docker.sock, no DOCKER_HOST)";
-		return {};
-	}
-
 	std::string upperCase(std::string text)
 	{
 		std::transform(text.begin(), text.end(), text.begin(), [](unsigned char c) { return static_cast<char>(std::toupper(c)); });
@@ -196,6 +185,17 @@ std::string dockerNodeIdentity()
 	if (::gethostname(host, sizeof(host) - 1) != 0 || host[0] == '\0')
 		return "unknown-node";
 	return host;
+}
+
+// Why container applications cannot run here: the Docker.Enable switch,
+// then a Docker endpoint. Mirrors the agent's own gates.
+std::string dockerUnavailableReason()
+{
+	if (!Configuration::instance()->getDockerEnabled())
+		return "Docker support is disabled by configuration (Docker.Enable: false)";
+	if (::getenv("DOCKER_HOST") == nullptr && !Utility::isFileExist("/var/run/docker.sock"))
+		return "no Docker endpoint on this node (no /var/run/docker.sock, no DOCKER_HOST)";
+	return {};
 }
 
 // Namespaced by node and app so an App Mesh container can never collide with an

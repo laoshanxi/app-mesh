@@ -47,10 +47,14 @@ Principal Security::authenticateBearerAuthorization(const std::string &authoriza
 
 void Security::requirePermission(const std::string &principalId, const std::string &permission)
 {
+	const static char fname[] = "Security::requirePermission() ";
 	if (principalId.empty())
 		throw std::domain_error("No authenticated principal is bound to the transport");
 	const auto granted = instance()->permissions(principalId);
 	if (!permission.empty() && granted.count(permission) == 0)
-		throw AuthorizationException(Utility::stringFormat(
-			"Permission denied: principal '%s' lacks required permission '%s'", principalId.c_str(), permission.c_str()));
+	{
+		// Details stay in the log; the client-facing message must not leak ids or permission names.
+		LOG_WAR << fname << "principal <" << principalId << "> lacks required permission <" << permission << ">";
+		throw AuthorizationException("Permission denied");
+	}
 }

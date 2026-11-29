@@ -74,7 +74,7 @@ protected:
 	void apiAppOutputView(const std::shared_ptr<HttpRequest> &message);
 	void apiAppsView(const std::shared_ptr<HttpRequest> &message);
 
-	std::shared_ptr<Application> parseAndRegRunApp(const std::shared_ptr<HttpRequest> &message);
+	std::shared_ptr<Application> parseAndRegRunApp(const std::shared_ptr<HttpRequest> &message, int &runTimeout);
 	void apiRunAsync(const std::shared_ptr<HttpRequest> &message);
 	void apiRunSync(const std::shared_ptr<HttpRequest> &message);
 

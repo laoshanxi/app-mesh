@@ -384,23 +384,11 @@ void Application::FromJson(const std::shared_ptr<Application> &app, const Json::
 	app->m_description = Utility::stdStringTrim(GET_JSON_STR_VALUE(jsonObj, JSON_KEY_APP_description));
 
 	// TODO: consider i18n and legal file name
-	const static auto outputDir = (fs::path(Configuration::instance()->getRuntimeDir()) / "stdout");
-	const auto fileName = Utility::stringFormat("appmesh.%s.out", app->m_name.c_str());
-	app->m_stdoutFile = (outputDir / fileName).string();
-	app->m_stdoutCacheNum = GET_JSON_INT_VALUE(jsonObj, JSON_KEY_APP_stdout_backup_count);
-	if (app->m_stdoutCacheNum < 0)
+	// Init error handling
+	if (HAS_JSON_FIELD(jsonObj, JSON_KEY_APP_behavior))
 	{
-		// Legacy releases persisted negative backup counts: clamp on recovery, reject on registration.
-		if (!fromRecover)
-			throw std::invalid_argument("stdout_backup_count must not be negative");
-		LOG_WAR << fname << "Negative stdout_backup_count <" << app->m_stdoutCacheNum << "> for application <" << app->m_name
-				<< ">, clamped to 0";
-		app->m_stdoutCacheNum = 0;
+		app->behaviorInit(jsonObj[JSON_KEY_APP_behavior]);
 	}
-	// A containerized app's cold image pull is its own run (starts=2): two slots keep the pull progress readable at stdout[1].
-	if (!GET_JSON_STR_VALUE(jsonObj, JSON_KEY_APP_docker_image).empty() && app->m_stdoutCacheNum < 2)
-		app->m_stdoutCacheNum = 2;
-	app->m_stdoutFileQueue = std::make_shared<LogFileQueue>(app->m_stdoutFile, app->m_stdoutCacheNum);
 
 	if (app->m_commandLine.length() >= MAX_COMMAND_LINE_LENGTH)
 	{
@@ -532,10 +520,28 @@ void Application::FromJson(const std::shared_ptr<Application> &app, const Json::
 		}
 	}
 	app->m_dockerNetwork = Utility::stdStringTrim(GET_JSON_STR_VALUE(jsonObj, JSON_KEY_APP_docker_network));
-
-	if (HAS_JSON_FIELD(jsonObj, JSON_KEY_APP_pid))
+	// Docker network name rules: an alphanumeric lead-in, then alnum/underscore/dot/dash.
+	// Legacy persisted values predate this check, so recovery keeps them as-is.
+	if (!fromRecover && !app->m_dockerNetwork.empty() &&
+		(app->m_dockerNetwork.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.-") !=
+			 std::string::npos ||
+		 !std::isalnum(static_cast<unsigned char>(app->m_dockerNetwork[0]))))
 	{
-		app->attach(GET_JSON_INT_VALUE(jsonObj, JSON_KEY_APP_pid));
+		throw std::invalid_argument("docker_network " + app->m_dockerNetwork + " is not a valid network name");
+	}
+	// The container wiring fields only take effect with docker_image and were silently dropped
+	// without it. Legacy persisted definitions may carry them, so only registration rejects.
+	if (!fromRecover && app->m_dockerImage.empty())
+	{
+		const char *dockerOnlyField = nullptr;
+		if (!app->m_dockerPorts.empty())
+			dockerOnlyField = JSON_KEY_APP_docker_ports;
+		else if (!app->m_dockerVolumes.empty())
+			dockerOnlyField = JSON_KEY_APP_docker_volumes;
+		else if (!app->m_dockerNetwork.empty())
+			dockerOnlyField = JSON_KEY_APP_docker_network;
+		if (dockerOnlyField != nullptr)
+			throw std::invalid_argument(std::string(dockerOnlyField) + " requires docker_image");
 	}
 
 	if (app->m_dockerImage.empty() && app->m_commandLine.empty())
@@ -549,6 +555,17 @@ void Application::FromJson(const std::shared_ptr<Application> &app, const Json::
 		if (app->m_name.empty() || !std::isalnum(static_cast<unsigned char>(app->m_name[0])))
 			throw std::invalid_argument("a Docker application name must start with a letter or digit "
 										"(Docker container name rules)");
+		// Refuse at registration on a node that cannot run containers, instead of an endless
+		// retry backoff; recovery keeps retrying (the endpoint may appear after a restart).
+		if (!fromRecover)
+		{
+#if !defined(_WIN32)
+			if (const auto unavailable = dockerUnavailableReason(); !unavailable.empty())
+				throw std::invalid_argument(unavailable);
+#else
+			throw std::invalid_argument("Docker applications are not supported on Windows");
+#endif
+		}
 	}
 
 	// The epoch fields reject non-integer input with a message naming the field;
@@ -608,12 +625,6 @@ void Application::FromJson(const std::shared_ptr<Application> &app, const Json::
 	if (HAS_JSON_FIELD(jsonObj, JSON_KEY_APP_register_time))
 	{
 		app->m_regTime = std::chrono::system_clock::from_time_t(GET_JSON_INT64_VALUE(jsonObj, JSON_KEY_APP_register_time));
-	}
-
-	// Init error handling
-	if (HAS_JSON_FIELD(jsonObj, JSON_KEY_APP_behavior))
-	{
-		app->behaviorInit(jsonObj[JSON_KEY_APP_behavior]);
 	}
 
 	// Init m_timer
@@ -698,6 +709,39 @@ void Application::FromJson(const std::shared_ptr<Application> &app, const Json::
 	// A non-shell command is tokenized only at start; reject an unparsable one before it is persisted.
 	if (!fromRecover && !app->m_shellApp)
 		Utility::str2argv(app->m_commandLine);
+
+	// Own the stdout files only after every validation passed: a rejected candidate's
+	// destructor would otherwise sweep the live application's output history.
+	int stdoutCacheNum = GET_JSON_INT_VALUE(jsonObj, JSON_KEY_APP_stdout_backup_count);
+	if (stdoutCacheNum < 0)
+	{
+		// Legacy releases persisted negative backup counts: clamp on recovery, reject on registration.
+		if (!fromRecover)
+			throw std::invalid_argument("stdout_backup_count must not be negative");
+		LOG_WAR << fname << "Negative stdout_backup_count <" << stdoutCacheNum << "> for application <" << app->m_name
+				<< ">, clamped to 0";
+		stdoutCacheNum = 0;
+	}
+	// A containerized app's cold image pull is its own run (starts=2): two slots keep the pull progress readable at stdout[1].
+	if (!app->m_dockerImage.empty() && stdoutCacheNum < 2)
+		stdoutCacheNum = 2;
+	// Any restart path needs one backup slot so the respawn's truncating open leaves the previous run readable.
+	const auto restartsOnAnyExit = app->m_exitEvent == AppBehavior::Action::RESTART ||
+								   std::any_of(app->m_exitCodeEvent.begin(), app->m_exitCodeEvent.end(),
+											   [](const std::pair<const int, AppBehavior::Action> &action) {
+												   return action.second == AppBehavior::Action::RESTART;
+											   });
+	if (restartsOnAnyExit && stdoutCacheNum < 1)
+		stdoutCacheNum = 1;
+	const static auto outputDir = (fs::path(Configuration::instance()->getRuntimeDir()) / "stdout");
+	app->m_stdoutFile = (outputDir / Utility::stringFormat("appmesh.%s.out", app->m_name.c_str())).string();
+	app->m_stdoutCacheNum = stdoutCacheNum;
+	app->m_stdoutFileQueue = std::make_shared<LogFileQueue>(app->m_stdoutFile, app->m_stdoutCacheNum);
+
+	if (HAS_JSON_FIELD(jsonObj, JSON_KEY_APP_pid))
+	{
+		app->attach(GET_JSON_INT_VALUE(jsonObj, JSON_KEY_APP_pid));
+	}
 }
 
 Json::Value Application::AsJson(bool returnRuntimeInfo, void *ptree)
@@ -1198,6 +1242,8 @@ bool Application::attach(int pid)
 		}
 		previous = std::move(*processLock);
 		(*processLock) = createProcess(m_dockerImage, m_name, effectiveWorkdir());
+		// An attached process keeps writing the head file; register it without rotating.
+		m_stdoutFileQueue->ensureHead();
 		m_processProof.reset(); // an attached process never received a key hand-over
 		(*processLock)->attach(pid, m_stdoutFile);
 		(*processLock)->markRecovered(); // not our child: maintainRuntime(now) detects its exit
@@ -1563,6 +1609,8 @@ std::string Application::startRun(bool onDemand, int timeoutSeconds, const std::
 		}
 
 		process = createProcess(m_dockerImage, m_name, workDir);
+		// The spawn below truncates the head stdout file; rotate the previous run out first.
+		m_stdoutFileQueue->enqueue();
 		previous = std::move(*processLock);
 		bufferPrevious = !onDemand && isRecurring() && m_bufferTime > 0 && previous && previous->running();
 		if (bufferPrevious)
@@ -2298,7 +2346,6 @@ std::shared_ptr<AppProcess> Application::createProcess(const std::string &docker
 {
 	std::shared_ptr<AppProcess> process;
 	const auto weakSelf = std::weak_ptr<Application>(std::dynamic_pointer_cast<Application>(shared_from_this()));
-	m_stdoutFileQueue->enqueue();
 
 	// The script embeds its working directory: regenerate it when that changes.
 	if ((m_shellApp || m_sessionLogin) && (m_shellAppFile == nullptr || m_shellAppFile->workingDir() != workingDir ||

@@ -863,7 +863,8 @@ Utility::JailUnlinkStatus Utility::unlinkFileWithinJail(const std::string &fileP
 #endif
 }
 
-bool Utility::createDirectoriesWithinJail(const std::string &dirPath, const std::string &allowedBaseDir)
+bool Utility::createDirectoriesWithinJail(const std::string &dirPath, const std::string &allowedBaseDir,
+										  uint16_t explicitDirMode)
 {
 	const static char fname[] = "Utility::createDirectoriesWithinJail() ";
 	// The not-yet-existing tail is covered by the ancestor-walk inside the check.
@@ -896,13 +897,17 @@ bool Utility::createDirectoriesWithinJail(const std::string &dirPath, const std:
 				::close(dirFd);
 				return false;
 			}
-			if (::mkdirat(dirFd, component.c_str(), 0755) != 0)
+			// EEXIST means a concurrent creator won the race; the re-open below still verifies the winner made a directory.
+			if (::mkdirat(dirFd, component.c_str(), explicitDirMode ? explicitDirMode : 0755) != 0 && errno != EEXIST)
 			{
 				LOG_ERR << fname << "Failed to create <" << component << "> inside the jail: " << last_error_msg();
 				::close(dirFd);
 				return false;
 			}
 			next = ::openat(dirFd, component.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+			// mkdirat's mode is umask-masked (077 in the container); fchmod on the pinned fd restores the share default.
+			if (explicitDirMode != 0 && next >= 0)
+				::fchmod(next, explicitDirMode);
 		}
 		::close(dirFd);
 		if (next < 0)

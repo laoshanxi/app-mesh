@@ -212,17 +212,21 @@ namespace
 		return keys;
 	}
 
-	// Unknown keys of jsonApp, comma-joined; empty when all are known.
+	// Unknown keys of jsonApp, comma-joined; empty when all are known. A key matching a
+	// known field once pluralized (docker_port → docker_ports) carries a "did you mean" hint.
 	std::string unknownApplicationFields(const Json::Value &jsonApp)
 	{
+		const auto &known = applicationInputKeys();
 		std::string unknown;
 		for (const auto &key : jsonApp.getMemberNames())
 		{
-			if (applicationInputKeys().count(key) != 0)
+			if (known.count(key) != 0)
 				continue;
 			if (!unknown.empty())
 				unknown += ", ";
 			unknown += key;
+			if (known.count(key + "s") != 0)
+				unknown += " (did you mean \"" + key + "s\"?)";
 		}
 		return unknown;
 	}
@@ -1881,12 +1885,26 @@ void RestHandler::apiAppView(const std::shared_ptr<HttpRequest> &message)
 	message->reply(web::http::status_codes::OK, response);
 }
 
-std::shared_ptr<Application> RestHandler::parseAndRegRunApp(const std::shared_ptr<HttpRequest> &message)
+std::shared_ptr<Application> RestHandler::parseAndRegRunApp(const std::shared_ptr<HttpRequest> &message, int &runTimeout)
 {
 	const static char fname[] = "RestHandler::parseAndRegRunApp() ";
 
 	const auto callerPrincipalId = permissionCheck(message, "");
 	auto jsonApp = message->extractJson();
+	// The body timeout is a run-only knob, not an Application field: peel it off before
+	// the unknown-field check; an explicit query timeout below still takes precedence.
+	int bodyTimeout = DEFAULT_RUN_APP_TIMEOUT_SECONDS;
+	if (HAS_JSON_FIELD(jsonApp, HTTP_QUERY_KEY_timeout))
+	{
+		const auto &timeoutValue = jsonApp[HTTP_QUERY_KEY_timeout];
+		if (!timeoutValue.isInt())
+			throw std::invalid_argument(std::string(HTTP_QUERY_KEY_timeout) + " must be an integer number of seconds");
+		bodyTimeout = timeoutValue.asInt();
+		if (bodyTimeout < 0 || bodyTimeout > MAX_RUN_APP_TIMEOUT_SECONDS)
+			throw std::invalid_argument(Utility::stringFormat("%s must be an integer within 0-%d seconds",
+															  HTTP_QUERY_KEY_timeout, MAX_RUN_APP_TIMEOUT_SECONDS));
+		jsonApp.removeMember(HTTP_QUERY_KEY_timeout);
+	}
 	if (const auto unknown = unknownApplicationFields(jsonApp); !unknown.empty())
 	{
 		throw std::invalid_argument("unknown application field(s): " + unknown +
@@ -1973,8 +1991,8 @@ std::shared_ptr<Application> RestHandler::parseAndRegRunApp(const std::shared_pt
 		}
 	}
 
-	int timeout =
-		getHttpQueryValue(*message, HTTP_QUERY_KEY_timeout, DEFAULT_RUN_APP_TIMEOUT_SECONDS, 0, MAX_RUN_APP_TIMEOUT_SECONDS);
+	int timeout = getHttpQueryValue(*message, HTTP_QUERY_KEY_timeout, bodyTimeout, 0, MAX_RUN_APP_TIMEOUT_SECONDS);
+	runTimeout = timeout;
 	int lifecycle = getHttpQueryValue(*message, HTTP_QUERY_KEY_lifecycle, DEFAULT_RUN_APP_LIFECYCLE_SECONDS, timeout,
 									  MAX_RUN_APP_TIMEOUT_SECONDS);
 	if (lifecycle == 0)
@@ -2003,9 +2021,8 @@ void RestHandler::apiRunAsync(const std::shared_ptr<HttpRequest> &message)
 
 	permissionCheck(message, PERMISSION_KEY_run_app_async);
 
-	int timeout =
-		getHttpQueryValue(*message, HTTP_QUERY_KEY_timeout, DEFAULT_RUN_APP_TIMEOUT_SECONDS, 0, MAX_RUN_APP_TIMEOUT_SECONDS);
-	auto appObj = parseAndRegRunApp(message);
+	int timeout = DEFAULT_RUN_APP_TIMEOUT_SECONDS;
+	auto appObj = parseAndRegRunApp(message, timeout);
 
 	std::string processUuid;
 	try
@@ -2029,9 +2046,8 @@ void RestHandler::apiRunSync(const std::shared_ptr<HttpRequest> &message)
 {
 	permissionCheck(message, PERMISSION_KEY_run_app_sync);
 
-	int timeout =
-		getHttpQueryValue(*message, HTTP_QUERY_KEY_timeout, DEFAULT_RUN_APP_TIMEOUT_SECONDS, 0, MAX_RUN_APP_TIMEOUT_SECONDS);
-	auto appObj = parseAndRegRunApp(message);
+	int timeout = DEFAULT_RUN_APP_TIMEOUT_SECONDS;
+	auto appObj = parseAndRegRunApp(message, timeout);
 
 	// Use async reply here
 	auto asyncRequest = std::make_shared<HttpRequestSyncRun>(message, appObj);

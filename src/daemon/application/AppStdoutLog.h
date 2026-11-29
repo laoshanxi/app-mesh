@@ -34,6 +34,8 @@ public:
 	explicit LogFileQueue(const std::string &baseFileName, int queueSize);
 	virtual ~LogFileQueue();
 	void enqueue();
+	/// Register the head file without rotating; attach paths use this (no spawn, no truncation).
+	void ensureHead();
 	int size();
 	const std::string getFileName(int index);
 	/// Stop deleting the name-derived files; a same-name successor instance owns them.
