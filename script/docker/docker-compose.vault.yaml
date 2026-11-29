@@ -72,7 +72,8 @@ services:
         max-file: "1"
 
   # Vault operator sidecar: init once, unseal whenever sealed, create the
-  # scoped engine-owner token once. Idempotent; safe to restart.
+  # scoped engine-owner token once, and rotate the audit log. Idempotent;
+  # safe to restart.
   appmesh_vault_init:
     hostname: appmesh_vault_init
     container_name: appmesh_vault_init

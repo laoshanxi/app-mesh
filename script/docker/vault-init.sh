@@ -7,6 +7,9 @@
 set -eu
 umask 077
 STATE=/vault-init-state/init.json
+# The file audit device only appends; the watchdog bounds it below.
+AUDIT_MAX_BYTES="${APPMESH_VAULT_AUDIT_MAX_BYTES:-67108864}"
+AUDIT_KEEP="${APPMESH_VAULT_AUDIT_KEEP:-3}"
 # Completion marker for this sidecar's exclusive state volume: appmesh_master's
 # healthcheck gate (depends_on: service_healthy) waits for it, so the first
 # bootstrap cannot race an unfinished setup. Drop any stale marker from a
@@ -50,6 +53,21 @@ unseal_until_ready() {
         vault operator unseal "$KEY" >/dev/null
         sleep 1
     done
+}
+
+# Copytruncate, not rename: the server keeps the audit fd open; truncating in
+# place preserves the inode, so no cross-container SIGHUP is needed.
+rotate_audit() {
+    log=/vault/audit/audit.log
+    if [ ! -f "$log" ] ||
+        [ "$(stat -c %s "$log" 2>/dev/null || echo 0)" -lt "$AUDIT_MAX_BYTES" ]; then
+        return 0
+    fi
+    cp "$log" "${log}.1"
+    : >"$log"
+    gzip -f "${log}.1"
+    ls -1t /vault/audit/audit.log.*.gz 2>/dev/null |
+        tail -n +"$((AUDIT_KEEP + 1))" | xargs -r rm -f
 }
 unseal_until_ready
 export VAULT_TOKEN="$ROOT"
@@ -137,8 +155,9 @@ chown 482:482 /vault-owner/owner.vault-token 2>/dev/null || true
 # Setup (PKI role, policies, owner token) is complete: open the master's gate.
 touch "$DONE"
 
-# Watchdog: keep the server unsealed across restarts.
+# Watchdog: keep the server unsealed across restarts, the audit log bounded.
 while true; do
     unseal_until_ready
+    rotate_audit || echo "WARNING: audit log rotation failed" >&2
     sleep 10
 done
