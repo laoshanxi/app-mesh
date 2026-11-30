@@ -880,6 +880,11 @@ bool Utility::createDirectoriesWithinJail(const std::string &dirPath, const std:
 	if (!target.is_absolute())
 		return false;
 	int dirFd = ::open("/", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+	if (dirFd < 0)
+	{
+		LOG_ERR << fname << "Failed to open root directory: " << last_error_msg();
+		return false;
+	}
 	for (const auto &component : target)
 	{
 		if (component == "/" || component.empty())

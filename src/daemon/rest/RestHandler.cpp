@@ -2001,7 +2001,7 @@ std::shared_ptr<Application> RestHandler::parseAndRegRunApp(const std::shared_pt
 	jsonApp[JSON_KEY_APP_enabled] = (static_cast<int>(STATUS::NOTAVAILABLE));
 	jsonApp[JSON_KEY_APP_owner_principal_id] = callerPrincipalId;
 	jsonApp.removeMember(JSON_KEY_APP_execution_user);
-	const auto executionUser = Security::instance()->principal(callerPrincipalId)->executionUser();
+	const auto &executionUser = Security::instance()->principal(callerPrincipalId)->executionUser();
 	if (!executionUser.empty())
 		jsonApp[JSON_KEY_APP_execution_user] = executionUser;
 	auto app = Configuration::instance()->addApp(jsonApp, false);
