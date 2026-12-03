@@ -2,6 +2,7 @@ package agent
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
@@ -17,6 +18,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/http/httputil"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -53,6 +55,11 @@ type framedDaemonConfig struct {
 	// uploadFailAfterBytes closes the connection mid-upload once this many
 	// body bytes arrived (0 = serve the whole transfer).
 	uploadFailAfterBytes int
+	uploadAckStatus      int
+	uploadAckBody        string
+	uploadNoAck          bool
+	uploadHoldAfterEOF   time.Duration
+	principalBody        string
 }
 
 type framedDaemon struct {
@@ -124,12 +131,16 @@ func (d *framedDaemon) serve(conn net.Conn, failFirst bool) {
 			time.Sleep(d.cfg.failFirstWait)
 			return
 		}
+		body := []byte(`{"status":"ok"}`)
+		if req.RequestURI == "/appmesh/principal/self" && d.cfg.principalBody != "" {
+			body = []byte(d.cfg.principalBody)
+		}
 		resp := appmesh.Response{
 			UUID:        req.UUID,
 			RequestURI:  req.RequestURI,
 			HTTPStatus:  http.StatusOK,
 			BodyMsgType: "application/json",
-			Body:        []byte(`{"status":"ok"}`),
+			Body:        body,
 			Headers:     map[string]string{},
 		}
 		data, err := resp.Serialize()
@@ -171,6 +182,30 @@ func (d *framedDaemon) serveUpload(conn net.Conn, req appmesh.Request) {
 			d.mu.Lock()
 			d.uploaded = total
 			d.mu.Unlock()
+			if d.cfg.uploadHoldAfterEOF > 0 {
+				time.Sleep(d.cfg.uploadHoldAfterEOF)
+			}
+			if req.Headers[HTTPHeaderKeyXFileUploadAck] == "true" && !d.cfg.uploadNoAck {
+				ackStatus := d.cfg.uploadAckStatus
+				if ackStatus == 0 {
+					ackStatus = http.StatusOK
+				}
+				ackBody := d.cfg.uploadAckBody
+				if ackBody == "" {
+					ackBody = `{"message":"ok"}`
+				}
+				ack := appmesh.Response{
+					UUID:        req.UUID,
+					RequestURI:  req.RequestURI,
+					HTTPStatus:  ackStatus,
+					BodyMsgType: "application/json",
+					Body:        []byte(ackBody),
+					Headers:     map[string]string{},
+				}
+				if ackData, err := ack.Serialize(); err == nil {
+					_ = writeTestFrame(conn, ackData)
+				}
+			}
 			return // EOF marker: complete
 		}
 		total += len(payload)
@@ -543,7 +578,7 @@ func TestFlushCopiedForwardedBodyStillWorks(t *testing.T) {
 
 	recorder := httptest.NewRecorder()
 	req := httptest.NewRequest(http.MethodGet, "https://agent/appmesh/logo.svg", nil)
-	ForwardAppMeshRequest(recorder, req, target)
+	forwardWithClient(recorder, req, target, upstream.Client())
 	if recorder.Code != http.StatusOK || recorder.Body.String() != payload {
 		t.Fatalf("forwarded body broken: code=%d len=%d", recorder.Code, recorder.Body.Len())
 	}
@@ -648,4 +683,302 @@ func TestNewStreamRelayClientPlainTransportSkipsCertificateMaterial(t *testing.T
 		t.Fatalf("plaintext relay client: %v", err)
 	}
 	client.CloseIdleConnections()
+}
+
+func TestUploadAckConflictReturns409(t *testing.T) {
+	const conflictBody = `{"message":"file already exists"}`
+	d := newFramedDaemon(t, framedDaemonConfig{
+		uploadAckStatus: http.StatusConflict,
+		uploadAckBody:   conflictBody,
+	})
+	mountLocalDaemon(t, d)
+
+	body := strings.Repeat("b", 64*1024)
+	req := newAgentRequest(t, http.MethodPost, "https://agent"+RestPathUpload, io.NopCloser(strings.NewReader(body)),
+		map[string]string{HTTPHeaderKeyFilePath: "/opt/appmesh/work/share/conflict.bin"})
+	recorder := httptest.NewRecorder()
+	HandleAppMeshRequest(recorder, req)
+
+	if recorder.Code != http.StatusConflict {
+		t.Fatalf("conflict upload answered %d (%s), want 409", recorder.Code, recorder.Body.String())
+	}
+	if ct := recorder.Header().Get("Content-Type"); ct != "application/json" {
+		t.Fatalf("Content-Type = %q, want application/json", ct)
+	}
+	if recorder.Body.String() != conflictBody {
+		t.Fatalf("body = %q, want %q", recorder.Body.String(), conflictBody)
+	}
+}
+
+func TestUploadAckTimeoutReturns502(t *testing.T) {
+	saved := uploadAckTimeout
+	uploadAckTimeout = 100 * time.Millisecond
+	t.Cleanup(func() { uploadAckTimeout = saved })
+
+	d := newFramedDaemon(t, framedDaemonConfig{
+		uploadNoAck:        true,
+		uploadHoldAfterEOF: 500 * time.Millisecond,
+	})
+	mountLocalDaemon(t, d)
+
+	req := newAgentRequest(t, http.MethodPost, "https://agent"+RestPathUpload, io.NopCloser(strings.NewReader("payload")),
+		map[string]string{HTTPHeaderKeyFilePath: "/opt/appmesh/work/share/timeout.bin"})
+	recorder := httptest.NewRecorder()
+	HandleAppMeshRequest(recorder, req)
+
+	if recorder.Code != http.StatusBadGateway {
+		t.Fatalf("timed-out upload ACK answered %d (%s), want 502", recorder.Code, recorder.Body.String())
+	}
+}
+
+func TestForwardForbiddenReturnsJSON(t *testing.T) {
+	d := newFramedDaemon(t, framedDaemonConfig{principalBody: `{"permissions":["app-view"]}`})
+	mountLocalDaemon(t, d)
+
+	req := newAgentRequest(t, http.MethodGet, "https://agent/appmesh/config", nil,
+		map[string]string{HTTPHeaderKeyXTargetHost: "https://peer.example:6060", HTTPHeaderKeyAuthorization: "Bearer tok"})
+	recorder := httptest.NewRecorder()
+	HandleAppMeshRequest(recorder, req)
+
+	if recorder.Code != http.StatusForbidden {
+		t.Fatalf("status = %d, want 403", recorder.Code)
+	}
+	if ct := recorder.Header().Get("Content-Type"); ct != "application/json" {
+		t.Fatalf("Content-Type = %q, want application/json", ct)
+	}
+	const want = `{"message":"Permission denied"}`
+	if recorder.Body.String() != want {
+		t.Fatalf("body = %q, want %q", recorder.Body.String(), want)
+	}
+}
+
+func TestForwardSchemeEnforcement(t *testing.T) {
+	if _, err := parseForwardTargetURL("http://peer.example:6060", true); err == nil {
+		t.Fatal("expected http target rejected when SSL enabled")
+	}
+	u, err := parseForwardTargetURL("peer.example:6060", true)
+	if err != nil || u.Scheme != "https" {
+		t.Fatalf("bare host with SSL enabled: url=%v err=%v", u, err)
+	}
+	u, err = parseForwardTargetURL("peer.example:6060", false)
+	if err != nil || u.Scheme != "http" {
+		t.Fatalf("bare host with SSL disabled: url=%v err=%v", u, err)
+	}
+
+	d := newFramedDaemon(t, framedDaemonConfig{principalBody: `{"permissions":["host-forward"]}`})
+	mountLocalDaemon(t, d)
+	ssl := &config.ConfigData.REST.SSL
+	savedEnabled := ssl.SSLEnabled
+	enabled := true
+	ssl.SSLEnabled = &enabled
+	t.Cleanup(func() { ssl.SSLEnabled = savedEnabled })
+
+	req := newAgentRequest(t, http.MethodGet, "https://agent/appmesh/config", nil,
+		map[string]string{HTTPHeaderKeyXTargetHost: "http://peer.example:6060", HTTPHeaderKeyAuthorization: "Bearer tok"})
+	recorder := httptest.NewRecorder()
+	HandleAppMeshRequest(recorder, req)
+
+	if recorder.Code != http.StatusBadRequest {
+		t.Fatalf("http target with SSL enabled: got %d (%s), want 400", recorder.Code, recorder.Body.String())
+	}
+	if ct := recorder.Header().Get("Content-Type"); ct != "application/json" {
+		t.Fatalf("Content-Type = %q, want application/json", ct)
+	}
+}
+
+func TestForwardSSRFGuard(t *testing.T) {
+	blocked := []string{
+		"127.0.0.1:6060",
+		"[::1]:6060",
+		"[::ffff:127.0.0.1]:6060",
+		"169.254.169.254:80",
+		"[::ffff:169.254.169.254]:80",
+		"[fe80::1]:6060",
+		"[fe80::1%en0]:6060",
+		"224.0.0.1:6060",
+		"[ff02::1]:6060",
+		"0.0.0.0:6060",
+		"[::]:6060",
+	}
+	for _, addr := range blocked {
+		if err := forwardDialControl("tcp", addr, nil); err == nil {
+			t.Fatalf("forwardDialControl allowed blocked target %s", addr)
+		}
+	}
+	allowed := []string{"10.0.0.2:6060", "192.0.2.10:6060", "[2001:db8::1]:6060"}
+	for _, addr := range allowed {
+		if err := forwardDialControl("tcp", addr, nil); err != nil {
+			t.Fatalf("forwardDialControl rejected valid target %s: %v", addr, err)
+		}
+	}
+
+	reached := false
+	upstream := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		reached = true
+		w.WriteHeader(http.StatusOK)
+	}))
+	t.Cleanup(upstream.Close)
+	target, _ := url.Parse(upstream.URL)
+
+	recorder := httptest.NewRecorder()
+	ForwardAppMeshRequest(recorder, httptest.NewRequest(http.MethodGet, "https://agent/appmesh/config", nil), target)
+	if recorder.Code != http.StatusBadRequest {
+		t.Fatalf("loopback HTTP forward got %d (%s), want 400", recorder.Code, recorder.Body.String())
+	}
+	if reached {
+		t.Fatal("loopback HTTP forward reached target server")
+	}
+
+	d := newFramedDaemon(t, framedDaemonConfig{principalBody: `{"permissions":["host-forward"]}`})
+	mountLocalDaemon(t, d)
+	req := newAgentRequest(t, http.MethodGet, "https://agent/appmesh/config", nil,
+		map[string]string{HTTPHeaderKeyXTargetHost: "https://127.0.0.1:6062", HTTPHeaderKeyAuthorization: "Bearer tok"})
+	recorder = httptest.NewRecorder()
+	HandleAppMeshRequest(recorder, req)
+	if recorder.Code != http.StatusBadRequest {
+		t.Fatalf("loopback TCP forward got %d (%s), want 400", recorder.Code, recorder.Body.String())
+	}
+}
+
+func TestTransportTimeoutsAndLongRunningRouting(t *testing.T) {
+	tr := newAgentTransport(&tls.Config{MinVersion: tls.VersionTLS12})
+	if tr.TLSHandshakeTimeout != 10*time.Second || tr.ExpectContinueTimeout != time.Second {
+		t.Fatalf("unexpected transport timeouts: tls=%v expect=%v", tr.TLSHandshakeTimeout, tr.ExpectContinueTimeout)
+	}
+	ctrlTr := getDelegateClient(false).Transport.(*http.Transport)
+	longTr := getDelegateClient(true).Transport.(*http.Transport)
+	if ctrlTr.ResponseHeaderTimeout != 30*time.Second {
+		t.Fatalf("control-plane ResponseHeaderTimeout = %v, want 30s", ctrlTr.ResponseHeaderTimeout)
+	}
+	if longTr.ResponseHeaderTimeout != 0 {
+		t.Fatalf("long-running ResponseHeaderTimeout = %v, want 0", longTr.ResponseHeaderTimeout)
+	}
+
+	proxy, _, err := newAuthReverseProxy()
+	if err != nil {
+		t.Fatalf("newAuthReverseProxy: %v", err)
+	}
+	authTr := proxy.(*httputil.ReverseProxy).Transport.(*http.Transport)
+	if authTr.ResponseHeaderTimeout != 30*time.Second {
+		t.Fatalf("auth proxy ResponseHeaderTimeout = %v, want 30s", authTr.ResponseHeaderTimeout)
+	}
+
+	cases := []struct {
+		method, path string
+		want         bool
+	}{
+		{http.MethodPost, "/appmesh/app/syncrun", true},
+		{http.MethodGet, "/appmesh/app/worker1/task", true},
+		{http.MethodPut, "/appmesh/app/worker1/task", true},
+		{http.MethodPost, "/appmesh/file/upload", true},
+		{http.MethodGet, "/appmesh/file/download", true},
+		{http.MethodGet, "/appmesh/app/demo/output/stream", true},
+		{http.MethodPost, "/appmesh/app/demo/task/stream", true},
+		{http.MethodGet, "/appmesh/applications", false},
+		{http.MethodGet, "/appmesh/app/task", false},
+		{http.MethodGet, "/appmesh/app/a/b/task", false},
+	}
+	for _, tc := range cases {
+		req := httptest.NewRequest(tc.method, "https://agent"+tc.path, nil)
+		if got := isLongRunningForwardRequest(req); got != tc.want {
+			t.Fatalf("isLongRunningForwardRequest(%s %s) = %v, want %v", tc.method, tc.path, got, tc.want)
+		}
+	}
+}
+
+func TestRejectedUploadBodyDrain(t *testing.T) {
+	makeResp := func(status int) *Response {
+		r := &Response{}
+		r.RequestURI = RestPathUpload
+		r.HTTPStatus = status
+		r.BodyMsgType = "application/json"
+		r.Body = []byte(`{"message":"denied"}`)
+		return r
+	}
+
+	// 403 within 16 MiB drains body completely.
+	payload := bytes.Repeat([]byte("z"), 512*1024)
+	bodyReader := bytes.NewReader(payload)
+	req := httptest.NewRequest(http.MethodPost, "https://agent"+RestPathUpload, io.NopCloser(bodyReader))
+	req.ContentLength = int64(len(payload))
+	rec := httptest.NewRecorder()
+	if err := makeResp(http.StatusForbidden).writeToHTTPResponse(rec, req); err != nil {
+		t.Fatalf("writeToHTTPResponse: %v", err)
+	}
+	if rec.Code != http.StatusForbidden || bodyReader.Len() != 0 {
+		t.Fatalf("403 upload drain failed: code=%d unread=%d", rec.Code, bodyReader.Len())
+	}
+
+	// 401 does not drain.
+	bodyReader = bytes.NewReader(payload)
+	req = httptest.NewRequest(http.MethodPost, "https://agent"+RestPathUpload, io.NopCloser(bodyReader))
+	req.ContentLength = int64(len(payload))
+	_ = makeResp(http.StatusUnauthorized).writeToHTTPResponse(httptest.NewRecorder(), req)
+	if bodyReader.Len() != len(payload) {
+		t.Fatalf("401 upload unexpectedly drained: unread=%d", bodyReader.Len())
+	}
+
+	// Expect: 100-continue does not drain.
+	bodyReader = bytes.NewReader(payload)
+	req = httptest.NewRequest(http.MethodPost, "https://agent"+RestPathUpload, io.NopCloser(bodyReader))
+	req.ContentLength = int64(len(payload))
+	req.Header.Set("Expect", "100-continue")
+	_ = makeResp(http.StatusForbidden).writeToHTTPResponse(httptest.NewRecorder(), req)
+	if bodyReader.Len() != len(payload) {
+		t.Fatalf("Expect: 100-continue upload unexpectedly drained: unread=%d", bodyReader.Len())
+	}
+
+	// ContentLength > 16 MiB or unknown (-1) does not drain.
+	for _, cl := range []int64{maxDrainUploadBytes + 1, -1} {
+		bodyReader = bytes.NewReader(payload)
+		req = httptest.NewRequest(http.MethodPost, "https://agent"+RestPathUpload, io.NopCloser(bodyReader))
+		req.ContentLength = cl
+		_ = makeResp(http.StatusForbidden).writeToHTTPResponse(httptest.NewRecorder(), req)
+		if bodyReader.Len() != len(payload) {
+			t.Fatalf("ContentLength=%d unexpectedly drained: unread=%d", cl, bodyReader.Len())
+		}
+	}
+}
+
+func TestForwardWithClientHeadersAndCopyError(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Add("Set-Cookie", "a=1")
+		w.Header().Add("Set-Cookie", "b=2")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("ok"))
+	}))
+	t.Cleanup(upstream.Close)
+	target, _ := url.Parse(upstream.URL)
+
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodGet, "https://agent/appmesh/login", nil)
+	forwardWithClient(rec, req, target, upstream.Client())
+	cookies := rec.Header().Values("Set-Cookie")
+	if len(cookies) != 2 || cookies[0] != "a=1" || cookies[1] != "b=2" {
+		t.Fatalf("Set-Cookie headers = %v, want [a=1 b=2]", cookies)
+	}
+
+	// Truncated upstream body panics with http.ErrAbortHandler instead of calling HTTPError.
+	truncating := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Length", "100")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("short"))
+		if hj, ok := w.(http.Hijacker); ok {
+			if c, _, err := hj.Hijack(); err == nil {
+				c.Close()
+			}
+		}
+	}))
+	t.Cleanup(truncating.Close)
+	truncTarget, _ := url.Parse(truncating.URL)
+
+	var recovered any
+	func() {
+		defer func() { recovered = recover() }()
+		forwardWithClient(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "https://agent/appmesh/x", nil),
+			truncTarget, truncating.Client())
+	}()
+	if recovered != http.ErrAbortHandler {
+		t.Fatalf("truncated body recovered %v, want http.ErrAbortHandler", recovered)
+	}
 }

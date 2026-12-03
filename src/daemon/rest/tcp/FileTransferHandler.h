@@ -1,6 +1,7 @@
 // src/daemon/rest/tcp/FileTransferHandler.h
 #pragma once
 
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -27,12 +28,14 @@ public:
 	FileTransferHandler(const FileTransferHandler &) = delete;
 	FileTransferHandler &operator=(const FileTransferHandler &) = delete;
 
+	using FrameSender = std::function<void(const std::string &)>;
+
 	// IO loop. Returns true when the frame payload was consumed as upload data.
 	bool onFrameReceived(const std::string &data, int clientId);
 
 	// Reply path (worker thread). Inspects response headers to arm
 	// upload/download state before the response frame is sent.
-	void prepareTransfer(Response &resp, int clientId);
+	void prepareTransfer(Response &resp, int clientId, FrameSender ackSender = nullptr);
 
 	// Reply path (worker thread), after the response frame was queued.
 	void startDownload(const trantor::TcpConnectionPtr &conn, int clientId);
@@ -41,8 +44,13 @@ public:
 
 private:
 	void recvNextUploadChunk(const std::string &data, int clientId);
+	void sendUploadAck(web::http::status_code status, const std::string &reason);
 
 	std::mutex m_transfer_mutex;
 	std::unique_ptr<FileUploadInfo> m_pendingUpload;
 	std::unique_ptr<FdFileStream> m_pendingDownload;
+	bool m_uploadDraining{false};
+	bool m_uploadAck{false};
+	std::string m_uploadUuid;
+	FrameSender m_uploadAckSender;
 };

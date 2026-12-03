@@ -75,7 +75,7 @@ func TestForwardAppMeshRequestKeepsEncodedTarget(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			req := httptest.NewRequest(http.MethodPost, tc.raw, strings.NewReader("{}"))
-			ForwardAppMeshRequest(httptest.NewRecorder(), req, targetURL)
+			forwardWithClient(httptest.NewRecorder(), req, targetURL, target.Client())
 			select {
 			case forwarded := <-got:
 				if forwarded != tc.raw {

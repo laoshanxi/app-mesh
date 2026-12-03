@@ -305,3 +305,12 @@ func TestNewPrincipalHTTPClientPlainIgnoresCAMissing(t *testing.T) {
 		t.Fatal("TLS mode must fail on a configured CA that cannot be read")
 	}
 }
+
+func TestHandleWorkflowAdd_RejectsOversizedYAML(t *testing.T) {
+	h := &TaskHandler{}
+	oversized := strings.Repeat("a", maxWorkflowYAMLSize+1)
+	resp := h.handleWorkflowAdd(Request{Workflow: "big", Content: oversized}, "", "admin", true)
+	if resp.Status != "error" || !strings.Contains(resp.Message, "exceeds maximum size") {
+		t.Fatalf("expected oversized YAML error, got %+v", resp)
+	}
+}

@@ -164,6 +164,44 @@ for (const [label, make] of transports) {
     if (exitCode !== 3) throw new Error(`expected exit code 3, got ${exitCode}`)
   })
 
+  // 4 UTF-8 chars, 12 raw bytes: ceiling must check raw byteLength, not string length.
+  const utf8SinglePage = {
+    runName: 'run-utf8-single',
+    first: { body: Buffer.from('中中中中', 'utf8'), exitCode: 0, headers: {} },
+    pages: []
+  }
+  await assert(`${label}: untruncated single-page output over maxOutputBytes rejects before handler`, async () => {
+    const { client } = make(utf8SinglePage)
+    const calls = []
+    let thrown = null
+    try {
+      await client.runAppSync({ command: 'x', shell: true }, (out) => calls.push(out), 10, 20, 10)
+    } catch (error) {
+      thrown = error
+    }
+    if (!(thrown instanceof AppMeshRequestError)) {
+      throw new Error(`expected AppMeshRequestError, got ${thrown}`)
+    }
+    if (thrown.statusCode !== 200) throw new Error(`expected status 200, got ${thrown.statusCode}`)
+    if (!thrown.message.includes('maxOutputBytes=10 (12 bytes)')) {
+      throw new Error(`unexpected message: ${thrown.message}`)
+    }
+    if (thrown.message.includes('600 seconds')) {
+      throw new Error(`single-page error must not claim 600s retention: ${thrown.message}`)
+    }
+    if (calls.length !== 0) throw new Error('stdoutHandler must not be called when over ceiling')
+  })
+
+  await assert(`${label}: untruncated single-page output equal to maxOutputBytes succeeds`, async () => {
+    const { client } = make(utf8SinglePage)
+    const calls = []
+    const exitCode = await client.runAppSync({ command: 'x', shell: true }, (out) => calls.push(out), 10, 20, 12)
+    if (exitCode !== 0) throw new Error(`expected exit code 0, got ${exitCode}`)
+    if (calls.length !== 1 || calls[0] !== '中中中中') {
+      throw new Error(`expected decoded output, got ${JSON.stringify(calls)}`)
+    }
+  })
+
   const multi = {
     runName: 'run-multi',
     first: {

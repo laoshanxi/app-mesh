@@ -138,6 +138,28 @@ func TestRunAppSyncUntruncatedPathUnchanged(t *testing.T) {
 	assert.Equal(t, "sync run failed with status 500: boom", err.Error())
 }
 
+func TestRunAppSyncUntruncatedEnforcesMaxOutputBytes(t *testing.T) {
+	// "é" is 2 UTF-8 bytes; ceiling counts bytes, not runes.
+	body := []byte("café")
+	require.Len(t, body, 5)
+
+	client := &AppMeshClient{req: &scriptedRequester{responses: []scriptedResponse{{status: http.StatusOK,
+		body: body, header: http.Header{"X-Exit-Code": []string{"0"}}}}}}
+	_, out, err := client.RunAppSyncWithContext(context.Background(), Application{Name: "app1"}, 10, 20,
+		SyncRunOptions{MaxOutputBytes: 4})
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "exceeds MaxOutputBytes=4 (5 bytes)")
+	assert.Empty(t, out)
+
+	client = &AppMeshClient{req: &scriptedRequester{responses: []scriptedResponse{{status: http.StatusOK,
+		body: body, header: http.Header{"X-Exit-Code": []string{"0"}}}}}}
+	exit, out, err := client.RunAppSyncWithContext(context.Background(), Application{Name: "app1"}, 10, 20,
+		SyncRunOptions{MaxOutputBytes: 5})
+	require.NoError(t, err)
+	assert.Equal(t, 0, exit)
+	assert.Equal(t, "café", out)
+}
+
 // A full first page is followed from X-Output-Position; every full page leads
 // to another read at a byte position advanced by the raw page length.
 func TestRunAppSyncTruncatedJoinsPagesAndAdvancesPosition(t *testing.T) {

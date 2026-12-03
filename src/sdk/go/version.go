@@ -15,4 +15,6 @@ package appmesh
 // 3.0.26 makes Application.Enabled a *bool: an unset value is omitted from the
 // registration body, so the daemon keeps its enabled default like the other
 // SDKs (a zero-value false registered every app as disabled).
-const SDKVersion = "3.0.26"
+// 3.0.27 enforces single-page MaxOutputBytes and runs TCP file transfers over
+// an ephemeral connection with commit ACK while the event demuxer is active.
+const SDKVersion = "3.0.27"

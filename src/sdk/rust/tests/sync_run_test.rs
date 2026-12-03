@@ -420,3 +420,85 @@ async fn failed_run_delete_is_tolerated() {
     let (_, output) = client.run_sync("cat big", 60, 120).await.unwrap();
     assert_eq!(output.len(), SYNC_RUN_OUTPUT_PAGE_BYTES + 4);
 }
+
+#[tokio::test]
+async fn sync_run_non_200_returns_request_failed() {
+    let mut server = Server::new_with_opts_async(ServerOpts { assert_on_drop: true, ..Default::default() }).await;
+    let _m1 = server
+        .mock("POST", "/appmesh/app/syncrun")
+        .match_query(Matcher::Any)
+        .with_status(500)
+        .with_body("daemon boom")
+        .expect(1)
+        .create_async()
+        .await;
+    let _m2 = server
+        .mock("POST", "/appmesh/app/syncrun")
+        .match_query(Matcher::Any)
+        .with_status(428)
+        .with_body("precondition required")
+        .expect(1)
+        .create_async()
+        .await;
+
+    let client = create_test_client(&server);
+    let err = client.run_sync("echo hi", 60, 120).await.unwrap_err();
+    assert!(matches!(err, AppMeshError::RequestFailed { status, ref message } if status.as_u16() == 500 && message == "daemon boom"));
+
+    let err = client.run_sync("echo hi", 60, 120).await.unwrap_err();
+    assert!(matches!(err, AppMeshError::RequestFailed { status, ref message } if status.as_u16() == 428 && message == "precondition required"));
+}
+
+#[tokio::test]
+async fn untruncated_max_output_enforced_by_byte_length() {
+    let mut server = Server::new_with_opts_async(ServerOpts { assert_on_drop: true, ..Default::default() }).await;
+    let _m = server
+        .mock("POST", "/appmesh/app/syncrun")
+        .match_query(Matcher::Any)
+        .with_status(200)
+        .with_header("X-Exit-Code", "0")
+        .with_body("café")
+        .expect(2)
+        .create_async()
+        .await;
+
+    let client = create_test_client(&server);
+    // "café" is 5 UTF-8 bytes (4 chars); ceiling counts raw bytes.
+    let err = client.run_sync_with_max_output("echo cafe", 60, 120, Some(4)).await.unwrap_err();
+    assert!(matches!(
+        err,
+        AppMeshError::OutputLimitExceeded { max_output_bytes: 4, ref app_name, retention_seconds: 0 } if app_name.is_empty()
+    ));
+    let display = err.to_string();
+    assert!(display.contains("max_output_bytes=4"), "{}", display);
+    assert!(!display.contains("readable on application"), "{}", display);
+
+    let (code, out) = client.run_sync_with_max_output("echo cafe", 60, 120, Some(5)).await.unwrap();
+    assert_eq!(code, Some(0));
+    assert_eq!(out, "café");
+}
+
+#[tokio::test]
+async fn unsubscribe_and_cancel_task_surface_http_errors() {
+    let mut server = Server::new_with_opts_async(ServerOpts { assert_on_drop: true, ..Default::default() }).await;
+    let _u_ok = server.mock("DELETE", "/appmesh/subscribe").match_query(Matcher::UrlEncoded("subscription_id".into(), "s1".into())).with_status(200).expect(1).create_async().await;
+    let _u_404 = server.mock("DELETE", "/appmesh/subscribe").match_query(Matcher::UrlEncoded("subscription_id".into(), "s2".into())).with_status(404).expect(1).create_async().await;
+    let _u_401 = server.mock("DELETE", "/appmesh/subscribe").match_query(Matcher::UrlEncoded("subscription_id".into(), "s3".into())).with_status(401).with_body("denied").expect(1).create_async().await;
+
+    let _c_ok = server.mock("DELETE", "/appmesh/app/t1/task").with_status(200).expect(1).create_async().await;
+    let _c_208 = server.mock("DELETE", "/appmesh/app/t2/task").with_status(208).expect(1).create_async().await;
+    let _c_404 = server.mock("DELETE", "/appmesh/app/t3/task").with_status(404).expect(1).create_async().await;
+    let _c_500 = server.mock("DELETE", "/appmesh/app/t4/task").with_status(500).with_body("boom").expect(1).create_async().await;
+
+    let client = create_test_client(&server);
+    assert!(client.unsubscribe("s1").await.unwrap());
+    assert!(!client.unsubscribe("s2").await.unwrap());
+    let err = client.unsubscribe("s3").await.unwrap_err();
+    assert!(matches!(err, AppMeshError::RequestFailed { status, ref message } if status.as_u16() == 401 && message == "denied"));
+
+    assert!(client.cancel_task("t1").await.unwrap());
+    assert!(!client.cancel_task("t2").await.unwrap());
+    assert!(!client.cancel_task("t3").await.unwrap());
+    let err = client.cancel_task("t4").await.unwrap_err();
+    assert!(matches!(err, AppMeshError::RequestFailed { status, ref message } if status.as_u16() == 500 && message == "boom"));
+}

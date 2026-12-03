@@ -1,6 +1,7 @@
 // src/daemon/process/StdoutStrategy.h
 #pragma once
 
+#include <cstddef>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -23,7 +24,8 @@ public:
 	virtual void teardown() = 0;
 
 	static std::unique_ptr<StdoutStrategy> create(std::string appName, native_fd pipeRead, native_fd diskWrite,
-												  std::shared_ptr<std::mutex> diskMutex, std::weak_ptr<Application> owner);
+												  std::shared_ptr<std::mutex> diskMutex, std::weak_ptr<Application> owner,
+												  std::string stdoutFile = "", size_t maxBytes = 0);
 
 protected:
 	StdoutStrategy() = default;

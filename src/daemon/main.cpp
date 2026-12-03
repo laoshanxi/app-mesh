@@ -110,7 +110,7 @@ private:
 	std::list<os::Process> m_ptree;
 	bool m_ptreeReady = false;
 	bool m_ptreeRefreshPending = false;
-	uint64_t m_lastPrometheusScrape = 0;
+	uint64_t m_lastPrometheusScrape = ~uint64_t{0};
 };
 
 // Global daemon instance

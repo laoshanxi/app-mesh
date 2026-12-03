@@ -122,6 +122,7 @@ class OAuthClient(TokenProvider):
         client_id: Optional[str] = None,
         scopes: Optional[Iterable[str]] = None,
         ssl_verify: Union[bool, str] = True,
+        allow_plain_http: bool = False,
     ) -> "OAuthClient":
         """Construct from App Mesh's public ``/appmesh/auth/config`` response.
 
@@ -138,6 +139,7 @@ class OAuthClient(TokenProvider):
             audience=config.get("audience"),
             scopes=scopes or config.get("scopes"),
             ssl_verify=ssl_verify,
+            allow_plain_http=allow_plain_http,
             refresh_token=config.get("refresh_token", True),
         )
 
@@ -152,6 +154,7 @@ class OAuthClient(TokenProvider):
         appmesh_client: Optional[AppMeshClient] = None,
         ssl_verify: Union[bool, str] = True,
         timeout: Optional[Tuple[float, float]] = None,
+        allow_plain_http: bool = False,
     ) -> "OAuthClient":
         """Construct a refresh-only provider from a caller-supplied token pair.
 
@@ -162,7 +165,7 @@ class OAuthClient(TokenProvider):
         When the token response carries a new refresh token it replaces the stored
         one; otherwise the previous refresh token stays valid and is kept.
         """
-        endpoint = cls._normalize_base_url(token_url, "token_url")
+        endpoint = cls._normalize_base_url(token_url, "token_url", allow_plain_http)
         if not client_id:
             raise ValueError("client_id is required")
         if not isinstance(access_token, str) or not access_token:

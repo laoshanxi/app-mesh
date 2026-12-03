@@ -6,10 +6,13 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"path"
+	"strings"
 	"syscall"
+	"time"
 
 	"github.com/laoshanxi/app-mesh/src/agent/pkg/config"
 	"github.com/laoshanxi/app-mesh/src/agent/pkg/utils"
@@ -171,6 +174,10 @@ func (r *Response) writeToHTTPResponse(w http.ResponseWriter, req *http.Request)
 		}
 		logger.Debugf("File REST call finished %s", r.UUID)
 	} else {
+		if r.HTTPStatus != http.StatusOK && (r.RequestURI == RestPathUpload || (req != nil && req.URL != nil && req.URL.Path == RestPathUpload)) {
+			drainRejectedUploadBody(w, req, r.HTTPStatus)
+		}
+
 		// Set content type
 		if len(r.BodyMsgType) > 0 {
 			w.Header().Set("Content-Type", r.BodyMsgType)
@@ -187,4 +194,28 @@ func (r *Response) writeToHTTPResponse(w http.ResponseWriter, req *http.Request)
 		logger.Debugf("REST call finished %s", r.UUID)
 	}
 	return nil
+}
+
+const (
+	maxDrainUploadBytes = 16 << 20
+	drainUploadDeadline = 2 * time.Second
+)
+
+func drainRejectedUploadBody(w http.ResponseWriter, req *http.Request, status int) {
+	if req == nil || req.Body == nil || status == http.StatusUnauthorized {
+		return
+	}
+	for _, v := range req.Header.Values("Expect") {
+		if strings.EqualFold(strings.TrimSpace(v), "100-continue") {
+			return
+		}
+	}
+	if req.ContentLength <= 0 || req.ContentLength > maxDrainUploadBytes {
+		return
+	}
+	rc := http.NewResponseController(w)
+	if err := rc.SetReadDeadline(time.Now().Add(drainUploadDeadline)); err == nil {
+		defer func() { _ = rc.SetReadDeadline(time.Time{}) }()
+	}
+	_, _ = io.Copy(io.Discard, io.LimitReader(req.Body, maxDrainUploadBytes))
 }

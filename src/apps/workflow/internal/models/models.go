@@ -195,11 +195,11 @@ func validateInputType(name string, def InputParam, value string) error {
 	switch def.Type {
 	case "number":
 		if _, err := strconv.ParseFloat(value, 64); err != nil {
-			return fmt.Errorf("input %q type is number, got non-numeric value %q", name, value)
+			return fmt.Errorf("input %q type is number, got non-numeric value", name)
 		}
 	case "boolean":
 		if value != "true" && value != "false" {
-			return fmt.Errorf("input %q type is boolean, got %q (want true or false)", name, value)
+			return fmt.Errorf("input %q type is boolean, want true or false", name)
 		}
 	}
 	return nil

@@ -427,6 +427,12 @@ bool HttpRequestWithTimeout::interrupt()
 							  Utility::text2json("task interrupted: the application stopped or the task was cancelled"));
 }
 
+void HttpRequestWithTimeout::abandon()
+{
+	cancelTimer(m_timerResponseId);
+	m_httpRequestReplyFlag.store(true);
+}
+
 void HttpRequestWithTimeout::id(int id) { m_id = id; }
 
 int HttpRequestWithTimeout::id() { return m_id.load(); }

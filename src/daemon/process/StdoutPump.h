@@ -24,7 +24,8 @@ class PumpPoller;
 class StdoutPump : public std::enable_shared_from_this<StdoutPump>
 {
 public:
-	StdoutPump(std::string appName, int pipeReadFd, int diskWriteFd, std::shared_ptr<std::mutex> diskMutex);
+	StdoutPump(std::string appName, int pipeReadFd, int diskWriteFd, std::shared_ptr<std::mutex> diskMutex,
+			   std::string stdoutFile = "", size_t maxBytes = 0);
 	// The read fd is owned from construction until the pump stops; the
 	// destructor covers a pump that never activated.
 	~StdoutPump();
@@ -71,6 +72,9 @@ private:
 	const int m_diskWrite; // AppProcess owns this handle
 	// shared_ptr so the mutex outlives whichever (pump or AppProcess) destructs first.
 	const std::shared_ptr<std::mutex> m_diskMutex;
+	const std::string m_stdoutFileName;
+	const size_t m_diskMaxBytes{0};
+	size_t m_diskWritten{0};
 	// m_eof, m_stopped, m_pollActive are atomic; every other member is touched
 	// only by the poller thread or by stop() after it detached the pump.
 	std::atomic<bool> m_eof{false};

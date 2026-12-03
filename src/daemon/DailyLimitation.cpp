@@ -40,13 +40,17 @@ std::shared_ptr<DailyLimitation> DailyLimitation::FromJson(const Json::Value &js
 		{
 			throw std::invalid_argument("should both have daily_start and daily_end parameter");
 		}
+		const auto &startVal = jsonObj[JSON_KEY_DAILY_LIMITATION_daily_start];
+		const auto &endVal = jsonObj[JSON_KEY_DAILY_LIMITATION_daily_end];
+		if (!startVal.isInt64() || !endVal.isInt64() || startVal.asInt64() < 0 || endVal.asInt64() < 0)
+		{
+			throw std::invalid_argument("daily_start and daily_end must be non-negative integers");
+		}
 		result = std::make_shared<DailyLimitation>();
 		// Existing clients send either UTC seconds-of-day or epoch seconds.
 		constexpr int64_t secondsPerDay = 24 * 60 * 60;
-		result->m_startTimeValue =
-			boost::posix_time::seconds(GET_JSON_INT64_VALUE(jsonObj, JSON_KEY_DAILY_LIMITATION_daily_start) % secondsPerDay);
-		result->m_endTimeValue =
-			boost::posix_time::seconds(GET_JSON_INT64_VALUE(jsonObj, JSON_KEY_DAILY_LIMITATION_daily_end) % secondsPerDay);
+		result->m_startTimeValue = boost::posix_time::seconds(startVal.asInt64() % secondsPerDay);
+		result->m_endTimeValue = boost::posix_time::seconds(endVal.asInt64() % secondsPerDay);
 	}
 	return result;
 }

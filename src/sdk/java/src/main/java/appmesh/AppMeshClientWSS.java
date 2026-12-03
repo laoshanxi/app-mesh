@@ -354,7 +354,8 @@ public class AppMeshClientWSS extends AppMeshClient {
         header.put(X_FILE_PATH_HEADER, encodeURIComponent(remoteFile));
         HttpURLConnection initResp = request("GET", "/appmesh/file/download", null, header, null);
         if (initResp.getResponseCode() != HttpURLConnection.HTTP_OK) {
-            throw new IOException("Download init failed: " + initResp.getResponseCode());
+            throw new IOException("Download init failed: " + initResp.getResponseCode() + " "
+                    + Utils.readErrorResponse(initResp));
         }
 
         Map<String, String> commonHeaders = super.getCommonHeaders();
@@ -444,7 +445,8 @@ public class AppMeshClientWSS extends AppMeshClient {
         }
         HttpURLConnection initResp = request("POST", "/appmesh/file/upload", null, wssHeader, null);
         if (initResp.getResponseCode() != HttpURLConnection.HTTP_OK) {
-            throw new IOException("Upload init failed: " + initResp.getResponseCode());
+            throw new IOException("Upload init failed: " + initResp.getResponseCode() + " "
+                    + Utils.readErrorResponse(initResp));
         }
 
         Map<String, String> commonHeaders = super.getCommonHeaders();

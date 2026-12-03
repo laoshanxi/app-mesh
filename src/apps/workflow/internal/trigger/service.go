@@ -77,6 +77,7 @@ type Service struct {
 	mu          sync.Mutex
 	cancelFns   map[string]context.CancelFunc
 	activeSteps map[string]*engine.ActiveSteps // runID → active steps tracker
+	runDone     map[string]chan struct{}       // runID → closed after run goroutine unwinds
 
 	issueCapability CapabilityIssuer
 	refreshControl  func(context.Context) error
@@ -106,6 +107,7 @@ func NewService(client *appmesh.AppMeshClient, serverURI string, clusterNodes []
 		runMgr:       NewRunManager(),
 		cancelFns:    make(map[string]context.CancelFunc),
 		activeSteps:  make(map[string]*engine.ActiveSteps),
+		runDone:      make(map[string]chan struct{}),
 		checkpoint:   NewCheckpoint(wdir),
 		wdir:         wdir,
 	}
@@ -609,9 +611,11 @@ func (s *Service) launchRun(wf *models.Workflow, runID, group, source string, in
 	ctx, cancel := context.WithCancel(context.Background())
 	active := engine.NewActiveSteps(s.client, s.serverURI)
 
+	done := make(chan struct{})
 	s.mu.Lock()
 	s.cancelFns[runID] = cancel
 	s.activeSteps[runID] = active
+	s.runDone[runID] = done
 	s.mu.Unlock()
 
 	// Create per-run logger.
@@ -629,6 +633,12 @@ func (s *Service) launchRun(wf *models.Workflow, runID, group, source string, in
 	execToken, capability, credErr := s.resolveExecCredential(ctx, wf.Name, runID)
 
 	go func() {
+		defer func() {
+			s.mu.Lock()
+			delete(s.runDone, runID)
+			s.mu.Unlock()
+			close(done)
+		}()
 		var (
 			finalStatus    = "failure"
 			dur            float64
@@ -956,22 +966,37 @@ func (s *Service) CancelByWorkflow(wfName string) {
 		s.wdir.UpdateRunInIndex(wfName, runID, "cancelled", 0)
 	}
 
-	// Snapshot active run IDs without holding mu during ListRuns.
+	// Snapshot active run IDs and done channels without holding mu during ListRuns.
 	s.mu.Lock()
-	activeIDs := make(map[string]bool, len(s.cancelFns))
+	activeDone := make(map[string]chan struct{}, len(s.cancelFns))
 	for runID := range s.cancelFns {
-		activeIDs[runID] = true
+		activeDone[runID] = s.runDone[runID]
 	}
 	s.mu.Unlock()
 
 	var toCancel []string
+	var waitChs []chan struct{}
 	for _, r := range s.wdir.ListRuns(wfName) {
-		if activeIDs[r.RunID] {
+		if ch, ok := activeDone[r.RunID]; ok {
 			toCancel = append(toCancel, r.RunID)
+			if ch != nil {
+				waitChs = append(waitChs, ch)
+			}
 		}
 	}
 	for _, id := range toCancel {
 		s.cancelRun(id)
+	}
+	if len(waitChs) > 0 {
+		timer := time.NewTimer(10 * time.Second)
+		defer timer.Stop()
+		for _, ch := range waitChs {
+			select {
+			case <-ch:
+			case <-timer.C:
+				return
+			}
+		}
 	}
 }
 

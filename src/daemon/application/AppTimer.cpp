@@ -138,7 +138,14 @@ AppTimerCron::AppTimerCron(const std::chrono::system_clock::time_point &startTim
 						   const std::string &cronExpr, int intervalSeconds)
 	: AppTimerPeriod(startTime, endTime, std::move(dailyLimit), intervalSeconds), m_cronExpr(cronExpr)
 {
-	m_cron = cron::make_cron(m_cronExpr);
+	try
+	{
+		m_cron = cron::make_cron(m_cronExpr);
+	}
+	catch (const cron::bad_cronexpr &e)
+	{
+		throw std::invalid_argument(e.what());
+	}
 }
 
 std::chrono::system_clock::time_point AppTimerCron::nextTime(const std::chrono::system_clock::time_point &startFrom)

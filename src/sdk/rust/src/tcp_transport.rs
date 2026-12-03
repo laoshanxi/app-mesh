@@ -91,6 +91,10 @@ impl TCPTransport {
         Self { address, ssl_verify, ssl_client_cert, plain, socket: None, receive_buffer: Vec::new() }
     }
 
+    pub(crate) fn clone_disconnected(&self) -> Self {
+        Self::new(self.address.clone(), self.ssl_verify.clone(), self.ssl_client_cert.clone(), self.plain)
+    }
+
     /// Establishes a TCP+TLS connection, or a plain TCP connection when built
     /// with `plain_transport(true)`.
     pub fn connect(&mut self) -> Result<()> {

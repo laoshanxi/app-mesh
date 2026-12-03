@@ -866,6 +866,10 @@ public class AppMeshClient implements Closeable {
             query.put("lifecycle", String.valueOf(lifecycle));
         }
         HttpURLConnection conn = request("POST", "/appmesh/app/syncrun", appJson, null, query);
+        int status = conn.getResponseCode();
+        if (status < HttpURLConnection.HTTP_OK || status >= HttpURLConnection.HTTP_MULT_CHOICE) {
+            throw new IOException("Sync run failed with status " + status + ": " + Utils.readErrorResponse(conn));
+        }
         String exitCodeHeader = conn.getHeaderField(X_EXIT_CODE_HEADER);
         Integer exitCode = null;
         if (exitCodeHeader != null && !exitCodeHeader.isEmpty()) {
@@ -876,12 +880,16 @@ public class AppMeshClient implements Closeable {
             }
         }
         String runName = conn.getHeaderField(X_APP_NAME_HEADER);
-        int status = conn.getResponseCode();
-        if (runName != null && !runName.isEmpty() && status >= 200 && status < 300
+        if (runName != null && !runName.isEmpty()
                 && "1".equals(conn.getHeaderField(X_OUTPUT_TRUNCATED_HEADER))) {
             return Pair.of(exitCode, readTruncatedRunOutput(conn, runName, maxOutputBytes));
         }
-        return Pair.of(exitCode, Utils.readResponseSafe(conn));
+        byte[] body = Utils.readResponseBytes(conn);
+        if (maxOutputBytes > 0 && body.length > maxOutputBytes) {
+            throw new IOException("Sync run output exceeds maxOutputBytes=" + maxOutputBytes
+                    + " (" + body.length + " bytes)");
+        }
+        return Pair.of(exitCode, new String(body, responseCharset(conn)));
     }
 
     /**

@@ -188,12 +188,13 @@ void AuthReplicator::pullOnce()
 	try
 	{
 		std::string token;
+		std::string label;
 		const auto source = Utility::getenvTrimmed(AuthReplication::ENV_TOKEN_SOURCE);
 		const auto vaultAddress =
 			source == "vault" ? Utility::getenvTrimmed(AuthReplication::ENV_VAULT_ADDR) : std::string();
 		if (!vaultAddress.empty())
 		{
-			const auto label = Utility::getenvTrimmed(AuthReplication::ENV_LABEL);
+			label = Utility::getenvTrimmed(AuthReplication::ENV_LABEL);
 			if (label.empty() || !AuthReplication::isValidLabel(label))
 			{
 				LOG_WAR << fname
@@ -226,6 +227,8 @@ void AuthReplicator::pullOnce()
 		}
 		std::map<std::string, std::string> headers;
 		headers[HTTP_HEADER_JWT_Authorization] = HTTP_HEADER_JWT_BearerSpace + token;
+		if (!label.empty())
+			headers["X-Replication-Label"] = label;
 		const auto response = RestClient::request(m_source, web::http::methods::GET, REPLICATION_POLICY_PATH, "", headers,
 												  {}, PULL_TIMEOUT_SECONDS, sslConfig);
 		if (response->statusCode != web::http::status_codes::OK)

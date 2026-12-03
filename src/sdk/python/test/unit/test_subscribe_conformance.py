@@ -188,6 +188,222 @@ class TestSubscribeConformance(TestCase):
         self.assertEqual(["connect", "construct-connected", "start"], actions)
         self.assertIsInstance(client._demuxer, FakeDemuxer)
 
+    def test_tcp_file_transfer_uses_ephemeral_connection_while_demuxer_active(self):
+        """File upload/download succeed over an ephemeral TCP connection without stopping the demuxer."""
+        import socket
+        import struct
+        import tempfile
+        from pathlib import Path
+        import msgpack
+        from appmesh.client_tcp import AppMeshClientTCP
+        from appmesh.tcp_transport import TCPTransport
+        from appmesh.token_provider import TokenProvider
+
+        MAGIC = TCPTransport.TCP_MESSAGE_MAGIC
+        HDR = TCPTransport.TCP_MESSAGE_HEADER_LENGTH
+
+        def recv_exact(conn, n):
+            buf = bytearray()
+            while len(buf) < n:
+                chunk = conn.recv(n - len(buf))
+                if not chunk:
+                    raise EOFError()
+                buf.extend(chunk)
+            return bytes(buf)
+
+        def recv_frame(conn):
+            magic, length = struct.unpack("!II", recv_exact(conn, HDR))
+            self.assertEqual(magic, MAGIC)
+            return recv_exact(conn, length) if length > 0 else b""
+
+        def send_frame(conn, payload: bytes):
+            conn.sendall(struct.pack("!II", MAGIC, len(payload)) + payload)
+
+        class RefreshProvider(TokenProvider):
+            def __init__(self):
+                self.token = "tok-1"
+                self.refreshes = 0
+
+            def get_access_token(self):
+                return self.token
+
+            @property
+            def can_refresh(self):
+                return True
+
+            def refresh_access_token(self, rejected_token=None):
+                if rejected_token == self.token:
+                    self.refreshes += 1
+                    self.token = "tok-2"
+                return self.token
+
+        uploaded = bytearray()
+        upload_headers_seen = []
+        primary_conn_holder = []
+        conn_count = [0]
+        stop_server = threading.Event()
+
+        srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        srv.bind(("127.0.0.1", 0))
+        port = srv.getsockname()[1]
+        srv.listen(8)
+        srv.settimeout(0.2)
+
+        def handle_conn(conn):
+            try:
+                while not stop_server.is_set():
+                    raw = recv_frame(conn)
+                    req = msgpack.unpackb(raw, raw=False)
+                    uri = req["request_uri"]
+                    if uri.endswith("/subscribe"):
+                        primary_conn_holder.append(conn)
+                        resp = {
+                            "uuid": req["uuid"],
+                            "request_uri": uri,
+                            "http_status": 200,
+                            "body_msg_type": "application/json",
+                            "body": b'{"subscription_id":"sub-live","app_name":"demo","events":["START"]}',
+                            "headers": {},
+                        }
+                        send_frame(conn, msgpack.packb(resp))
+                        # Keep primary socket open until client closes or test finishes.
+                        stop_server.wait(5)
+                        return
+                    if uri == "/appmesh/file/upload":
+                        upload_headers_seen.append(dict(req["headers"]))
+                        if req["headers"].get("Authorization") == "Bearer tok-1":
+                            resp = {
+                                "uuid": req["uuid"],
+                                "request_uri": uri,
+                                "http_status": 401,
+                                "body_msg_type": "application/json",
+                                "body": b'{"message":"expired"}',
+                                "headers": {"WWW-Authenticate": 'Bearer error="invalid_token"'},
+                            }
+                            send_frame(conn, msgpack.packb(resp))
+                            continue
+                        resp = {
+                            "uuid": req["uuid"],
+                            "request_uri": uri,
+                            "http_status": 200,
+                            "body_msg_type": "",
+                            "body": b"",
+                            "headers": {
+                                "X-Send-File-Socket": "true",
+                                "X-File-Upload-Ack": "true",
+                            },
+                        }
+                        send_frame(conn, msgpack.packb(resp))
+                        while True:
+                            chunk = recv_frame(conn)
+                            if not chunk:
+                                break
+                            uploaded.extend(chunk)
+                        ack = {
+                            "uuid": req["uuid"],
+                            "request_uri": uri,
+                            "http_status": 200,
+                            "body_msg_type": "application/json",
+                            "body": b'{"message":"OK"}',
+                            "headers": {"Content-Type": "application/json"},
+                        }
+                        send_frame(conn, msgpack.packb(ack))
+                        return
+                    if uri == "/appmesh/file/download":
+                        resp = {
+                            "uuid": req["uuid"],
+                            "request_uri": uri,
+                            "http_status": 200,
+                            "body_msg_type": "",
+                            "body": b"",
+                            "headers": {"X-Recv-File-Socket": "true"},
+                        }
+                        send_frame(conn, msgpack.packb(resp))
+                        send_frame(conn, bytes(uploaded[:5]))
+                        send_frame(conn, bytes(uploaded[5:]))
+                        send_frame(conn, b"")
+                        return
+            except (EOFError, OSError):
+                pass
+            finally:
+                conn.close()
+
+        threads = []
+
+        def accept_loop():
+            while not stop_server.is_set():
+                try:
+                    c, _ = srv.accept()
+                except socket.timeout:
+                    continue
+                except OSError:
+                    break
+                conn_count[0] += 1
+                t = threading.Thread(target=handle_conn, args=(c,), daemon=True)
+                t.start()
+                threads.append(t)
+
+        accepter = threading.Thread(target=accept_loop, daemon=True)
+        accepter.start()
+
+        events_seen = []
+        event_arrived = threading.Event()
+        provider = RefreshProvider()
+        client = AppMeshClientTCP(
+            tcp_address=("127.0.0.1", port),
+            ssl_verify=False,
+            plain_transport=True,
+            token_provider=provider,
+            api_key="k1",
+            api_secret="s1",
+        )
+        client.forward_to = "node-b"
+        try:
+            def on_event(ev):
+                events_seen.append(ev)
+                event_arrived.set()
+
+            client.subscribe("demo", ["START"], callback=on_event)
+            self.assertTrue(client._demuxer._running)
+
+            payload = b"hello-ephemeral-transfer-payload"
+            with tempfile.TemporaryDirectory() as tmp:
+                src = Path(tmp) / "src.bin"
+                dst = Path(tmp) / "dst.bin"
+                src.write_bytes(payload)
+                client.upload_file(str(src), "/remote/file.bin")
+                client.download_file("/remote/file.bin", str(dst))
+                self.assertEqual(dst.read_bytes(), payload)
+
+            self.assertEqual(bytes(uploaded), payload)
+            self.assertEqual(provider.refreshes, 1)
+            self.assertEqual(len(upload_headers_seen), 2)
+            self.assertEqual(upload_headers_seen[0]["X-Target-Host"], "node-b")
+            self.assertEqual(upload_headers_seen[1]["Authorization"], "Bearer tok-2")
+            self.assertNotEqual(upload_headers_seen[0]["X-Nonce"], upload_headers_seen[1]["X-Nonce"])
+            self.assertEqual(conn_count[0], 3)
+            self.assertTrue(client._demuxer._running)
+
+            evt_resp = {
+                "uuid": "evt-1",
+                "request_uri": "/appmesh/event",
+                "http_status": 200,
+                "body_msg_type": "application/json",
+                "body": b'{"subscription_id":"sub-live","event_type":"START","app_name":"demo","timestamp":1,"sequence":1,"data":{}}',
+                "headers": {},
+            }
+            send_frame(primary_conn_holder[0], msgpack.packb(evt_resp))
+            self.assertTrue(event_arrived.wait(2))
+            self.assertEqual(events_seen[0].event_type, "START")
+        finally:
+            stop_server.set()
+            client.close()
+            srv.close()
+            accepter.join(timeout=2)
+            for t in threads:
+                t.join(timeout=2)
+
 
 if __name__ == "__main__":
     unittest.main()

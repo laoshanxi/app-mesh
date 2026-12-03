@@ -271,6 +271,61 @@ public class RunAppSyncTest {
         assertEquals(Collections.singletonList("syncrun"), daemon.requests);
     }
 
+    @Test
+    public void testNon2xxStatusThrowsWithStatusAndBody() throws Exception {
+        Daemon daemon = new Daemon();
+        daemon.syncReply = new Reply(404).text("app not found", StandardCharsets.UTF_8);
+        client = httpClient(daemon);
+
+        IOException err = assertThrows(IOException.class, () -> client.runAppSync(new JSONObject(), 60));
+        assertTrue(err.getMessage().contains("404"), err.getMessage());
+        assertTrue(err.getMessage().contains("app not found"), err.getMessage());
+
+        Daemon tcpDaemon = new Daemon();
+        tcpDaemon.syncReply = new Reply(500).text("engine failure", StandardCharsets.UTF_8);
+        AppMeshClient framed = framedClient(tcpDaemon, false);
+        IOException tcpErr = assertThrows(IOException.class, () -> framed.runAppSync(new JSONObject(), 60));
+        assertTrue(tcpErr.getMessage().contains("500"), tcpErr.getMessage());
+        assertTrue(tcpErr.getMessage().contains("engine failure"), tcpErr.getMessage());
+    }
+
+    @Test
+    public void testUntruncatedMaxOutputBytesEnforcedByByteLength() throws Exception {
+        // "café" is 5 UTF-8 bytes (4 chars); ceiling counts raw bytes.
+        Daemon daemon = new Daemon();
+        daemon.syncReply = new Reply(200).text("café", StandardCharsets.UTF_8).header("X-Exit-Code", "0");
+        client = httpClient(daemon);
+
+        IOException err = assertThrows(IOException.class, () -> client.runAppSync(new JSONObject(), 60, 0, 4));
+        assertTrue(err.getMessage().contains("maxOutputBytes=4"), err.getMessage());
+
+        Pair<Integer, String> ok = client.runAppSync(new JSONObject(), 60, 0, 5);
+        assertEquals(Integer.valueOf(0), ok.getLeft());
+        assertEquals("café", ok.getValue());
+    }
+
+    @Test
+    public void testReadResponseThrowsWithErrorBodyInsteadOfFileNotFound() throws Exception {
+        Daemon daemon = new Daemon();
+        daemon.syncReply = new Reply(404).text("missing-resource", StandardCharsets.UTF_8);
+        client = httpClient(daemon);
+
+        HttpURLConnection conn = client.request("POST", "/appmesh/app/syncrun", new JSONObject(), null, null);
+        assertEquals(404, conn.getResponseCode());
+        IOException httpErr = assertThrows(IOException.class, () -> Utils.readResponse(conn));
+        assertEquals(IOException.class, httpErr.getClass());
+        assertTrue(httpErr.getMessage().contains("404"), httpErr.getMessage());
+        assertTrue(httpErr.getMessage().contains("missing-resource"), httpErr.getMessage());
+
+        HttpURLConnection framedConn = framedClient(daemon, false).request("POST", "/appmesh/app/syncrun", null, null, null);
+        IOException framedErr = assertThrows(IOException.class, () -> Utils.readResponse(framedConn));
+        assertTrue(framedErr.getMessage().contains("404"), framedErr.getMessage());
+        assertTrue(framedErr.getMessage().contains("missing-resource"), framedErr.getMessage());
+        IOException streamErr = assertThrows(IOException.class, framedConn::getInputStream);
+        assertTrue(streamErr.getMessage().contains("404"), streamErr.getMessage());
+        assertTrue(streamErr.getMessage().contains("missing-resource"), streamErr.getMessage());
+    }
+
     // -------- truncated: pages are concatenated, then the run is deleted --------
 
     @Test

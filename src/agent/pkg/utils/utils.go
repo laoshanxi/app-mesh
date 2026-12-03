@@ -1,6 +1,7 @@
 package utils
 
 import (
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"os"
@@ -93,4 +94,20 @@ func HTTPError(w http.ResponseWriter, msg string, code int) {
 
 	// Use Fprint instead of Fprintln to avoid appending a newline
 	fmt.Fprint(w, msg)
+}
+
+func HTTPJSONError(w http.ResponseWriter, msg string, code int) {
+	body, err := json.Marshal(struct {
+		Message string `json:"message"`
+	}{Message: msg})
+	if err != nil {
+		HTTPError(w, msg, code)
+		return
+	}
+	h := w.Header()
+	h.Del("Content-Length")
+	h.Set("Content-Type", "application/json")
+	h.Set("X-Content-Type-Options", "nosniff")
+	w.WriteHeader(code)
+	_, _ = w.Write(body)
 }

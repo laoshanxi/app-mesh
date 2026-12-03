@@ -421,11 +421,16 @@ func appNamespaceConflict(apps []appmesh.Application, appName string) error {
 	return nil
 }
 
+const maxWorkflowYAMLSize = 1 << 20
+
 // --- Workflow CRUD ---
 
 func (h *TaskHandler) handleWorkflowAdd(req Request, callerToken, caller string, admin bool) Response {
 	if req.Workflow == "" || req.Content == "" {
 		return Response{Status: "error", Message: "workflow name and content required"}
+	}
+	if len(req.Content) > maxWorkflowYAMLSize {
+		return Response{Status: "error", Message: fmt.Sprintf("workflow YAML exceeds maximum size (%d bytes)", maxWorkflowYAMLSize)}
 	}
 
 	// Validate YAML by parsing it.
@@ -619,10 +624,10 @@ func (h *TaskHandler) handleWorkflowRm(req Request, callerToken string) Response
 	if !h.workflowExists(req.Workflow) {
 		return Response{Status: "error", Message: "workflow not found"}
 	}
-	h.svc.CancelByWorkflow(req.Workflow)
 	h.svc.Registry().Remove(req.Workflow)
 	// Drop the removed workflow's event subscription now.
 	h.svc.SyncTriggers()
+	h.svc.CancelByWorkflow(req.Workflow)
 	appName := workflowAppPrefix + req.Workflow
 	callerClient, err := h.newCallerClient(callerToken)
 	if err != nil {

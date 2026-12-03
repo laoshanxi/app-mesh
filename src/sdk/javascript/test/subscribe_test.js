@@ -10,6 +10,9 @@ import {
 } from '../src/appmesh_tcp.js'
 import { TransportDisconnectedError } from '../src/appmesh.js'
 import { EventEmitter } from 'events'
+import fs from 'fs'
+import os from 'os'
+import path from 'path'
 import msgpack from 'msgpack-lite'
 
 let passed = 0
@@ -261,22 +264,104 @@ await assertAsync('wait_for_async_run disconnect unblocks with typed error', asy
   if (stub.deleted) throw new Error('must not delete the run app after a disconnect')
 })
 
-// A file transfer must be rejected while the event demuxer owns the read side:
-// the demuxer read loop would steal the raw (non-msgpack) chunk frames and
-// corrupt the transfer (mirrors the Python SDK's _ensure_no_active_demuxer).
-await assertAsync('file transfer rejected while demuxer active', async () => {
-  const stub = {
-    _demuxer: { _running: true },
-    _ensureNoActiveDemuxer: AppMeshClientTCP.prototype._ensureNoActiveDemuxer,
-    async _request () { throw new Error('request must not be sent') }
+await assertAsync('file transfer succeeds over ephemeral transport while demuxer active', async () => {
+  const client = new AppMeshClientTCP(false, ['127.0.0.1', 6062])
+  client.setToken('tok-ephemeral')
+  client.forwardingHost = 'node-b'
+  client.enableRequestSignature('k1', 's1')
+  client._demuxer = {
+    _running: true,
+    stop () { throw new Error('demuxer must not be stopped') },
+    registerRequest () { throw new Error('ephemeral transfer must not touch demuxer') }
   }
-  let thrown = null
-  try { await AppMeshClientTCP.prototype.downloadFile.call(stub, '/remote/file') } catch (e) { thrown = e }
-  if (!thrown || !thrown.message.includes('not supported')) throw new Error(`download not rejected: ${thrown}`)
+  client.tcpTransport = {
+    address: ['127.0.0.1', 6062],
+    sslConfig: false,
+    connected: () => true,
+    sendMessage () { throw new Error('primary transport must not be used') },
+    receiveMessage () { throw new Error('primary transport must not be used') },
+    close () {}
+  }
 
-  thrown = null
-  try { await AppMeshClientTCP.prototype.uploadFile.call(stub, '/local/file') } catch (e) { thrown = e }
-  if (!thrown || !thrown.message.includes('not supported')) throw new Error(`upload not rejected: ${thrown}`)
+  const ephemeralSessions = []
+  client._newFileTransport = () => {
+    const session = {
+      connectedFlag: false,
+      closed: false,
+      sent: [],
+      replies: [],
+      connected () { return this.connectedFlag },
+      async connect () { this.connectedFlag = true },
+      sendMessage (data) {
+        this.sent.push(Array.isArray(data) && data.length === 0 ? Buffer.alloc(0) : Buffer.from(data))
+        if (this.sent.length === 1) {
+          const req = msgpack.decode(this.sent[0])
+          if (req.request_uri === '/appmesh/file/upload') {
+            this.replies.push(msgpack.encode({
+              uuid: req.uuid,
+              request_uri: req.request_uri,
+              http_status: 200,
+              body_msg_type: '',
+              body: Buffer.alloc(0),
+              headers: { 'X-Send-File-Socket': 'true' }
+            }))
+          } else if (req.request_uri === '/appmesh/file/download') {
+            this.replies.push(
+              msgpack.encode({
+                uuid: req.uuid,
+                request_uri: req.request_uri,
+                http_status: 200,
+                body_msg_type: '',
+                body: Buffer.alloc(0),
+                headers: { 'X-Recv-File-Socket': 'true' }
+              }),
+              Buffer.from('hello '),
+              Buffer.from('demuxer'),
+              Buffer.alloc(0)
+            )
+          }
+        }
+      },
+      async receiveMessage () { return this.replies.shift() ?? Buffer.alloc(0) },
+      close () { this.closed = true; this.connectedFlag = false }
+    }
+    ephemeralSessions.push(session)
+    return session
+  }
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'appmesh-sub-xfer-'))
+  try {
+    const src = path.join(tmpDir, 'src.txt')
+    const dst = path.join(tmpDir, 'dst.txt')
+    fs.writeFileSync(src, 'upload-bytes')
+
+    await client.uploadFile(src, '/remote/file.txt')
+    await client.downloadFile('/remote/file.txt', dst)
+
+    if (ephemeralSessions.length !== 2) throw new Error(`expected 2 ephemeral transports, got ${ephemeralSessions.length}`)
+    if (!ephemeralSessions[0].closed || !ephemeralSessions[1].closed) {
+      throw new Error('ephemeral transports must close in finally')
+    }
+    const uploadInit = msgpack.decode(ephemeralSessions[0].sent[0])
+    if (uploadInit.headers.Authorization !== 'Bearer tok-ephemeral') {
+      throw new Error(`missing bearer token on ephemeral upload: ${uploadInit.headers.Authorization}`)
+    }
+    if (uploadInit.headers['X-Target-Host'] !== 'node-b:6062') {
+      throw new Error(`missing forwarding header: ${uploadInit.headers['X-Target-Host']}`)
+    }
+    if (!uploadInit.headers['X-Signature']) throw new Error('missing signature on ephemeral upload')
+    const uploadedData = Buffer.concat(ephemeralSessions[0].sent.slice(1)).toString('utf8')
+    if (uploadedData !== 'upload-bytes') throw new Error(`unexpected uploaded data: ${uploadedData}`)
+    if (ephemeralSessions[0].sent[ephemeralSessions[0].sent.length - 1].length !== 0) {
+      throw new Error('upload did not send EOF frame')
+    }
+    if (fs.readFileSync(dst, 'utf8') !== 'hello demuxer') {
+      throw new Error(`unexpected downloaded content: ${fs.readFileSync(dst, 'utf8')}`)
+    }
+    if (!client._demuxer._running) throw new Error('demuxer must remain running')
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true })
+  }
 })
 
 // A zero-length frame is not a message: the read loop skips it and keeps

@@ -75,6 +75,7 @@ func markFileTransferHeaders(request *Request) {
 		request.Headers[HTTPHeaderKeyXRecvFileSocket] = "true"
 	case RestPathUpload:
 		request.Headers[HTTPHeaderKeyXSendFileSocket] = "true"
+		request.Headers[HTTPHeaderKeyXFileUploadAck] = "true"
 	}
 }
 

@@ -9,8 +9,9 @@
 #include "../../common/StreamLogger.h"
 
 PipeStdoutStrategy::PipeStdoutStrategy(std::string appName, int pipeReadFd, int diskWriteFd,
-									   std::shared_ptr<std::mutex> diskMutex)
-	: m_pump(std::make_shared<StdoutPump>(std::move(appName), pipeReadFd, diskWriteFd, std::move(diskMutex)))
+									   std::shared_ptr<std::mutex> diskMutex, std::string stdoutFile, size_t maxBytes)
+	: m_pump(std::make_shared<StdoutPump>(std::move(appName), pipeReadFd, diskWriteFd, std::move(diskMutex),
+										  std::move(stdoutFile), maxBytes))
 {
 }
 

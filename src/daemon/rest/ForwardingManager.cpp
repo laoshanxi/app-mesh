@@ -1,6 +1,8 @@
 // src/daemon/rest/ForwardingManager.cpp
 #include "ForwardingManager.h"
 
+#include <algorithm>
+#include <charconv>
 #include <chrono>
 #include <iomanip>
 #include <sstream>
@@ -91,14 +93,56 @@ constexpr int64_t FORWARD_STALE_RESPONSE_MS = 30 * 1000;
 // A rotated-away bearer leaves its connection behind, so drop silent, unused ones.
 constexpr int64_t FORWARD_IDLE_REAP_MS = 600 * 1000;
 
-bool ForwardingConnection::addRequest(const std::string &uuid, std::shared_ptr<HttpRequest> request)
+constexpr std::size_t FORWARD_SWEEP_INTERVAL_MS = 5000;
+constexpr int64_t FORWARD_TIMEOUT_GRACE_SECONDS = 15;
+
+namespace
+{
+	int64_t computeForwardTimeoutMs(const std::shared_ptr<HttpRequest> &request)
+	{
+		if (!request)
+			return FORWARD_STALE_RESPONSE_MS;
+
+		int64_t requestedSec = 0;
+		if (const auto it = request->m_query.find(HTTP_QUERY_KEY_timeout); it != request->m_query.end())
+		{
+			int64_t parsed = 0;
+			const auto &s = it->second;
+			const auto [end, ec] = std::from_chars(s.data(), s.data() + s.size(), parsed);
+			if (ec == std::errc{} && end == s.data() + s.size() && parsed > 0)
+				requestedSec = parsed;
+		}
+		if (request->m_method == web::http::methods::POST && request->m_body && !request->m_body->empty())
+		{
+			std::string parseError;
+			const auto body = JSON::parse(std::string(request->m_body->begin(), request->m_body->end()), &parseError);
+			if (parseError.empty() && body.isObject() && body.isMember(HTTP_QUERY_KEY_timeout) &&
+				body[HTTP_QUERY_KEY_timeout].isIntegral())
+			{
+				const auto bodySec = body[HTTP_QUERY_KEY_timeout].asInt64();
+				if (bodySec > requestedSec)
+					requestedSec = bodySec;
+			}
+		}
+		if (requestedSec <= 0)
+			return FORWARD_STALE_RESPONSE_MS;
+
+		const int64_t clampedSec = std::min<int64_t>(requestedSec, MAX_RUN_APP_TIMEOUT_SECONDS);
+		return std::max(FORWARD_STALE_RESPONSE_MS, (clampedSec + FORWARD_TIMEOUT_GRACE_SECONDS) * 1000);
+	}
+}
+
+bool ForwardingConnection::addRequest(const std::string &uuid, std::shared_ptr<HttpRequest> request, int64_t timeoutMs)
 {
 	if (closed.load(std::memory_order_acquire))
 		return false;
-	if (pending_requests.empty())
-		oldestPendingTime.store(steadyNowMs(), std::memory_order_relaxed);
-	if (!pending_requests.emplace(uuid, std::move(request)))
+	const int64_t now = steadyNowMs();
+	PendingRequest entry{std::move(request), now, now + timeoutMs};
+	if (!pending_requests.emplace(uuid, std::move(entry)))
 		return false;
+	int64_t prevOldest = oldestPendingTime.load(std::memory_order_relaxed);
+	if (prevOldest == 0 || now < prevOldest)
+		oldestPendingTime.store(now, std::memory_order_relaxed);
 	// failAll() may have swept between insert and this check. Whoever erases
 	// the entry owns the reply: if failAll got it, it replies and we report
 	// success; if we erase it here, the caller answers with a 502.
@@ -109,11 +153,17 @@ bool ForwardingConnection::addRequest(const std::string &uuid, std::shared_ptr<H
 
 bool ForwardingConnection::hasStaleRequests()
 {
-	// Measured per request, not from the last response: the first request sent
-	// after an idle period must not look stale to the next one on the same hop.
 	if (pending_requests.empty())
 		return false;
-	return steadyNowMs() - oldestPendingTime.load(std::memory_order_relaxed) > FORWARD_STALE_RESPONSE_MS;
+	const int64_t now = steadyNowMs();
+	bool stale = false;
+	pending_requests.visit_all(
+		[now, &stale](const auto &entry)
+		{
+			if (now >= entry.second.deadlineMs)
+				stale = true;
+		});
+	return stale;
 }
 
 bool ForwardingConnection::idleReapable()
@@ -130,7 +180,7 @@ bool ForwardingConnection::idleReapable()
 std::shared_ptr<HttpRequest> ForwardingConnection::findRequest(const std::string &uuid)
 {
 	std::shared_ptr<HttpRequest> request;
-	pending_requests.visit(uuid, [&request](auto &entry) { request = entry.second; });
+	pending_requests.visit(uuid, [&request](auto &entry) { request = entry.second.request; });
 	return request;
 }
 
@@ -140,9 +190,11 @@ std::shared_ptr<HttpRequest> ForwardingConnection::takeRequest(const std::string
 	pending_requests.erase_if(uuid,
 							  [&req](auto &entry)
 							  {
-								  req = entry.second;
+								  req = entry.second.request;
 								  return true;
 							  });
+	if (pending_requests.empty())
+		oldestPendingTime.store(0, std::memory_order_relaxed);
 	return req;
 }
 
@@ -169,7 +221,9 @@ void ForwardingConnection::removeSubscription(const std::string &subscriptionId)
 
 void ForwardingConnection::handleResponse(Response &response)
 {
-	lastResponseTime.store(steadyNowMs(), std::memory_order_relaxed);
+	const int64_t now = steadyNowMs();
+	lastResponseTime.store(now, std::memory_order_relaxed);
+	lastInboundTime.store(now, std::memory_order_relaxed);
 	if (response.request_uri == EVENT_URI)
 	{
 		std::string routeId;
@@ -182,7 +236,16 @@ void ForwardingConnection::handleResponse(Response &response)
 		if (auto subscription = response.headers.find(SUBSCRIPTION_HEADER); subscription != response.headers.end())
 			subscriptionId = subscription->second;
 
-		auto request = routeId.empty() ? nullptr : findRequest(routeId);
+		std::shared_ptr<HttpRequest> request;
+		if (!routeId.empty())
+		{
+			pending_requests.visit(routeId,
+								   [&request, now](auto &entry)
+								   {
+									   request = entry.second.request;
+									   entry.second.deadlineMs = now + FORWARD_STALE_RESPONSE_MS;
+								   });
+		}
 		if (!request && !subscriptionId.empty())
 			request = findSubscription(subscriptionId);
 		if (request && request->reply(response.request_uri, response.uuid, response.body, response.headers,
@@ -222,14 +285,15 @@ void ForwardingConnection::failAll(const std::string &msg)
 		pending_requests.erase_if(uuid,
 								  [&req](auto &entry)
 								  {
-									  req = entry.second;
+									  req = entry.second.request;
 									  return true;
 								  });
 		if (req)
 		{
-			req->reply(web::http::status_codes::BadGateway, msg);
+			req->reply(web::http::status_codes::BadGateway, Utility::text2json(msg));
 		}
 	}
+	oldestPendingTime.store(0, std::memory_order_relaxed);
 
 	std::vector<std::pair<std::string, std::shared_ptr<HttpRequest>>> activeSubscriptions;
 	subscriptions.visit_all([&activeSubscriptions](auto &entry)
@@ -253,10 +317,115 @@ void ForwardingConnection::failAll(const std::string &msg)
 	}
 }
 
+bool ForwardingConnection::expireTimedOut(int64_t nowMs)
+{
+	std::vector<std::string> overdueKeys;
+	int64_t nextOldest = 0;
+	pending_requests.visit_all(
+		[nowMs, &overdueKeys, &nextOldest](const auto &entry)
+		{
+			if (nowMs >= entry.second.deadlineMs)
+				overdueKeys.push_back(entry.first);
+			else if (nextOldest == 0 || entry.second.createdAtMs < nextOldest)
+				nextOldest = entry.second.createdAtMs;
+		});
+	oldestPendingTime.store(nextOldest, std::memory_order_relaxed);
+
+	bool evictConnection = false;
+	const int64_t lastInbound = lastInboundTime.load(std::memory_order_relaxed);
+	for (const auto &uuid : overdueKeys)
+	{
+		PendingRequest expired;
+		const bool erased = pending_requests.erase_if(uuid,
+													  [nowMs, &expired](auto &entry)
+													  {
+														  if (nowMs < entry.second.deadlineMs)
+															  return false;
+														  expired = entry.second;
+														  return true;
+													  });
+		if (erased && expired.request)
+		{
+			if (lastInbound < expired.createdAtMs)
+				evictConnection = true;
+			expired.request->reply(web::http::status_codes::GatewayTimeout,
+								   Utility::text2json("Forwarding request timed out"));
+		}
+	}
+	return evictConnection;
+}
+
+ForwardingManager::~ForwardingManager()
+{
+	if (isValidTimerId(m_sweepTimerId))
+		TIMER_MANAGER::instance()->cancelTimer(m_sweepTimerId);
+}
+
 ForwardingManager &ForwardingManager::instance()
 {
+	TIMER_MANAGER::instance();
 	static ForwardingManager mgr;
 	return mgr;
+}
+
+void ForwardingManager::ensureSweepTimer()
+{
+	std::call_once(m_sweepInitFlag,
+				   [this]()
+				   {
+					   TIMER_MANAGER::instance()->registerTimer(m_sweepTimerId, FORWARD_SWEEP_INTERVAL_MS,
+																FORWARD_SWEEP_INTERVAL_MS, "ForwardingManager::sweep",
+																nullptr,
+																[this]()
+																{
+																	sweep();
+																	return true;
+																});
+				   });
+}
+
+void ForwardingManager::sweep()
+{
+	const int64_t now = steadyNowMs();
+	std::vector<std::pair<std::string, std::shared_ptr<ForwardingConnection>>> snapshot;
+	m_connections.visit_all([&snapshot](auto &entry) { snapshot.emplace_back(entry.first, entry.second); });
+
+	std::vector<std::shared_ptr<ForwardingConnection>> evictConns;
+	std::vector<std::shared_ptr<ForwardingConnection>> idleConns;
+	for (const auto &entry : snapshot)
+	{
+		const auto &key = entry.first;
+		const auto &conn = entry.second;
+		if (conn->closed.load(std::memory_order_acquire))
+		{
+			m_connections.erase_if(key, [&conn](auto &e) { return e.second == conn; });
+			continue;
+		}
+		if (conn->idleReapable())
+		{
+			if (m_connections.erase_if(key, [&conn](auto &e) { return e.second == conn; }))
+				idleConns.push_back(conn);
+			continue;
+		}
+		if (conn->expireTimedOut(now))
+		{
+			m_connections.erase_if(key, [&conn](auto &e) { return e.second == conn; });
+			evictConns.push_back(conn);
+		}
+	}
+
+	for (const auto &conn : evictConns)
+	{
+		conn->failAll("Forwarding host timed out");
+		if (conn->stream)
+			conn->stream->shutdown();
+	}
+	for (const auto &conn : idleConns)
+	{
+		conn->failAll("Forwarding connection idle");
+		if (conn->stream)
+			conn->stream->shutdown();
+	}
 }
 
 std::shared_ptr<ForwardingConnection> ForwardingManager::getOrCreateConnection(const std::string &host, int port,
@@ -425,10 +594,13 @@ bool ForwardingManager::forward(const std::string &host, int port, const std::sh
 	static const char fname[] = "ForwardingManager::forward() ";
 	LOG_DBG << fname << "Forwarding to host: " << host;
 
+	ensureSweepTimer();
+
 	const int targetPort = normalizeForwardPort(port);
 	if (targetPort <= 0)
 	{
-		request->reply(web::http::status_codes::BadGateway, "Forwarding target port is invalid or not configured");
+		request->reply(web::http::status_codes::BadGateway,
+					   Utility::text2json("Forwarding target port is invalid or not configured"));
 		return true;
 	}
 
@@ -439,14 +611,14 @@ bool ForwardingManager::forward(const std::string &host, int port, const std::sh
 		auto conn = getOrCreateConnection(host, targetPort, bearer);
 		if (!conn)
 		{
-			request->reply(web::http::status_codes::BadGateway, "Failed to connect to forwarding host");
+			request->reply(web::http::status_codes::BadGateway, Utility::text2json("Failed to connect to forwarding host"));
 			return true;
 		}
 
 		// Register request before sending so the response callback can find it
-		if (!conn->addRequest(request->m_uuid, request))
+		if (!conn->addRequest(request->m_uuid, request, computeForwardTimeoutMs(request)))
 		{
-			request->reply(web::http::status_codes::BadGateway, "Forwarding connection closed");
+			request->reply(web::http::status_codes::BadGateway, Utility::text2json("Forwarding connection closed"));
 			return true;
 		}
 
@@ -468,6 +640,6 @@ bool ForwardingManager::forward(const std::string &host, int port, const std::sh
 	{
 		LOG_ERR << fname << "Forwarding to <" << host << ":" << targetPort << "> failed";
 	}
-	request->reply(web::http::status_codes::BadGateway, "Forwarding to host failed");
+	request->reply(web::http::status_codes::BadGateway, Utility::text2json("Forwarding to host failed"));
 	return true;
 }

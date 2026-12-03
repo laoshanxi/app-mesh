@@ -28,6 +28,7 @@ public class AppMeshClientTCP extends AppMeshClient {
     /** Agent REST listener port; a forwarded SSE side channel relays through it. */
     private static final int DEFAULT_AGENT_PORT = 6060;
     private final String host;
+    private final int port;
     private final int restPort;
     private final int agentPort;
     private final TCPTransport tcpTransport;
@@ -76,6 +77,7 @@ public class AppMeshClientTCP extends AppMeshClient {
         super(builder);
         Objects.requireNonNull(host, "host");
         this.host = host;
+        this.port = port;
         this.restPort = restPort;
         this.agentPort = agentPort;
         this.tcpTransport = new TCPTransport(host, port, getSSLSocketFactory());
@@ -225,6 +227,94 @@ public class AppMeshClientTCP extends AppMeshClient {
         return connection;
     }
 
+    private RequestMessage buildRequestMessage(String method, String path, Object body, Map<String, String> headers,
+            Map<String, String> params, String tokenOverride) throws IOException {
+        RequestMessage req = new RequestMessage();
+        req.uuid = java.util.UUID.randomUUID().toString();
+        req.httpMethod = method;
+        req.requestUri = path;
+        try {
+            req.clientAddr = java.net.InetAddress.getLocalHost().getHostName();
+        } catch (Exception e) {
+            req.clientAddr = java.net.InetAddress.getLoopbackAddress().getHostAddress();
+        }
+        req.headers = new java.util.HashMap<>();
+        req.headers.putAll(super.getCommonHeaders());
+        if (tokenOverride != null) {
+            req.headers.put(AUTHORIZATION_HEADER, BEARER_PREFIX + tokenOverride);
+        }
+        if (headers != null) {
+            req.headers.putAll(headers);
+        }
+        if (params != null) {
+            req.query = params;
+        }
+        if (body != null) {
+            if (body instanceof byte[])
+                req.body = (byte[]) body;
+            else
+                req.body = body.toString().getBytes(StandardCharsets.UTF_8);
+        }
+        applyRequestSignature(req.headers, req.httpMethod, req.requestUri, req.query, req.body);
+        return req;
+    }
+
+    private HttpURLConnection sendSyncOnTransport(TCPTransport transport, String method, String path, Object body,
+            Map<String, String> headers, Map<String, String> params, String tokenOverride) throws IOException {
+        try {
+            if (!transport.connected()) {
+                transport.connect();
+            }
+            RequestMessage req = buildRequestMessage(method, path, body, headers, params, tokenOverride);
+            byte[] data = req.serialize();
+            ResponseMessage resp;
+            synchronized (transport) {
+                transport.sendMessage(data);
+                while (true) {
+                    byte[] respBuf = transport.receiveMessage();
+                    if (respBuf == null || respBuf.length == 0) {
+                        transport.close();
+                        throw new IOException("EOF from transport");
+                    }
+                    resp = ResponseMessage.deserialize(respBuf);
+                    if (MessageDemuxer.EVENT_URI.equals(resp.requestUri)) {
+                        continue;
+                    }
+                    break;
+                }
+            }
+            if (!req.uuid.equals(resp.uuid)) {
+                throw new IOException("Response UUID mismatch: expected " + req.uuid + ", got " + resp.uuid);
+            }
+            URL fake = new java.net.URI("http", null, "appmesh.local", -1, path, null, null).toURL();
+            return new TransportHttpURLConnection(fake, resp);
+        } catch (IOException e) {
+            throw e;
+        } catch (Exception e) {
+            throw new IOException("TCP transport error", e);
+        }
+    }
+
+    private HttpURLConnection requestOnTransport(TCPTransport transport, String method, String path, Object body,
+            Map<String, String> headers, Map<String, String> params) throws IOException {
+        TokenProvider provider = callerManagesAuth(headers) ? null : getTokenProvider();
+        String sentToken = provider == null ? null : provider.getAccessToken();
+        HttpURLConnection connection = sendSyncOnTransport(transport, method, path, body, headers, params, sentToken);
+        if (provider == null || !provider.canRefresh()
+                || connection.getResponseCode() != HttpURLConnection.HTTP_UNAUTHORIZED) {
+            return connection;
+        }
+        String newToken = provider.refreshAccessToken(sentToken);
+        if (newToken == null || newToken.trim().isEmpty()) {
+            throw new IOException("TokenProvider returned an invalid access token");
+        }
+        connection = sendSyncOnTransport(transport, method, path, body, headers, params, newToken);
+        if (connection.getResponseCode() == HttpURLConnection.HTTP_UNAUTHORIZED) {
+            throw new IOException("TokenProvider failed to replace a rejected access token: HTTP 401");
+        }
+        return connection;
+    }
+
     protected HttpURLConnection doRequest(String method, String path, Object body, Map<String, String> headers,
             Map<String, String> params, String tokenOverride) throws IOException {
         try {
@@ -238,41 +328,7 @@ public class AppMeshClientTCP extends AppMeshClient {
                 tcpTransport.setReadTimeout(0);
             }
 
-            RequestMessage req = new RequestMessage();
-            req.uuid = java.util.UUID.randomUUID().toString();
-            req.httpMethod = method;
-            req.requestUri = path;
-            try {
-                req.clientAddr = java.net.InetAddress.getLocalHost().getHostName();
-            } catch (Exception e) {
-                // No DNS / container environments may fail or block here; fall back to loopback
-                req.clientAddr = java.net.InetAddress.getLoopbackAddress().getHostAddress();
-            }
-            // Merge common headers from parent
-            req.headers = new java.util.HashMap<>();
-            req.headers.putAll(super.getCommonHeaders());
-            if (tokenOverride != null) {
-                req.headers.put(AUTHORIZATION_HEADER, BEARER_PREFIX + tokenOverride);
-            }
-            if (headers != null) {
-                req.headers.putAll(headers);
-            }
-            if (params != null) {
-                req.query = params;
-            }
-            if (body != null) {
-                if (body instanceof byte[])
-                    req.body = (byte[]) body;
-                else
-                    req.body = body.toString().getBytes(StandardCharsets.UTF_8);
-            }
-
-            // Request signature (opt-in): the frame carries the four headers; the body
-            // hash covers the exact frame body (the streamed file endpoints sign the
-            // empty-string hash). Signed exactly as framed: method and URI as sent,
-            // query map values as decoded on the daemon side.
-            applyRequestSignature(req.headers, req.httpMethod, req.requestUri, req.query, req.body);
-
+            RequestMessage req = buildRequestMessage(method, path, body, headers, params, tokenOverride);
             byte[] data = req.serialize();
 
             ResponseMessage resp;
@@ -330,22 +386,9 @@ public class AppMeshClientTCP extends AppMeshClient {
         }
     }
 
-    /**
-     * Reject TCP file transfers while the event demuxer owns the read side: the demuxer
-     * read loop would steal the raw (non-msgpack) chunk frames and corrupt the transfer
-     * (mirrors the Python SDK).
-     */
-    private void ensureNoActiveDemuxer() throws IOException {
-        ensureNoActiveDemuxer(demuxer);
-    }
-
-    // Visible for tests in the same package.
-    static void ensureNoActiveDemuxer(MessageDemuxer demuxer) throws IOException {
-        if (demuxer != null && demuxer.isRunning()) {
-            throw new IOException(
-                    "file transfer is not supported while an event subscription is active over the same TCP connection; "
-                            + "use a separate client instance");
-        }
+    private boolean hasActiveDemuxer() {
+        MessageDemuxer d = this.demuxer;
+        return d != null && d.isRunning();
     }
 
     /**
@@ -356,39 +399,46 @@ public class AppMeshClientTCP extends AppMeshClient {
      */
     @Override
     public boolean downloadFile(String filePath, String localFile, boolean applyFileAttributes) throws IOException {
-        ensureNoActiveDemuxer();
         Map<String, String> headers = new HashMap<>();
         headers.put(X_FILE_PATH_HEADER, encodeURIComponent(filePath));
         headers.put(X_RECV_FILE_SOCKET_HEADER, "true");
 
-        // Initiate the request
-        HttpURLConnection conn = request("GET", "/appmesh/file/download", null, headers, null);
-        if (conn.getHeaderField(X_RECV_FILE_SOCKET_HEADER) == null) {
-            throw new IOException("Server did not respond with socket transfer option");
-        }
-
-        // Check for success status before proceeding
-        if (conn.getResponseCode() != HttpURLConnection.HTTP_OK) {
-            throw new IOException("Download failed: " + conn.getResponseCode());
-        }
-
-        // In TCP mode, subsequent messages on the socket are the file chunks
-        try (OutputStream outputStream = new FileOutputStream(localFile)) {
-            while (true) {
-                byte[] chunk = tcpTransport.receiveMessage();
-                if (chunk == null || chunk.length == 0) {
-                    break;
-                }
-                outputStream.write(chunk);
+        TCPTransport ephemeral = hasActiveDemuxer() ? new TCPTransport(host, port, getSSLSocketFactory()) : null;
+        try {
+            TCPTransport dataTransport = ephemeral != null ? ephemeral : tcpTransport;
+            HttpURLConnection conn = ephemeral != null
+                    ? requestOnTransport(ephemeral, "GET", "/appmesh/file/download", null, headers, null)
+                    : request("GET", "/appmesh/file/download", null, headers, null);
+            if (conn.getResponseCode() != HttpURLConnection.HTTP_OK) {
+                throw new IOException("Download failed: " + conn.getResponseCode() + " "
+                        + Utils.readErrorResponse(conn));
             }
-        } catch (Exception e) {
-            throw new IOException("Failed to receive file chunks over TCP", e);
-        }
+            if (conn.getHeaderField(X_RECV_FILE_SOCKET_HEADER) == null) {
+                throw new IOException("Server did not respond with socket transfer option");
+            }
 
-        if (applyFileAttributes) {
-            Utils.applyFileAttributes(localFile, conn);
+            // In TCP mode, subsequent messages on the socket are the file chunks
+            try (OutputStream outputStream = new FileOutputStream(localFile)) {
+                while (true) {
+                    byte[] chunk = dataTransport.receiveMessage();
+                    if (chunk == null || chunk.length == 0) {
+                        break;
+                    }
+                    outputStream.write(chunk);
+                }
+            } catch (Exception e) {
+                throw new IOException("Failed to receive file chunks over TCP", e);
+            }
+
+            if (applyFileAttributes) {
+                Utils.applyFileAttributes(localFile, conn);
+            }
+            return true;
+        } finally {
+            if (ephemeral != null) {
+                ephemeral.close();
+            }
         }
-        return true;
     }
 
     /**
@@ -421,7 +471,6 @@ public class AppMeshClientTCP extends AppMeshClient {
     @Override
     public boolean uploadFile(File localFile, String remoteFile, boolean preservePermissions,
             boolean overwrite) throws IOException {
-        ensureNoActiveDemuxer();
         File file = localFile;
         Path localPath = file.toPath();
         if (!Files.exists(localPath)) {
@@ -432,6 +481,7 @@ public class AppMeshClientTCP extends AppMeshClient {
         headers.put(X_FILE_PATH_HEADER, encodeURIComponent(remoteFile));
         headers.put("Content-Type", "application/octet-stream");
         headers.put(X_SEND_FILE_SOCKET_HEADER, "true");
+        headers.put("X-File-Upload-Ack", "true");
         if (overwrite) {
             headers.put(X_FILE_OVERWRITE_HEADER, "true");
         }
@@ -440,32 +490,55 @@ public class AppMeshClientTCP extends AppMeshClient {
             headers.putAll(Utils.getFileAttributes(file));
         }
 
-        // Initiate upload request
-        HttpURLConnection conn = request("POST", "/appmesh/file/upload", null, headers, null);
+        TCPTransport ephemeral = hasActiveDemuxer() ? new TCPTransport(host, port, getSSLSocketFactory()) : null;
+        try {
+            TCPTransport dataTransport = ephemeral != null ? ephemeral : tcpTransport;
+            HttpURLConnection conn = ephemeral != null
+                    ? requestOnTransport(ephemeral, "POST", "/appmesh/file/upload", null, headers, null)
+                    : request("POST", "/appmesh/file/upload", null, headers, null);
 
-        if (conn.getResponseCode() != HttpURLConnection.HTTP_OK) {
-            throw new IOException("Upload init failed: " + conn.getResponseCode());
-        }
-        if (conn.getHeaderField(X_SEND_FILE_SOCKET_HEADER) == null) {
-            throw new IOException("Server did not respond with socket transfer option");
-        }
-
-        // Send file chunks
-        try (FileInputStream inputStream = new FileInputStream(file)) {
-            byte[] buffer = new byte[TCP_BLOCK_SIZE];
-            int bytesRead;
-            while ((bytesRead = inputStream.read(buffer)) != -1) {
-                // If we read less than the buffer, copy it to a correctly sized array
-                byte[] chunk = (bytesRead == buffer.length) ? buffer : Arrays.copyOf(buffer, bytesRead);
-                tcpTransport.sendMessage(chunk);
+            if (conn.getResponseCode() != HttpURLConnection.HTTP_OK) {
+                throw new IOException("Upload init failed: " + conn.getResponseCode() + " "
+                        + Utils.readErrorResponse(conn));
             }
-            // Send EOF signal (empty byte array)
-            tcpTransport.sendMessage(null);
-        } catch (Exception e) {
-            throw new IOException("Failed to send file chunks over TCP", e);
-        }
+            if (conn.getHeaderField(X_SEND_FILE_SOCKET_HEADER) == null) {
+                throw new IOException("Server did not respond with socket transfer option");
+            }
 
-        return true;
+            // Send file chunks
+            try (FileInputStream inputStream = new FileInputStream(file)) {
+                byte[] buffer = new byte[TCP_BLOCK_SIZE];
+                int bytesRead;
+                while ((bytesRead = inputStream.read(buffer)) != -1) {
+                    // If we read less than the buffer, copy it to a correctly sized array
+                    byte[] chunk = (bytesRead == buffer.length) ? buffer : Arrays.copyOf(buffer, bytesRead);
+                    dataTransport.sendMessage(chunk);
+                }
+                // Send EOF signal (empty byte array)
+                dataTransport.sendMessage(null);
+            } catch (Exception e) {
+                throw new IOException("Failed to send file chunks over TCP", e);
+            }
+
+            if ("true".equalsIgnoreCase(conn.getHeaderField("X-File-Upload-Ack"))) {
+                byte[] ackBuf = dataTransport.receiveMessage();
+                if (ackBuf == null) {
+                    throw new IOException("Upload commit acknowledgment failed: connection closed");
+                }
+                ResponseMessage ack = ResponseMessage.deserialize(ackBuf);
+                if (ack.httpStatus != HttpURLConnection.HTTP_OK) {
+                    String ackBody = ack.body != null ? new String(ack.body, StandardCharsets.UTF_8) : "";
+                    throw new IOException("Upload commit failed: HTTP " + ack.httpStatus
+                            + (ackBody.isEmpty() ? "" : ": " + ackBody));
+                }
+            }
+
+            return true;
+        } finally {
+            if (ephemeral != null) {
+                ephemeral.close();
+            }
+        }
     }
 
     /**

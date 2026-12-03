@@ -20,6 +20,15 @@ namespace
 	constexpr std::size_t SEND_BUFFER_HIGH_WATER = tcpframe::MAX_FRAME_BODY_SIZE + 1024 * 1024;
 	// Keep TCP ids disjoint from the WebSocket id space.
 	constexpr uint64_t TCP_CONNECTION_ID_FLAG = 1ULL << 63;
+
+	void sendFramed(const trantor::TcpConnectionPtr &conn, const std::string &payload)
+	{
+		if (!conn || !conn->connected())
+			return;
+		trantor::MsgBuffer frame;
+		tcpframe::appendFrame(frame, payload.data(), payload.size());
+		conn->send(std::move(frame));
+	}
 }
 
 TcpAdaptor::~TcpAdaptor() = default;
@@ -253,9 +262,7 @@ void TcpAdaptor::dispatch(const trantor::TcpConnectionPtr &conn, const std::shar
 					// send() is thread-safe; header and body share one buffer.
 					if (!conn || !conn->connected())
 						return;
-					trantor::MsgBuffer frame;
-					tcpframe::appendFrame(frame, data.data(), data.size());
-					conn->send(std::move(frame));
+					sendFramed(conn, data);
 					// An armed socket download streams after this frame.
 					std::lock_guard lock(session->fileTransfer.transfer_mutex());
 					session->fileTransfer.startDownload(conn,
@@ -287,10 +294,16 @@ void TcpAdaptor::dispatch(const trantor::TcpConnectionPtr &conn, const std::shar
 		// Socket file transfer: inspect the reply headers (and possibly amend the
 		// response) before it is serialized, arming upload/download state.
 		replyCtx->setResponseObserver(
-			[session](Response &resp)
+			[weakConn = std::weak_ptr<trantor::TcpConnection>(conn), session](Response &resp)
 			{
 				std::lock_guard lock(session->fileTransfer.transfer_mutex());
-				session->fileTransfer.prepareTransfer(resp, static_cast<int>(session->numericId & ~TCP_CONNECTION_ID_FLAG));
+				session->fileTransfer.prepareTransfer(
+					resp, static_cast<int>(session->numericId & ~TCP_CONNECTION_ID_FLAG),
+					[weakConn](const std::string &payload)
+					{
+						if (auto c = weakConn.lock())
+							sendFramed(c, payload);
+					});
 			});
 
 		WORKER::instance()->queueWsRequest(std::move(data), std::move(replyCtx));

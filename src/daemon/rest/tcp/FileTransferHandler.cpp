@@ -1,6 +1,8 @@
 // src/daemon/rest/tcp/FileTransferHandler.cpp
 #include "FileTransferHandler.h"
 
+#include <utility>
+
 #include "../../../common/StreamLogger.h"
 #include "../../../common/Utility.h"
 #include "../../../common/json.h"
@@ -8,8 +10,19 @@
 #include "../Data.h"
 #include "FrameCodec.h"
 
+namespace
+{
+	constexpr auto HTTP_HEADER_KEY_X_File_Upload_Ack = "X-File-Upload-Ack";
+}
+
 bool FileTransferHandler::onFrameReceived(const std::string &data, int clientId)
 {
+	if (m_uploadDraining)
+	{
+		if (data.empty())
+			m_uploadDraining = false;
+		return true;
+	}
 	if (m_pendingUpload)
 	{
 		recvNextUploadChunk(data, clientId);
@@ -18,14 +31,14 @@ bool FileTransferHandler::onFrameReceived(const std::string &data, int clientId)
 	return false;
 }
 
-void FileTransferHandler::prepareTransfer(Response &resp, int clientId)
+void FileTransferHandler::prepareTransfer(Response &resp, int clientId, FrameSender ackSender)
 {
 	const static char fname[] = "FileTransferHandler::prepareTransfer() ";
 
 	// One transfer per connection: the wire protocol consumes raw frames after
 	// an arm, so a second arm while one is pending would cross-wire the state.
 	// Refuse it; the existing transfer continues undisturbed.
-	if (m_pendingUpload || m_pendingDownload)
+	if (m_pendingUpload || m_uploadDraining || m_pendingDownload)
 	{
 		auto msg = JSON::dump(Utility::text2json("A file transfer is already active on this connection"));
 		resp.http_status = web::http::status_codes::Conflict;
@@ -42,6 +55,15 @@ void FileTransferHandler::prepareTransfer(Response &resp, int clientId)
 	{
 		// Defense-in-depth: re-validate using shared validation (RestHandler already validated)
 		const auto fileName = Utility::decode64(resp.headers.find(HTTP_HEADER_KEY_X_Send_File_Socket)->second);
+		if (!FileUploadInfo::isPathLengthValid(fileName))
+		{
+			auto msg = JSON::dump(Utility::text2json("File path or filename is too long"));
+			resp.http_status = web::http::status_codes::BadRequest;
+			resp.body = std::vector<std::uint8_t>(msg.begin(), msg.end());
+			resp.headers.erase(HTTP_HEADER_KEY_X_Send_File_Socket);
+			LOG_ERR << fname << "File path too long in upload | ClientID=" << clientId << " | FilePath=" << fileName;
+			return;
+		}
 		if (!Utility::validateFilePath(fileName, Configuration::instance()->getFileAllowedBaseDir()))
 		{
 			auto msg = JSON::dump(Utility::text2json("File path is not allowed"));
@@ -62,9 +84,17 @@ void FileTransferHandler::prepareTransfer(Response &resp, int clientId)
 			return;
 		}
 
-		// Temp file lives in the destination's directory (unique suffix) so the
-		// commit stays on the same filesystem and never leaves a partial file.
-		const auto tempName = fileName + "." + Utility::shortID() + ".part";
+		// Temp file lives in the destination's directory so the commit stays on the same filesystem.
+		const auto tempName = FileUploadInfo::makeTempPath(fileName);
+		if (!FileUploadInfo::isPathLengthValid(tempName))
+		{
+			auto msg = JSON::dump(Utility::text2json("File path or filename is too long"));
+			resp.http_status = web::http::status_codes::BadRequest;
+			resp.body = std::vector<std::uint8_t>(msg.begin(), msg.end());
+			resp.headers.erase(HTTP_HEADER_KEY_X_Send_File_Socket);
+			LOG_ERR << fname << "Temp upload path too long | ClientID=" << clientId << " | FilePath=" << fileName;
+			return;
+		}
 		const auto overwrite = resp.file_upload_request_headers.count(HTTP_HEADER_KEY_file_overwrite) != 0 &&
 							   resp.file_upload_request_headers.find(HTTP_HEADER_KEY_file_overwrite)->second == "true";
 		auto uploadInfo = std::make_unique<FileUploadInfo>(fileName, tempName, resp.file_upload_request_headers, overwrite,
@@ -88,6 +118,10 @@ void FileTransferHandler::prepareTransfer(Response &resp, int clientId)
 			return;
 		}
 		m_pendingUpload = std::move(uploadInfo);
+		m_uploadDraining = false;
+		m_uploadAck = resp.file_upload_request_headers.get(HTTP_HEADER_KEY_X_File_Upload_Ack) == "true";
+		m_uploadUuid = m_uploadAck ? resp.uuid : std::string();
+		m_uploadAckSender = m_uploadAck ? std::move(ackSender) : nullptr;
 		LOG_INF << fname << "Upload file transfer initiated | ClientID=" << clientId << " | FilePath=" << fileName;
 	}
 
@@ -96,6 +130,15 @@ void FileTransferHandler::prepareTransfer(Response &resp, int clientId)
 			 !resp.body.empty() && resp.headers.count(HTTP_HEADER_KEY_X_Recv_File_Socket))
 	{
 		const auto fileName = Utility::decode64(resp.headers.find(HTTP_HEADER_KEY_X_Recv_File_Socket)->second);
+		if (!FileUploadInfo::isPathLengthValid(fileName))
+		{
+			auto msg = JSON::dump(Utility::text2json("File path or filename is too long"));
+			resp.http_status = web::http::status_codes::BadRequest;
+			resp.body = std::vector<std::uint8_t>(msg.begin(), msg.end());
+			resp.headers.erase(HTTP_HEADER_KEY_X_Recv_File_Socket);
+			LOG_ERR << fname << "File path too long in download | ClientID=" << clientId << " | FilePath=" << fileName;
+			return;
+		}
 		if (!Utility::validateFilePath(fileName, Configuration::instance()->getFileAllowedBaseDir()))
 		{
 			auto msg = JSON::dump(Utility::text2json("File path is not allowed"));
@@ -179,6 +222,25 @@ void FileTransferHandler::startDownload(const trantor::TcpConnectionPtr &conn, i
 	LOG_INF << fname << "Download stream armed | ClientID=" << clientId;
 }
 
+void FileTransferHandler::sendUploadAck(web::http::status_code status, const std::string &reason)
+{
+	if (!m_uploadAck || !m_uploadAckSender)
+		return;
+	m_uploadAck = false;
+	auto sender = std::exchange(m_uploadAckSender, nullptr);
+	const auto uuid = std::exchange(m_uploadUuid, {});
+
+	Response ack;
+	ack.uuid = uuid;
+	ack.request_uri = REST_PATH_UPLOAD;
+	ack.http_status = status;
+	ack.body_msg_type = web::http::mime_types::application_json;
+	ack.headers[web::http::header_names::content_type] = web::http::mime_types::application_json;
+	const auto msg = JSON::dump(Utility::text2json(reason));
+	ack.body.assign(msg.begin(), msg.end());
+	sender(ack.serialize());
+}
+
 void FileTransferHandler::recvNextUploadChunk(const std::string &data, int clientId)
 {
 	const static char fname[] = "FileTransferHandler::recvNextUploadChunk() ";
@@ -188,11 +250,13 @@ void FileTransferHandler::recvNextUploadChunk(const std::string &data, int clien
 
 	if (!data.empty())
 	{
-		if (m_pendingUpload->m_bytesWritten + data.size() > MAX_UPLOAD_SIZE)
+		if (data.size() > MAX_UPLOAD_SIZE - m_pendingUpload->m_bytesWritten)
 		{
 			LOG_ERR << fname << "Upload exceeds size limit | ClientID=" << clientId
 					<< " | FilePath=" << m_pendingUpload->m_filePath;
-			m_pendingUpload.reset(); // same as a write error: temp file is dropped, nothing is committed
+			m_pendingUpload.reset();
+			m_uploadDraining = true;
+			sendUploadAck(web::http::status_codes::RequestEntityTooLarge, "Upload exceeds size limit");
 			return;
 		}
 		m_pendingUpload->m_bytesWritten += data.size();
@@ -201,29 +265,34 @@ void FileTransferHandler::recvNextUploadChunk(const std::string &data, int clien
 		{
 			LOG_ERR << fname << "File write operation failed during upload | ClientID=" << clientId
 					<< " | FilePath=" << m_pendingUpload->m_filePath;
-			m_pendingUpload.reset(); // FileUploadInfo dtor closes and removes the partial temp file
+			m_pendingUpload.reset();
+			m_uploadDraining = true;
+			sendUploadAck(web::http::status_codes::InternalError, "File write error");
 		}
 	}
 	else
 	{
-		// EOF: commit without replacing. A concurrent upload that won the destination
-		// keeps its file; the client's precheck already answered OK, so this side only logs.
 		const auto dst = m_pendingUpload->m_filePath;
 		const auto result = m_pendingUpload->commit();
 		if (result == FileUploadInfo::CommitResult::Committed)
 		{
 			Utility::applyFilePermission(dst, m_pendingUpload->m_requestHeaders, m_pendingUpload->fd());
 			LOG_INF << fname << "File upload completed successfully | ClientID=" << clientId << " | Destination=" << dst;
+			m_pendingUpload.reset();
+			sendUploadAck(web::http::status_codes::OK, "Success");
 		}
 		else if (result == FileUploadInfo::CommitResult::AlreadyExists)
 		{
 			LOG_WAR << fname << "Concurrent upload already created the destination | ClientID=" << clientId
 					<< " | Destination=" << dst;
+			m_pendingUpload.reset();
+			sendUploadAck(web::http::status_codes::Conflict, "File already exists");
 		}
 		else
 		{
 			LOG_ERR << fname << "Failed to commit uploaded file | ClientID=" << clientId << " | Destination=" << dst;
+			m_pendingUpload.reset();
+			sendUploadAck(web::http::status_codes::InternalError, "Failed to commit uploaded file");
 		}
-		m_pendingUpload.reset();
 	}
 }

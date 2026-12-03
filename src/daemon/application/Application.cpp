@@ -241,6 +241,7 @@ void Application::health(bool newHealth)
 		payload["previous_health"] = oldHealth ? 0 : 1;
 		EventDispatcher::instance()->dispatch(m_name, AppEventType::HEALTH_CHANGE, payload);
 	}
+	syncStateMetrics();
 }
 
 pid_t Application::getpid() const { return m_runtime->load().pid; }
@@ -1522,6 +1523,7 @@ void Application::enable()
 	statusPayload["enabled"] = true;
 	statusPayload["previous_enabled"] = false;
 	EventDispatcher::instance()->dispatch(m_name, AppEventType::STATUS_CHANGE, statusPayload);
+	syncStateMetrics();
 }
 
 void Application::disable()
@@ -1545,6 +1547,7 @@ void Application::disable()
 	statusPayload["enabled"] = false;
 	statusPayload["previous_enabled"] = true;
 	EventDispatcher::instance()->dispatch(m_name, AppEventType::STATUS_CHANGE, statusPayload);
+	syncStateMetrics();
 
 	// Callers stop the runs: disableApp stops outside the mutation lock, destroy() stops itself.
 }
@@ -2256,45 +2259,48 @@ void Application::unsubscribeRunCompletion(RunCompletionSubscription subscriptio
 
 void Application::initMetrics()
 {
-	const auto metrics = m_metrics;
-	std::lock_guard guard(metrics->mutex);
-	if (metrics->startCount)
-		return;
-	resetMetricHandles(*metrics);
-	metrics->owner = this;
-
-	if (Configuration::instance()->prometheusEnabled())
 	{
-		// One-off names are unbounded; do not create Prometheus series for them.
-		if (!isManaged())
+		const auto metrics = m_metrics;
+		std::lock_guard guard(metrics->mutex);
+		if (metrics->startCount)
 			return;
-		const std::map<std::string, std::string> labels = {{"application", getName()}};
-		metrics->startCount =
-			RESTHANDLER::instance()->createPromCounter(PROM_METRIC_NAME_appmesh_application_process_starts_total,
-													   PROM_METRIC_HELP_appmesh_application_process_starts_total, labels);
-		metrics->startCount->metric().Increment(static_cast<double>(metrics->starts));
-		// TODO: Add exit outcomes only when the lifecycle exposes one simple completion point.
-		metrics->collectionError = RESTHANDLER::instance()->createPromCounter(
-			PROM_METRIC_NAME_appmesh_application_metrics_collection_errors_total,
-			PROM_METRIC_HELP_appmesh_application_metrics_collection_errors_total, labels);
-		metrics->appPid = RESTHANDLER::instance()->createPromGauge(PROM_METRIC_NAME_appmesh_application_process_id,
-																   PROM_METRIC_HELP_appmesh_application_process_id, labels);
-		metrics->memory = RESTHANDLER::instance()->createPromGauge(
-			PROM_METRIC_NAME_appmesh_application_process_resident_memory_bytes,
-			PROM_METRIC_HELP_appmesh_application_process_resident_memory_bytes, labels);
-		metrics->cpu =
-			RESTHANDLER::instance()->createPromGauge(PROM_METRIC_NAME_appmesh_application_process_cpu_usage_cores,
-													 PROM_METRIC_HELP_appmesh_application_process_cpu_usage_cores, labels);
-		metrics->fileDesc =
-			RESTHANDLER::instance()->createPromGauge(PROM_METRIC_NAME_appmesh_application_process_open_fds,
-													 PROM_METRIC_HELP_appmesh_application_process_open_fds, labels);
-		metrics->enabled = RESTHANDLER::instance()->createPromGauge(PROM_METRIC_NAME_appmesh_application_enabled,
-																	PROM_METRIC_HELP_appmesh_application_enabled, labels);
-		metrics->running = RESTHANDLER::instance()->createPromGauge(PROM_METRIC_NAME_appmesh_application_running,
-																	PROM_METRIC_HELP_appmesh_application_running, labels);
-		metrics->healthy = RESTHANDLER::instance()->createPromGauge(PROM_METRIC_NAME_appmesh_application_healthy,
-																	PROM_METRIC_HELP_appmesh_application_healthy, labels);
+		resetMetricHandles(*metrics);
+		metrics->owner = this;
+
+		if (Configuration::instance()->prometheusEnabled())
+		{
+			// One-off names are unbounded; do not create Prometheus series for them.
+			if (!isManaged())
+				return;
+			const std::map<std::string, std::string> labels = {{"application", getName()}};
+			metrics->startCount =
+				RESTHANDLER::instance()->createPromCounter(PROM_METRIC_NAME_appmesh_application_process_starts_total,
+														   PROM_METRIC_HELP_appmesh_application_process_starts_total, labels);
+			metrics->startCount->metric().Increment(static_cast<double>(metrics->starts));
+			// TODO: Add exit outcomes only when the lifecycle exposes one simple completion point.
+			metrics->collectionError = RESTHANDLER::instance()->createPromCounter(
+				PROM_METRIC_NAME_appmesh_application_metrics_collection_errors_total,
+				PROM_METRIC_HELP_appmesh_application_metrics_collection_errors_total, labels);
+			metrics->appPid = RESTHANDLER::instance()->createPromGauge(PROM_METRIC_NAME_appmesh_application_process_id,
+																	   PROM_METRIC_HELP_appmesh_application_process_id, labels);
+			metrics->memory = RESTHANDLER::instance()->createPromGauge(
+				PROM_METRIC_NAME_appmesh_application_process_resident_memory_bytes,
+				PROM_METRIC_HELP_appmesh_application_process_resident_memory_bytes, labels);
+			metrics->cpu =
+				RESTHANDLER::instance()->createPromGauge(PROM_METRIC_NAME_appmesh_application_process_cpu_usage_cores,
+														 PROM_METRIC_HELP_appmesh_application_process_cpu_usage_cores, labels);
+			metrics->fileDesc =
+				RESTHANDLER::instance()->createPromGauge(PROM_METRIC_NAME_appmesh_application_process_open_fds,
+														 PROM_METRIC_HELP_appmesh_application_process_open_fds, labels);
+			metrics->enabled = RESTHANDLER::instance()->createPromGauge(PROM_METRIC_NAME_appmesh_application_enabled,
+																		PROM_METRIC_HELP_appmesh_application_enabled, labels);
+			metrics->running = RESTHANDLER::instance()->createPromGauge(PROM_METRIC_NAME_appmesh_application_running,
+																		PROM_METRIC_HELP_appmesh_application_running, labels);
+			metrics->healthy = RESTHANDLER::instance()->createPromGauge(PROM_METRIC_NAME_appmesh_application_healthy,
+																		PROM_METRIC_HELP_appmesh_application_healthy, labels);
+		}
 	}
+	syncStateMetrics();
 }
 
 void Application::initMetrics(std::shared_ptr<Application> fromApp)
@@ -2312,10 +2318,32 @@ void Application::initMetrics(std::shared_ptr<Application> fromApp)
 		return;
 	}
 
-	const auto inherited = fromApp->m_metrics;
-	std::lock_guard guard(inherited->mutex);
-	inherited->owner = this;
-	m_metrics = inherited;
+	{
+		const auto inherited = fromApp->m_metrics;
+		std::lock_guard guard(inherited->mutex);
+		inherited->owner = this;
+		m_metrics = inherited;
+	}
+	syncStateMetrics();
+}
+
+void Application::syncStateMetrics()
+{
+	const auto metrics = m_metrics;
+	std::lock_guard guard(metrics->mutex);
+	if (metrics->owner != this)
+		return;
+	const auto run = m_runtime->load();
+	const bool processRunning = run.pid != INVALID_PID &&
+								(run.phase == Runtime::Run::Phase::Running || run.phase == Runtime::Run::Phase::StopRequested);
+	if (metrics->appPid)
+		metrics->appPid->metric().Set(processRunning ? run.pid : 0);
+	if (metrics->enabled)
+		metrics->enabled->metric().Set(getStatus() == STATUS::ENABLED ? 1 : 0);
+	if (metrics->running)
+		metrics->running->metric().Set(processRunning ? 1 : 0);
+	if (metrics->healthy)
+		metrics->healthy->metric().Set(processRunning && health() == 0 ? 1 : 0);
 }
 
 void Application::clearMetrics()

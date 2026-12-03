@@ -94,6 +94,25 @@ class TransportClientMixin:
         Returns:
             Simulated HTTP response.
         """
+        return self._request_on_transport(
+            method,
+            path,
+            query=query,
+            header=header,
+            body=body,
+            raise_on_fail=raise_on_fail,
+        )
+
+    def _request_on_transport(
+        self,
+        method: AppMeshClient._Method,
+        path: str,
+        query: Optional[dict] = None,
+        header: Optional[dict] = None,
+        body=None,
+        raise_on_fail: bool = True,
+        transport=None,
+    ) -> requests.Response:
         body_bytes = self._convert_bytes(body)
         caller_manages_auth = bool(
             header and any(key.lower() == self._HTTP_HEADER_KEY_AUTH.lower() for key in header)
@@ -104,9 +123,10 @@ class TransportClientMixin:
         # signed request only refreshes when the server pins the blame on the
         # bearer (see AppMeshClient._should_retry_unauthorized).
         signing = self._request_signature_enabled()
+        use_demuxer = transport is None
 
         for attempt in range(2):
-            transport = self._transport
+            active_transport = self._transport if transport is None else transport
 
             token = None
             if provider is not None:
@@ -122,11 +142,11 @@ class TransportClientMixin:
                 if authorization and authorization.lower().startswith("bearer "):
                     token = authorization[7:].strip()
 
-            set_handshake_token = getattr(transport, "set_bearer_token", None)
+            set_handshake_token = getattr(active_transport, "set_bearer_token", None)
             if set_handshake_token:
                 set_handshake_token(token)
-            if not transport.connected():
-                transport.connect()
+            if not active_transport.connected():
+                active_transport.connect()
 
             # Prepare request message (ensure no fields are assigned None!)
             appmesh_request = RequestMessage()
@@ -182,17 +202,17 @@ class TransportClientMixin:
                 )
 
             data = appmesh_request.serialize()
-            if self._demuxer and self._demuxer._running:
+            if use_demuxer and self._demuxer and self._demuxer._running:
                 # Demuxer is active — route through it to avoid concurrent socket reads.
                 appmesh_resp = self._demuxer.send_and_receive(appmesh_request.uuid, data)
                 if not appmesh_resp:
-                    transport.close()
+                    active_transport.close()
                     raise AppMeshConnectionError(f"{self._transport_name} connection lost while waiting for response")
             else:
-                transport.send_message(data)
-                resp_data = transport.receive_message()
+                active_transport.send_message(data)
+                resp_data = active_transport.receive_message()
                 if not resp_data:  # Covers None and empty bytes
-                    transport.close()
+                    active_transport.close()
                     raise AppMeshConnectionError(f"{self._transport_name} connection broken")
                 appmesh_resp = ResponseMessage.from_bytes(resp_data)
 
@@ -218,7 +238,7 @@ class TransportClientMixin:
 
             if raise_on_fail:
                 response.reason = str(response._content)
-                response.url = f"{str(transport)}/{path.lstrip('/')}"
+                response.url = f"{str(active_transport)}/{path.lstrip('/')}"
                 if response.status_code in (HTTPStatus.UNAUTHORIZED, HTTPStatus.FORBIDDEN):
                     raise AppMeshAuthError(
                         f"HTTP {response.status_code}: {response.reason}",

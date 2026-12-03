@@ -155,6 +155,7 @@ public:
 
 	// Interrupts this request with ExpectationFailed status
 	bool interrupt();
+	void abandon();
 	void id(int id);
 	int id();
 	/// Non-empty only for a parked SSE stream request: the sink marker that

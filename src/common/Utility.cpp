@@ -198,20 +198,78 @@ std::string Utility::strTolower(std::string s) { return boost::to_lower_copy(s, 
 
 std::vector<std::string> Utility::str2argv(const std::string &commandLine)
 {
-	// https://stackoverflow.com/questions/1511797/convert-string-to-argv-in-c
-	// backup: https://stackoverflow.com/questions/1706551/parse-string-into-argv-argc
 #if defined(_WIN32)
 	return boost::program_options::split_winmain(commandLine);
 #else
-	try
+	enum class State
 	{
-		return boost::program_options::split_unix(commandLine);
-	}
-	catch (const boost::escaped_list_error &e)
+		Normal,
+		Single,
+		Double
+	};
+	std::vector<std::string> argv;
+	std::string current;
+	bool inToken = false;
+	State state = State::Normal;
+
+	for (size_t i = 0; i < commandLine.size(); ++i)
 	{
-		// Client input, not a server fault: map to the 400 status.
-		throw std::invalid_argument(e.what());
+		const char c = commandLine[i];
+		if (state == State::Single)
+		{
+			if (c == '\'')
+				state = State::Normal;
+			else
+				current.push_back(c);
+		}
+		else if (state == State::Double)
+		{
+			if (c == '"')
+				state = State::Normal;
+			else if (c == '\\' && i + 1 < commandLine.size() &&
+					 (commandLine[i + 1] == '"' || commandLine[i + 1] == '\\'))
+				current.push_back(commandLine[++i]);
+			else
+				current.push_back(c);
+		}
+		else if (std::isspace(static_cast<unsigned char>(c)))
+		{
+			if (inToken)
+			{
+				argv.push_back(std::move(current));
+				current.clear();
+				inToken = false;
+			}
+		}
+		else if (c == '\'')
+		{
+			inToken = true;
+			state = State::Single;
+		}
+		else if (c == '"')
+		{
+			inToken = true;
+			state = State::Double;
+		}
+		else if (c == '\\')
+		{
+			if (i + 1 >= commandLine.size())
+				throw std::invalid_argument("trailing backslash in command line");
+			inToken = true;
+			current.push_back(commandLine[++i]);
+		}
+		else
+		{
+			inToken = true;
+			current.push_back(c);
+		}
 	}
+
+	if (state != State::Normal)
+		throw std::invalid_argument("unclosed quote in command line");
+	if (inToken)
+		argv.push_back(std::move(current));
+	return argv;
 #endif
 }
 

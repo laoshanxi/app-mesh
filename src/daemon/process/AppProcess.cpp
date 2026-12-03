@@ -149,7 +149,7 @@ namespace
 											nullptr, disposition, FILE_ATTRIBUTE_NORMAL, nullptr);
 		return (handle == INVALID_HANDLE_VALUE) ? INVALID_FD : handle;
 #else
-		return readOnly ? ::open(path, O_RDONLY) : ::open(path, O_CREAT | O_WRONLY | O_TRUNC, 0666);
+		return readOnly ? ::open(path, O_RDONLY) : ::open(path, O_CREAT | O_WRONLY | O_TRUNC | O_APPEND, 0666);
 #endif
 	}
 
@@ -158,7 +158,19 @@ namespace
 	// The daemon spawns without a shell: str2argv strips quotes wherever they
 	// appear and only quote-protected text survives tokenization, so the quotes
 	// must enclose the whole token.
-	std::string quoteArgvToken(const std::string &value) { return "'" + value + "'"; }
+	std::string quoteArgvToken(const std::string &value)
+	{
+		std::string out = "'";
+		for (char c : value)
+		{
+			if (c == '\'')
+				out += "'\\''";
+			else
+				out.push_back(c);
+		}
+		out.push_back('\'');
+		return out;
+	}
 
 	bool isValidEnvName(const std::string &name)
 	{
@@ -283,7 +295,7 @@ void AppProcess::attach(int pid, const std::string &stdoutFile)
 	if (pid != INVALID_PID)
 	{
 		const std::string stdOut = Utility::stringFormat("/proc/%d/fd/1", pid);
-		m_stdoutHandler.reset(::open(stdOut.c_str(), O_RDWR));
+		m_stdoutHandler.reset(::open(stdOut.c_str(), O_RDWR | O_APPEND));
 		if (m_stdoutHandler.valid())
 		{
 			m_stdOutMaxSize = APP_STD_OUT_MAX_FILE_SIZE;
@@ -774,15 +786,25 @@ bool AppProcess::onTimerCheckStdout()
 		{
 			if (st.st_size > m_stdOutMaxSize)
 			{
+				std::lock_guard outGuard(*m_outFileMutex);
 				// Lock a duplicate so the shared handle stays open.
 				const int lockFd = ::dup(m_stdoutHandler.get());
 				if (lockFd >= 0 && ::flock(lockFd, LOCK_EX) != 0)
 					LOG_WAR << fname << "Failed to acquire exclusive lock on stdout file <" << m_stdoutFileName
 							<< ">: " << last_error_msg();
 
-				const auto backupFile = fs::path(m_stdoutFileName + STDOUT_BAK_POSTFIX);
-				fs::copy_file(fs::path(m_stdoutFileName), backupFile, fs::copy_options::overwrite_existing);
-				::ftruncate(m_stdoutHandler.get(), 0);
+				if (!m_stdoutFileName.empty())
+				{
+					std::error_code ec;
+					const auto backupFile = fs::path(m_stdoutFileName + STDOUT_BAK_POSTFIX);
+					fs::copy_file(fs::path(m_stdoutFileName), backupFile, fs::copy_options::overwrite_existing, ec);
+					if (ec)
+						LOG_WAR << fname << "Failed to backup stdout file <" << m_stdoutFileName << ">: " << ec.message();
+				}
+				if (::ftruncate(m_stdoutHandler.get(), 0) != 0)
+					LOG_WAR << fname << "Failed to truncate stdout file <" << m_stdoutFileName
+							<< ">: " << last_error_msg();
+				::lseek(m_stdoutHandler.get(), 0, SEEK_SET);
 				if (lockFd >= 0)
 					::close(lockFd);
 
@@ -795,7 +817,7 @@ bool AppProcess::onTimerCheckStdout()
 			LOG_WAR << fname << "fstat on stdout file <" << m_stdoutFileName
 					<< "> failed, reopening handle: " << last_error_msg();
 			const auto stdOut = Utility::stringFormat("/proc/%d/fd/1", getpid());
-			m_stdoutHandler.reset(::open(stdOut.c_str(), O_RDWR));
+			m_stdoutHandler.reset(::open(stdOut.c_str(), O_RDWR | O_APPEND));
 		}
 #endif
 	}
@@ -1214,8 +1236,9 @@ pid_t AppProcess::startImpl(std::string cmd, std::string user, std::string workD
 #else
 	const native_fd pipeReadForStrategy = pipeReadForDaemon;
 #endif
-	m_stdoutStrategy =
-		StdoutStrategy::create(std::move(appName), pipeReadForStrategy, m_stdoutHandler.get(), m_outFileMutex, m_owner);
+	m_stdoutStrategy = StdoutStrategy::create(std::move(appName), pipeReadForStrategy, m_stdoutHandler.get(), m_outFileMutex,
+											  m_owner, m_stdoutFileName,
+											  m_stdOutMaxSize > 0 ? static_cast<size_t>(m_stdOutMaxSize) : 0);
 	// A pipe strategy exists exactly when both fds were valid; its pump owns
 	// the read fd from construction, so closing it here too would
 	// double-close a recycled fd.

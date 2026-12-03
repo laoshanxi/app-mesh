@@ -108,6 +108,11 @@ services:
   appmesh_ui:
     restart: always
     image: laoshanxi/appmesh-ui
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "1"
     # network_mode re-attaches the UI to the master's namespace, but a master
     # container restart leaves a running UI in an orphaned namespace (443 dead,
     # nothing re-creates it). restart: true makes compose recreate the UI

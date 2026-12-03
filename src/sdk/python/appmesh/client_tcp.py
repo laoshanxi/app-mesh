@@ -2,6 +2,7 @@
 # pylint: disable=line-too-long,broad-exception-raised,broad-exception-caught,import-outside-toplevel,protected-access
 
 # Standard library imports
+from http import HTTPStatus
 import socket
 from pathlib import Path
 from typing import Optional, Tuple, Union
@@ -9,7 +10,8 @@ from urllib import parse
 
 # Local imports
 from .client_http import AppMeshClient
-from .exceptions import AppMeshError
+from .exceptions import AppMeshRequestError
+from .tcp_messages import ResponseMessage
 from .tcp_transport import TCPTransport
 from .token_provider import TokenProvider
 from .transport_mixin import TransportClientMixin
@@ -138,12 +140,17 @@ class AppMeshClientTCP(TransportClientMixin, AppMeshClient):
         except Exception:  # pylint: disable=broad-exception-caught
             pass  # suppress all exceptions
 
-    def _ensure_no_active_demuxer(self) -> None:
-        """Reject TCP file transfers while the event demuxer owns the read side: the demuxer
-        read loop would steal the raw (non-msgpack) chunk frames and corrupt the transfer."""
-        if self._demuxer and self._demuxer._running:
-            raise AppMeshError("file transfer is not supported while an event subscription is active on this client; use a "
-                "separate client instance")
+    def _has_active_demuxer(self) -> bool:
+        return bool(self._demuxer and self._demuxer._running)
+
+    def _new_file_transport(self) -> TCPTransport:
+        # Dedicated connection avoids racing the running demuxer reader for raw chunk frames.
+        return TCPTransport(
+            address=self.tcp_transport.address,
+            ssl_verify=self.tcp_transport.ssl_verify,
+            ssl_client_cert=self.tcp_transport.ssl_client_cert,
+            plain_transport=self.tcp_transport._plain_transport,
+        )
 
     def download_file(self, remote_file: str, local_file: Optional[str] = None, preserve_permissions: bool = False) -> None:
         """Copy a remote file to local through the TCP file-socket side channel.
@@ -155,31 +162,38 @@ class AppMeshClientTCP(TransportClientMixin, AppMeshClient):
         """
         if not local_file:
             local_file = Path(remote_file).name
-        self._ensure_no_active_demuxer()
         header = {
             AppMeshClient._HTTP_HEADER_KEY_X_FILE_PATH: parse.quote(remote_file),
             self._HTTP_HEADER_KEY_X_RECV_FILE_SOCKET: "true",
         }
+        ephemeral = self._new_file_transport() if self._has_active_demuxer() else None
+        transport = ephemeral or self.tcp_transport
+        try:
+            if ephemeral is not None:
+                resp = self._request_on_transport(
+                    AppMeshClient._Method.GET, path="/appmesh/file/download", header=header, transport=ephemeral
+                )
+            else:
+                resp = self._request_http(AppMeshClient._Method.GET, path="/appmesh/file/download", header=header)
 
-        resp = self._request_http(AppMeshClient._Method.GET, path="/appmesh/file/download", header=header)
+            if self._HTTP_HEADER_KEY_X_RECV_FILE_SOCKET not in resp.headers:
+                raise ValueError(
+                    f"Server did not respond with socket transfer option: {self._HTTP_HEADER_KEY_X_RECV_FILE_SOCKET}"
+                )
 
-        if self._HTTP_HEADER_KEY_X_RECV_FILE_SOCKET not in resp.headers:
-            raise ValueError(
-                f"Server did not respond with socket transfer option: " f"{self._HTTP_HEADER_KEY_X_RECV_FILE_SOCKET}"
-            )
+            local_path = Path(local_file)
+            with local_path.open("wb") as fp:
+                while True:
+                    chunk_data = transport.receive_message()
+                    if not chunk_data:
+                        break
+                    fp.write(chunk_data)
 
-        # Download file chunks
-        local_path = Path(local_file)
-        with local_path.open("wb") as fp:
-            while True:
-                chunk_data = self.tcp_transport.receive_message()
-                if not chunk_data:
-                    break
-                fp.write(chunk_data)
-
-        # Apply file attributes if requested
-        if preserve_permissions:
-            AppMeshClient._apply_file_attributes(local_path, resp.headers)
+            if preserve_permissions:
+                AppMeshClient._apply_file_attributes(local_path, resp.headers)
+        finally:
+            if ephemeral is not None:
+                ephemeral.close()
 
     def upload_file(
         self,
@@ -198,35 +212,56 @@ class AppMeshClientTCP(TransportClientMixin, AppMeshClient):
         """
         if not remote_file:
             remote_file = Path(local_file).name
-        self._ensure_no_active_demuxer()
         local_path = Path(local_file)
         if not local_path.exists():
             raise FileNotFoundError(f"Local file not found: {local_file}")
 
-        # Prepare headers
         header = {
             AppMeshClient._HTTP_HEADER_KEY_X_FILE_PATH: parse.quote(remote_file),
             "Content-Type": "application/octet-stream",
             self._HTTP_HEADER_KEY_X_SEND_FILE_SOCKET: "true",
+            "X-File-Upload-Ack": "true",
         }
         if overwrite:
             header[AppMeshClient._HTTP_HEADER_KEY_X_FILE_OVERWRITE] = "true"
         if preserve_permissions:
             header.update(AppMeshClient._get_file_attributes(local_path))
 
-        # Initiate upload
-        resp = self._request_http(AppMeshClient._Method.POST, path="/appmesh/file/upload", header=header)
+        ephemeral = self._new_file_transport() if self._has_active_demuxer() else None
+        transport = ephemeral or self.tcp_transport
+        try:
+            if ephemeral is not None:
+                resp = self._request_on_transport(
+                    AppMeshClient._Method.POST, path="/appmesh/file/upload", header=header, transport=ephemeral
+                )
+            else:
+                resp = self._request_http(AppMeshClient._Method.POST, path="/appmesh/file/upload", header=header)
 
-        if self._HTTP_HEADER_KEY_X_SEND_FILE_SOCKET not in resp.headers:
-            raise ValueError(
-                f"Server did not respond with socket transfer option: " f"{self._HTTP_HEADER_KEY_X_SEND_FILE_SOCKET}"
-            )
+            if self._HTTP_HEADER_KEY_X_SEND_FILE_SOCKET not in resp.headers:
+                raise ValueError(
+                    f"Server did not respond with socket transfer option: {self._HTTP_HEADER_KEY_X_SEND_FILE_SOCKET}"
+                )
 
-        # Upload file chunks
-        with local_path.open("rb") as fp:
-            while True:
-                chunk_data = fp.read(self._TCP_BLOCK_SIZE)
-                if not chunk_data:
-                    self.tcp_transport.send_message(b"")  # EOF signal
-                    break
-                self.tcp_transport.send_message(chunk_data)
+            with local_path.open("rb") as fp:
+                while True:
+                    chunk_data = fp.read(self._TCP_BLOCK_SIZE)
+                    if not chunk_data:
+                        transport.send_message(b"")  # EOF signal
+                        break
+                    transport.send_message(chunk_data)
+
+            if resp.headers.get("X-File-Upload-Ack", "").lower() == "true":
+                ack_raw = transport.receive_message()
+                if not ack_raw:
+                    raise AppMeshRequestError("Upload commit failed: connection closed before acknowledgment")
+                ack = ResponseMessage.from_bytes(ack_raw)
+                if ack.http_status != HTTPStatus.OK:
+                    ack_body = (
+                        ack.body.decode("utf-8", errors="replace")
+                        if isinstance(ack.body, (bytes, bytearray))
+                        else str(ack.body or "")
+                    )
+                    raise AppMeshRequestError(f"HTTP {ack.http_status}: {ack_body}", ack.http_status)
+        finally:
+            if ephemeral is not None:
+                ephemeral.close()

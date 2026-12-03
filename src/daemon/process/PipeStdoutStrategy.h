@@ -15,7 +15,8 @@ class PipeStdoutStrategy : public StdoutStrategy
 {
 public:
 	// construction creates the pump (fd ownership transfers to the pump)
-	PipeStdoutStrategy(std::string appName, int pipeReadFd, int diskWriteFd, std::shared_ptr<std::mutex> diskMutex);
+	PipeStdoutStrategy(std::string appName, int pipeReadFd, int diskWriteFd, std::shared_ptr<std::mutex> diskMutex,
+					   std::string stdoutFile = "", size_t maxBytes = 0);
 	~PipeStdoutStrategy() override;
 
 	void activate(TimerHandler &owner, const std::string &runId) override;

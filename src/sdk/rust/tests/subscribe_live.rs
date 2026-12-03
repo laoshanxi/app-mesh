@@ -110,39 +110,20 @@ async fn test_live_tcp_file_transfer_guard() {
 
     let sub = client.subscribe("*", Some(&["START"]), Some(Arc::new(|_e: AppEvent| {}))).await.expect("subscribe");
 
-    // While the demuxer owns the read side, both transfer directions are rejected.
-    let err = client
-        .download_file("/opt/appmesh/bin/appmesh", "/tmp/e2e-rust-guarded", false)
-        .await
-        .expect_err("download must be rejected while subscribed");
-    assert!(err.to_string().contains("not supported"), "got: {}", err);
-
-    let err = client
-        .upload_file("/etc/hosts", "/tmp/e2e-rust-upload", false)
-        .await
-        .expect_err("upload must be rejected while subscribed");
-    assert!(err.to_string().contains("not supported"), "got: {}", err);
-
-    // Unsubscribe removes the callback but the demuxer keeps the read side
-    // (Python semantics); a separate client instance transfers fine.
-    client.unsubscribe(&sub.subscription_id).await.expect("unsubscribe");
-    let err = client
-        .download_file("/opt/appmesh/bin/appmesh", "/tmp/e2e-rust-still", false)
-        .await
-        .expect_err("guard must hold until close on the same connection");
-    assert!(err.to_string().contains("not supported"), "got: {}", err);
-
-    // The remote path must sit in the exchangeable work/share area: the daemon jails transfers there.
-    let plain = tcp_client();
-    plain.set_token_provider(Some(static_provider(&bearer())));
-    plain
+    client
         .upload_file("/etc/hosts", "/opt/appmesh/work/share/e2e-rust-seed", true)
         .await
-        .expect("a separate client instance must be able to upload");
-    plain
-        .download_file("/opt/appmesh/work/share/e2e-rust-seed", "/tmp/e2e-rust-plain", false)
+        .expect("upload must succeed while subscribed");
+    client
+        .download_file("/opt/appmesh/work/share/e2e-rust-seed", "/tmp/e2e-rust-while-sub", false)
         .await
-        .expect("a separate client instance must be able to download");
+        .expect("download must succeed while subscribed");
+
+    client.unsubscribe(&sub.subscription_id).await.expect("unsubscribe");
+    client
+        .download_file("/opt/appmesh/work/share/e2e-rust-seed", "/tmp/e2e-rust-after-unsub", false)
+        .await
+        .expect("download must succeed after unsubscribe");
 }
 
 #[tokio::test]

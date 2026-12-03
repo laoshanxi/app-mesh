@@ -16,13 +16,17 @@ public:
 
 std::unique_ptr<StdoutStrategy> StdoutStrategy::create(std::string appName, native_fd pipeRead, native_fd diskWrite,
 													   std::shared_ptr<std::mutex> diskMutex,
-													   std::weak_ptr<Application> owner)
+													   std::weak_ptr<Application> owner, std::string stdoutFile,
+													   size_t maxBytes)
 {
 #if !defined(_WIN32)
 	if (pipeRead != INVALID_FD && diskWrite != INVALID_FD)
 		return std::make_unique<PipeStdoutStrategy>(std::move(appName), static_cast<int>(pipeRead),
-													static_cast<int>(diskWrite), std::move(diskMutex));
+													static_cast<int>(diskWrite), std::move(diskMutex),
+													std::move(stdoutFile), maxBytes);
 #else
+	(void)stdoutFile;
+	(void)maxBytes;
 	if (diskWrite != INVALID_FD)
 		return std::make_unique<TimerStdoutStrategy>(std::move(appName), std::move(owner));
 #endif

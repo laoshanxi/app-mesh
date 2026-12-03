@@ -48,11 +48,37 @@ def _error_detail(resp) -> str:
     except Exception:  # noqa: BLE001 - the detail is best effort, never masks the status error
         return ""
     try:
-        body = json.loads(body).get("message", "")
+        parsed = json.loads(body)
     except ValueError:
         pass
+    else:
+        if isinstance(parsed, dict):
+            body = parsed.get("message") or parsed.get("error") or ""
+        elif parsed is None:
+            body = ""
+        else:
+            body = parsed
     body = " ".join(str(body).split())
     return f": {body[:300]}" if body else ""
+
+
+def _raise_for_response(resp: requests.Response) -> None:
+    if resp.status_code < 400:
+        return
+    reason = resp.reason
+    if not reason:
+        try:
+            reason = HTTPStatus(resp.status_code).phrase
+        except ValueError:
+            reason = ""
+    msg = (
+        f"HTTP {resp.status_code}: {reason}{_error_detail(resp)}"
+        if reason
+        else f"HTTP {resp.status_code}{_error_detail(resp)}"
+    )
+    if resp.status_code in (HTTPStatus.UNAUTHORIZED, HTTPStatus.FORBIDDEN):
+        raise AppMeshAuthError(msg, resp.status_code)
+    raise AppMeshRequestError(msg, resp.status_code)
 
 
 class _RejectAllCookiesPolicy(DefaultCookiePolicy):
@@ -581,7 +607,7 @@ class AppMeshClient:
 
         Returns:
             bool: ``True`` when the app was deleted, ``False`` when it did not exist (404).
-            Any other non-OK status is logged and raised as an ``AppMeshRequestError``.
+            Any other error status raises ``AppMeshAuthError`` (401/403) or ``AppMeshRequestError``.
         """
         resp = self._request_http(AppMeshClient._Method.DELETE, path=f"/appmesh/app/{app_name}", raise_on_fail=False)
 
@@ -591,10 +617,7 @@ class AppMeshClient:
             return False
 
         logger.warning("Failed to delete app: %s", resp.text)
-        try:
-            resp.raise_for_status()
-        except requests.exceptions.HTTPError as e:
-            raise AppMeshRequestError(f"Failed to delete app: {e}") from e
+        _raise_for_response(resp)
         return False
 
     def enable_app(self, app_name: str) -> None:
@@ -909,25 +932,20 @@ class AppMeshClient:
     def cancel_task(self, app_name: str) -> bool:
         """Cancel a running task for an App Mesh application.
 
-        Args:
-            app_name: Name of the target application (as registered in App Mesh).
-
         Returns:
-            bool: ``True`` if a task existed and was cancelled. ``False`` means no task
-            was pending (208), the application was not found (404), or the request failed
-            for another reason (e.g. 401/403); unexpected failures are logged as warnings,
-            never raised.
+            bool: ``True`` if a task existed and was cancelled, ``False`` when no task
+            was pending (208). Any error status (>=400) raises ``AppMeshAuthError`` or
+            ``AppMeshRequestError``.
         """
         resp = self._request_http(
             AppMeshClient._Method.DELETE, path=f"/appmesh/app/{app_name}/task", raise_on_fail=False
         )
-        if resp.status_code not in (
-            HTTPStatus.OK,
-            HTTPStatus.ALREADY_REPORTED,
-            HTTPStatus.NOT_FOUND,
-        ):
-            logger.warning("Failed to cancel task for app '%s' with status %d: %s", app_name, resp.status_code, resp.text)
-        return resp.status_code == HTTPStatus.OK
+        if resp.status_code == HTTPStatus.OK:
+            return True
+        if resp.status_code == HTTPStatus.ALREADY_REPORTED:
+            return False
+        _raise_for_response(resp)
+        return False
 
     ########################################
     # Streaming (SSE)
@@ -1278,6 +1296,12 @@ class AppMeshClient:
         if run_name and resp.headers.get(self._HTTP_HEADER_KEY_X_OUTPUT_TRUNCATED) == "1":
             return exit_code, self._read_truncated_run_output(resp, run_name, max_output_bytes)
 
+        if max_output_bytes is not None and len(resp.content) > max_output_bytes:
+            raise AppMeshRequestError(
+                f"run output exceeds max_output_bytes={max_output_bytes} ({len(resp.content)} bytes)",
+                resp.status_code,
+            )
+
         return exit_code, resp.text
 
     def _read_truncated_run_output(self, first: requests.Response, run_name: str,
@@ -1435,9 +1459,7 @@ class AppMeshClient:
                     continue
 
                 if raise_on_fail:
-                    if resp.status_code in (HTTPStatus.UNAUTHORIZED, HTTPStatus.FORBIDDEN):
-                        raise AppMeshAuthError(f"HTTP {resp.status_code}: {resp.reason}{_error_detail(resp)}", resp.status_code)
-                    resp.raise_for_status()
+                    _raise_for_response(resp)
 
                 return resp
 

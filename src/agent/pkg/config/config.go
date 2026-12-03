@@ -17,6 +17,9 @@ import (
 )
 
 type (
+	BaseConfig struct {
+		LogLevel string `yaml:"LogLevel"`
+	}
 	RESTConfig struct {
 		RESTEnabled                  bool   `yaml:"RestEnabled"`
 		RESTListenAddress            string `yaml:"RestListenAddress"`
@@ -45,39 +48,47 @@ type (
 	}
 
 	Configuration struct {
-		REST   RESTConfig   `yaml:"REST"`
-		Docker DockerConfig `yaml:"Docker"`
+		BaseConfig BaseConfig   `yaml:"BaseConfig"`
+		REST       RESTConfig   `yaml:"REST"`
+		Docker     DockerConfig `yaml:"Docker"`
 	}
 )
 
 var logger *utils.Logger = utils.GetLogger()
 
-// default configuration
-var ConfigData = Configuration{
-	REST: RESTConfig{
-		RESTEnabled:                  true,
-		RESTListenAddress:            "127.0.0.1",
-		RESTListenPort:               6060,
-		TCPAPIPort:                   6062,
-		WebSocketPort:                6063,
-		PrometheusExporterListenPort: 0,
-		CORSDisabled:                 false,
-		CorsAllowOrigins:             []string{},
-
-		SSL: appmesh.SSLConfig{
-			SSLCAPath:                   "ssl/ca.pem",
-			SSLCertificateFile:          "ssl/server.pem",
-			SSLCertificateKeyFile:       "ssl/server-key.pem",
-			SSLClientCertificateFile:    "ssl/client.pem",
-			SSLClientCertificateKeyFile: "ssl/client-key.pem",
-			VerifyClient:                false,
-			VerifyServer:                true,
+func defaultConfiguration() Configuration {
+	return Configuration{
+		BaseConfig: BaseConfig{
+			LogLevel: "INFO",
 		},
-	},
-	Docker: DockerConfig{
-		Enable: true,
-	},
+		REST: RESTConfig{
+			RESTEnabled:                  true,
+			RESTListenAddress:            "127.0.0.1",
+			RESTListenPort:               6060,
+			TCPAPIPort:                   6062,
+			WebSocketPort:                6063,
+			PrometheusExporterListenPort: 0,
+			CORSDisabled:                 false,
+			CorsAllowOrigins:             []string{},
+
+			SSL: appmesh.SSLConfig{
+				SSLCAPath:                   "ssl/ca.pem",
+				SSLCertificateFile:          "ssl/server.pem",
+				SSLCertificateKeyFile:       "ssl/server-key.pem",
+				SSLClientCertificateFile:    "ssl/client.pem",
+				SSLClientCertificateKeyFile: "ssl/client-key.pem",
+				VerifyClient:                false,
+				VerifyServer:                true,
+			},
+		},
+		Docker: DockerConfig{
+			Enable: true,
+		},
+	}
 }
+
+// default configuration
+var ConfigData = defaultConfiguration()
 
 var OIDCData = OIDCConfig{
 	Issuer:    "http://127.0.0.1:6065/auth",
@@ -85,26 +96,36 @@ var OIDCData = OIDCConfig{
 	TLSVerify: true,
 }
 
+func applyLogLevel(rawLevel string) {
+	level := strings.TrimSpace(rawLevel)
+	if level == "" {
+		return
+	}
+	if err := utils.SetLogLevel(level); err != nil {
+		logger.Warnf("Invalid BaseConfig.LogLevel %q, keeping current level: %v", level, err)
+	}
+}
+
 func init() {
-	if err := readConfig(); err != nil {
+	if err := readConfigInto(&ConfigData); err != nil {
 		logger.Errorf("Failed to initialize config: %v", err)
+	} else {
+		applyLogLevel(ConfigData.BaseConfig.LogLevel)
 	}
 	if err := readOIDCConfig(); err != nil {
 		logger.Errorf("Failed to initialize OIDC config: %v", err)
 	}
 }
 
-// Reload re-reads config.yaml (files plus env overrides) into ConfigData,
-// idempotent with the startup load, to follow daemon-side hot reloads. The
-// file stores relative SSL paths, so the reload re-resolves them like the
-// startup load does; without it a reloaded TLS dial reads a relative CA path
-// against the process work directory and fails certificate setup.
-func Reload() error {
-	if err := readConfig(); err != nil {
-		return err
+// Reload re-reads config.yaml into a fresh Configuration without mutating ConfigData.
+func Reload() (Configuration, error) {
+	cfg := defaultConfiguration()
+	if err := readConfigInto(&cfg); err != nil {
+		return cfg, err
 	}
-	ResolveAbsolutePaths()
-	return nil
+	applyLogLevel(cfg.BaseConfig.LogLevel)
+	resolveSSLPaths(&cfg)
+	return cfg, nil
 }
 
 // Installation-root layout names; mirrors the daemon's APPMESH_WORK_* macros.
@@ -120,13 +141,17 @@ func ConfigFileCandidates() []string {
 	return []string{filepath.Join(home, WorkDirName, ConfigDirName, "config.yaml"), filepath.Join(home, ConfigDirName, "config.yaml")}
 }
 
+func resolveSSLPaths(cfg *Configuration) {
+	cfg.REST.SSL.SSLCAPath = ResolveAbsolutePath(cfg.REST.SSL.SSLCAPath)
+	cfg.REST.SSL.SSLCertificateFile = ResolveAbsolutePath(cfg.REST.SSL.SSLCertificateFile)
+	cfg.REST.SSL.SSLCertificateKeyFile = ResolveAbsolutePath(cfg.REST.SSL.SSLCertificateKeyFile)
+	cfg.REST.SSL.SSLClientCertificateFile = ResolveAbsolutePath(cfg.REST.SSL.SSLClientCertificateFile)
+	cfg.REST.SSL.SSLClientCertificateKeyFile = ResolveAbsolutePath(cfg.REST.SSL.SSLClientCertificateKeyFile)
+}
+
 // Convert all relative paths to absolute paths
 func ResolveAbsolutePaths() {
-	ConfigData.REST.SSL.SSLCAPath = ResolveAbsolutePath(ConfigData.REST.SSL.SSLCAPath)
-	ConfigData.REST.SSL.SSLCertificateFile = ResolveAbsolutePath(ConfigData.REST.SSL.SSLCertificateFile)
-	ConfigData.REST.SSL.SSLCertificateKeyFile = ResolveAbsolutePath(ConfigData.REST.SSL.SSLCertificateKeyFile)
-	ConfigData.REST.SSL.SSLClientCertificateFile = ResolveAbsolutePath(ConfigData.REST.SSL.SSLClientCertificateFile)
-	ConfigData.REST.SSL.SSLClientCertificateKeyFile = ResolveAbsolutePath(ConfigData.REST.SSL.SSLClientCertificateKeyFile)
+	resolveSSLPaths(&ConfigData)
 }
 
 // canonicalYAML parses YAML through a generic map, rewriting keys to the
@@ -147,9 +172,11 @@ func canonicalYAML(data []byte, targetType reflect.Type) ([]byte, map[string]int
 	return content, fileConfig, nil
 }
 
-// readConfig loads the application config.yaml from files and environment variables.
-// It returns an error if the configuration cannot be loaded or unmarshaled.
 func readConfig() error {
+	return readConfigInto(&ConfigData)
+}
+
+func readConfigInto(target *Configuration) error {
 	path, err := findConfigFile("config", "../../../../daemon")
 	if err != nil {
 		return fmt.Errorf("failed to read config file: %w", err)
@@ -163,12 +190,12 @@ func readConfig() error {
 	if err != nil {
 		return fmt.Errorf("failed to unmarshal config: %w", err)
 	}
-	if err := yaml.Unmarshal(content, &ConfigData); err != nil {
+	if err := yaml.Unmarshal(content, target); err != nil {
 		return fmt.Errorf("failed to unmarshal config: %w", err)
 	}
 
 	// Override config with environment variables
-	return overrideConfigWithEnv(fileConfig)
+	return overrideConfigWithEnv(target, fileConfig)
 }
 
 // findConfigFile locates name.yaml in the search paths, in order: the dev
@@ -317,7 +344,7 @@ func ValidateAbsoluteHTTPURL(value string) error {
 // overrideConfigWithEnv overrides configuration with environment variables that have the APPMESH_ prefix.
 // An override applies only when the key path already exists in the config file
 // (matched case-insensitively), replicating viper's IsSet semantics.
-func overrideConfigWithEnv(fileConfig map[string]interface{}) error {
+func overrideConfigWithEnv(target *Configuration, fileConfig map[string]interface{}) error {
 	const prefix = "APPMESH_"
 	for _, env := range os.Environ() {
 		if !strings.HasPrefix(env, prefix) {
@@ -331,7 +358,7 @@ func overrideConfigWithEnv(fileConfig map[string]interface{}) error {
 		// Check if the key already exists in config and set
 		if existing, ok := lookupConfigKey(fileConfig, path); ok {
 			previous := fmt.Sprintf("%v", existing)
-			if err := setConfigValue(&ConfigData, path, value); err != nil {
+			if err := setConfigValue(target, path, value); err != nil {
 				return fmt.Errorf("failed to override config %q: %w", configKey, err)
 			}
 			logger.Infof("Overriding config: %s (previous: %s, new: %s)", configKey, utils.MaskSecret(previous, 2,

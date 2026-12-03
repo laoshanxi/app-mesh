@@ -721,16 +721,21 @@ func (r *AppMeshClient) RunAppSyncCheckedContext(ctx context.Context, app Applic
 			exitCode, ok = v, true
 		}
 	}
-	stdout = string(raw)
 	if code == http.StatusOK {
 		if runName := hdr.Get("X-App-Name"); runName != "" && hdr.Get("X-Output-Truncated") == "1" {
 			stdout, err = r.readTruncatedRunOutput(ctx, raw, hdr, runName, opts.MaxOutputBytes)
+			if err != nil {
+				return exitCode, "", ok, err
+			}
+			return exitCode, stdout, ok, nil
 		}
-		if err != nil {
-			return exitCode, "", ok, err
+		if opts.MaxOutputBytes > 0 && int64(len(raw)) > opts.MaxOutputBytes {
+			return exitCode, "", ok, fmt.Errorf("run app sync output exceeds MaxOutputBytes=%d (%d bytes)",
+				opts.MaxOutputBytes, len(raw))
 		}
-		return exitCode, stdout, ok, nil
+		return exitCode, string(raw), ok, nil
 	}
+	stdout = string(raw)
 	return exitCode, stdout, ok, newAPIError("sync run", code, stdout)
 }
 

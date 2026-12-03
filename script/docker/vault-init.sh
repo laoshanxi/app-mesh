@@ -63,9 +63,10 @@ rotate_audit() {
         [ "$(stat -c %s "$log" 2>/dev/null || echo 0)" -lt "$AUDIT_MAX_BYTES" ]; then
         return 0
     fi
-    cp "$log" "${log}.1"
+    stamp=$(date -u +%Y%m%dT%H%M%SZ)
+    cp "$log" "${log}.${stamp}"
     : >"$log"
-    gzip -f "${log}.1"
+    gzip -f "${log}.${stamp}"
     ls -1t /vault/audit/audit.log.*.gz 2>/dev/null |
         tail -n +"$((AUDIT_KEEP + 1))" | xargs -r rm -f
 }

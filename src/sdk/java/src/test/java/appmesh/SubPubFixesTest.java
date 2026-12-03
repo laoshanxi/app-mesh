@@ -1,25 +1,52 @@
 package appmesh;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import com.fasterxml.jackson.databind.ObjectMapper;
 import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
+import java.io.DataInputStream;
+import java.io.DataOutputStream;
 import java.io.File;
 import java.io.IOException;
+import java.math.BigInteger;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.security.KeyPair;
+import java.security.KeyPairGenerator;
+import java.security.KeyStore;
+import java.security.cert.X509Certificate;
 import java.util.ArrayList;
+import java.util.Collections;
+import java.util.Date;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
+import javax.net.ssl.KeyManagerFactory;
+import javax.net.ssl.SSLContext;
+import javax.net.ssl.SSLServerSocket;
+import javax.net.ssl.SSLSocket;
 
+import org.bouncycastle.asn1.x500.X500Name;
+import org.bouncycastle.cert.jcajce.JcaX509CertificateConverter;
+import org.bouncycastle.cert.jcajce.JcaX509v3CertificateBuilder;
+import org.bouncycastle.operator.ContentSigner;
+import org.bouncycastle.operator.jcajce.JcaContentSignerBuilder;
 import org.json.JSONObject;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+import org.msgpack.jackson.dataformat.MessagePackFactory;
 
 /**
  * Unit tests for the sub/pub fixes ported from the Python SDK: the TCP
@@ -42,39 +69,145 @@ public class SubPubFixesTest {
         };
     }
 
-    // ------------------------------------------------------------------
-    // File transfer must be rejected while the event demuxer owns the read side.
-    // ------------------------------------------------------------------
+    private static SSLContext createSelfSignedServerContext() throws Exception {
+        KeyPairGenerator gen = KeyPairGenerator.getInstance("RSA");
+        gen.initialize(2048);
+        KeyPair kp = gen.generateKeyPair();
+        long now = System.currentTimeMillis();
+        X500Name subject = new X500Name("CN=127.0.0.1");
+        ContentSigner signer = new JcaContentSignerBuilder("SHA256WithRSA").build(kp.getPrivate());
+        X509Certificate cert = new JcaX509CertificateConverter().getCertificate(
+                new JcaX509v3CertificateBuilder(subject, BigInteger.ONE, new Date(now - 60_000L),
+                        new Date(now + 86_400_000L), subject, kp.getPublic()).build(signer));
+        KeyStore ks = KeyStore.getInstance("PKCS12");
+        ks.load(null, null);
+        ks.setKeyEntry("server", kp.getPrivate(), new char[0], new X509Certificate[] { cert });
+        KeyManagerFactory kmf = KeyManagerFactory.getInstance(KeyManagerFactory.getDefaultAlgorithm());
+        kmf.init(ks, new char[0]);
+        SSLContext ctx = SSLContext.getInstance("TLS");
+        ctx.init(kmf.getKeyManagers(), null, null);
+        return ctx;
+    }
 
-    private static MessageDemuxer startBlockedDemuxer() {
-        final LinkedBlockingQueue<byte[]> queue = new LinkedBlockingQueue<>();
-        MessageDemuxer demuxer = new MessageDemuxer(() -> {
-            try {
-                byte[] data = queue.poll(60, TimeUnit.SECONDS);
-                return data == null ? new byte[0] : data;
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-                return new byte[0];
-            }
-        });
-        demuxer.start();
-        return demuxer;
+    private static byte[] readTcpFrame(DataInputStream in) throws IOException {
+        int magic = in.readInt();
+        if (magic != TCPTransport.TCP_MESSAGE_MAGIC) {
+            throw new IOException("bad magic: " + magic);
+        }
+        int len = in.readInt();
+        if (len == 0) {
+            return new byte[0];
+        }
+        byte[] buf = new byte[len];
+        in.readFully(buf);
+        return buf;
+    }
+
+    private static void writeTcpFrame(DataOutputStream out, byte[] payload) throws IOException {
+        out.writeInt(TCPTransport.TCP_MESSAGE_MAGIC);
+        out.writeInt(payload.length);
+        if (payload.length > 0) {
+            out.write(payload);
+        }
+        out.flush();
     }
 
     @Test
-    public void testFileTransferRejectedWhileDemuxerActive() throws IOException {
-        MessageDemuxer demuxer = startBlockedDemuxer();
-        try {
-            assertTrue(demuxer.isRunning());
-            IOException e = assertThrows(IOException.class,
-                    () -> AppMeshClientTCP.ensureNoActiveDemuxer(demuxer));
-            assertTrue(e.getMessage().contains("not supported"));
-        } finally {
-            demuxer.stop();
+    public void testFileTransferSucceedsWhileDemuxerActive(@TempDir Path tmpDir) throws Exception {
+        SSLContext serverCtx = createSelfSignedServerContext();
+        ObjectMapper msgpack = new ObjectMapper(new MessagePackFactory());
+        byte[] downloadPayload = "java-ephemeral-download-bytes".getBytes(StandardCharsets.UTF_8);
+        byte[] uploadPayload = "java-ephemeral-upload-bytes".getBytes(StandardCharsets.UTF_8);
+        AtomicInteger conns = new AtomicInteger();
+        AtomicReference<byte[]> uploaded = new AtomicReference<>();
+        CountDownLatch uploadDone = new CountDownLatch(1);
+        List<Map<String, String>> seenHeaders = Collections.synchronizedList(new ArrayList<>());
+
+        try (SSLServerSocket server = (SSLServerSocket) serverCtx.getServerSocketFactory().createServerSocket(0)) {
+            Thread acceptThread = new Thread(() -> {
+                while (!server.isClosed()) {
+                    try {
+                        SSLSocket sock = (SSLSocket) server.accept();
+                        conns.incrementAndGet();
+                        Thread t = new Thread(() -> {
+                            try (SSLSocket s = sock) {
+                                DataInputStream in = new DataInputStream(s.getInputStream());
+                                DataOutputStream out = new DataOutputStream(s.getOutputStream());
+                                while (!s.isClosed()) {
+                                    byte[] frame = readTcpFrame(in);
+                                    if (frame.length == 0) {
+                                        break;
+                                    }
+                                    RequestMessage req = msgpack.readValue(frame, RequestMessage.class);
+                                    seenHeaders.add(req.headers);
+                                    ResponseMessage resp = new ResponseMessage();
+                                    resp.uuid = req.uuid;
+                                    resp.requestUri = req.requestUri;
+                                    resp.httpStatus = HttpURLConnection.HTTP_OK;
+                                    if ("/appmesh/file/download".equals(req.requestUri)) {
+                                        resp.headers.put(AppMeshClient.X_RECV_FILE_SOCKET_HEADER, "true");
+                                        writeTcpFrame(out, resp.serialize());
+                                        writeTcpFrame(out, downloadPayload);
+                                        writeTcpFrame(out, new byte[0]);
+                                        return;
+                                    } else if ("/appmesh/file/upload".equals(req.requestUri)) {
+                                        resp.headers.put(AppMeshClient.X_SEND_FILE_SOCKET_HEADER, "true");
+                                        writeTcpFrame(out, resp.serialize());
+                                        ByteArrayOutputStream rec = new ByteArrayOutputStream();
+                                        while (true) {
+                                            byte[] chunk = readTcpFrame(in);
+                                            if (chunk.length == 0) {
+                                                break;
+                                            }
+                                            rec.write(chunk);
+                                        }
+                                        uploaded.set(rec.toByteArray());
+                                        uploadDone.countDown();
+                                        return;
+                                    }
+                                }
+                            } catch (IOException ignored) {
+                            }
+                        });
+                        t.setDaemon(true);
+                        t.start();
+                    } catch (IOException e) {
+                        break;
+                    }
+                }
+            });
+            acceptThread.setDaemon(true);
+            acceptThread.start();
+
+            try (AppMeshClientTCP client = new AppMeshClientTCP.Builder()
+                    .host("127.0.0.1")
+                    .port(server.getLocalPort())
+                    .disableSSLVerify()
+                    .jwtToken("ephemeral-java-tok")
+                    .build()) {
+                client.setForwardTo("10.0.0.2:6062");
+                client.enableDemuxer();
+                assertTrue(client.getDemuxer().isRunning());
+
+                Path dst = tmpDir.resolve("dl.bin");
+                assertTrue(client.downloadFile("/remote/file", dst.toString(), false));
+                assertArrayEquals(downloadPayload, Files.readAllBytes(dst));
+
+                Path src = tmpDir.resolve("ul.bin");
+                Files.write(src, uploadPayload);
+                assertTrue(client.uploadFile(src.toFile(), "/remote/up", false));
+                assertTrue(uploadDone.await(5, TimeUnit.SECONDS));
+                assertArrayEquals(uploadPayload, uploaded.get());
+
+                assertEquals(2, seenHeaders.size());
+                for (Map<String, String> h : seenHeaders) {
+                    assertEquals("Bearer ephemeral-java-tok", h.get(AppMeshClient.AUTHORIZATION_HEADER));
+                    assertEquals("10.0.0.2:6062", h.get(AppMeshClient.X_TARGET_HOST_HEADER));
+                }
+                assertTrue(client.getDemuxer().isRunning());
+                assertEquals(3, conns.get());
+            }
         }
-        // No demuxer (or a stopped one) lets the transfer proceed.
-        AppMeshClientTCP.ensureNoActiveDemuxer(null);
-        AppMeshClientTCP.ensureNoActiveDemuxer(demuxer);
     }
 
     // ------------------------------------------------------------------
@@ -293,30 +426,15 @@ public class SubPubFixesTest {
 
     @Test
     public void testLiveTCPFileTransferGuard() throws Exception {
-        AppMeshClientTCP client = liveTCPClient();
-        try {
+        try (AppMeshClientTCP client = liveTCPClient()) {
             org.json.JSONObject sub = client.subscribe("*", "START");
             String subId = sub.getString("subscription_id");
 
-            IOException e = assertThrows(IOException.class,
-                    () -> client.downloadFile("/opt/appmesh/bin/appmesh", "/tmp/e2e-java-guarded", false));
-            assertTrue(e.getMessage().contains("not supported"), "got: " + e.getMessage());
+            assertTrue(client.uploadFile(new File("/etc/hosts"), "/opt/appmesh/work/share/e2e-java-seed", true));
+            assertTrue(client.downloadFile("/opt/appmesh/work/share/e2e-java-seed", "/tmp/e2e-java-while-sub", false));
 
-            // Unsubscribe removes the callback but the demuxer keeps the read side
-            // (Python semantics); the guard still applies on this connection...
             client.unsubscribe(subId);
-            IOException still = assertThrows(IOException.class,
-                    () -> client.downloadFile("/opt/appmesh/bin/appmesh", "/tmp/e2e-java-still", false));
-            assertTrue(still.getMessage().contains("not supported"), "got: " + still.getMessage());
-        } finally {
-            client.close();
-        }
-
-        // ...and a separate client instance (its own connection) transfers fine.
-        // The remote path must sit in the exchangeable work/share area: the daemon jails transfers there.
-        try (AppMeshClientTCP plain = liveTCPClient()) {
-            assertTrue(plain.uploadFile(new File("/etc/hosts"), "/opt/appmesh/work/share/e2e-java-seed", true));
-            assertTrue(plain.downloadFile("/opt/appmesh/work/share/e2e-java-seed", "/tmp/e2e-java-plain", false));
+            assertTrue(client.downloadFile("/opt/appmesh/work/share/e2e-java-seed", "/tmp/e2e-java-after-unsub", false));
         }
     }
 

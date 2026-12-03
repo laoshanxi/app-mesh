@@ -6,8 +6,8 @@ primitives, so any HTTP client — `curl`, a browser `fetch`, an
 OpenAI-style consumer — receives tokens as they are produced. The engine
 serves the two SSE routes on its native HTTPS listener (the WSS/CLI port,
 default 6063). The agent REST listener (6060) relays them for local
-requests, and the web UI's 443 reverse proxy passes them with response
-buffering off:
+requests and for node forwarding (`X-Target-Host`), and the web UI's 443
+reverse proxy passes them with response buffering off:
 
 | Primitive | Route | Purpose |
 |---|---|---|
@@ -16,8 +16,9 @@ buffering off:
 | stdin injection | `POST /appmesh/app/{name}/input` | Drive a running process turn by turn |
 
 The SSE routes are native to the engine's HTTPS listener (default 6063)
-and the agent REST listener (6060) relays them for local requests; stdin
-injection is a plain POST that both listeners accept. All three use the
+and the agent REST listener (6060) relays them for local requests and
+node forwarding; stdin injection is a plain POST that both listeners
+accept. All three use the
 standard bearer authentication and the application permission model. The
 server pushes frames as `text/event-stream` (SSE); a comment line
 (`: ping`) arrives every 15 seconds as a keep-alive and disconnect probe.
@@ -102,8 +103,10 @@ and reply envelope are documented in the
 Permission: `app-run-task` plus write access to the application. Framed
 transports cannot carry a chunked event stream (SDKs redirect these calls
 to a direct HTTPS side channel). The engine serves this route natively
-(6063); the agent REST listener (6060) relays it for local requests, but
-a request forwarded to another node (`X-Target-Host`) does not stream.
+(6063); the agent REST listener (6060) relays it for local requests and
+for node forwarding (`X-Target-Host`). On the native listener (6063),
+`X-Target-Host` forwarding goes through the framed TCP path and does not
+stream.
 
 ### Worker side
 

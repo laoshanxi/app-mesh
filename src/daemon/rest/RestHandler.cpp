@@ -63,6 +63,11 @@ namespace
 			return std::nullopt;
 		}
 		const auto file = Utility::decodeHeaderFilePath(message->m_headers.find(HTTP_HEADER_KEY_file_path)->second);
+		if (!FileUploadInfo::isPathLengthValid(file))
+		{
+			message->reply(web::http::status_codes::BadRequest, Utility::text2json("File path or filename is too long"));
+			return std::nullopt;
+		}
 		if (rejectFilePath(message, file))
 			return std::nullopt;
 		return file;
@@ -952,6 +957,7 @@ void RestHandler::apiAppDelete(const std::shared_ptr<HttpRequest> &message)
 	auto app = config->getApp(appName, false);
 	if (!app)
 	{
+		permissionCheck(message, PERMISSION_KEY_app_delete);
 		message->reply(web::http::status_codes::NotFound);
 	}
 	else
@@ -1139,6 +1145,8 @@ void RestHandler::apiFileUpload(const std::shared_ptr<HttpRequest> &message)
 	{
 		LOG_DBG << fname << "Upload file from socket";
 		headers[HTTP_HEADER_KEY_X_Send_File_Socket] = Utility::encode64(file);
+		if (message->m_headers.get("X-File-Upload-Ack") == "true")
+			headers["X-File-Upload-Ack"] = "true";
 		body = Utility::text2json("Please send file from socket");
 		message->reply(web::http::status_codes::OK, body, headers);
 	}
@@ -1148,7 +1156,13 @@ void RestHandler::apiFileUpload(const std::shared_ptr<HttpRequest> &message)
 		// the socket arm above is the agent/TCP-SDK streaming path.
 		if (message->m_body->size() > MAX_UPLOAD_SIZE)
 			throw std::invalid_argument("upload exceeds the size limit");
-		FileUploadInfo upload(file, file + "." + Utility::shortID() + ".part", message->m_headers, overwrite,
+		const auto tempPath = FileUploadInfo::makeTempPath(file);
+		if (!FileUploadInfo::isPathLengthValid(tempPath))
+		{
+			message->reply(web::http::status_codes::BadRequest, Utility::text2json("File path or filename is too long"));
+			return;
+		}
+		FileUploadInfo upload(file, tempPath, message->m_headers, overwrite,
 							  Configuration::instance()->getFileAllowedBaseDir());
 		if (upload.m_rejected)
 		{
@@ -1745,40 +1759,91 @@ void RestHandler::apiAuthReplicationPolicy(const std::shared_ptr<HttpRequest> &m
 		// the pull closed (the follower retries next cycle).
 		const auto vaultTokenFile = Utility::getenvTrimmed(AuthReplication::ENV_VAULT_TOKEN_FILE);
 		VaultClient::Config config{vaultAddress, vaultTokenFile};
-		// A Vault list is N+1 requests; the TTL cache stops a flood from holding
-		// this worker. Only a successful list refreshes; an empty set is a result.
-		constexpr auto TOKEN_CACHE_TTL = std::chrono::seconds(3);
-		std::vector<AuthReplication::AcceptedToken> tokens;
-		bool cached = false;
-		{
-			std::lock_guard<std::mutex> lock(m_vaultTokenCache.mutex);
-			cached = m_vaultTokenCache.valid && m_vaultTokenCache.address == vaultAddress &&
-					 m_vaultTokenCache.tokenFile == vaultTokenFile &&
-					 std::chrono::steady_clock::now() - m_vaultTokenCache.refreshedAt < TOKEN_CACHE_TTL;
-			if (cached)
-				tokens = m_vaultTokenCache.tokens;
-		}
-		if (!cached)
-		{
-			try
+			constexpr auto TOKEN_CACHE_TTL = std::chrono::seconds(3);
+			const auto requestedLabel = Utility::stdStringTrim(message->m_headers.get("X-Replication-Label"));
+			if (!requestedLabel.empty() && AuthReplication::isValidLabel(requestedLabel))
 			{
-				tokens = VaultClient::listReplicationTokens(config);
+				std::string expectedToken;
+				bool cached = false;
+				{
+					std::lock_guard<std::mutex> lock(m_vaultTokenCache.mutex);
+					if (m_vaultTokenCache.address == vaultAddress && m_vaultTokenCache.tokenFile == vaultTokenFile)
+					{
+						const auto it = m_vaultTokenCache.byLabel.find(requestedLabel);
+						if (it != m_vaultTokenCache.byLabel.end() &&
+							std::chrono::steady_clock::now() - it->second.refreshedAt < TOKEN_CACHE_TTL)
+						{
+							expectedToken = it->second.token;
+							cached = true;
+						}
+					}
+				}
+				if (!cached)
+				{
+					try
+					{
+						expectedToken = VaultClient::readReplicationToken(config, requestedLabel);
+					}
+					catch (const std::exception &e)
+					{
+						LOG_WAR << fname << "replication token source unavailable: " << e.what();
+						message->reply(web::http::status_codes::ServiceUnavailable,
+									   Utility::text2json("replication token source unavailable"));
+						return;
+					}
+					std::lock_guard<std::mutex> lock(m_vaultTokenCache.mutex);
+					if (m_vaultTokenCache.address != vaultAddress || m_vaultTokenCache.tokenFile != vaultTokenFile)
+					{
+						m_vaultTokenCache.address = vaultAddress;
+						m_vaultTokenCache.tokenFile = vaultTokenFile;
+						m_vaultTokenCache.valid = false;
+						m_vaultTokenCache.byLabel.clear();
+					}
+					if (m_vaultTokenCache.byLabel.size() >= 64)
+						m_vaultTokenCache.byLabel.clear();
+					m_vaultTokenCache.byLabel[requestedLabel] = {expectedToken, std::chrono::steady_clock::now()};
+				}
+				if (!expectedToken.empty())
+					matchedLabel = AuthReplication::matchToken({{expectedToken, requestedLabel}}, presented);
 			}
-			catch (const std::exception &e)
+			else
 			{
-				LOG_WAR << fname << "replication token source unavailable: " << e.what();
-				message->reply(web::http::status_codes::ServiceUnavailable,
-							   Utility::text2json("replication token source unavailable"));
-				return;
+				// A Vault list is N+1 requests; the TTL cache stops a flood from holding
+				// this worker. Only a successful list refreshes; an empty set is a result.
+				std::vector<AuthReplication::AcceptedToken> tokens;
+			bool cached = false;
+			{
+				std::lock_guard<std::mutex> lock(m_vaultTokenCache.mutex);
+				cached = m_vaultTokenCache.valid && m_vaultTokenCache.address == vaultAddress &&
+						 m_vaultTokenCache.tokenFile == vaultTokenFile &&
+						 std::chrono::steady_clock::now() - m_vaultTokenCache.refreshedAt < TOKEN_CACHE_TTL;
+				if (cached)
+					tokens = m_vaultTokenCache.tokens;
 			}
-			std::lock_guard<std::mutex> lock(m_vaultTokenCache.mutex);
-			m_vaultTokenCache.address = vaultAddress;
-			m_vaultTokenCache.tokenFile = vaultTokenFile;
-			m_vaultTokenCache.tokens = tokens;
-			m_vaultTokenCache.refreshedAt = std::chrono::steady_clock::now();
-			m_vaultTokenCache.valid = true;
+			if (!cached)
+			{
+				try
+				{
+					tokens = VaultClient::listReplicationTokens(config);
+				}
+				catch (const std::exception &e)
+				{
+					LOG_WAR << fname << "replication token source unavailable: " << e.what();
+					message->reply(web::http::status_codes::ServiceUnavailable,
+								   Utility::text2json("replication token source unavailable"));
+					return;
+				}
+				std::lock_guard<std::mutex> lock(m_vaultTokenCache.mutex);
+				if (m_vaultTokenCache.address != vaultAddress || m_vaultTokenCache.tokenFile != vaultTokenFile)
+					m_vaultTokenCache.byLabel.clear();
+				m_vaultTokenCache.address = vaultAddress;
+				m_vaultTokenCache.tokenFile = vaultTokenFile;
+				m_vaultTokenCache.tokens = tokens;
+				m_vaultTokenCache.refreshedAt = std::chrono::steady_clock::now();
+				m_vaultTokenCache.valid = true;
+			}
+			matchedLabel = AuthReplication::matchToken(tokens, presented);
 		}
-		matchedLabel = AuthReplication::matchToken(tokens, presented);
 	}
 	else
 	{
@@ -1894,7 +1959,7 @@ std::shared_ptr<Application> RestHandler::parseAndRegRunApp(const std::shared_pt
 	// The body timeout is a run-only knob, not an Application field: peel it off before
 	// the unknown-field check; an explicit query timeout below still takes precedence.
 	int bodyTimeout = DEFAULT_RUN_APP_TIMEOUT_SECONDS;
-	if (HAS_JSON_FIELD(jsonApp, HTTP_QUERY_KEY_timeout))
+	if (jsonApp.isMember(HTTP_QUERY_KEY_timeout))
 	{
 		const auto &timeoutValue = jsonApp[HTTP_QUERY_KEY_timeout];
 		if (!timeoutValue.isInt())
@@ -2085,7 +2150,15 @@ void RestHandler::apiSendTask(const std::shared_ptr<HttpRequest> &message)
 		checkAppAccessPermission(message, app, true);
 	auto asyncRequest = std::make_shared<HttpRequestWithTimeout>(message);
 	asyncRequest->initTimer(timeout);
-	app->sendTask(asyncRequest);
+	try
+	{
+		app->sendTask(asyncRequest);
+	}
+	catch (...)
+	{
+		asyncRequest->abandon();
+		throw;
+	}
 }
 
 void RestHandler::apiDeleteTask(const std::shared_ptr<HttpRequest> &message)
@@ -2116,7 +2189,15 @@ void RestHandler::apiFetchTask(const std::shared_ptr<HttpRequest> &message)
 
 	// no need setup timer for service side request, process terminate will take care cleanup
 	auto asyncRequest = std::make_shared<HttpRequestWithTimeout>(message);
-	app->fetchTask(processKey, asyncRequest);
+	try
+	{
+		app->fetchTask(processKey, asyncRequest);
+	}
+	catch (...)
+	{
+		asyncRequest->abandon();
+		throw;
+	}
 }
 
 void RestHandler::apiReplyTask(const std::shared_ptr<HttpRequest> &message)
@@ -2134,7 +2215,15 @@ void RestHandler::apiReplyTask(const std::shared_ptr<HttpRequest> &message)
 	auto app = Configuration::instance()->getApp(appName);
 	// no need setup timer for service side request, process terminate will take care cleanup
 	auto asyncRequest = std::make_shared<HttpRequestWithTimeout>(message);
-	app->replyTask(processKey, asyncRequest);
+	try
+	{
+		app->replyTask(processKey, asyncRequest);
+	}
+	catch (...)
+	{
+		asyncRequest->abandon();
+		throw;
+	}
 }
 
 void RestHandler::apiSendTaskStream(const std::shared_ptr<HttpRequest> &message)
@@ -2167,7 +2256,15 @@ void RestHandler::apiSendTaskStream(const std::shared_ptr<HttpRequest> &message)
 		timeout = DEFAULT_RUN_TASK_TIMEOUT_SECONDS;
 	auto asyncRequest = std::make_shared<HttpRequestTaskStream>(message, std::move(sink), marker);
 	asyncRequest->initTimer(timeout);
-	app->sendTask(asyncRequest);
+	try
+	{
+		app->sendTask(asyncRequest);
+	}
+	catch (...)
+	{
+		asyncRequest->abandon();
+		throw;
+	}
 }
 
 void RestHandler::apiSendTaskPartial(const std::shared_ptr<HttpRequest> &message)

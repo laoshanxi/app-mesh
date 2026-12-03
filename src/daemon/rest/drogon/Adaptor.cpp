@@ -167,6 +167,11 @@ namespace
 			return std::nullopt;
 		}
 		auto filePath = Utility::decodeHeaderFilePath(filePathHeader);
+		if (!FileUploadInfo::isPathLengthValid(filePath))
+		{
+			callback(plainResponse(drogon::k400BadRequest, "File path or filename is too long"));
+			return std::nullopt;
+		}
 		if (!Utility::validateFilePath(filePath, Configuration::instance()->getFileAllowedBaseDir()))
 		{
 			callback(plainResponse(drogon::k403Forbidden, "File path is not allowed"));
@@ -1025,7 +1030,12 @@ void DrogonAdaptor::handleUpload(const drogon::HttpRequestPtr &req, drogon::Requ
 
 	// Stream into a temp file beside the destination and publish it on success
 	// (atomically; an overwrite replaces, otherwise an existing destination stays).
-	const std::string tempPath = fullPath + ".appmesh-upload-" + Utility::uuid();
+	const std::string tempPath = FileUploadInfo::makeTempPath(fullPath);
+	if (!FileUploadInfo::isPathLengthValid(tempPath))
+	{
+		callback(plainResponse(drogon::k400BadRequest, "File path or filename is too long"));
+		return;
+	}
 	auto upload = std::make_shared<FileUploadInfo>(fullPath, tempPath, attrHeaders, overwrite,
 												   Configuration::instance()->getFileAllowedBaseDir());
 	if (upload->m_rejected)

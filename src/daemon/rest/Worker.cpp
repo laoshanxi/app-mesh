@@ -2,6 +2,8 @@
 
 #include "Worker.h"
 
+#include <algorithm>
+#include <cctype>
 #include <memory>
 #include <optional>
 #include <set>
@@ -471,8 +473,38 @@ bool Worker::forward(std::string forwardTo, const std::shared_ptr<HttpRequest> &
 	static const char fname[] = "Worker::forward() ";
 	LOG_DBG << fname << "Forwarding Host: " << forwardTo;
 
+	auto reject = [&request]()
+	{
+		request->reply(web::http::status_codes::BadRequest, Utility::text2json("Invalid X-Target-Host header"));
+		return true;
+	};
+
+	forwardTo = Utility::stdStringTrim(forwardTo);
+	if (forwardTo.empty())
+		return reject();
+	if (std::any_of(forwardTo.begin(), forwardTo.end(), [](unsigned char c) { return std::isspace(c) != 0; }))
+		return reject();
+
+	const auto schemePos = forwardTo.find("://");
+	const auto authorityStart = (schemePos != std::string::npos) ? (schemePos + 3) : 0;
+	if (forwardTo.find('/', authorityStart) != std::string::npos)
+		return reject();
+
 	Uri parser;
 	const auto uri = parser.parse(forwardTo);
+	if (uri.host.empty() || !uri.user.empty() || !uri.pass.empty() || !uri.query.empty() || !uri.fragment.empty())
+		return reject();
+	if (uri.port == 0 || uri.port > 65535)
+		return reject();
+	if (!uri.scheme.empty())
+	{
+		std::string scheme = uri.scheme;
+		std::transform(scheme.begin(), scheme.end(), scheme.begin(),
+					   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+		const char *expectedScheme = Configuration::instance()->getSslEnabled() ? "https" : "http";
+		if (scheme != expectedScheme)
+			return reject();
+	}
 
 	// Which API port a bare host means depends on the transport; see ForwardingManager.
 	return ForwardingManager::instance().forward(uri.host, uri.port, request);

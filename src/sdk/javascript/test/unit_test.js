@@ -1169,6 +1169,38 @@ await assert('enableRequestSignature validates keyId and secret', () => {
   }
 })
 
+await assert('_extractErrorMessage handles JSON objects, bare strings, null, arrays, and plain text', () => {
+  const client = new AppMeshClient(baseURL)
+  const toArrayBuffer = (str) => {
+    const u8 = new TextEncoder().encode(str)
+    return u8.buffer.slice(u8.byteOffset, u8.byteOffset + u8.byteLength)
+  }
+
+  const cases = [
+    ['{"message":"bad"}', 'bad'],
+    ['{"error":"denied"}', 'denied'],
+    ['"Failed to connect to forwarding host"', 'Failed to connect to forwarding host'],
+    ['null', 'null'],
+    ['[1,2]', '[1,2]'],
+    ['42', '42'],
+    ['plain text error', 'plain text error']
+  ]
+
+  for (const [raw, expected] of cases) {
+    const fromStr = client._extractErrorMessage(raw)
+    if (fromStr !== expected) throw new Error(`string ${raw}: expected ${expected}, got ${fromStr}`)
+
+    const fromAb = client._extractErrorMessage(toArrayBuffer(raw))
+    if (fromAb !== expected) throw new Error(`ArrayBuffer ${raw}: expected ${expected}, got ${fromAb}`)
+
+    const fromBuf = client._extractErrorMessage(Buffer.from(raw, 'utf8'))
+    if (fromBuf !== expected) throw new Error(`Buffer ${raw}: expected ${expected}, got ${fromBuf}`)
+  }
+
+  if (client._extractErrorMessage(null) !== 'Unknown error') throw new Error('null input should return Unknown error')
+  if (client._extractErrorMessage({ message: 'obj msg' }) !== 'obj msg') throw new Error('object message failed')
+})
+
 // ---- Summary ----
 server.close()
 console.log(`\n=== Results: ${passed} passed, ${failed} failed ===`)

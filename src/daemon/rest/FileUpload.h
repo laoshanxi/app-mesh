@@ -16,6 +16,7 @@
 #include <io.h>
 #else
 #include <fcntl.h>
+#include <limits.h>
 #include <sys/stat.h>
 #include <unistd.h>
 #endif
@@ -127,6 +128,40 @@ struct FileUploadInfo
 		AlreadyExists, // a concurrent upload won the destination
 		Failed
 	};
+
+	static bool isPathLengthValid(const std::string &filePath)
+	{
+#if defined(PATH_MAX)
+		constexpr std::size_t maxPathLen = PATH_MAX;
+#else
+		constexpr std::size_t maxPathLen = 4096;
+#endif
+		constexpr std::size_t maxComponentLen = 255;
+		if (filePath.size() >= maxPathLen)
+			return false;
+		std::size_t start = 0;
+		while (start < filePath.size())
+		{
+			auto end = filePath.find('/', start);
+#if defined(_WIN32)
+			const auto bslash = filePath.find('\\', start);
+			if (bslash != std::string::npos && (end == std::string::npos || bslash < end))
+				end = bslash;
+#endif
+			if (end == std::string::npos)
+				end = filePath.size();
+			if (end - start > maxComponentLen)
+				return false;
+			start = end + 1;
+		}
+		return true;
+	}
+
+	static std::string makeTempPath(const std::string &uploadFilePath)
+	{
+		return (std::filesystem::path(uploadFilePath).parent_path() / (".appmesh-upload-" + Utility::uuid() + ".part"))
+			.string();
+	}
 
 	// Stream bytes into a temp file in the SAME directory as the destination, then
 	// publish it in one step. The destination only ever appears as a complete file.
@@ -340,9 +375,7 @@ struct FileUploadInfo
 			if (::fchown(m_file.fd(), m_preservedSt.st_uid, m_preservedSt.st_gid) != 0)
 				LOG_WAR << "FileUploadInfo::restorePreservedAttributes() fchown failed: " << last_error_msg();
 		}
-		const auto modeIt = m_requestHeaders.find(HTTP_HEADER_KEY_file_mode);
-		if (modeIt == m_requestHeaders.end() || modeIt->second.empty())
-			::fchmod(m_file.fd(), m_preservedSt.st_mode & 07777);
+		::fchmod(m_file.fd(), m_preservedSt.st_mode & 07777);
 	}
 #endif
 
@@ -350,8 +383,7 @@ struct FileUploadInfo
 	void applySharedDefaultMode()
 	{
 #if !defined(_WIN32)
-		const auto modeIt = m_requestHeaders.find(HTTP_HEADER_KEY_file_mode);
-		if (m_sharedArea && !m_hasPreserved && (modeIt == m_requestHeaders.end() || modeIt->second.empty()))
+		if (m_sharedArea && !m_hasPreserved && m_file.is_open())
 			::fchmod(m_file.fd(), 0644);
 #endif
 	}

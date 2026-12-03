@@ -461,9 +461,11 @@ impl AppMeshClient {
         *self.token_provider.lock().unwrap_or_else(|error| error.into_inner()) = provider;
     }
 
-    /// Whether the transport's event demuxer is currently running. TCP file
-    /// transfers are rejected while it owns the read side (the read loop would
-    /// steal the raw chunk frames and corrupt the transfer).
+    pub(crate) fn get_token_provider(&self) -> Option<Arc<dyn TokenProvider>> {
+        self.token_provider.lock().unwrap_or_else(|error| error.into_inner()).clone()
+    }
+
+    /// Whether the transport's event demuxer is currently running.
     pub fn demuxer_running(&self) -> bool {
         self.req.get_demuxer().map(|d| d.is_running()).unwrap_or(false)
     }
@@ -1083,13 +1085,21 @@ impl AppMeshClient {
         let mut query = HashMap::new();
         query.insert("subscription_id".to_string(), subscription_id.to_string());
         let resp = self.send(Method::DELETE, "/appmesh/subscribe", None, None, Some(query), false).await?;
-        let status = resp.status();
-        if status == StatusCode::OK || status == StatusCode::NOT_FOUND {
-            if let Some(demuxer) = self.req.get_demuxer() {
-                demuxer.unregister_event_callback(subscription_id);
+        match resp.status() {
+            StatusCode::OK => {
+                if let Some(demuxer) = self.req.get_demuxer() {
+                    demuxer.unregister_event_callback(subscription_id);
+                }
+                Ok(true)
             }
+            StatusCode::NOT_FOUND => {
+                if let Some(demuxer) = self.req.get_demuxer() {
+                    demuxer.unregister_event_callback(subscription_id);
+                }
+                Ok(false)
+            }
+            status => Err(AppMeshError::RequestFailed { status, message: resp.text().unwrap_or_default() }),
         }
-        Ok(status == StatusCode::OK)
     }
 
     /// Deletes an application; returns `false` when it did not exist.
@@ -1165,19 +1175,33 @@ impl AppMeshClient {
             )
             .await?;
 
+        if resp.status() != StatusCode::OK {
+            return Err(AppMeshError::RequestFailed {
+                status: resp.status(),
+                message: resp.text().unwrap_or_default(),
+            });
+        }
+
         let mut code = None;
-        if resp.status() == StatusCode::OK {
-            if let Some(h) = resp.headers().get(HTTP_HEADER_KEY_EXIT_CODE) {
-                code = Some(parse_numeric_header(HTTP_HEADER_KEY_EXIT_CODE, h)?);
-            }
-            // A full first page keeps the run instance alive for the rest of the output;
-            // untruncated runs carry none of these headers and were already removed.
-            let truncated = |name: &str| resp.headers().get(name).and_then(|v| v.to_str().ok());
-            if let (Some(run_name), Some("1")) =
-                (truncated(HTTP_HEADER_KEY_X_APP_NAME), truncated(HTTP_HEADER_KEY_OUTPUT_TRUNCATED))
-            {
-                let output = self.read_truncated_run_output(&resp, run_name, max_output_bytes).await?;
-                return Ok((code, output));
+        if let Some(h) = resp.headers().get(HTTP_HEADER_KEY_EXIT_CODE) {
+            code = Some(parse_numeric_header(HTTP_HEADER_KEY_EXIT_CODE, h)?);
+        }
+        // A full first page keeps the run instance alive for the rest of the output;
+        // untruncated runs carry none of these headers and were already removed.
+        let truncated = |name: &str| resp.headers().get(name).and_then(|v| v.to_str().ok());
+        if let (Some(run_name), Some("1")) =
+            (truncated(HTTP_HEADER_KEY_X_APP_NAME), truncated(HTTP_HEADER_KEY_OUTPUT_TRUNCATED))
+        {
+            let output = self.read_truncated_run_output(&resp, run_name, max_output_bytes).await?;
+            return Ok((code, output));
+        }
+        if let Some(max) = max_output_bytes {
+            if resp.bytes().len() as u64 > max {
+                return Err(AppMeshError::OutputLimitExceeded {
+                    max_output_bytes: max,
+                    app_name: String::new(),
+                    retention_seconds: 0,
+                });
             }
         }
         Ok((code, resp.text()?))
@@ -1420,7 +1444,11 @@ impl AppMeshClient {
         let resp = self
             .send(Method::DELETE, &format!("/appmesh/app/{}/task", encode_path_segment(name)), None, None, None, false)
             .await?;
-        Ok(resp.status() == StatusCode::OK)
+        match resp.status() {
+            StatusCode::OK => Ok(true),
+            StatusCode::ALREADY_REPORTED | StatusCode::NOT_FOUND => Ok(false),
+            status => Err(AppMeshError::RequestFailed { status, message: resp.text().unwrap_or_default() }),
+        }
     }
 
     /// Query map of the output stream route (Python `follow_output`).

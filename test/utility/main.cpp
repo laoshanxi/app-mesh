@@ -105,8 +105,14 @@ TEST_CASE("Utility Test", "[Utility]")
 		REQUIRE(Utility::validateFilePath("/tmp/new/dir/file", ""));
 		REQUIRE_FALSE(Utility::validateFilePath("/tmp/../etc/passwd", ""));
 		REQUIRE_FALSE(Utility::validateFilePath(std::string("/tmp/a\0b", 8), ""));
-		REQUIRE(Utility::validateFilePath("/tmp/file", "/tmp"));
-		REQUIRE_FALSE(Utility::validateFilePath("/etc/hostname", "/tmp"));
+			REQUIRE(Utility::validateFilePath("/tmp/file", "/tmp"));
+			REQUIRE(Utility::validateFilePath("/tmp/" + std::string(255, 'a'), "/tmp"));
+			REQUIRE_FALSE(Utility::validateFilePath("/tmp/" + std::string(256, 'a'), "/tmp"));
+			std::string deepPath = "/tmp";
+			for (int i = 0; i < 32; ++i)
+				deepPath += "/" + std::string(140, 'a');
+			REQUIRE_FALSE(Utility::validateFilePath(deepPath, "/tmp"));
+			REQUIRE_FALSE(Utility::validateFilePath("/etc/hostname", "/tmp"));
 		// Pseudo filesystems are refused even when the jail allows them: procfs
 		// files stat as regular size-0 files and would download as empty bodies.
 		REQUIRE_FALSE(Utility::validateFilePath("/proc/self/environ", ""));
@@ -1275,4 +1281,30 @@ TEST_CASE("resolveHostAddress literal fast path and bounded failure", "[network]
 	{
 		REQUIRE(Utility::resolveHostAddress("127.0.0.1", error) == "127.0.0.1");
 	}
+}
+
+TEST_CASE("Utility::str2argv command line tokenization", "[Utility]")
+{
+	REQUIRE(Utility::str2argv("echo hello world") == std::vector<std::string>{"echo", "hello", "world"});
+	REQUIRE(Utility::str2argv("").empty());
+	REQUIRE(Utility::str2argv(" \t\n ").empty());
+
+#if !defined(_WIN32)
+	REQUIRE(Utility::str2argv(R"(sh -c "echo 'hi'")") == std::vector<std::string>{"sh", "-c", "echo 'hi'"});
+
+	const auto pyArgv = Utility::str2argv(R"cmd(python -c "print('x')")cmd");
+	REQUIRE(pyArgv == std::vector<std::string>{"python", "-c", "print('x')"});
+	REQUIRE(pyArgv[2] == "print('x')");
+
+	REQUIRE(Utility::str2argv(R"("a'b" 'c"d')") == std::vector<std::string>{"a'b", "c\"d"});
+	REQUIRE(Utility::str2argv(R"("" empty '')") == std::vector<std::string>{"", "empty", ""});
+	REQUIRE(Utility::str2argv(R"('a'"b" 'it'\''s')") == std::vector<std::string>{"ab", "it's"});
+	REQUIRE(Utility::str2argv(R"(a\ b c\\d "e\"f\\g\n" 'h\i')") ==
+			std::vector<std::string>{"a b", "c\\d", "e\"f\\g\\n", "h\\i"});
+
+	REQUIRE_THROWS_AS(Utility::str2argv(R"(echo "unclosed)"), std::invalid_argument);
+	REQUIRE_THROWS_AS(Utility::str2argv(R"(echo 'unclosed)"), std::invalid_argument);
+	REQUIRE_THROWS_AS(Utility::str2argv(R"(echo "escaped\")"), std::invalid_argument);
+	REQUIRE_THROWS_AS(Utility::str2argv(R"(echo trailing\)"), std::invalid_argument);
+#endif
 }

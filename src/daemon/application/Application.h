@@ -160,6 +160,7 @@ public:
 	// Prometheus metrics
 	void initMetrics();
 	void initMetrics(std::shared_ptr<Application> fromApp);
+	void syncStateMetrics();
 	void clearMetrics();
 
 private:

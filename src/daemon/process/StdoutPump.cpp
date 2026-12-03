@@ -224,8 +224,10 @@ private:
 
 void StopStdoutPumpPoller() { PumpPoller::instance().shutdown(); }
 
-StdoutPump::StdoutPump(std::string appName, int pipeReadFd, int diskWriteFd, std::shared_ptr<std::mutex> diskMutex)
-	: m_appName(std::move(appName)), m_pipeReadFd(pipeReadFd), m_diskWrite(diskWriteFd), m_diskMutex(std::move(diskMutex))
+StdoutPump::StdoutPump(std::string appName, int pipeReadFd, int diskWriteFd, std::shared_ptr<std::mutex> diskMutex,
+					   std::string stdoutFile, size_t maxBytes)
+	: m_appName(std::move(appName)), m_pipeReadFd(pipeReadFd), m_diskWrite(diskWriteFd), m_diskMutex(std::move(diskMutex)),
+	  m_stdoutFileName(std::move(stdoutFile)), m_diskMaxBytes(maxBytes)
 {
 	m_readBuf.resize(PUMP_READ_BUF);
 	// Identity for the closed/reused-fd diagnostic in stop().
@@ -383,6 +385,20 @@ void StdoutPump::teeToDisk(const char *data, size_t length)
 	const static char fname[] = "StdoutPump::teeToDisk() ";
 	// REST reader threads share this mutex, so hold it only across the write.
 	std::lock_guard guard(*m_diskMutex);
+	if (m_diskMaxBytes > 0 && !m_stdoutFileName.empty() && m_diskWritten > 0 &&
+		(m_diskWritten >= m_diskMaxBytes || length > m_diskMaxBytes - m_diskWritten))
+	{
+		std::error_code ec;
+		fs::copy_file(fs::path(m_stdoutFileName), fs::path(m_stdoutFileName + ".bak"),
+					  fs::copy_options::overwrite_existing, ec);
+		if (ec)
+			LOG_WAR << fname << "backup failed for app=" << m_appName << " file=<" << m_stdoutFileName
+					<< ">: " << ec.message();
+		if (::ftruncate(m_diskWrite, 0) != 0)
+			LOG_WAR << fname << "ftruncate failed for app=" << m_appName << " errno=" << errno;
+		::lseek(m_diskWrite, 0, SEEK_SET);
+		m_diskWritten = 0;
+	}
 	size_t written = 0;
 	while (written < length)
 	{
@@ -396,6 +412,7 @@ void StdoutPump::teeToDisk(const char *data, size_t length)
 		}
 		written += static_cast<size_t>(w);
 	}
+	m_diskWritten += written;
 }
 
 void StdoutPump::flushBatch(bool flushAll)

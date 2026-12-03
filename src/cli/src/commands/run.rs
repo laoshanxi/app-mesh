@@ -188,8 +188,13 @@ async fn sync_run(client: &AppMeshClient, app: &Application, lifecycle: i32) -> 
         )
         .await?;
 
+    if resp.status() != http::StatusCode::OK {
+        let status = resp.status();
+        let message = String::from_utf8_lossy(resp.body()).into_owned();
+        return Err(AppMeshError::RequestFailed { status, message });
+    }
+
     let exit_code = match resp.headers().get("X-Exit-Code") {
-        _ if resp.status() != http::StatusCode::OK => None,
         Some(value) => match value.to_str().ok().and_then(|value| value.parse::<i32>().ok()) {
             Some(code) => Some(code),
             None => {
@@ -683,5 +688,39 @@ mod tests {
     fn path_segment_is_percent_encoded_like_the_sdk() {
         assert_eq!(encode_path_segment("run-1.2_3~"), "run-1.2_3~");
         assert_eq!(encode_path_segment("a b+c/d\u{e9}"), "a%20b%2Bc%2Fd%C3%A9");
+    }
+
+    #[tokio::test]
+    async fn sync_run_surfaces_non_200_and_keeps_timeout_without_exit_code() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let replies = [
+                "HTTP/1.1 500 Internal Server Error\r\nContent-Length: 11\r\nConnection: close\r\n\r\ndaemon boom",
+                "HTTP/1.1 200 OK\r\nContent-Length: 3\r\nConnection: close\r\n\r\nout",
+            ];
+            for reply in replies {
+                let (mut sock, _) = listener.accept().await.unwrap();
+                let mut buf = [0u8; 4096];
+                let _ = sock.read(&mut buf).await;
+                sock.write_all(reply.as_bytes()).await.unwrap();
+            }
+        });
+
+        let client = appmesh::ClientBuilder::new()
+            .url(format!("http://{}", addr))
+            .danger_accept_invalid_certs(true)
+            .build()
+            .unwrap();
+        let app = Application::builder("test").command("echo hi").build();
+
+        let err = sync_run(&client, &app, 0).await.err().unwrap();
+        assert!(matches!(err, AppMeshError::RequestFailed { status, ref message } if status.as_u16() == 500 && message == "daemon boom"));
+
+        let reply = sync_run(&client, &app, 0).await.unwrap();
+        assert_eq!(reply.exit_code, None);
+        assert_eq!(reply.body, b"out");
+        server.await.unwrap();
     }
 }

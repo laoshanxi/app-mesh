@@ -6,6 +6,7 @@
 #include <functional>
 #include <mutex>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 #include "../security/AuthReplicationTokens.h"
@@ -146,15 +147,21 @@ private:
 	/// refreshed on a short TTL: a Vault list is O(N) reads, and request floods
 	/// (the endpoint answers before authentication) must not hold a worker for
 	/// a Vault round trip per request. Keyed by (address, token file).
-	struct VaultTokenCache
-	{
-		std::mutex mutex;
-		std::chrono::steady_clock::time_point refreshedAt;
-		std::string address;
-		std::string tokenFile;
-		std::vector<AuthReplication::AcceptedToken> tokens;
-		bool valid = false;
-	};
+		struct VaultTokenCache
+		{
+			struct LabelEntry
+			{
+				std::string token;
+				std::chrono::steady_clock::time_point refreshedAt;
+			};
+			std::mutex mutex;
+			std::chrono::steady_clock::time_point refreshedAt;
+			std::string address;
+			std::string tokenFile;
+			std::vector<AuthReplication::AcceptedToken> tokens;
+			std::unordered_map<std::string, LabelEntry> byLabel;
+			bool valid = false;
+		};
 	VaultTokenCache m_vaultTokenCache;
 };
 

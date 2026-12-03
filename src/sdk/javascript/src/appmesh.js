@@ -1094,8 +1094,16 @@ class AppMeshClient {
       }
     }
 
+    const bytes = _toBytes(response.data);
+    if (maxOutputBytes !== null && maxOutputBytes !== undefined && bytes.byteLength > maxOutputBytes) {
+      throw new AppMeshRequestError(
+        `run output exceeds maxOutputBytes=${maxOutputBytes} (${bytes.byteLength} bytes)`,
+        response.status
+      );
+    }
+
     if (stdoutHandler) {
-      stdoutHandler(_decodeBytes(_toBytes(response.data), _charsetOf(_responseContentType(response))), 0);
+      stdoutHandler(_decodeBytes(bytes, _charsetOf(_responseContentType(response))), 0);
     }
 
     return exitCode;
@@ -1932,24 +1940,14 @@ class AppMeshClient {
       try {
         const textDecoder = new TextDecoder("utf-8");
         const text = textDecoder.decode(responseData);
-        try {
-          const parsedJson = JSON.parse(text);
-          return parsedJson.message || parsedJson.error || "Binary response error";
-        } catch (e) {
-          return text; // not json, return raw text
-        }
+        return text ? this._extractJsonErrorText(text) : "Unknown error";
       } catch (e) {
         return 'Binary response error (could not decode)';
       }
     }
 
     if (typeof responseData === 'string') {
-      try {
-        const parsedJson = JSON.parse(responseData);
-        return parsedJson.message || parsedJson.error || responseData;
-      } catch (e) {
-        return responseData;
-      }
+      return this._extractJsonErrorText(responseData);
     }
 
     if (typeof responseData === 'object') {
@@ -1957,6 +1955,21 @@ class AppMeshClient {
     }
 
     return String(responseData);
+  }
+
+  _extractJsonErrorText(text) {
+    try {
+      const parsed = JSON.parse(text);
+      if (parsed && typeof parsed === 'object') {
+        return parsed.message || parsed.error || text;
+      }
+      if (typeof parsed === 'string') {
+        return parsed;
+      }
+      return text;
+    } catch (e) {
+      return text;
+    }
   }
 
   /**

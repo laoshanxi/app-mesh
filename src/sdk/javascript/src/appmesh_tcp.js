@@ -8,7 +8,7 @@ import { once } from 'events'
 import { v1 as uuidv1 } from 'uuid'
 import msgpack from 'msgpack-lite'
 import AppMeshClient, {
-  AppMeshError, AppRemovedError, TransportDisconnectedError, DEFAULT_CA_FILE, CONSTANTS,
+  AppMeshError, AppMeshRequestError, AppRemovedError, TransportDisconnectedError, DEFAULT_CA_FILE, CONSTANTS,
   _resolveUid, _resolveGid, _resolveUserName, _resolveGroupName,
 } from './appmesh.js'
 import { canonicalQuery } from './request_signature.js'
@@ -615,15 +615,17 @@ class AppMeshClientTCP extends AppMeshClient {
    * @override
    */
   async _request (method, path, body = null, options = {}) {
-    // A subscribe upgrade in progress owns the read side; wait for it so this
-    // request is routed by UUID instead of racing the new reader for frames
-    // (the subscribe ack could otherwise resolve this request, stranding
-    // subscribe). The wait precedes construction so signatures stay fresh.
-    if (this._demuxerStarting) {
+    return this._requestOnTransport(null, method, path, body, options)
+  }
+
+  // Use the primary transport when ephemeralTransport is null, else bypass the demuxer.
+  async _requestOnTransport (ephemeralTransport, method, path, body = null, options = {}) {
+    const transport = ephemeralTransport || this.tcpTransport
+    if (!ephemeralTransport && this._demuxerStarting) {
       await this._demuxerEnablePromise
     }
-    if (!this.tcpTransport.connected()) {
-      await this.tcpTransport.connect()
+    if (!transport.connected()) {
+      await transport.connect()
     }
 
     // Build request message
@@ -684,13 +686,21 @@ class AppMeshClientTCP extends AppMeshClient {
     const serialized = request.serialize()
 
     let response
-    if (this._demuxer && this._demuxer._running) {
+    if (ephemeralTransport) {
+      transport.sendMessage(serialized)
+      const respData = await transport.receiveMessage()
+      if (!respData || respData.length === 0) {
+        transport.close()
+        throw new Error('Socket connection broken')
+      }
+      response = new ResponseMessage().deserialize(respData)
+    } else if (this._demuxer && this._demuxer._running) {
       // Live demuxer: route response by UUID. A stopped demuxer can never resolve
       // waiters, so fall back to the direct read below. Contract S7: register the
       // waiter BEFORE writing request bytes so a fast response can't be dropped.
       const respPromise = this._demuxer.registerRequest(request.uuid)
       try {
-        this.tcpTransport.sendMessage(serialized)
+        transport.sendMessage(serialized)
       } catch (e) {
         respPromise.catch(() => {}) // never dispatched; silence a later stop() rejection
         this._demuxer.unregisterRequest(request.uuid)
@@ -709,10 +719,10 @@ class AppMeshClientTCP extends AppMeshClient {
       // subscribe waits for this response before starting the demuxer.
       this._directReads++
       try {
-        this.tcpTransport.sendMessage(serialized)
-        const respData = await this.tcpTransport.receiveMessage()
+        transport.sendMessage(serialized)
+        const respData = await transport.receiveMessage()
         if (!respData || respData.length === 0) {
-          this.tcpTransport.close()
+          transport.close()
           throw new Error('Socket connection broken')
         }
         response = new ResponseMessage().deserialize(respData)
@@ -745,7 +755,7 @@ class AppMeshClientTCP extends AppMeshClient {
       if (canRefresh && typeof provider.refreshAccessToken === 'function') {
         const newToken = await provider.refreshAccessToken(token || null)
         if (typeof newToken === 'string' && newToken.trim()) {
-          return this._request(method, path, body, { ...options, __appmeshRetried: true })
+          return this._requestOnTransport(ephemeralTransport, method, path, body, { ...options, __appmeshRetried: true })
         }
       }
     }
@@ -900,76 +910,78 @@ class AppMeshClientTCP extends AppMeshClient {
    * @override
    */
   async downloadFile(filePath, localFile = null, applyAttrs = false) {
-    this._ensureNoActiveDemuxer()
     if (!localFile) localFile = filePath.split(/[\\/]/).pop()
     const headers = {
       [HTTP_HEADER_KEY_X_FILE_PATH]: encodeURIComponent(filePath),
       [HTTP_HEADER_KEY_X_RECV_FILE_SOCKET]: 'true'
     }
 
-    const response = await this._request(
-      'get',
-      '/appmesh/file/download',
-      null,
-      {
-        headers
-      }
-    )
-
-    if (!response.headers[HTTP_HEADER_KEY_X_RECV_FILE_SOCKET]) {
-      throw new Error(
-        `Server did not respond with socket transfer option: ${HTTP_HEADER_KEY_X_RECV_FILE_SOCKET}`
-      )
-    }
-
-    // Receive file chunks
-    const writeStream = fs.createWriteStream(localFile)
+    const ephemeral = this._hasActiveDemuxer() ? this._newFileTransport() : null
+    const transport = ephemeral || this.tcpTransport
     try {
-      while (true) {
-        const chunk = await this.tcpTransport.receiveMessage()
-        if (!chunk || chunk.length === 0) {
-          break
+      const response = ephemeral
+        ? await this._requestOnTransport(ephemeral, 'get', '/appmesh/file/download', null, { headers })
+        : await this._request('get', '/appmesh/file/download', null, { headers })
+
+      if (!response.headers[HTTP_HEADER_KEY_X_RECV_FILE_SOCKET]) {
+        throw new Error(
+          `Server did not respond with socket transfer option: ${HTTP_HEADER_KEY_X_RECV_FILE_SOCKET}`
+        )
+      }
+
+      // Receive file chunks
+      const writeStream = fs.createWriteStream(localFile)
+      try {
+        while (true) {
+          const chunk = await transport.receiveMessage()
+          if (!chunk || chunk.length === 0) {
+            break
+          }
+          // Honor stream backpressure so large downloads do not buffer in memory
+          if (!writeStream.write(chunk)) {
+            await once(writeStream, 'drain')
+          }
         }
-        // Honor stream backpressure so large downloads do not buffer in memory
-        if (!writeStream.write(chunk)) {
-          await once(writeStream, 'drain')
+      } finally {
+        // Await the flush so the file is complete on disk before this resolves.
+        await new Promise((resolve, reject) => {
+          writeStream.once('finish', resolve)
+          writeStream.once('error', reject)
+          writeStream.end()
+        })
+      }
+
+      // Apply file attributes on Unix systems
+      if (applyAttrs && process.platform !== 'win32') {
+        // Mode is sent as a decimal string (matches the HTTP transport and Python SDK)
+        if (response.headers[HTTP_HEADER_KEY_X_FILE_MODE]) {
+          const mode = parseInt(response.headers[HTTP_HEADER_KEY_X_FILE_MODE], 10)
+          // A malformed or out-of-range remote value must not fail the finished download
+          if (Number.isInteger(mode) && mode >= 0 && mode <= 0o777) {
+            fs.chmodSync(localFile, mode)
+          } else {
+            console.warn(`Warning: Invalid X-File-Mode value: ${response.headers[HTTP_HEADER_KEY_X_FILE_MODE]}`)
+          }
+        }
+        if (response.headers[HTTP_HEADER_KEY_X_FILE_USER] && response.headers[HTTP_HEADER_KEY_X_FILE_GROUP]) {
+          // The daemon sends user/group *names* (os::fileStat); resolve them to
+          // numeric uid/gid locally before chown, same as the HTTP transport.
+          const uid = await _resolveUid(response.headers[HTTP_HEADER_KEY_X_FILE_USER])
+          const gid = await _resolveGid(response.headers[HTTP_HEADER_KEY_X_FILE_GROUP])
+          if (uid !== null && gid !== null) {
+            try {
+              fs.chownSync(localFile, uid, gid)
+            } catch (err) {
+              console.warn(
+                `Warning: Unable to change owner/group of ${localFile}. Operation requires elevated privileges.`
+              )
+            }
+          }
         }
       }
     } finally {
-      // Await the flush so the file is complete on disk before this resolves.
-      await new Promise((resolve, reject) => {
-        writeStream.once('finish', resolve)
-        writeStream.once('error', reject)
-        writeStream.end()
-      })
-    }
-
-    // Apply file attributes on Unix systems
-    if (applyAttrs && process.platform !== 'win32') {
-      // Mode is sent as a decimal string (matches the HTTP transport and Python SDK)
-      if (response.headers[HTTP_HEADER_KEY_X_FILE_MODE]) {
-        const mode = parseInt(response.headers[HTTP_HEADER_KEY_X_FILE_MODE], 10)
-        // A malformed or out-of-range remote value must not fail the finished download
-        if (Number.isInteger(mode) && mode >= 0 && mode <= 0o777) {
-          fs.chmodSync(localFile, mode)
-        } else {
-          console.warn(`Warning: Invalid X-File-Mode value: ${response.headers[HTTP_HEADER_KEY_X_FILE_MODE]}`)
-        }
-      }
-      if (response.headers[HTTP_HEADER_KEY_X_FILE_USER] && response.headers[HTTP_HEADER_KEY_X_FILE_GROUP]) {
-        // The daemon sends user/group *names* (os::fileStat); resolve them to
-        // numeric uid/gid locally before chown, same as the HTTP transport.
-        const uid = await _resolveUid(response.headers[HTTP_HEADER_KEY_X_FILE_USER])
-        const gid = await _resolveGid(response.headers[HTTP_HEADER_KEY_X_FILE_GROUP])
-        if (uid !== null && gid !== null) {
-          try {
-            fs.chownSync(localFile, uid, gid)
-          } catch (err) {
-            console.warn(
-              `Warning: Unable to change owner/group of ${localFile}. Operation requires elevated privileges.`
-            )
-          }
-        }
+      if (ephemeral) {
+        ephemeral.close()
       }
     }
   }
@@ -986,7 +998,6 @@ class AppMeshClientTCP extends AppMeshClient {
    * @override
    */
   async uploadFile(localFile, filePath = null, applyAttrs = false, overwrite = false) {
-    this._ensureNoActiveDemuxer()
     if (!filePath) filePath = localFile.split(/[\\/]/).pop()
     if (!fs.existsSync(localFile)) {
       throw new Error(`Local file not found: ${localFile}`)
@@ -995,7 +1006,8 @@ class AppMeshClientTCP extends AppMeshClient {
     const headers = {
       [HTTP_HEADER_KEY_X_FILE_PATH]: encodeURIComponent(filePath),
       'Content-Type': 'text/plain',
-      [HTTP_HEADER_KEY_X_SEND_FILE_SOCKET]: 'true'
+      [HTTP_HEADER_KEY_X_SEND_FILE_SOCKET]: 'true',
+      'X-File-Upload-Ack': 'true'
     }
     if (overwrite) {
       headers[HTTP_HEADER_KEY_X_FILE_OVERWRITE] = 'true'
@@ -1014,27 +1026,70 @@ class AppMeshClientTCP extends AppMeshClient {
       headers[HTTP_HEADER_KEY_X_FILE_GROUP] = groupName || String(stats.gid)
     }
 
-    const response = await this._request('post', '/appmesh/file/upload', null, {
-      headers
-    })
+    const ephemeral = this._hasActiveDemuxer() ? this._newFileTransport() : null
+    const transport = ephemeral || this.tcpTransport
+    try {
+      const response = ephemeral
+        ? await this._requestOnTransport(ephemeral, 'post', '/appmesh/file/upload', null, { headers })
+        : await this._request('post', '/appmesh/file/upload', null, { headers })
 
-    if (!response.headers[HTTP_HEADER_KEY_X_SEND_FILE_SOCKET]) {
-      throw new Error(
-        `Server did not respond with socket transfer option: ${HTTP_HEADER_KEY_X_SEND_FILE_SOCKET}`
-      )
+      if (!response.headers[HTTP_HEADER_KEY_X_SEND_FILE_SOCKET]) {
+        throw new Error(
+          `Server did not respond with socket transfer option: ${HTTP_HEADER_KEY_X_SEND_FILE_SOCKET}`
+        )
+      }
+
+      // Send file chunks
+      const readStream = fs.createReadStream(localFile, {
+        highWaterMark: TCP_BLOCK_SIZE
+      })
+
+      for await (const chunk of readStream) {
+        transport.sendMessage(chunk)
+      }
+
+      // Send EOF signal
+      transport.sendMessage([])
+
+      const ackOpt = _headerValue(response.headers, 'X-File-Upload-Ack')
+      if (ackOpt && String(ackOpt).toLowerCase() === 'true') {
+        const ackData = await transport.receiveMessage()
+        if (!ackData) {
+          throw new AppMeshRequestError('Upload commit acknowledgment failed: connection closed', 502)
+        }
+        const ack = msgpack.decode(ackData)
+        if (ack.http_status !== 200) {
+          const msg = this._extractErrorMessage(ack.body)
+          throw new AppMeshRequestError(`HTTP ${ack.http_status}: ${msg}`, ack.http_status)
+        }
+      } else {
+        // Flush buffered writes on an ephemeral socket before destroy() in finally.
+        const sock = ephemeral && ephemeral.socket
+        if (sock && typeof sock.end === 'function' && !sock.destroyed) {
+          await new Promise((resolve, reject) => {
+            const cleanup = () => {
+              sock.removeListener('error', onError)
+              sock.removeListener('close', onDone)
+            }
+            const onDone = () => {
+              cleanup()
+              resolve()
+            }
+            const onError = (err) => {
+              cleanup()
+              reject(err)
+            }
+            sock.once('error', onError)
+            sock.once('close', onDone)
+            sock.end(onDone)
+          })
+        }
+      }
+    } finally {
+      if (ephemeral) {
+        ephemeral.close()
+      }
     }
-
-    // Send file chunks
-    const readStream = fs.createReadStream(localFile, {
-      highWaterMark: TCP_BLOCK_SIZE
-    })
-
-    for await (const chunk of readStream) {
-      this.tcpTransport.sendMessage(chunk)
-    }
-
-    // Send EOF signal
-    this.tcpTransport.sendMessage([])
   }
 
   /**
@@ -1118,17 +1173,12 @@ class AppMeshClientTCP extends AppMeshClient {
     return result
   }
 
-  /**
-   * Reject TCP file transfers while the event demuxer owns the read side: the
-   * demuxer read loop would steal the raw (non-msgpack) chunk frames and
-   * corrupt the transfer (mirrors the Python SDK).
-   * @private
-   */
-  _ensureNoActiveDemuxer () {
-    if (this._demuxer && this._demuxer._running) {
-      throw new Error('file transfer is not supported while an event subscription is active over the same TCP ' +
-        'connection; use a separate client instance')
-    }
+  _hasActiveDemuxer () {
+    return Boolean((this._demuxer && this._demuxer._running) || this._demuxerStarting)
+  }
+
+  _newFileTransport () {
+    return new TCPTransport(this.tcpTransport.address, this.tcpTransport.sslConfig)
   }
 
   /**

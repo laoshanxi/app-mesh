@@ -771,6 +771,27 @@ func (t *TCPRequester) getDemuxer() *MessageDemuxer {
 	return t.demuxer
 }
 
+func (t *TCPRequester) newEphemeralRequester() *TCPRequester {
+	ep := &TCPRequester{
+		TCPConnection:    NewTCPConnection(),
+		baseURL:          t.baseURL,
+		psk:              t.psk,
+		connectAddr:      t.connectAddr,
+		plainTransport:   t.plainTransport,
+		sslClientCert:    t.sslClientCert,
+		sslClientCertKey: t.sslClientCertKey,
+		sslCAFile:        t.sslCAFile,
+	}
+	if provider := t.getTokenProvider(); provider != nil {
+		ep.setTokenProvider(provider)
+	} else if token := t.token.Load(); token != "" {
+		ep.setToken(token)
+	}
+	ep.setForwardTo(t.getForwardTo())
+	ep.setRequestSigner(t.getRequestSigner())
+	return ep
+}
+
 // WSSRequester handles REST-like requests over a WSS transport.
 type WSSRequester struct {
 	*WSSConnection

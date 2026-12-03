@@ -436,8 +436,9 @@ Shared provider behavior (identical across SDKs):
   a 401.
 - The refresh grant posts `grant_type=refresh_token&refresh_token=...&client_id=...`
   to the token endpoint; the stored refresh token is replaced only when the
-  response carries a new one — Dex rotation with `reuseInterval: 5m` means an
-  absent token keeps the old one valid.
+  response carries a new one — Dex with `reuseInterval: 30s` reuses the current
+  token within the window without rotating, so an absent or unchanged token
+  keeps the old one valid.
 - Racing refreshes coalesce: `refresh_access_token(rejected_token)` returns
   the current token without a grant when the rejected token is no longer the
   stored one.
@@ -557,7 +558,7 @@ OAuth clients defined in `src/apps/identity/dex.yaml`:
 | --- | --- |
 | Access token | 30 minutes (JWT `exp - iat` = 1800 seconds; the grant response reports `expires_in: 1799`) |
 | Signing keys | 6 hours |
-| Refresh token | Rotates on every use; `reuseInterval: 5m`; idle expiry `validIfNotUsedFor: 168h`; absolute cap `absoluteLifetime: 168h` (configurable via `oidc.yaml` `refresh_token_max_lifetime`) — rotation does not extend it |
+| Refresh token | Reuses current token within `reuseInterval: 30s` without rotating; after the window tokens rotate and the superseded token stays valid only within the grace window; idle expiry `validIfNotUsedFor: 168h`; absolute cap `absoluteLifetime: 168h` (configurable via `oidc.yaml` `refresh_token_max_lifetime`) — rotation does not extend it |
 
 Every SDK ships a built-in refresh-token provider fed from a
 [token set](#token-set--access--refresh-token-long-running-sdk-processes), and

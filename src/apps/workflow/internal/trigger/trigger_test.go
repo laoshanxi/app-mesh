@@ -1,7 +1,11 @@
 package trigger
 
 import (
+	"context"
+	"os"
+	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/laoshanxi/app-mesh/src/apps/workflow/internal/models"
 	"github.com/laoshanxi/app-mesh/src/apps/workflow/internal/workdir"
@@ -347,5 +351,51 @@ func TestAuthRejectionEscalationFiresFatal(t *testing.T) {
 	s.noteAuthRejectionAfterRefresh()
 	if len(reasons) != 2 {
 		t.Fatalf("fatal handler calls = %d, want 2 after a full second cycle", len(reasons))
+	}
+}
+
+func TestCancelByWorkflow_WaitsForUnwindAndNoRunsJSONRecreation(t *testing.T) {
+	baseDir := t.TempDir()
+	s := NewService(nil, "", nil, baseDir)
+	wfName := "rm-active"
+	runID := "run-active-1"
+
+	s.wdir.AddRunToIndex(wfName, workdir.RunIndex{RunID: runID, Status: "running"})
+
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	s.mu.Lock()
+	s.cancelFns[runID] = cancel
+	s.runDone[runID] = done
+	s.mu.Unlock()
+
+	unwound := false
+	go func() {
+		defer func() {
+			s.mu.Lock()
+			delete(s.cancelFns, runID)
+			delete(s.runDone, runID)
+			s.mu.Unlock()
+			close(done)
+		}()
+		<-ctx.Done()
+		time.Sleep(20 * time.Millisecond)
+		s.wdir.UpdateRunInIndex(wfName, runID, "cancelled", 0.02)
+		unwound = true
+	}()
+
+	s.CancelByWorkflow(wfName)
+	if !unwound {
+		t.Fatal("CancelByWorkflow returned before active run unwound")
+	}
+
+	wfDir := filepath.Join(baseDir, wfName)
+	if err := os.RemoveAll(wfDir); err != nil {
+		t.Fatalf("RemoveAll: %v", err)
+	}
+	// Late UpdateRunInIndex after directory removal must not recreate wfDir or runs.json.
+	s.wdir.UpdateRunInIndex(wfName, runID, "cancelled", 0)
+	if _, err := os.Stat(wfDir); !os.IsNotExist(err) {
+		t.Fatalf("workflow dir recreated after removal: %v", err)
 	}
 }

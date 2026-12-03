@@ -375,20 +375,70 @@ TEST_CASE("FileUploadInfo overwrite commit", "[rest][security]")
 		REQUIRE((after.st_mode & 07777) == 0640);
 	}
 
-	SECTION("a fresh (non-overwrite) commit keeps the temp default mode")
-	{
-		HttpHeaderMap headers;
-		FileUploadInfo upload(dest, dest + ".part", headers, false, jail);
-		upload.m_file.write("FRESH", 5);
-		REQUIRE(upload.commit() == FileUploadInfo::CommitResult::Committed);
-		struct stat after
+		SECTION("a fresh (non-overwrite) commit keeps the temp default mode")
 		{
-		};
-		statMode(after);
-		REQUIRE((after.st_mode & 07777) == 0644);
-	}
+			HttpHeaderMap headers;
+			FileUploadInfo upload(dest, dest + ".part", headers, false, jail);
+			upload.m_file.write("FRESH", 5);
+			REQUIRE(upload.commit() == FileUploadInfo::CommitResult::Committed);
+			struct stat after
+			{
+			};
+			statMode(after);
+			REQUIRE((after.st_mode & 07777) == 0644);
+		}
 
-	fs::remove_all(jail, ec);
+		SECTION("invalid X-File-Mode keeps the 0644 share default and preserved overwrite mode")
+		{
+			REQUIRE(Utility::createDirectory(jail + "/share"));
+			const std::string shareDest = jail + "/share/invalid_mode.txt";
+			HttpHeaderMap headers;
+			headers.emplace(HTTP_HEADER_KEY_file_mode, "755");
+			const mode_t prevUmask = ::umask(0077);
+			FileUploadInfo upload(shareDest, FileUploadInfo::makeTempPath(shareDest), headers, false, jail);
+			::umask(prevUmask);
+			REQUIRE(upload.m_file.is_open());
+			upload.m_file.write("SHARE", 5);
+			REQUIRE(upload.commit() == FileUploadInfo::CommitResult::Committed);
+			Utility::applyFilePermission(shareDest, headers, upload.fd());
+			struct stat after
+			{
+			};
+			REQUIRE(::stat(shareDest.c_str(), &after) == 0);
+			REQUIRE((after.st_mode & 07777) == 0644);
+
+			{
+				std::ofstream f(dest, std::ios::binary | std::ios::trunc);
+				f << "OLD";
+			}
+			REQUIRE(::chmod(dest.c_str(), 0640) == 0);
+			FileUploadInfo overwriteUpload(dest, FileUploadInfo::makeTempPath(dest), headers, true, jail);
+			REQUIRE(overwriteUpload.m_file.is_open());
+			overwriteUpload.m_file.write("NEW", 3);
+			REQUIRE(overwriteUpload.commit() == FileUploadInfo::CommitResult::Committed);
+			Utility::applyFilePermission(dest, headers, overwriteUpload.fd());
+			statMode(after);
+			REQUIRE((after.st_mode & 07777) == 0640);
+		}
+
+		SECTION("255-byte filename commits using sibling temp path")
+		{
+			const std::string longDest = jail + "/tmp/" + std::string(255, 'a');
+			REQUIRE(FileUploadInfo::isPathLengthValid(longDest));
+			REQUIRE_FALSE(FileUploadInfo::isPathLengthValid(jail + "/tmp/" + std::string(256, 'a')));
+			const std::string tempPath = FileUploadInfo::makeTempPath(longDest);
+			REQUIRE(fs::path(tempPath).parent_path() == fs::path(longDest).parent_path());
+			REQUIRE(fs::path(tempPath).filename().string().size() <= 255);
+			HttpHeaderMap headers;
+			FileUploadInfo upload(longDest, tempPath, headers, false, jail);
+			REQUIRE(upload.m_file.is_open());
+			upload.m_file.write("OK", 2);
+			REQUIRE(upload.commit() == FileUploadInfo::CommitResult::Committed);
+			REQUIRE(fs::exists(longDest, ec));
+			REQUIRE_FALSE(fs::exists(tempPath, ec));
+		}
+
+		fs::remove_all(jail, ec);
 }
 #endif
 

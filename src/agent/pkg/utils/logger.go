@@ -15,7 +15,7 @@ import (
 
 // Constants
 const (
-	defaultLevel       = "debug"
+	defaultLevel       = "info"
 	defaultTimeFormat  = "2006-01-02 15:04:05.000"
 	goroutineIDLength  = 64
 	goroutineIDPadding = 3
@@ -98,8 +98,8 @@ func GetLogger() *Logger {
 	if err := InitLogger(DefaultConfig()); err != nil {
 		fmt.Fprintf(os.Stderr, "Failed to init logger: %v\n", err)
 
-		// Fallback to a plain stdout logger at debug level
 		fallback := &Logger{out: os.Stdout, timeFormat: defaultTimeFormat, caller: true}
+		fallback.level.Store(levelInfo)
 		logger.Store(fallback)
 	}
 	return logger.Load()
@@ -188,10 +188,10 @@ func initLogger(cfg *Config) error {
 
 // parseLevel converts a level name (case-insensitive) to its numeric level
 func parseLevel(level string) (int32, error) {
-	switch strings.ToLower(level) {
+	switch strings.ToLower(strings.TrimSpace(level)) {
 	case "debug":
 		return levelDebug, nil
-	case "info":
+	case "info", "notice":
 		return levelInfo, nil
 	case "warn", "warning":
 		return levelWarn, nil

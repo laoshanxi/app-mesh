@@ -591,10 +591,17 @@ bool Utility::validateFilePath(const std::string &filePath, const std::string &a
 	// Reject null bytes
 	if (filePath.find('\0') != std::string::npos)
 		return false;
+#if defined(PATH_MAX)
+	constexpr std::size_t maxPathLen = PATH_MAX;
+#else
+	constexpr std::size_t maxPathLen = 4096;
+#endif
+	if (filePath.size() >= maxPathLen)
+		return false;
 	// Reject ".." path components (component-level check avoids false positives on names like "..hidden")
 	for (const auto &component : fs::path(filePath))
 	{
-		if (component == "..")
+		if (component == ".." || component.string().size() > 255)
 			return false;
 	}
 	// Reject pseudo filesystems (procfs/sysfs/devfs): their files stat as regular size-0 files, so a
