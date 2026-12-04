@@ -985,6 +985,14 @@ bool LinuxCgroupV2::enableControllers(const std::string &cgroupPath)
 	return true;
 }
 
+// Reads the init flag under the management mutex: initializeManagement() publishes
+// it from an arbitrary start/attach thread.
+bool LinuxCgroupV2::managementInitialized()
+{
+	std::lock_guard managementGuard(cgroupV2ManagementMutex);
+	return !s_cgroupManagementRootDir.empty();
+}
+
 void LinuxCgroupV2::initializeManagement()
 {
 	const auto perm = fs::perms::owner_all | fs::perms::group_exec | fs::perms::others_exec;

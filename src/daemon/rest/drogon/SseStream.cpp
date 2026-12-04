@@ -16,8 +16,7 @@ SseStream::SseStream(std::string id, long heartbeatMs) : m_id(std::move(id)), m_
 SseStream::~SseStream()
 {
 	// Teardown must never let an exception escape the implicitly noexcept
-	// destructor: canceling the heartbeat posts into the io loop (allocating),
-	// and a failing allocation here would terminate the whole daemon.
+	// destructor: the transport close and registry erase may allocate.
 	try
 	{
 		{

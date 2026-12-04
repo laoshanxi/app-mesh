@@ -194,7 +194,7 @@ public:
 	void initializeManagement();
 
 	/// True once the delegated v2 application root exists (startup init done).
-	static bool managementInitialized() { return !s_cgroupManagementRootDir.empty(); }
+	static bool managementInitialized();
 
 private:
 	/// Discover cgroup v2 mount point

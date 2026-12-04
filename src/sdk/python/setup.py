@@ -9,24 +9,7 @@ with io.open(os.path.abspath(readme_path), mode="r", encoding="utf-8") as fh:
 
 def get_version():
     """PyPI package version"""
-    # 3.0 removes Engine-owned login/user APIs in favor of standard OAuth and
-    # principal-based authorization. This is intentionally a major release.
-    # 3.0.20 adds the streaming surface: follow_output/run_task_stream/
-    # stream_run generators, send_input, worker send_task_partial.
-    # 3.0.21 signs the exact prepared wire path (requests' own URL repair),
-    # keeps a base-URL path prefix in the signature and on the wire, swaps the
-    # signing key/secret pair atomically, and reads APPMESH_AUTH_ALLOW_HTTP.
-    # 3.0.23 points streaming callers at the engine's native listener: the
-    # streaming docstrings and a new 404/405 SSE error hint say streaming lives
-    # on wss/https 6063, never the agent REST port 6060.
-    # 3.0.24 adds the upload_file overwrite flag on every transport: it sends
-    # X-File-Overwrite so the engine replaces an existing file instead of
-    # answering 409. The default stays no-overwrite.
-    # 3.0.25 completes a sync run past the 5 MiB reply page (run_app_sync pages
-    # the rest and removes the run) and raises on 4xx/5xx with the daemon's reason.
-    # 3.0.26 fixes non-dict JSON error parsing, single-page max_output_bytes,
-    # ephemeral TCP transfers with active demuxer + upload ACK, and allow_plain_http.
-    return "3.0.26"
+    return "3.0.27"
 
 
 # Dependencies
