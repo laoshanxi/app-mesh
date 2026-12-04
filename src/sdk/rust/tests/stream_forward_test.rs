@@ -92,7 +92,7 @@ fn assert_bad_gateway(err: AppMeshError) {
 #[tokio::test]
 async fn http_client_forwards_task_stream() {
     let mut stub = Stub::new().await;
-    stub.expect_stream("POST", "/appmesh/app/worker/task/stream", Some("appmesh_slave1"), 200, TASK_WIRE).await;
+    stub.expect_stream("POST", "/appmesh/apps/worker/task/stream", Some("appmesh_slave1"), 200, TASK_WIRE).await;
     let client = http_client(&stub);
     client.set_token("token");
     client.set_forward_to(Some("appmesh_slave1".to_string()));
@@ -103,7 +103,7 @@ async fn http_client_forwards_task_stream() {
 #[tokio::test]
 async fn http_client_local_stream_carries_no_target() {
     let mut stub = Stub::new().await;
-    stub.expect_stream("GET", "/appmesh/app/worker/output/stream", None, 200, OUTPUT_WIRE).await;
+    stub.expect_stream("GET", "/appmesh/apps/worker/output/stream", None, 200, OUTPUT_WIRE).await;
     let client = http_client(&stub);
     client.set_token("token");
     let stream = client.follow_output("worker", 0, "", false, 30).await.unwrap();
@@ -113,7 +113,7 @@ async fn http_client_local_stream_carries_no_target() {
 #[tokio::test]
 async fn http_client_bad_target_fails_the_stream() {
     let mut stub = Stub::new().await;
-    stub.expect_stream("POST", "/appmesh/app/worker/task/stream", Some("appmesh_nosuch"), 502, "failed to forward request").await;
+    stub.expect_stream("POST", "/appmesh/apps/worker/task/stream", Some("appmesh_nosuch"), 502, "failed to forward request").await;
     let client = http_client(&stub);
     client.set_token("token");
     client.set_forward_to(Some("appmesh_nosuch".to_string()));
@@ -123,8 +123,8 @@ async fn http_client_bad_target_fails_the_stream() {
 #[tokio::test]
 async fn tcp_client_forwards_streams_through_the_agent_listener() {
     let mut stub = Stub::new().await;
-    stub.expect_stream("POST", "/appmesh/app/worker/task/stream", Some("appmesh_slave1"), 200, TASK_WIRE).await;
-    stub.expect_stream("GET", "/appmesh/app/worker/output/stream", Some("appmesh_slave1"), 200, OUTPUT_WIRE).await;
+    stub.expect_stream("POST", "/appmesh/apps/worker/task/stream", Some("appmesh_slave1"), 200, TASK_WIRE).await;
+    stub.expect_stream("GET", "/appmesh/apps/worker/output/stream", Some("appmesh_slave1"), 200, OUTPUT_WIRE).await;
     let client = framed_tcp(&stub);
     client.client().set_token("token");
     client.set_forward_to(Some("appmesh_slave1".to_string()));
@@ -137,8 +137,8 @@ async fn tcp_client_forwards_streams_through_the_agent_listener() {
 #[tokio::test]
 async fn wss_client_forwards_streams_through_the_agent_listener() {
     let mut stub = Stub::new().await;
-    stub.expect_stream("POST", "/appmesh/app/worker/task/stream", Some("appmesh_slave2"), 200, TASK_WIRE).await;
-    stub.expect_stream("GET", "/appmesh/app/worker/output/stream", Some("appmesh_slave2"), 200, OUTPUT_WIRE).await;
+    stub.expect_stream("POST", "/appmesh/apps/worker/task/stream", Some("appmesh_slave2"), 200, TASK_WIRE).await;
+    stub.expect_stream("GET", "/appmesh/apps/worker/output/stream", Some("appmesh_slave2"), 200, OUTPUT_WIRE).await;
     let client = framed_wss(&stub);
     client.client().set_token("token");
     client.set_forward_to(Some("appmesh_slave2".to_string()));
@@ -153,8 +153,8 @@ async fn framed_clients_local_stream_keeps_engine_listener_without_target() {
     let mut stub = Stub::new().await;
     let (host, port) = stub.address();
     // rest_port defaults to 6063: point the engine-listener hop at the stub too.
-    stub.expect_stream("POST", "/appmesh/app/worker/task/stream", None, 200, TASK_WIRE).await;
-    stub.expect_stream("GET", "/appmesh/app/worker/output/stream", None, 200, OUTPUT_WIRE).await;
+    stub.expect_stream("POST", "/appmesh/apps/worker/task/stream", None, 200, TASK_WIRE).await;
+    stub.expect_stream("GET", "/appmesh/apps/worker/output/stream", None, 200, OUTPUT_WIRE).await;
 
     let tcp = ClientBuilderTCP::new().host(host.clone()).port(port).plain_transport(true).rest_port(port).build().unwrap();
     tcp.client().set_token("token");
@@ -170,7 +170,7 @@ async fn framed_clients_local_stream_keeps_engine_listener_without_target() {
 #[tokio::test]
 async fn tcp_client_bad_target_fails_the_stream() {
     let mut stub = Stub::new().await;
-    stub.expect_stream("POST", "/appmesh/app/worker/task/stream", Some("appmesh_nosuch"), 502, "failed to forward request").await;
+    stub.expect_stream("POST", "/appmesh/apps/worker/task/stream", Some("appmesh_nosuch"), 502, "failed to forward request").await;
     let client = framed_tcp(&stub);
     client.client().set_token("token");
     client.set_forward_to(Some("appmesh_nosuch".to_string()));

@@ -406,10 +406,8 @@ RestHandler::RestHandler() : m_metrics(std::make_shared<PrometheusRest>())
 				   std::bind(&RestHandler::apiAppDelete, this, std::placeholders::_1));
 
 	// 5. Operate Application
-	bindRestMethod(web::http::methods::POST, REST_PATH_APP_RUN_ASYNC,
-				   std::bind(&RestHandler::apiRunAsync, this, std::placeholders::_1));
-	bindRestMethod(web::http::methods::POST, REST_PATH_APP_RUN_SYNC,
-				   std::bind(&RestHandler::apiRunSync, this, std::placeholders::_1));
+	bindRestMethod(web::http::methods::POST, REST_PATH_APP_RUN,
+				   std::bind(&RestHandler::apiRun, this, std::placeholders::_1));
 	// The /task regex is a strict full match, but keep the longer paths bound
 	// first so the dispatch table reads most-specific-first.
 	bindRestMethod(web::http::methods::POST, REST_PATH_APP_TASK_STREAM,
@@ -446,7 +444,7 @@ RestHandler::RestHandler() : m_metrics(std::make_shared<PrometheusRest>())
 	// 8. Config
 	bindRestMethod(web::http::methods::GET, REST_PATH_CONFIG_VIEW,
 				   std::bind(&RestHandler::apiBasicConfigView, this, std::placeholders::_1));
-	bindRestMethod(web::http::methods::POST, REST_PATH_CONFIG_SET,
+	bindRestMethod(web::http::methods::PUT, REST_PATH_CONFIG_SET,
 				   std::bind(&RestHandler::apiBasicConfigSet, this, std::placeholders::_1));
 
 	// 9. Security
@@ -454,7 +452,7 @@ RestHandler::RestHandler() : m_metrics(std::make_shared<PrometheusRest>())
 				   std::bind(&RestHandler::apiPrincipalSelf, this, std::placeholders::_1));
 	bindRestMethod(web::http::methods::GET, REST_PATH_PRINCIPALS,
 				   std::bind(&RestHandler::apiPrincipalsView, this, std::placeholders::_1));
-	bindRestMethod(web::http::methods::POST, REST_PATH_PRINCIPAL,
+	bindRestMethod(web::http::methods::PATCH, REST_PATH_PRINCIPAL,
 				   std::bind(&RestHandler::apiPrincipalUpdate, this, std::placeholders::_1));
 	bindRestMethod(web::http::methods::DEL, REST_PATH_PRINCIPAL,
 				   std::bind(&RestHandler::apiPrincipalDelete, this, std::placeholders::_1));
@@ -462,7 +460,7 @@ RestHandler::RestHandler() : m_metrics(std::make_shared<PrometheusRest>())
 				   std::bind(&RestHandler::apiRolesView, this, std::placeholders::_1));
 	bindRestMethod(web::http::methods::GET, REST_PATH_AUTH_REPLICATION_POLICY,
 				   std::bind(&RestHandler::apiAuthReplicationPolicy, this, std::placeholders::_1));
-	bindRestMethod(web::http::methods::POST, REST_PATH_SEC_ROLE_UPDATE,
+	bindRestMethod(web::http::methods::PUT, REST_PATH_SEC_ROLE_UPDATE,
 				   std::bind(&RestHandler::apiRoleUpdate, this, std::placeholders::_1));
 	bindRestMethod(web::http::methods::DEL, REST_PATH_SEC_ROLE_DELETE,
 				   std::bind(&RestHandler::apiRoleDelete, this, std::placeholders::_1));
@@ -513,11 +511,18 @@ std::string RestHandler::normalizedHttpRoute(
 	const std::map<std::string, std::function<void(const std::shared_ptr<HttpRequest> &)>> *preferredFunctions) const
 {
 	typedef std::map<std::string, std::function<void(const std::shared_ptr<HttpRequest> &)>> RestFunctions;
+	// Same precedence as handleRest: the exact key outranks the regex pass so the
+	// metric label of a literal route sharing a prefix with a pattern stays its own.
 	auto findPattern = [&](const RestFunctions &functions) -> std::string
 	{
 		for (const auto &entry : functions)
 		{
-			if (path == entry.first || boost::regex_match(path, m_restRegexCache.at(entry.first)))
+			if (path == entry.first)
+				return entry.first;
+		}
+		for (const auto &entry : functions)
+		{
+			if (boost::regex_match(path, m_restRegexCache.at(entry.first)))
 				return entry.first;
 		}
 		return {};
@@ -528,7 +533,8 @@ std::string RestHandler::normalizedHttpRoute(
 		pattern = findPattern(*preferredFunctions);
 	else
 	{
-		for (const auto *functions : {&m_restGetFunctions, &m_restPutFunctions, &m_restPostFunctions, &m_restDelFunctions})
+		for (const auto *functions :
+			 {&m_restGetFunctions, &m_restPutFunctions, &m_restPostFunctions, &m_restPatchFunctions, &m_restDelFunctions})
 		{
 			pattern = findPattern(*functions);
 			if (!pattern.empty())
@@ -579,6 +585,11 @@ void RestHandler::observeHttpRequest(const std::shared_ptr<HttpRequest> &message
 	else if (message->m_method == web::http::methods::POST)
 	{
 		routes = &m_restPostFunctions;
+		method = message->m_method;
+	}
+	else if (message->m_method == web::http::methods::PATCH)
+	{
+		routes = &m_restPatchFunctions;
 		method = message->m_method;
 	}
 	else if (message->m_method == web::http::methods::DEL)
@@ -2103,6 +2114,15 @@ std::shared_ptr<Application> RestHandler::parseAndRegRunApp(const std::shared_pt
 	app->scheduleRemoval(lifecycle);
 	app->dump();
 	return app;
+}
+
+// ?sync=1 selects the blocking variant; without it the reply returns the process uuid immediately.
+void RestHandler::apiRun(const std::shared_ptr<HttpRequest> &message)
+{
+	if (message->m_query.count("sync") != 0)
+		apiRunSync(message);
+	else
+		apiRunAsync(message);
 }
 
 void RestHandler::apiRunAsync(const std::shared_ptr<HttpRequest> &message)

@@ -4,7 +4,7 @@ use crate::app::{Cli, LabelArgs, LogArgs};
 use crate::client::build_client_with_auth;
 use crate::output::format;
 
-// Label keys ride the route path (/appmesh/label/<key>): '/' or '*' can never address a label.
+// Label keys ride the route path (/appmesh/labels/<key>): '/' or '*' can never address a label.
 fn validate_key(lbl: &str, key: &str) -> Result<()> {
     if key.is_empty() {
         bail!("Invalid label '{lbl}': expected a non-empty key");

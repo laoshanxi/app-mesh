@@ -920,8 +920,8 @@ class AppMeshClientTCP extends AppMeshClient {
     const transport = ephemeral || this.tcpTransport
     try {
       const response = ephemeral
-        ? await this._requestOnTransport(ephemeral, 'get', '/appmesh/file/download', null, { headers })
-        : await this._request('get', '/appmesh/file/download', null, { headers })
+        ? await this._requestOnTransport(ephemeral, 'get', '/appmesh/files', null, { headers })
+        : await this._request('get', '/appmesh/files', null, { headers })
 
       if (!response.headers[HTTP_HEADER_KEY_X_RECV_FILE_SOCKET]) {
         throw new Error(
@@ -1030,8 +1030,8 @@ class AppMeshClientTCP extends AppMeshClient {
     const transport = ephemeral || this.tcpTransport
     try {
       const response = ephemeral
-        ? await this._requestOnTransport(ephemeral, 'post', '/appmesh/file/upload', null, { headers })
-        : await this._request('post', '/appmesh/file/upload', null, { headers })
+        ? await this._requestOnTransport(ephemeral, 'post', '/appmesh/files', null, { headers })
+        : await this._request('post', '/appmesh/files', null, { headers })
 
       if (!response.headers[HTTP_HEADER_KEY_X_SEND_FILE_SOCKET]) {
         throw new Error(
@@ -1106,9 +1106,9 @@ class AppMeshClientTCP extends AppMeshClient {
   async subscribe (appName, events, callback) {
     await this._enableDemuxer()
 
-    let path = '/appmesh/subscribe'
+    let path = '/appmesh/apps/subscribe'
     if (appName && appName !== '*') {
-      path = `/appmesh/app/${appName}/subscribe`
+      path = `/appmesh/apps/${appName}/subscribe`
     }
 
     const params = {}
@@ -1135,7 +1135,7 @@ class AppMeshClientTCP extends AppMeshClient {
    */
   async unsubscribe (subscriptionId) {
     try {
-      await this._request('delete', '/appmesh/subscribe', null, {
+      await this._request('delete', '/appmesh/apps/subscribe', null, {
         params: { subscription_id: subscriptionId }
       })
     } catch (error) {
@@ -1163,7 +1163,7 @@ class AppMeshClientTCP extends AppMeshClient {
       options.params = { subscribe_events: subscribeEvents.join(',') }
     }
 
-    const response = await this._request('put', `/appmesh/app/${name}`, appJson, options)
+    const response = await this._request('put', `/appmesh/apps/${name}`, appJson, options)
     const result = response.data
 
     if (callback && result.subscription_id && this._demuxer) {

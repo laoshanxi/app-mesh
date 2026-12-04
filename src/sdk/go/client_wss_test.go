@@ -153,7 +153,7 @@ func TestWSSUploadSendsFileAttributesOnDataChannel(t *testing.T) {
 				}
 			}
 		}
-		if r.Method != http.MethodPost || r.URL.Path != "/appmesh/file/upload/ws" {
+		if r.Method != http.MethodPost || r.URL.Path != "/appmesh/files/ws" {
 			http.NotFound(w, r)
 			return
 		}

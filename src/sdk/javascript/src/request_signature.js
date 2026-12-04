@@ -10,8 +10,9 @@
 // - sortedQuery: decoded k=v pairs joined with '&', sorted by key then value, empty
 //   string when there is no query (%XX-decoding only; '+' stays literal)
 // - body: lowercase hex SHA-256 of the raw body bytes; no body hashes the empty string
-// - streamed endpoints (/appmesh/file/download|upload|delete and the SSE output|task streams)
-//   sign the empty-string body hash (documented exemption: the streamed content is not bound)
+// - streamed endpoints (the file routes GET/POST/DELETE /appmesh/files and the
+//   SSE output|task streams) sign the empty-string body hash (documented
+//   exemption: the streamed content is not bound)
 //
 // The secret is never logged and never exposed through a getter or toString().
 // Node.js only: signing uses node:crypto (no npm dependencies).
@@ -30,12 +31,13 @@ async function nodeCrypto () {
 }
 
 /** Streamed file routes: the signature binds method/path/query/timestamp/nonce, not the bytes.
- * The exact daemon set (RequestHardening::canonicalFileRoute) — subpaths are not exempt. */
-const EMPTY_BODY_EXEMPT_PATHS = new Set(['/appmesh/file/download', '/appmesh/file/upload', '/appmesh/file/delete'])
+ * The exact daemon set (RequestHardening::canonicalFileRoute) — subpaths are not exempt.
+ * GET (download), POST (upload) and DELETE share the single /appmesh/files route. */
+const EMPTY_BODY_EXEMPT_PATHS = new Set(['/appmesh/files'])
 
-/** SSE stream routes (/appmesh/app/{name}/output|task/stream): the daemon's SSE hardening
+/** SSE stream routes (/appmesh/apps/{name}/output|task/stream): the daemon's SSE hardening
  * check ignores the request body, so these sign the empty-string hash (docs/source/Streaming.md). */
-const EMPTY_BODY_EXEMPT_STREAM_RE = /^\/appmesh\/app\/[^/]+\/(output|task)\/stream$/
+const EMPTY_BODY_EXEMPT_STREAM_RE = /^\/appmesh\/apps\/[^/]+\/(output|task)\/stream$/
 
 /** Header names (must match HTTP_HEADER_KEY_* in src/common/Utility.h). */
 export const REQUEST_SIGNATURE_HEADERS = Object.freeze({
@@ -60,8 +62,7 @@ export function isEmptyBodyExemptPath (path) {
  * Every other path passes through unchanged.
  */
 export function canonicalSigningPath (path) {
-  if (path === '/appmesh/file/download/ws') return '/appmesh/file/download'
-  if (path === '/appmesh/file/upload/ws') return '/appmesh/file/upload'
+  if (path === '/appmesh/files/ws') return '/appmesh/files'
   return path
 }
 
@@ -104,8 +105,8 @@ export class RequestSigner {
    * @param {Object} headers - request header object (mutated)
    * @param {string} method - HTTP method exactly as sent on the wire
    * @param {string} path - request path without query, exactly as sent; the
-   *   WSS data-channel file routes ("/appmesh/file/{upload,download}/ws") are
-   *   signed under the route without the trailing "/ws" (canonicalSigningPath)
+   *   WSS data-channel file route ("/appmesh/files/ws") is signed under the
+   *   route without the trailing "/ws" (canonicalSigningPath)
    * @param {string} canonicalQuery - already-canonicalized query ('' when none)
    * @param {Buffer|Uint8Array|null} body - raw body bytes; null means no body;
    *   ignored for the streamed file endpoints, which always sign the empty hash

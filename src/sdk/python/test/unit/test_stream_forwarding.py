@@ -11,8 +11,8 @@ from appmesh.client_tcp import AppMeshClientTCP
 from appmesh.client_wss import AppMeshClientWSS
 from appmesh.exceptions import AppMeshRequestError
 
-TASK_STREAM = "/appmesh/app/worker/task/stream"
-OUTPUT_STREAM = "/appmesh/app/worker/output/stream"
+TASK_STREAM = "/appmesh/apps/worker/task/stream"
+OUTPUT_STREAM = "/appmesh/apps/worker/output/stream"
 
 
 def _sse_response() -> requests.Response:

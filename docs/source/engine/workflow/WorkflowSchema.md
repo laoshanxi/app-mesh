@@ -402,7 +402,7 @@ Environment variables from `env`/`secret_env` are passed as overrides to the App
 
 ### Step Type: `message`
 
-Sends a payload to a running long-lived App via the App Mesh Task API (`POST /appmesh/app/{name}/task`) and waits for a response. Called "message" in Workflow terminology to avoid confusion with the core App Mesh Task concept.
+Sends a payload to a running long-lived App via the App Mesh Task API (`POST /appmesh/apps/{name}/task`) and waits for a response. Called "message" in Workflow terminology to avoid confusion with the core App Mesh Task concept.
 
 | Field | Type | Required | Default | Description |
 |-------|------|----------|---------|-------------|

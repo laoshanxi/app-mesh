@@ -128,7 +128,7 @@ public class SubscribeTest {
         // Build a subscribe request
         RequestMessage req = new RequestMessage();
         req.uuid = "req-uuid-sub";
-        req.requestUri = "/appmesh/app/myapp/subscribe";
+        req.requestUri = "/appmesh/apps/myapp/subscribe";
         req.httpMethod = "POST";
         req.clientAddr = "test-client";
         req.headers = new HashMap<>();
@@ -159,7 +159,7 @@ public class SubscribeTest {
         try {
             ResponseMessage resp = new ResponseMessage();
             resp.uuid = "req-s7";
-            resp.requestUri = "/appmesh/app/test";
+            resp.requestUri = "/appmesh/apps/test";
             resp.httpStatus = 200;
             resp.body = "{}".getBytes("UTF-8");
             resp.headers = new HashMap<>();

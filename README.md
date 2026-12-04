@@ -141,29 +141,29 @@ Agents are just managed Apps: the same RBAC, scheduling, encrypted secrets, heal
 
 ## 🆚 Comparison
 
-What sets App Mesh apart: no control plane, a Landlock file sandbox on native processes, and task messages to warm processes.
+App Mesh differs in three ways: a decentralized multi-node architecture, a Landlock file sandbox, and task messages to warm processes.
 
-| Capability                       | App Mesh    | [Nomad](https://www.nomadproject.io/) | [Kubernetes](https://kubernetes.io/) | [Rundeck](https://www.rundeck.com/open-source) | [systemd](https://systemd.io/) |
-| -------------------------------- | ----------- | ------------------------------------- | ------------------------------------ | ---------------------------------------------- | ------------------------------ |
-| **Architecture**                 |             |                                       |                                      |                                                |                                |
-| Control plane                    | None        | 3–5 servers                           | 3+ nodes                             | 1 (HA: Enterprise)                             | None                           |
-| **Hosting**                      |             |                                       |                                      |                                                |                                |
-| Native (non-container) app       | √           | √                                     |                                      |                                                | √                              |
-| Docker app                       | √           | √                                     | √                                    |                                                |                                |
-| Per-process file sandbox         | √ Landlock  | chroot (exec driver)                  | Containers only                      |                                                | √ [1]                          |
-| CPU and memory limits            | √           | √                                     | √                                    |                                                | √                              |
-| Health checks and crash recovery | √           | √                                     | √                                    |                                                | Restart=on-failure             |
-| Cron schedule                    | √           | √                                     | CronJob                              | √                                              | Timers                         |
-| **Computing**                    |             |                                       |                                      |                                                |                                |
-| Remote command or script         | √           | √                                     | √                                    | √ SSH                                          |                                |
-| Task message to a running app    | √           |                                       |                                      |                                                |                                |
-| Workflow                         | DAG         |                                       | Add-on (Argo)                        | Steps                                          |                                |
-| **Platform**                     |             |                                       |                                      |                                                |                                |
-| Auth and per-tenant RBAC         | OIDC + RBAC | ACL (OIDC: Enterprise)                | OIDC, RBAC                           | ACL                                            |                                |
-| LLM agent runtime, MCP server    | √           |                                       |                                      |                                                |                                |
-| SDK                              | 5 languages | Go                                    | Official                             |                                                |                                |
-
-[1] systemd confines services with namespace and seccomp options (`ProtectSystem`, `PrivateTmp`) that root sets in local unit files. App Mesh applies a Landlock sandbox to each process from node and tenant policy and manages private workspaces automatically. See the [application sandbox](https://app-mesh.readthedocs.io/en/latest/engine/Sandbox.html).
+| Capability       | App Mesh    | [Nomad](https://www.nomadproject.io/) | [Kubernetes](https://kubernetes.io/) | [Rundeck](https://www.rundeck.com/open-source) | [systemd](https://systemd.io/) |
+| ---------------- | ----------- | ------------------------------------- | ------------------------------------ | ---------------------------------------------- | ------------------------------ |
+| **Architecture** |             |                                       |                                      |                                                |                                |
+| Cluster          | Decentralized | Centralized                          | Centralized                          | Centralized                                    |                                |
+| **Hosting**      |             |                                       |                                      |                                                |                                |
+| Native app       | √           | √                                     |                                      |                                                | √                              |
+| Container app    | √           | √                                     | √                                    |                                                |                                |
+| File sandbox     | Landlock    | Chroot                                | Containers                           |                                                | Namespaces                     |
+| Resource limits  | √           | √                                     | √                                    |                                                | √                              |
+| Self-healing     | √           | √                                     | √                                    |                                                | Restart only                   |
+| Cron scheduling  | √           | √                                     | CronJob                              | √                                              | Timers                         |
+| **Computing**    |             |                                       |                                      |                                                |                                |
+| Remote execution | √           | √                                     | √                                    | SSH                                            |                                |
+| Task message     | √           |                                       |                                      |                                                |                                |
+| Workflow (DAG)   | √           |                                       | Add-on                               | Steps                                          |                                |
+| **Platform**     |             |                                       |                                      |                                                |                                |
+| Auth & RBAC      | OIDC, RBAC  | ACL                                   | OIDC, RBAC                           | ACL                                            |                                |
+| CLI              | appm        | nomad                                 | kubectl                              | rd                                             | systemctl                      |
+| Web UI           | √           | √                                     | Dashboard                            | √                                              |                                |
+| AI runtime & MCP | √           |                                       |                                      |                                                |                                |
+| SDK              | 5 languages | Go                                    | Official                             |                                                |                                |
 
 ## 📚 Documentation
 

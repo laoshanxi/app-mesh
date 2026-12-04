@@ -35,7 +35,7 @@ This document specifies the file transfer behavior of the App Mesh file API: the
 
 ## 4. Delete
 
-`DELETE /appmesh/file/delete` removes one regular file named by `X-File-Path`:
+`DELETE /appmesh/files` removes one regular file named by `X-File-Path`:
 
 - it is guarded by the dedicated `file-delete` permission, independent of `file-upload`;
 - a missing file returns `404`;
@@ -43,7 +43,7 @@ This document specifies the file transfer behavior of the App Mesh file API: the
 
 ## 5. Signatures
 
-The five file routes (`/appmesh/file/download`, `/appmesh/file/upload`, `/appmesh/file/delete`, and the two `/ws` data-channel variants) are exempt from the request-signature body hash: they sign the empty string in place of the body, and the signed path is the file route without the trailing `/ws`. See [Security](../security/Security.md#signature-format).
+The five file routes (`GET`, `POST`, and `DELETE` on `/appmesh/files`, plus the two `/appmesh/files/ws` data-channel variants) are exempt from the request-signature body hash: they sign the empty string in place of the body, and the signed path is the file route without the trailing `/ws`. See [Security](../security/Security.md#signature-format).
 
 ## 6. Related
 

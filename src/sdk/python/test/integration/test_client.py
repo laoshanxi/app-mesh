@@ -401,9 +401,9 @@ class TestUnauthenticatedSurface(TestCase):
         ("GET", "/appmesh/metrics"),
         ("GET", "/metrics"),
         ("GET", "/no-such-route"),
-        ("GET", "/appmesh/applications"),
-        ("OPTIONS", "/appmesh/applications"),
-        ("FOO", "/appmesh/applications"),
+        ("GET", "/appmesh/apps"),
+        ("OPTIONS", "/appmesh/apps"),
+        ("FOO", "/appmesh/apps"),
     )
 
     def setUp(self):

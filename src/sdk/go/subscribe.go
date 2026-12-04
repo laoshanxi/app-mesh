@@ -370,9 +370,9 @@ func (r *AppMeshClient) SubscribeContext(ctx context.Context, opt SubscribeOptio
 	// subscribe response. Start the sole reader before issuing the request.
 	subscriber.enableDemuxer()
 
-	apiPath := "/appmesh/subscribe"
+	apiPath := "/appmesh/apps/subscribe"
 	if opt.AppName != "" && opt.AppName != "*" {
-		apiPath = fmt.Sprintf("/appmesh/app/%s/subscribe", opt.AppName)
+		apiPath = fmt.Sprintf("/appmesh/apps/%s/subscribe", opt.AppName)
 	}
 
 	queries := url.Values{}
@@ -423,7 +423,7 @@ func (r *AppMeshClient) UnsubscribeContext(ctx context.Context, subscriptionID s
 	queries := url.Values{}
 	queries.Set("subscription_id", subscriptionID)
 
-	status, raw, _, err := r.req.SendContext(ctx, http.MethodDelete, "/appmesh/subscribe", queries, nil, nil)
+	status, raw, _, err := r.req.SendContext(ctx, http.MethodDelete, "/appmesh/apps/subscribe", queries, nil, nil)
 	if err != nil {
 		return err
 	}

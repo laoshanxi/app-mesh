@@ -51,7 +51,8 @@ namespace
 {
 	bool isFileRoute(const std::string &path)
 	{
-		return path == "/appmesh/file/download" || path == "/appmesh/file/upload" || path == "/appmesh/file/delete";
+		// One canonical route; the HTTP method selects download/upload/delete.
+		return path == "/appmesh/files";
 	}
 } // namespace
 
@@ -59,7 +60,8 @@ std::string RequestHardening::canonicalFileRoute(const std::string &path, const 
 												 std::size_t &bodySize)
 {
 	auto signingPath = path;
-	if (signingPath == "/appmesh/file/download/ws" || signingPath == "/appmesh/file/upload/ws")
+	// The WSS data side channel signs as its canonical route; the method decides the arm.
+	if (signingPath == "/appmesh/files/ws")
 		signingPath.resize(signingPath.size() - 3);
 	if (isFileRoute(signingPath))
 	{
@@ -124,7 +126,7 @@ RequestHardening::Decision RequestHardening::evaluate(const Input &input)
 			// The agent's bearer-only precheck cannot sign; exempting it exposes
 			// only whether the bearer is valid, and the handler still checks it.
 			const bool agentPrecheck = input.agentPrecheck && input.method == "GET" &&
-									   input.path == "/appmesh/principal/self";
+									   input.path == "/appmesh/principals/self";
 			if (!agentPrecheck)
 			{
 				if (signatureMode == "enforce")

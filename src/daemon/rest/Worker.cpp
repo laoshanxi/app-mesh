@@ -32,7 +32,8 @@ namespace
 	bool isSubscriptionRequest(const std::shared_ptr<HttpRequest> &request)
 	{
 		const auto &path = request->m_relative_uri;
-		return path == "/appmesh/subscribe" || (path.size() > 10 && path.compare(path.size() - 10, 10, "/subscribe") == 0) ||
+		return path == REST_PATH_APP_SUBSCRIBE_ALL ||
+			   (path.size() > 10 && path.compare(path.size() - 10, 10, "/subscribe") == 0) ||
 			   request->m_query.count("subscribe_events") != 0;
 	}
 
@@ -451,6 +452,10 @@ bool Worker::process(const std::shared_ptr<HttpRequest> &request)
 	else if (request->m_method == web::http::methods::POST)
 	{
 		RESTHANDLER::instance()->handle_post(request);
+	}
+	else if (request->m_method == web::http::methods::PATCH)
+	{
+		RESTHANDLER::instance()->handle_patch(request);
 	}
 	else if (request->m_method == web::http::methods::OPTIONS)
 	{

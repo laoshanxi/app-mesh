@@ -95,8 +95,9 @@ func TestFileTransferSucceedsWhileDemuxerActive(t *testing.T) {
 					mu.Lock()
 					seenHeaders = append(seenHeaders, req.Headers)
 					mu.Unlock()
-					switch req.RequestURI {
-					case restPathDownload:
+					// One canonical file route; the method selects the arm.
+					switch {
+					case req.HTTPMethod == http.MethodGet && req.RequestURI == restPathFiles:
 						resp := &Response{
 							UUID:       req.UUID,
 							RequestURI: req.RequestURI,
@@ -112,7 +113,7 @@ func TestFileTransferSucceedsWhileDemuxerActive(t *testing.T) {
 						writePipeFrame(conn, payload[10:])
 						writePipeFrame(conn, []byte{})
 						return
-					case restPathUpload:
+					case req.HTTPMethod == http.MethodPost && req.RequestURI == restPathFiles:
 						resp := &Response{
 							UUID:       req.UUID,
 							RequestURI: req.RequestURI,
@@ -319,7 +320,7 @@ func TestTCPRequester401RefreshRetry(t *testing.T) {
 			}
 			resp := &Response{
 				UUID:        sent.UUID,
-				RequestURI:  "/appmesh/app/test",
+				RequestURI:  "/appmesh/apps/test",
 				HTTPStatus:  status,
 				Body:        []byte("{}"),
 				Headers:     map[string]string{},
@@ -334,7 +335,7 @@ func TestTCPRequester401RefreshRetry(t *testing.T) {
 		}
 	}()
 
-	status, _, _, err := req.Send(http.MethodGet, "/appmesh/app/test", nil, nil, nil)
+	status, _, _, err := req.Send(http.MethodGet, "/appmesh/apps/test", nil, nil, nil)
 	require.NoError(t, err)
 	assert.Equal(t, http.StatusOK, status)
 	assert.Equal(t, 1, provider.refreshCount, "401 must trigger exactly one refresh")
@@ -362,7 +363,7 @@ func TestWSSRequesterKeepsLiveSessionOnTokenRotation(t *testing.T) {
 	provider := &fakeRefreshProvider{token: "token-a"}
 	wssReq.setTokenProvider(provider)
 
-	status, _, _, err := wssReq.Send(http.MethodGet, "/appmesh/app/test", nil, nil, nil)
+	status, _, _, err := wssReq.Send(http.MethodGet, "/appmesh/apps/test", nil, nil, nil)
 	require.NoError(t, err)
 	assert.Equal(t, http.StatusOK, status)
 	assert.Equal(t, int32(1), atomic.LoadInt32(&connections))
@@ -372,7 +373,7 @@ func TestWSSRequesterKeepsLiveSessionOnTokenRotation(t *testing.T) {
 	provider.token = "token-b"
 	provider.mu.Unlock()
 
-	status, _, _, err = wssReq.Send(http.MethodGet, "/appmesh/app/test", nil, nil, nil)
+	status, _, _, err = wssReq.Send(http.MethodGet, "/appmesh/apps/test", nil, nil, nil)
 	require.NoError(t, err)
 	assert.Equal(t, http.StatusOK, status)
 	assert.Equal(t, int32(1), atomic.LoadInt32(&connections), "token rotation must not re-dial a live session")

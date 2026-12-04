@@ -559,7 +559,7 @@ public class AppMeshClient implements Closeable {
 
     /** Return the verified principal represented by the current bearer. */
     public JSONObject getCurrentPrincipal() throws IOException {
-        return new JSONObject(Utils.readResponse(request("GET", "/appmesh/principal/self", null, null, null)));
+        return new JSONObject(Utils.readResponse(request("GET", "/appmesh/principals/self", null, null, null)));
     }
 
     // -------- Labels / Tags --------
@@ -580,14 +580,14 @@ public class AppMeshClient implements Closeable {
     public boolean addLabel(String key, String value) throws IOException {
         Map<String, String> params = new HashMap<>();
         params.put("value", value);
-        HttpURLConnection conn = request("PUT", "/appmesh/label/" + encodeURIComponent(key), null, null, params);
+        HttpURLConnection conn = request("PUT", "/appmesh/labels/" + encodeURIComponent(key), null, null, params);
         return ensureOk("addLabel", conn);
     }
 
 
     /** Delete a label. Returns false when the label does not exist; throws IOException on other failures. */
     public boolean deleteLabel(String key) throws IOException {
-        HttpURLConnection conn = request("DELETE", "/appmesh/label/" + encodeURIComponent(key), null, null, null);
+        HttpURLConnection conn = request("DELETE", "/appmesh/labels/" + encodeURIComponent(key), null, null, null);
         return ensureOkOrNotFound("deleteLabel", conn);
     }
 
@@ -596,13 +596,13 @@ public class AppMeshClient implements Closeable {
 
     /** List all applications. */
     public JSONArray listApps() throws IOException {
-        HttpURLConnection conn = request("GET", "/appmesh/applications", null, null, null);
+        HttpURLConnection conn = request("GET", "/appmesh/apps", null, null, null);
         return new JSONArray(Utils.readResponse(conn));
     }
 
     /** Get one application by name. */
     public JSONObject getApp(String appName) throws IOException {
-        HttpURLConnection conn = request("GET", "/appmesh/app/" + encodeURIComponent(appName), null, null, null);
+        HttpURLConnection conn = request("GET", "/appmesh/apps/" + encodeURIComponent(appName), null, null, null);
         return new JSONObject(Utils.readResponse(conn));
     }
 
@@ -613,7 +613,7 @@ public class AppMeshClient implements Closeable {
      * @throws IOException on auth/missing-app/server errors (non-200) or network failure
      */
     public boolean checkAppHealth(String appName) throws IOException {
-        HttpURLConnection conn = request("GET", "/appmesh/app/" + encodeURIComponent(appName) + "/health", null, null,
+        HttpURLConnection conn = request("GET", "/appmesh/apps/" + encodeURIComponent(appName) + "/health", null, null,
                 null);
         ensureOk("checkAppHealth", conn);
         return "0".equals(Utils.readResponse(conn).trim());
@@ -621,14 +621,14 @@ public class AppMeshClient implements Closeable {
 
     /** Enable an application. Throws IOException on failure. */
     public boolean enableApp(String appName) throws IOException {
-        HttpURLConnection conn = request("POST", "/appmesh/app/" + encodeURIComponent(appName) + "/enable", null, null,
+        HttpURLConnection conn = request("POST", "/appmesh/apps/" + encodeURIComponent(appName) + "/enable", null, null,
                 null);
         return ensureOk("enableApp", conn);
     }
 
     /** Disable an application. Throws IOException on failure. */
     public boolean disableApp(String appName) throws IOException {
-        HttpURLConnection conn = request("POST", "/appmesh/app/" + encodeURIComponent(appName) + "/disable", null, null,
+        HttpURLConnection conn = request("POST", "/appmesh/apps/" + encodeURIComponent(appName) + "/disable", null, null,
                 null);
         return ensureOk("disableApp", conn);
     }
@@ -640,7 +640,7 @@ public class AppMeshClient implements Closeable {
 
     /** Internal variant with per-request header overrides (e.g. {@code X-Target-Host} forwarding). */
     boolean deleteApp(String appName, Map<String, String> extraHeaders) throws IOException {
-        HttpURLConnection conn = request("DELETE", "/appmesh/app/" + encodeURIComponent(appName), null, extraHeaders,
+        HttpURLConnection conn = request("DELETE", "/appmesh/apps/" + encodeURIComponent(appName), null, extraHeaders,
                 null);
         return ensureOkOrNotFound("deleteApp", conn);
     }
@@ -685,7 +685,7 @@ public class AppMeshClient implements Closeable {
             query = new HashMap<>();
             query.put("subscribe_events", String.join(",", subscribeEvents));
         }
-        HttpURLConnection conn = request("PUT", "/appmesh/app/" + encodeURIComponent(appName), appJson, null, query);
+        HttpURLConnection conn = request("PUT", "/appmesh/apps/" + encodeURIComponent(appName), appJson, null, query);
         return new JSONObject(Utils.readResponse(conn));
     }
 
@@ -721,9 +721,9 @@ public class AppMeshClient implements Closeable {
         // the subscription, even when the caller did not supply a callback.
         ensureDemuxer();
 
-        String path = "/appmesh/subscribe";
+        String path = "/appmesh/apps/subscribe";
         if (appName != null && !appName.isEmpty() && !"*".equals(appName)) {
-            path = "/appmesh/app/" + encodeURIComponent(appName) + "/subscribe";
+            path = "/appmesh/apps/" + encodeURIComponent(appName) + "/subscribe";
         }
         Map<String, String> query = null;
         if (events != null && events.length > 0) {
@@ -761,7 +761,7 @@ public class AppMeshClient implements Closeable {
     boolean unsubscribe(String subscriptionId, Map<String, String> extraHeaders) throws IOException {
         Map<String, String> query = new HashMap<>();
         query.put("subscription_id", subscriptionId);
-        HttpURLConnection conn = request("DELETE", "/appmesh/subscribe", null, extraHeaders, query);
+        HttpURLConnection conn = request("DELETE", "/appmesh/apps/subscribe", null, extraHeaders, query);
         // 404: the daemon already dropped the subscription with its app. Any other
         // failure keeps the callback able to receive events (Python SDK order).
         boolean existed = ensureOkOrNotFound("unsubscribe", conn);
@@ -794,7 +794,7 @@ public class AppMeshClient implements Closeable {
         query.put("stdout_maxsize", String.valueOf(stdoutMaxsize));
         query.put("process_uuid", processUuid);
         query.put("timeout", String.valueOf(timeout));
-        HttpURLConnection conn = request("GET", "/appmesh/app/" + encodeURIComponent(appName) + "/output", null,
+        HttpURLConnection conn = request("GET", "/appmesh/apps/" + encodeURIComponent(appName) + "/output", null,
                 extraHeaders, query);
         AppOutput response = new AppOutput();
         response.httpSuccess = conn.getResponseCode() == HttpURLConnection.HTTP_OK;
@@ -862,10 +862,11 @@ public class AppMeshClient implements Closeable {
             throws Exception {
         Map<String, String> query = new HashMap<>();
         query.put("timeout", String.valueOf(maxTime));
+        query.put("sync", "1");
         if (lifecycle > 0) {
             query.put("lifecycle", String.valueOf(lifecycle));
         }
-        HttpURLConnection conn = request("POST", "/appmesh/app/syncrun", appJson, null, query);
+        HttpURLConnection conn = request("POST", "/appmesh/apps/run", appJson, null, query);
         int status = conn.getResponseCode();
         if (status < HttpURLConnection.HTTP_OK || status >= HttpURLConnection.HTTP_MULT_CHOICE) {
             throw new IOException("Sync run failed with status " + status + ": " + Utils.readErrorResponse(conn));
@@ -922,7 +923,7 @@ public class AppMeshClient implements Closeable {
             while (true) {
                 Map<String, String> query = new HashMap<>();
                 query.put("stdout_position", String.valueOf(position));
-                HttpURLConnection pageConn = request("GET", "/appmesh/app/" + encodeURIComponent(runName) + "/output",
+                HttpURLConnection pageConn = request("GET", "/appmesh/apps/" + encodeURIComponent(runName) + "/output",
                         null, null, query);
                 if (pageConn.getResponseCode() != HttpURLConnection.HTTP_OK) {
                     throw new IOException("Reading sync run '" + runName + "' output failed with status "
@@ -1011,7 +1012,7 @@ public class AppMeshClient implements Closeable {
         Map<String, String> query = new HashMap<>();
         query.put("timeout", String.valueOf(maxTimeSeconds));
         query.put("lifecycle", String.valueOf(lifecycleSeconds));
-        HttpURLConnection conn = request("POST", "/appmesh/app/run", appJson, null, query);
+        HttpURLConnection conn = request("POST", "/appmesh/apps/run", appJson, null, query);
         if (conn.getResponseCode() != HttpURLConnection.HTTP_OK) {
             String responseBody = Utils.readErrorResponse(conn);
             throw new IOException("Async run failed: HTTP " + conn.getResponseCode() + " - " + responseBody);
@@ -1071,7 +1072,7 @@ public class AppMeshClient implements Closeable {
         Map<String, String> query = new HashMap<>();
         query.put("timeout", String.valueOf(timeout));
 
-        HttpURLConnection conn = request("POST", "/appmesh/app/" + encodeURIComponent(appName) + "/task", data, null,
+        HttpURLConnection conn = request("POST", "/appmesh/apps/" + encodeURIComponent(appName) + "/task", data, null,
                 query);
 
         if (conn.getResponseCode() != HttpURLConnection.HTTP_OK) {
@@ -1082,7 +1083,7 @@ public class AppMeshClient implements Closeable {
 
     /** Cancel a running task. Throws IOException on failure. */
     public boolean cancelTask(String appName) throws IOException {
-        HttpURLConnection conn = request("DELETE", "/appmesh/app/" + encodeURIComponent(appName) + "/task", null, null,
+        HttpURLConnection conn = request("DELETE", "/appmesh/apps/" + encodeURIComponent(appName) + "/task", null, null,
                 null);
         return ensureOk("cancelTask", conn);
     }
@@ -1115,7 +1116,7 @@ public class AppMeshClient implements Closeable {
             params.put("process_uuid", processUuid);
         }
         HttpURLConnection conn = sseRequest("GET",
-                "/appmesh/app/" + encodeURIComponent(appName) + "/output/stream", null, params);
+                "/appmesh/apps/" + encodeURIComponent(appName) + "/output/stream", null, params);
         return new SseStream(conn, "stdout", "output", null, null);
     }
 
@@ -1145,7 +1146,7 @@ public class AppMeshClient implements Closeable {
             params.put("timeout", String.valueOf(timeoutSeconds));
         }
         HttpURLConnection conn = sseRequest("POST",
-                "/appmesh/app/" + encodeURIComponent(appName) + "/task/stream", data, params);
+                "/appmesh/apps/" + encodeURIComponent(appName) + "/task/stream", data, params);
         return new SseStream(conn, "partial", "data", "final", "result");
     }
 
@@ -1213,7 +1214,7 @@ public class AppMeshClient implements Closeable {
             params = new HashMap<>();
             params.put("process_uuid", processUuid);
         }
-        HttpURLConnection conn = request("POST", "/appmesh/app/" + encodeURIComponent(appName) + "/input", data,
+        HttpURLConnection conn = request("POST", "/appmesh/apps/" + encodeURIComponent(appName) + "/input", data,
                 headers, params);
         if (conn.getResponseCode() != HttpURLConnection.HTTP_OK) {
             throw new IOException("sendInput failed with status " + conn.getResponseCode() + ": "
@@ -1240,7 +1241,7 @@ public class AppMeshClient implements Closeable {
         Map<String, String> headers = new HashMap<>(commonHeaders());
         headers.put(X_FILE_PATH_HEADER, encodeURIComponent(filePath));
 
-        HttpURLConnection conn = request("GET", "/appmesh/file/download", null, headers, null);
+        HttpURLConnection conn = request("GET", "/appmesh/files", null, headers, null);
         // A JSON reply without Content-Disposition is a legacy placeholder, not content.
         String contentType = conn.getContentType() == null ? "" : conn.getContentType().toLowerCase();
         if (conn.getResponseCode() == HttpURLConnection.HTTP_OK && contentType.contains("json")
@@ -1343,7 +1344,7 @@ public class AppMeshClient implements Closeable {
         }
         headers.put(CONTENT_TYPE_HEADER, "application/octet-stream");
 
-        URL url = Utils.toUrl(this.baseURL + "/appmesh/file/upload");
+        URL url = Utils.toUrl(this.baseURL + "/appmesh/files");
         HttpURLConnection connection = (HttpURLConnection) url.openConnection();
         applySSL(connection);
         connection.setDoOutput(true);
@@ -1356,7 +1357,7 @@ public class AppMeshClient implements Closeable {
         headers.forEach(connection::setRequestProperty);
         // Streamed file upload: sign the empty-string body hash (documented exemption —
         // the signature binds method/path/timestamp/nonce, not the file content).
-        applyRequestSignature(connection, "POST", "/appmesh/file/upload");
+        applyRequestSignature(connection, "POST", "/appmesh/files");
 
         try (InputStream fis = new FileInputStream(file);
                 OutputStream os = connection.getOutputStream()) {
@@ -1409,14 +1410,14 @@ public class AppMeshClient implements Closeable {
 
     /** Update configuration (supports partial update). */
     public JSONObject setConfig(JSONObject config) throws IOException {
-        HttpURLConnection conn = request("POST", "/appmesh/config", config, null, null);
+        HttpURLConnection conn = request("PUT", "/appmesh/config", config, null, null);
         return new JSONObject(Utils.readResponse(conn));
     }
 
     /** Update log level (DEBUG/INFO/NOTICE/WARN/ERROR). */
     public String setLogLevel(String level) throws IOException {
         JSONObject config = new JSONObject().put("BaseConfig", new JSONObject().put("LogLevel", level));
-        HttpURLConnection conn = request("POST", "/appmesh/config", config, null, null);
+        HttpURLConnection conn = request("PUT", "/appmesh/config", config, null, null);
         JSONObject cfg = new JSONObject(Utils.readResponse(conn));
         return cfg.getJSONObject("BaseConfig").getString("LogLevel");
     }
@@ -1437,14 +1438,14 @@ public class AppMeshClient implements Closeable {
     /** Update an Engine authorization overlay; this never changes IdP account data. */
     public boolean updatePrincipal(String principalId, JSONObject policy) throws IOException {
         HttpURLConnection conn =
-                request("POST", "/appmesh/principal/" + encodeURIComponent(principalId), policy, null, null);
+                request("PATCH", "/appmesh/principals/" + encodeURIComponent(principalId), policy, null, null);
         return ensureOk("updatePrincipal", conn);
     }
 
     /** Delete only the Engine authorization overlay for a principal. */
     public boolean deletePrincipal(String principalId) throws IOException {
         HttpURLConnection conn =
-                request("DELETE", "/appmesh/principal/" + encodeURIComponent(principalId), null, null, null);
+                request("DELETE", "/appmesh/principals/" + encodeURIComponent(principalId), null, null, null);
         int status = conn.getResponseCode();
         if (status == HttpURLConnection.HTTP_NO_CONTENT || status == HttpURLConnection.HTTP_OK) return true;
         if (status == HttpURLConnection.HTTP_NOT_FOUND) return false;
@@ -1471,7 +1472,7 @@ public class AppMeshClient implements Closeable {
 
     /** List effective permissions for the current verified principal. */
     public Set<String> getPrincipalPermissions() throws IOException {
-        HttpURLConnection conn = request("GET", "/appmesh/principal/self/permissions", null, null, null);
+        HttpURLConnection conn = request("GET", "/appmesh/principals/self/permissions", null, null, null);
         JSONArray jsonArray = new JSONArray(Utils.readResponse(conn));
         Set<String> permissions = new HashSet<>();
         for (int i = 0; i < jsonArray.length(); i++) {
@@ -1493,14 +1494,14 @@ public class AppMeshClient implements Closeable {
 
     /** Update permissions for a role. Throws IOException on failure. */
     public boolean updateRole(String roleName, JSONObject rolePermissionJson) throws IOException {
-        HttpURLConnection conn = request("POST", "/appmesh/role/" + encodeURIComponent(roleName), rolePermissionJson,
+        HttpURLConnection conn = request("PUT", "/appmesh/roles/" + encodeURIComponent(roleName), rolePermissionJson,
                 null, null);
         return ensureOk("updateRole", conn);
     }
 
     /** Delete a role. Returns false when the role does not exist; throws IOException on other failures. */
     public boolean deleteRole(String roleName) throws IOException {
-        HttpURLConnection conn = request("DELETE", "/appmesh/role/" + encodeURIComponent(roleName), null, null, null);
+        HttpURLConnection conn = request("DELETE", "/appmesh/roles/" + encodeURIComponent(roleName), null, null, null);
         return ensureOkOrNotFound("deleteRole", conn);
     }
 

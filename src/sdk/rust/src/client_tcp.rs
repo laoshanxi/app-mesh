@@ -384,7 +384,7 @@ impl AppMeshClientTCP {
         let req_client = ephemeral.as_ref().map(|e| &e.client).unwrap_or(&self.client);
         let data_transport = ephemeral.as_ref().map(|e| &e.transport).unwrap_or(&self.tcp_transport);
 
-        let resp = req_client.raw_request(Method::GET, "/appmesh/file/download", None, Some(headers), None, true).await?;
+        let resp = req_client.raw_request(Method::GET, "/appmesh/files", None, Some(headers), None, true).await?;
         if let Some(ep) = ephemeral.as_ref() {
             if let Some(tok) = ep.client.get_access_token() {
                 self.client.req.handle_token_update(Some(tok));
@@ -426,7 +426,7 @@ impl AppMeshClientTCP {
     pub async fn delete_file(&self, remote_file: &str) -> Result<()> {
         let mut headers = HashMap::new();
         headers.insert(HTTP_HEADER_KEY_X_FILE_PATH.into(), encode_file_path(remote_file));
-        self.client.raw_request(Method::DELETE, "/appmesh/file/delete", None, Some(headers), None, true).await?;
+        self.client.raw_request(Method::DELETE, "/appmesh/files", None, Some(headers), None, true).await?;
         Ok(())
     }
 
@@ -475,7 +475,7 @@ impl AppMeshClientTCP {
         let req_client = ephemeral.as_ref().map(|e| &e.client).unwrap_or(&self.client);
         let data_transport = ephemeral.as_ref().map(|e| &e.transport).unwrap_or(&self.tcp_transport);
 
-        let resp = req_client.raw_request(Method::POST, "/appmesh/file/upload", None, Some(headers), None, true).await?;
+        let resp = req_client.raw_request(Method::POST, "/appmesh/files", None, Some(headers), None, true).await?;
         if let Some(ep) = ephemeral.as_ref() {
             if let Some(tok) = ep.client.get_access_token() {
                 self.client.req.handle_token_update(Some(tok));
@@ -576,7 +576,7 @@ impl AppMeshClientTCP {
         follow: bool,
         timeout: i32,
     ) -> Result<SseStream> {
-        let path = format!("/appmesh/app/{}/output/stream", encode_path_segment(app_name));
+        let path = format!("/appmesh/apps/{}/output/stream", encode_path_segment(app_name));
         let query = AppMeshClient::output_stream_query(stdout_position, process_uuid, follow, timeout);
         let resp = self
             .open_stream(Method::GET, &path, Some(&query), None)
@@ -612,7 +612,7 @@ impl AppMeshClientTCP {
     /// With a forward target set the task runs on that node.
     pub async fn run_task_stream(&self, app_name: &str, data: Value, timeout: i32) -> Result<SseStream> {
         let timeout = if timeout <= 0 { 300 } else { timeout };
-        let path = format!("/appmesh/app/{}/task/stream", encode_path_segment(app_name));
+        let path = format!("/appmesh/apps/{}/task/stream", encode_path_segment(app_name));
         let query = AppMeshClient::task_stream_query(timeout);
         let body = task_body_bytes(data)?;
         self.open_stream(Method::POST, &path, Some(&query), Some(&body))
@@ -718,17 +718,17 @@ mod tests {
                             body: Vec::new(),
                             headers: HashMap::new(),
                         };
-                        match req.request_uri.as_str() {
-                            "/appmesh/subscribe" => {
+                        match (req.http_method.as_str(), req.request_uri.as_str()) {
+                            ("POST", "/appmesh/apps/subscribe") => {
                                 resp.body = br#"{"subscription_id":"sub-1","app_name":"*","events":["START"]}"#.to_vec();
                                 let buf = rmp_serde::to_vec_named(&resp).unwrap();
                                 let _ = write_frame(&mut stream, &buf);
                             }
-                            "/appmesh/file/delete" => {
+                            ("DELETE", "/appmesh/files") => {
                                 let buf = rmp_serde::to_vec_named(&resp).unwrap();
                                 let _ = write_frame(&mut stream, &buf);
                             }
-                            "/appmesh/file/download" => {
+                            ("GET", "/appmesh/files") => {
                                 seen_c.lock().unwrap().push(req.headers);
                                 resp.headers.insert(HTTP_HEADER_KEY_X_RECV_FILE_SOCKET.into(), "true".into());
                                 let buf = rmp_serde::to_vec_named(&resp).unwrap();
@@ -737,7 +737,7 @@ mod tests {
                                 let _ = write_frame(&mut stream, &[]);
                                 return;
                             }
-                            "/appmesh/file/upload" => {
+                            ("POST", "/appmesh/files") => {
                                 seen_c.lock().unwrap().push(req.headers);
                                 resp.headers.insert(HTTP_HEADER_KEY_X_SEND_FILE_SOCKET.into(), "true".into());
                                 let buf = rmp_serde::to_vec_named(&resp).unwrap();

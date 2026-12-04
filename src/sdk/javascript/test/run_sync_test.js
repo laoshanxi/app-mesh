@@ -11,7 +11,7 @@
  * No daemon required: the HTTP tests use a loopback mock server and the TCP tests a
  * scripted transport.
  *
- * Run: node test/syncrun_test.js
+ * Run: node test/run_sync_test.js
  */
 
 import http from 'http'
@@ -43,15 +43,16 @@ const SPLIT_PAGE_1 = Buffer.concat([Buffer.alloc(PAGE - 1, 0x61), Buffer.from([0
 const SPLIT_PAGE_2 = Buffer.concat([Buffer.from([0xb8, 0xad]), Buffer.alloc(PAGE - 3, 0x62), Buffer.from([0xc3])])
 const SPLIT_PAGE_3 = Buffer.concat([Buffer.from([0xa9]), Buffer.from('end')])
 
-// A scripted daemon: POST syncrun answers with the first page, GET output serves the
-// following pages in order, DELETE records the removal.
+// A scripted daemon: POST run?sync=1 (the blocking variant) answers with the first
+// page, GET output serves the following pages in order, DELETE records the removal.
 function startMockServer (script) {
   const log = []
   const server = http.createServer((req, res) => {
     const url = new URL(req.url, 'http://127.0.0.1')
     req.resume()
     req.on('end', () => {
-      if (req.method === 'POST' && url.pathname === '/appmesh/app/syncrun') {
+      if (req.method === 'POST' && url.pathname === '/appmesh/apps/run' &&
+          url.searchParams.get('sync') === '1') {
         const first = script.first
         log.push({ method: 'POST', path: url.pathname })
         res.writeHead(200, {
@@ -60,13 +61,13 @@ function startMockServer (script) {
           ...first.headers
         })
         res.end(first.body)
-      } else if (req.method === 'GET' && url.pathname === `/appmesh/app/${script.runName}/output`) {
+      } else if (req.method === 'GET' && url.pathname === `/appmesh/apps/${script.runName}/output`) {
         const position = Number(url.searchParams.get('stdout_position'))
         log.push({ method: 'GET', path: url.pathname, position })
         const page = script.pages.shift()
         res.writeHead(200, { 'Content-Type': 'text/plain' })
         res.end(page)
-      } else if (req.method === 'DELETE' && url.pathname === `/appmesh/app/${script.runName}`) {
+      } else if (req.method === 'DELETE' && url.pathname === `/appmesh/apps/${script.runName}`) {
         log.push({ method: 'DELETE', path: url.pathname })
         res.writeHead(script.deleteStatus || 200, { 'Content-Type': 'application/json' })
         res.end('{}')
@@ -152,7 +153,7 @@ for (const [label, make] of transports) {
     if (calls.length !== 1 || calls[0][0] !== 'hello world' || calls[0][1] !== 0) {
       throw new Error(`expected one handler call with the body, got ${JSON.stringify(calls)}`)
     }
-    if (log.length !== 1 || log[0].method !== 'POST') throw new Error(`expected only the syncrun request, got ${JSON.stringify(log)}`)
+    if (log.length !== 1 || log[0].method !== 'POST') throw new Error(`expected only the sync run request, got ${JSON.stringify(log)}`)
     if (label === 'HTTP' && log[0].responseType !== 'arraybuffer') {
       throw new Error(`expected the reply as raw bytes, got ${log[0].responseType}`)
     }
@@ -230,7 +231,7 @@ for (const [label, make] of transports) {
     if (gets.map(e => e.position).join(',') !== offsets.join(',')) {
       throw new Error(`expected byte offsets ${offsets}, got ${JSON.stringify(gets)}`)
     }
-    if (!log.some(e => e.method === 'DELETE' && e.path === `/appmesh/app/run-multi`)) throw new Error('expected the run to be deleted')
+    if (!log.some(e => e.method === 'DELETE' && e.path === `/appmesh/apps/run-multi`)) throw new Error('expected the run to be deleted')
     if (log[log.length - 1].method !== 'DELETE') throw new Error('expected the delete to be the last request')
   })
 
@@ -299,7 +300,7 @@ for (const [label, make] of transports) {
       thrown = error
     }
     if (!(thrown instanceof AppMeshRequestError)) throw new Error(`expected AppMeshRequestError, got ${thrown}`)
-    if (log.length !== 1) throw new Error(`expected only the syncrun request, got ${JSON.stringify(log)}`)
+    if (log.length !== 1) throw new Error(`expected only the sync run request, got ${JSON.stringify(log)}`)
   })
 
   const overOnLastPage = {
@@ -380,7 +381,7 @@ await assert('HTTP wire: paged run is joined, offset passed on the query and the
   if (wireExit !== 0) throw new Error(`expected exit code 0, got ${wireExit}`)
   if (wireCalls.length !== 1 || !wireCalls[0].endsWith('a中 done')) throw new Error(`unexpected output tail ${JSON.stringify(wireCalls[0]?.slice(-8))}`)
   const gets = wire.log.filter(e => e.method === 'GET')
-  if (gets.length !== 1 || gets[0].position !== PAGE || gets[0].path !== '/appmesh/app/run-wire/output') {
+  if (gets.length !== 1 || gets[0].position !== PAGE || gets[0].path !== '/appmesh/apps/run-wire/output') {
     throw new Error(`expected one GET at offset ${PAGE}, got ${JSON.stringify(wire.log)}`)
   }
   if (wire.log[wire.log.length - 1].method !== 'DELETE') throw new Error(`expected a delete, got ${JSON.stringify(wire.log)}`)

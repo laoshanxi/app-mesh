@@ -20,7 +20,7 @@ async fn first_page_over_ceiling_raises_without_paging() {
     let mut mocks: Vec<Mock> = Vec::new();
     mocks.push(
         server
-            .mock("POST", "/appmesh/app/syncrun")
+            .mock("POST", "/appmesh/apps/run")
             .match_query(Matcher::Any)
             .with_status(200)
             .with_header("X-Output-Truncated", "1")
@@ -32,13 +32,13 @@ async fn first_page_over_ceiling_raises_without_paging() {
             .await,
     );
     server
-        .mock("GET", "/appmesh/app/run-7/output")
+        .mock("GET", "/appmesh/apps/run-7/output")
         .match_query(Matcher::Any)
         .with_status(200)
         .expect(0)
         .create_async()
         .await;
-    server.mock("DELETE", "/appmesh/app/run-7").with_status(200).expect(0).create_async().await;
+    server.mock("DELETE", "/appmesh/apps/run-7").with_status(200).expect(0).create_async().await;
 
     let client = create_test_client(&server);
     let ceiling = SYNC_RUN_OUTPUT_PAGE_BYTES as u64 - 10;
@@ -57,7 +57,7 @@ async fn short_final_page_crossing_ceiling_raises_and_keeps_the_run() {
     mocks.push(truncated_sync_run(&mut server, "run-8", full_page(b'a')).await);
     mocks.push(
         server
-            .mock("GET", "/appmesh/app/run-8/output")
+            .mock("GET", "/appmesh/apps/run-8/output")
             .match_query(Matcher::UrlEncoded("stdout_position".into(), SYNC_RUN_OUTPUT_PAGE_BYTES.to_string()))
             .with_status(200)
             .with_body(vec![b'b'; 4 * SYNC_RUN_OUTPUT_PAGE_BYTES / 10])
@@ -65,7 +65,7 @@ async fn short_final_page_crossing_ceiling_raises_and_keeps_the_run() {
             .create_async()
             .await,
     );
-    server.mock("DELETE", "/appmesh/app/run-8").with_status(200).expect(0).create_async().await;
+    server.mock("DELETE", "/appmesh/apps/run-8").with_status(200).expect(0).create_async().await;
 
     let client = create_test_client(&server);
     let ceiling = SYNC_RUN_OUTPUT_PAGE_BYTES as u64 + 10;
@@ -84,7 +84,7 @@ async fn empty_final_page_is_still_under_ceiling() {
     mocks.push(truncated_sync_run(&mut server, "run-9", full_page(b'a')).await);
     mocks.push(
         server
-            .mock("GET", "/appmesh/app/run-9/output")
+            .mock("GET", "/appmesh/apps/run-9/output")
             .match_query(Matcher::Any)
             .with_status(200)
             .with_body("")
@@ -92,7 +92,7 @@ async fn empty_final_page_is_still_under_ceiling() {
             .create_async()
             .await,
     );
-    mocks.push(server.mock("DELETE", "/appmesh/app/run-9").with_status(200).expect(1).create_async().await);
+    mocks.push(server.mock("DELETE", "/appmesh/apps/run-9").with_status(200).expect(1).create_async().await);
 
     let client = create_test_client(&server);
     let ceiling = SYNC_RUN_OUTPUT_PAGE_BYTES as u64;
@@ -108,7 +108,7 @@ async fn exactly_at_ceiling_with_short_final_page_deletes_the_run() {
     mocks.push(truncated_sync_run(&mut server, "run-10", full_page(b'a')).await);
     mocks.push(
         server
-            .mock("GET", "/appmesh/app/run-10/output")
+            .mock("GET", "/appmesh/apps/run-10/output")
             .match_query(Matcher::Any)
             .with_status(200)
             .with_body("tail")
@@ -116,7 +116,7 @@ async fn exactly_at_ceiling_with_short_final_page_deletes_the_run() {
             .create_async()
             .await,
     );
-    mocks.push(server.mock("DELETE", "/appmesh/app/run-10").with_status(200).expect(1).create_async().await);
+    mocks.push(server.mock("DELETE", "/appmesh/apps/run-10").with_status(200).expect(1).create_async().await);
 
     let client = create_test_client(&server);
     let ceiling = SYNC_RUN_OUTPUT_PAGE_BYTES as u64 + 4;
@@ -128,8 +128,8 @@ async fn exactly_at_ceiling_with_short_final_page_deletes_the_run() {
 /// A truncated sync-run reply (full first page, truncated headers, named run).
 async fn truncated_sync_run(server: &mut Server, run_name: &str, first_page: Vec<u8>) -> Mock {
     server
-        .mock("POST", "/appmesh/app/syncrun")
-        .match_query(Matcher::Any)
+        .mock("POST", "/appmesh/apps/run")
+        .match_query(Matcher::UrlEncoded("sync".into(), "1".into()))
         .with_status(200)
         .with_header("X-Exit-Code", "0")
         .with_header("X-Output-Truncated", "1")
@@ -147,7 +147,7 @@ async fn untruncated_run_keeps_legacy_return_value() {
     let mut mocks: Vec<Mock> = Vec::new();
     mocks.push(
         server
-            .mock("POST", "/appmesh/app/syncrun")
+            .mock("POST", "/appmesh/apps/run")
             .match_query(Matcher::Any)
             .with_status(200)
             .with_header("X-Exit-Code", "3")
@@ -171,7 +171,7 @@ async fn truncated_run_collects_pages_and_advances_byte_cursor() {
     let mut mocks: Vec<Mock> = Vec::new();
     mocks.push(
         server
-            .mock("POST", "/appmesh/app/syncrun")
+            .mock("POST", "/appmesh/apps/run")
             .match_query(Matcher::Any)
             .with_status(200)
             .with_header("X-Exit-Code", "0")
@@ -186,7 +186,7 @@ async fn truncated_run_collects_pages_and_advances_byte_cursor() {
     // Second page is full, third is short: the run ends there.
     mocks.push(
         server
-            .mock("GET", "/appmesh/app/run-1/output")
+            .mock("GET", "/appmesh/apps/run-1/output")
             .match_query(Matcher::UrlEncoded("stdout_position".into(), SYNC_RUN_OUTPUT_PAGE_BYTES.to_string()))
             .with_status(200)
             .with_body(full_page(b'b'))
@@ -196,7 +196,7 @@ async fn truncated_run_collects_pages_and_advances_byte_cursor() {
     );
     mocks.push(
         server
-            .mock("GET", "/appmesh/app/run-1/output")
+            .mock("GET", "/appmesh/apps/run-1/output")
             .match_query(Matcher::UrlEncoded("stdout_position".into(), (2 * SYNC_RUN_OUTPUT_PAGE_BYTES).to_string()))
             .with_status(200)
             .with_body("tail")
@@ -206,7 +206,7 @@ async fn truncated_run_collects_pages_and_advances_byte_cursor() {
     );
     mocks.push(
         server
-            .mock("DELETE", "/appmesh/app/run-1")
+            .mock("DELETE", "/appmesh/apps/run-1")
             .with_status(200)
             .with_header("Content-Type", "application/json")
             .with_body("true")
@@ -231,7 +231,7 @@ async fn exactly_one_page_reads_one_empty_page() {
     let mut mocks: Vec<Mock> = Vec::new();
     mocks.push(
         server
-            .mock("POST", "/appmesh/app/syncrun")
+            .mock("POST", "/appmesh/apps/run")
             .match_query(Matcher::Any)
             .with_status(200)
             .with_header("X-Output-Truncated", "1")
@@ -245,7 +245,7 @@ async fn exactly_one_page_reads_one_empty_page() {
     // Exactly one page: the follow-up read returns nothing, which also means "complete".
     mocks.push(
         server
-            .mock("GET", "/appmesh/app/run-2/output")
+            .mock("GET", "/appmesh/apps/run-2/output")
             .match_query(Matcher::Any)
             .with_status(200)
             .with_body("")
@@ -254,7 +254,7 @@ async fn exactly_one_page_reads_one_empty_page() {
             .await,
     );
     mocks.push(
-        server.mock("DELETE", "/appmesh/app/run-2").with_status(404).with_body("false").expect(1).create_async().await,
+        server.mock("DELETE", "/appmesh/apps/run-2").with_status(404).with_body("false").expect(1).create_async().await,
     );
 
     let client = create_test_client(&server);
@@ -273,7 +273,7 @@ async fn multibyte_character_split_across_pages_is_kept() {
     first[SYNC_RUN_OUTPUT_PAGE_BYTES - 1] = "世".as_bytes()[0];
     mocks.push(
         server
-            .mock("POST", "/appmesh/app/syncrun")
+            .mock("POST", "/appmesh/apps/run")
             .match_query(Matcher::Any)
             .with_status(200)
             .with_header("X-Output-Truncated", "1")
@@ -286,7 +286,7 @@ async fn multibyte_character_split_across_pages_is_kept() {
     );
     mocks.push(
         server
-            .mock("GET", "/appmesh/app/run-3/output")
+            .mock("GET", "/appmesh/apps/run-3/output")
             .match_query(Matcher::Any)
             .with_status(200)
             .with_body(&"世".as_bytes()[1..])
@@ -310,7 +310,7 @@ async fn max_output_exceeded_errors_and_keeps_the_run() {
     let mut mocks: Vec<Mock> = Vec::new();
     mocks.push(
         server
-            .mock("POST", "/appmesh/app/syncrun")
+            .mock("POST", "/appmesh/apps/run")
             .match_query(Matcher::Any)
             .with_status(200)
             .with_header("X-Output-Truncated", "1")
@@ -323,7 +323,7 @@ async fn max_output_exceeded_errors_and_keeps_the_run() {
     );
     mocks.push(
         server
-            .mock("GET", "/appmesh/app/run-4/output")
+            .mock("GET", "/appmesh/apps/run-4/output")
             .match_query(Matcher::Any)
             .with_status(200)
             .with_body(full_page(b'b'))
@@ -359,7 +359,7 @@ async fn max_output_not_exceeded_still_deletes_the_run() {
     let mut mocks: Vec<Mock> = Vec::new();
     mocks.push(
         server
-            .mock("POST", "/appmesh/app/syncrun")
+            .mock("POST", "/appmesh/apps/run")
             .match_query(Matcher::Any)
             .with_status(200)
             .with_header("X-Output-Truncated", "1")
@@ -372,7 +372,7 @@ async fn max_output_not_exceeded_still_deletes_the_run() {
     );
     mocks.push(
         server
-            .mock("GET", "/appmesh/app/run-5/output")
+            .mock("GET", "/appmesh/apps/run-5/output")
             .match_query(Matcher::Any)
             .with_status(200)
             .with_body("tail")
@@ -394,7 +394,7 @@ async fn failed_run_delete_is_tolerated() {
     let mut mocks: Vec<Mock> = Vec::new();
     mocks.push(
         server
-            .mock("POST", "/appmesh/app/syncrun")
+            .mock("POST", "/appmesh/apps/run")
             .match_query(Matcher::Any)
             .with_status(200)
             .with_header("X-Output-Truncated", "1")
@@ -407,7 +407,7 @@ async fn failed_run_delete_is_tolerated() {
     );
     mocks.push(
         server
-            .mock("GET", "/appmesh/app/run-6/output")
+            .mock("GET", "/appmesh/apps/run-6/output")
             .match_query(Matcher::Any)
             .with_status(200)
             .with_body("tail")
@@ -425,7 +425,7 @@ async fn failed_run_delete_is_tolerated() {
 async fn sync_run_non_200_returns_request_failed() {
     let mut server = Server::new_with_opts_async(ServerOpts { assert_on_drop: true, ..Default::default() }).await;
     let _m1 = server
-        .mock("POST", "/appmesh/app/syncrun")
+        .mock("POST", "/appmesh/apps/run")
         .match_query(Matcher::Any)
         .with_status(500)
         .with_body("daemon boom")
@@ -433,7 +433,7 @@ async fn sync_run_non_200_returns_request_failed() {
         .create_async()
         .await;
     let _m2 = server
-        .mock("POST", "/appmesh/app/syncrun")
+        .mock("POST", "/appmesh/apps/run")
         .match_query(Matcher::Any)
         .with_status(428)
         .with_body("precondition required")
@@ -453,7 +453,7 @@ async fn sync_run_non_200_returns_request_failed() {
 async fn untruncated_max_output_enforced_by_byte_length() {
     let mut server = Server::new_with_opts_async(ServerOpts { assert_on_drop: true, ..Default::default() }).await;
     let _m = server
-        .mock("POST", "/appmesh/app/syncrun")
+        .mock("POST", "/appmesh/apps/run")
         .match_query(Matcher::Any)
         .with_status(200)
         .with_header("X-Exit-Code", "0")
@@ -481,14 +481,14 @@ async fn untruncated_max_output_enforced_by_byte_length() {
 #[tokio::test]
 async fn unsubscribe_and_cancel_task_surface_http_errors() {
     let mut server = Server::new_with_opts_async(ServerOpts { assert_on_drop: true, ..Default::default() }).await;
-    let _u_ok = server.mock("DELETE", "/appmesh/subscribe").match_query(Matcher::UrlEncoded("subscription_id".into(), "s1".into())).with_status(200).expect(1).create_async().await;
-    let _u_404 = server.mock("DELETE", "/appmesh/subscribe").match_query(Matcher::UrlEncoded("subscription_id".into(), "s2".into())).with_status(404).expect(1).create_async().await;
-    let _u_401 = server.mock("DELETE", "/appmesh/subscribe").match_query(Matcher::UrlEncoded("subscription_id".into(), "s3".into())).with_status(401).with_body("denied").expect(1).create_async().await;
+    let _u_ok = server.mock("DELETE", "/appmesh/apps/subscribe").match_query(Matcher::UrlEncoded("subscription_id".into(), "s1".into())).with_status(200).expect(1).create_async().await;
+    let _u_404 = server.mock("DELETE", "/appmesh/apps/subscribe").match_query(Matcher::UrlEncoded("subscription_id".into(), "s2".into())).with_status(404).expect(1).create_async().await;
+    let _u_401 = server.mock("DELETE", "/appmesh/apps/subscribe").match_query(Matcher::UrlEncoded("subscription_id".into(), "s3".into())).with_status(401).with_body("denied").expect(1).create_async().await;
 
-    let _c_ok = server.mock("DELETE", "/appmesh/app/t1/task").with_status(200).expect(1).create_async().await;
-    let _c_208 = server.mock("DELETE", "/appmesh/app/t2/task").with_status(208).expect(1).create_async().await;
-    let _c_404 = server.mock("DELETE", "/appmesh/app/t3/task").with_status(404).expect(1).create_async().await;
-    let _c_500 = server.mock("DELETE", "/appmesh/app/t4/task").with_status(500).with_body("boom").expect(1).create_async().await;
+    let _c_ok = server.mock("DELETE", "/appmesh/apps/t1/task").with_status(200).expect(1).create_async().await;
+    let _c_208 = server.mock("DELETE", "/appmesh/apps/t2/task").with_status(208).expect(1).create_async().await;
+    let _c_404 = server.mock("DELETE", "/appmesh/apps/t3/task").with_status(404).expect(1).create_async().await;
+    let _c_500 = server.mock("DELETE", "/appmesh/apps/t4/task").with_status(500).with_body("boom").expect(1).create_async().await;
 
     let client = create_test_client(&server);
     assert!(client.unsubscribe("s1").await.unwrap());

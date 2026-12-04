@@ -151,11 +151,11 @@ func TestStreamTerminalErrorNaturalReasonsAreNil(t *testing.T) {
 }
 
 func TestIsEmptyBodySignedPathCoversStreamEndpoints(t *testing.T) {
-	require.True(t, isEmptyBodySignedPath("/appmesh/app/llm-agent/task/stream"))
-	require.True(t, isEmptyBodySignedPath("/appmesh/app/inference/output/stream"))
-	require.True(t, isEmptyBodySignedPath("/appmesh/file/upload"))
-	require.False(t, isEmptyBodySignedPath("/appmesh/app/chat/input"))
-	require.False(t, isEmptyBodySignedPath("/appmesh/app/demo/task"))
+	require.True(t, isEmptyBodySignedPath("/appmesh/apps/llm-agent/task/stream"))
+	require.True(t, isEmptyBodySignedPath("/appmesh/apps/inference/output/stream"))
+	require.True(t, isEmptyBodySignedPath("/appmesh/files"))
+	require.False(t, isEmptyBodySignedPath("/appmesh/apps/chat/input"))
+	require.False(t, isEmptyBodySignedPath("/appmesh/apps/demo/task"))
 }
 
 func TestApplicationStdinSerialization(t *testing.T) {

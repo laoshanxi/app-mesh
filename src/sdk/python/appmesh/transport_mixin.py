@@ -347,9 +347,9 @@ class TransportClientMixin:
         # always separated by UUID/URI rather than by arrival order.
         self._ensure_demuxer()
 
-        path = "/appmesh/subscribe"
+        path = "/appmesh/apps/subscribe"
         if app_name and app_name != "*":
-            path = f"/appmesh/app/{app_name}/subscribe"
+            path = f"/appmesh/apps/{app_name}/subscribe"
 
         query = {}
         if events:
@@ -379,7 +379,7 @@ class TransportClientMixin:
         """
         query = {"subscription_id": subscription_id}
         try:
-            self._request_http(AppMeshClient._Method.DELETE, path="/appmesh/subscribe", query=query)
+            self._request_http(AppMeshClient._Method.DELETE, path="/appmesh/apps/subscribe", query=query)
         except AppMeshRequestError as e:
             if e.status_code != HTTPStatus.NOT_FOUND:
                 raise

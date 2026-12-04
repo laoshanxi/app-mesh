@@ -146,7 +146,7 @@ class TestFileCommands(unittest.TestCase):
                 argv = _sh_argv(res["command"], token="secret-tok")
                 self.assertIn("Authorization: Bearer secret-tok", argv)
                 self.assertEqual(argv[argv.index("-o") + 1], name)
-                self.assertIn("https://daemon.example:6060/appmesh/file/download", argv)
+                self.assertIn("https://daemon.example:6060/appmesh/files", argv)
                 self.assertEqual(res["local_file"], name)
 
                 res_local = self.download(remote_file="/tmp/safe.bin", local_file=remote, token=self.token)
@@ -162,7 +162,7 @@ class TestFileCommands(unittest.TestCase):
             self.assertIn("Authorization: Bearer secret-tok", argv)
             expected_form = 'file=@"/tmp/a;type=foo,b \\"q\\" \'s\' `id` $(id) \\\\end.bin"'
             self.assertEqual(argv[argv.index("-F") + 1], expected_form)
-            self.assertEqual(argv[-1], "https://daemon.example:6060/appmesh/file/upload")
+            self.assertEqual(argv[-1], "https://daemon.example:6060/appmesh/files")
 
     def test_url_with_spaces_is_single_quoted_token(self):
         url_base = "https://daemon.example:6060/my prefix"
@@ -170,8 +170,8 @@ class TestFileCommands(unittest.TestCase):
              mock.patch.object(appmesh_server, "get_http_headers", return_value={}):
             dl = self.download(remote_file="/tmp/a.txt", local_file="a.txt", token=self.token)
             ul = self.upload(local_file="a.txt", remote_file="/tmp/a.txt", token=self.token)
-            self.assertIn(url_base + "/appmesh/file/download", _sh_argv(dl["command"]))
-            self.assertIn(url_base + "/appmesh/file/upload", _sh_argv(ul["command"]))
+            self.assertIn(url_base + "/appmesh/files", _sh_argv(dl["command"]))
+            self.assertIn(url_base + "/appmesh/files", _sh_argv(ul["command"]))
 
     def test_invalid_daemon_public_url_rejected(self):
         bad_urls = [
@@ -297,7 +297,7 @@ class TestErrorHandlingAndForwarding(unittest.TestCase):
         fake_client = mock.Mock()
         with mock.patch.object(appmesh_server, "_client", return_value=fake_client):
             fake_client.get_app.side_effect = AppMeshRequestError(
-                "HTTP request failed: 404 Client Error: Not Found for url: https://appmesh-master:6060/appmesh/app/x: Not found"
+                "HTTP request failed: 404 Client Error: Not Found for url: https://appmesh-master:6060/appmesh/apps/x: Not found"
             )
             with self.assertRaises(ToolError) as ctx:
                 fn("x", token=self.token)

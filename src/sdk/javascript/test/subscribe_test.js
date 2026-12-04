@@ -111,7 +111,7 @@ assert('Subscribe result JSON parsing', () => {
 
 assert('Event identification by request_uri', () => {
   const eventResp = { requestUri: EVENT_URI }
-  const normalResp = { requestUri: '/appmesh/app/test' }
+  const normalResp = { requestUri: '/appmesh/apps/test' }
   if (eventResp.requestUri !== EVENT_URI) throw new Error('Event should match EVENT_URI')
   if (normalResp.requestUri === EVENT_URI) throw new Error('Normal should not match EVENT_URI')
 })
@@ -296,7 +296,9 @@ await assertAsync('file transfer succeeds over ephemeral transport while demuxer
         this.sent.push(Array.isArray(data) && data.length === 0 ? Buffer.alloc(0) : Buffer.from(data))
         if (this.sent.length === 1) {
           const req = msgpack.decode(this.sent[0])
-          if (req.request_uri === '/appmesh/file/upload') {
+          // One file route for both directions: the method selects upload (POST)
+          // or download (GET).
+          if (req.request_uri === '/appmesh/files' && req.http_method === 'POST') {
             this.replies.push(msgpack.encode({
               uuid: req.uuid,
               request_uri: req.request_uri,
@@ -305,7 +307,7 @@ await assertAsync('file transfer succeeds over ephemeral transport while demuxer
               body: Buffer.alloc(0),
               headers: { 'X-Send-File-Socket': 'true' }
             }))
-          } else if (req.request_uri === '/appmesh/file/download') {
+          } else if (req.request_uri === '/appmesh/files' && req.http_method === 'GET') {
             this.replies.push(
               msgpack.encode({
                 uuid: req.uuid,
@@ -417,7 +419,7 @@ await assertAsync('concurrent enableDemuxer creates a single demuxer', async () 
 })
 
 // A scripted TCP transport (payload-level receiveMessage) that answers a slow
-// /appmesh/applications request later than the /subscribe ack, so a stray
+// /appmesh/apps request later than the /appmesh/apps/subscribe ack, so a stray
 // legacy direct reader would consume the ack as its own response.
 function createScriptedTransport () {
   const encodeResponse = (req, body) => msgpack.encode({
@@ -445,7 +447,7 @@ function createScriptedTransport () {
     },
     sendMessage (data) {
       const req = msgpack.decode(data)
-      if (req.request_uri === '/appmesh/applications') {
+      if (req.request_uri === '/appmesh/apps') {
         // A slow request (long poll shape) already on the wire when subscribe starts.
         if (this.slowRequestSeen) this.slowRequestSeen()
         setTimeout(() => this.deliver(encodeResponse(req, [{ name: 'slow-app' }])), 120)
@@ -473,7 +475,7 @@ await assertAsync('subscribe is not starved by an in-flight direct read', async 
   const client = new AppMeshClientTCP(false, ['127.0.0.1', 6062])
   client.tcpTransport = transport
   try {
-    const slow = client.request('get', '/appmesh/applications')
+    const slow = client.request('get', '/appmesh/apps')
     await new Promise(resolve => { transport.slowRequestSeen = resolve })
 
     const sub = await failAfter(client.subscribe('app', ['EXIT'], () => {}), 'subscribe')
@@ -505,7 +507,7 @@ await assertAsync('request resumed during an upgrade is rerouted, not raced', as
     canRefresh: () => false
   })
   try {
-    const inflight = client.request('get', '/appmesh/applications')
+    const inflight = client.request('get', '/appmesh/apps')
     releaseToken('test-token') // queues this request's continuation ahead of the upgrade's
     const sub = await failAfter(client.subscribe('app', ['EXIT'], () => {}), 'subscribe')
     const response = await failAfter(inflight, 'in-flight request')

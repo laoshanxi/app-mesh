@@ -178,7 +178,7 @@ Key facts:
   identities are static and cannot be changed here.
 - A user created in the UI has no App Mesh role. Use
   [`add-user`](#adding-a-user) to create and bind in one step, or set the role
-  through the REST API: `POST /appmesh/principal/<principal-id>` with
+  through the REST API: `PATCH /appmesh/principals/<principal-id>` with
   `{"roles": ["appmesh-viewer"]}`.
 - The UI's demonstration pages (Flows, Token tools) use an unregistered
   `example-app` OAuth client; only the administration pages are supported.
@@ -227,7 +227,7 @@ Engine adopts the new binding on the user's first request — no restart is
 needed. If the user has already authenticated before the binding was written,
 the Engine holds a role-less record for that Principal; apply the role through
 the REST API in that case — the command prints the exact
-`POST /appmesh/principal/<principal-id>` request when the Engine is running.
+`PATCH /appmesh/principals/<principal-id>` request when the Engine is running.
 
 ## Deleting a user
 
@@ -239,7 +239,7 @@ Removes the identity and its role binding. The command prints the `user_id` and
 the Principal ID when it can recover them from the administration UI. When it
 cannot, it reports that no Principal record was removed. The user can no longer
 sign in. A running Engine keeps its in-memory copy of the Principal: remove it
-through the REST API (`DELETE /appmesh/principal/<principal-id>`) or restart,
+through the REST API (`DELETE /appmesh/principals/<principal-id>`) or restart,
 otherwise the next Engine policy save writes the binding back.
 
 Unlike the REST API's DELETE, which keeps an auditable tombstone

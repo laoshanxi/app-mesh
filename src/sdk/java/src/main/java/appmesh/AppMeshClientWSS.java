@@ -352,7 +352,7 @@ public class AppMeshClientWSS extends AppMeshClient {
         // Step 1: Request download via WSS to get Auth token
         Map<String, String> header = new HashMap<>();
         header.put(X_FILE_PATH_HEADER, encodeURIComponent(remoteFile));
-        HttpURLConnection initResp = request("GET", "/appmesh/file/download", null, header, null);
+        HttpURLConnection initResp = request("GET", "/appmesh/files", null, header, null);
         if (initResp.getResponseCode() != HttpURLConnection.HTTP_OK) {
             throw new IOException("Download init failed: " + initResp.getResponseCode() + " "
                     + Utils.readErrorResponse(initResp));
@@ -365,7 +365,7 @@ public class AppMeshClientWSS extends AppMeshClient {
         }
 
         // Step 2: Perform HTTPS GET for the file stream
-        URL url = new URL(getBaseURL() + "/appmesh/file/download/ws");
+        URL url = new URL(getBaseURL() + "/appmesh/files/ws");
         HttpURLConnection conn = createSecureConnection(url);
         conn.setRequestMethod("GET");
         conn.setRequestProperty(X_FILE_PATH_HEADER, encodeURIComponent(remoteFile));
@@ -378,7 +378,7 @@ public class AppMeshClientWSS extends AppMeshClient {
         conn.setConnectTimeout(FILE_TRANSFER_TIMEOUT);
         conn.setReadTimeout(FILE_TRANSFER_TIMEOUT);
         // Streamed file download: sign the empty-string body hash (documented exemption).
-        applyRequestSignature(conn, "GET", "/appmesh/file/download/ws");
+        applyRequestSignature(conn, "GET", "/appmesh/files/ws");
 
         int responseCode = conn.getResponseCode();
         // Any 2xx is success: the WebSocket file endpoint answers 201 Created on upload,
@@ -443,7 +443,7 @@ public class AppMeshClientWSS extends AppMeshClient {
         if (overwrite) {
             wssHeader.put(X_FILE_OVERWRITE_HEADER, "true");
         }
-        HttpURLConnection initResp = request("POST", "/appmesh/file/upload", null, wssHeader, null);
+        HttpURLConnection initResp = request("POST", "/appmesh/files", null, wssHeader, null);
         if (initResp.getResponseCode() != HttpURLConnection.HTTP_OK) {
             throw new IOException("Upload init failed: " + initResp.getResponseCode() + " "
                     + Utils.readErrorResponse(initResp));
@@ -456,7 +456,7 @@ public class AppMeshClientWSS extends AppMeshClient {
         }
 
         // Step 2: Perform HTTPS POST for the file stream
-        URL url = new URL(getBaseURL() + "/appmesh/file/upload/ws");
+        URL url = new URL(getBaseURL() + "/appmesh/files/ws");
         HttpURLConnection conn = createSecureConnection(url);
         conn.setDoOutput(true);
         conn.setRequestMethod("POST");
@@ -478,7 +478,7 @@ public class AppMeshClientWSS extends AppMeshClient {
         // Disable chunked transfer for better compatibility
         conn.setFixedLengthStreamingMode(file.length());
         // Streamed file upload: sign the empty-string body hash (documented exemption).
-        applyRequestSignature(conn, "POST", "/appmesh/file/upload/ws");
+        applyRequestSignature(conn, "POST", "/appmesh/files/ws");
 
         // Add file attributes if requested
         if (applyFileAttributes) {

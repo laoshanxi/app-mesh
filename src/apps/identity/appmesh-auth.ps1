@@ -900,7 +900,7 @@ function Add-User {
     $engineRunning = $null -ne (Get-Process -Name "appmesh" -ErrorAction SilentlyContinue)
     if ($engineRunning) {
         [Console]::Error.WriteLine("Note: a running Engine adopts this binding on the user's first request. If the user already authenticated before, the Engine holds a role-less record; apply the role through the REST API instead:")
-        [Console]::Error.WriteLine("  POST /appmesh/principal/${principalId}  {`"roles`": [`"$RoleName`"]}")
+        [Console]::Error.WriteLine("  PATCH /appmesh/principals/${principalId}  {`"roles`": [`"$RoleName`"]}")
     }
     [Console]::Out.WriteLine($principalId)
 }
@@ -950,7 +950,7 @@ function Remove-User {
     $engineRunning = $null -ne (Get-Process -Name "appmesh" -ErrorAction SilentlyContinue)
     if ($principalId -and $engineRunning) {
         [Console]::Error.WriteLine("Warning: the Engine owns the authorization policy and rewrites it from memory. Remove the Principal through the REST API when the Engine is running:")
-        [Console]::Error.WriteLine("  DELETE /appmesh/principal/${principalId}")
+        [Console]::Error.WriteLine("  DELETE /appmesh/principals/${principalId}")
     }
     if ($principalId) { [Console]::Out.WriteLine($principalId) }
 }

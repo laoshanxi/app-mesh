@@ -210,7 +210,7 @@ func TestJSONBodyContentType(t *testing.T) {
 	_, err = client.SetLogLevel("INFO")
 	require.NoError(t, err)
 	require.Len(t, fake.sent, 1)
-	assert.Equal(t, http.MethodPost, fake.sent[0].method)
+	assert.Equal(t, http.MethodPut, fake.sent[0].method)
 	assert.Equal(t, "application/json", fake.sent[0].header["Content-Type"])
 
 	// Task payload is opaque application/octet-stream: no Content-Type is set.

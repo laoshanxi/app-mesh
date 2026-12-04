@@ -38,12 +38,12 @@ public class RequestSignatureTest {
     private static final String SECRET = "s3cret-key";
 
     // openssl dgst -sha256 -hmac "s3cret-key" over
-    // "GET\n/appmesh/app/demo\nb=2&a=1\n<empty-sha>\n1700000000\nn-12345"
+    // "GET\n/appmesh/apps/demo\nb=2&a=1\n<empty-sha>\n1700000000\nn-12345"
     private static final String VECTOR_GET_QUERY =
-            "53f587f8c38267cbd15f7b5c846f21a1e00e8baedb8b901b3d1f0b802cc06cfe";
-    // Same over "POST\n/appmesh/file/upload\n\n<empty-sha>\n1700000001\nabc"
+            "714ed751a69b6e881bf829bf0402583d4280416186171b56220e7e8b7a2f619a";
+    // Same over "POST\n/appmesh/files\n\n<empty-sha>\n1700000001\nabc"
     private static final String VECTOR_POST_FILE =
-            "fa047e47d2b039c652e7029a41530cc8e3a0e81fe2fc71a7fcd145ea96f6ef80";
+            "5359b8cf5861df8da4c4e61624878cba428967d584d67c3ab43caecfeadf06af";
 
     private HttpServer server;
 
@@ -65,9 +65,9 @@ public class RequestSignatureTest {
 
     @Test
     public void canonicalStringMatchesDaemonForm() {
-        String canonical = RequestSigner.canonicalString("GET", "/appmesh/app/demo", "b=2&a=1",
+        String canonical = RequestSigner.canonicalString("GET", "/appmesh/apps/demo", "b=2&a=1",
                 EMPTY_SHA256, "1700000000", "n-12345");
-        assertEquals("GET\n/appmesh/app/demo\nb=2&a=1\n" + EMPTY_SHA256 + "\n1700000000\nn-12345", canonical);
+        assertEquals("GET\n/appmesh/apps/demo\nb=2&a=1\n" + EMPTY_SHA256 + "\n1700000000\nn-12345", canonical);
         // The bytes must equal the openssl vector input exactly.
         assertEquals(VECTOR_GET_QUERY, new RequestSigner(KEY_ID, SECRET).sign(canonical));
     }
@@ -76,10 +76,10 @@ public class RequestSignatureTest {
     public void signKnownAnswerVectors() {
         RequestSigner signer = new RequestSigner(KEY_ID, SECRET);
         assertEquals(VECTOR_GET_QUERY,
-                signer.sign(RequestSigner.canonicalString("GET", "/appmesh/app/demo", "b=2&a=1",
+                signer.sign(RequestSigner.canonicalString("GET", "/appmesh/apps/demo", "b=2&a=1",
                         EMPTY_SHA256, "1700000000", "n-12345")));
         assertEquals(VECTOR_POST_FILE,
-                signer.sign(RequestSigner.canonicalString("POST", "/appmesh/file/upload", "",
+                signer.sign(RequestSigner.canonicalString("POST", "/appmesh/files", "",
                         EMPTY_SHA256, "1700000001", "abc")));
     }
 
@@ -141,14 +141,14 @@ public class RequestSignatureTest {
         // fed straight into the canonical layer (fixed timestamp and nonce, no
         // time window).
         String[][] vectors = {
-            {"GET", "/appmesh/app/100%25", "", "", "1700000000", "nonce-golden-0001",
-                "1036298fce978dab3ca5393a17c8dbeafcd22e8394585a96ce5a60ad39694d8c"},
-            {"GET", "/appmesh/app/list", "flag=true&name=dh-bot", "", "1700000001", "nonce-golden-0002",
-                "0c9287088c6ca609fad7436f3f4646451faa8e180733e28e10e4eee11f34a9c5"},
-            {"POST", "/appmesh/file/download", "", "", "1700000002", "nonce-golden-0003",
-                "dea6aa318b1fc84f8ffaadc859e4b36a90a9d6c5619f737dd037c78e5d17ac7d"},
-            {"GET", "/appmesh/app/%E4%B8%AD%E6%96%87", "a=1%26b%3D2", "", "1700000003", "nonce-golden-0004",
-                "6cf618bfb9264d61d5b23dbaa42d366f59054bce99b9addab3253f98aaadb0ab"},
+            {"GET", "/appmesh/apps/100%25", "", "", "1700000000", "nonce-golden-0001",
+                "0ed980263e9721e11e3e78c52b7952b0b5d80e387aa9558c18c24b704f9fd02e"},
+            {"GET", "/appmesh/apps/list", "flag=true&name=dh-bot", "", "1700000001", "nonce-golden-0002",
+                "7e526b27457a3aed42a5948123877af909452d547a80659858c0e8b43fc42510"},
+            {"POST", "/appmesh/files", "", "", "1700000002", "nonce-golden-0003",
+                "b7c4af557d9289d5435210466d4607993d0718001b65b4ac72107cd04aba9ea3"},
+            {"GET", "/appmesh/apps/%E4%B8%AD%E6%96%87", "a=1%26b%3D2", "", "1700000003", "nonce-golden-0004",
+                "0a88406d7bdbe99a5a34ed0e53b4c6dcce9559bb773de9f8ed428a14995f09c8"},
             {"POST", "/appmesh/appmesh/run", "", "{\"command\":\"echo hi\"}", "1700000004", "nonce-golden-0005",
                 "0a8de849eda2abf6389d40f11299aaf09e7b440615a6ee0c7e01012a92a1f876"},
         };
@@ -166,12 +166,12 @@ public class RequestSignatureTest {
         RequestSigner signer = new RequestSigner(KEY_ID, SECRET);
         Map<String, String> headers = new HashMap<>();
         byte[] body = "{\"command\":\"true\"}".getBytes(StandardCharsets.UTF_8);
-        signer.attach(headers, "POST", "/appmesh/app/demo", "a=1", body, "1700000000", "n-12345");
+        signer.attach(headers, "POST", "/appmesh/apps/demo", "a=1", body, "1700000000", "n-12345");
         assertEquals(KEY_ID, headers.get(RequestSigner.KEY_ID_HEADER));
         assertEquals("1700000000", headers.get(RequestSigner.TIMESTAMP_HEADER));
         assertEquals("n-12345", headers.get(RequestSigner.NONCE_HEADER));
         // Re-derive the signature from the headers: the daemon-side verification step.
-        String canonical = RequestSigner.canonicalString("POST", "/appmesh/app/demo", "a=1",
+        String canonical = RequestSigner.canonicalString("POST", "/appmesh/apps/demo", "a=1",
                 RequestSigner.sha256Hex(body), "1700000000", "n-12345");
         assertEquals(signer.sign(canonical), headers.get(RequestSigner.SIGNATURE_HEADER));
     }
@@ -182,11 +182,8 @@ public class RequestSignatureTest {
         // {request path, canonical signing path}: the WSS data-channel "/ws" routes sign
         // the stripped route (daemon canonicalFileRoute).
         String[][] cases = {
-            {"/appmesh/file/upload", "/appmesh/file/upload"},
-            {"/appmesh/file/download", "/appmesh/file/download"},
-            {"/appmesh/file/delete", "/appmesh/file/delete"},
-            {"/appmesh/file/upload/ws", "/appmesh/file/upload"},
-            {"/appmesh/file/download/ws", "/appmesh/file/download"},
+            {"/appmesh/files", "/appmesh/files"},
+            {"/appmesh/files/ws", "/appmesh/files"},
         };
         for (String[] tc : cases) {
             Map<String, String> headers = new HashMap<>();
@@ -211,17 +208,15 @@ public class RequestSignatureTest {
         // The trailing "/ws" selects the WSS transfer channel, not the signed resource:
         // the canonical signing path drops it (daemon canonicalFileRoute,
         // docs/source/Security.md "Request replay protection and signatures").
-        assertEquals("/appmesh/file/download", RequestSigner.canonicalSigningPath("/appmesh/file/download/ws"));
-        assertEquals("/appmesh/file/upload", RequestSigner.canonicalSigningPath("/appmesh/file/upload/ws"));
-        assertEquals("/appmesh/file/delete", RequestSigner.canonicalSigningPath("/appmesh/file/delete"));
-        assertEquals("/appmesh/applications", RequestSigner.canonicalSigningPath("/appmesh/applications"));
+        assertEquals("/appmesh/files", RequestSigner.canonicalSigningPath("/appmesh/files/ws"));
+        assertEquals("/appmesh/apps", RequestSigner.canonicalSigningPath("/appmesh/apps"));
 
         RequestSigner signer = new RequestSigner(KEY_ID, SECRET);
         Map<String, String> headers = new HashMap<>();
-        signer.attach(headers, "GET", "/appmesh/file/download/ws", "",
+        signer.attach(headers, "GET", "/appmesh/files/ws", "",
                 "file bytes are not bound".getBytes(StandardCharsets.UTF_8), "1700000000", "n-1");
         // Signs exactly the stripped route with the empty-body hash.
-        String canonical = RequestSigner.canonicalString("GET", "/appmesh/file/download", "",
+        String canonical = RequestSigner.canonicalString("GET", "/appmesh/files", "",
                 EMPTY_SHA256, "1700000000", "n-1");
         assertEquals(signer.sign(canonical), headers.get(RequestSigner.SIGNATURE_HEADER),
                 "the /ws route must sign the stripped path with the empty-body hash");
@@ -285,7 +280,7 @@ public class RequestSignatureTest {
             params.put("a", "1");
             // Reading the response code forces the exchange to complete, so the
             // captures above are from a fully delivered request.
-            HttpURLConnection first = client.request("POST", "/appmesh/app/demo", "hello body", null, params);
+            HttpURLConnection first = client.request("POST", "/appmesh/apps/demo", "hello body", null, params);
             assertEquals(200, first.getResponseCode());
             first.disconnect();
 
@@ -294,7 +289,7 @@ public class RequestSignatureTest {
             assertTrue(observedTimestamp.get().matches("\\d+"), "X-Timestamp must be unix seconds");
             assertFalse(observedNonce.get().isEmpty(), "X-Nonce must be present");
             assertEquals("POST", observedMethod.get());
-            assertEquals("/appmesh/app/demo", observedPath.get());
+            assertEquals("/appmesh/apps/demo", observedPath.get());
 
             // Daemon-side verification with the same secret.
             RequestSigner verifier = new RequestSigner(KEY_ID, SECRET);
@@ -308,7 +303,7 @@ public class RequestSignatureTest {
             // Clearing the signer removes the headers entirely (opt-in, opt-out).
             client.clearRequestSignature();
             assertFalse(client.isRequestSignatureEnabled());
-            HttpURLConnection second = client.request("GET", "/appmesh/app/demo", null, null, null);
+            HttpURLConnection second = client.request("GET", "/appmesh/apps/demo", null, null, null);
             assertEquals(200, second.getResponseCode());
             second.disconnect();
             assertNull(observedSignature.get(), "signature must be opt-in");
@@ -353,11 +348,11 @@ public class RequestSignatureTest {
                 .requestSignature(KEY_ID, SECRET)
                 .build();
         try {
-            HttpURLConnection connection = client.request("GET", "/appmesh/app/demo", null, null, null);
+            HttpURLConnection connection = client.request("GET", "/appmesh/apps/demo", null, null, null);
             assertEquals(200, connection.getResponseCode());
             connection.disconnect();
 
-            assertEquals("/pfx/appmesh/app/demo", observedPath.get(), "the prefix must reach the wire");
+            assertEquals("/pfx/appmesh/apps/demo", observedPath.get(), "the prefix must reach the wire");
             // Daemon-side verification against the received path.
             RequestSigner verifier = new RequestSigner(KEY_ID, SECRET);
             String canonical = RequestSigner.canonicalString(observedMethod.get(), observedPath.get(), "",
@@ -379,7 +374,7 @@ public class RequestSignatureTest {
 
         RequestMessage req = new RequestMessage();
         req.httpMethod = "PUT";
-        req.requestUri = "/appmesh/app/demo";
+        req.requestUri = "/appmesh/apps/demo";
         req.body = "{\"command\":\"true\"}".getBytes(StandardCharsets.UTF_8);
         req.query.put("b", "2");
         req.query.put("a", "1");
@@ -392,17 +387,17 @@ public class RequestSignatureTest {
         assertFalse(nonce.isEmpty());
         // Verify with the framed inputs exactly as the daemon sees the message.
         RequestSigner verifier = new RequestSigner(KEY_ID, SECRET);
-        String canonical = RequestSigner.canonicalString("PUT", "/appmesh/app/demo", "a=1&b=2",
+        String canonical = RequestSigner.canonicalString("PUT", "/appmesh/apps/demo", "a=1&b=2",
                 RequestSigner.sha256Hex(req.body), timestamp, nonce);
         assertEquals(verifier.sign(canonical), req.headers.get(RequestSigner.SIGNATURE_HEADER));
 
         // A TCP file-transfer control request carries no body: it signs the empty hash.
         RequestMessage fileReq = new RequestMessage();
         fileReq.httpMethod = "GET";
-        fileReq.requestUri = "/appmesh/file/download";
+        fileReq.requestUri = "/appmesh/files";
         tcpClient.applyRequestSignature(fileReq.headers, fileReq.httpMethod, fileReq.requestUri,
                 fileReq.query, fileReq.body);
-        String fileCanonical = RequestSigner.canonicalString("GET", "/appmesh/file/download", "",
+        String fileCanonical = RequestSigner.canonicalString("GET", "/appmesh/files", "",
                 EMPTY_SHA256, fileReq.headers.get(RequestSigner.TIMESTAMP_HEADER),
                 fileReq.headers.get(RequestSigner.NONCE_HEADER));
         assertEquals(verifier.sign(fileCanonical), fileReq.headers.get(RequestSigner.SIGNATURE_HEADER));
@@ -413,9 +408,9 @@ public class RequestSignatureTest {
         Map<String, String> wssHeaders = new HashMap<>();
         wssHeaders.put("Authorization", "Bearer t");
         wssHeaders = AppMeshClientWSS.assembleRequestHeaders(wssHeaders, null, "Bearer t");
-        wssClient.applyRequestSignature(wssHeaders, "GET", "/appmesh/applications",
+        wssClient.applyRequestSignature(wssHeaders, "GET", "/appmesh/apps",
                 new HashMap<>(), new byte[0]);
-        String wssCanonical = RequestSigner.canonicalString("GET", "/appmesh/applications", "",
+        String wssCanonical = RequestSigner.canonicalString("GET", "/appmesh/apps", "",
                 RequestSigner.sha256Hex(new byte[0]), wssHeaders.get(RequestSigner.TIMESTAMP_HEADER),
                 wssHeaders.get(RequestSigner.NONCE_HEADER));
         assertEquals(verifier.sign(wssCanonical), wssHeaders.get(RequestSigner.SIGNATURE_HEADER));

@@ -29,7 +29,7 @@ import org.junit.jupiter.api.Test;
  * name their fix.
  */
 public class StreamForwardTest {
-    private static final String TASK_STREAM = "/appmesh/app/worker/task/stream";
+    private static final String TASK_STREAM = "/appmesh/apps/worker/task/stream";
     private static final String SSE_TASK_WIRE =
             "event: final\ndata: {\"result\":\"node-b\"}\n\nevent: end\ndata: {\"reason\":\"final\"}\n\n";
 

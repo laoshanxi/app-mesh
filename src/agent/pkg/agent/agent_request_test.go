@@ -14,7 +14,7 @@ import (
 func TestNewRequestFromHTTPPassesBodyThrough(t *testing.T) {
 	body := `{"command":"echo a&amp;b","metadata":"https://host/path?a=1&b=2","text":"x &#65;&lt; y"}`
 
-	req := httptest.NewRequest(http.MethodPost, "/appmesh/app/run", strings.NewReader(body))
+	req := httptest.NewRequest(http.MethodPost, "/appmesh/apps/run", strings.NewReader(body))
 	r, err := newRequestFromHTTP(req)
 	if err != nil {
 		t.Fatalf("newRequestFromHTTP failed: %v", err)
@@ -31,7 +31,7 @@ func TestNewRequestFromHTTPPassesBodyThrough(t *testing.T) {
 // over exactly those bytes — the decoded req.URL.Path would 401 every signed
 // request carrying escapes.
 func TestNewRequestFromHTTPKeepsEncodedRequestURI(t *testing.T) {
-	const rawPath = "/appmesh/app/%e4%b8%ad%2Fname%20x"
+	const rawPath = "/appmesh/apps/%e4%b8%ad%2Fname%20x"
 	req := httptest.NewRequest(http.MethodGet, rawPath+"?k=%2Fv", nil)
 	r, err := newRequestFromHTTP(req)
 	if err != nil {
@@ -42,13 +42,13 @@ func TestNewRequestFromHTTPKeepsEncodedRequestURI(t *testing.T) {
 	}
 
 	// A path without escapes passes through unchanged as well.
-	req = httptest.NewRequest(http.MethodGet, "/appmesh/applications", nil)
+	req = httptest.NewRequest(http.MethodGet, "/appmesh/apps", nil)
 	r, err = newRequestFromHTTP(req)
 	if err != nil {
 		t.Fatalf("newRequestFromHTTP failed: %v", err)
 	}
-	if r.RequestURI != "/appmesh/applications" {
-		t.Fatalf("frame request_uri = %q, want %q", r.RequestURI, "/appmesh/applications")
+	if r.RequestURI != "/appmesh/apps" {
+		t.Fatalf("frame request_uri = %q, want %q", r.RequestURI, "/appmesh/apps")
 	}
 }
 
@@ -69,8 +69,8 @@ func TestForwardAppMeshRequestKeepsEncodedTarget(t *testing.T) {
 	}
 
 	cases := []struct{ name, raw string }{
-		{"encoded path and query kept", "/appmesh/app/%e4%b8%ad%2Fa%20b?k=%2Fv&x=1"},
-		{"no query adds no trailing question mark", "/appmesh/app/%e4%b8%ad"},
+		{"encoded path and query kept", "/appmesh/apps/%e4%b8%ad%2Fa%20b?k=%2Fv&x=1"},
+		{"no query adds no trailing question mark", "/appmesh/apps/%e4%b8%ad"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -105,7 +105,7 @@ func TestLocalProcessProof(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			req := httptest.NewRequest(http.MethodGet, "/appmesh/app/wk/task", nil)
+			req := httptest.NewRequest(http.MethodGet, "/appmesh/apps/wk/task", nil)
 			req.RemoteAddr = tc.remote
 			req.Header.Set(HTTPHeaderKeyAppmeshProcess, key)
 			if got := localProcessProof(req); got != tc.want {
@@ -122,7 +122,7 @@ func TestLocalProcessProof(t *testing.T) {
 // TestLocalProcessProofDroppedWithoutHeader covers a loopback caller that
 // sends no proof: nothing is invented for it.
 func TestLocalProcessProofDroppedWithoutHeader(t *testing.T) {
-	req := httptest.NewRequest(http.MethodGet, "/appmesh/app/wk/task", nil)
+	req := httptest.NewRequest(http.MethodGet, "/appmesh/apps/wk/task", nil)
 	if got := localProcessProof(req); got != "" {
 		t.Fatalf("localProcessProof = %q, want empty", got)
 	}

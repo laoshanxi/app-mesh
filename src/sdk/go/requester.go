@@ -518,8 +518,8 @@ func toHTTPHeader(headers map[string]string) http.Header {
 
 // hydrateFramedRequest copies an HTTP-shaped request into the framed wire
 // Request: path, method, first-value headers and query, and the body (except
-// on the file-upload path, which streams through the socket side channel).
-// clientAddress is the transport's local address.
+// on the TCP file-upload arm, whose body streams through the socket side
+// channel). clientAddress is the transport's local address.
 func hydrateFramedRequest(data *Request, req *http.Request, clientAddress string) error {
 	data.RequestURI = req.URL.Path
 	data.HTTPMethod = req.Method
@@ -535,7 +535,10 @@ func hydrateFramedRequest(data *Request, req *http.Request, clientAddress string
 		}
 	}
 
-	if data.RequestURI != restPathUpload && req.Body != nil {
+	// The upload arm is (POST, /appmesh/files): GET and DELETE share the path,
+	// so the arm must be selected by the method too.
+	isUploadArm := data.HTTPMethod == http.MethodPost && data.RequestURI == restPathFiles
+	if !isUploadArm && req.Body != nil {
 		bodyBytes, err := io.ReadAll(req.Body)
 		if err != nil {
 			return err

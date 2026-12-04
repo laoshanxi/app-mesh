@@ -51,9 +51,9 @@ func TestSignCanonicalKnownAnswer(t *testing.T) {
 }
 
 func TestCanonicalRequestStringLayout(t *testing.T) {
-	got := canonicalRequestString("POST", "/appmesh/app/run", "lifecycle=0&timeout=6", emptyBodySha256,
+	got := canonicalRequestString("POST", "/appmesh/apps/run", "lifecycle=0&timeout=6", emptyBodySha256,
 		"1700000000", "nonce-1")
-	assert.Equal(t, "POST\n/appmesh/app/run\nlifecycle=0&timeout=6\n"+emptyBodySha256+"\n1700000000\nnonce-1", got)
+	assert.Equal(t, "POST\n/appmesh/apps/run\nlifecycle=0&timeout=6\n"+emptyBodySha256+"\n1700000000\nnonce-1", got)
 }
 
 func TestCanonicalQuerySortsByKeyThenValue(t *testing.T) {
@@ -94,7 +94,7 @@ func signFramedRequest(t *testing.T) *Request {
 	t.Helper()
 	request := NewRequest()
 	request.HTTPMethod = http.MethodPost
-	request.RequestURI = "/appmesh/app/run"
+	request.RequestURI = "/appmesh/apps/run"
 	request.Body = []byte(`{"name":"demo"}`)
 	request.Query = map[string]string{"timeout": "6", "lifecycle": "0"}
 
@@ -117,7 +117,7 @@ func TestApplyRequestSignatureFramedRequest(t *testing.T) {
 	assert.Equal(t, request.UUID, request.Headers[headerNonce])
 
 	// Verify the signature against an independently built canonical string.
-	expected := signCanonical([]byte(testSecret), canonicalRequestString(http.MethodPost, "/appmesh/app/run",
+	expected := signCanonical([]byte(testSecret), canonicalRequestString(http.MethodPost, "/appmesh/apps/run",
 		"lifecycle=0&timeout=6", sha256Hex([]byte(`{"name":"demo"}`)), timestamp, request.UUID))
 	assert.Equal(t, expected, request.Headers[headerSignature])
 
@@ -125,40 +125,43 @@ func TestApplyRequestSignatureFramedRequest(t *testing.T) {
 	request.Headers[headerSignature] = expected
 	tampered := *request
 	tampered.Body = []byte(`{"name":"other"}`)
-	recomputed := signCanonical([]byte(testSecret), canonicalRequestString(http.MethodPost, "/appmesh/app/run",
+	recomputed := signCanonical([]byte(testSecret), canonicalRequestString(http.MethodPost, "/appmesh/apps/run",
 		"lifecycle=0&timeout=6", sha256Hex(tampered.Body), timestamp, request.UUID))
 	assert.NotEqual(t, recomputed, tampered.Headers[headerSignature])
 }
 
 func TestApplyRequestSignatureSignsEmptyBodyOnFileEndpoints(t *testing.T) {
-	for _, tc := range []struct{ path, signPath string }{
-		{"/appmesh/file/upload", "/appmesh/file/upload"},
-		{"/appmesh/file/download", "/appmesh/file/download"},
-		{"/appmesh/file/delete", "/appmesh/file/delete"},
+	for _, tc := range []struct{ method, path, signPath string }{
+		// One canonical file route: the method selects the arm (GET download,
+		// POST upload, DELETE delete) and every arm signs the empty-string body
+		// hash (daemon isFileRoute matches the path regardless of the method).
+		{http.MethodPost, "/appmesh/files", "/appmesh/files"},
+		{http.MethodGet, "/appmesh/files", "/appmesh/files"},
+		{http.MethodDelete, "/appmesh/files", "/appmesh/files"},
 		// The trailing "/ws" selects the WSS transfer channel, not the signed
 		// resource: the canonical path is the stripped route (daemon
 		// canonicalFileRoute, docs/source/Security.md).
-		{"/appmesh/file/upload/ws", "/appmesh/file/upload"},
-		{"/appmesh/file/download/ws", "/appmesh/file/download"},
+		{http.MethodPost, "/appmesh/files/ws", "/appmesh/files"},
+		{http.MethodGet, "/appmesh/files/ws", "/appmesh/files"},
 	} {
 		request := NewRequest()
-		request.HTTPMethod = http.MethodPost
+		request.HTTPMethod = tc.method
 		request.RequestURI = tc.path
 		request.Body = []byte("file bytes must not be hashed")
 		applyRequestSignature(request, mustRequestSigner(t))
 
-		expected := signCanonical([]byte(testSecret), canonicalRequestString(http.MethodPost, tc.signPath, "",
+		expected := signCanonical([]byte(testSecret), canonicalRequestString(tc.method, tc.signPath, "",
 			emptyBodySha256, request.Headers[headerTimestamp], request.UUID))
 		assert.Equal(t, expected, request.Headers[headerSignature],
-			"path %s must sign as %s with the empty-string body hash", tc.path, tc.signPath)
+			"%s %s must sign as %s with the empty-string body hash", tc.method, tc.path, tc.signPath)
 	}
 }
 
 func TestCanonicalSigningPathPassesOtherPathsThrough(t *testing.T) {
-	assert.Equal(t, "/appmesh/app/demo", canonicalSigningPath("/appmesh/app/demo"))
-	assert.Equal(t, "/appmesh/file/delete", canonicalSigningPath("/appmesh/file/delete"))
-	// Only the two exact data-channel routes are rewritten.
-	assert.Equal(t, "/appmesh/file/download/ws/other", canonicalSigningPath("/appmesh/file/download/ws/other"))
+	assert.Equal(t, "/appmesh/apps/demo", canonicalSigningPath("/appmesh/apps/demo"))
+	assert.Equal(t, "/appmesh/files", canonicalSigningPath("/appmesh/files"))
+	// Only the exact data-channel route is rewritten.
+	assert.Equal(t, "/appmesh/files/ws/other", canonicalSigningPath("/appmesh/files/ws/other"))
 }
 
 func TestApplyRequestSignatureWithoutSignerIsANoOp(t *testing.T) {
@@ -172,7 +175,7 @@ func TestApplyRequestSignatureWithoutSignerIsANoOp(t *testing.T) {
 
 func TestSignHTTPRequestHashesBodyAndSetsHeaders(t *testing.T) {
 	body := []byte(`{"config":true}`)
-	req, err := http.NewRequest(http.MethodPut, "https://127.0.0.1:6060/appmesh/app/demo?timeout=6",
+	req, err := http.NewRequest(http.MethodPut, "https://127.0.0.1:6060/appmesh/apps/demo?timeout=6",
 		bytes.NewReader(body))
 	require.NoError(t, err)
 	query := url.Values{"timeout": []string{"6"}}
@@ -184,7 +187,7 @@ func TestSignHTTPRequestHashesBodyAndSetsHeaders(t *testing.T) {
 	assert.NotEmpty(t, nonce)
 	assert.NotContains(t, nonce, " ", "nonce must not contain whitespace")
 
-	expected := signCanonical([]byte(testSecret), canonicalRequestString(http.MethodPut, "/appmesh/app/demo",
+	expected := signCanonical([]byte(testSecret), canonicalRequestString(http.MethodPut, "/appmesh/apps/demo",
 		"timeout=6", sha256Hex(body), req.Header.Get(headerTimestamp), nonce))
 	assert.Equal(t, expected, req.Header.Get(headerSignature))
 
@@ -197,12 +200,12 @@ func TestSignHTTPRequestHashesBodyAndSetsHeaders(t *testing.T) {
 
 func TestSignHTTPRequestKeepsStreamedFileBodiesUntouched(t *testing.T) {
 	fileBody := io.NopCloser(bytes.NewReader([]byte("streamed file content")))
-	req, err := http.NewRequest(http.MethodPost, "https://127.0.0.1:6060/appmesh/file/upload", fileBody)
+	req, err := http.NewRequest(http.MethodPost, "https://127.0.0.1:6060/appmesh/files", fileBody)
 	require.NoError(t, err)
 
 	require.NoError(t, signHTTPRequest(req, nil, mustRequestSigner(t)))
 
-	expected := signCanonical([]byte(testSecret), canonicalRequestString(http.MethodPost, "/appmesh/file/upload",
+	expected := signCanonical([]byte(testSecret), canonicalRequestString(http.MethodPost, "/appmesh/files",
 		"", emptyBodySha256, req.Header.Get(headerTimestamp), req.Header.Get(headerNonce)))
 	assert.Equal(t, expected, req.Header.Get(headerSignature))
 
@@ -215,12 +218,12 @@ func TestSignHTTPRequestKeepsStreamedFileBodiesUntouched(t *testing.T) {
 func TestSignHTTPRequestSignsWsRouteAsStrippedPath(t *testing.T) {
 	// The WSS data-channel route signs the route without the trailing "/ws"
 	// (daemon canonicalFileRoute) with the empty-string body hash.
-	req, err := http.NewRequest(http.MethodGet, "https://127.0.0.1:6060/appmesh/file/download/ws", nil)
+	req, err := http.NewRequest(http.MethodGet, "https://127.0.0.1:6060/appmesh/files/ws", nil)
 	require.NoError(t, err)
 
 	require.NoError(t, signHTTPRequest(req, nil, mustRequestSigner(t)))
 
-	expected := signCanonical([]byte(testSecret), canonicalRequestString(http.MethodGet, "/appmesh/file/download",
+	expected := signCanonical([]byte(testSecret), canonicalRequestString(http.MethodGet, "/appmesh/files",
 		"", emptyBodySha256, req.Header.Get(headerTimestamp), req.Header.Get(headerNonce)))
 	assert.Equal(t, expected, req.Header.Get(headerSignature),
 		"the /ws route must sign the stripped path with the empty-body hash")

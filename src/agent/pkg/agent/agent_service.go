@@ -33,8 +33,8 @@ import (
 
 // Constants for REST paths and headers
 const (
-	RestPathUpload          = "/appmesh/file/upload"
-	RestPathDownload        = "/appmesh/file/download"
+	RestPathUpload          = "/appmesh/files"
+	RestPathDownload        = "/appmesh/files"
 	HTTPUserAgentHeaderName = "User-Agent"
 	UserAgentAppmeshSDK     = "appmesh/sdk"
 	UserAgentAppmeshTCP     = "appmesh/sdk/tcp"
@@ -61,7 +61,7 @@ const (
 )
 
 func isSubscriptionRequest(r *http.Request) bool {
-	return r.URL.Path == "/appmesh/subscribe" || strings.HasSuffix(r.URL.Path, "/subscribe") ||
+	return r.URL.Path == "/appmesh/apps/subscribe" || strings.HasSuffix(r.URL.Path, "/subscribe") ||
 		r.URL.Query().Get("subscribe_events") != ""
 }
 
@@ -91,13 +91,13 @@ func localProcessProof(r *http.Request) string {
 	return strings.TrimSpace(r.Header.Get(HTTPHeaderKeyAppmeshProcess))
 }
 
-// newForwardPrecheckRequest builds the bearer-only /appmesh/principal/self probe
+// newForwardPrecheckRequest builds the bearer-only /appmesh/principals/self probe
 // gating X-Target-Host forwarding; the precheck marker exempts it from the
 // daemon's mandatory signature enforcement.
 func newForwardPrecheckRequest(authorization string) *Request {
 	request := &Request{appmesh.NewRequest()}
 	request.HTTPMethod = http.MethodGet
-	request.RequestURI = "/appmesh/principal/self"
+	request.RequestURI = "/appmesh/principals/self"
 	request.ClientAddress = "agent-forward-check"
 	request.Headers[HTTPUserAgentHeaderName] = UserAgentAppmeshSDK
 	request.Headers[HTTPHeaderKeyAuthorization] = authorization
@@ -124,7 +124,7 @@ func writeForwardValidationResponse(w http.ResponseWriter, response *Response) {
 	}
 }
 
-// forwardPermissionGranted reads the /appmesh/principal/self validation answer
+// forwardPermissionGranted reads the /appmesh/principals/self validation answer
 // and reports whether the principal holds the host-forward permission. The
 // outbound connection itself is a capability: without this gate any
 // authenticated principal could probe the network through open/closed/timeout
@@ -854,7 +854,7 @@ func HandleAppMeshRequest(w http.ResponseWriter, r *http.Request) {
 	if targetConnection != localConn {
 		request.Headers[HTTPUserAgentHeaderName] = UserAgentAppmeshTCP
 		markFileTransferHeaders(request)
-	} else if request.RequestURI == RestPathDownload || request.RequestURI == RestPathUpload {
+	} else if request.RequestURI == RestPathDownload { // GET/POST /appmesh/files: download/upload
 		// TOCTOU: the daemon precheck validates the path and pins the file with
 		// open-then-verify; re-opening the client-supplied path on this side
 		// would race a swapped symlink component and bypass the jail. Route
@@ -946,6 +946,9 @@ func HandleAppMeshRequest(w http.ResponseWriter, r *http.Request) {
 // isStreamRequest reports whether the request targets one of the engine's SSE
 // endpoints, which stream incrementally only on the engine's HTTP listener.
 func isStreamRequest(r *http.Request) bool {
+	if !strings.HasPrefix(r.URL.Path, "/appmesh/apps/") {
+		return false
+	}
 	switch {
 	case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/output/stream"):
 		return true
@@ -1008,10 +1011,11 @@ func newStreamRelayClient() (*http.Client, error) {
 
 func isLongRunningForwardRequest(r *http.Request) bool {
 	p := r.URL.Path
-	if p == "/appmesh/app/syncrun" || p == RestPathUpload || p == RestPathDownload || isStreamRequest(r) {
+	if (p == "/appmesh/apps/run" && r.URL.Query().Get("sync") == "1") ||
+		p == RestPathUpload || p == RestPathDownload || isStreamRequest(r) {
 		return true
 	}
-	if rest, ok := strings.CutPrefix(p, "/appmesh/app/"); ok {
+	if rest, ok := strings.CutPrefix(p, "/appmesh/apps/"); ok {
 		if middle, ok := strings.CutSuffix(rest, "/task"); ok {
 			return middle != "" && !strings.Contains(middle, "/")
 		}

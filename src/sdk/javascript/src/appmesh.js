@@ -832,7 +832,7 @@ class AppMeshClient {
       return Buffer.from(JSON.stringify(data), 'utf8');
     }
     throw new AppMeshError(
-      'cannot sign a streaming request body; only the /appmesh/file/* endpoints accept unbound bodies');
+      'cannot sign a streaming request body; only the /appmesh/files endpoints accept unbound bodies');
   }
 
   /** Return the current in-memory access token from the attached provider. */
@@ -905,7 +905,7 @@ class AppMeshClient {
 
   /** Return the verified principal represented by the current bearer. */
   async getCurrentPrincipal() {
-    return (await this._request("get", "/appmesh/principal/self")).data;
+    return (await this._request("get", "/appmesh/principals/self")).data;
   }
 
   /**
@@ -913,7 +913,7 @@ class AppMeshClient {
    * @returns {Object} All apps info
    */
   async listApps() {
-    const response = await this._request("get", "/appmesh/applications");
+    const response = await this._request("get", "/appmesh/apps");
     return response.data;
   }
 
@@ -923,7 +923,7 @@ class AppMeshClient {
    * @returns {Object} App config
    */
   async getApp(name) {
-    const response = await this._request("get", `/appmesh/app/${name}`);
+    const response = await this._request("get", `/appmesh/apps/${name}`);
     return response.data;
   }
 
@@ -934,7 +934,7 @@ class AppMeshClient {
    * @throws {AppMeshError} On auth/missing-app/server errors (non-200) or network/transport failure
    */
   async checkAppHealth(name) {
-    const response = await this._request("get", `/appmesh/app/${name}/health`);
+    const response = await this._request("get", `/appmesh/apps/${name}/health`);
     return parseInt(response.data, 10) === 0;
   }
 
@@ -977,7 +977,7 @@ class AppMeshClient {
    * await client.addApp("ping", appConfig);
    */
   async addApp(name, appJson) {
-    const response = await this._request("put", `/appmesh/app/${name}`, appJson);
+    const response = await this._request("put", `/appmesh/apps/${name}`, appJson);
     return response.data;
   }
 
@@ -988,7 +988,7 @@ class AppMeshClient {
    */
   async deleteApp(name) {
     try {
-      const response = await this._request("delete", `/appmesh/app/${name}`);
+      const response = await this._request("delete", `/appmesh/apps/${name}`);
       return response.status === 200;
     } catch (error) {
       if (error.statusCode === 404) return false;
@@ -1002,7 +1002,7 @@ class AppMeshClient {
    * @returns {Promise<boolean>} true on success; failures throw AppMeshError
    */
   async enableApp(name) {
-    await this._request("post", `/appmesh/app/${name}/enable`);
+    await this._request("post", `/appmesh/apps/${name}/enable`);
     return true;
   }
 
@@ -1012,7 +1012,7 @@ class AppMeshClient {
    * @returns {Promise<boolean>} true on success; failures throw AppMeshError
    */
   async disableApp(name) {
-    await this._request("post", `/appmesh/app/${name}/disable`);
+    await this._request("post", `/appmesh/apps/${name}/disable`);
     return true;
   }
 
@@ -1037,7 +1037,7 @@ class AppMeshClient {
       timeout: parseDuration(timeout).toString()
     };
 
-    const response = await this._request("get", `/appmesh/app/${app_name}/output`, null, { params });
+    const response = await this._request("get", `/appmesh/apps/${app_name}/output`, null, { params });
     // axios lowercases header names; the TCP transport keeps the daemon's exact case
     const outPositionHeader = _getHeader(response.headers, CONSTANTS.HTTP_HEADER_KEY_X_OUTPUT_POSITION);
     const exitCodeHeader = _getHeader(response.headers, CONSTANTS.HTTP_HEADER_KEY_X_EXIT_CODE);
@@ -1064,11 +1064,14 @@ class AppMeshClient {
     lifecycle = CONSTANTS.DEFAULT_RUN_APP_LIFECYCLE_SECONDS, maxOutputBytes = null) {
     const params = {
       timeout: parseDuration(maxTime),
-      lifecycle: parseDuration(lifecycle)
+      lifecycle: parseDuration(lifecycle),
+      // Blocking variant of the shared run endpoint: without it the daemon answers
+      // immediately with the process uuid (runAppAsync).
+      sync: 1
     };
 
     // Raw bytes: pages are joined as bytes and decoded once (a character may span pages).
-    const response = await this._request("post", "/appmesh/app/syncrun", app, {
+    const response = await this._request("post", "/appmesh/apps/run", app, {
       params, config: { responseType: "arraybuffer" }
     });
     let exitCode = null;
@@ -1138,7 +1141,7 @@ class AppMeshClient {
     let complete = false;
     try {
       while (true) {
-        const page = await this._request("get", `/appmesh/app/${runName}/output`, null, {
+        const page = await this._request("get", `/appmesh/apps/${runName}/output`, null, {
           params: { stdout_position: String(position) }, config: { responseType: "arraybuffer" }
         });
         const bytes = _toBytes(page.data);
@@ -1178,7 +1181,7 @@ class AppMeshClient {
       lifecycle: parseDuration(lifecycle)
     };
 
-    const response = await this._request("post", "/appmesh/app/run", app, { params });
+    const response = await this._request("post", "/appmesh/apps/run", app, { params });
     return new AppRun(this, response.data.name, response.data.process_uuid);
   }
 
@@ -1235,7 +1238,7 @@ class AppMeshClient {
     if (timeout <= 0) {
       timeout = 300;
     }
-    const response = await this._request("post", `/appmesh/app/${appName}/task`, data, {
+    const response = await this._request("post", `/appmesh/apps/${appName}/task`, data, {
       params: { timeout: timeout.toString() }
     });
     return response.data;
@@ -1247,7 +1250,7 @@ class AppMeshClient {
    * @returns {Promise<boolean>} true on success; failures throw AppMeshError
    */
   async cancelTask(appName) {
-    await this._request("delete", `/appmesh/app/${appName}/task`);
+    await this._request("delete", `/appmesh/apps/${appName}/task`);
     return true;
   }
 
@@ -1278,7 +1281,7 @@ class AppMeshClient {
     if (processUuid) {
       params.process_uuid = processUuid;
     }
-    const response = await this._sseRequest("get", `/appmesh/app/${appName}/output/stream`, { params });
+    const response = await this._sseRequest("get", `/appmesh/apps/${appName}/output/stream`, { params });
     let end = null;
     try {
       for await (const [event, payload] of _iterSseEvents(response.data)) {
@@ -1321,7 +1324,7 @@ class AppMeshClient {
   async *runTaskStream(appName, data, opts = {}) {
     const { timeout = 300 } = opts;
     const params = timeout && timeout > 0 ? { timeout: String(timeout) } : {};
-    const response = await this._sseRequest("post", `/appmesh/app/${appName}/task/stream`, { params, body: data });
+    const response = await this._sseRequest("post", `/appmesh/apps/${appName}/task/stream`, { params, body: data });
     let end = null;
     let finalResult = null;
     try {
@@ -1405,7 +1408,7 @@ class AppMeshClient {
     const { close = false, processUuid = '' } = opts;
     const headers = close ? { [CONSTANTS.HTTP_HEADER_KEY_X_INPUT_CLOSE]: "true" } : {};
     const params = processUuid ? { process_uuid: processUuid } : {};
-    const response = await this._request("post", `/appmesh/app/${appName}/input`, data, { headers, params });
+    const response = await this._request("post", `/appmesh/apps/${appName}/input`, data, { headers, params });
     return parseInt(response.data?.bytes_written ?? 0, 10);
   }
 
@@ -1432,7 +1435,7 @@ class AppMeshClient {
     if (!localFile) localFile = filePath.split(/[\\/]/).pop();
     const headers = { [CONSTANTS.HTTP_HEADER_KEY_X_FILE_PATH]: encodeURIComponent(filePath) };
     // Node streams the body to disk; the browser needs the whole buffer for Blob.
-    const response = await this._request("get", "/appmesh/file/download", null, {
+    const response = await this._request("get", "/appmesh/files", null, {
       headers,
       config: {
         responseType: ENV.isNode ? "stream" : "arraybuffer"
@@ -1558,7 +1561,7 @@ class AppMeshClient {
       }
     }
 
-    const response = await this._request("post", "/appmesh/file/upload", body, {
+    const response = await this._request("post", "/appmesh/files", body, {
       headers,
       config: {
         maxBodyLength: Infinity,
@@ -1597,11 +1600,11 @@ class AppMeshClient {
 
   /**
    * Apply a partial config update and return the merged server config.
-   * @param {Object} config - Partial config document to POST to `/appmesh/config`
+   * @param {Object} config - Partial config document to PUT to `/appmesh/config`
    * @returns {Object} Updated config
    */
   async setConfig(config) {
-    const response = await this._request("post", "/appmesh/config", config);
+    const response = await this._request("put", "/appmesh/config", config);
     return response.data;
   }
 
@@ -1622,7 +1625,7 @@ class AppMeshClient {
    * @returns {Promise<boolean>} true on success; failures throw AppMeshError
    */
   async addLabel(labelName, labelValue) {
-    await this._request("put", `/appmesh/label/${labelName}`, null, { params: { value: labelValue } });
+    await this._request("put", `/appmesh/labels/${labelName}`, null, { params: { value: labelValue } });
     return true;
   }
 
@@ -1633,7 +1636,7 @@ class AppMeshClient {
    * @returns {Promise<boolean>} true on success; failures throw AppMeshError
    */
   async deleteLabel(labelName) {
-    await this._request("delete", `/appmesh/label/${labelName}`);
+    await this._request("delete", `/appmesh/labels/${labelName}`);
     return true;
   }
 
@@ -1655,13 +1658,13 @@ class AppMeshClient {
 
   /** Update an Engine authorization overlay; never mutate IdP account data. */
   async updatePrincipal(principalId, policy) {
-    await this._request("post", `/appmesh/principal/${encodeURIComponent(principalId)}`, policy);
+    await this._request("patch", `/appmesh/principals/${encodeURIComponent(principalId)}`, policy);
     return true;
   }
 
   /** Delete only an Engine authorization overlay. */
   async deletePrincipal(principalId) {
-    await this._request("delete", `/appmesh/principal/${encodeURIComponent(principalId)}`);
+    await this._request("delete", `/appmesh/principals/${encodeURIComponent(principalId)}`);
     return true;
   }
 
@@ -1681,7 +1684,7 @@ class AppMeshClient {
 
   /** Get effective permissions for the current verified principal. */
   async getPrincipalPermissions() {
-    const response = await this._request("get", "/appmesh/principal/self/permissions");
+    const response = await this._request("get", "/appmesh/principals/self/permissions");
     return response.data;
   }
 
@@ -1706,7 +1709,7 @@ class AppMeshClient {
    * @returns {Promise<boolean>} true on success; failures throw AppMeshError
    */
   async updateRole(roleName, rolePermissionJson) {
-    await this._request("post", `/appmesh/role/${roleName}`, rolePermissionJson);
+    await this._request("put", `/appmesh/roles/${roleName}`, rolePermissionJson);
     return true;
   }
 
@@ -1716,7 +1719,7 @@ class AppMeshClient {
    * @returns {Promise<boolean>} true on success; failures throw AppMeshError
    */
   async deleteRole(roleName) {
-    await this._request("delete", `/appmesh/role/${roleName}`);
+    await this._request("delete", `/appmesh/roles/${roleName}`);
     return true;
   }
 
@@ -1753,7 +1756,7 @@ class AppMeshClient {
    * Perform a raw App Mesh REST request using this client's transport, auth and error handling.
    * Stable seam for worker-role wrappers (AppMeshWorker) and advanced callers.
    * @param {string} method - HTTP method (get, post, put, delete, ...)
-   * @param {string} path - Endpoint path (e.g. "/appmesh/applications")
+   * @param {string} path - Endpoint path (e.g. "/appmesh/apps")
    * @param {Object|string|Buffer} [body=null] - Request payload
    * @param {Object} [options={}] - Request options: { headers, params, config }
    * @returns {Promise<any>} Response object ({ status, headers, data, ... })

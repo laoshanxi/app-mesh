@@ -297,7 +297,7 @@ def file_download_command(remote_file: str, local_file: str = "", token: AccessT
     dst = local_file or os.path.basename(remote_file.rstrip("/")) or "download.bin"
     if dst == "-":
         dst = "./-"
-    url = _daemon_public_url() + "/appmesh/file/download"
+    url = _daemon_public_url() + "/appmesh/files"
     parts = [
         "curl -fSL",
         _CURL_AUTH_HEADER,
@@ -318,7 +318,7 @@ def file_upload_command(local_file: str, remote_file: str, token: AccessToken = 
     _validate_path(local_file, "local_file")
     _validate_path(remote_file, "remote_file")
     src = "./-" if local_file == "-" else local_file
-    url = _daemon_public_url() + "/appmesh/file/upload"
+    url = _daemon_public_url() + "/appmesh/files"
     parts = [
         "curl -fSL -X POST",
         _CURL_AUTH_HEADER,

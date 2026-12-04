@@ -15,7 +15,7 @@ Docker application registered on a remote node runs on that node's Docker.
 Run a web server as a supervised container (REST):
 
 ```json
-PUT /appmesh/app/myweb
+PUT /appmesh/apps/myweb
 {
   "name": "myweb",
   "docker_image": "nginx:1.27",
@@ -167,7 +167,7 @@ drives `depends_on` gating and appears in events (`HEALTH_CHANGE`).
 
 ## Logs and output
 
-`GET /appmesh/app/{name}/output` (or `appm view -a <name> -o`) tails the
+`GET /appmesh/apps/{name}/output` (or `appm view -a <name> -o`) tails the
 container's combined stdout/stderr. The `X-Output-Position` cursor is a nanosecond
 timestamp: pass it back as `stdout_position` to read increments without
 duplicates. Output stays readable after the container exits, until the next
@@ -175,8 +175,8 @@ start removes it.
 
 ## Run tasks
 
-The on-demand run APIs (`POST /appmesh/app/run`, `syncrun`, the SDK `run_*`
-methods) accept Docker applications:
+The on-demand run API (`POST /appmesh/apps/run`, the SDK `run_*`
+methods) accepts Docker applications:
 
 ```shell
 appm run --docker-image alpine:latest -c "sh -c 'echo hi; exit 3'"   # returns output + exit code 3

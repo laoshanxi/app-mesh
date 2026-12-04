@@ -132,7 +132,7 @@ func (d *framedDaemon) serve(conn net.Conn, failFirst bool) {
 			return
 		}
 		body := []byte(`{"status":"ok"}`)
-		if req.RequestURI == "/appmesh/principal/self" && d.cfg.principalBody != "" {
+		if req.RequestURI == "/appmesh/principals/self" && d.cfg.principalBody != "" {
 			body = []byte(d.cfg.principalBody)
 		}
 		resp := appmesh.Response{
@@ -345,7 +345,7 @@ func TestStaleLocalConnectionDoesNotReplayNonIdempotent(t *testing.T) {
 	body := io.NopCloser(strings.NewReader(`{"name":"demo"}`))
 	recorder := httptest.NewRecorder()
 	HandleAppMeshRequest(recorder,
-		newAgentRequest(t, http.MethodPost, "https://agent/appmesh/app/demo", body, nil))
+		newAgentRequest(t, http.MethodPost, "https://agent/appmesh/apps/demo", body, nil))
 	if recorder.Code != http.StatusBadGateway {
 		t.Fatalf("lost POST reply answered %d (%s), want 502", recorder.Code, recorder.Body.String())
 	}
@@ -436,7 +436,7 @@ func TestForwardPrecheckRetriesStalePooledLocalConnection(t *testing.T) {
 		t.Fatalf("eager connect: %v", err)
 	}
 
-	req := newAgentRequest(t, http.MethodGet, "https://agent/appmesh/principal/self", nil,
+	req := newAgentRequest(t, http.MethodGet, "https://agent/appmesh/principals/self", nil,
 		map[string]string{HTTPHeaderKeyXTargetHost: "http://127.0.0.1:1", HTTPHeaderKeyAuthorization: "Bearer test-token"})
 	recorder := httptest.NewRecorder()
 	HandleAppMeshRequest(recorder, req)
@@ -653,7 +653,7 @@ func TestRelayStreamRequestPresentsClientCertificate(t *testing.T) {
 
 	recorder := httptest.NewRecorder()
 	relayStreamRequest(recorder,
-		httptest.NewRequest(http.MethodGet, "https://agent/appmesh/app/demo/output/stream", nil))
+		httptest.NewRequest(http.MethodGet, "https://agent/appmesh/apps/demo/output/stream", nil))
 	if recorder.Code != http.StatusOK {
 		t.Fatalf("relay with a client certificate: got %d (%s), want 200", recorder.Code, recorder.Body.String())
 	}
@@ -912,16 +912,17 @@ func TestTransportTimeoutsAndLongRunningRouting(t *testing.T) {
 		method, path string
 		want         bool
 	}{
-		{http.MethodPost, "/appmesh/app/syncrun", true},
-		{http.MethodGet, "/appmesh/app/worker1/task", true},
-		{http.MethodPut, "/appmesh/app/worker1/task", true},
-		{http.MethodPost, "/appmesh/file/upload", true},
-		{http.MethodGet, "/appmesh/file/download", true},
-		{http.MethodGet, "/appmesh/app/demo/output/stream", true},
-		{http.MethodPost, "/appmesh/app/demo/task/stream", true},
-		{http.MethodGet, "/appmesh/applications", false},
-		{http.MethodGet, "/appmesh/app/task", false},
-		{http.MethodGet, "/appmesh/app/a/b/task", false},
+		{http.MethodPost, "/appmesh/apps/run?sync=1", true},
+		{http.MethodGet, "/appmesh/apps/run", false},
+		{http.MethodGet, "/appmesh/apps/worker1/task", true},
+		{http.MethodPut, "/appmesh/apps/worker1/task", true},
+		{http.MethodPost, "/appmesh/files", true},
+		{http.MethodGet, "/appmesh/files", true},
+		{http.MethodGet, "/appmesh/apps/demo/output/stream", true},
+		{http.MethodPost, "/appmesh/apps/demo/task/stream", true},
+		{http.MethodGet, "/appmesh/apps", false},
+		{http.MethodGet, "/appmesh/apps/task", false},
+		{http.MethodGet, "/appmesh/apps/a/b/task", false},
 	}
 	for _, tc := range cases {
 		req := httptest.NewRequest(tc.method, "https://agent"+tc.path, nil)

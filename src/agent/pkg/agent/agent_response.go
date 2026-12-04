@@ -150,7 +150,8 @@ func (r *Response) writeToHTTPResponse(w http.ResponseWriter, req *http.Request)
 	}
 
 	// Only an OK answer carries a file; error replies proxy like any REST reply.
-	if r.HTTPStatus == http.StatusOK && (r.RequestURI == RestPathDownload || r.RequestURI == RestPathUpload) {
+	// Download and upload share the unified /appmesh/files endpoint.
+	if r.HTTPStatus == http.StatusOK && r.RequestURI == RestPathDownload {
 		if err := HandleRESTFile(w, req, r); err != nil {
 			// Client mistakes (bad destination path) are not server failures; a
 			// permission denial stays a plain I/O error (500), matching the daemon.
@@ -174,7 +175,10 @@ func (r *Response) writeToHTTPResponse(w http.ResponseWriter, req *http.Request)
 		}
 		logger.Debugf("File REST call finished %s", r.UUID)
 	} else {
-		if r.HTTPStatus != http.StatusOK && (r.RequestURI == RestPathUpload || (req != nil && req.URL != nil && req.URL.Path == RestPathUpload)) {
+		// A rejected upload drains its request body so the client can reuse the
+		// connection; the unified /appmesh/files endpoint uploads only via POST.
+		if r.HTTPStatus != http.StatusOK && req != nil && req.Method == http.MethodPost &&
+			(r.RequestURI == RestPathUpload || (req.URL != nil && req.URL.Path == RestPathUpload)) {
 			drainRejectedUploadBody(w, req, r.HTTPStatus)
 		}
 

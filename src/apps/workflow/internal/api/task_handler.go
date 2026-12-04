@@ -270,7 +270,7 @@ func (h *TaskHandler) authenticate(token string) (callerPrincipal, error) {
 	if token == "" {
 		return callerPrincipal{}, fmt.Errorf("Dex access token required")
 	}
-	req, err := http.NewRequest(http.MethodGet, h.engineURL+"/appmesh/principal/self", nil)
+	req, err := http.NewRequest(http.MethodGet, h.engineURL+"/appmesh/principals/self", nil)
 	if err != nil {
 		return callerPrincipal{}, err
 	}

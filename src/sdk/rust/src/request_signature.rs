@@ -18,10 +18,10 @@
 //!   then value; an empty query is an empty string.
 //! - `sha256hex(body)`: lowercase hex SHA-256 of the raw body bytes; a request
 //!   without a body hashes the empty string.
-//! - Streamed file endpoints (`/appmesh/file/download|upload|delete` and their
-//!   `/ws` side-channel variants) sign the empty string in place of the body
-//!   hash (documented exemption: the signature binds method, path, query,
-//!   timestamp, and nonce, but not the file content).
+//! - Streamed file endpoints (`/appmesh/files` and its `/ws` side-channel
+//!   variant) sign the empty string in place of the body hash (documented
+//!   exemption: the signature binds method, path, query, timestamp, and nonce,
+//!   but not the file content).
 //!
 //! The signature is an integrity layer on top of bearer authentication — it
 //! does not replace the bearer token. Signing is opt-in: install a
@@ -222,20 +222,16 @@ pub fn sha256_hex(data: &[u8]) -> String {
 
 /// The streamed file endpoints sign the empty string in place of the body
 /// hash. The set matches the daemon's file-hardening routes (including the
-/// WSS HTTPS side-channel variants).
+/// WSS HTTPS side-channel variant); method selects the operation.
 pub fn is_file_endpoint(path: &str) -> bool {
-    matches!(
-        path,
-        "/appmesh/file/download" | "/appmesh/file/upload" | "/appmesh/file/delete" | "/appmesh/file/download/ws"
-            | "/appmesh/file/upload/ws"
-    )
+    matches!(path, "/appmesh/files" | "/appmesh/files/ws")
 }
 
 /// The streamed SSE endpoints (`GET .../output/stream`, `POST .../task/stream`)
 /// sign the empty string in place of the body hash, like the streamed file
 /// endpoints (docs/source/Streaming.md, "Limits and scope").
 pub fn is_stream_endpoint(path: &str) -> bool {
-    path.starts_with("/appmesh/app/") && (path.ends_with("/output/stream") || path.ends_with("/task/stream"))
+    path.starts_with("/appmesh/apps/") && (path.ends_with("/output/stream") || path.ends_with("/task/stream"))
 }
 
 /// The canonical path the daemon signs: the trailing "/ws" of the WSS HTTPS
@@ -245,8 +241,7 @@ pub fn is_stream_endpoint(path: &str) -> bool {
 /// replay protection and signatures"). Every other path passes through.
 pub fn canonical_signing_path(path: &str) -> &str {
     match path {
-        "/appmesh/file/download/ws" => "/appmesh/file/download",
-        "/appmesh/file/upload/ws" => "/appmesh/file/upload",
+        "/appmesh/files/ws" => "/appmesh/files",
         other => other,
     }
 }
@@ -369,8 +364,8 @@ mod tests {
 
     #[test]
     fn canonical_string_is_exact_and_stable() {
-        let canonical = canonical_string("GET", "/appmesh/applications", "a=1&b=2", EMPTY_SHA256, "1000", "nonce-1");
-        assert_eq!(canonical, format!("GET\n/appmesh/applications\na=1&b=2\n{}\n1000\nnonce-1", EMPTY_SHA256));
+        let canonical = canonical_string("GET", "/appmesh/apps", "a=1&b=2", EMPTY_SHA256, "1000", "nonce-1");
+        assert_eq!(canonical, format!("GET\n/appmesh/apps\na=1&b=2\n{}\n1000\nnonce-1", EMPTY_SHA256));
     }
 
     #[test]
@@ -402,19 +397,19 @@ mod tests {
         // openssl dgst -sha256 -hmac 'test-secret' over the canonical string
         // below produces this digest; pins key handling and hex encoding.
         let signer = RequestSigner::new("ak-test", "test-secret").expect("signer");
-        let canonical = canonical_string("GET", "/appmesh/applications", "a=1&b=2", EMPTY_SHA256, "1000", "nonce-1");
-        assert_eq!(signer.sign(&canonical), "6e48966b712f5b5e762f3d934b9cdd8d103ab889c238d84c2098e32093e860c2");
+        let canonical = canonical_string("GET", "/appmesh/apps", "a=1&b=2", EMPTY_SHA256, "1000", "nonce-1");
+        assert_eq!(signer.sign(&canonical), "8f282037fb82ba419d211d8db2f7dde7f09ac9dd6b50741da53132ab738657a6");
     }
 
     #[test]
     fn sign_verify_roundtrip_and_rejection() {
         let signer = RequestSigner::new("ak-test", "test-secret").expect("signer");
-        let canonical = canonical_string("PUT", "/appmesh/app/example", "k=v", EMPTY_SHA256, "1700000000", "abc123");
+        let canonical = canonical_string("PUT", "/appmesh/apps/example", "k=v", EMPTY_SHA256, "1700000000", "abc123");
         let signature = signer.sign(&canonical);
 
         assert!(signer.verify(&canonical, &signature));
         // Tampered canonical string is rejected.
-        let tampered = canonical_string("DELETE", "/appmesh/app/example", "k=v", EMPTY_SHA256, "1700000000", "abc123");
+        let tampered = canonical_string("DELETE", "/appmesh/apps/example", "k=v", EMPTY_SHA256, "1700000000", "abc123");
         assert!(!signer.verify(&tampered, &signature));
         // Wrong secret is rejected.
         assert!(!RequestSigner::new("ak-test", "other-secret").expect("signer").verify(&canonical, &signature));
@@ -429,13 +424,13 @@ mod tests {
         let body_hash = sha256_hex(body);
         assert_ne!(body_hash, EMPTY_SHA256);
 
-        for path in ["/appmesh/file/download", "/appmesh/file/upload", "/appmesh/file/delete", "/appmesh/file/upload/ws"] {
+        for path in ["/appmesh/files", "/appmesh/files/ws"] {
             assert_eq!(RequestSigner::body_sha256_hex(path, Some(body)), EMPTY_SHA256, "{} must sign empty", path);
             assert_eq!(RequestSigner::body_sha256_hex(path, None), EMPTY_SHA256);
         }
         // A non-file endpoint hashes the actual body; no body hashes "".
-        assert_eq!(RequestSigner::body_sha256_hex("/appmesh/app/example", Some(body)), body_hash);
-        assert_eq!(RequestSigner::body_sha256_hex("/appmesh/app/example", None), EMPTY_SHA256);
+        assert_eq!(RequestSigner::body_sha256_hex("/appmesh/apps/example", Some(body)), body_hash);
+        assert_eq!(RequestSigner::body_sha256_hex("/appmesh/apps/example", None), EMPTY_SHA256);
     }
 
     #[test]
@@ -444,9 +439,9 @@ mod tests {
         // (docs/source/Streaming.md); the buffered stdin route hashes its real body.
         let body = b"task-payload";
         let body_hash = sha256_hex(body);
-        assert_eq!(RequestSigner::body_sha256_hex("/appmesh/app/agent/output/stream", None), EMPTY_SHA256);
-        assert_eq!(RequestSigner::body_sha256_hex("/appmesh/app/agent/task/stream", Some(body)), EMPTY_SHA256);
-        assert_eq!(RequestSigner::body_sha256_hex("/appmesh/app/chat/input", Some(body)), body_hash);
+        assert_eq!(RequestSigner::body_sha256_hex("/appmesh/apps/agent/output/stream", None), EMPTY_SHA256);
+        assert_eq!(RequestSigner::body_sha256_hex("/appmesh/apps/agent/task/stream", Some(body)), EMPTY_SHA256);
+        assert_eq!(RequestSigner::body_sha256_hex("/appmesh/apps/chat/input", Some(body)), body_hash);
     }
 
     #[test]
@@ -454,14 +449,13 @@ mod tests {
         // The trailing "/ws" selects the WSS transfer channel, not the signed
         // resource: the canonical signing path drops it (daemon
         // canonicalFileRoute, docs/source/Security.md).
-        assert_eq!(canonical_signing_path("/appmesh/file/download/ws"), "/appmesh/file/download");
-        assert_eq!(canonical_signing_path("/appmesh/file/upload/ws"), "/appmesh/file/upload");
-        assert_eq!(canonical_signing_path("/appmesh/file/download"), "/appmesh/file/download");
-        assert_eq!(canonical_signing_path("/appmesh/file/delete"), "/appmesh/file/delete");
-        assert_eq!(canonical_signing_path("/appmesh/applications"), "/appmesh/applications");
+        assert_eq!(canonical_signing_path("/appmesh/files/ws"), "/appmesh/files");
+        assert_eq!(canonical_signing_path("/appmesh/files"), "/appmesh/files");
+        assert_eq!(canonical_signing_path("/appmesh/apps"), "/appmesh/apps");
+        assert_eq!(canonical_signing_path("/appmesh/apps/example"), "/appmesh/apps/example");
 
         let signer = RequestSigner::new("ak-ws", "test-secret").expect("signer");
-        let ws = signer.sign_request("GET", "/appmesh/file/download/ws", None, Some(b"file-bytes"));
+        let ws = signer.sign_request("GET", "/appmesh/files/ws", None, Some(b"file-bytes"));
         let timestamp = ws.get(HTTP_HEADER_KEY_X_TIMESTAMP).expect("timestamp").clone();
         let nonce = ws.get(HTTP_HEADER_KEY_X_NONCE).expect("nonce").clone();
         let signature = ws.get(HTTP_HEADER_KEY_X_SIGNATURE).expect("signature");
@@ -469,7 +463,7 @@ mod tests {
         // though a body was supplied.
         let expected = signer.sign(&canonical_string(
             "GET",
-            "/appmesh/file/download",
+            "/appmesh/files",
             "",
             EMPTY_SHA256,
             &timestamp,
@@ -531,7 +525,7 @@ mod tests {
         query.insert("b".to_string(), "2".to_string());
         query.insert("a".to_string(), "1".to_string());
 
-        let headers = signer.sign_request("PUT", "/appmesh/app/example", Some(&query), Some(body));
+        let headers = signer.sign_request("PUT", "/appmesh/apps/example", Some(&query), Some(body));
 
         assert_eq!(headers.len(), 4);
         assert_eq!(headers.get(HTTP_HEADER_KEY_X_REQUEST_KEY).unwrap(), "ak-3f9c2a81b0d4");
@@ -548,7 +542,7 @@ mod tests {
         // same signed material.
         let canonical = canonical_string(
             "PUT",
-            "/appmesh/app/example",
+            "/appmesh/apps/example",
             &canonical_query(&query),
             &sha256_hex(body),
             timestamp,
@@ -557,7 +551,7 @@ mod tests {
         assert!(signer.verify(&canonical, signature));
 
         // Two calls never reuse a nonce (replay protection).
-        let second = signer.sign_request("PUT", "/appmesh/app/example", Some(&query), Some(body));
+        let second = signer.sign_request("PUT", "/appmesh/apps/example", Some(&query), Some(body));
         assert_ne!(second.get(HTTP_HEADER_KEY_X_NONCE).unwrap(), nonce);
     }
 
@@ -569,7 +563,7 @@ mod tests {
         let mut message = RequestMessage::new();
         message.uuid = "6ba7b810-9dad-11d1-80b4-00c04fd430c8".to_string();
         message.http_method = "PUT".to_string();
-        message.request_uri = "/appmesh/app/example".to_string();
+        message.request_uri = "/appmesh/apps/example".to_string();
         message.query.insert("a".to_string(), "1".to_string());
         message.body = br#"{"command":"echo"}"#.to_vec();
 
@@ -583,7 +577,7 @@ mod tests {
 
         let canonical = canonical_string(
             "PUT",
-            "/appmesh/app/example",
+            "/appmesh/apps/example",
             "a=1",
             &sha256_hex(&message.body),
             &timestamp,
@@ -609,49 +603,51 @@ mod tests {
 
     #[test]
     fn cross_language_golden_signature_vectors() {
-        // The same five vectors are pinned by the daemon C++, Go, Java,
-        // JavaScript, and Python test suites; path/query are the wire-encoded
-        // forms fed straight into the canonical layer (fixed timestamp and
-        // nonce, so no time window is involved).
+        // The five vectors pin the canonical layer over the current route
+        // scheme (/appmesh/apps, /appmesh/files, /appmesh/apps/run); path/query
+        // are the wire-encoded forms fed straight into the canonical layer
+        // (fixed timestamp and nonce, so no time window is involved).
         let vectors: &[(&str, &str, &str, &[u8], &str, &str, &str)] = &[
             (
                 "GET",
-                "/appmesh/app/100%25",
+                "/appmesh/apps/100%25",
                 "",
                 b"",
                 "1700000000",
                 "nonce-golden-0001",
-                "1036298fce978dab3ca5393a17c8dbeafcd22e8394585a96ce5a60ad39694d8c",
+                "0ed980263e9721e11e3e78c52b7952b0b5d80e387aa9558c18c24b704f9fd02e",
             ),
             (
                 "GET",
-                "/appmesh/app/list",
+                "/appmesh/apps/list",
                 "flag=true&name=dh-bot",
                 b"",
                 "1700000001",
                 "nonce-golden-0002",
-                "0c9287088c6ca609fad7436f3f4646451faa8e180733e28e10e4eee11f34a9c5",
+                "7e526b27457a3aed42a5948123877af909452d547a80659858c0e8b43fc42510",
             ),
             (
                 "POST",
-                "/appmesh/file/download",
+                "/appmesh/files",
                 "",
                 b"",
                 "1700000002",
                 "nonce-golden-0003",
-                "dea6aa318b1fc84f8ffaadc859e4b36a90a9d6c5619f737dd037c78e5d17ac7d",
+                "b7c4af557d9289d5435210466d4607993d0718001b65b4ac72107cd04aba9ea3",
             ),
             (
                 "GET",
-                "/appmesh/app/%E4%B8%AD%E6%96%87",
+                "/appmesh/apps/%E4%B8%AD%E6%96%87",
                 "a=1%26b%3D2",
                 b"",
                 "1700000003",
                 "nonce-golden-0004",
-                "6cf618bfb9264d61d5b23dbaa42d366f59054bce99b9addab3253f98aaadb0ab",
+                "0a88406d7bdbe99a5a34ed0e53b4c6dcce9559bb773de9f8ed428a14995f09c8",
             ),
             (
                 "POST",
+                // Neutral wire-format constant, deliberately not a real route:
+                // route renames must not move this vector.
                 "/appmesh/appmesh/run",
                 "",
                 b"{\"command\":\"echo hi\"}",

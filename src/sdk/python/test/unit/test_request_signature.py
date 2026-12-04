@@ -33,7 +33,7 @@ EMPTY_BODY_SHA256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b785
 KAT_SECRET = "test-secret"
 KAT_BODY = b'{"command":"echo hi"}'
 KAT_BODY_HASH = hashlib.sha256(KAT_BODY).hexdigest()
-KAT_SIGNATURE = "0f96a352b966fe6d68f4a9c3f2b86a6a79084ab511f3aed0d34a20de0af1158d"
+KAT_SIGNATURE = "651d9542c8a3828dd5fb2c9e6e7daffe497475f19ad71b356d04fba3c636731b"
 
 
 def _verify(key_id, secret, timestamp, nonce, signature, method, path, decoded_query, body):
@@ -55,15 +55,15 @@ class TestCanonicalString(unittest.TestCase):
 
     def test_no_body_signs_empty_string_hash(self):
         headers = request_signature.signed_headers(
-            "ak-1", "s", "GET", "/appmesh/applications", None, None,
+            "ak-1", "s", "GET", "/appmesh/apps", None, None,
             timestamp="1000", nonce="nonce-1",
         )
         canonical = request_signature.canonical_string(
-            "GET", "/appmesh/applications", "a=1&b=2", EMPTY_BODY_SHA256, "1000", "nonce-1"
+            "GET", "/appmesh/apps", "a=1&b=2", EMPTY_BODY_SHA256, "1000", "nonce-1"
         )
         self.assertEqual(
             canonical,
-            "GET\n/appmesh/applications\na=1&b=2\n" + EMPTY_BODY_SHA256 + "\n1000\nnonce-1",
+            "GET\n/appmesh/apps\na=1&b=2\n" + EMPTY_BODY_SHA256 + "\n1000\nnonce-1",
         )
         self.assertEqual(headers["X-Request-Key"], "ak-1")
         self.assertEqual(headers["X-Timestamp"], "1000")
@@ -72,24 +72,24 @@ class TestCanonicalString(unittest.TestCase):
     def test_sign_known_answer_vector(self):
         # PUT with query + body, signed with a fixed secret/timestamp/nonce.
         canonical = request_signature.canonical_string(
-            "PUT", "/appmesh/app/example", "k=v", KAT_BODY_HASH, "1700000000", "abc123"
+            "PUT", "/appmesh/apps/example", "k=v", KAT_BODY_HASH, "1700000000", "abc123"
         )
         self.assertEqual(
             canonical,
-            "PUT\n/appmesh/app/example\nk=v\n" + KAT_BODY_HASH + "\n1700000000\nabc123",
+            "PUT\n/appmesh/apps/example\nk=v\n" + KAT_BODY_HASH + "\n1700000000\nabc123",
         )
         self.assertEqual(request_signature.sign(KAT_SECRET, canonical), KAT_SIGNATURE)
 
     def test_signed_headers_verify_against_daemon_formula(self):
         headers = request_signature.signed_headers(
-            "ak-3f9c2a81b0d4", KAT_SECRET, "PUT", "/appmesh/app/example",
+            "ak-3f9c2a81b0d4", KAT_SECRET, "PUT", "/appmesh/apps/example",
             {"k": "v"}, KAT_BODY, timestamp="1700000000", nonce="abc123",
         )
         self.assertEqual(headers["X-Signature"], KAT_SIGNATURE)
         self.assertTrue(
             _verify(headers["X-Request-Key"], KAT_SECRET, headers["X-Timestamp"],
                     headers["X-Nonce"], headers["X-Signature"],
-                    "PUT", "/appmesh/app/example", "k=v", KAT_BODY)
+                    "PUT", "/appmesh/apps/example", "k=v", KAT_BODY)
         )
 
 
@@ -158,55 +158,59 @@ class TestFileEndpointEmptyBodyHash(unittest.TestCase):
     file content."""
 
     def test_file_endpoints_sign_empty_hash_even_with_body(self):
-        for path in ("/appmesh/file/upload", "/appmesh/file/download", "/appmesh/file/delete"):
+        # Download (GET), upload (POST), and delete (DELETE) share the single
+        # "/appmesh/files" route; each signs the empty-string body hash.
+        for method, path in (("POST", "/appmesh/files"), ("GET", "/appmesh/files"),
+                             ("DELETE", "/appmesh/files")):
             with_body = request_signature.signed_headers(
-                "ak", "s", "POST", path, None, b"file-content-bytes",
+                "ak", "s", method, path, None, b"file-content-bytes",
                 timestamp="1700000000", nonce="n",
             )
             empty_body = request_signature.signed_headers(
-                "ak", "s", "POST", path, None, None, timestamp="1700000000", nonce="n",
+                "ak", "s", method, path, None, None, timestamp="1700000000", nonce="n",
             )
             self.assertEqual(with_body["X-Signature"], empty_body["X-Signature"], path)
             self.assertTrue(
                 _verify("ak", "s", "1700000000", "n", with_body["X-Signature"],
-                        "POST", path, "", b""),
+                        method, path, "", b""),
                 path,
             )
 
     def test_ws_data_channel_routes_sign_the_stripped_path(self):
         # The trailing "/ws" selects the WSS transfer channel, not the signed
         # resource: the daemon's canonicalFileRoute signs the route without it
-        # (Security.md, "Request replay protection and signatures").
-        for ws_path, route in (
-            ("/appmesh/file/download/ws", "/appmesh/file/download"),
-            ("/appmesh/file/upload/ws", "/appmesh/file/upload"),
+        # (Security.md, "Request replay protection and signatures"). The ws
+        # upload (POST) and download (GET) data channels share one route.
+        for ws_method, ws_path, route in (
+            ("GET", "/appmesh/files/ws", "/appmesh/files"),
+            ("POST", "/appmesh/files/ws", "/appmesh/files"),
         ):
             self.assertEqual(request_signature.canonical_signing_path(ws_path), route)
             self.assertEqual(request_signature.canonical_signing_path(route), route)
-            self.assertEqual(request_signature.canonical_signing_path("/appmesh/applications"),
-                             "/appmesh/applications")
+            self.assertEqual(request_signature.canonical_signing_path("/appmesh/apps"),
+                             "/appmesh/apps")
             ws = request_signature.signed_headers(
-                "ak", "s", "GET", ws_path, None, b"file-bytes",
+                "ak", "s", ws_method, ws_path, None, b"file-bytes",
                 timestamp="1700000000", nonce="n",
             )
             route_headers = request_signature.signed_headers(
-                "ak", "s", "GET", route, None, None, timestamp="1700000000", nonce="n",
+                "ak", "s", ws_method, route, None, None, timestamp="1700000000", nonce="n",
             )
             self.assertEqual(ws["X-Signature"], route_headers["X-Signature"], ws_path)
             self.assertTrue(
                 _verify("ak", "s", "1700000000", "n", ws["X-Signature"],
-                        "GET", route, "", b""),
+                        ws_method, route, "", b""),
                 ws_path,
             )
 
     def test_non_file_endpoint_hashes_the_actual_body(self):
         headers = request_signature.signed_headers(
-            "ak", "s", "PUT", "/appmesh/app/x", None, b"payload",
+            "ak", "s", "PUT", "/appmesh/apps/x", None, b"payload",
             timestamp="1700000000", nonce="n",
         )
         self.assertTrue(
             _verify("ak", "s", "1700000000", "n", headers["X-Signature"],
-                    "PUT", "/appmesh/app/x", "", b"payload")
+                    "PUT", "/appmesh/apps/x", "", b"payload")
         )
 
 
@@ -252,7 +256,7 @@ class TestHeadersAttached(unittest.TestCase):
         resp = mock.Mock(status_code=200)
         with mock.patch.object(client.session, "put", return_value=resp) as put:
             client._request_http(
-                AppMeshClient._Method.PUT, path="/appmesh/app/example",
+                AppMeshClient._Method.PUT, path="/appmesh/apps/example",
                 query={"k": "two words"}, body={"command": "echo hi"},
             )
         headers = put.call_args.kwargs["headers"]
@@ -272,7 +276,7 @@ class TestHeadersAttached(unittest.TestCase):
         body = put.call_args.kwargs["data"].encode()
         self.assertTrue(_verify(
             headers["X-Request-Key"], KAT_SECRET, headers["X-Timestamp"], nonce,
-            headers["X-Signature"], "PUT", "/appmesh/app/example",
+            headers["X-Signature"], "PUT", "/appmesh/apps/example",
             request_signature.canonical_query(decoded), body,
         ))
 
@@ -284,14 +288,14 @@ class TestHeadersAttached(unittest.TestCase):
         resp = mock.Mock(status_code=200)
         with mock.patch.object(client.session, "put", return_value=resp) as put:
             client._request_http(
-                AppMeshClient._Method.PUT, path="/appmesh/app/my app",
+                AppMeshClient._Method.PUT, path="/appmesh/apps/my app",
                 body={"command": "echo hi"},
             )
         kwargs = put.call_args.kwargs
         # Derive the wire path independently, exactly as requests prepares it.
         prepared = requests.Request(method="PUT", url=kwargs["url"]).prepare()
         wire_path = parse.urlsplit(prepared.url).path
-        self.assertEqual(wire_path, "/appmesh/app/my%20app")
+        self.assertEqual(wire_path, "/appmesh/apps/my%20app")
         headers = kwargs["headers"]
         self.assertTrue(_verify(
             headers["X-Request-Key"], KAT_SECRET, headers["X-Timestamp"], headers["X-Nonce"],
@@ -305,7 +309,7 @@ class TestHeadersAttached(unittest.TestCase):
         resp = mock.Mock(status_code=200)
         with mock.patch.object(client.session, "delete", return_value=resp) as delete:
             client._request_http(
-                AppMeshClient._Method.DELETE, path="/appmesh/app/example",
+                AppMeshClient._Method.DELETE, path="/appmesh/apps/example",
                 query={"k": "two words"},
             )
         kwargs = delete.call_args.kwargs
@@ -316,7 +320,7 @@ class TestHeadersAttached(unittest.TestCase):
         decoded = {"k": parse.unquote(wire_query.split("=", 1)[1])}
         self.assertTrue(_verify(
             headers["X-Request-Key"], KAT_SECRET, headers["X-Timestamp"], headers["X-Nonce"],
-            headers["X-Signature"], "DELETE", "/appmesh/app/example",
+            headers["X-Signature"], "DELETE", "/appmesh/apps/example",
             request_signature.canonical_query(decoded), b"",
         ))
 
@@ -324,7 +328,7 @@ class TestHeadersAttached(unittest.TestCase):
         client = self._http_client(signed=False)
         resp = mock.Mock(status_code=200)
         with mock.patch.object(client.session, "get", return_value=resp) as get:
-            client._request_http(AppMeshClient._Method.GET, path="/appmesh/applications")
+            client._request_http(AppMeshClient._Method.GET, path="/appmesh/apps")
         headers = get.call_args.kwargs["headers"]
         for header in ("X-Request-Key", "X-Timestamp", "X-Nonce", "X-Signature"):
             self.assertNotIn(header, headers)
@@ -334,12 +338,12 @@ class TestHeadersAttached(unittest.TestCase):
         client = self._http_client(signed=True)
         resp = mock.Mock(status_code=200)
         with mock.patch.object(client.session, "get", return_value=resp) as get:
-            client._request_http(AppMeshClient._Method.GET_STREAM, path="/appmesh/file/download",
+            client._request_http(AppMeshClient._Method.GET_STREAM, path="/appmesh/files",
                                  header={"X-File-Path": "/tmp/x"})
         headers = get.call_args.kwargs["headers"]
         self.assertTrue(_verify(
             headers["X-Request-Key"], KAT_SECRET, headers["X-Timestamp"], headers["X-Nonce"],
-            headers["X-Signature"], "GET", "/appmesh/file/download", "", b"",
+            headers["X-Signature"], "GET", "/appmesh/files", "", b"",
         ))
 
     def test_tcp_frame_carries_signature_headers_with_uuid_nonce(self):
@@ -353,7 +357,7 @@ class TestHeadersAttached(unittest.TestCase):
         transport.response = None
         # The reply is built from the last sent frame (correlated by uuid).
         transport.receive_message = lambda: _response_frame(transport.sent[-1])
-        client._request_http(AppMeshClient._Method.PUT, path="/appmesh/app/example",
+        client._request_http(AppMeshClient._Method.PUT, path="/appmesh/apps/example",
                              query=query, body=body)
 
         frame = msgpack.unpackb(transport.sent[0], raw=False)
@@ -363,7 +367,7 @@ class TestHeadersAttached(unittest.TestCase):
         self.assertEqual(headers["X-Nonce"], frame["uuid"])
         self.assertTrue(_verify(
             headers["X-Request-Key"], KAT_SECRET, headers["X-Timestamp"], headers["X-Nonce"],
-            headers["X-Signature"], "PUT", "/appmesh/app/example",
+            headers["X-Signature"], "PUT", "/appmesh/apps/example",
             request_signature.canonical_query(frame["query"]), frame["body"],
         ))
 
@@ -372,14 +376,14 @@ class TestHeadersAttached(unittest.TestCase):
         transport = _FakeTransport()
         client.tcp_transport = transport
         transport.receive_message = lambda: _response_frame(transport.sent[-1])
-        client._request_http(AppMeshClient._Method.GET, path="/appmesh/applications")
+        client._request_http(AppMeshClient._Method.GET, path="/appmesh/apps")
         frame = msgpack.unpackb(transport.sent[0], raw=False)
         for header in ("X-Request-Key", "X-Timestamp", "X-Nonce", "X-Signature"):
             self.assertNotIn(header, frame["headers"])
 
 
 class TestWSSFileSideChannelSignature(unittest.TestCase):
-    """The /appmesh/file/{upload,download}/ws data channel enforces the same
+    """The /appmesh/files/ws data channel enforces the same
     request-signature hardening as every other route, so a signing WSS client
     must sign the side-channel request too (empty-body hash). The canonical
     signing path drops the trailing "/ws" (daemon canonicalFileRoute): the
@@ -410,7 +414,7 @@ class TestWSSFileSideChannelSignature(unittest.TestCase):
         self.assertEqual(headers["X-Request-Key"], "ak-3f9c2a81b0d4")
         self.assertTrue(_verify(
             headers["X-Request-Key"], KAT_SECRET, headers["X-Timestamp"], headers["X-Nonce"],
-            headers["X-Signature"], "GET", "/appmesh/file/download", "", b"",
+            headers["X-Signature"], "GET", "/appmesh/files", "", b"",
         ))
 
     def test_upload_data_request_is_signed(self):
@@ -424,7 +428,7 @@ class TestWSSFileSideChannelSignature(unittest.TestCase):
         headers = post.call_args.kwargs["headers"]
         self.assertTrue(_verify(
             headers["X-Request-Key"], KAT_SECRET, headers["X-Timestamp"], headers["X-Nonce"],
-            headers["X-Signature"], "POST", "/appmesh/file/upload", "", b"",
+            headers["X-Signature"], "POST", "/appmesh/files", "", b"",
         ))
 
 
@@ -502,11 +506,11 @@ class TestSignedWirePath(unittest.TestCase):
         # 401), a lowercase escape is normalized to uppercase hex, non-ASCII is
         # percent-encoded; %2F and %2Ab are already wire form and must not move.
         cases = [
-            ("/appmesh/app/100%", "/appmesh/app/100%25"),
-            ("/appmesh/app/a%2ab", "/appmesh/app/a%2Ab"),
-            ("/appmesh/app/中文", "/appmesh/app/%E4%B8%AD%E6%96%87"),
-            ("/appmesh/app/a%2Fb", "/appmesh/app/a%2Fb"),
-            ("/appmesh/app/a%2Ab", "/appmesh/app/a%2Ab"),
+            ("/appmesh/apps/100%", "/appmesh/apps/100%25"),
+            ("/appmesh/apps/a%2ab", "/appmesh/apps/a%2Ab"),
+            ("/appmesh/apps/中文", "/appmesh/apps/%E4%B8%AD%E6%96%87"),
+            ("/appmesh/apps/a%2Fb", "/appmesh/apps/a%2Fb"),
+            ("/appmesh/apps/a%2Ab", "/appmesh/apps/a%2Ab"),
         ]
         server, captures = _start_capture_server()
         try:
@@ -533,10 +537,10 @@ class TestSignedWirePath(unittest.TestCase):
         # must reach the wire AND the signature — urljoin used to drop it.
         server, captures = _start_capture_server()
         try:
-            self._signed_get(f"http://127.0.0.1:{server.server_port}/pfx", "/appmesh/app/example")
+            self._signed_get(f"http://127.0.0.1:{server.server_port}/pfx", "/appmesh/apps/example")
             captured = captures[0]
             wire_path = captured["target"].split("?", 1)[0]
-            self.assertEqual(wire_path, "/pfx/appmesh/app/example")
+            self.assertEqual(wire_path, "/pfx/appmesh/apps/example")
             headers = captured["headers"]
             self.assertTrue(
                 _verify(headers["X-Request-Key"], KAT_SECRET, headers["X-Timestamp"],
@@ -555,14 +559,14 @@ class TestSignedWirePath(unittest.TestCase):
 GOLDEN_SECRET = "golden-secret"
 GOLDEN_VECTORS = [
     # (method, wire path, canonical query, body, timestamp, nonce, signature)
-    ("GET", "/appmesh/app/100%25", "", b"", "1700000000", "nonce-golden-0001",
-     "1036298fce978dab3ca5393a17c8dbeafcd22e8394585a96ce5a60ad39694d8c"),
-    ("GET", "/appmesh/app/list", "flag=true&name=dh-bot", b"", "1700000001", "nonce-golden-0002",
-     "0c9287088c6ca609fad7436f3f4646451faa8e180733e28e10e4eee11f34a9c5"),
-    ("POST", "/appmesh/file/download", "", b"", "1700000002", "nonce-golden-0003",
-     "dea6aa318b1fc84f8ffaadc859e4b36a90a9d6c5619f737dd037c78e5d17ac7d"),
-    ("GET", "/appmesh/app/%E4%B8%AD%E6%96%87", "a=1%26b%3D2", b"", "1700000003", "nonce-golden-0004",
-     "6cf618bfb9264d61d5b23dbaa42d366f59054bce99b9addab3253f98aaadb0ab"),
+    ("GET", "/appmesh/apps/100%25", "", b"", "1700000000", "nonce-golden-0001",
+     "0ed980263e9721e11e3e78c52b7952b0b5d80e387aa9558c18c24b704f9fd02e"),
+    ("GET", "/appmesh/apps/list", "flag=true&name=dh-bot", b"", "1700000001", "nonce-golden-0002",
+     "7e526b27457a3aed42a5948123877af909452d547a80659858c0e8b43fc42510"),
+    ("POST", "/appmesh/files", "", b"", "1700000002", "nonce-golden-0003",
+     "b7c4af557d9289d5435210466d4607993d0718001b65b4ac72107cd04aba9ea3"),
+    ("GET", "/appmesh/apps/%E4%B8%AD%E6%96%87", "a=1%26b%3D2", b"", "1700000003", "nonce-golden-0004",
+     "0a88406d7bdbe99a5a34ed0e53b4c6dcce9559bb773de9f8ed428a14995f09c8"),
     ("POST", "/appmesh/appmesh/run", "", b'{"command":"echo hi"}', "1700000004", "nonce-golden-0005",
      "0a8de849eda2abf6389d40f11299aaf09e7b440615a6ee0c7e01012a92a1f876"),
 ]

@@ -144,13 +144,15 @@ public class SubPubFixesTest {
                                     resp.uuid = req.uuid;
                                     resp.requestUri = req.requestUri;
                                     resp.httpStatus = HttpURLConnection.HTTP_OK;
-                                    if ("/appmesh/file/download".equals(req.requestUri)) {
+                                    if ("/appmesh/files".equals(req.requestUri)
+                                            && "GET".equals(req.httpMethod)) {
                                         resp.headers.put(AppMeshClient.X_RECV_FILE_SOCKET_HEADER, "true");
                                         writeTcpFrame(out, resp.serialize());
                                         writeTcpFrame(out, downloadPayload);
                                         writeTcpFrame(out, new byte[0]);
                                         return;
-                                    } else if ("/appmesh/file/upload".equals(req.requestUri)) {
+                                    } else if ("/appmesh/files".equals(req.requestUri)
+                                            && "POST".equals(req.httpMethod)) {
                                         resp.headers.put(AppMeshClient.X_SEND_FILE_SOCKET_HEADER, "true");
                                         writeTcpFrame(out, resp.serialize());
                                         ByteArrayOutputStream rec = new ByteArrayOutputStream();
@@ -271,7 +273,7 @@ public class SubPubFixesTest {
         client.statuses.add(HttpURLConnection.HTTP_UNAUTHORIZED);
         client.statuses.add(HttpURLConnection.HTTP_OK);
 
-        HttpURLConnection conn = client.request("GET", "/appmesh/app/test", null, null, null);
+        HttpURLConnection conn = client.request("GET", "/appmesh/apps/test", null, null, null);
         assertEquals(HttpURLConnection.HTTP_OK, conn.getResponseCode());
         assertEquals(2, client.calls, "the 401 must replay exactly once");
         assertEquals(1, provider.refreshCount);
@@ -287,7 +289,7 @@ public class SubPubFixesTest {
         client.statuses.add(HttpURLConnection.HTTP_UNAUTHORIZED);
 
         IOException e = assertThrows(IOException.class,
-                () -> client.request("GET", "/appmesh/app/test", null, null, null));
+                () -> client.request("GET", "/appmesh/apps/test", null, null, null));
         assertTrue(e.getMessage().contains("failed to replace a rejected access token"));
     }
 
@@ -299,7 +301,7 @@ public class SubPubFixesTest {
 
         Map<String, String> headers = new HashMap<>();
         headers.put("Authorization", "Bearer caller-token");
-        HttpURLConnection conn = client.request("GET", "/appmesh/app/test", null, headers, null);
+        HttpURLConnection conn = client.request("GET", "/appmesh/apps/test", null, headers, null);
         assertEquals(HttpURLConnection.HTTP_UNAUTHORIZED, conn.getResponseCode());
         assertEquals(1, client.calls, "an explicit Authorization header must disable the retry");
     }
@@ -336,7 +338,7 @@ public class SubPubFixesTest {
         FakeRefreshProvider provider = new FakeRefreshProvider("stale-token");
         client.setTokenProvider(provider);
 
-        HttpURLConnection conn = client.request("GET", "/appmesh/app/test", null, null, null);
+        HttpURLConnection conn = client.request("GET", "/appmesh/apps/test", null, null, null);
         assertEquals(HttpURLConnection.HTTP_OK, conn.getResponseCode());
         assertEquals(2, client.calls);
         assertEquals(1, provider.refreshCount);

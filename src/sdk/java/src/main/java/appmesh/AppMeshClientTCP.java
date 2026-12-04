@@ -407,8 +407,8 @@ public class AppMeshClientTCP extends AppMeshClient {
         try {
             TCPTransport dataTransport = ephemeral != null ? ephemeral : tcpTransport;
             HttpURLConnection conn = ephemeral != null
-                    ? requestOnTransport(ephemeral, "GET", "/appmesh/file/download", null, headers, null)
-                    : request("GET", "/appmesh/file/download", null, headers, null);
+                    ? requestOnTransport(ephemeral, "GET", "/appmesh/files", null, headers, null)
+                    : request("GET", "/appmesh/files", null, headers, null);
             if (conn.getResponseCode() != HttpURLConnection.HTTP_OK) {
                 throw new IOException("Download failed: " + conn.getResponseCode() + " "
                         + Utils.readErrorResponse(conn));
@@ -494,8 +494,8 @@ public class AppMeshClientTCP extends AppMeshClient {
         try {
             TCPTransport dataTransport = ephemeral != null ? ephemeral : tcpTransport;
             HttpURLConnection conn = ephemeral != null
-                    ? requestOnTransport(ephemeral, "POST", "/appmesh/file/upload", null, headers, null)
-                    : request("POST", "/appmesh/file/upload", null, headers, null);
+                    ? requestOnTransport(ephemeral, "POST", "/appmesh/files", null, headers, null)
+                    : request("POST", "/appmesh/files", null, headers, null);
 
             if (conn.getResponseCode() != HttpURLConnection.HTTP_OK) {
                 throw new IOException("Upload init failed: " + conn.getResponseCode() + " "

@@ -126,7 +126,7 @@ paths:
         "403": { $ref: "#/components/responses/Forbidden" }
         "503": { $ref: "#/components/responses/AuthUnavailable" }
 
-  /appmesh/principal/self:
+  /appmesh/principals/self:
     get:
       tags: [Principal]
       summary: Current verified principal and App Mesh authorization
@@ -141,7 +141,7 @@ paths:
         "403": { $ref: "#/components/responses/Forbidden" }
         "503": { $ref: "#/components/responses/AuthUnavailable" }
 
-  /appmesh/principal/self/permissions:
+  /appmesh/principals/self/permissions:
     get:
       tags: [Authorization]
       summary: Current principal effective permissions
@@ -172,10 +172,10 @@ paths:
         "401": { $ref: "#/components/responses/Unauthorized" }
         "403": { $ref: "#/components/responses/Forbidden" }
 
-  /appmesh/principal/{principal_id}:
+  /appmesh/principals/{principal_id}:
     parameters:
       - $ref: "#/components/parameters/PrincipalId"
-    post:
+    patch:
       tags: [Authorization]
       summary: Update an App Mesh principal policy
       description: Updates roles, status, or execution mapping only. It never changes directory identity data.
@@ -222,13 +222,13 @@ paths:
         "401": { $ref: "#/components/responses/Unauthorized" }
         "403": { $ref: "#/components/responses/Forbidden" }
 
-  /appmesh/role/{role}:
+  /appmesh/roles/{role}:
     parameters:
       - name: role
         in: path
         required: true
         schema: { type: string }
-    post:
+    put:
       tags: [Authorization]
       summary: Create or replace a role
       requestBody:
@@ -267,7 +267,7 @@ paths:
         "401": { $ref: "#/components/responses/Unauthorized" }
         "403": { $ref: "#/components/responses/Forbidden" }
 
-  /appmesh/applications:
+  /appmesh/apps:
     get:
       tags: [Applications]
       summary: List visible applications
@@ -282,7 +282,7 @@ paths:
         "401": { $ref: "#/components/responses/Unauthorized" }
         "403": { $ref: "#/components/responses/Forbidden" }
 
-  /appmesh/app/{name}:
+  /appmesh/apps/{name}:
     parameters:
       - $ref: "#/components/parameters/AppName"
     get:
@@ -335,7 +335,7 @@ paths:
         "401": { $ref: "#/components/responses/Unauthorized" }
         "403": { $ref: "#/components/responses/Forbidden" }
 
-  /appmesh/app/{name}/enable:
+  /appmesh/apps/{name}/enable:
     parameters:
       - $ref: "#/components/parameters/AppName"
     post:
@@ -346,7 +346,7 @@ paths:
         "401": { $ref: "#/components/responses/Unauthorized" }
         "403": { $ref: "#/components/responses/Forbidden" }
 
-  /appmesh/app/{name}/disable:
+  /appmesh/apps/{name}/disable:
     parameters:
       - $ref: "#/components/parameters/AppName"
     post:
@@ -357,7 +357,7 @@ paths:
         "401": { $ref: "#/components/responses/Unauthorized" }
         "403": { $ref: "#/components/responses/Forbidden" }
 
-  /appmesh/app/{name}/output:
+  /appmesh/apps/{name}/output:
     parameters:
       - $ref: "#/components/parameters/AppName"
     get:
@@ -380,7 +380,7 @@ paths:
         "401": { $ref: "#/components/responses/Unauthorized" }
         "403": { $ref: "#/components/responses/Forbidden" }
 
-  /appmesh/app/{name}/health:
+  /appmesh/apps/{name}/health:
     parameters:
       - $ref: "#/components/parameters/AppName"
     get:
@@ -391,31 +391,26 @@ paths:
         "401": { $ref: "#/components/responses/Unauthorized" }
         "403": { $ref: "#/components/responses/Forbidden" }
 
-  /appmesh/app/run:
+  /appmesh/apps/run:
     post:
       tags: [Applications]
-      summary: Start an asynchronous command
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema: { $ref: "#/components/schemas/RunRequest" }
-      responses:
-        "200": { description: Run identifier and process metadata. }
-        "400": { $ref: "#/components/responses/BadRequest" }
-        "401": { $ref: "#/components/responses/Unauthorized" }
-        "403": { $ref: "#/components/responses/Forbidden" }
-
-  /appmesh/app/syncrun:
-    post:
-      tags: [Applications]
-      summary: Run a command synchronously
+      summary: Run a command
       description: >-
-        Returns at most 5 MiB of output. A full page carries X-Output-Truncated: 1,
-        X-Output-Position (where the rest starts) and X-App-Name (the run); the run
-        stays registered for 10 minutes so the rest can be read from the output
-        endpoint.
+        Without the sync parameter the reply returns the run identifier and
+        process metadata immediately. With sync=1 the call blocks until the
+        process exits and returns the exit code and output; it returns at most
+        5 MiB of output, and a full page carries X-Output-Truncated: 1,
+        X-Output-Position (where the rest starts) and X-App-Name (the run); the
+        run stays registered for 10 minutes so the rest can be read from the
+        output endpoint.
       parameters:
+        - name: sync
+          in: query
+          required: false
+          schema: { type: boolean }
+          description: >-
+            sync=1 blocks until process exit and returns exit code/output;
+            absent returns process_uuid immediately.
         - name: timeout
           in: query
           required: false
@@ -432,12 +427,15 @@ paths:
           application/json:
             schema: { $ref: "#/components/schemas/RunRequest" }
       responses:
-        "200": { description: Command output and exit status. }
+        "200":
+          description: >-
+            Asynchronous variant: run identifier and process metadata.
+            Synchronous variant (sync=1): command output and exit status.
         "400": { $ref: "#/components/responses/BadRequest" }
         "401": { $ref: "#/components/responses/Unauthorized" }
         "403": { $ref: "#/components/responses/Forbidden" }
 
-  /appmesh/app/{name}/task:
+  /appmesh/apps/{name}/task:
     parameters:
       - $ref: "#/components/parameters/AppName"
     post:
@@ -512,7 +510,7 @@ paths:
         "412": { description: Process key superseded by a newer process instance. }
         "404": { $ref: "#/components/responses/NotFound" }
 
-  /appmesh/app/{name}/task/stream:
+  /appmesh/apps/{name}/task/stream:
     parameters:
       - $ref: "#/components/parameters/AppName"
     post:
@@ -546,7 +544,7 @@ paths:
         "404": { $ref: "#/components/responses/NotFound" }
         "405": { description: Task streaming requires a plain HTTP connection. }
 
-  /appmesh/app/{name}/task/partial:
+  /appmesh/apps/{name}/task/partial:
     parameters:
       - $ref: "#/components/parameters/AppName"
     post:
@@ -573,7 +571,7 @@ paths:
         "412": { description: Process key superseded by a newer process instance. }
         "404": { $ref: "#/components/responses/NotFound" }
 
-  /appmesh/app/{name}/output/stream:
+  /appmesh/apps/{name}/output/stream:
     parameters:
       - $ref: "#/components/parameters/AppName"
     get:
@@ -612,7 +610,7 @@ paths:
         "403": { $ref: "#/components/responses/Forbidden" }
         "404": { $ref: "#/components/responses/NotFound" }
 
-  /appmesh/app/{name}/input:
+  /appmesh/apps/{name}/input:
     parameters:
       - $ref: "#/components/parameters/AppName"
     post:
@@ -645,7 +643,7 @@ paths:
         "409": { description: The application has no piped stdin or no running process. }
         "412": { description: The stdin pipe buffer is full; the message reports the bytes written. }
 
-  /appmesh/app/{name}/subscribe:
+  /appmesh/apps/{name}/subscribe:
     parameters:
       - $ref: "#/components/parameters/AppName"
     post:
@@ -671,7 +669,7 @@ paths:
         "403": { $ref: "#/components/responses/Forbidden" }
         "404": { $ref: "#/components/responses/NotFound" }
 
-  /appmesh/subscribe:
+  /appmesh/apps/subscribe:
     post:
       tags: [EventSubscription]
       summary: Subscribe to events from all applications
@@ -702,7 +700,7 @@ paths:
         "200": { description: Runtime configuration. }
         "401": { $ref: "#/components/responses/Unauthorized" }
         "403": { $ref: "#/components/responses/Forbidden" }
-    post:
+    put:
       tags: [Configuration]
       summary: Update runtime configuration
       description: >-
@@ -710,7 +708,7 @@ paths:
         enforce) and REST.RequestReplayWindowSeconds (10-3600, default 300)
         govern request signing and replay protection; all three reload with
         SIGHUP, and an invalid mode value keeps the previous setting.
-        REST.SSL.SSLEnabled is startup-only: posting it back unchanged is an
+        REST.SSL.SSLEnabled is startup-only: putting it back unchanged is an
         accepted no-op, changing it is rejected with 400 (set it in
         config.yaml and restart).
       responses:
@@ -788,7 +786,7 @@ paths:
         "403": { $ref: "#/components/responses/Forbidden" }
         "404": { $ref: "#/components/responses/NotFound" }
 
-  /appmesh/security/apikey/{key_id}:
+  /appmesh/security/apikeys/{key_id}:
     delete:
       tags: [Authorization]
       summary: Revoke a request-signing API key
@@ -811,13 +809,14 @@ paths:
         "403": { $ref: "#/components/responses/Forbidden" }
         "404": { $ref: "#/components/responses/NotFound" }
 
-  /appmesh/file/download:
+  /appmesh/files:
     get:
       tags: [Files]
       summary: Download a file
       description: >-
-        Plain-HTTP transports receive the file bytes as the response body
-        (application/octet-stream with Content-Disposition). The TCP and
+        The file is addressed by the X-File-Path header; the method selects the
+        operation. Plain-HTTP transports receive the file bytes as the response
+        body (application/octet-stream with Content-Disposition). The TCP and
         WebSocket control transports use the socket-transfer exchange on this
         same route instead; their SDKs handle it internally.
       parameters:
@@ -849,17 +848,16 @@ paths:
         "401": { $ref: "#/components/responses/Unauthorized" }
         "403": { $ref: "#/components/responses/Forbidden" }
         "404": { description: File not found. }
-
-  /appmesh/file/upload:
     post:
       tags: [Files]
       summary: Upload a file
       description: >-
-        Plain-HTTP transports send the raw file bytes as the request body
-        (multipart/form-data is refused with 400). The co-located agent proxy
-        additionally accepts multipart for older clients. The TCP and WebSocket
-        control transports use the socket-transfer exchange on this same route
-        instead; their SDKs handle it internally.
+        The file is addressed by the X-File-Path header. Plain-HTTP transports
+        send the raw file bytes as the request body (multipart/form-data is
+        refused with 400). The co-located agent proxy additionally accepts
+        multipart for older clients. The TCP and WebSocket control transports
+        use the socket-transfer exchange on this same route instead; their SDKs
+        handle it internally.
       parameters:
         - name: X-File-Path
           in: header
@@ -901,14 +899,12 @@ paths:
         "401": { $ref: "#/components/responses/Unauthorized" }
         "403": { $ref: "#/components/responses/Forbidden" }
         "409": { description: File already exists. }
-
-  /appmesh/file/delete:
     delete:
       tags: [Files]
       summary: Delete a file
       description: >-
-        Unlinks a regular file inside the file jail. Directories and symlink
-        leaves are refused.
+        The file is addressed by the X-File-Path header. Unlinks a regular file
+        inside the file jail. Directories and symlink leaves are refused.
       parameters:
         - name: X-File-Path
           in: header
@@ -923,6 +919,12 @@ paths:
         "404": { description: File not found or the path is a directory. }
         "500": { description: Failed to remove the file. }
 
+  /appmesh/files/ws:
+    get:
+      $ref: "#/paths/~1appmesh~1files/get"
+    post:
+      $ref: "#/paths/~1appmesh~1files/post"
+
   /appmesh/labels:
     get:
       tags: [Labels]
@@ -932,7 +934,7 @@ paths:
         "401": { $ref: "#/components/responses/Unauthorized" }
         "403": { $ref: "#/components/responses/Forbidden" }
 
-  /appmesh/label/{label}:
+  /appmesh/labels/{label}:
     parameters:
       - name: label
         in: path
@@ -1443,8 +1445,8 @@ components:
       additionalProperties: true
     RunRequest:
       description: >-
-        Application body of the run and syncrun endpoints, plus the run-only
-        timeout knob those two bodies accept.
+        Application body of the run endpoint, plus the run-only timeout knob
+        that body accepts.
       allOf:
         - $ref: "#/components/schemas/Application"
         - type: object

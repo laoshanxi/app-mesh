@@ -168,7 +168,7 @@ class AppMeshClientWSS(TransportClientMixin, AppMeshClient):
         # The data side channel is a separate hop: it carries the forwarding header too.
         if self.forward_to:
             header[AppMeshClient._HTTP_HEADER_KEY_X_TARGET_HOST] = self.forward_to
-        path = "/appmesh/file/download/ws"
+        path = "/appmesh/files/ws"
         # The /ws file endpoints enforce the same request-signature hardening as
         # every other route; sign the side-channel request too (empty-body hash,
         # the streamed file content is exempt by design).
@@ -217,7 +217,7 @@ class AppMeshClientWSS(TransportClientMixin, AppMeshClient):
         if overwrite:
             header[AppMeshClient._HTTP_HEADER_KEY_X_FILE_OVERWRITE] = "true"
         # Control-channel precheck (permission/existence); raises on failure.
-        self._request_http(AppMeshClient._Method.POST, path="/appmesh/file/upload", header=header)
+        self._request_http(AppMeshClient._Method.POST, path="/appmesh/files", header=header)
         token = self._get_bearer_token()
         if not token:
             raise ValueError("File transfer requires a bearer token")
@@ -227,7 +227,7 @@ class AppMeshClientWSS(TransportClientMixin, AppMeshClient):
             raise FileNotFoundError(f"Local file not found: {local_file}")
 
         # Upload file with http
-        path = "/appmesh/file/upload/ws"
+        path = "/appmesh/files/ws"
         header = {
             AppMeshClient._HTTP_HEADER_KEY_AUTH: f"Bearer {token}",
             AppMeshClient._HTTP_HEADER_KEY_X_FILE_PATH: parse.quote(remote_file),

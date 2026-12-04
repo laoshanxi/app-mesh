@@ -51,7 +51,7 @@ class TestDeleteAppAndCancelTask(unittest.TestCase):
 
     def test_delete_app_raises_typed_errors_without_url_leak(self):
         client = self._client()
-        resp403 = _make_response(403, b'{"message": "denied"}', "Forbidden", url="https://internal.host:6060/appmesh/app/a")
+        resp403 = _make_response(403, b'{"message": "denied"}', "Forbidden", url="https://internal.host:6060/appmesh/apps/a")
         with mock.patch.object(client.session, "delete", return_value=resp403):
             with self.assertRaises(AppMeshAuthError) as ctx:
                 client.delete_app("a")
@@ -59,7 +59,7 @@ class TestDeleteAppAndCancelTask(unittest.TestCase):
         self.assertIn("denied", str(ctx.exception))
         self.assertNotIn("internal.host", str(ctx.exception))
 
-        resp500 = _make_response(500, b'"upstream down"', "Internal Server Error", url="https://internal.host:6060/appmesh/app/a")
+        resp500 = _make_response(500, b'"upstream down"', "Internal Server Error", url="https://internal.host:6060/appmesh/apps/a")
         with mock.patch.object(client.session, "delete", return_value=resp500):
             with self.assertRaises(AppMeshRequestError) as ctx:
                 client.delete_app("a")

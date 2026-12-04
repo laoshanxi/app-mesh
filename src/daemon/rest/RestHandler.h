@@ -76,6 +76,8 @@ protected:
 	void apiAppsView(const std::shared_ptr<HttpRequest> &message);
 
 	std::shared_ptr<Application> parseAndRegRunApp(const std::shared_ptr<HttpRequest> &message, int &runTimeout);
+	// Single POST /appmesh/apps/run endpoint: ?sync=1 selects the blocking variant.
+	void apiRun(const std::shared_ptr<HttpRequest> &message);
 	void apiRunAsync(const std::shared_ptr<HttpRequest> &message);
 	void apiRunSync(const std::shared_ptr<HttpRequest> &message);
 

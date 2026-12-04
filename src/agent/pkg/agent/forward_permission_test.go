@@ -7,7 +7,7 @@ import (
 
 // TestNewForwardPrecheckRequestCarriesExemptionMarker pins the forwarding
 // precheck shape: exactly the bearer plus the X-Appmesh-Agent-Precheck marker
-// on GET /appmesh/principal/self, so the daemon exempts the probe from its
+// on GET /appmesh/principals/self, so the daemon exempts the probe from its
 // mandatory request signature instead of rejecting it with 401 in enforce
 // mode.
 func TestNewForwardPrecheckRequestCarriesExemptionMarker(t *testing.T) {
@@ -16,8 +16,8 @@ func TestNewForwardPrecheckRequestCarriesExemptionMarker(t *testing.T) {
 	if request.HTTPMethod != http.MethodGet {
 		t.Fatalf("method = %q, want GET", request.HTTPMethod)
 	}
-	if request.RequestURI != "/appmesh/principal/self" {
-		t.Fatalf("request_uri = %q, want /appmesh/principal/self", request.RequestURI)
+	if request.RequestURI != "/appmesh/principals/self" {
+		t.Fatalf("request_uri = %q, want /appmesh/principals/self", request.RequestURI)
 	}
 	if got := request.Headers[HTTPHeaderKeyAuthorization]; got != "Bearer test-forward-token" {
 		t.Fatalf("Authorization = %q, want the caller's bearer", got)

@@ -31,7 +31,8 @@ bool FileTransferHandler::onFrameReceived(const std::string &data, int clientId)
 	return false;
 }
 
-void FileTransferHandler::prepareTransfer(Response &resp, int clientId, FrameSender ackSender)
+void FileTransferHandler::prepareTransfer(Response &resp, int clientId, const std::string &requestMethod,
+										  FrameSender ackSender)
 {
 	const static char fname[] = "FileTransferHandler::prepareTransfer() ";
 
@@ -49,8 +50,9 @@ void FileTransferHandler::prepareTransfer(Response &resp, int clientId, FrameSen
 		return;
 	}
 
-	// Check for upload request
-	if (resp.http_status == web::http::status_codes::OK && resp.request_uri == REST_PATH_UPLOAD && !resp.body.empty() &&
+	// Check for upload request (POST arm of the shared file route)
+	if (resp.http_status == web::http::status_codes::OK && resp.request_uri == REST_PATH_FILES &&
+		requestMethod == web::http::methods::POST && !resp.body.empty() &&
 		resp.headers.count(HTTP_HEADER_KEY_X_Send_File_Socket))
 	{
 		// Defense-in-depth: re-validate using shared validation (RestHandler already validated)
@@ -139,9 +141,10 @@ void FileTransferHandler::prepareTransfer(Response &resp, int clientId, FrameSen
 		LOG_INF << fname << "Upload file transfer initiated | ClientID=" << clientId << " | FilePath=" << fileName;
 	}
 
-	// Check for download request
-	else if (resp.http_status == web::http::status_codes::OK && resp.request_uri == REST_PATH_DOWNLOAD &&
-			 !resp.body.empty() && resp.headers.count(HTTP_HEADER_KEY_X_Recv_File_Socket))
+	// Check for download request (GET arm of the shared file route)
+	else if (resp.http_status == web::http::status_codes::OK && resp.request_uri == REST_PATH_FILES &&
+			 requestMethod == web::http::methods::GET && !resp.body.empty() &&
+			 resp.headers.count(HTTP_HEADER_KEY_X_Recv_File_Socket))
 	{
 		const auto fileName = Utility::decode64(resp.headers.find(HTTP_HEADER_KEY_X_Recv_File_Socket)->second);
 		if (!FileUploadInfo::isPathLengthValid(fileName))
@@ -246,7 +249,7 @@ void FileTransferHandler::sendUploadAck(web::http::status_code status, const std
 
 	Response ack;
 	ack.uuid = uuid;
-	ack.request_uri = REST_PATH_UPLOAD;
+	ack.request_uri = REST_PATH_FILES;
 	ack.http_status = status;
 	ack.body_msg_type = web::http::mime_types::application_json;
 	ack.headers[web::http::header_names::content_type] = web::http::mime_types::application_json;

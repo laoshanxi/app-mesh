@@ -31,7 +31,7 @@ Sandbox:
 | `Sandbox.Enable` | `false` | Master switch. The value must be a boolean. `false` sets every application to mode `off`. |
 | `Sandbox.Mode` | `off` | Node default mode for applications whose owner sets no mode: `off`, `write`, or `strict`. An unknown value keeps the previous mode and logs a warning. |
 
-Principal level in `authorization.yaml` or through `POST /appmesh/principal/{principal_id}`:
+Principal level in `authorization.yaml` or through `PATCH /appmesh/principals/{principal_id}`:
 
 ```yaml
 sandbox:

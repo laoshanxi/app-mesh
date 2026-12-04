@@ -101,7 +101,7 @@ Workflow
 | Ambiguous term | In App Mesh core | In the workflow layer |
 | --- | --- | --- |
 | Task | Request-response message API into a running application | Not used; say "step" or "message step" |
-| Run | `POST /appmesh/app/run` executes an application | `appm workflow run` creates a workflow run; each step internally creates an application run |
+| Run | `POST /appmesh/apps/run` executes an application | `appm workflow run` creates a workflow run; each step internally creates an application run |
 | Owner | The immutable Principal that owns an application | The resource owner who registered the workflow; the actor of a run is tracked separately |
 
 ## Step Types

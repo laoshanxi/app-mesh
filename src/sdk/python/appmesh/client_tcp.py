@@ -171,10 +171,10 @@ class AppMeshClientTCP(TransportClientMixin, AppMeshClient):
         try:
             if ephemeral is not None:
                 resp = self._request_on_transport(
-                    AppMeshClient._Method.GET, path="/appmesh/file/download", header=header, transport=ephemeral
+                    AppMeshClient._Method.GET, path="/appmesh/files", header=header, transport=ephemeral
                 )
             else:
-                resp = self._request_http(AppMeshClient._Method.GET, path="/appmesh/file/download", header=header)
+                resp = self._request_http(AppMeshClient._Method.GET, path="/appmesh/files", header=header)
 
             if self._HTTP_HEADER_KEY_X_RECV_FILE_SOCKET not in resp.headers:
                 raise ValueError(
@@ -232,10 +232,10 @@ class AppMeshClientTCP(TransportClientMixin, AppMeshClient):
         try:
             if ephemeral is not None:
                 resp = self._request_on_transport(
-                    AppMeshClient._Method.POST, path="/appmesh/file/upload", header=header, transport=ephemeral
+                    AppMeshClient._Method.POST, path="/appmesh/files", header=header, transport=ephemeral
                 )
             else:
-                resp = self._request_http(AppMeshClient._Method.POST, path="/appmesh/file/upload", header=header)
+                resp = self._request_http(AppMeshClient._Method.POST, path="/appmesh/files", header=header)
 
             if self._HTTP_HEADER_KEY_X_SEND_FILE_SOCKET not in resp.headers:
                 raise ValueError(

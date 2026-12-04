@@ -185,7 +185,7 @@ namespace
 		if (!Configuration::instance()->corsAllowsOrigin(origin))
 			return;
 		resp->addHeader(web::http::header_names::access_control_allow_origin, origin);
-		resp->addHeader(web::http::header_names::access_control_allow_methods, "GET, POST, PUT, DELETE, OPTIONS");
+		resp->addHeader(web::http::header_names::access_control_allow_methods, "GET, POST, PUT, PATCH, DELETE, OPTIONS");
 		resp->addHeader(web::http::header_names::access_control_allow_headers, "Authorization, Content-Type, X-File-Path");
 		resp->addHeader(web::http::header_names::vary, "Origin");
 	}
@@ -263,7 +263,7 @@ namespace
 	std::string appNameFromStreamPath(const std::string &path, const std::string &suffix)
 	{
 		const auto decoded = Utility::decodeURIComponent(path);
-		constexpr auto prefix = "/appmesh/app/";
+		constexpr auto prefix = "/appmesh/apps/";
 		if (decoded.size() <= strlen(prefix) + suffix.size() || decoded.compare(0, strlen(prefix), prefix) != 0)
 			return {};
 		const auto name = decoded.substr(strlen(prefix), decoded.size() - strlen(prefix) - suffix.size());
@@ -580,23 +580,25 @@ void DrogonAdaptor::setupRoutes()
 					m_useTLS ? dgn::tlsHardeningConf(m_caFile) : std::vector<std::pair<std::string, std::string>>{});
 
 	// Streaming file endpoints (exact routes take precedence over the regex
-	// catch-all below). The canonical routes are HTTP-native for plain-HTTP
-	// clients; the /ws routes are the WSS client's data side channel. TCP and
-	// WSS-control transports never reach this HTTP layer.
-	app.registerHandler("/appmesh/file/download",
+	// catch-all below). One canonical path addressed by the X-File-Path header;
+	// the method selects the operation (GET download, POST upload, DELETE
+	// delete). The /ws alias is the WSS client's data side channel, where only
+	// GET (download) and POST (upload) exist. TCP and WSS-control transports
+	// never reach this HTTP layer.
+	app.registerHandler("/appmesh/files",
 						[this](const drogon::HttpRequestPtr &req, drogon::AdviceCallback &&callback)
 						{ handleDownload(req, std::move(callback)); }, {drogon::Get});
 	app.registerHandler(
-		"/appmesh/file/upload",
+		"/appmesh/files",
 		[this](const drogon::HttpRequestPtr &req, drogon::RequestStreamPtr &&stream, drogon::AdviceCallback &&callback)
 		{ handleUpload(req, std::move(stream), std::move(callback)); }, {drogon::Post});
-	app.registerHandler("/appmesh/file/delete", [this](const drogon::HttpRequestPtr &req, drogon::AdviceCallback &&callback)
+	app.registerHandler("/appmesh/files", [this](const drogon::HttpRequestPtr &req, drogon::AdviceCallback &&callback)
 						{ handleFileDelete(req, std::move(callback)); }, {drogon::Delete});
-	app.registerHandler("/appmesh/file/download/ws",
+	app.registerHandler("/appmesh/files/ws",
 						[this](const drogon::HttpRequestPtr &req, drogon::AdviceCallback &&callback)
 						{ handleDownload(req, std::move(callback)); }, {drogon::Get});
 	app.registerHandler(
-		"/appmesh/file/upload/ws",
+		"/appmesh/files/ws",
 		[this](const drogon::HttpRequestPtr &req, drogon::RequestStreamPtr &&stream, drogon::AdviceCallback &&callback)
 		{ handleUpload(req, std::move(stream), std::move(callback)); }, {drogon::Post});
 	// Browser preflight for the file routes: answered here (204) because the
@@ -608,8 +610,7 @@ void DrogonAdaptor::setupRoutes()
 		addCors(resp, req->getHeader(web::http::header_names::origin));
 		callback(resp);
 	};
-	for (const char *path : {"/appmesh/file/download", "/appmesh/file/upload", "/appmesh/file/delete",
-							 "/appmesh/file/download/ws", "/appmesh/file/upload/ws"})
+	for (const char *path : {"/appmesh/files", "/appmesh/files/ws"})
 	{
 		app.registerHandler(path, corsPreflight, {drogon::Options});
 	}
@@ -623,21 +624,17 @@ void DrogonAdaptor::setupRoutes()
 		addCors(resp, req->getHeader(web::http::header_names::origin));
 		callback(resp);
 	};
-	app.registerHandler("/appmesh/file/download", routeNotFound, {drogon::Post, drogon::Put, drogon::Delete, drogon::Patch});
-	app.registerHandler("/appmesh/file/upload", routeNotFound, {drogon::Get, drogon::Put, drogon::Delete, drogon::Patch});
-	app.registerHandler("/appmesh/file/delete", routeNotFound, {drogon::Get, drogon::Post, drogon::Put, drogon::Patch});
-	app.registerHandler("/appmesh/file/download/ws", routeNotFound,
-						{drogon::Post, drogon::Put, drogon::Delete, drogon::Patch});
-	app.registerHandler("/appmesh/file/upload/ws", routeNotFound, {drogon::Get, drogon::Put, drogon::Delete, drogon::Patch});
+	app.registerHandler("/appmesh/files", routeNotFound, {drogon::Put, drogon::Patch});
+	app.registerHandler("/appmesh/files/ws", routeNotFound, {drogon::Put, drogon::Delete, drogon::Patch});
 
 	// Streaming (SSE) endpoints on the plain HTTP listener: token-level output
 	// follow (served here end to end) and the task stream, which opens the
 	// chunked response then rides the worker pipeline under the same path.
-	app.registerHandlerViaRegex(R"(/appmesh/app/[^/]+/output/stream)",
+	app.registerHandlerViaRegex(R"(/appmesh/apps/[^/]+/output/stream)",
 								[this](const drogon::HttpRequestPtr &req, drogon::AdviceCallback &&callback)
 								{ handleOutputStream(req, std::move(callback)); }, {drogon::Get});
 	app.registerHandlerViaRegex(
-		R"(/appmesh/app/[^/]+/task/stream)",
+		R"(/appmesh/apps/[^/]+/task/stream)",
 		[this](const drogon::HttpRequestPtr &req, drogon::RequestStreamPtr &&stream, drogon::AdviceCallback &&callback)
 		{ handleTaskStream(req, std::move(stream), std::move(callback)); }, {drogon::Post});
 	// Preflights for the regex stream routes fall through to the catch-all
@@ -652,7 +649,7 @@ void DrogonAdaptor::setupRoutes()
 			std::from_chars(declaredLength.data(), declaredLength.data() + declaredLength.size(), declaredBytes);
 			// Only the upload POSTs stream to disk; every other route is capped.
 			const bool isUpload = req->method() == drogon::Post &&
-								  (req->path() == "/appmesh/file/upload" || req->path() == "/appmesh/file/upload/ws");
+								  (req->path() == "/appmesh/files" || req->path() == "/appmesh/files/ws");
 			if (isUpload || declaredBytes <= MAX_HTTP_BODY_SIZE)
 			{
 				std::move(chainCallback)();
@@ -784,7 +781,8 @@ void DrogonAdaptor::handleWorkerRequest(const drogon::HttpRequestPtr &req, drogo
 										std::map<std::string, std::string> extraHeaders)
 {
 	const auto method = upperMethod(req);
-	if (method != "GET" && method != "POST" && method != "PUT" && method != "DELETE" && method != "OPTIONS")
+	if (method != "GET" && method != "POST" && method != "PUT" && method != "PATCH" && method != "DELETE" &&
+		method != "OPTIONS")
 	{
 		auto resp = drogon::HttpResponse::newHttpResponse();
 		resp->setStatusCode(drogon::k404NotFound);
@@ -861,7 +859,7 @@ void DrogonAdaptor::handleDownload(const drogon::HttpRequestPtr &req, drogon::Ad
 	// /ws route), so this node never serves the file itself.
 	if (!req->getHeader(HTTP_HEADER_KEY_Forwarding_Host).empty())
 	{
-		handleWorkerRequest(req, nullptr, std::move(callback), "/appmesh/file/download");
+		handleWorkerRequest(req, nullptr, std::move(callback), "/appmesh/files");
 		return;
 	}
 
@@ -965,7 +963,7 @@ void DrogonAdaptor::handleUpload(const drogon::HttpRequestPtr &req, drogon::Requ
 	// /ws route), so this node never buffers the body to disk.
 	if (!req->getHeader(HTTP_HEADER_KEY_Forwarding_Host).empty())
 	{
-		handleWorkerRequest(req, std::move(stream), std::move(callback), "/appmesh/file/upload");
+		handleWorkerRequest(req, std::move(stream), std::move(callback), "/appmesh/files");
 		return;
 	}
 
@@ -1136,7 +1134,7 @@ void DrogonAdaptor::handleFileDelete(const drogon::HttpRequestPtr &req, drogon::
 	// worker pipeline under the canonical path.
 	if (!req->getHeader(HTTP_HEADER_KEY_Forwarding_Host).empty())
 	{
-		handleWorkerRequest(req, nullptr, std::move(callback), "/appmesh/file/delete");
+		handleWorkerRequest(req, nullptr, std::move(callback), "/appmesh/files");
 		return;
 	}
 

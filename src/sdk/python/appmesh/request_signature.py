@@ -10,7 +10,7 @@ mirrors the daemon's ``src/daemon/security/RequestSignature.cpp`` byte-for-byte:
                    + sha256hex(body) + "\\n" + timestamp + "\\n" + nonce
 
 - path: the request path without the query, exactly as sent (not percent-decoded).
-  The WSS data-channel file routes sign the route WITHOUT the trailing "/ws"
+  The WSS data-channel file route signs the route WITHOUT the trailing "/ws"
   (the suffix selects the transfer channel, not the signed resource — the
   daemon's ``RequestHardening::canonicalFileRoute``)
 - sortedQuery: decoded ``key=value`` pairs joined with '&', sorted by key then
@@ -54,23 +54,21 @@ HEADER_SIGNATURE = "X-Signature"
 # Streamed file endpoints: their body crosses the wire as a stream (or a socket
 # side channel), so they sign the empty-string body hash instead of the file
 # content. Documented exemption; same list the daemon enforces hardening on.
+# Download (GET), upload (POST), and delete (DELETE) share the single
+# "/appmesh/files" route; the "/ws" data-channel variant canonicalizes to it.
 FILE_ENDPOINT_EMPTY_HASH_PATHS = frozenset(
     {
-        "/appmesh/file/upload",
-        "/appmesh/file/download",
-        "/appmesh/file/delete",
-        "/appmesh/file/upload/ws",
-        "/appmesh/file/download/ws",
+        "/appmesh/files",
+        "/appmesh/files/ws",
     }
 )
 
-# The WSS HTTPS data-channel routes carry a "/ws" suffix that selects the
+# The WSS HTTPS data-channel route carries a "/ws" suffix that selects the
 # transfer channel, not the signed resource: the daemon's
-# RequestHardening::canonicalFileRoute signs these routes without the trailing
+# RequestHardening::canonicalFileRoute signs it without the trailing
 # "/ws" (docs/source/security/Security.md, "Request replay protection and signatures").
 FILE_ENDPOINT_WS_SIGNING_PATHS = {
-    "/appmesh/file/upload/ws": "/appmesh/file/upload",
-    "/appmesh/file/download/ws": "/appmesh/file/download",
+    "/appmesh/files/ws": "/appmesh/files",
 }
 
 # Lowercase hex SHA-256 of the empty string (no-body / streamed-body hash).
@@ -100,7 +98,7 @@ def canonical_query(query: Optional[Mapping[str, str]]) -> str:
 def canonical_signing_path(path: str) -> str:
     """Return the path the daemon signs for ``path``.
 
-    The trailing "/ws" of the WSS HTTPS data-channel file routes selects the
+    The trailing "/ws" of the WSS HTTPS data-channel file route selects the
     transfer channel, not the signed resource, so the canonical signing path
     drops it — the exact rule of the daemon's
     ``RequestHardening::canonicalFileRoute``. Every other path passes through
@@ -164,7 +162,7 @@ def signed_headers(
             client-only GET_STREAM/POST_STREAM pseudo-methods are mapped).
         path: request path without the query, exactly as sent (still
             percent-encoded; never decoded here). The WSS data-channel file
-            routes ("/appmesh/file/{upload,download}/ws") are signed under the
+            route ("/appmesh/files/ws") is signed under the
             route without the trailing "/ws" (daemon canonicalFileRoute).
         query: decoded query parameter values.
         body: raw body bytes; ``None`` and the streamed file endpoints

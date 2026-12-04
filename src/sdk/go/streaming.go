@@ -335,7 +335,7 @@ func (r *AppMeshClient) FollowOutputContext(ctx context.Context, appName string,
 		q.Set("process_uuid", processUuid)
 	}
 	return r.openSseStream(ctx, "follow output", http.MethodGet,
-		fmt.Sprintf("/appmesh/app/%s/output/stream", appName), q, nil, false)
+		fmt.Sprintf("/appmesh/apps/%s/output/stream", appName), q, nil, false)
 }
 
 // RunTaskStream is the streaming RunTask: the worker's partials (SendTaskPartial)
@@ -357,7 +357,7 @@ func (r *AppMeshClient) RunTaskStreamContext(ctx context.Context, appName string
 	q := url.Values{}
 	q.Set("timeout", strconv.Itoa(timeout))
 	return r.openSseStream(ctx, "run task stream", http.MethodPost,
-		fmt.Sprintf("/appmesh/app/%s/task/stream", appName), q, []byte(payload), true)
+		fmt.Sprintf("/appmesh/apps/%s/task/stream", appName), q, []byte(payload), true)
 }
 
 // StreamRun runs a one-shot app and streams its stdout as it is produced
@@ -414,7 +414,7 @@ func (r *AppMeshClient) SendInputContext(ctx context.Context, appName string, da
 		queries = url.Values{}
 		queries.Set("process_uuid", processUuid)
 	}
-	code, raw, _, err := r.req.SendContext(ctx, http.MethodPost, fmt.Sprintf("/appmesh/app/%s/input", appName),
+	code, raw, _, err := r.req.SendContext(ctx, http.MethodPost, fmt.Sprintf("/appmesh/apps/%s/input", appName),
 		queries, headers, bytes.NewReader(data))
 	if err != nil {
 		return 0, fmt.Errorf("send input request failed: %w", err)

@@ -11,9 +11,9 @@ reverse proxy passes them with response buffering off:
 
 | Primitive | Route | Purpose |
 |---|---|---|
-| Output stream | `GET /appmesh/app/{name}/output/stream` | Server-sent stdout follow (replay + live) |
-| Streaming task RPC | `POST /appmesh/app/{name}/task/stream` | Worker partials + final result over one call |
-| stdin injection | `POST /appmesh/app/{name}/input` | Drive a running process turn by turn |
+| Output stream | `GET /appmesh/apps/{name}/output/stream` | Server-sent stdout follow (replay + live) |
+| Streaming task RPC | `POST /appmesh/apps/{name}/task/stream` | Worker partials + final result over one call |
+| stdin injection | `POST /appmesh/apps/{name}/input` | Drive a running process turn by turn |
 
 The SSE routes are native to the engine's HTTPS listener (default 6063)
 and the agent REST listener (6060) relays them for local requests and
@@ -55,7 +55,7 @@ peer connection that closed without delivering a terminal `end` event.
 ## Output stream
 
 ```
-GET /appmesh/app/{name}/output/stream?stdout_position=0&process_uuid=&follow=true&timeout=3600
+GET /appmesh/apps/{name}/output/stream?stdout_position=0&process_uuid=&follow=true&timeout=3600
 ```
 
 - `stdout_position`: byte cursor to start from; `0` replays from the beginning.
@@ -70,7 +70,7 @@ the live frames.
 
 ```
 $ curl -N -H "Authorization: Bearer $TOKEN" \
-    "https://127.0.0.1:6063/appmesh/app/inference/output/stream?follow=true"
+    "https://127.0.0.1:6063/appmesh/apps/inference/output/stream?follow=true"
 event: stdout
 data: {"position":0,"output":"token1 token2 "}
 
@@ -86,8 +86,8 @@ Permission: `app-output-view` plus read access to the application.
 ## Streaming task RPC
 
 ```
-POST /appmesh/app/{name}/task/stream?timeout=300
-<body: the task payload, same contract as POST /appmesh/app/{name}/task>
+POST /appmesh/apps/{name}/task/stream?timeout=300
+<body: the task payload, same contract as POST /appmesh/apps/{name}/task>
 ```
 
 The call parks like a normal task RPC. A worker (see the Worker API below)
@@ -125,7 +125,7 @@ worker.send_task_result(...)         # -> SSE "final" event
 ## stdin injection
 
 ```
-POST /appmesh/app/{name}/input
+POST /appmesh/apps/{name}/input
 Content-Type: application/octet-stream
 X-Input-Close: true          (optional: close the pipe after this write)
 
@@ -208,7 +208,7 @@ wait/subscribe APIs for now.
 - Browser `EventSource` cannot set an `Authorization` header; use `fetch`
   with a ReadableStream reader for bearer-authenticated streams.
 - An SSE replay covers the current run only; rotated stdout files keep
-  their `GET /appmesh/app/{name}/output?stdout_index=N` interface.
+  their `GET /appmesh/apps/{name}/output?stdout_index=N` interface.
 - Request-signature hardening covers the streamed endpoints with the
   empty-body hash exemption, like the streamed file endpoints.
 - Engine and SDK versions are independent. The engine build tag is

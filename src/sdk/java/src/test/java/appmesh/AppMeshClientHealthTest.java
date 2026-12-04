@@ -34,11 +34,11 @@ public class AppMeshClientHealthTest {
     @BeforeEach
     public void setup() throws IOException {
         server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
-        server.createContext("/appmesh/app/healthy/health", ex -> respond(ex, 200, "text/plain", "0"));
-        server.createContext("/appmesh/app/sick/health", ex -> respond(ex, 200, "text/plain", " 1 "));
-        server.createContext("/appmesh/app/denied/health",
+        server.createContext("/appmesh/apps/healthy/health", ex -> respond(ex, 200, "text/plain", "0"));
+        server.createContext("/appmesh/apps/sick/health", ex -> respond(ex, 200, "text/plain", " 1 "));
+        server.createContext("/appmesh/apps/denied/health",
                 ex -> respond(ex, 401, "application/json", "{\"message\": \"Unauthorized\"}"));
-        server.createContext("/appmesh/app/ping", ex -> {
+        server.createContext("/appmesh/apps/ping", ex -> {
             lastRequestContentType.set(ex.getRequestHeaders().getFirst("Content-Type"));
             respond(ex, 200, "application/json", "{}");
         });

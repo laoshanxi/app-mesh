@@ -50,7 +50,7 @@ func serveThroughCORS(t *testing.T, config CORSConfig, request *http.Request) *h
 // ever sent, whatever the Origin.
 func TestCorsDefaultAllowlistSendsNoHeaders(t *testing.T) {
 	for _, origin := range []string{"", "https://ui.example.com", "https://evil.example"} {
-		request := httptest.NewRequest(http.MethodGet, "/appmesh/app", nil)
+		request := httptest.NewRequest(http.MethodGet, "/appmesh/apps", nil)
 		if origin != "" {
 			request.Header.Set("Origin", origin)
 		}
@@ -65,7 +65,7 @@ func TestCorsDefaultAllowlistSendsNoHeaders(t *testing.T) {
 // A request without an Origin header is not a CORS request: no Allow-* header,
 // no preflight answer, the routed handler runs.
 func TestCorsNoOriginRequestGetsNoHeaders(t *testing.T) {
-	request := httptest.NewRequest(http.MethodGet, "/appmesh/app", nil)
+	request := httptest.NewRequest(http.MethodGet, "/appmesh/apps", nil)
 	recorder := serveThroughCORS(t, corsTestConfig(), request)
 	if recorder.Code != http.StatusOK {
 		t.Fatalf("expected 200 from the next handler, got %d", recorder.Code)
@@ -73,7 +73,7 @@ func TestCorsNoOriginRequestGetsNoHeaders(t *testing.T) {
 	assertNoCORSHeaders(t, recorder)
 
 	// Even OPTIONS without Origin is not a preflight.
-	request = httptest.NewRequest(http.MethodOptions, "/appmesh/app", nil)
+	request = httptest.NewRequest(http.MethodOptions, "/appmesh/apps", nil)
 	recorder = serveThroughCORS(t, corsTestConfig(), request)
 	if recorder.Code != http.StatusOK {
 		t.Fatalf("expected OPTIONS to reach the next handler, got %d", recorder.Code)
@@ -83,7 +83,7 @@ func TestCorsNoOriginRequestGetsNoHeaders(t *testing.T) {
 
 // An Origin outside the allowlist is never echoed and gets no CORS headers.
 func TestCorsUnlistedOriginGetsNoHeaders(t *testing.T) {
-	request := httptest.NewRequest(http.MethodGet, "/appmesh/app", nil)
+	request := httptest.NewRequest(http.MethodGet, "/appmesh/apps", nil)
 	request.Header.Set("Origin", "https://evil.example")
 	recorder := serveThroughCORS(t, corsTestConfig(), request)
 	if recorder.Code != http.StatusOK {
@@ -97,7 +97,7 @@ func TestCorsUnlistedOriginGetsNoHeaders(t *testing.T) {
 func TestCorsWildcardEntryNeverMatches(t *testing.T) {
 	config := corsTestConfig()
 	config.AllowedOrigins = []string{"*"}
-	request := httptest.NewRequest(http.MethodGet, "/appmesh/app", nil)
+	request := httptest.NewRequest(http.MethodGet, "/appmesh/apps", nil)
 	request.Header.Set("Origin", "https://anything.example")
 	recorder := serveThroughCORS(t, config, request)
 	if recorder.Code != http.StatusOK {
@@ -109,7 +109,7 @@ func TestCorsWildcardEntryNeverMatches(t *testing.T) {
 // A simple (actual) request with a listed Origin is answered by echoing that
 // origin only; Allow-Methods/Allow-Headers/Max-Age are preflight-only headers.
 func TestCorsListedOriginEchoedOnSimpleRequest(t *testing.T) {
-	request := httptest.NewRequest(http.MethodGet, "/appmesh/app", nil)
+	request := httptest.NewRequest(http.MethodGet, "/appmesh/apps", nil)
 	request.Header.Set("Origin", "https://ui.example.com")
 	recorder := serveThroughCORS(t, corsTestConfig(), request)
 	if recorder.Code != http.StatusOK {
@@ -135,7 +135,7 @@ func TestCorsListedOriginEchoedOnSimpleRequest(t *testing.T) {
 // A preflight (OPTIONS + Access-Control-Request-Method) from a listed origin
 // is answered 204 with the preflight headers.
 func TestCorsPreflightFromListedOrigin(t *testing.T) {
-	request := httptest.NewRequest(http.MethodOptions, "/appmesh/app", nil)
+	request := httptest.NewRequest(http.MethodOptions, "/appmesh/apps", nil)
 	request.Header.Set("Origin", "https://ui.example.com")
 	request.Header.Set("Access-Control-Request-Method", http.MethodPost)
 	request.Header.Set("Access-Control-Request-Headers", "authorization")
@@ -166,7 +166,7 @@ func TestCorsPreflightFromListedOrigin(t *testing.T) {
 // A preflight from an unlisted origin is not answered: no CORS header, no 204,
 // the request falls through to the routed handler.
 func TestCorsPreflightFromUnlistedOriginNotAnswered(t *testing.T) {
-	request := httptest.NewRequest(http.MethodOptions, "/appmesh/app", nil)
+	request := httptest.NewRequest(http.MethodOptions, "/appmesh/apps", nil)
 	request.Header.Set("Origin", "https://evil.example")
 	request.Header.Set("Access-Control-Request-Method", http.MethodPost)
 	recorder := serveThroughCORS(t, corsTestConfig(), request)
@@ -182,7 +182,7 @@ func TestCorsDisabledPassesThrough(t *testing.T) {
 	EnableGlobalCORS(false)
 	defer EnableGlobalCORS(true)
 
-	request := httptest.NewRequest(http.MethodOptions, "/appmesh/app", nil)
+	request := httptest.NewRequest(http.MethodOptions, "/appmesh/apps", nil)
 	request.Header.Set("Origin", "https://ui.example.com")
 	request.Header.Set("Access-Control-Request-Method", http.MethodPost)
 	recorder := serveThroughCORS(t, corsTestConfig(), request)

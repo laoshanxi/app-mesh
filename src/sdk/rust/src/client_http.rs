@@ -733,7 +733,7 @@ impl AppMeshClient {
 impl AppMeshClient {
     /// Returns the principal the current token authenticates as.
     pub async fn get_current_principal(&self) -> Result<Value> {
-        let resp = self.send(Method::GET, "/appmesh/principal/self", None, None, None, true).await?;
+        let resp = self.send(Method::GET, "/appmesh/principals/self", None, None, None, true).await?;
         resp.json()
     }
 
@@ -747,8 +747,8 @@ impl AppMeshClient {
     pub async fn update_principal(&self, principal_id: &str, policy: Value) -> Result<()> {
         let body_bytes = serde_json::to_vec(&policy)?;
         self.send(
-            Method::POST,
-            &format!("/appmesh/principal/{}", encode_path_segment(principal_id)),
+            Method::PATCH,
+            &format!("/appmesh/principals/{}", encode_path_segment(principal_id)),
             Some(&body_bytes),
             Some(hmap! {HTTP_HEADER_CONTENT_TYPE => "application/json"}),
             None,
@@ -762,7 +762,7 @@ impl AppMeshClient {
     pub async fn delete_principal(&self, principal_id: &str) -> Result<()> {
         self.send(
             Method::DELETE,
-            &format!("/appmesh/principal/{}", encode_path_segment(principal_id)),
+            &format!("/appmesh/principals/{}", encode_path_segment(principal_id)),
             None,
             None,
             None,
@@ -774,7 +774,7 @@ impl AppMeshClient {
 
     /// Returns the permissions granted to a principal.
     pub async fn get_principal_permissions(&self) -> Result<Vec<String>> {
-        let resp = self.send(Method::GET, "/appmesh/principal/self/permissions", None, None, None, true).await?;
+        let resp = self.send(Method::GET, "/appmesh/principals/self/permissions", None, None, None, true).await?;
         json_string_array(&resp.json()?)
     }
 
@@ -804,8 +804,8 @@ impl AppMeshClient {
     pub async fn update_role(&self, role: &str, permissions: Vec<String>) -> Result<()> {
         let body_bytes = serde_json::to_vec(&permissions)?;
         self.send(
-            Method::POST,
-            &format!("/appmesh/role/{}", encode_path_segment(role)),
+            Method::PUT,
+            &format!("/appmesh/roles/{}", encode_path_segment(role)),
             Some(&body_bytes),
             Some(hmap! {HTTP_HEADER_CONTENT_TYPE => "application/json"}),
             None,
@@ -817,7 +817,7 @@ impl AppMeshClient {
 
     /// Deletes a role.
     pub async fn delete_role(&self, role: &str) -> Result<()> {
-        self.send(Method::DELETE, &format!("/appmesh/role/{}", encode_path_segment(role)), None, None, None, true).await?;
+        self.send(Method::DELETE, &format!("/appmesh/roles/{}", encode_path_segment(role)), None, None, None, true).await?;
         Ok(())
     }
 }
@@ -870,7 +870,7 @@ pub(crate) fn encode_file_path(path: &str) -> String {
 impl AppMeshClient {
     /// List all applications.
     pub async fn list_apps(&self) -> Result<Vec<Application>> {
-        let resp = self.send(Method::GET, "/appmesh/applications", None, None, None, true).await?;
+        let resp = self.send(Method::GET, "/appmesh/apps", None, None, None, true).await?;
         let apps: Vec<Application> = resp.json()?;
         Ok(apps)
     }
@@ -878,7 +878,7 @@ impl AppMeshClient {
     /// Get a single application by name.
     pub async fn get_app(&self, name: &str) -> Result<Application> {
         let resp =
-            self.send(Method::GET, &format!("/appmesh/app/{}", encode_path_segment(name)), None, None, None, true).await?;
+            self.send(Method::GET, &format!("/appmesh/apps/{}", encode_path_segment(name)), None, None, None, true).await?;
         resp.json()
     }
 
@@ -913,7 +913,7 @@ impl AppMeshClient {
         }
 
         let resp = self
-            .send(Method::GET, &format!("/appmesh/app/{}/output", encode_path_segment(name)), None, None, Some(query), false)
+            .send(Method::GET, &format!("/appmesh/apps/{}/output", encode_path_segment(name)), None, None, Some(query), false)
             .await?;
 
         // Now we can read headers *and* body without cloning, thanks to &self on ResponseExt
@@ -933,7 +933,7 @@ impl AppMeshClient {
     /// Check application health (returns `true` if healthy).
     pub async fn check_app_health(&self, name: &str) -> Result<bool> {
         let resp = self
-            .send(Method::GET, &format!("/appmesh/app/{}/health", encode_path_segment(name)), None, None, None, true)
+            .send(Method::GET, &format!("/appmesh/apps/{}/health", encode_path_segment(name)), None, None, None, true)
             .await?;
         let text = resp.text()?;
         Ok(text.trim() == "0")
@@ -988,7 +988,7 @@ impl AppMeshClient {
         let resp = self
             .send(
                 Method::PUT,
-                &format!("/appmesh/app/{}", encode_path_segment(name)),
+                &format!("/appmesh/apps/{}", encode_path_segment(name)),
                 Some(&body_bytes),
                 Some(hmap! {HTTP_HEADER_CONTENT_TYPE => "application/json"}),
                 query,
@@ -1013,7 +1013,7 @@ impl AppMeshClient {
         let resp = self
             .send(
                 Method::PUT,
-                &format!("/appmesh/app/{}", encode_path_segment(name)),
+                &format!("/appmesh/apps/{}", encode_path_segment(name)),
                 Some(&body_bytes),
                 Some(hmap! {HTTP_HEADER_CONTENT_TYPE => "application/json"}),
                 None,
@@ -1045,9 +1045,9 @@ impl AppMeshClient {
             });
         }
         let path = if !app_name.is_empty() && app_name != "*" {
-            format!("/appmesh/app/{}/subscribe", encode_path_segment(app_name))
+            format!("/appmesh/apps/{}/subscribe", encode_path_segment(app_name))
         } else {
-            "/appmesh/subscribe".to_string()
+            "/appmesh/apps/subscribe".to_string()
         };
         let query = events.map(|e| {
             let mut q = HashMap::new();
@@ -1084,7 +1084,7 @@ impl AppMeshClient {
     pub async fn unsubscribe(&self, subscription_id: &str) -> Result<bool> {
         let mut query = HashMap::new();
         query.insert("subscription_id".to_string(), subscription_id.to_string());
-        let resp = self.send(Method::DELETE, "/appmesh/subscribe", None, None, Some(query), false).await?;
+        let resp = self.send(Method::DELETE, "/appmesh/apps/subscribe", None, None, Some(query), false).await?;
         match resp.status() {
             StatusCode::OK => {
                 if let Some(demuxer) = self.req.get_demuxer() {
@@ -1105,7 +1105,7 @@ impl AppMeshClient {
     /// Deletes an application; returns `false` when it did not exist.
     pub async fn delete_app(&self, name: &str) -> Result<bool> {
         let resp = self
-            .send(Method::DELETE, &format!("/appmesh/app/{}", encode_path_segment(name)), None, None, None, false)
+            .send(Method::DELETE, &format!("/appmesh/apps/{}", encode_path_segment(name)), None, None, None, false)
             .await?;
         match resp.status() {
             StatusCode::OK => Ok(true),
@@ -1119,14 +1119,14 @@ impl AppMeshClient {
 
     /// Enables scheduling of an application.
     pub async fn enable_app(&self, name: &str) -> Result<()> {
-        self.send(Method::POST, &format!("/appmesh/app/{}/enable", encode_path_segment(name)), None, None, None, true)
+        self.send(Method::POST, &format!("/appmesh/apps/{}/enable", encode_path_segment(name)), None, None, None, true)
             .await?;
         Ok(())
     }
 
     /// Disables scheduling of an application; current runs are stopped by the server.
     pub async fn disable_app(&self, name: &str) -> Result<()> {
-        self.send(Method::POST, &format!("/appmesh/app/{}/disable", encode_path_segment(name)), None, None, None, true)
+        self.send(Method::POST, &format!("/appmesh/apps/{}/disable", encode_path_segment(name)), None, None, None, true)
             .await?;
         Ok(())
     }
@@ -1158,7 +1158,10 @@ impl AppMeshClient {
         lifecycle: i32,
         max_output_bytes: Option<u64>,
     ) -> Result<(Option<i32>, String)> {
+        // The blocking variant of the merged run route: `sync=1` makes the
+        // daemon answer only once the process exited.
         let query = hmap! {
+            HTTP_QUERY_KEY_SYNC => "1",
             HTTP_QUERY_KEY_TIMEOUT => max_time,
             HTTP_QUERY_KEY_LIFECYCLE => lifecycle,
         };
@@ -1167,7 +1170,7 @@ impl AppMeshClient {
         let resp = self
             .send(
                 Method::POST,
-                "/appmesh/app/syncrun",
+                "/appmesh/apps/run",
                 Some(&body_bytes),
                 Some(hmap! {HTTP_HEADER_CONTENT_TYPE => "application/json"}),
                 Some(query),
@@ -1242,7 +1245,7 @@ impl AppMeshClient {
                 let resp = self
                     .send(
                         Method::GET,
-                        &format!("/appmesh/app/{}/output", encode_path_segment(run_name)),
+                        &format!("/appmesh/apps/{}/output", encode_path_segment(run_name)),
                         None,
                         None,
                         Some(query),
@@ -1308,7 +1311,7 @@ impl AppMeshClient {
         let resp = self
             .send(
                 Method::POST,
-                "/appmesh/app/run",
+                "/appmesh/apps/run",
                 Some(&body_bytes),
                 Some(hmap! {HTTP_HEADER_CONTENT_TYPE => "application/json"}),
                 Some(query),
@@ -1427,7 +1430,7 @@ impl AppMeshClient {
         let resp = self
             .send(
                 Method::POST,
-                &format!("/appmesh/app/{}/task", encode_path_segment(name)),
+                &format!("/appmesh/apps/{}/task", encode_path_segment(name)),
                 Some(&body_bytes),
                 // openapi types the task body as application/octet-stream; the
                 // payload is JSON bytes sent unlabeled, matching the other SDKs.
@@ -1442,7 +1445,7 @@ impl AppMeshClient {
     /// Cancel a running task.
     pub async fn cancel_task(&self, name: &str) -> Result<bool> {
         let resp = self
-            .send(Method::DELETE, &format!("/appmesh/app/{}/task", encode_path_segment(name)), None, None, None, false)
+            .send(Method::DELETE, &format!("/appmesh/apps/{}/task", encode_path_segment(name)), None, None, None, false)
             .await?;
         match resp.status() {
             StatusCode::OK => Ok(true),
@@ -1475,7 +1478,7 @@ impl AppMeshClient {
     }
 
     /// Stream an application's stdout incrementally over server-sent events
-    /// (`GET /appmesh/app/{name}/output/stream`; docs/source/Streaming.md).
+    /// (`GET /appmesh/apps/{name}/output/stream`; docs/source/Streaming.md).
     ///
     /// Replays from `stdout_position`, then (with `follow`) yields new output
     /// until process exit, app removal, or `timeout`; the server reconciles the
@@ -1493,7 +1496,7 @@ impl AppMeshClient {
         follow: bool,
         timeout: i32,
     ) -> Result<SseStream> {
-        let path = format!("/appmesh/app/{}/output/stream", encode_path_segment(app_name));
+        let path = format!("/appmesh/apps/{}/output/stream", encode_path_segment(app_name));
         let query = Self::output_stream_query(stdout_position, process_uuid, follow, timeout);
         self.prepare_bearer().await?;
         // SSE cannot ride a framed (TCP/WSS) transport; those clients use their REST side channel.
@@ -1506,7 +1509,7 @@ impl AppMeshClient {
         Ok(SseStream::new(SseKind::Output, check_sse_response(resp).await?))
     }
 
-    /// Streaming task RPC (`POST /appmesh/app/{name}/task/stream`): the
+    /// Streaming task RPC (`POST /appmesh/apps/{name}/task/stream`): the
     /// counterpart of [`Self::run_task`] for continuous-output services (LLM
     /// agents) whose worker pushes partials with `AppMeshWorker::send_task_partial`.
     ///
@@ -1514,7 +1517,7 @@ impl AppMeshClient {
     /// string `run_task` returns) is in [`SseEnd::result`] on reason "final".
     pub async fn run_task_stream(&self, app_name: &str, data: Value, timeout: i32) -> Result<SseStream> {
         let timeout = if timeout <= 0 { 300 } else { timeout };
-        let path = format!("/appmesh/app/{}/task/stream", encode_path_segment(app_name));
+        let path = format!("/appmesh/apps/{}/task/stream", encode_path_segment(app_name));
         let query = Self::task_stream_query(timeout);
         let body = task_body_bytes(data)?;
         self.prepare_bearer().await?;
@@ -1532,7 +1535,7 @@ impl AppMeshClient {
     }
 
     /// Inject bytes into the stdin of a running application
-    /// (`POST /appmesh/app/{name}/input`).
+    /// (`POST /appmesh/apps/{name}/input`).
     ///
     /// Requires `stdin: "pipe"` (the daemon holds the write end open), pairing
     /// writes with output read via [`Self::follow_output`]. `close` sends EOF
@@ -1551,7 +1554,7 @@ impl AppMeshClient {
         let resp = self
             .send(
                 Method::POST,
-                &format!("/appmesh/app/{}/input", encode_path_segment(app_name)),
+                &format!("/appmesh/apps/{}/input", encode_path_segment(app_name)),
                 Some(data),
                 Some(headers),
                 Some(query),
@@ -2004,7 +2007,7 @@ impl AppMeshClient {
         let body_bytes = serde_json::to_vec(&config)?;
         let resp = self
             .send(
-                Method::POST,
+                Method::PUT,
                 "/appmesh/config",
                 Some(&body_bytes),
                 Some(hmap! {HTTP_HEADER_CONTENT_TYPE => "application/json"}),
@@ -2041,14 +2044,14 @@ impl AppMeshClient {
     /// Adds or updates a host label.
     pub async fn add_label(&self, label: &str, value: &str) -> Result<()> {
         let query = hmap! {HTTP_QUERY_KEY_VALUE => value};
-        self.send(Method::PUT, &format!("/appmesh/label/{}", encode_path_segment(label)), None, None, Some(query), true)
+        self.send(Method::PUT, &format!("/appmesh/labels/{}", encode_path_segment(label)), None, None, Some(query), true)
             .await?;
         Ok(())
     }
 
     /// Deletes a host label.
     pub async fn delete_label(&self, label: &str) -> Result<()> {
-        self.send(Method::DELETE, &format!("/appmesh/label/{}", encode_path_segment(label)), None, None, None, true).await?;
+        self.send(Method::DELETE, &format!("/appmesh/labels/{}", encode_path_segment(label)), None, None, None, true).await?;
         Ok(())
     }
 }
@@ -2103,7 +2106,7 @@ impl AppMeshClient {
         // Plain-HTTP transport: GET answers the file bytes.
         self.prepare_bearer().await?;
         if let Some(resp) =
-            self.req.send_streaming(Method::GET, "/appmesh/file/download", None, Some(headers), None, false).await?
+            self.req.send_streaming(Method::GET, "/appmesh/files", None, Some(headers), None, false).await?
         {
             if !resp.status().is_success() {
                 let status = resp.status();
@@ -2125,7 +2128,7 @@ impl AppMeshClient {
         }
 
         // Buffered fallback for transports without HTTP streaming.
-        let resp = self.send(Method::GET, "/appmesh/file/download", None, Some(fallback_headers), None, true).await?;
+        let resp = self.send(Method::GET, "/appmesh/files", None, Some(fallback_headers), None, true).await?;
         check_download_reply(resp.headers())?;
         fs::write(local_path, resp.bytes())?;
         if preserve_permissions {
@@ -2140,7 +2143,7 @@ impl AppMeshClient {
         let remote_path = encode_file_path(remote_file);
         let headers = hmap! {HTTP_HEADER_KEY_X_FILE_PATH => remote_path.as_str()};
         self.prepare_bearer().await?;
-        self.send(Method::DELETE, "/appmesh/file/delete", None, Some(headers), None, true).await?;
+        self.send(Method::DELETE, "/appmesh/files", None, Some(headers), None, true).await?;
         Ok(())
     }
 
@@ -2188,7 +2191,7 @@ impl AppMeshClient {
             .req
             .send_streaming(
                 Method::POST,
-                "/appmesh/file/upload",
+                "/appmesh/files",
                 Some(reqwest::Body::from(file)),
                 Some(headers),
                 None,
@@ -2209,8 +2212,7 @@ impl AppMeshClient {
 
         // Buffered fallback for transports without HTTP streaming.
         let body_bytes = fs::read(local_file)?;
-        let resp =
-            self.send(Method::POST, "/appmesh/file/upload", Some(&body_bytes), Some(fallback_headers), None, true).await?;
+        let resp = self.send(Method::POST, "/appmesh/files", Some(&body_bytes), Some(fallback_headers), None, true).await?;
         check_upload_reply(resp.status(), resp.headers(), std::str::from_utf8(resp.body()).unwrap_or(""))?;
         Ok(())
     }
@@ -2410,7 +2412,7 @@ mod tests {
 
         let requester =
             HTTPRequester::new("https://127.0.0.1:6060".to_string(), None, None, None, false).expect("requester");
-        assert!(requester.signing_body_sha("/appmesh/app/example", Some(b"body")).is_none());
+        assert!(requester.signing_body_sha("/appmesh/apps/example", Some(b"body")).is_none());
 
         requester.set_request_signer(Some(RequestSigner::new("ak-http", "test-secret").expect("signer")));
         let body = br#"{"command":"echo hi"}"#;
@@ -2420,10 +2422,10 @@ mod tests {
 
         let headers = requester.build_request_headers(
             &Method::PUT,
-            "/appmesh/app/example",
+            "/appmesh/apps/example",
             None,
             Some(&query),
-            requester.signing_body_sha("/appmesh/app/example", Some(body)),
+            requester.signing_body_sha("/appmesh/apps/example", Some(body)),
         );
 
         let signer = RequestSigner::new("ak-http", "test-secret").expect("signer");
@@ -2437,7 +2439,7 @@ mod tests {
         // The attached signature must verify over the exact canonical string.
         let canonical = canonical_string(
             "PUT",
-            "/appmesh/app/example",
+            "/appmesh/apps/example",
             &canonical_query(&query),
             &crate::request_signature::sha256_hex(body),
             timestamp,
@@ -2451,10 +2453,10 @@ mod tests {
         hostile.insert(HTTP_HEADER_KEY_X_SIGNATURE.to_string(), "deadbeef".to_string());
         let headers = requester.build_request_headers(
             &Method::PUT,
-            "/appmesh/app/example",
+            "/appmesh/apps/example",
             Some(hostile),
             Some(&query),
-            requester.signing_body_sha("/appmesh/app/example", Some(body)),
+            requester.signing_body_sha("/appmesh/apps/example", Some(body)),
         );
         assert_ne!(headers.get(HTTP_HEADER_KEY_X_SIGNATURE).unwrap(), "deadbeef");
 
@@ -2462,17 +2464,17 @@ mod tests {
         requester.set_request_signer(None);
         let plain = requester.build_request_headers(
             &Method::GET,
-            "/appmesh/applications",
+            "/appmesh/apps",
             None,
             None,
-            requester.signing_body_sha("/appmesh/applications", None),
+            requester.signing_body_sha("/appmesh/apps", None),
         );
         assert!(!plain.contains_key(HTTP_HEADER_KEY_X_SIGNATURE));
 
         // Streamed file endpoints hash the empty string even with a body.
         requester.set_request_signer(Some(RequestSigner::new("ak-http", "test-secret").expect("signer")));
         assert_eq!(
-            requester.signing_body_sha("/appmesh/file/upload", Some(b"file-bytes")).unwrap(),
+            requester.signing_body_sha("/appmesh/files", Some(b"file-bytes")).unwrap(),
             crate::request_signature::sha256_hex(b"")
         );
     }
@@ -2534,7 +2536,7 @@ mod tests {
         let mut query = HashMap::new();
         query.insert("q".to_string(), "two words".to_string());
         let resp = requester
-            .send(Method::PUT, "/appmesh/app/example", Some(&body), None, Some(query), true)
+            .send(Method::PUT, "/appmesh/apps/example", Some(&body), None, Some(query), true)
             .await
             .expect("request succeeds");
         assert_eq!(resp.status(), 200);
@@ -2547,7 +2549,7 @@ mod tests {
         assert_eq!(parts.next().unwrap(), "PUT");
         let wire_target = parts.next().expect("request target");
         let (wire_path, wire_query) = wire_target.split_once('?').expect("query on the wire");
-        assert_eq!(wire_path, "/appmesh/app/example", "the wire path is the signed path");
+        assert_eq!(wire_path, "/appmesh/apps/example", "the wire path is the signed path");
         assert!(!wire_query.contains('+'), "space must be %20 on the wire, never '+': {}", wire_query);
         assert!(wire_query.contains("q=two%20words"));
 
@@ -2606,7 +2608,7 @@ mod tests {
         let requester = HTTPRequester::new(format!("http://{addr}/pfx"), None, None, None, false).expect("requester");
         requester.set_request_signer(Some(RequestSigner::new("ak-pfx", "pfx-secret").expect("signer")));
         let resp = requester
-            .send(Method::GET, "/appmesh/app/example", None, None, None, true)
+            .send(Method::GET, "/appmesh/apps/example", None, None, None, true)
             .await
             .expect("request succeeds");
         assert_eq!(resp.status(), 200);
@@ -2614,7 +2616,7 @@ mod tests {
         let text = server.await.expect("server finished");
         let request_line = text.split("\r\n").next().expect("request line");
         let wire_path = request_line.split(' ').nth(1).expect("request target");
-        assert_eq!(wire_path, "/pfx/appmesh/app/example", "the base path prefix must reach the wire");
+        assert_eq!(wire_path, "/pfx/appmesh/apps/example", "the base path prefix must reach the wire");
 
         let header = |name: &str| -> String {
             text.split("\r\n")
@@ -2800,7 +2802,7 @@ mod tests {
             _fail_on_error: bool,
         ) -> Result<http::Response<Bytes>> {
             self.state.calls.lock().unwrap_or_else(|e| e.into_inner()).push("send");
-            assert_eq!(path, "/appmesh/app/atomic-app");
+            assert_eq!(path, "/appmesh/apps/atomic-app");
             assert_eq!(query.as_ref().and_then(|q| q.get("subscribe_events")).map(String::as_str), Some("START,EXIT"));
             // The daemon pushes START before the add-app response returns.
             self.state.event_tx.send(event_frame("sub-atomic", 1)).unwrap();

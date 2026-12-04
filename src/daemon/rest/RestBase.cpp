@@ -38,7 +38,7 @@ namespace
 
 	std::string capabilityTargetAppName(const HttpRequest &message)
 	{
-		constexpr const char *appPrefix = "/appmesh/app/";
+		constexpr const char *appPrefix = "/appmesh/apps/";
 		const auto prefixLength = std::char_traits<char>::length(appPrefix);
 		if (message.m_relative_uri.size() <= prefixLength || message.m_relative_uri.compare(0, prefixLength, appPrefix) != 0)
 			return {};
@@ -62,7 +62,7 @@ namespace
 	void validateRunCapabilityTarget(const std::shared_ptr<HttpRequest> &message, const InternalCapability::Claims &claims)
 	{
 		auto config = Configuration::instance();
-		if (message->m_method == web::http::methods::POST && message->m_relative_uri == REST_PATH_APP_RUN_ASYNC)
+		if (message->m_method == web::http::methods::POST && message->m_relative_uri == REST_PATH_APP_RUN)
 		{
 			const auto definition = message->extractJson();
 			if (!definition.isObject())
@@ -107,8 +107,10 @@ namespace
 		// before it registers a workflow pseudo-App.
 		if (message.m_method == web::http::methods::GET && path == REST_PATH_APP_ALL_VIEW)
 			return {PERMISSION_KEY_view_all_app};
-		if (message.m_method == web::http::methods::POST && path == REST_PATH_APP_RUN_ASYNC)
-			return {PERMISSION_KEY_run_app_async};
+		// One run endpoint serves both variants; sync=1 selects the blocking one
+		// and its handler demands the sync key from this set.
+		if (message.m_method == web::http::methods::POST && path == REST_PATH_APP_RUN)
+			return {PERMISSION_KEY_run_app_async, PERMISSION_KEY_run_app_sync};
 		if (message.m_method == web::http::methods::GET && path == REST_PATH_LABEL_VIEW_ALL)
 			return {PERMISSION_KEY_label_view};
 		if ((message.m_method == web::http::methods::POST || message.m_method == web::http::methods::DEL) &&
@@ -117,7 +119,7 @@ namespace
 			// Wildcard subscription performs both checks in its handler.
 			return {PERMISSION_KEY_app_subscribe, PERMISSION_KEY_view_all_app};
 		}
-		constexpr const char *appPrefix = "/appmesh/app/";
+		constexpr const char *appPrefix = "/appmesh/apps/";
 		const auto appPrefixLength = std::char_traits<char>::length(appPrefix);
 		if (path.size() > appPrefixLength && path.compare(0, appPrefixLength, appPrefix) == 0)
 		{
@@ -204,6 +206,8 @@ void RestBase::handle_put(const std::shared_ptr<HttpRequest> &message) { handleR
 
 void RestBase::handle_post(const std::shared_ptr<HttpRequest> &message) { handleRest(message, m_restPostFunctions); }
 
+void RestBase::handle_patch(const std::shared_ptr<HttpRequest> &message) { handleRest(message, m_restPatchFunctions); }
+
 void RestBase::handle_delete(const std::shared_ptr<HttpRequest> &message) { handleRest(message, m_restDelFunctions); }
 
 void RestBase::handle_options(const std::shared_ptr<HttpRequest> &message) { message->reply(web::http::status_codes::OK); }
@@ -219,11 +223,16 @@ void RestBase::handleRest(
 
 	const auto path = Utility::stringReplace(message->m_relative_uri, "//", "/");
 
-	// Find matching REST function
-	auto it =
-		std::find_if(restFunctions.begin(), restFunctions.end(),
-					 [&](const std::pair<const std::string, std::function<void(const std::shared_ptr<HttpRequest> &)>> &kvp)
-					 { return path == kvp.first || boost::regex_match(path, m_restRegexCache.at(kvp.first)); });
+	// Exact key wins over the regex pass: a literal route sharing its prefix with a
+	// capture pattern (e.g. DELETE /appmesh/apps/subscribe vs the delete-app regex)
+	// must not be shadowed by map iteration order.
+	auto it = std::find_if(restFunctions.begin(), restFunctions.end(),
+						   [&](const std::pair<const std::string, std::function<void(const std::shared_ptr<HttpRequest> &)>> &kvp)
+						   { return path == kvp.first; });
+	if (it == restFunctions.end())
+		it = std::find_if(restFunctions.begin(), restFunctions.end(),
+						  [&](const std::pair<const std::string, std::function<void(const std::shared_ptr<HttpRequest> &)>> &kvp)
+						  { return boost::regex_match(path, m_restRegexCache.at(kvp.first)); });
 
 	if (it == restFunctions.end())
 	{
@@ -319,6 +328,8 @@ void RestBase::bindRestMethod(const web::http::method &method, const std::string
 		m_restPutFunctions[path] = std::move(func);
 	else if (method == web::http::methods::POST)
 		m_restPostFunctions[path] = std::move(func);
+	else if (method == web::http::methods::PATCH)
+		m_restPatchFunctions[path] = std::move(func);
 	else if (method == web::http::methods::DEL)
 		m_restDelFunctions[path] = std::move(func);
 	else

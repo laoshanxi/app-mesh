@@ -142,7 +142,7 @@ A deliberate stop — terminate, timeout, disable, or delete — terminates the 
 
 ## 9. Related
 
-- [Task Run](TaskRun.md) — on-demand `run` / `syncrun` and the task RPC
+- [Task Run](TaskRun.md) — on-demand runs and the task RPC
 - [Docker Applications](Docker.md) — container wiring, images, health, logs
 - [Application Sandbox](Sandbox.md) — file system confinement and workspaces
 - [Work Directory Specification](../deploy/WorkDir.md) — where applications run and file life time

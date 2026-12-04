@@ -8,6 +8,7 @@
 
 #include "../../../common/StreamLogger.h"
 #include "../../../common/Utility.h"
+#include "../Data.h"
 #include "../EventDispatcher.h"
 #include "../ReplyContext.h"
 #include "../Worker.h"
@@ -292,13 +293,19 @@ void TcpAdaptor::dispatch(const trantor::TcpConnectionPtr &conn, const std::shar
 			});
 
 		// Socket file transfer: inspect the reply headers (and possibly amend the
-		// response) before it is serialized, arming upload/download state.
+		// response) before it is serialized, arming upload/download state. The
+		// shared file route is method-addressed, so the request's HTTP method is
+		// captured here (the observer only sees the response).
+		Request request;
+		if (!request.deserialize(data))
+			request.http_method.clear();
+		const auto requestMethod = std::move(request.http_method);
 		replyCtx->setResponseObserver(
-			[weakConn = std::weak_ptr<trantor::TcpConnection>(conn), session](Response &resp)
+			[weakConn = std::weak_ptr<trantor::TcpConnection>(conn), session, requestMethod](Response &resp)
 			{
 				std::lock_guard lock(session->fileTransfer.transfer_mutex());
 				session->fileTransfer.prepareTransfer(
-					resp, static_cast<int>(session->numericId & ~TCP_CONNECTION_ID_FLAG),
+					resp, static_cast<int>(session->numericId & ~TCP_CONNECTION_ID_FLAG), requestMethod,
 					[weakConn](const std::string &payload)
 					{
 						if (auto c = weakConn.lock())

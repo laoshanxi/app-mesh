@@ -231,7 +231,8 @@ func TestTCPRequesterRetriesIdempotentOnStaleConnection(t *testing.T) {
 }
 
 // TestTCPRequesterDoesNotReplayNonIdempotent pins the other half of the rule: a
-// POST that may already have executed is never replayed.
+// request that may already have executed is never replayed (only GET/HEAD/
+// OPTIONS are considered idempotent; PUT included).
 func TestTCPRequesterDoesNotReplayNonIdempotent(t *testing.T) {
 	addr, requests := startStaleFirstFrameServer(t)
 	client, err := NewTCPClient(Option{AppMeshURI: addr, PlainTransport: true, JWTToken: "test-token"})
@@ -241,9 +242,9 @@ func TestTCPRequesterDoesNotReplayNonIdempotent(t *testing.T) {
 	_, err = client.SetConfig(map[string]interface{}{
 		"BaseConfig": map[string]interface{}{"LogLevel": "INFO"},
 	})
-	require.Error(t, err, "the lost POST reply must surface as an error")
+	require.Error(t, err, "the lost PUT reply must surface as an error")
 
 	seen := requests()
-	require.Len(t, seen, 1, "a POST must never be replayed")
-	require.Equal(t, http.MethodPost, seen[0].HTTPMethod)
+	require.Len(t, seen, 1, "a PUT must never be replayed")
+	require.Equal(t, http.MethodPut, seen[0].HTTPMethod)
 }

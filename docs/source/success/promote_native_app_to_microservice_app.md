@@ -4,7 +4,7 @@ App Mesh is designed for manage micro service applications, for a native applica
 
 ## Solution
 
-App Mesh support POST [/appmesh/app/run] API used to run a command remotely, with this feature, we can launch native app in server side and get result via REST response, App Mesh framework will guarantee the security and permission.
+App Mesh support POST [/appmesh/apps/run] API used to run a command remotely, with this feature, we can launch native app in server side and get result via REST response, App Mesh framework will guarantee the security and permission.
 
 The interactive with native application can use std input, App Mesh support pass text (json) data to application process.
 
@@ -50,7 +50,7 @@ remote application command and metadata for stdin:
 ```shell
 curl --cacert "$APPMESH_CA" -X POST -H "Authorization: Bearer $APPMESH_BEARER_TOKEN" \
 -d '{ "command" : "python3 /usr/share/myapp.py", "metadata": "std input text data" }' \
-https://appmesh-host:6060/appmesh/app/syncrun?timeout=30
+"https://appmesh-host:6060/appmesh/apps/run?sync=1&timeout=30"
 ```
 
 You will get result by REST response.

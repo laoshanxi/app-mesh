@@ -98,9 +98,9 @@ TEST_CASE("RequestSignature canonical string is exact and stable", "[security][h
 	{
 		const auto bodyHash = RequestSignature::sha256Hex("", 0);
 		REQUIRE(bodyHash == "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855");
-		REQUIRE(RequestSignature::canonicalString("GET", "/appmesh/applications", "a=1&b=2", bodyHash, "1000",
+		REQUIRE(RequestSignature::canonicalString("GET", "/appmesh/apps", "a=1&b=2", bodyHash, "1000",
 												  "nonce-1") ==
-				"GET\n/appmesh/applications\na=1&b=2\n" + bodyHash + "\n1000\nnonce-1");
+				"GET\n/appmesh/apps\na=1&b=2\n" + bodyHash + "\n1000\nnonce-1");
 	}
 
 	SECTION("file routes sign the stripped path and the empty-body hash")
@@ -108,19 +108,18 @@ TEST_CASE("RequestSignature canonical string is exact and stable", "[security][h
 		const std::uint8_t fakeBody[] = {1, 2, 3};
 		const auto *body = fakeBody;
 		std::size_t size = sizeof(fakeBody);
-		REQUIRE(RequestHardening::canonicalFileRoute("/appmesh/file/download/ws", body, size) ==
-				"/appmesh/file/download");
+		REQUIRE(RequestHardening::canonicalFileRoute("/appmesh/files/ws", body, size) == "/appmesh/files");
 		REQUIRE(body == nullptr);
 		REQUIRE(size == 0);
 		body = fakeBody;
 		size = sizeof(fakeBody);
-		REQUIRE(RequestHardening::canonicalFileRoute("/appmesh/file/upload", body, size) == "/appmesh/file/upload");
+		REQUIRE(RequestHardening::canonicalFileRoute("/appmesh/files", body, size) == "/appmesh/files");
 		REQUIRE(body == nullptr);
 		REQUIRE(size == 0);
 		// Non-file paths keep the body bound and the path untouched.
 		body = fakeBody;
 		size = sizeof(fakeBody);
-		REQUIRE(RequestHardening::canonicalFileRoute("/appmesh/app/my app", body, size) == "/appmesh/app/my app");
+		REQUIRE(RequestHardening::canonicalFileRoute("/appmesh/apps/my app", body, size) == "/appmesh/apps/my app");
 		REQUIRE(body == fakeBody);
 		REQUIRE(size == sizeof(fakeBody));
 	}
@@ -130,7 +129,7 @@ TEST_CASE("RequestSignature verifyWithSecret accepts a correct signature and rej
 {
 	const std::string secret = "test-secret";
 	const std::string method = "PUT";
-	const std::string path = "/appmesh/app/example";
+	const std::string path = "/appmesh/apps/example";
 	const std::string query = "k=v";
 	const std::string body = R"({"command":"echo hi"})";
 	const auto timestamp = nowTimestamp();
@@ -268,7 +267,7 @@ TEST_CASE("RequestHardening enforces replay protection per mode", "[security][ha
 	const auto makeInput = [] {
 		RequestHardening::Input input;
 		input.method = "GET";
-		input.path = "/appmesh/applications";
+		input.path = "/appmesh/apps";
 		input.bearer = "Bearer some.jwt.token";
 		return input;
 	};
@@ -452,7 +451,7 @@ TEST_CASE("RequestHardening exempts the agent forwarding precheck from the signa
 	const auto precheckInput = [] {
 		RequestHardening::Input input;
 		input.method = "GET";
-		input.path = "/appmesh/principal/self";
+		input.path = "/appmesh/principals/self";
 		input.bearer = "Bearer some.jwt.token";
 		input.agentPrecheck = true;
 		return input;
@@ -482,7 +481,7 @@ TEST_CASE("RequestHardening exempts the agent forwarding precheck from the signa
 		input.method = "POST";
 		rejected(input); // wrong method
 		input = precheckInput();
-		input.path = "/appmesh/applications";
+		input.path = "/appmesh/apps";
 		rejected(input); // wrong path
 	}
 }
@@ -492,7 +491,7 @@ TEST_CASE("RequestHardening replay memory matches the timestamp acceptance windo
 	const auto makeEdgeInput = [](const char *noncePrefix, std::int64_t timestamp) {
 		RequestHardening::Input input;
 		input.method = "GET";
-		input.path = "/appmesh/applications";
+		input.path = "/appmesh/apps";
 		input.bearer = "Bearer some.jwt.token";
 		input.nonce = freshNonce(noncePrefix);
 		input.timestamp = std::to_string(timestamp);
@@ -550,14 +549,14 @@ TEST_CASE("RequestSignature golden vectors fix the cross-language wire format", 
 		const char *signature;
 	};
 	const Vector vectors[] = {
-		{"GET", "/appmesh/app/100%25", "", "", "1700000000", "nonce-golden-0001",
-		 "1036298fce978dab3ca5393a17c8dbeafcd22e8394585a96ce5a60ad39694d8c"},
-		{"GET", "/appmesh/app/list", "flag=true&name=dh-bot", "", "1700000001", "nonce-golden-0002",
-		 "0c9287088c6ca609fad7436f3f4646451faa8e180733e28e10e4eee11f34a9c5"},
-		{"POST", "/appmesh/file/download", "", "", "1700000002", "nonce-golden-0003",
-		 "dea6aa318b1fc84f8ffaadc859e4b36a90a9d6c5619f737dd037c78e5d17ac7d"},
-		{"GET", "/appmesh/app/%E4%B8%AD%E6%96%87", "a=1%26b%3D2", "", "1700000003", "nonce-golden-0004",
-		 "6cf618bfb9264d61d5b23dbaa42d366f59054bce99b9addab3253f98aaadb0ab"},
+		{"GET", "/appmesh/apps/100%25", "", "", "1700000000", "nonce-golden-0001",
+		 "0ed980263e9721e11e3e78c52b7952b0b5d80e387aa9558c18c24b704f9fd02e"},
+		{"GET", "/appmesh/apps/list", "flag=true&name=dh-bot", "", "1700000001", "nonce-golden-0002",
+		 "7e526b27457a3aed42a5948123877af909452d547a80659858c0e8b43fc42510"},
+		{"POST", "/appmesh/files", "", "", "1700000002", "nonce-golden-0003",
+		 "b7c4af557d9289d5435210466d4607993d0718001b65b4ac72107cd04aba9ea3"},
+		{"GET", "/appmesh/apps/%E4%B8%AD%E6%96%87", "a=1%26b%3D2", "", "1700000003", "nonce-golden-0004",
+		 "0a88406d7bdbe99a5a34ed0e53b4c6dcce9559bb773de9f8ed428a14995f09c8"},
 		{"POST", "/appmesh/appmesh/run", "", "{\"command\":\"echo hi\"}", "1700000004", "nonce-golden-0005",
 		 "0a8de849eda2abf6389d40f11299aaf09e7b440615a6ee0c7e01012a92a1f876"},
 	};

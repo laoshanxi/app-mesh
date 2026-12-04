@@ -738,7 +738,7 @@ void AuthorizationStore::deletePrincipal(const std::string &principalId)
 			if (app && app->getOwnerPrincipalId() == principalId)
 			{
 				throw AuthorizationException("principal owns application <" + app->getName() +
-											 ">; transfer the application owner first (PUT /appmesh/app/<name> with "
+											 ">; transfer the application owner first (PUT /appmesh/apps/<name> with "
 											 "owner_principal_id, requires the " +
 											 std::string(PERMISSION_KEY_app_manage_all) +
 											 " permission) or delete the application");

@@ -471,7 +471,7 @@ mod tests {
         demuxer.start(Arc::new(ScriptedReader { rx: Mutex::new(rx) }));
 
         let waiter = demuxer.register_request("req-s7").await;
-        tx.send(response_bytes("req-s7", "/appmesh/app/test", b"{}")).unwrap();
+        tx.send(response_bytes("req-s7", "/appmesh/apps/test", b"{}")).unwrap();
 
         let resp = tokio::time::timeout(Duration::from_secs(2), waiter)
             .await

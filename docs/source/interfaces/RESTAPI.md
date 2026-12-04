@@ -23,18 +23,18 @@ endpoints, requests use an OAuth access token in the
 
 | Method | URI | Purpose |
 |---|---|---|
-| GET | `/appmesh/principal/self` | Current verified principal and App Mesh authorization |
-| GET | `/appmesh/principal/self/permissions` | Current principal effective permissions |
+| GET | `/appmesh/principals/self` | Current verified principal and App Mesh authorization |
+| GET | `/appmesh/principals/self/permissions` | Current principal effective permissions |
 | GET | `/appmesh/principals` | List App Mesh authorization principals |
-| POST | `/appmesh/principal/{principal_id}` | Update an App Mesh principal policy; on a tombstoned principal an explicit `"status": "active"` revives it (an update without `status` is rejected) |
-| DELETE | `/appmesh/principal/{principal_id}` | Delete an App Mesh authorization principal |
+| PATCH | `/appmesh/principals/{principal_id}` | Update an App Mesh principal policy; on a tombstoned principal an explicit `"status": "active"` revives it (an update without `status` is rejected) |
+| DELETE | `/appmesh/principals/{principal_id}` | Delete an App Mesh authorization principal |
 | GET | `/appmesh/roles` | List App Mesh roles |
-| POST | `/appmesh/role/{role}` | Create or replace a role |
-| DELETE | `/appmesh/role/{role}` | Delete an unused role |
+| PUT | `/appmesh/roles/{role}` | Create or replace a role |
+| DELETE | `/appmesh/roles/{role}` | Delete an unused role |
 | GET | `/appmesh/permissions` | List available permission identifiers |
 | POST | `/appmesh/security/apikeys` | Issue a request-signing API key for the caller; an administrator may pass `{"principal": "<id>"}` in the body to issue for another principal. The response contains the secret exactly once |
 | GET | `/appmesh/security/apikeys` | List the caller's request-signing API keys; `?all=1` lists all keys and needs the `principal-list` permission. Secrets are never returned |
-| DELETE | `/appmesh/security/apikey/{key_id}` | Revoke a request-signing API key. The key owner or the `principal-set` permission may revoke |
+| DELETE | `/appmesh/security/apikeys/{key_id}` | Revoke a request-signing API key. The key owner or the `principal-set` permission may revoke |
 
 `X-Target-Host` forwarding (cluster requests, `-F <node>` in the CLI) requires the `host-forward` permission on the authenticated principal; both the Engine and the Go agent reject a forward without it with 403. The packaged `appmesh-admin` role carries it, viewer/guest roles do not.
 
@@ -46,15 +46,15 @@ the override. See [Application sandbox](../engine/Sandbox.md).
 
 | Method | URI | Purpose |
 |---|---|---|
-| GET | `/appmesh/applications` | List visible applications |
-| GET | `/appmesh/app/{name}` | Get an application |
-| PUT | `/appmesh/app/{name}` | Register or update a non-system application |
-| DELETE | `/appmesh/app/{name}` | Delete a non-system application |
-| POST | `/appmesh/app/{name}/enable` | Enable a non-system application |
-| POST | `/appmesh/app/{name}/disable` | Disable a non-system application |
-| GET | `/appmesh/app/{name}/output` | Read application output |
-| GET | `/appmesh/app/{name}/output/stream` | Stream application output over server-sent events |
-| GET | `/appmesh/app/{name}/health` | Get application health |
+| GET | `/appmesh/apps` | List visible applications |
+| GET | `/appmesh/apps/{name}` | Get an application |
+| PUT | `/appmesh/apps/{name}` | Register or update a non-system application |
+| DELETE | `/appmesh/apps/{name}` | Delete a non-system application |
+| POST | `/appmesh/apps/{name}/enable` | Enable a non-system application |
+| POST | `/appmesh/apps/{name}/disable` | Disable a non-system application |
+| GET | `/appmesh/apps/{name}/output` | Read application output |
+| GET | `/appmesh/apps/{name}/output/stream` | Stream application output over server-sent events |
+| GET | `/appmesh/apps/{name}/health` | Get application health |
 
 ### Application field notes
 
@@ -67,7 +67,7 @@ the override. See [Application sandbox](../engine/Sandbox.md).
 Applications use `owner_principal_id`; REST input cannot create
 `system: true` applications or choose an arbitrary process user.
 
-`PUT /appmesh/app/{name}` takes the application name from the request body.
+`PUT /appmesh/apps/{name}` takes the application name from the request body.
 The name in the URI must match it; a mismatch or a missing body name is
 rejected with 400. Time fields such as `start_time` and `end_time` are
 epoch seconds; other formats are rejected.
@@ -109,15 +109,18 @@ Lifecycle semantics — pulls, graceful stop, exit codes, health, output cursors
 
 | Method | URI | Purpose |
 |---|---|---|
-| POST | `/appmesh/app/run` | Start an asynchronous command |
-| POST | `/appmesh/app/syncrun` | Run a command synchronously |
-| POST | `/appmesh/app/{name}/task` | Send a task request to a managed application |
-| GET | `/appmesh/app/{name}/task` | Fetch the next task payload for a managed application process |
-| PUT | `/appmesh/app/{name}/task` | Return the task result from a managed application process |
-| DELETE | `/appmesh/app/{name}/task` | Cancel the pending task request for a managed application |
-| POST | `/appmesh/app/{name}/task/stream` | Send a task request and stream partial results (SSE) |
-| POST | `/appmesh/app/{name}/task/partial` | Push an incremental task result (worker RPC) |
-| POST | `/appmesh/app/{name}/input` | Inject bytes into the stdin of a pipe-stdin application |
+| POST | `/appmesh/apps/run` | Run a command; add the query `sync=1` to block until exit |
+| POST | `/appmesh/apps/{name}/task` | Send a task request to a managed application |
+| GET | `/appmesh/apps/{name}/task` | Fetch the next task payload for a managed application process |
+| PUT | `/appmesh/apps/{name}/task` | Return the task result from a managed application process |
+| DELETE | `/appmesh/apps/{name}/task` | Cancel the pending task request for a managed application |
+| POST | `/appmesh/apps/{name}/task/stream` | Send a task request and stream partial results (SSE) |
+| POST | `/appmesh/apps/{name}/task/partial` | Push an incremental task result (worker RPC) |
+| POST | `/appmesh/apps/{name}/input` | Inject bytes into the stdin of a pipe-stdin application |
+
+Without `sync=1` the run call returns `process_uuid` at once. With
+`sync=1` the call waits for exit and returns the exit code and the
+output. See [Task Run](../engine/TaskRun.md) for both modes.
 
 The streaming routes answer `text/event-stream` frames (partials, final
 result, terminal status). The engine serves them natively (default
@@ -140,29 +143,29 @@ retention, and client-disconnect cleanup — are specified in
 
 | Method | URI | Purpose |
 |---|---|---|
-| POST | `/appmesh/app/{name}/subscribe` | Subscribe to events from one application |
-| DELETE | `/appmesh/app/{name}/subscribe` | Remove an event subscription |
-| POST | `/appmesh/subscribe` | Subscribe to events from all applications |
-| DELETE | `/appmesh/subscribe` | Remove an event subscription |
+| POST | `/appmesh/apps/{name}/subscribe` | Subscribe to events from one application |
+| DELETE | `/appmesh/apps/{name}/subscribe` | Remove an event subscription |
+| POST | `/appmesh/apps/subscribe` | Subscribe to events from all applications |
+| DELETE | `/appmesh/apps/subscribe` | Remove an event subscription |
 
 ## Files, labels, and configuration
 
 | Method | URI | Purpose |
 |---|---|---|
-| GET | `/appmesh/file/download` | Download a file |
-| POST | `/appmesh/file/upload` | Upload a file |
-| DELETE | `/appmesh/file/delete` | Delete a file (guarded by the dedicated file-delete permission) |
+| GET | `/appmesh/files` | Download a file |
+| POST | `/appmesh/files` | Upload a file |
+| DELETE | `/appmesh/files` | Delete a file (guarded by the dedicated file-delete permission) |
 | GET | `/appmesh/labels` | List host labels |
-| PUT | `/appmesh/label/{label}` | Set a host label |
-| DELETE | `/appmesh/label/{label}` | Delete a host label |
+| PUT | `/appmesh/labels/{label}` | Set a host label |
+| DELETE | `/appmesh/labels/{label}` | Delete a host label |
 | GET | `/appmesh/config` | Get runtime configuration |
-| POST | `/appmesh/config` | Update runtime configuration |
+| PUT | `/appmesh/config` | Update runtime configuration |
 
 ### File transfer notes
 
 - `X-File-Path` must be absolute; `X-File-Mode` is the **decimal** file mode (for example `493` for `0755`), matching the `st_mode` convention used by the SDKs. A value outside `0..511` (for example the octal digits `"755"`) is ignored on every transport — the file keeps its default mode; it is never masked.
 - Uploads never overwrite by default: an existing destination returns `409`. Send `X-File-Overwrite: true` to replace it (the new content is published atomically).
-- `DELETE /appmesh/file/delete` removes one regular file named by `X-File-Path` under its own `file-delete` permission (independent of `file-upload`); a missing file returns `404`, a directory or anything else is refused.
+- `DELETE /appmesh/files` removes one regular file named by `X-File-Path` under its own `file-delete` permission (independent of `file-upload`); a missing file returns `404`, a directory or anything else is refused.
 - The daemon's own installation tree (the directory that holds `bin/`, `ssl/`, `config/`, `script/` and `work/`, for example `/opt/appmesh`) is refused on both directions regardless of `REST.FileAllowedBaseDir`; symbolic links into it are resolved before the check. The `work/share` and `work/workspaces` subtrees inside it are the only exchangeable exception.
 - An unset `REST.FileAllowedBaseDir` (the packaged default) jails transfers to the daemon's work directory tree (`BaseConfig.WorkingDirectory`, `/opt/appmesh/work` by default). Combined with the installation-tree exclusion above, the exchangeable default is the `work/share` and `work/workspaces` area. Set the option to an absolute path to allow transfers in another tree; every absolute path outside the jail is refused for download, upload, and delete.
 - Pseudo filesystems (`/proc`, `/sys`, `/dev`) are refused on every transfer: their files stat as regular size-0 files and would otherwise download as empty `200` bodies.

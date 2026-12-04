@@ -67,7 +67,7 @@ mod tests {
         let response_uri = "/appmesh/event";
         assert!(response_uri == EVENT_URI, "Event responses use the EVENT_URI sentinel");
 
-        let normal_uri = "/appmesh/app/test";
+        let normal_uri = "/appmesh/apps/test";
         assert!(normal_uri != EVENT_URI, "Normal responses should not match EVENT_URI");
     }
 

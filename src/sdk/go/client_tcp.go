@@ -17,8 +17,10 @@ import (
 )
 
 const (
-	restPathUpload   = "/appmesh/file/upload"
-	restPathDownload = "/appmesh/file/download"
+	// restPathFiles is the one canonical file route; the HTTP method selects the
+	// arm (GET download, POST upload, DELETE delete), so demux/arm decisions must
+	// match (method, path) pairs, never the path alone.
+	restPathFiles = "/appmesh/files"
 
 	// defaultRESTPort is the SSE side channel's REST port when Option.RestPort is unset.
 	defaultRESTPort = 6063
@@ -153,9 +155,9 @@ func (c *AppMeshClientTCP) DownloadFileContext(ctx context.Context, remoteFile, 
 		ep := c.tcpReq.newEphemeralRequester()
 		defer ep.Close()
 		conn = ep.TCPConnection
-		status, msg, responseHeaders, err = ep.SendContext(ctx, http.MethodGet, restPathDownload, nil, headers, nil)
+		status, msg, responseHeaders, err = ep.SendContext(ctx, http.MethodGet, restPathFiles, nil, headers, nil)
 	} else {
-		status, msg, responseHeaders, err = c.get(restPathDownload, nil, headers)
+		status, msg, responseHeaders, err = c.get(restPathFiles, nil, headers)
 	}
 	if err != nil {
 		return fmt.Errorf("download request failed: %w", err)
@@ -255,9 +257,9 @@ func (c *AppMeshClientTCP) UploadFileContext(ctx context.Context, localFile, rem
 		ep := c.tcpReq.newEphemeralRequester()
 		defer ep.Close()
 		conn = ep.TCPConnection
-		status, msg, responseHeaders, err = ep.SendContext(ctx, http.MethodPost, restPathUpload, nil, headers, nil)
+		status, msg, responseHeaders, err = ep.SendContext(ctx, http.MethodPost, restPathFiles, nil, headers, nil)
 	} else {
-		status, msg, responseHeaders, err = c.post(restPathUpload, nil, headers, nil)
+		status, msg, responseHeaders, err = c.post(restPathFiles, nil, headers, nil)
 	}
 	if err != nil {
 		return fmt.Errorf("upload request failed: %w", err)

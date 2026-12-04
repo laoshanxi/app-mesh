@@ -422,8 +422,8 @@ public:
 #define JSON_KEY_APP_run_base "run_base"
 #define JSON_KEY_APP_starts "starts"
 #define JSON_KEY_APP_waiting_for "waiting_for"
-#define REST_PATH_UPLOAD "/appmesh/file/upload"
-#define REST_PATH_DOWNLOAD "/appmesh/file/download"
+// One canonical file route; GET downloads, POST uploads, DELETE removes, and the file is addressed by X-File-Path.
+#define REST_PATH_FILES "/appmesh/files"
 
 #define JSON_KEY_APP_behavior "behavior"
 #define JSON_KEY_APP_behavior_exit "exit"
@@ -490,7 +490,7 @@ public:
 #define HTTP_HEADER_KEY_X_Nonce "X-Nonce"
 #define HTTP_HEADER_KEY_X_Signature "X-Signature"
 // Agent forwarding precheck marker: exempts exactly the bearer-only
-// GET /appmesh/principal/self probe from the signature requirement.
+// GET /appmesh/principals/self probe from the signature requirement.
 #define HTTP_HEADER_KEY_X_Appmesh_Agent_Precheck "X-Appmesh-Agent-Precheck"
 #define HTTP_HEADER_KEY_X_App_Name "X-App-Name"
 #define HTTP_HEADER_KEY_X_Event_Type "X-Event-Type"

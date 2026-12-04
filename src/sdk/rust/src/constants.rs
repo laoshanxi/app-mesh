@@ -39,6 +39,8 @@ pub const HTTP_QUERY_KEY_STDOUT_MAXSIZE: &str = "stdout_maxsize";
 pub const HTTP_QUERY_KEY_PROCESS_UUID: &str = "process_uuid";
 pub const HTTP_QUERY_KEY_TIMEOUT: &str = "timeout";
 pub const HTTP_QUERY_KEY_LIFECYCLE: &str = "lifecycle";
+/// Selects the blocking variant of POST /appmesh/apps/run (`sync=1`).
+pub const HTTP_QUERY_KEY_SYNC: &str = "sync";
 pub const HTTP_QUERY_KEY_VALUE: &str = "value";
 pub const HTTP_QUERY_KEY_FOLLOW: &str = "follow";
 

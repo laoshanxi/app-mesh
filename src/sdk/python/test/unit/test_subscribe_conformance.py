@@ -88,7 +88,7 @@ class TestSubscribeConformance(TestCase):
         from appmesh.subscribe import MessageDemuxer
 
         response_buf = msgpack.packb(
-            {"uuid": "req-s7", "request_uri": "/appmesh/app/test", "http_status": 200, "body_msg_type": "", "body": b"{}",
+            {"uuid": "req-s7", "request_uri": "/appmesh/apps/test", "http_status": 200, "body_msg_type": "", "body": b"{}",
                 "headers": {}}
         )
         delivered = threading.Event()
@@ -270,7 +270,7 @@ class TestSubscribeConformance(TestCase):
                         # Keep primary socket open until client closes or test finishes.
                         stop_server.wait(5)
                         return
-                    if uri == "/appmesh/file/upload":
+                    if uri == "/appmesh/files" and req["http_method"] == "POST":
                         upload_headers_seen.append(dict(req["headers"]))
                         if req["headers"].get("Authorization") == "Bearer tok-1":
                             resp = {
@@ -310,7 +310,7 @@ class TestSubscribeConformance(TestCase):
                         }
                         send_frame(conn, msgpack.packb(ack))
                         return
-                    if uri == "/appmesh/file/download":
+                    if uri == "/appmesh/files" and req["http_method"] == "GET":
                         resp = {
                             "uuid": req["uuid"],
                             "request_uri": uri,

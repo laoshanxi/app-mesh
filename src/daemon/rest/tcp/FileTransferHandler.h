@@ -34,8 +34,9 @@ public:
 	bool onFrameReceived(const std::string &data, int clientId);
 
 	// Reply path (worker thread). Inspects response headers to arm
-	// upload/download state before the response frame is sent.
-	void prepareTransfer(Response &resp, int clientId, FrameSender ackSender = nullptr);
+	// upload/download state before the response frame is sent. The shared file
+	// route is method-addressed, so the original request method picks the arm.
+	void prepareTransfer(Response &resp, int clientId, const std::string &requestMethod, FrameSender ackSender = nullptr);
 
 	// Reply path (worker thread), after the response frame was queued.
 	void startDownload(const trantor::TcpConnectionPtr &conn, int clientId);

@@ -174,16 +174,24 @@ struct SyncRunReply {
     truncated: Option<(String, i64)>,
 }
 
-/// Send a synchronous run (`/appmesh/app/syncrun`) and wait for the exit. Sent raw
-/// because `run_app_sync` hands back only the text, not the truncation headers.
+/// Send a synchronous run (POST `/appmesh/apps/run` with `sync=1`) and wait for the
+/// exit. Sent raw because `run_app_sync` hands back only the text, not the truncation
+/// headers.
 async fn sync_run(client: &AppMeshClient, app: &Application, lifecycle: i32) -> Result<SyncRunReply, AppMeshError> {
     let resp = client
         .raw_request(
             Method::POST,
-            "/appmesh/app/syncrun",
+            "/appmesh/apps/run",
             Some(&serde_json::to_vec(app)?),
             Some([("Content-Type".to_string(), "application/json".to_string())].into()),
-            Some([("timeout".to_string(), "0".to_string()), ("lifecycle".to_string(), lifecycle.to_string())].into()),
+            Some(
+                [
+                    ("sync".to_string(), "1".to_string()),
+                    ("timeout".to_string(), "0".to_string()),
+                    ("lifecycle".to_string(), lifecycle.to_string()),
+                ]
+                .into(),
+            ),
             false,
         )
         .await?;
@@ -226,7 +234,7 @@ async fn fetch_run_output(client: &AppMeshClient, run_name: &str, position: i64)
     client
         .raw_request(
             Method::GET,
-            &format!("/appmesh/app/{}/output", encode_path_segment(run_name)),
+            &format!("/appmesh/apps/{}/output", encode_path_segment(run_name)),
             None,
             None,
             Some([("stdout_position".to_string(), position.to_string())].into()),
