@@ -194,7 +194,7 @@ jobs:
           gpg --batch --verify SHA256SUMS.asc SHA256SUMS
 
       - name: Install cosign
-        uses: sigstore/cosign-installer@v3.10.1 # TODO: Renovate will pin to SHA
+        uses: sigstore/cosign-installer@v4.1.4 # TODO: Renovate will pin to SHA
 
       - name: Cosign keyless sign release artifacts
         run: |
