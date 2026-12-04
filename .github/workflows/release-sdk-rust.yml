@@ -22,6 +22,22 @@ jobs:
 
     steps:
       - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Fail when the SDK source changes without a version bump
+        working-directory: ${{ github.workspace }}
+        run: |
+          # The paths trigger means the SDK source changed; the crates.io probe
+          # would silently skip publishing, so require the version to move.
+          BEFORE='${{ github.event.before }}'
+          git cat-file -e "$BEFORE^{commit}" 2>/dev/null || BEFORE=HEAD~1
+          if ! git diff --quiet "$BEFORE" HEAD -- src/sdk/rust; then
+            if git diff --quiet "$BEFORE" HEAD -- src/sdk/rust/Cargo.toml; then
+              echo "::error::src/sdk/rust source changed but Cargo.toml version was not bumped; crates.io would silently skip this version. Bump the version (and src/cli/Cargo.lock, checked below) and push."
+              exit 1
+            fi
+          fi
 
       - uses: dtolnay/rust-toolchain@stable
 
