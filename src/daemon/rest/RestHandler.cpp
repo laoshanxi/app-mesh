@@ -1076,6 +1076,9 @@ void RestHandler::apiFileUpload(const std::shared_ptr<HttpRequest> &message)
 	{
 		LOG_DBG << fname << "Upload file from socket";
 		headers[HTTP_HEADER_KEY_X_Send_File_Socket] = Utility::encode64(file);
+		// The agent waits on this echo for the commit ack frame after the body chunks.
+		if (message->m_headers.get("X-File-Upload-Ack") == "true")
+			headers["X-File-Upload-Ack"] = "true";
 		body = Utility::text2json("Please send file from socket");
 		message->reply(web::http::status_codes::OK, body, headers);
 	}

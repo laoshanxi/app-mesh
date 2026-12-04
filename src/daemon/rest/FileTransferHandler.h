@@ -12,6 +12,7 @@
 #include <unistd.h>
 
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -290,6 +291,10 @@ struct FileUploadInfo
 class FileTransferHandler
 {
 public:
+	// Sends one serialized frame on the owning connection. Only valid within the
+	// caller's live extent (the reactor callback holds the stream alive).
+	using FrameSender = std::function<void(const std::string &)>;
+
 	FileTransferHandler() = default;
 	~FileTransferHandler() = default;
 
@@ -297,7 +302,7 @@ public:
 	FileTransferHandler &operator=(const FileTransferHandler &) = delete;
 
 	/// Reactor thread only. Caller must hold transfer_mutex().
-	bool onDataReceived(std::vector<std::uint8_t> &data, int clientId);
+	bool onDataReceived(std::vector<std::uint8_t> &data, int clientId, const FrameSender &ackSender = nullptr);
 
 	/// Reactor thread only. Caller must hold transfer_mutex().
 	void onDataSent(SocketStream &stream, int clientId);
@@ -311,9 +316,13 @@ public:
 
 private:
 	void sendNextDownloadChunk(SocketStream &stream, int clientId);
-	void recvNextUploadChunk(std::vector<std::uint8_t> &data, int clientId);
+	void recvNextUploadChunk(std::vector<std::uint8_t> &data, int clientId, const FrameSender &ackSender);
+	// Commit result of an ack-requested upload; the agent parks on this frame.
+	void sendUploadAck(web::http::status_code status, const std::string &reason, const FrameSender &ackSender);
 
 	std::mutex m_transfer_mutex;
 	std::unique_ptr<FileUploadInfo> m_pendingUpload;
 	std::unique_ptr<FdFileStream> m_pendingDownload;
+	bool m_uploadAck = false;
+	std::string m_uploadUuid;
 };

@@ -57,7 +57,7 @@ int SocketServer::open(void *acceptor_or_connector)
 
             {
                 std::lock_guard<std::mutex> flock(m_fileTransfer.transfer_mutex());
-                if (m_fileTransfer.onDataReceived(data, getId()))
+                if (m_fileTransfer.onDataReceived(data, getId(), [this](const std::string &payload) { this->send(payload); }))
                     return;
             }
             WORKER::instance()->queueTcpRequest(std::move(data), getId());

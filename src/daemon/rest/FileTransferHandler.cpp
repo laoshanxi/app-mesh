@@ -4,11 +4,16 @@
 #include "SocketStream.h"
 #include "../Configuration.h"
 
-bool FileTransferHandler::onDataReceived(std::vector<std::uint8_t> &data, int clientId)
+namespace
+{
+	constexpr auto HTTP_HEADER_KEY_X_File_Upload_Ack = "X-File-Upload-Ack";
+}
+
+bool FileTransferHandler::onDataReceived(std::vector<std::uint8_t> &data, int clientId, const FrameSender &ackSender)
 {
 	if (m_pendingUpload)
 	{
-		recvNextUploadChunk(data, clientId);
+		recvNextUploadChunk(data, clientId, ackSender);
 		return true;
 	}
 	return false;
@@ -94,6 +99,9 @@ void FileTransferHandler::prepareTransfer(std::unique_ptr<Response> &resp, int c
 			return;
 		}
 		m_pendingUpload = std::move(uploadInfo);
+		// The agent parks on a commit ack frame keyed by the request uuid.
+		m_uploadAck = resp->file_upload_request_headers.get(HTTP_HEADER_KEY_X_File_Upload_Ack) == "true";
+		m_uploadUuid = m_uploadAck ? resp->uuid : std::string();
 		LOG_INF << fname << "Upload file transfer initiated | ClientID=" << clientId << " | FilePath=" << fileName;
 	}
 
@@ -169,7 +177,7 @@ void FileTransferHandler::sendNextDownloadChunk(SocketStream &stream, int client
 	}
 }
 
-void FileTransferHandler::recvNextUploadChunk(std::vector<std::uint8_t> &data, int clientId)
+void FileTransferHandler::recvNextUploadChunk(std::vector<std::uint8_t> &data, int clientId, const FrameSender &ackSender)
 {
 	const static char fname[] = "FileTransferHandler::recvNextUploadChunk() ";
 
@@ -182,6 +190,7 @@ void FileTransferHandler::recvNextUploadChunk(std::vector<std::uint8_t> &data, i
 		{
 			LOG_ERR << fname << "Upload exceeds size limit | ClientID=" << clientId << " | FilePath=" << m_pendingUpload->m_filePath;
 			m_pendingUpload.reset(); // same as a write error: temp file is dropped, nothing is committed
+			sendUploadAck(web::http::status_codes::RequestEntityTooLarge, "Upload exceeds size limit", ackSender);
 			return;
 		}
 		m_pendingUpload->m_bytesWritten += data.size();
@@ -190,6 +199,7 @@ void FileTransferHandler::recvNextUploadChunk(std::vector<std::uint8_t> &data, i
 		{
 			LOG_ERR << fname << "File write operation failed during upload | ClientID=" << clientId << " | FilePath=" << m_pendingUpload->m_filePath;
 			m_pendingUpload.reset(); // FileUploadInfo dtor closes and removes the partial temp file
+			sendUploadAck(web::http::status_codes::InternalError, "File write error", ackSender);
 		}
 	}
 	else
@@ -204,15 +214,39 @@ void FileTransferHandler::recvNextUploadChunk(std::vector<std::uint8_t> &data, i
 		{
 			Utility::applyFilePermission(dst, m_pendingUpload->m_requestHeaders, m_pendingUpload->fd());
 			LOG_INF << fname << "File upload completed successfully | ClientID=" << clientId << " | Destination=" << dst;
+			m_pendingUpload.reset();
+			sendUploadAck(web::http::status_codes::OK, "Success", ackSender);
 		}
 		else if (result == FileUploadInfo::CommitResult::AlreadyExists)
 		{
 			LOG_ERR << fname << "Destination already exists at commit time | ClientID=" << clientId << " | Destination=" << dst;
+			m_pendingUpload.reset();
+			sendUploadAck(web::http::status_codes::Conflict, "File already exists", ackSender);
 		}
 		else
 		{
 			LOG_ERR << fname << "Failed to commit uploaded file via rename | ClientID=" << clientId << " | Destination=" << dst;
+			m_pendingUpload.reset();
+			sendUploadAck(web::http::status_codes::InternalError, "Failed to commit uploaded file", ackSender);
 		}
-		m_pendingUpload.reset();
 	}
+}
+
+void FileTransferHandler::sendUploadAck(web::http::status_code status, const std::string &reason, const FrameSender &ackSender)
+{
+	if (!m_uploadAck || !ackSender)
+		return;
+	m_uploadAck = false;
+	const std::string uuid = m_uploadUuid;
+	m_uploadUuid.clear();
+
+	Response ack;
+	ack.uuid = uuid;
+	ack.request_uri = REST_PATH_FILES;
+	ack.http_status = status;
+	ack.body_msg_type = web::http::mime_types::application_json;
+	ack.headers[web::http::header_names::content_type] = web::http::mime_types::application_json;
+	const auto msg = Utility::text2json(reason).dump();
+	ack.body.assign(msg.begin(), msg.end());
+	ackSender(ack.serialize());
 }
