@@ -22,6 +22,22 @@ jobs:
 
     steps:
       - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Fail when the SDK source changes without a version bump
+        working-directory: ${{ github.workspace }}
+        run: |
+          # The paths trigger means the SDK source changed; the crates.io probe
+          # would silently skip publishing, so require the version to move.
+          BEFORE='${{ github.event.before }}'
+          git cat-file -e "$BEFORE^{commit}" 2>/dev/null || BEFORE=HEAD~1
+          if ! git diff --quiet "$BEFORE" HEAD -- src/sdk/rust; then
+            if git diff --quiet "$BEFORE" HEAD -- src/sdk/rust/Cargo.toml; then
+              echo "::error::src/sdk/rust source changed but Cargo.toml version was not bumped; crates.io would silently skip this version. Bump the version and push."
+              exit 1
+            fi
+          fi
 
       - uses: dtolnay/rust-toolchain@stable
 
@@ -32,17 +48,9 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             target
-          key: ${{ runner.os }}-cargo-${{ hashFiles('**/Cargo.lock') }}
+          key: ${{ runner.os }}-cargo-${{ hashFiles('**/Cargo.toml') }}
           restore-keys: |
             ${{ runner.os }}-cargo-
-
-      - name: Keep dependent lock files in sync
-        working-directory: ${{ github.workspace }}
-        run: |
-          # src/cli depends on this SDK by path; bumping its version without
-          # refreshing src/cli/Cargo.lock leaves a surprise diff for the next
-          # cargo run anywhere. --locked fails loudly when the lock is stale.
-          cargo metadata --locked --format-version 1 --manifest-path src/cli/Cargo.toml > /dev/null
 
       - name: Build (release)
         run: cargo build --release

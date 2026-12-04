@@ -296,7 +296,18 @@ bool TimerManager::cancelTimer(long timerToken)
 	// Cancel by timer identity on the io thread (posting into a stopped event
 	// loop is a no-op). A callback already dispatched runs to completion; a
 	// recurring timer canceled mid-dispatch stops when its re-arm is canceled.
-	boost::asio::post(m_ioContext, [timer = std::move(timer)]() { timer->cancel(); });
+	try
+	{
+		boost::asio::post(m_ioContext, [timer = std::move(timer)]() { timer->cancel(); });
+	}
+	catch (...)
+	{
+		// bad_alloc on the posted closure: keep the armed timer cancelable again.
+		std::lock_guard registryGuard(m_timerRegistryMutex);
+		m_timerRegistry[timerToken] = std::move(timer);
+		LOG_ERR << fname << "timer token <" << timerToken << "> cancel post failed";
+		return false;
+	}
 	LOG_DBG << fname << "timer token <" << timerToken << "> canceled";
 	return true;
 }
@@ -326,4 +337,7 @@ long TimerHandler::registerTimer(std::atomic_long &timerId, std::size_t delayMil
 													shared_from_this(), handler);
 }
 
-bool TimerHandler::cancelTimer(std::atomic_long &timerId) { return TIMER_MANAGER::instance()->cancelTimer(timerId); }
+bool TimerHandler::cancelTimer(std::atomic_long &timerId)
+{
+	return TIMER_MANAGER::instance()->cancelTimer(timerId);
+}

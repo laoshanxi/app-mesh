@@ -32,6 +32,21 @@ jobs:
           egress-policy: audit
 
       - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Fail when the SDK source changes without a version bump
+        run: |
+          # The paths trigger means the SDK source changed; the version-exists
+          # probes would silently skip publishing, so require the version to move.
+          BEFORE='${{ github.event.before }}'
+          git cat-file -e "$BEFORE^{commit}" 2>/dev/null || BEFORE=HEAD~1
+          if ! git diff --quiet "$BEFORE" HEAD -- src/sdk/java; then
+            if git diff --quiet "$BEFORE" HEAD -- src/sdk/java/pom.xml; then
+              echo "::error::src/sdk/java source changed but the pom.xml version was not bumped; the registry version probe would silently skip this version. Bump the version and push."
+              exit 1
+            fi
+          fi
 
       - name: Setup Maven settings.xml
         run: |
