@@ -27,6 +27,7 @@ public:
     void handle_get(const std::shared_ptr<HttpRequest> &message);
     void handle_put(const std::shared_ptr<HttpRequest> &message);
     void handle_post(const std::shared_ptr<HttpRequest> &message);
+    void handle_patch(const std::shared_ptr<HttpRequest> &message);
     void handle_delete(const std::shared_ptr<HttpRequest> &message);
     void handle_options(const std::shared_ptr<HttpRequest> &message);
     void handle_head(const std::shared_ptr<HttpRequest> &message);
@@ -42,6 +43,7 @@ protected:
     std::map<std::string, std::function<void(const std::shared_ptr<HttpRequest> &)>> m_restGetFunctions;
     std::map<std::string, std::function<void(const std::shared_ptr<HttpRequest> &)>> m_restPutFunctions;
     std::map<std::string, std::function<void(const std::shared_ptr<HttpRequest> &)>> m_restPostFunctions;
+    std::map<std::string, std::function<void(const std::shared_ptr<HttpRequest> &)>> m_restPatchFunctions;
     std::map<std::string, std::function<void(const std::shared_ptr<HttpRequest> &)>> m_restDelFunctions;
     // Route patterns compiled once at registration; the route tables are immutable after startup
     std::map<std::string, boost::regex> m_restRegexCache;

@@ -22,7 +22,7 @@ void FileTransferHandler::onDataSent(SocketStream &stream, int clientId)
 	}
 }
 
-void FileTransferHandler::prepareTransfer(std::unique_ptr<Response> &resp, int clientId)
+void FileTransferHandler::prepareTransfer(std::unique_ptr<Response> &resp, int clientId, const std::string &requestMethod)
 {
 	const static char fname[] = "FileTransferHandler::prepareTransfer() ";
 
@@ -40,9 +40,10 @@ void FileTransferHandler::prepareTransfer(std::unique_ptr<Response> &resp, int c
 		return;
 	}
 
-	// Check for upload request
+	// Check for upload request (POST arm of the shared file route)
 	if (resp->http_status == web::http::status_codes::OK &&
-		resp->request_uri == REST_PATH_UPLOAD && !resp->body.empty() &&
+		resp->request_uri == REST_PATH_FILES &&
+		requestMethod == web::http::methods::POST && !resp->body.empty() &&
 		resp->headers.count(HTTP_HEADER_KEY_X_Send_File_Socket))
 	{
 		// Defense-in-depth: re-validate using shared validation (RestHandler already validated)
@@ -96,9 +97,10 @@ void FileTransferHandler::prepareTransfer(std::unique_ptr<Response> &resp, int c
 		LOG_INF << fname << "Upload file transfer initiated | ClientID=" << clientId << " | FilePath=" << fileName;
 	}
 
-	// Check for download request
+	// Check for download request (GET arm of the shared file route)
 	else if (resp->http_status == web::http::status_codes::OK &&
-		resp->request_uri == REST_PATH_DOWNLOAD && !resp->body.empty() &&
+		resp->request_uri == REST_PATH_FILES &&
+		requestMethod == web::http::methods::GET && !resp->body.empty() &&
 		resp->headers.count(HTTP_HEADER_KEY_X_Recv_File_Socket))
 	{
 		const auto fileName = Utility::decode64(resp->headers.find(HTTP_HEADER_KEY_X_Recv_File_Socket)->second);

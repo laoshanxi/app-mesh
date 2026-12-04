@@ -127,7 +127,7 @@ SocketStreamPtr SocketServer::findClient(int clientId)
     return SocketStreamPtr();
 }
 
-bool SocketServer::replyTcp(int clientId, std::unique_ptr<Response> &&resp)
+bool SocketServer::replyTcp(int clientId, std::unique_ptr<Response> &&resp, const std::string &requestMethod)
 {
     const static char fname[] = "SocketServer::replyTcp() ";
 
@@ -143,7 +143,7 @@ bool SocketServer::replyTcp(int clientId, std::unique_ptr<Response> &&resp)
     // Hold transfer_mutex only for prepare, release before send() to avoid lock inversion
     {
         std::lock_guard<std::mutex> flock(client->m_fileTransfer.transfer_mutex());
-        client->m_fileTransfer.prepareTransfer(resp, clientId);
+        client->m_fileTransfer.prepareTransfer(resp, clientId, requestMethod);
     }
     auto rt = client->send(resp->serialize()); // response (onSent will trigger first chunk)
     return rt;

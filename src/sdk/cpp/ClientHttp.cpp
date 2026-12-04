@@ -289,14 +289,14 @@ nlohmann::json AppMeshClient::getAuthConfig() const
 // Application View
 nlohmann::json AppMeshClient::getApp(const std::string &app) const
 {
-    const std::string restPath = "/appmesh/app/" + app;
+    const std::string restPath = "/appmesh/apps/" + app;
     auto response = requestHttp(ErrorPolicy::Throw, web::http::methods::GET, restPath);
     return nlohmann::json::parse(response->text);
 }
 
 nlohmann::json AppMeshClient::listApps() const
 {
-    auto response = requestHttp(ErrorPolicy::Throw, web::http::methods::GET, "/appmesh/applications");
+    auto response = requestHttp(ErrorPolicy::Throw, web::http::methods::GET, "/appmesh/apps");
     return nlohmann::json::parse(response->text);
 }
 
@@ -304,7 +304,7 @@ AppOutput AppMeshClient::getAppOutput(const std::string &app, int64_t outputPosi
                                       int stdoutIndex, int stdoutMaxsize,
                                       const std::string &processUuid, int timeout) const
 {
-    const std::string restPath = "/appmesh/app/" + app + "/output";
+    const std::string restPath = "/appmesh/apps/" + app + "/output";
 
     std::map<std::string, std::string> query;
     if (stdoutIndex)
@@ -335,7 +335,7 @@ AppOutput AppMeshClient::getAppOutput(const std::string &app, int64_t outputPosi
 
 bool AppMeshClient::checkAppHealth(const std::string &app) const
 {
-    const std::string restPath = "/appmesh/app/" + app + "/health";
+    const std::string restPath = "/appmesh/apps/" + app + "/health";
     auto response = requestHttp(ErrorPolicy::Throw, web::http::methods::GET, restPath);
     try
     {
@@ -352,14 +352,14 @@ bool AppMeshClient::checkAppHealth(const std::string &app) const
 // Application Manage
 nlohmann::json AppMeshClient::addApp(const nlohmann::json &app)
 {
-    const std::string restPath = "/appmesh/app/" + GET_JSON_STR_VALUE(app, JSON_KEY_APP_name);
+    const std::string restPath = "/appmesh/apps/" + GET_JSON_STR_VALUE(app, JSON_KEY_APP_name);
     auto response = requestHttp(ErrorPolicy::Throw, web::http::methods::PUT, restPath, &app);
     return nlohmann::json::parse(response->text);
 }
 
 bool AppMeshClient::deleteApp(const std::string &app)
 {
-    const std::string restPath = "/appmesh/app/" + app;
+    const std::string restPath = "/appmesh/apps/" + app;
     auto response = requestHttp(ErrorPolicy::Return, web::http::methods::DEL, restPath);
     if (response->status_code == web::http::status_codes::OK)
         return true;
@@ -371,13 +371,13 @@ bool AppMeshClient::deleteApp(const std::string &app)
 
 void AppMeshClient::enableApp(const std::string &app)
 {
-    const std::string restPath = "/appmesh/app/" + app + "/enable";
+    const std::string restPath = "/appmesh/apps/" + app + "/enable";
     requestHttp(ErrorPolicy::Throw, web::http::methods::POST, restPath);
 }
 
 void AppMeshClient::disableApp(const std::string &app)
 {
-    const std::string restPath = "/appmesh/app/" + app + "/disable";
+    const std::string restPath = "/appmesh/apps/" + app + "/disable";
     requestHttp(ErrorPolicy::Throw, web::http::methods::POST, restPath);
 }
 
@@ -387,10 +387,11 @@ std::tuple<std::shared_ptr<int>, std::string> AppMeshClient::runAppSync(const nl
                                                                      int lifecycle)
 {
     std::map<std::string, std::string> query = {
+        {"sync", "1"}, // the blocking variant of the merged run route
         {HTTP_QUERY_KEY_timeout, std::to_string(maxTime)},
         {HTTP_QUERY_KEY_lifecycle, std::to_string(lifecycle)}};
 
-    auto response = requestHttp(ErrorPolicy::Throw, web::http::methods::POST, "/appmesh/app/syncrun", &app, {}, query);
+    auto response = requestHttp(ErrorPolicy::Throw, web::http::methods::POST, "/appmesh/apps/run", &app, {}, query);
 
     std::shared_ptr<int> returnCode;
     if (response->header.count(HTTP_HEADER_KEY_exit_code))
@@ -405,7 +406,7 @@ AppRun AppMeshClient::runAppAsync(const nlohmann::json &app, int maxTime, int li
         {HTTP_QUERY_KEY_timeout, std::to_string(maxTime)},
         {HTTP_QUERY_KEY_lifecycle, std::to_string(lifecycle)}};
 
-    auto response = requestHttp(ErrorPolicy::Throw, web::http::methods::POST, "/appmesh/app/run", &app, {}, query);
+    auto response = requestHttp(ErrorPolicy::Throw, web::http::methods::POST, "/appmesh/apps/run", &app, {}, query);
     auto result = nlohmann::json::parse(response->text);
 
     auto appName = result.at(JSON_KEY_APP_name).get<std::string>();
@@ -453,7 +454,7 @@ std::string AppMeshClient::runTask(const std::string &app, const nlohmann::json 
 {
     if (timeout <= 0)
         timeout = 300;
-    const std::string restPath = "/appmesh/app/" + app + "/task";
+    const std::string restPath = "/appmesh/apps/" + app + "/task";
     std::map<std::string, std::string> query = {{HTTP_QUERY_KEY_timeout, std::to_string(timeout)}};
 
     auto response = requestHttp(ErrorPolicy::Throw, web::http::methods::POST, restPath, &data, {}, query);
@@ -462,7 +463,7 @@ std::string AppMeshClient::runTask(const std::string &app, const nlohmann::json 
 
 bool AppMeshClient::cancelTask(const std::string &app)
 {
-    const std::string restPath = "/appmesh/app/" + app + "/task";
+    const std::string restPath = "/appmesh/apps/" + app + "/task";
     auto response = requestHttp(ErrorPolicy::Return, web::http::methods::DEL, restPath);
     if (response->status_code == web::http::status_codes::OK)
         return true;
@@ -483,7 +484,7 @@ void AppMeshClient::downloadFile(const std::string &remoteFile, const std::strin
     this->addCommonHeaders(header);
     header[HTTP_HEADER_KEY_file_path] = Utility::encodeURIComponent(remoteFile);
 
-    auto response = RestClient::download(m_url, REST_PATH_DOWNLOAD, remoteFile, localName, header);
+    auto response = RestClient::download(m_url, REST_PATH_FILES, remoteFile, localName, header);
 
     if (response->status_code != web::http::status_codes::OK)
     {
@@ -523,7 +524,7 @@ void AppMeshClient::uploadFile(const std::string &localFile, const std::string &
         }
     }
 
-    auto response = RestClient::upload(m_url, REST_PATH_UPLOAD, localFile, header);
+    auto response = RestClient::upload(m_url, REST_PATH_FILES, localFile, header);
 
     if (response->status_code != web::http::status_codes::OK)
     {
@@ -546,7 +547,7 @@ nlohmann::json AppMeshClient::getConfig() const
 
 nlohmann::json AppMeshClient::setConfig(const nlohmann::json &config)
 {
-    auto response = requestHttp(ErrorPolicy::Throw, web::http::methods::POST, "/appmesh/config", &config);
+    auto response = requestHttp(ErrorPolicy::Throw, web::http::methods::PUT, "/appmesh/config", &config);
     return nlohmann::json::parse(response->text);
 }
 
@@ -572,20 +573,20 @@ nlohmann::json AppMeshClient::listLabels() const
 
 void AppMeshClient::addLabel(const std::string &label, const std::string &value)
 {
-    const std::string restPath = "/appmesh/label/" + label;
+    const std::string restPath = "/appmesh/labels/" + label;
     std::map<std::string, std::string> query = {{HTTP_QUERY_KEY_label_value, value}};
     requestHttp(ErrorPolicy::Throw, web::http::methods::PUT, restPath, nullptr, {}, query);
 }
 
 void AppMeshClient::deleteLabel(const std::string &label)
 {
-    const std::string restPath = "/appmesh/label/" + label;
+    const std::string restPath = "/appmesh/labels/" + label;
     requestHttp(ErrorPolicy::Throw, web::http::methods::DEL, restPath);
 }
 
 nlohmann::json AppMeshClient::getCurrentPrincipal() const
 {
-    auto response = requestHttp(ErrorPolicy::Throw, web::http::methods::GET, "/appmesh/principal/self");
+    auto response = requestHttp(ErrorPolicy::Throw, web::http::methods::GET, "/appmesh/principals/self");
     return nlohmann::json::parse(response->text);
 }
 
@@ -597,19 +598,19 @@ nlohmann::json AppMeshClient::listPrincipals() const
 
 void AppMeshClient::updatePrincipal(const std::string &principal, const nlohmann::json &value)
 {
-    const std::string restPath = "/appmesh/principal/" + Utility::encodeURIComponent(principal);
-    requestHttp(ErrorPolicy::Throw, web::http::methods::POST, restPath, &value);
+    const std::string restPath = "/appmesh/principals/" + Utility::encodeURIComponent(principal);
+    requestHttp(ErrorPolicy::Throw, web::http::methods::PATCH, restPath, &value);
 }
 
 void AppMeshClient::deletePrincipal(const std::string &principal)
 {
-    const std::string restPath = "/appmesh/principal/" + Utility::encodeURIComponent(principal);
+    const std::string restPath = "/appmesh/principals/" + Utility::encodeURIComponent(principal);
     requestHttp(ErrorPolicy::Throw, web::http::methods::DEL, restPath);
 }
 
 std::set<std::string> AppMeshClient::getPrincipalPermissions() const
 {
-    auto response = requestHttp(ErrorPolicy::Throw, web::http::methods::GET, "/appmesh/principal/self/permissions");
+    auto response = requestHttp(ErrorPolicy::Throw, web::http::methods::GET, "/appmesh/principals/self/permissions");
     auto result = nlohmann::json::parse(response->text);
     std::set<std::string> permissions;
     for (const auto &perm : result)
@@ -665,13 +666,13 @@ void AppMeshClient::updateRole(const std::string &role, const std::set<std::stri
     {
         jsonObj.push_back(perm);
     }
-    const std::string restPath = "/appmesh/role/" + role;
-    requestHttp(ErrorPolicy::Throw, web::http::methods::POST, restPath, &jsonObj);
+    const std::string restPath = "/appmesh/roles/" + role;
+    requestHttp(ErrorPolicy::Throw, web::http::methods::PUT, restPath, &jsonObj);
 }
 
 void AppMeshClient::deleteRole(const std::string &role)
 {
-    const std::string restPath = "/appmesh/role/" + role;
+    const std::string restPath = "/appmesh/roles/" + role;
     requestHttp(ErrorPolicy::Throw, web::http::methods::DEL, restPath);
 }
 

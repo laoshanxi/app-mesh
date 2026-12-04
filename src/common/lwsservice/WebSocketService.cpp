@@ -686,7 +686,7 @@ int WebSocketService::handleHttpCallback(struct lws *wsi, enum lws_callback_reas
             return lws_return_http_status(wsi, HTTP_STATUS_BAD_REQUEST, "Streaming is not supported through node forwarding");
 
         // 1. File download
-        if (ssnInfo->method == "GET" && ssnInfo->path == "/appmesh/file/download/ws" && !ssnInfo->ext_x_file_path.empty())
+        if (ssnInfo->method == "GET" && ssnInfo->path == "/appmesh/files/ws" && !ssnInfo->ext_x_file_path.empty())
         {
             // A forwarded transfer belongs to the target node: hand it to the
             // shared worker pipeline under the canonical path (the target REST
@@ -694,7 +694,7 @@ int WebSocketService::handleHttpCallback(struct lws *wsi, enum lws_callback_reas
             if (!ssnInfo->ext_target_host.empty() && pss)
             {
                 pss->http_request = buildHttpRequest(wsi);
-                pss->http_request->request_uri = "/appmesh/file/download";
+                pss->http_request->request_uri = REST_PATH_FILES;
                 auto serialized = pss->http_request->serialize();
                 WSRequest ws_req;
                 ws_req.m_type = WSRequest::Type::HttpMessage;
@@ -729,7 +729,7 @@ int WebSocketService::handleHttpCallback(struct lws *wsi, enum lws_callback_reas
         }
 
         // 2. File upload setup
-        if (ssnInfo->method == "POST" && ssnInfo->path == "/appmesh/file/upload/ws" && !ssnInfo->ext_x_file_path.empty())
+        if (ssnInfo->method == "POST" && ssnInfo->path == "/appmesh/files/ws" && !ssnInfo->ext_x_file_path.empty())
         {
             // A forwarded transfer belongs to the target node: hand it to the
             // shared worker pipeline under the canonical path; the body arrives
@@ -738,7 +738,7 @@ int WebSocketService::handleHttpCallback(struct lws *wsi, enum lws_callback_reas
             if (!ssnInfo->ext_target_host.empty() && pss)
             {
                 pss->http_request = buildHttpRequest(wsi);
-                pss->http_request->request_uri = "/appmesh/file/upload";
+                pss->http_request->request_uri = REST_PATH_FILES;
                 if (!pss->http_request->contain_body())
                 {
                     auto serialized = pss->http_request->serialize();

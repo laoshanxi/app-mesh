@@ -303,8 +303,9 @@ public:
 	void onDataSent(SocketStream &stream, int clientId);
 
 	/// Called from replyTcp (worker thread, under m_transfer_mutex).
-	/// Inspects response headers to set up upload/download state.
-	void prepareTransfer(std::unique_ptr<Response> &resp, int clientId);
+	/// Inspects response headers to set up upload/download state. The shared file
+	/// route is method-addressed, so the original request method picks the arm.
+	void prepareTransfer(std::unique_ptr<Response> &resp, int clientId, const std::string &requestMethod = {});
 
 	std::mutex &transfer_mutex() { return m_transfer_mutex; }
 

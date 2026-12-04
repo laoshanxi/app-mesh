@@ -18,7 +18,8 @@ public:
     // = Hooks for opening.
     virtual int open(void *acceptor_or_connector = nullptr) override;
 
-    static bool replyTcp(int clientId, std::unique_ptr<Response> &&resp);
+    // requestMethod picks the file-transfer arm of the shared file route on the reply path.
+    static bool replyTcp(int clientId, std::unique_ptr<Response> &&resp, const std::string &requestMethod = {});
     static void closeClient(int clientID);
 	static bool isLoopbackClient(int clientId);
 

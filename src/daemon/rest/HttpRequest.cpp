@@ -260,7 +260,9 @@ bool HttpRequest::reply(const std::string &requestUri, const std::string &uuid, 
 	response->headers = headers;
 	response->http_status = status;
 	response->body_msg_type = bodyType;
-	if (requestUri == REST_PATH_UPLOAD)
+	// The file route is method-addressed: only the POST (upload) arm carries the
+	// upload request headers (mode/overwrite) into the reply path.
+	if (requestUri == REST_PATH_FILES && m_method == web::http::methods::POST)
 		response->file_upload_request_headers = m_headers;
 
 	// Security headers ride every response; the Origin-allowlist CORS echo
@@ -271,8 +273,8 @@ bool HttpRequest::reply(const std::string &requestUri, const std::string &uuid, 
 
 	if (m_tcpClientId > 0)
 	{
-		// TCP protocol
-		const bool success = SocketServer::replyTcp(m_tcpClientId, std::move(response));
+		// TCP protocol; the request method picks the file-transfer arm downstream
+		const bool success = SocketServer::replyTcp(m_tcpClientId, std::move(response), m_method);
 		if (success)
 			notifyReply(status);
 		return success;

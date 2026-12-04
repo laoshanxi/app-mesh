@@ -277,65 +277,67 @@ constexpr auto REST_PATH_INTERNAL_AGENT_CONTAINER_EVENT = "/appmesh/internal/con
 constexpr auto REST_PATH_ENROLL_FIRST_ADMIN = "/appmesh/auth/enroll-first-admin";
 
 // 2. View Application
-constexpr auto REST_PATH_APP_VIEW = R"(/appmesh/app/([^/\*]+))";
-constexpr auto REST_PATH_APP_OUT_VIEW = R"(/appmesh/app/([^/\*]+)/output)";
-constexpr auto REST_PATH_APP_ALL_VIEW = "/appmesh/applications";
-constexpr auto REST_PATH_APP_HEALTH = R"(/appmesh/app/([^/\*]+)/health)";
+constexpr auto REST_PATH_APP_VIEW = R"(/appmesh/apps/([^/\*]+))";
+constexpr auto REST_PATH_APP_OUT_VIEW = R"(/appmesh/apps/([^/\*]+)/output)";
+constexpr auto REST_PATH_APP_ALL_VIEW = "/appmesh/apps";
+constexpr auto REST_PATH_APP_HEALTH = R"(/appmesh/apps/([^/\*]+)/health)";
 
 // 3. Cloud Application
 constexpr auto REST_PATH_CLOUD_RESOURCES_VIEW = "/appmesh/cloud/resources";
 
 // 4. Manage Application
-constexpr auto REST_PATH_APP_ADD = R"(/appmesh/app/([^/\*]+))";
-constexpr auto REST_PATH_APP_ENABLE = R"(/appmesh/app/([^/\*]+)/enable)";
-constexpr auto REST_PATH_APP_DISABLE = R"(/appmesh/app/([^/\*]+)/disable)";
-constexpr auto REST_PATH_APP_DELETE = R"(/appmesh/app/([^/\*]+))";
+constexpr auto REST_PATH_APP_ADD = R"(/appmesh/apps/([^/\*]+))";
+constexpr auto REST_PATH_APP_ENABLE = R"(/appmesh/apps/([^/\*]+)/enable)";
+constexpr auto REST_PATH_APP_DISABLE = R"(/appmesh/apps/([^/\*]+)/disable)";
+constexpr auto REST_PATH_APP_DELETE = R"(/appmesh/apps/([^/\*]+))";
 
 // 5. Operate Application
-constexpr auto REST_PATH_APP_RUN_ASYNC = "/appmesh/app/run";
-constexpr auto REST_PATH_APP_RUN_SYNC = "/appmesh/app/syncrun";
-constexpr auto REST_PATH_APP_TASK = R"(/appmesh/app/([^/\*]+)/task)";
+// ?sync=1 selects the blocking variant; without it the reply returns the process uuid immediately.
+constexpr auto REST_PATH_APP_RUN = "/appmesh/apps/run";
+constexpr auto REST_PATH_APP_TASK = R"(/appmesh/apps/([^/\*]+)/task)";
 // Streaming task RPC (SSE): partials ride the same parking as /task.
-constexpr auto REST_PATH_APP_TASK_STREAM = R"(/appmesh/app/([^/\*]+)/task/stream)";
-constexpr auto REST_PATH_APP_TASK_PARTIAL = R"(/appmesh/app/([^/\*]+)/task/partial)";
+constexpr auto REST_PATH_APP_TASK_STREAM = R"(/appmesh/apps/([^/\*]+)/task/stream)";
+constexpr auto REST_PATH_APP_TASK_PARTIAL = R"(/appmesh/apps/([^/\*]+)/task/partial)";
 // Interactive stdin injection for pipe-stdin apps.
-constexpr auto REST_PATH_APP_INPUT = R"(/appmesh/app/([^/\*]+)/input)";
+constexpr auto REST_PATH_APP_INPUT = R"(/appmesh/apps/([^/\*]+)/input)";
 // SSE stdout replay from a cursor plus live follow until exit/removed/timeout.
-constexpr auto REST_PATH_APP_OUTPUT_STREAM = R"(/appmesh/app/([^/\*]+)/output/stream)";
+constexpr auto REST_PATH_APP_OUTPUT_STREAM = R"(/appmesh/apps/([^/\*]+)/output/stream)";
 
-// 6. File Management
-constexpr auto REST_PATH_FILE_DOWNLOAD = "/appmesh/file/download";
-constexpr auto REST_PATH_FILE_UPLOAD = "/appmesh/file/upload";
-constexpr auto REST_PATH_FILE_DELETE = "/appmesh/file/delete";
+// 6. File Management: the file is addressed by the X-File-Path header.
+constexpr auto REST_PATH_FILE_DOWNLOAD = "/appmesh/files";
+constexpr auto REST_PATH_FILE_UPLOAD = "/appmesh/files";
+constexpr auto REST_PATH_FILE_DELETE = "/appmesh/files";
 
 // 7. Label Management
 constexpr auto REST_PATH_LABEL_VIEW_ALL = "/appmesh/labels";
-constexpr auto REST_PATH_LABEL_ADD = R"(/appmesh/label/([^/\*]+))";
-constexpr auto REST_PATH_LABEL_DELETE = R"(/appmesh/label/([^/\*]+))";
+// Anchored: a key holding a decoded '/' or '*' must fail the route instead of
+// silently truncating to the segment before it.
+constexpr auto REST_PATH_LABEL_ADD = R"(/appmesh/labels/([^/\*]+)$)";
+constexpr auto REST_PATH_LABEL_DELETE = R"(/appmesh/labels/([^/\*]+)$)";
 
 // 8. Config
 constexpr auto REST_PATH_CONFIG_VIEW = "/appmesh/config";
 constexpr auto REST_PATH_CONFIG_SET = "/appmesh/config";
 
 // 9. Security
-constexpr auto REST_PATH_PRINCIPAL_SELF = "/appmesh/principal/self";
+constexpr auto REST_PATH_PRINCIPAL_SELF = "/appmesh/principals/self";
 constexpr auto REST_PATH_SEC_ROLE_VIEW_ALL = "/appmesh/roles";
-constexpr auto REST_PATH_SEC_ROLE_UPDATE = R"(/appmesh/role/([^/\*]+))";
-constexpr auto REST_PATH_SEC_ROLE_DELETE = R"(/appmesh/role/([^/\*]+))";
-constexpr auto REST_PATH_PRINCIPAL_PERMISSIONS = "/appmesh/principal/self/permissions";
+constexpr auto REST_PATH_SEC_ROLE_UPDATE = R"(/appmesh/roles/([^/\*]+))";
+constexpr auto REST_PATH_SEC_ROLE_DELETE = R"(/appmesh/roles/([^/\*]+))";
+constexpr auto REST_PATH_PRINCIPAL_PERMISSIONS = "/appmesh/principals/self/permissions";
 constexpr auto REST_PATH_SEC_API_KEYS = "/appmesh/security/apikeys";
-constexpr auto REST_PATH_SEC_API_KEY = R"(/appmesh/security/apikey/([^/\*]+))";
+constexpr auto REST_PATH_SEC_API_KEY = R"(/appmesh/security/apikeys/([^/\*]+))";
 constexpr auto REST_PATH_SEC_PERM_VIEW_ALL = "/appmesh/permissions";
 constexpr auto REST_PATH_PRINCIPALS = "/appmesh/principals";
-constexpr auto REST_PATH_PRINCIPAL = R"(/appmesh/principal/([^/\*]+))";
+constexpr auto REST_PATH_PRINCIPAL = R"(/appmesh/principals/([^/\*]+))";
 
 // 10. resources
 constexpr auto REST_PATH_PROMETHEUS_METRICS = "/appmesh/metrics";
 constexpr auto REST_PATH_RESOURCE_VIEW = "/appmesh/resources";
 
 // 11. Subscribe
-constexpr auto REST_PATH_APP_SUBSCRIBE = R"(/appmesh/app/([^/\*]+)/subscribe)";
-constexpr auto REST_PATH_APP_SUBSCRIBE_ALL = "/appmesh/subscribe";
+constexpr auto REST_PATH_APP_SUBSCRIBE = R"(/appmesh/apps/([^/\*]+)/subscribe)";
+constexpr auto REST_PATH_APP_SUBSCRIBE_ALL = "/appmesh/apps/subscribe";
 
 RestHandler::RestHandler() : m_metrics(std::make_shared<PrometheusRest>())
 {
@@ -375,8 +377,7 @@ RestHandler::RestHandler() : m_metrics(std::make_shared<PrometheusRest>())
 	bindRestMethod(web::http::methods::DEL, REST_PATH_APP_DELETE, std::bind(&RestHandler::apiAppDelete, this, std::placeholders::_1));
 
 	// 5. Operate Application
-	bindRestMethod(web::http::methods::POST, REST_PATH_APP_RUN_ASYNC, std::bind(&RestHandler::apiRunAsync, this, std::placeholders::_1));
-	bindRestMethod(web::http::methods::POST, REST_PATH_APP_RUN_SYNC, std::bind(&RestHandler::apiRunSync, this, std::placeholders::_1));
+	bindRestMethod(web::http::methods::POST, REST_PATH_APP_RUN, std::bind(&RestHandler::apiRun, this, std::placeholders::_1));
 	// The /task regex is a strict full match, but keep the longer paths bound
 	// first so the dispatch table reads most-specific-first.
 	bindRestMethod(web::http::methods::POST, REST_PATH_APP_TASK_STREAM, std::bind(&RestHandler::apiSendMessageStream, this, std::placeholders::_1));
@@ -400,15 +401,15 @@ RestHandler::RestHandler() : m_metrics(std::make_shared<PrometheusRest>())
 
 	// 8. Config
 	bindRestMethod(web::http::methods::GET, REST_PATH_CONFIG_VIEW, std::bind(&RestHandler::apiBasicConfigView, this, std::placeholders::_1));
-	bindRestMethod(web::http::methods::POST, REST_PATH_CONFIG_SET, std::bind(&RestHandler::apiBasicConfigSet, this, std::placeholders::_1));
+	bindRestMethod(web::http::methods::PUT, REST_PATH_CONFIG_SET, std::bind(&RestHandler::apiBasicConfigSet, this, std::placeholders::_1));
 
 	// 9. Security
 	bindRestMethod(web::http::methods::GET, REST_PATH_PRINCIPAL_SELF, std::bind(&RestHandler::apiPrincipalSelf, this, std::placeholders::_1));
 	bindRestMethod(web::http::methods::GET, REST_PATH_PRINCIPALS, std::bind(&RestHandler::apiPrincipalsView, this, std::placeholders::_1));
-	bindRestMethod(web::http::methods::POST, REST_PATH_PRINCIPAL, std::bind(&RestHandler::apiPrincipalUpdate, this, std::placeholders::_1));
+	bindRestMethod(web::http::methods::PATCH, REST_PATH_PRINCIPAL, std::bind(&RestHandler::apiPrincipalUpdate, this, std::placeholders::_1));
 	bindRestMethod(web::http::methods::DEL, REST_PATH_PRINCIPAL, std::bind(&RestHandler::apiPrincipalDelete, this, std::placeholders::_1));
 	bindRestMethod(web::http::methods::GET, REST_PATH_SEC_ROLE_VIEW_ALL, std::bind(&RestHandler::apiRolesView, this, std::placeholders::_1));
-	bindRestMethod(web::http::methods::POST, REST_PATH_SEC_ROLE_UPDATE, std::bind(&RestHandler::apiRoleUpdate, this, std::placeholders::_1));
+	bindRestMethod(web::http::methods::PUT, REST_PATH_SEC_ROLE_UPDATE, std::bind(&RestHandler::apiRoleUpdate, this, std::placeholders::_1));
 	bindRestMethod(web::http::methods::DEL, REST_PATH_SEC_ROLE_DELETE, std::bind(&RestHandler::apiRoleDelete, this, std::placeholders::_1));
 	bindRestMethod(web::http::methods::GET, REST_PATH_PRINCIPAL_PERMISSIONS, std::bind(&RestHandler::apiPrincipalPermissionsView, this, std::placeholders::_1));
 	bindRestMethod(web::http::methods::GET, REST_PATH_SEC_API_KEYS,
@@ -441,11 +442,18 @@ std::string RestHandler::normalizedHttpRoute(const std::string &path,
 											 const std::map<std::string, std::function<void(const std::shared_ptr<HttpRequest> &)>> *preferredFunctions) const
 {
 	typedef std::map<std::string, std::function<void(const std::shared_ptr<HttpRequest> &)>> RestFunctions;
+	// Same precedence as handleRest: the exact key outranks the regex pass so the
+	// metric label of a literal route sharing a prefix with a pattern stays its own.
 	auto findPattern = [&](const RestFunctions &functions) -> std::string
 	{
 		for (const auto &entry : functions)
 		{
-			if (path == entry.first || boost::regex_match(path, m_restRegexCache.at(entry.first)))
+			if (path == entry.first)
+				return entry.first;
+		}
+		for (const auto &entry : functions)
+		{
+			if (boost::regex_match(path, m_restRegexCache.at(entry.first)))
 				return entry.first;
 		}
 		return {};
@@ -456,7 +464,7 @@ std::string RestHandler::normalizedHttpRoute(const std::string &path,
 		pattern = findPattern(*preferredFunctions);
 	else
 	{
-		for (const auto *functions : {&m_restGetFunctions, &m_restPutFunctions, &m_restPostFunctions, &m_restDelFunctions})
+		for (const auto *functions : {&m_restGetFunctions, &m_restPutFunctions, &m_restPostFunctions, &m_restPatchFunctions, &m_restDelFunctions})
 		{
 			pattern = findPattern(*functions);
 			if (!pattern.empty())
@@ -502,6 +510,11 @@ void RestHandler::observeHttpRequest(const std::shared_ptr<HttpRequest> &message
 	else if (message->m_method == web::http::methods::POST)
 	{
 		routes = &m_restPostFunctions;
+		method = message->m_method;
+	}
+	else if (message->m_method == web::http::methods::PATCH)
+	{
+		routes = &m_restPatchFunctions;
 		method = message->m_method;
 	}
 	else if (message->m_method == web::http::methods::DEL)
@@ -1838,6 +1851,15 @@ std::shared_ptr<Application> RestHandler::parseAndRegRunApp(const std::shared_pt
 	app->scheduleRemoval(lifecycle);
 	app->dump();
 	return app;
+}
+
+// ?sync=1 selects the blocking variant; without it the reply returns the process uuid immediately.
+void RestHandler::apiRun(const std::shared_ptr<HttpRequest> &message)
+{
+	if (message->m_query.count("sync") != 0)
+		apiRunSync(message);
+	else
+		apiRunAsync(message);
 }
 
 void RestHandler::apiRunAsync(const std::shared_ptr<HttpRequest> &message)
