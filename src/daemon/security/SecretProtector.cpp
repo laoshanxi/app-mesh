@@ -17,6 +17,8 @@
 
 #if defined(_WIN32)
 #include <windows.h>
+#include <aclapi.h>
+#include <sddl.h>
 #else
 #include <fcntl.h>
 #include <sys/stat.h>
@@ -32,6 +34,57 @@ namespace
 	const size_t NONCE_SIZE = 12;
 	const size_t TAG_SIZE = 16;
 	const size_t MAX_ENCODED_KEY_FILE_SIZE = 4096;
+
+#if defined(_WIN32)
+	// Reject the key file if its DACL grants access to anyone except the owner,
+	// SYSTEM (S-1-5-18), or Administrators (S-1-5-32-544).
+	bool isExpectedTrusteeSid(const PSID sid, const PSID owner, const char *wellKnown)
+	{
+		if (!sid)
+			return false;
+		if (owner && ::EqualSid(sid, owner))
+			return true;
+		char *text = nullptr;
+		if (!::ConvertSidToStringSidA(sid, &text))
+			return false;
+		const bool match = std::strcmp(text, wellKnown) == 0;
+		::LocalFree(text);
+		return match;
+	}
+
+	void verifyWindowsKeyFileAcl(const std::string &path)
+	{
+		PSID owner = nullptr;
+		PACL dacl = nullptr;
+		PSECURITY_DESCRIPTOR descriptor = nullptr;
+		const DWORD result = ::GetNamedSecurityInfoA(path.c_str(), SE_FILE_OBJECT,
+													 OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION, &owner,
+													 nullptr, &dacl, nullptr, &descriptor);
+		if (result != ERROR_SUCCESS)
+			throw std::runtime_error("failed to read SecretProtector master key ACL: " + std::to_string(result));
+		if (!owner || !dacl)
+		{
+			::LocalFree(descriptor);
+			throw std::runtime_error("SecretProtector master key must be owned by the daemon user with an explicit DACL");
+		}
+		for (USHORT index = 0; index < dacl->AceCount; ++index)
+		{
+			void *ace = nullptr;
+			if (!::GetAce(dacl, index, &ace))
+				break;
+			const auto header = static_cast<ACE_HEADER *>(ace);
+			if (header->AceType != ACCESS_ALLOWED_ACE_TYPE)
+				continue;
+			const auto sid = reinterpret_cast<PSID>(&static_cast<ACCESS_ALLOWED_ACE *>(ace)->SidStart);
+			if (!isExpectedTrusteeSid(sid, owner, "S-1-5-18") && !isExpectedTrusteeSid(sid, owner, "S-1-5-32-544"))
+			{
+				::LocalFree(descriptor);
+				throw std::runtime_error("SecretProtector master key ACL grants access to unexpected accounts");
+			}
+		}
+		::LocalFree(descriptor);
+	}
+#endif
 }
 
 SecretProtector &SecretProtector::instance()
@@ -120,6 +173,7 @@ std::string SecretProtector::readSecureKeyFile(const std::string &path)
 		throw NotFoundException("SecretProtector master key file does not exist");
 	if (fs::is_symlink(status) || !fs::is_regular_file(status))
 		throw std::runtime_error("SecretProtector master key path must be a regular non-link file");
+	verifyWindowsKeyFileAcl(path);
 	const auto value = Utility::readFileCpp(path);
 	if (value.size() > MAX_ENCODED_KEY_FILE_SIZE)
 		throw std::runtime_error("SecretProtector master key file is unexpectedly large");
@@ -285,8 +339,17 @@ std::string SecretProtector::unprotect(const std::string &ciphertext, const std:
 std::vector<unsigned char> SecretProtector::decodeBase64(const std::string &value)
 {
 	// Strict alphabet: the decoder skips invalid chars; fail here, not at GCM time.
-	static const std::string base64Chars = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/=";
-	if (value.empty() || value.size() % 4 != 0 || value.find_first_not_of(base64Chars) != std::string::npos)
+	static const std::string base64Chars = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+	if (value.empty() || value.size() % 4 != 0)
+		throw std::invalid_argument("invalid base64 SecretProtector value");
+	// '=' is only valid as trailing padding: at most two, in the final unit.
+	const auto firstPad = value.find('=');
+	const auto dataEnd = firstPad == std::string::npos ? value.size() : firstPad;
+	const auto badData = value.find_first_not_of(base64Chars);
+	if (badData != std::string::npos && badData < dataEnd)
+		throw std::invalid_argument("invalid base64 SecretProtector value");
+	if (firstPad != std::string::npos &&
+		(value.size() - firstPad > 2 || value.find_first_not_of('=', firstPad) != std::string::npos))
 		throw std::invalid_argument("invalid base64 SecretProtector value");
 	const auto decoded = Utility::decode64(value);
 	if (decoded.empty())
