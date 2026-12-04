@@ -43,6 +43,7 @@ services:
     container_name: appmesh_vault
     restart: always
     image: hashicorp/vault:1.18
+    mem_limit: 512M
     # Root entry: the official entrypoint chowns the mounts and drops to the
     # vault user itself (non-root + file caps trips CAP_SETFCAP on this
     # daemon).
@@ -79,6 +80,7 @@ services:
     container_name: appmesh_vault_init
     restart: always
     image: hashicorp/vault:1.18
+    mem_limit: 128M
     entrypoint: ["sh", "/vault-init/vault-init.sh"]
     environment:
       - VAULT_ADDR=http://appmesh_vault:8200

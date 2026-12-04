@@ -1028,6 +1028,17 @@ void DrogonAdaptor::handleUpload(const drogon::HttpRequestPtr &req, drogon::Requ
 	captureAttr("x-file-user", HTTP_HEADER_KEY_file_user);
 	captureAttr("x-file-group", HTTP_HEADER_KEY_file_group);
 
+	// Reject before any byte lands: an invalid mode must not yield a committed
+	// upload whose permissions were silently skipped.
+	const auto fileMode = req->getHeader(HTTP_HEADER_KEY_file_mode);
+	if (!fileMode.empty() && !Utility::parseFilePermission(fileMode))
+	{
+		callback(plainResponse(drogon::k400BadRequest,
+							   "Invalid X-File-Mode: use decimal permission bits 0-511 (493 for 0755); octal text such "
+							   "as 755 is rejected"));
+		return;
+	}
+
 	// Stream into a temp file beside the destination and publish it on success
 	// (atomically; an overwrite replaces, otherwise an existing destination stays).
 	const std::string tempPath = FileUploadInfo::makeTempPath(fullPath);
@@ -1178,6 +1189,15 @@ void DrogonAdaptor::handleOutputStream(const drogon::HttpRequestPtr &req, drogon
 	if (appName.empty() || authorizeStreamApp(req, callback, appName, PERMISSION_KEY_view_app_output, false).empty())
 		return;
 	const auto app = Configuration::instance()->getApp(appName);
+	// System app logs are an administrative surface; streaming them takes the
+	// manage grant viewer roles lack (same rule as the plain output view).
+	if (app->isSystemProtected() && !Configuration::instance()->checkOwnerPermission(
+										 authorize(req->getHeader(web::http::header_names::authorization)),
+										 app->getOwnerPrincipalId(), app->getOwnerPermission(), true))
+	{
+		callback(plainResponse(drogon::k403Forbidden, "Permission denied"));
+		return;
+	}
 
 	const auto processUuid = streamQueryParam(req, HTTP_QUERY_KEY_process_uuid);
 	const bool follow = streamQueryParam(req, "follow") != "false";

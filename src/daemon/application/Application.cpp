@@ -24,6 +24,7 @@
 #include "../DailyLimitation.h"
 #include "../ResourceLimitation.h"
 #include "../process/AppProcess.h"
+#include "../process/LinuxCgroup.h"
 #if !defined(_WIN32)
 #include "../process/DockerApiProcess.h"
 #endif
@@ -567,6 +568,15 @@ void Application::FromJson(const std::shared_ptr<Application> &app, const Json::
 			throw std::invalid_argument("Docker applications are not supported on Windows");
 #endif
 		}
+	}
+	// Local process limits need cgroup delegation; without it a limited app would
+	// silently run unlimited (Docker apps enforce limits through the engine).
+	else if (!fromRecover && app->m_resourceLimit && !LinuxCgroup::isApplicationLimitEnforceable() &&
+			 (app->m_resourceLimit->m_memoryMb > 0 || app->m_resourceLimit->m_memoryVirtSpecified ||
+			  app->m_resourceLimit->m_cpuShares > 0))
+	{
+		throw std::invalid_argument("resource_limit requires cgroup delegation, which is unavailable on this daemon "
+									"(see the startup log); register the application without memory/cpu limits");
 	}
 
 	// The epoch fields reject non-integer input with a message naming the field;

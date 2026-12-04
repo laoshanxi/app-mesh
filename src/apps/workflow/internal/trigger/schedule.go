@@ -1,6 +1,7 @@
 package trigger
 
 import (
+	"fmt"
 	"time"
 
 	"github.com/laoshanxi/app-mesh/src/apps/workflow/internal/logger"
@@ -81,6 +82,10 @@ func (d *ScheduleDispatcher) tick(now time.Time, fire func(wf *models.Workflow, 
 		}
 		st.last = next
 		if following, _ := nextFire(st.wf, next); !following.IsZero() && !following.After(now) {
+			// Missed periods are skipped by design; keep an audit trace with the count.
+			logger.Info(fmt.Sprintf("TRIGGER schedule '%s' (%s): skipped %d period(s) that elapsed unfired "+
+				"(engine restart or stall); missed periods are not replayed", st.wf.Name, expr,
+				countSkippedPeriods(st.wf, following, now)))
 			st.last = now
 		}
 		d.byWF[name] = st
@@ -92,10 +97,47 @@ func (d *ScheduleDispatcher) tick(now time.Time, fire func(wf *models.Workflow, 
 	return len(due)
 }
 
+// countSkippedPeriods counts fire boundaries in (now-ago, until] — bounded so a
+// pathological expression cannot loop forever.
+func countSkippedPeriods(wf *models.Workflow, first, until time.Time) int {
+	const maxCounted = 10000
+	skipped := 0
+	for t := first; !t.IsZero() && !t.After(until) && skipped < maxCounted; skipped++ {
+		t, _ = nextFire(wf, t)
+	}
+	return skipped
+}
+
 // tracked reports how many workflows currently carry a schedule (observability for
 // the dispatch tick).
 func (d *ScheduleDispatcher) tracked() int {
 	return len(d.byWF)
+}
+
+// ValidateScheduleResolution rejects cron expressions whose period is below the
+// dispatcher's scan cadence: such a schedule would silently fire at most once per
+// scan, so registration refuses it instead of merging periods without a trace.
+func ValidateScheduleResolution(wf *models.Workflow) error {
+	if wf == nil || wf.On == nil {
+		return nil
+	}
+	now := time.Now()
+	for _, s := range wf.On.Schedule {
+		sched, err := schedule.Parse(s.Cron)
+		if err != nil {
+			continue // syntax errors are rejected by the parser
+		}
+		first := sched.Next(now)
+		if first.IsZero() {
+			continue
+		}
+		if second := sched.Next(first); !second.IsZero() && second.Sub(first) < scanInterval {
+			return fmt.Errorf("cron %q fires every %s, below the engine's minimum schedule resolution of %s: "+
+				"periods shorter than one scan interval would silently merge; use an interval of %s or more",
+				s.Cron, second.Sub(first), scanInterval, scanInterval)
+		}
+	}
+	return nil
 }
 
 // nextFire returns the next fire time (and its cron text) strictly after `after`,

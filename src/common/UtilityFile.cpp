@@ -476,6 +476,18 @@ std::map<std::string, std::string> Utility::fileAttributeHeaders(const std::stri
 	return headers;
 }
 
+std::optional<int> Utility::parseFilePermission(const std::string &mode)
+{
+	if (mode.empty() || mode.size() > 10 || mode.find_first_not_of("0123456789") != std::string::npos)
+		return std::nullopt;
+	unsigned long long value = 0;
+	for (const char digit : mode)
+		value = value * 10 + static_cast<unsigned long long>(digit - '0');
+	if (value > 0777)
+		return std::nullopt;
+	return static_cast<int>(value);
+}
+
 void Utility::applyFilePermission(const std::string &file, HttpHeaderMap headers, int fd)
 {
 	const static char fname[] = "Utility::applyFilePermission() ";
@@ -517,24 +529,21 @@ void Utility::applyFilePermission(const std::string &file, HttpHeaderMap headers
 
 	if (auto modeIt = headers.find(HTTP_HEADER_KEY_file_mode); modeIt != headers.end() && !modeIt->second.empty())
 	{
-		try
-		{
-			int mode = std::stoi(modeIt->second);
-			if (mode < 0 || mode > 0777)
-				throw std::out_of_range("file mode must be between 0 and 0777");
-			if (Utility::runningInContainer())
-				mode |= 0400; // Keep uploads readable by the fixed daemon owner.
-#if !defined(_WIN32)
-			if (fd >= 0)
-				os::fileChmodFd(fd, static_cast<uint16_t>(mode));
-			else
-#endif
-				os::fileChmod(file, static_cast<uint16_t>(mode));
-		}
-		catch (...)
+		const auto parsedMode = Utility::parseFilePermission(modeIt->second);
+		if (!parsedMode)
 		{
 			LOG_WAR << fname << "Invalid file mode value: " << modeIt->second;
+			return;
 		}
+		int mode = *parsedMode;
+		if (Utility::runningInContainer())
+			mode |= 0400; // Keep uploads readable by the fixed daemon owner.
+#if !defined(_WIN32)
+		if (fd >= 0)
+			os::fileChmodFd(fd, static_cast<uint16_t>(mode));
+		else
+#endif
+			os::fileChmod(file, static_cast<uint16_t>(mode));
 	}
 }
 

@@ -208,3 +208,36 @@ func TestResetRebasesFromPersistedState(t *testing.T) {
 		t.Fatalf("re-registration must start from now, got %v", st.last)
 	}
 }
+
+// Registration must refuse expressions whose period is below the scan cadence:
+// the dispatcher would silently merge them into one fire per scan.
+func TestValidateScheduleResolution(t *testing.T) {
+	tooFast := []string{"*/5 * * * * *", "@every 10s"} // 5s/10s periods
+	for _, expr := range tooFast {
+		if err := ValidateScheduleResolution(schedWF("w", expr)); err == nil {
+			t.Errorf("ValidateScheduleResolution(%q) accepted, want rejection", expr)
+		}
+	}
+	ok := []string{"* * * * *", "@every 90s", "0 */5 * * * *", "30 0 * * *"}
+	for _, expr := range ok {
+		if err := ValidateScheduleResolution(schedWF("w", expr)); err != nil {
+			t.Errorf("ValidateScheduleResolution(%q) = %v, want ok", expr, err)
+		}
+	}
+	// Manual-only and nil workflows are always fine.
+	if err := ValidateScheduleResolution(&models.Workflow{Name: "m"}); err != nil {
+		t.Errorf("manual-only workflow rejected: %v", err)
+	}
+}
+
+// Missed periods leave an audit trace: the late tick logs how many boundaries elapsed.
+func TestCountSkippedPeriods(t *testing.T) {
+	wf := schedWF("w", "* * * * *")
+	base := time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)
+	if got := countSkippedPeriods(wf, base.Add(time.Minute), base.Add(5*time.Minute)); got != 5 {
+		t.Fatalf("counted %d skipped periods, want 5", got)
+	}
+	if got := countSkippedPeriods(wf, base.Add(time.Second), base); got != 0 {
+		t.Fatalf("counted %d for a gap shorter than one period, want 0", got)
+	}
+}

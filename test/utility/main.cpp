@@ -648,6 +648,22 @@ TEST_CASE("Dependency-backed helpers regression", "[Utility]")
 		REQUIRE(params.at("a") == "A");
 		REQUIRE(params.at("b") == "B");
 	}
+
+	SECTION("parseFilePermission accepts decimal bits only")
+	{
+		REQUIRE(Utility::parseFilePermission("0") == 0);
+		REQUIRE(Utility::parseFilePermission("493") == 493); // 0755 as decimal, what fileAttributeHeaders sends
+		REQUIRE(Utility::parseFilePermission("511") == 511);
+		// octal-style text is out of the decimal range, never reinterpreted
+		REQUIRE_FALSE(Utility::parseFilePermission("755").has_value());
+		REQUIRE_FALSE(Utility::parseFilePermission("0755").has_value());
+		REQUIRE_FALSE(Utility::parseFilePermission("-1").has_value());
+		REQUIRE_FALSE(Utility::parseFilePermission("0x1ff").has_value());
+		REQUIRE_FALSE(Utility::parseFilePermission(" 493").has_value());
+		REQUIRE_FALSE(Utility::parseFilePermission("").has_value());
+		REQUIRE_FALSE(Utility::parseFilePermission("512").has_value());
+		REQUIRE_FALSE(Utility::parseFilePermission("9999999999").has_value());
+	}
 }
 
 // The transports only accept numeric addresses (trantor::InetAddress never

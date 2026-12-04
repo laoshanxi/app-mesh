@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/binary"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -227,6 +228,93 @@ func checkForwardAddr(addr netip.Addr) error {
 		return errBlockedForwardTarget
 	}
 	return nil
+}
+
+// checkForwardHost judges the host text itself, so every IP encoding the
+// resolver may accept (inet_aton hex/octal/integer/short forms) is blocked
+// before dialing; anything unparsable stays a hostname whose resolved address
+// is re-checked in forwardDialControl.
+func checkForwardHost(host string) error {
+	if addr, err := netip.ParseAddr(host); err == nil {
+		return checkForwardAddr(addr)
+	}
+	if addr, ok := parseIPv4Literal(host); ok {
+		return checkForwardAddr(addr)
+	}
+	return nil
+}
+
+// parseIPv4Literal decodes the textual IPv4 forms inet_aton accepts beyond
+// canonical dotted decimal (hex/octal/decimal parts, 1-4 parts, leading-zero
+// octal); net.ParseIP only takes the canonical form.
+func parseIPv4Literal(host string) (netip.Addr, bool) {
+	parts := strings.Split(host, ".")
+	if len(parts) == 0 || len(parts) > 4 {
+		return netip.Addr{}, false
+	}
+	values := make([]uint64, len(parts))
+	for i, part := range parts {
+		if value, ok := parseIPNumber(part); ok {
+			values[i] = value
+		} else {
+			return netip.Addr{}, false
+		}
+	}
+	var value uint64
+	switch len(parts) {
+	case 1:
+		if values[0] > 0xFFFFFFFF {
+			return netip.Addr{}, false
+		}
+		value = values[0]
+	case 2:
+		if values[0] > 0xFF || values[1] > 0xFFFFFF {
+			return netip.Addr{}, false
+		}
+		value = values[0]<<24 | values[1]
+	case 3:
+		if values[0] > 0xFF || values[1] > 0xFF || values[2] > 0xFFFF {
+			return netip.Addr{}, false
+		}
+		value = values[0]<<24 | values[1]<<16 | values[2]
+	default:
+		if values[0] > 0xFF || values[1] > 0xFF || values[2] > 0xFF || values[3] > 0xFF {
+			return netip.Addr{}, false
+		}
+		value = values[0]<<24 | values[1]<<16 | values[2]<<8 | values[3]
+	}
+	var raw [4]byte
+	binary.BigEndian.PutUint32(raw[:], uint32(value))
+	addr, ok := netip.AddrFromSlice(raw[:])
+	return addr, ok
+}
+
+// parseIPNumber reads one dotted part as a C-style number: 0x hex, leading-0
+// octal, otherwise decimal.
+func parseIPNumber(part string) (uint64, bool) {
+	base, digits := 10, "0123456789"
+	if strings.HasPrefix(part, "0x") || strings.HasPrefix(part, "0X") {
+		base, digits = 16, "0123456789abcdefABCDEF"
+		part = part[2:]
+	} else if len(part) > 1 && part[0] == '0' {
+		base, digits = 8, "01234567"
+		part = part[1:]
+	}
+	if part == "" {
+		return 0, false
+	}
+	var value uint64
+	for i := 0; i < len(part); i++ {
+		digit := strings.IndexByte(digits, part[i])
+		if digit < 0 {
+			return 0, false
+		}
+		value = value*uint64(base) + uint64(digit)
+		if value > 0xFFFFFFFF {
+			return 0, false
+		}
+	}
+	return value, true
 }
 
 func checkForwardIP(ip net.IP) error {
@@ -696,6 +784,11 @@ func HandleAppMeshRequest(w http.ResponseWriter, r *http.Request) {
 			}
 			logger.Errorf("Failed to parse target host %q: %v", forwardingHost, err)
 			utils.HTTPError(w, "invalid target host", http.StatusBadRequest)
+			return
+		}
+		if ipErr := checkForwardHost(forwardingURL.Hostname()); ipErr != nil {
+			logger.Warnf("Blocked forward target %q: %v", forwardingHost, ipErr)
+			utils.HTTPJSONError(w, ipErr.Error(), http.StatusBadRequest)
 			return
 		}
 		r.Header.Set(HTTPHeaderKeyAppmeshForwarded, "1")

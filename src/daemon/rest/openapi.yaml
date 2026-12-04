@@ -367,7 +367,8 @@ paths:
         Continuation of a truncated sync run: pass the previous reply's
         X-Output-Position as the stdout_position query parameter (a request
         header does not work) and repeat until a response is shorter than
-        5 MiB.
+        5 MiB. System application output additionally requires the
+        application's manage grant (403 otherwise).
       parameters:
         - name: stdout_position
           in: query
@@ -871,7 +872,8 @@ paths:
           schema: { type: string }
           description: >-
             POSIX permission bits to apply, as a decimal integer in the range 0-511
-            (493 for 0755). Octal text such as "755" is rejected and logged.
+            (493 for 0755). Anything outside decimal 0-511 (octal text such as "755"
+            included) is rejected with 400.
         - name: X-File-User
           in: header
           required: false

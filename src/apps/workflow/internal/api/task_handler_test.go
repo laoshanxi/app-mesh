@@ -153,6 +153,47 @@ func TestRunDetailMasksInputs(t *testing.T) {
 	}
 }
 
+// Step archives that echo an input value must show the masked form in run_detail
+// steps and step_log reads, while the on-disk step log keeps the original bytes.
+func TestStepArchivesMaskSecretInputs(t *testing.T) {
+	h := newTestHandler(t)
+	secret := "s3cret-value"
+	h.svc.Checkpoint().SaveRunning("wf", "run-1", "manual", "p1",
+		map[string]string{"secret_in": secret}, []string{"build"})
+	h.svc.Checkpoint().UpdateJob("wf", "run-1", "build", "success", "", map[string]trigger.StepState{
+		"echo": {Stdout: "echo val=" + secret, Status: "success"},
+	})
+	h.wdir.WriteStepLog("wf", "run-1", "build", "echo", "echo val="+secret+"\n")
+
+	detail := h.handleRunDetail(Request{Workflow: "wf", RunID: "run-1"})
+	if detail.Status != "ok" {
+		t.Fatalf("run_detail failed: %s", detail.Message)
+	}
+	data, err := json.Marshal(detail.Data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(data), secret) {
+		t.Errorf("run_detail step archive leaked the input value: %s", data)
+	}
+	if !strings.Contains(string(data), "echo val=***") {
+		t.Errorf("run_detail must mask the value inside step stdout, got %s", data)
+	}
+
+	stepLog := h.handleStepLog(Request{Workflow: "wf", RunID: "run-1", Job: "build", Step: "echo"})
+	if stepLog.Status != "ok" {
+		t.Fatalf("step_log failed: %s", stepLog.Message)
+	}
+	if content, _ := stepLog.Data.(string); strings.Contains(content, secret) || !strings.Contains(content, "***") {
+		t.Errorf("step_log response leaked the input value: %q", content)
+	}
+	// The archive file itself keeps the original bytes (masking is display-only).
+	if onDisk, _, _, err := h.wdir.ReadStepLogRange("wf", "run-1", "build", "echo", 0, 0, 0); err != nil ||
+		!strings.Contains(onDisk, secret) {
+		t.Errorf("step log file must keep the plaintext, got %q (err %v)", onDisk, err)
+	}
+}
+
 // writeDaemonConfig writes a daemon config.yaml under a fresh config root and
 // returns that root.
 func writeDaemonConfig(t *testing.T, content string) string {

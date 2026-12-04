@@ -23,6 +23,11 @@
 # group id), or point the agent at a remote daemon via DOCKER_HOST. A socket
 # mount without group access stays silently lazy — the node never reports a
 # Docker capability and nothing errors.
+# App-level cpu/mem limits (resource_limit) need cgroup v2 delegation, which
+# Docker cannot grant a container: the default /sys/fs/cgroup mount is
+# read-only, and a host bind exposes the whole VM cgroup tree. The daemon
+# rejects limited app registrations with a clear message instead of running
+# them unlimited; bare-metal/VM nodes (daemon owns the cgroup root) work.
 # Host ports use the daemon defaults:
 #   trust the CA once: docker cp appmesh_master:/opt/appmesh/ssl/ca.pem ./master-ca.pem
 #   REST/SDK clients: https://127.0.0.1:6060
@@ -42,6 +47,7 @@ services:
     container_name: appmesh_master
     restart: always
     image: laoshanxi/appmesh
+    mem_limit: 4G
     environment:
       - APPMESH_REST_PrometheusExporterListenPort=6061
       # Cluster authentication owner: runs the bundled Dex.
@@ -300,6 +306,7 @@ services:
     container_name: appmesh_mcp
     restart: always
     image: laoshanxi/appmesh:mcp
+    mem_limit: 1G
     depends_on:
       appmesh_master:
         condition: service_healthy

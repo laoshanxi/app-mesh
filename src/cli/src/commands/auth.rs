@@ -325,7 +325,9 @@ fn format_token_expiry(epoch: u64) -> String {
 }
 
 async fn device_login(oauth: &OAuthClient) -> Result<appmesh::TokenSet> {
-    let device = oauth.request_device_authorization().await?;
+    // Dex binds the S256 challenge at the device authorization request and
+    // requires the verifier at the token poll; the SDK attaches both.
+    let device = oauth.request_device_authorization_with_pkce().await?;
     let verification_uri = device
         .verification_uri_complete
         .as_deref()

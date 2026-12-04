@@ -95,6 +95,20 @@ void FileTransferHandler::prepareTransfer(Response &resp, int clientId, FrameSen
 			LOG_ERR << fname << "Temp upload path too long | ClientID=" << clientId << " | FilePath=" << fileName;
 			return;
 		}
+		// Same strict X-File-Mode contract as the REST faces; the REST route
+		// validated it already, this re-checks forwarded envelopes.
+		const auto fileMode = resp.file_upload_request_headers.get(HTTP_HEADER_KEY_file_mode);
+		if (!fileMode.empty() && !Utility::parseFilePermission(fileMode))
+		{
+			auto msg = JSON::dump(Utility::text2json("Invalid X-File-Mode: use decimal permission bits 0-511 "
+													 "(493 for 0755); octal text such as 755 is rejected"));
+			resp.http_status = web::http::status_codes::BadRequest;
+			resp.body = std::vector<std::uint8_t>(msg.begin(), msg.end());
+			resp.headers.erase(HTTP_HEADER_KEY_X_Send_File_Socket);
+			LOG_ERR << fname << "Invalid X-File-Mode in upload | ClientID=" << clientId;
+			return;
+		}
+
 		const auto overwrite = resp.file_upload_request_headers.count(HTTP_HEADER_KEY_file_overwrite) != 0 &&
 							   resp.file_upload_request_headers.find(HTTP_HEADER_KEY_file_overwrite)->second == "true";
 		auto uploadInfo = std::make_unique<FileUploadInfo>(fileName, tempName, resp.file_upload_request_headers, overwrite,

@@ -47,6 +47,10 @@ public:
 	/// Prepare a delegated cgroup v2 domain before application processes start.
 	static void initializeApplicationCgroups();
 
+	/// True when app-level memory/cpu limits can be enforced (v2 delegation done
+	/// at startup, or v1 controller mounts available).
+	static bool isApplicationLimitEnforceable();
+
 	/// Create the cgroup leaves and write the limits, before the child is
 	/// forked (the forked child inherits the daemon leaf and joins the
 	/// application leaf itself while exec'ing).
@@ -188,6 +192,9 @@ public:
 	bool isSwapLimitSupported() const override;
 	bool isEnabled() const override;
 	void initializeManagement();
+
+	/// True once the delegated v2 application root exists (startup init done).
+	static bool managementInitialized() { return !s_cgroupManagementRootDir.empty(); }
 
 private:
 	/// Discover cgroup v2 mount point

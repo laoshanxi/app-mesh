@@ -293,6 +293,18 @@ void LinuxCgroup::initializeApplicationCgroups()
 #endif
 }
 
+bool LinuxCgroup::isApplicationLimitEnforceable()
+{
+#if !defined(__linux__)
+	return false;
+#else
+	// v2 relies on the delegated application root prepared at startup; v1 applies
+	// limits directly under its controller mounts and keeps the start-time checks.
+	const auto version = detectCgroupVersion();
+	return version == CgroupVersion::V1 || (version == CgroupVersion::V2 && LinuxCgroupV2::managementInitialized());
+#endif
+}
+
 std::unique_ptr<LinuxCgroup> LinuxCgroup::create(long long memoryLimitBytes, long long memorySwapBytes, long long cpuShares,
 												 bool swapLimitSpecified)
 {

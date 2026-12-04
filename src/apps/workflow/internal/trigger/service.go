@@ -79,6 +79,10 @@ type Service struct {
 	activeSteps map[string]*engine.ActiveSteps // runID → active steps tracker
 	runDone     map[string]chan struct{}       // runID → closed after run goroutine unwinds
 
+	// callerToken is the most recent human caller's Dex bearer (memory only, like
+	// engine.Options.CallerToken); cross-node app_event subscriptions reuse it.
+	callerToken atomic.Value // string
+
 	issueCapability CapabilityIssuer
 	refreshControl  func(context.Context) error
 	fatal           func(reason string)
@@ -112,8 +116,24 @@ func NewService(client *appmesh.AppMeshClient, serverURI string, clusterNodes []
 		wdir:         wdir,
 	}
 	s.events = NewEventListener(client, s.registry, s.triggerRun)
+	s.events.SetClusterRouting(clusterNodes, serverURI, s.currentCallerToken)
 	s.sched = NewScheduleDispatcher()
 	return s
+}
+
+// noteCallerToken remembers the caller's bearer for cross-node event
+// subscriptions; it is never persisted (ADR 0006/0009).
+func (s *Service) noteCallerToken(token string) {
+	if token != "" {
+		s.callerToken.Store(token)
+	}
+}
+
+func (s *Service) currentCallerToken() string {
+	if v, ok := s.callerToken.Load().(string); ok {
+		return v
+	}
+	return ""
 }
 
 func (s *Service) Run(ctx context.Context) {
@@ -187,7 +207,9 @@ func (s *Service) Wdir() *workdir.Manager { return s.wdir }
 
 // SyncTriggers re-arms app_event subscriptions for the current registry state.
 // Registration and removal call it directly so a trigger is armed at once; the
-// Run loop keeps its periodic call as the safety net.
+// Run loop keeps its periodic call as the safety net. Known narrow race: an event
+// fired between daemon-side registration and this subscribe RPC is lost (the
+// daemon keeps no replay buffer); closing it needs daemon-side event replay.
 func (s *Service) SyncTriggers() {
 	s.events.SyncSubscriptions()
 }
@@ -496,6 +518,7 @@ func concurrencyGroup(wf *models.Workflow, inputs map[string]string) (string, er
 func (s *Service) triggerRunToken(wf *models.Workflow, source string, inputs map[string]string, token,
 	actor string) (string, string, error) {
 	runID := xid.New().String()
+	s.noteCallerToken(token)
 	group := ""
 	cancelInProgress := false
 	if wf.Concurrency != nil {

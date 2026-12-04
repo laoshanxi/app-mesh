@@ -6,6 +6,7 @@
 #include <iostream>
 #include <map>
 #include <memory>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <typeinfo>
@@ -214,6 +215,9 @@ public:
 	static unsigned long long getThreadId();
 	static void setThreadName(const std::string &name);
 	static std::map<std::string, std::string> fileAttributeHeaders(const std::string &file);
+	// Strict decimal permission bits 0-511; octal-style text ("755", "0755") parses
+	// as 755 and must be rejected, never silently reinterpreted.
+	static std::optional<int> parseFilePermission(const std::string &mode);
 	// fd >= 0 (a committed upload) applies the mode change to that still-open
 	// descriptor, so a symlink swapped onto the name after commit cannot take
 	// the chmod outside the jail; ownership already rides lchown and stays on

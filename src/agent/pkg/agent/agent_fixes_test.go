@@ -838,6 +838,51 @@ func TestForwardSSRFGuard(t *testing.T) {
 	if recorder.Code != http.StatusBadRequest {
 		t.Fatalf("loopback TCP forward got %d (%s), want 400", recorder.Code, recorder.Body.String())
 	}
+
+	// inet_aton-equivalent encodings of loopback must be rejected on the host
+	// text itself, before any resolver can turn them into a dial target.
+	encoded := []string{"0x7f000001:6060", "2130706433:6060", "127.1:6060", "0177.0.0.1:6060",
+		"[::ffff:7f00:1]:6060"}
+	for _, addr := range encoded {
+		recorder := httptest.NewRecorder()
+		HandleAppMeshRequest(recorder, newAgentRequest(t, http.MethodGet, "https://agent/appmesh/config", nil,
+			map[string]string{HTTPHeaderKeyXTargetHost: addr, HTTPHeaderKeyAuthorization: "Bearer tok"}))
+		if recorder.Code != http.StatusBadRequest {
+			t.Fatalf("encoded loopback forward %s got %d (%s), want 400", addr, recorder.Code, recorder.Body.String())
+		}
+	}
+
+	names := []string{"peer.example", "0x7f000001.example", "10.example", "260.example", "127.0.0.256.example"}
+	for _, host := range names {
+		if err := checkForwardHost(host); err != nil {
+			t.Fatalf("checkForwardHost rejected hostname %s: %v", host, err)
+		}
+	}
+}
+
+func TestParseIPv4Literal(t *testing.T) {
+	equal := map[string]string{
+		"0x7f000001":   "127.0.0.1",
+		"2130706433":   "127.0.0.1",
+		"127.1":        "127.0.0.1",
+		"0177.0.0.1":   "127.0.0.1",
+		"0x7f.1":       "127.0.0.1",
+		"127.0.1":      "127.0.0.1",
+		"0x7f.0x0.0.1": "127.0.0.1",
+		"10.0.248.2":   "10.0.248.2",
+		"192.168.1.1":  "192.168.1.1",
+	}
+	for text, want := range equal {
+		addr, ok := parseIPv4Literal(text)
+		if !ok || addr.String() != want {
+			t.Fatalf("parseIPv4Literal(%q) = %v,%v want %s", text, addr, ok, want)
+		}
+	}
+	for _, text := range []string{"", "127.", "127..1", ".1", "0x", "08.1.1.1", "127.0.0.1.5", "1.2.3.4.5.6", "4294967296"} {
+		if addr, ok := parseIPv4Literal(text); ok {
+			t.Fatalf("parseIPv4Literal(%q) accepted as %s", text, addr)
+		}
+	}
 }
 
 func TestTransportTimeoutsAndLongRunningRouting(t *testing.T) {

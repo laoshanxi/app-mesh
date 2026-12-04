@@ -1038,6 +1038,14 @@ void RestHandler::apiFileDownload(const std::shared_ptr<HttpRequest> &message)
 		message->reply(web::http::status_codes::NotFound, Utility::text2json("file not found"));
 		return;
 	}
+	// isFileExist excludes directories, so they reach the 404 above unless the
+	// non-regular case is answered separately (same contract as the drogon face).
+	std::error_code statEc;
+	if (!std::filesystem::is_regular_file(file, statEc))
+	{
+		message->reply(web::http::status_codes::BadRequest, Utility::text2json("Path is not a regular file"));
+		return;
+	}
 
 	LOG_DBG << fname << "Downloading file <" << file << ">";
 
@@ -1114,6 +1122,17 @@ void RestHandler::apiFileUpload(const std::shared_ptr<HttpRequest> &message)
 	if (!filePath)
 		return;
 	const auto &file = *filePath;
+
+	// Reject before any byte lands: an invalid mode must not yield a committed
+	// upload whose permissions were silently skipped.
+	const auto fileMode = message->m_headers.get(HTTP_HEADER_KEY_file_mode);
+	if (!fileMode.empty() && !Utility::parseFilePermission(fileMode))
+	{
+		message->reply(web::http::status_codes::BadRequest,
+					   Utility::text2json("Invalid X-File-Mode: use decimal permission bits 0-511 (493 for 0755); "
+										  "octal text such as 755 is rejected"));
+		return;
+	}
 
 	std::error_code pathEc;
 	// Same leaf rule as the drogon face: a symlink leaf answers a misleading 409 or silently swaps the link.
@@ -1349,6 +1368,9 @@ void RestHandler::apiWorkflowCapability(const std::shared_ptr<HttpRequest> &mess
 	// from the accepted socket, not from request headers/body.
 	if (!message->isManagedPrivateTransport())
 		throw AuthorizationException("workflow capabilities are available only over local loopback transports");
+	// A forwarded hop is never local, even when the gateway proxies it as loopback.
+	if (message->m_headers.contains(HTTP_HEADER_KEY_APPMESH_FORWARDED))
+		throw AuthorizationException("workflow capabilities reject forwarded requests");
 
 	const auto workflowProcess = Configuration::instance()->getApp(WORKFLOW_APP_NAME, false);
 	if (!workflowProcess || !workflowProcess->isSystemProtected())
@@ -1459,6 +1481,9 @@ void RestHandler::apiWorkflowCleanupOrphans(const std::shared_ptr<HttpRequest> &
 	// permission. Forwarded and non-loopback requests are denied.
 	if (!message->isManagedPrivateTransport())
 		throw AuthorizationException("workflow orphan cleanup is available only over local loopback transports");
+	// A forwarded hop is never local, even when the gateway proxies it as loopback.
+	if (message->m_headers.contains(HTTP_HEADER_KEY_APPMESH_FORWARDED))
+		throw AuthorizationException("workflow orphan cleanup rejects forwarded requests");
 
 	const auto workflowProcess = Configuration::instance()->getApp(WORKFLOW_APP_NAME, false);
 	if (!workflowProcess || !workflowProcess->isSystemProtected())
@@ -2315,11 +2340,18 @@ void RestHandler::apiAppOutputView(const std::shared_ptr<HttpRequest> &message)
 	const auto path = (Utility::decodeURIComponent(message->m_relative_uri));
 	auto appName = regexSearch(path, REST_PATH_APP_OUT_VIEW);
 
-	const auto app = Configuration::instance()->getApp(appName);
-	checkAppAccessPermission(message, app, false);
-	auto delayRequest = std::make_shared<HttpRequestOutputView>(message, app);
-	delayRequest->init();
-}
+		const auto app = Configuration::instance()->getApp(appName);
+		checkAppAccessPermission(message, app, false);
+		// System app logs are an administrative surface (issuer, ports, internal
+		// topology); reading them takes the manage grant viewer roles lack.
+		if (app->isSystemProtected() && !Configuration::instance()->checkOwnerPermission(
+											   permissionCheck(message, ""), app->getOwnerPrincipalId(),
+											   app->getOwnerPermission(), true))
+			throw AuthorizationException(Utility::stringFormat("Principal is not allowed to read system application <%s> output",
+															   appName.c_str()));
+		auto delayRequest = std::make_shared<HttpRequestOutputView>(message, app);
+		delayRequest->init();
+	}
 
 void RestHandler::apiAppsView(const std::shared_ptr<HttpRequest> &message)
 {
