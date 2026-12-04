@@ -114,11 +114,15 @@ public class RunAppSyncTest {
             this.method = method;
             this.path = path;
             this.query = query;
-            if ("POST".equals(method) && "/appmesh/app/syncrun".equals(path)) {
-                requests.add("syncrun");
+            if ("POST".equals(method) && "/appmesh/apps/run".equals(path)) {
+                // The merged run route: the blocking flavor is selected by the sync=1 query.
+                if (!splitQuery(query).contains("sync=1")) {
+                    return new Reply(404).text("missing sync=1 for blocking run", StandardCharsets.UTF_8);
+                }
+                requests.add("sync-run");
                 return this.syncReply;
             }
-            if ("GET".equals(method) && path.startsWith("/appmesh/app/" + RUN + "/output")) {
+            if ("GET".equals(method) && path.startsWith("/appmesh/apps/" + RUN + "/output")) {
                 requests.add("output " + query);
                 if (this.pages.isEmpty()) {
                     // the run instance is gone (expired or removed): the endpoint answers 404
@@ -127,7 +131,7 @@ public class RunAppSyncTest {
                 int index = Math.min(outputReads++, this.pages.size() - 1);
                 return this.pages.get(index);
             }
-            if ("DELETE".equals(method) && path.equals("/appmesh/app/" + RUN)) {
+            if ("DELETE".equals(method) && path.equals("/appmesh/apps/" + RUN)) {
                 requests.add("delete");
                 return new Reply(this.deleteStatus).text("{}", StandardCharsets.UTF_8);
             }
@@ -242,8 +246,8 @@ public class RunAppSyncTest {
 
         assertEquals(Integer.valueOf(3), result.getLeft());
         assertEquals("hello\n", result.getValue());
-        assertEquals(Collections.singletonList("syncrun"), daemon.requests);
-        assertEquals(Collections.singleton("timeout=60"), splitQuery(daemon.query));
+        assertEquals(Collections.singletonList("sync-run"), daemon.requests);
+        assertEquals(new java.util.HashSet<>(Arrays.asList("timeout=60", "sync=1")), splitQuery(daemon.query));
     }
 
     @Test
@@ -256,8 +260,9 @@ public class RunAppSyncTest {
 
         assertEquals(Integer.valueOf(0), result.getLeft());
         assertEquals("x", result.getValue());
-        assertEquals(new java.util.HashSet<>(Arrays.asList("timeout=5", "lifecycle=30")), splitQuery(daemon.query));
-        assertEquals(Collections.singletonList("syncrun"), daemon.requests);
+        assertEquals(new java.util.HashSet<>(Arrays.asList("timeout=5", "lifecycle=30", "sync=1")),
+                splitQuery(daemon.query));
+        assertEquals(Collections.singletonList("sync-run"), daemon.requests);
     }
 
     @Test
@@ -268,7 +273,64 @@ public class RunAppSyncTest {
         client = httpClient(daemon);
 
         assertEquals("partial", client.runAppSync(new JSONObject(), 60).getValue());
-        assertEquals(Collections.singletonList("syncrun"), daemon.requests);
+        assertEquals(Collections.singletonList("sync-run"), daemon.requests);
+    }
+
+    @Test
+    public void testNon2xxStatusThrowsWithStatusAndBody() throws Exception {
+        Daemon daemon = new Daemon();
+        daemon.syncReply = new Reply(404).text("app not found", StandardCharsets.UTF_8);
+        client = httpClient(daemon);
+
+        IOException err = assertThrows(IOException.class, () -> client.runAppSync(new JSONObject(), 60));
+        assertTrue(err.getMessage().contains("404"), err.getMessage());
+        assertTrue(err.getMessage().contains("app not found"), err.getMessage());
+
+        Daemon tcpDaemon = new Daemon();
+        tcpDaemon.syncReply = new Reply(500).text("engine failure", StandardCharsets.UTF_8);
+        AppMeshClient framed = framedClient(tcpDaemon, false);
+        IOException tcpErr = assertThrows(IOException.class, () -> framed.runAppSync(new JSONObject(), 60));
+        assertTrue(tcpErr.getMessage().contains("500"), tcpErr.getMessage());
+        assertTrue(tcpErr.getMessage().contains("engine failure"), tcpErr.getMessage());
+    }
+
+    @Test
+    public void testUntruncatedMaxOutputBytesEnforcedByByteLength() throws Exception {
+        // "café" is 5 UTF-8 bytes (4 chars); ceiling counts raw bytes.
+        Daemon daemon = new Daemon();
+        daemon.syncReply = new Reply(200).text("café", StandardCharsets.UTF_8).header("X-Exit-Code", "0");
+        client = httpClient(daemon);
+
+        IOException err = assertThrows(IOException.class, () -> client.runAppSync(new JSONObject(), 60, 0, 4));
+        assertTrue(err.getMessage().contains("maxOutputBytes=4"), err.getMessage());
+
+        Pair<Integer, String> ok = client.runAppSync(new JSONObject(), 60, 0, 5);
+        assertEquals(Integer.valueOf(0), ok.getLeft());
+        assertEquals("café", ok.getValue());
+    }
+
+    @Test
+    public void testReadResponseThrowsWithErrorBodyInsteadOfFileNotFound() throws Exception {
+        Daemon daemon = new Daemon();
+        daemon.syncReply = new Reply(404).text("missing-resource", StandardCharsets.UTF_8);
+        client = httpClient(daemon);
+
+        Map<String, String> syncQuery = new HashMap<>();
+        syncQuery.put("sync", "1");
+        HttpURLConnection conn = client.request("POST", "/appmesh/apps/run", new JSONObject(), null, syncQuery);
+        assertEquals(404, conn.getResponseCode());
+        IOException httpErr = assertThrows(IOException.class, () -> Utils.readResponse(conn));
+        assertEquals(IOException.class, httpErr.getClass());
+        assertTrue(httpErr.getMessage().contains("404"), httpErr.getMessage());
+        assertTrue(httpErr.getMessage().contains("missing-resource"), httpErr.getMessage());
+
+        HttpURLConnection framedConn = framedClient(daemon, false).request("POST", "/appmesh/apps/run", null, null, syncQuery);
+        IOException framedErr = assertThrows(IOException.class, () -> Utils.readResponse(framedConn));
+        assertTrue(framedErr.getMessage().contains("404"), framedErr.getMessage());
+        assertTrue(framedErr.getMessage().contains("missing-resource"), framedErr.getMessage());
+        IOException streamErr = assertThrows(IOException.class, framedConn::getInputStream);
+        assertTrue(streamErr.getMessage().contains("404"), streamErr.getMessage());
+        assertTrue(streamErr.getMessage().contains("missing-resource"), streamErr.getMessage());
     }
 
     // -------- truncated: pages are concatenated, then the run is deleted --------
@@ -291,7 +353,7 @@ public class RunAppSyncTest {
         Arrays.fill(expected, 'c');
         assertEquals(Integer.valueOf(1), result.getLeft());
         assertEquals(a + b + new String(expected) + "tail", result.getValue());
-        assertEquals(Arrays.asList("syncrun", "output stdout_position=" + PAGE,
+        assertEquals(Arrays.asList("sync-run", "output stdout_position=" + PAGE,
                 "output stdout_position=" + (2 * PAGE), "output stdout_position=" + (3 * PAGE), "delete"),
                 daemon.requests);
     }
@@ -351,7 +413,7 @@ public class RunAppSyncTest {
         assertEquals(Integer.valueOf(7), result.getLeft());
         assertEquals(PAGE, result.getValue().length());
         assertEquals('z', result.getValue().charAt(PAGE - 1));
-        assertEquals(Arrays.asList("syncrun", "output stdout_position=" + PAGE, "delete"), daemon.requests);
+        assertEquals(Arrays.asList("sync-run", "output stdout_position=" + PAGE, "delete"), daemon.requests);
     }
 
     @Test
@@ -367,7 +429,7 @@ public class RunAppSyncTest {
 
         assertEquals(Integer.valueOf(0), result.getLeft());
         assertEquals(PAGE + 3, result.getValue().length());
-        assertEquals(Arrays.asList("syncrun", "output stdout_position=" + PAGE, "delete"), daemon.requests);
+        assertEquals(Arrays.asList("sync-run", "output stdout_position=" + PAGE, "delete"), daemon.requests);
     }
 
     // -------- maxOutputBytes --------
@@ -386,7 +448,7 @@ public class RunAppSyncTest {
         assertTrue(error.getMessage().contains("'" + RUN + "'"), error.getMessage());
         assertTrue(error.getMessage().contains("600 seconds"), error.getMessage());
         // the first extra full page already exceeds the ceiling: nothing further is read
-        assertEquals(Arrays.asList("syncrun", "output stdout_position=" + PAGE), daemon.requests);
+        assertEquals(Arrays.asList("sync-run", "output stdout_position=" + PAGE), daemon.requests);
     }
 
     @Test
@@ -401,7 +463,7 @@ public class RunAppSyncTest {
         Pair<Integer, String> result = client.runAppSync(new JSONObject(), 60, 0, PAGE + 3);
 
         assertEquals(PAGE + 3, result.getValue().length());
-        assertEquals(Arrays.asList("syncrun", "output stdout_position=" + PAGE, "delete"), daemon.requests);
+        assertEquals(Arrays.asList("sync-run", "output stdout_position=" + PAGE, "delete"), daemon.requests);
     }
 
     @Test
@@ -417,7 +479,7 @@ public class RunAppSyncTest {
 
         assertTrue(error.getMessage().contains("maxOutputBytes=" + (PAGE - 1)), error.getMessage());
         // the first page alone is over the ceiling: no page is read and the run is kept
-        assertEquals(Collections.singletonList("syncrun"), daemon.requests);
+        assertEquals(Collections.singletonList("sync-run"), daemon.requests);
     }
 
     @Test
@@ -435,7 +497,7 @@ public class RunAppSyncTest {
         assertTrue(error.getMessage().contains("maxOutputBytes=" + (PAGE + 10)), error.getMessage());
         assertTrue(error.getMessage().contains("'" + RUN + "'"), error.getMessage());
         // one page GET, and the run is kept because the short final page crossed the ceiling
-        assertEquals(Arrays.asList("syncrun", "output stdout_position=" + PAGE), daemon.requests);
+        assertEquals(Arrays.asList("sync-run", "output stdout_position=" + PAGE), daemon.requests);
     }
 
     @Test
@@ -451,7 +513,7 @@ public class RunAppSyncTest {
                 () -> client.runAppSync(new JSONObject(), 60, 0, PAGE + 9));
 
         assertTrue(error.getMessage().contains("maxOutputBytes=" + (PAGE + 9)), error.getMessage());
-        assertEquals(Arrays.asList("syncrun", "output stdout_position=" + PAGE), daemon.requests);
+        assertEquals(Arrays.asList("sync-run", "output stdout_position=" + PAGE), daemon.requests);
     }
 
     @Test
@@ -464,7 +526,7 @@ public class RunAppSyncTest {
         IOException error = assertThrows(IOException.class, () -> client.runAppSync(new JSONObject(), 60));
 
         assertTrue(error.getMessage().contains(RUN), error.getMessage());
-        assertEquals(Arrays.asList("syncrun", "output stdout_position=" + PAGE), daemon.requests);
+        assertEquals(Arrays.asList("sync-run", "output stdout_position=" + PAGE), daemon.requests);
     }
 
     // -------- framed transports (TCP / WSS) share the same paging --------
@@ -489,6 +551,6 @@ public class RunAppSyncTest {
 
         assertEquals(Integer.valueOf(4), result.getLeft());
         assertEquals(PAGE + 4, result.getValue().length());
-        assertEquals(Arrays.asList("syncrun", "output stdout_position=" + PAGE, "delete"), daemon.requests);
+        assertEquals(Arrays.asList("sync-run", "output stdout_position=" + PAGE, "delete"), daemon.requests);
     }
 }

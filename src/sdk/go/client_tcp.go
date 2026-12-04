@@ -13,11 +13,14 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 )
 
 const (
-	restPathUpload   = "/appmesh/file/upload"
-	restPathDownload = "/appmesh/file/download"
+	// restPathFiles is the one canonical file route; the HTTP method selects the
+	// arm (GET download, POST upload, DELETE delete), so demux/arm decisions must
+	// match (method, path) pairs, never the path alone.
+	restPathFiles = "/appmesh/files"
 
 	// defaultRESTPort is the SSE side channel's REST port when Option.RestPort is unset.
 	defaultRESTPort = 6063
@@ -115,24 +118,18 @@ func (c *AppMeshClientTCP) SendMessage(ctx context.Context, buffer []byte) error
 	return c.tcpReq.TCPConnection.SendMessage(ctx, buffer)
 }
 
-// ensureNoActiveDemuxer rejects TCP file transfers while the event demuxer owns
-// the read side: the demuxer read loop would steal the raw (non-msgpack) chunk
-// frames and corrupt the transfer (mirrors the Python SDK).
-func (c *AppMeshClientTCP) ensureNoActiveDemuxer() error {
-	if demux := c.tcpReq.getDemuxer(); demux != nil && demux.isRunning() {
-		return errors.New("file transfer is not supported while an event subscription is active over the same TCP " +
-			"connection; use a separate client instance")
+func (c *AppMeshClientTCP) hasActiveDemuxer() bool {
+	if c.tcpReq == nil {
+		return false
 	}
-	return nil
+	demux := c.tcpReq.getDemuxer()
+	return demux != nil && demux.isRunning()
 }
 
 // DownloadFileContext downloads a file through the TCP file-socket side channel.
 // When applyFileAttributes is true, returned POSIX metadata is applied locally best-effort.
 func (c *AppMeshClientTCP) DownloadFileContext(ctx context.Context, remoteFile, localFile string,
 	applyFileAttributes bool) error {
-	if err := c.ensureNoActiveDemuxer(); err != nil {
-		return err
-	}
 	if remoteFile == "" {
 		return errors.New("remote file path cannot be empty")
 	}
@@ -147,7 +144,21 @@ func (c *AppMeshClientTCP) DownloadFileContext(ctx context.Context, remoteFile, 
 		headerRecvFileSocket: "true",
 	}
 
-	status, msg, responseHeaders, err := c.get(restPathDownload, nil, headers)
+	var (
+		status          int
+		msg             []byte
+		responseHeaders http.Header
+		err             error
+		conn            = c.tcpReq.TCPConnection
+	)
+	if c.hasActiveDemuxer() {
+		ep := c.tcpReq.newEphemeralRequester()
+		defer ep.Close()
+		conn = ep.TCPConnection
+		status, msg, responseHeaders, err = ep.SendContext(ctx, http.MethodGet, restPathFiles, nil, headers, nil)
+	} else {
+		status, msg, responseHeaders, err = c.get(restPathFiles, nil, headers)
+	}
 	if err != nil {
 		return fmt.Errorf("download request failed: %w", err)
 	}
@@ -159,11 +170,10 @@ func (c *AppMeshClientTCP) DownloadFileContext(ctx context.Context, remoteFile, 
 		return err
 	}
 
-	return c.receiveFile(ctx, localFile, responseHeaders, applyFileAttributes)
+	return receiveFileFrom(ctx, conn, localFile, responseHeaders, applyFileAttributes)
 }
 
-// receiveFile receives file data and writes it to the local file system.
-func (c *AppMeshClientTCP) receiveFile(ctx context.Context, localFile string, headers http.Header,
+func receiveFileFrom(ctx context.Context, conn *TCPConnection, localFile string, headers http.Header,
 	applyFileAttributes bool) error {
 	file, err := os.Create(localFile)
 	if err != nil {
@@ -176,7 +186,7 @@ func (c *AppMeshClientTCP) receiveFile(ctx context.Context, localFile string, he
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		chunkData, err := c.ReadMessage()
+		chunkData, err := conn.ReadMessage()
 		if err != nil {
 			return fmt.Errorf("read chunk failed: %w", err)
 		}
@@ -205,9 +215,6 @@ func (c *AppMeshClientTCP) DownloadFile(remoteFile, localFile string, applyFileA
 // existing destination answers 409 Conflict.
 func (c *AppMeshClientTCP) UploadFileContext(ctx context.Context, localFile, remoteFile string,
 	applyFileAttributes bool, opts ...UploadOptions) error {
-	if err := c.ensureNoActiveDemuxer(); err != nil {
-		return err
-	}
 	if localFile == "" {
 		return errors.New("local file path cannot be empty")
 	}
@@ -225,6 +232,7 @@ func (c *AppMeshClientTCP) UploadFileContext(ctx context.Context, localFile, rem
 	headers := map[string]string{
 		headerFilePath:       escapeRemoteFilePath(remoteFile),
 		headerSendFileSocket: "true",
+		"X-File-Upload-Ack":  "true",
 	}
 	applyUploadOptions(headers, opts)
 
@@ -239,7 +247,20 @@ func (c *AppMeshClientTCP) UploadFileContext(ctx context.Context, localFile, rem
 		}
 	}
 
-	status, msg, responseHeaders, err := c.post(restPathUpload, nil, headers, nil)
+	var (
+		status          int
+		msg             []byte
+		responseHeaders http.Header
+		conn            = c.tcpReq.TCPConnection
+	)
+	if c.hasActiveDemuxer() {
+		ep := c.tcpReq.newEphemeralRequester()
+		defer ep.Close()
+		conn = ep.TCPConnection
+		status, msg, responseHeaders, err = ep.SendContext(ctx, http.MethodPost, restPathFiles, nil, headers, nil)
+	} else {
+		status, msg, responseHeaders, err = c.post(restPathFiles, nil, headers, nil)
+	}
 	if err != nil {
 		return fmt.Errorf("upload request failed: %w", err)
 	}
@@ -251,11 +272,27 @@ func (c *AppMeshClientTCP) UploadFileContext(ctx context.Context, localFile, rem
 		return err
 	}
 
-	return c.uploadFileChunks(ctx, file)
+	if err := uploadFileChunksTo(ctx, conn, file); err != nil {
+		return err
+	}
+	if strings.EqualFold(responseHeaders.Get("X-File-Upload-Ack"), "true") {
+		ackData, err := conn.ReadMessageContext(ctx)
+		if err != nil {
+			return fmt.Errorf("upload commit acknowledgment failed: %w", err)
+		}
+		var ack Response
+		if err := ack.Deserialize(ackData); err != nil {
+			return fmt.Errorf("failed to parse upload acknowledgment: %w", err)
+		}
+		if ack.HTTPStatus != http.StatusOK {
+			return newAPIErrorText("upload file", ack.HTTPStatus, string(ack.Body),
+				fmt.Sprintf("failed to upload %q: status=%d msg=%s", localFile, ack.HTTPStatus, ack.Body))
+		}
+	}
+	return nil
 }
 
-// uploadFileChunks uploads a file in chunks.
-func (c *AppMeshClientTCP) uploadFileChunks(ctx context.Context, file *os.File) error {
+func uploadFileChunksTo(ctx context.Context, conn *TCPConnection, file *os.File) error {
 	reader := bufio.NewReader(file)
 	buffer := make([]byte, TCPChunkBlockSize)
 
@@ -267,11 +304,11 @@ func (c *AppMeshClientTCP) uploadFileChunks(ctx context.Context, file *os.File) 
 		if n == 0 {
 			break
 		}
-		if err := c.SendMessage(ctx, buffer[:n]); err != nil {
+		if err := conn.SendMessage(ctx, buffer[:n]); err != nil {
 			return fmt.Errorf("send chunk failed: %w", err)
 		}
 	}
-	return c.SendMessage(ctx, []byte{}) // EOF marker
+	return conn.SendMessage(ctx, []byte{}) // EOF marker
 }
 
 // UploadFile uploads a local file via the TCP file-socket side channel.

@@ -110,7 +110,7 @@ class AppMeshWorker:
             AppMeshError: Cancelled via ``stop_event`` or ``max_retries`` exhausted.
         """
         pkey, app_name = self._get_runtime_env()
-        path = f"/appmesh/app/{app_name}/task"
+        path = f"/appmesh/apps/{app_name}/task"
         headers = {HTTP_HEADER_KEY_X_APPMESH_PROCESS_KEY: pkey}
         failed_attempts = 0
 
@@ -168,7 +168,7 @@ class AppMeshWorker:
             result: Result payload to be delivered back to the client exactly as provided.
         """
         pkey, app_name = self._get_runtime_env()
-        path = f"/appmesh/app/{app_name}/task"
+        path = f"/appmesh/apps/{app_name}/task"
         headers = {HTTP_HEADER_KEY_X_APPMESH_PROCESS_KEY: pkey}
 
         resp = self._client._request_http(
@@ -196,7 +196,7 @@ class AppMeshWorker:
             ``True`` when a streaming client received the partial.
         """
         pkey, app_name = self._get_runtime_env()
-        path = f"/appmesh/app/{app_name}/task/partial"
+        path = f"/appmesh/apps/{app_name}/task/partial"
         headers = {HTTP_HEADER_KEY_X_APPMESH_PROCESS_KEY: pkey}
 
         resp = self._client._request_http(

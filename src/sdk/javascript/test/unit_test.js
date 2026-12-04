@@ -83,7 +83,7 @@ let tokenRequests = []
 
 function startMockServer () {
   const server = http.createServer((req, res) => {
-    if (req.url === '/appmesh/file/upload') {
+    if (req.url === '/appmesh/files') {
       uploadHeaders = req.headers
       // Drain the multipart body before answering, or the client sees a reset.
       req.resume()
@@ -131,17 +131,17 @@ function startMockServer () {
     } else if (req.url === '/text-scalar') {
       res.writeHead(200, { 'Content-Type': 'text/plain' })
       res.end('0')
-    } else if (req.url === '/appmesh/app/healthy/health') {
+    } else if (req.url === '/appmesh/apps/healthy/health') {
       res.writeHead(200, { 'Content-Type': 'text/plain' })
       res.end('0')
-    } else if (req.url === '/appmesh/app/sick/health') {
+    } else if (req.url === '/appmesh/apps/sick/health') {
       res.writeHead(200, { 'Content-Type': 'text/plain' })
       res.end('1')
-    } else if (req.url === '/appmesh/app/denied/health') {
+    } else if (req.url === '/appmesh/apps/denied/health') {
       res.writeHead(401, { 'Content-Type': 'application/json' })
       res.end('{"message": "Unauthorized"}')
     } else if (req.url.startsWith('/signed') || req.url.startsWith('/pfx/signed') ||
-               req.url === '/appmesh/file/download/ws') {
+               req.url === '/appmesh/files/ws') {
       // Capture the exact wire form (method, path, query, headers, body) so the
       // request-signature tests can verify like the daemon does.
       let body = ''
@@ -287,7 +287,7 @@ await assert('setToken/clearBearerToken attach and detach through the provider',
 await assert('TCP transport reads the token from the provider', async () => {
   const { client, sent } = makeScriptedTcpClient()
   client.setTokenProvider(makeRefreshableProvider([]))
-  await client._request('get', '/appmesh/app/t')
+  await client._request('get', '/appmesh/apps/t')
   const request = msgpack.decode(sent[0])
   if (request.headers.Authorization !== 'Bearer old-token') {
     throw new Error(`expected Bearer old-token, got ${JSON.stringify(request.headers.Authorization)}`)
@@ -306,7 +306,7 @@ function makeUnauthorizedThenOkTcpClient () {
     sendMessage: data => { sent.push(data) },
     receiveMessage: async () => msgpack.encode({
       uuid: 'resp-1',
-      request_uri: '/appmesh/app/t',
+      request_uri: '/appmesh/apps/t',
       http_status: statuses.shift() ?? 200,
       body_msg_type: 'application/json',
       headers: {},
@@ -320,7 +320,7 @@ await assert('TCP 401 refreshes once and retries with the new token', async () =
   const calls = []
   const { client, sent } = makeUnauthorizedThenOkTcpClient()
   client.setTokenProvider(makeRefreshableProvider(calls))
-  const response = await client._request('get', '/appmesh/app/t')
+  const response = await client._request('get', '/appmesh/apps/t')
   if (response.status !== 200) throw new Error(`expected retried request to succeed, got status ${response.status}`)
   if (calls.length !== 1) throw new Error(`expected refreshAccessToken exactly once, got ${calls.length}`)
   if (calls[0] !== 'old-token') throw new Error(`expected rejected token "old-token", got ${JSON.stringify(calls[0])}`)
@@ -334,7 +334,7 @@ await assert('TCP 401 refreshes once and retries with the new token', async () =
 await assert('TCP static provider: 401 raises typed error without a retry', async () => {
   const { client, sent } = makeScriptedTcpClient({ http_status: 401 })
   client.setBearerToken('old-token')
-  await expectAppMeshError(client._request('get', '/appmesh/app/t'), { statusCode: 401 })
+  await expectAppMeshError(client._request('get', '/appmesh/apps/t'), { statusCode: 401 })
   if (sent.length !== 1) throw new Error(`expected exactly one request (no retry), got ${sent.length}`)
 })
 
@@ -573,7 +573,7 @@ function makeScriptedTcpClient (responseFields) {
     sendMessage: data => { sent.push(data) },
     receiveMessage: async () => msgpack.encode({
       uuid: 'resp-1',
-      request_uri: '/appmesh/app/t',
+      request_uri: '/appmesh/apps/t',
       http_status: 200,
       body_msg_type: 'application/json',
       headers: {},
@@ -586,7 +586,7 @@ function makeScriptedTcpClient (responseFields) {
 
 await assert('TCP JSON request body carries Content-Type: application/json', async () => {
   const { client, sent } = makeScriptedTcpClient()
-  const response = await client._request('put', '/appmesh/app/t', { command: 'true' })
+  const response = await client._request('put', '/appmesh/apps/t', { command: 'true' })
   if (response.data === null || typeof response.data !== 'object') throw new Error('expected parsed JSON body')
   const request = msgpack.decode(sent[0])
   if (request.headers['Content-Type'] !== 'application/json') {
@@ -597,7 +597,7 @@ await assert('TCP JSON request body carries Content-Type: application/json', asy
 
 await assert('TCP caller-supplied Content-Type header wins over the JSON default', async () => {
   const { client, sent } = makeScriptedTcpClient()
-  await client._request('put', '/appmesh/app/t', { command: 'true' },
+  await client._request('put', '/appmesh/apps/t', { command: 'true' },
     { headers: { 'Content-Type': 'application/merge-patch+json' } })
   const request = msgpack.decode(sent[0])
   if (request.headers['Content-Type'] !== 'application/merge-patch+json') {
@@ -607,7 +607,7 @@ await assert('TCP caller-supplied Content-Type header wins over the JSON default
 
 await assert('TCP malformed JSON response raises typed error through _request', async () => {
   const { client } = makeScriptedTcpClient({ body: Buffer.from('{"broken"') })
-  await expectAppMeshError(client._request('get', '/appmesh/app/t'), { errorCode: 'JSON_PARSE', statusCode: 200 })
+  await expectAppMeshError(client._request('get', '/appmesh/apps/t'), { errorCode: 'JSON_PARSE', statusCode: 200 })
 })
 
 // ---- File attributes: owner/group as names, numeric ids as fallback ----
@@ -799,8 +799,8 @@ await assert('TCP download resolves names before chown and skips unknown ones', 
 
 const SIG_KEY_ID = 'ak-3f9c2a81b0d4'
 const SIG_SECRET = 's3cret-key'
-const VECTOR_GET_QUERY = '53f587f8c38267cbd15f7b5c846f21a1e00e8baedb8b901b3d1f0b802cc06cfe'
-const VECTOR_POST_FILE = 'fa047e47d2b039c652e7029a41530cc8e3a0e81fe2fc71a7fcd145ea96f6ef80'
+const VECTOR_GET_QUERY = '714ed751a69b6e881bf829bf0402583d4280416186171b56220e7e8b7a2f619a'
+const VECTOR_POST_FILE = '5359b8cf5861df8da4c4e61624878cba428967d584d67c3ab43caecfeadf06af'
 const hmacHex = (canonical) => nodeCrypto.createHmac('sha256', SIG_SECRET).update(canonical, 'utf8').digest('hex')
 
 // Independent daemon-side verification: rebuild the canonical string from what
@@ -821,15 +821,15 @@ function verifyCaptured (captured) {
 
 await assert('signer known-answer vectors match the daemon canonical form', async () => {
   const signer = new RequestSigner(SIG_KEY_ID, SIG_SECRET)
-  const canonical = canonicalString('GET', '/appmesh/app/demo', 'b=2&a=1', EMPTY_BODY_SHA256,
+  const canonical = canonicalString('GET', '/appmesh/apps/demo', 'b=2&a=1', EMPTY_BODY_SHA256,
     '1700000000', 'n-12345')
-  if (canonical !== `GET\n/appmesh/app/demo\nb=2&a=1\n${EMPTY_BODY_SHA256}\n1700000000\nn-12345`) {
+  if (canonical !== `GET\n/appmesh/apps/demo\nb=2&a=1\n${EMPTY_BODY_SHA256}\n1700000000\nn-12345`) {
     throw new Error(`unexpected canonical form: ${JSON.stringify(canonical)}`)
   }
   if (await signer.sign(canonical) !== VECTOR_GET_QUERY) {
     throw new Error(`GET+query vector mismatch: ${await signer.sign(canonical)}`)
   }
-  const fileCanonical = canonicalString('POST', '/appmesh/file/upload', '', EMPTY_BODY_SHA256,
+  const fileCanonical = canonicalString('POST', '/appmesh/files', '', EMPTY_BODY_SHA256,
     '1700000001', 'abc')
   if (await signer.sign(fileCanonical) !== VECTOR_POST_FILE) {
     throw new Error(`POST file vector mismatch: ${await signer.sign(fileCanonical)}`)
@@ -857,13 +857,13 @@ await assert('body hash: empty body, FIPS vector, and streamed-file exemption', 
     throw new Error('sha256("abc") vector mismatch')
   }
   // Streamed file endpoints sign the empty-string hash even with a body present.
-  if (await bodySha256Hex('/appmesh/file/upload', Buffer.from('streamed bytes')) !== EMPTY_BODY_SHA256) {
+  if (await bodySha256Hex('/appmesh/files', Buffer.from('streamed bytes')) !== EMPTY_BODY_SHA256) {
     throw new Error('file endpoint must sign the empty-string hash')
   }
   // The exemption is the exact daemon route set: subpaths hash their real body.
-  if (!isEmptyBodyExemptPath('/appmesh/file/download')) throw new Error('the route itself is exempt')
-  if (!isEmptyBodyExemptPath('/appmesh/file/download/ws')) throw new Error('the /ws channel is exempt')
-  if (isEmptyBodyExemptPath('/appmesh/file/download/other')) throw new Error('subpaths are NOT exempt')
+  if (!isEmptyBodyExemptPath('/appmesh/files')) throw new Error('the route itself is exempt')
+  if (!isEmptyBodyExemptPath('/appmesh/files/ws')) throw new Error('the /ws channel is exempt')
+  if (isEmptyBodyExemptPath('/appmesh/files/other')) throw new Error('subpaths are NOT exempt')
 })
 
 await assert('canonicalQuery sorts decoded pairs and skips null values', () => {
@@ -937,18 +937,19 @@ await assert('cross-language golden signature vectors (fixed ts/nonce)', async (
   // Rust test suites; path/query are the wire-encoded forms fed straight into
   // the canonical layer, so no time window is involved.
   const vectors = [
-    { method: 'GET', path: '/appmesh/app/100%25', query: '', body: '',
+    { method: 'GET', path: '/appmesh/apps/100%25', query: '', body: '',
       ts: '1700000000', nonce: 'nonce-golden-0001',
-      sig: '1036298fce978dab3ca5393a17c8dbeafcd22e8394585a96ce5a60ad39694d8c' },
-    { method: 'GET', path: '/appmesh/app/list', query: 'flag=true&name=dh-bot', body: '',
+      sig: '0ed980263e9721e11e3e78c52b7952b0b5d80e387aa9558c18c24b704f9fd02e' },
+    { method: 'GET', path: '/appmesh/apps/list', query: 'flag=true&name=dh-bot', body: '',
       ts: '1700000001', nonce: 'nonce-golden-0002',
-      sig: '0c9287088c6ca609fad7436f3f4646451faa8e180733e28e10e4eee11f34a9c5' },
-    { method: 'POST', path: '/appmesh/file/download', query: '', body: '',
+      sig: '7e526b27457a3aed42a5948123877af909452d547a80659858c0e8b43fc42510' },
+    { method: 'POST', path: '/appmesh/files', query: '', body: '',
       ts: '1700000002', nonce: 'nonce-golden-0003',
-      sig: 'dea6aa318b1fc84f8ffaadc859e4b36a90a9d6c5619f737dd037c78e5d17ac7d' },
-    { method: 'GET', path: '/appmesh/app/%E4%B8%AD%E6%96%87', query: 'a=1%26b%3D2', body: '',
+      sig: 'b7c4af557d9289d5435210466d4607993d0718001b65b4ac72107cd04aba9ea3' },
+    { method: 'GET', path: '/appmesh/apps/%E4%B8%AD%E6%96%87', query: 'a=1%26b%3D2', body: '',
       ts: '1700000003', nonce: 'nonce-golden-0004',
-      sig: '6cf618bfb9264d61d5b23dbaa42d366f59054bce99b9addab3253f98aaadb0ab' },
+      sig: '0a88406d7bdbe99a5a34ed0e53b4c6dcce9559bb773de9f8ed428a14995f09c8' },
+    // Neutral wire-format constant, deliberately not a real route: route renames must not move this vector.
     { method: 'POST', path: '/appmesh/appmesh/run', query: '', body: '{"command":"echo hi"}',
       ts: '1700000004', nonce: 'nonce-golden-0005',
       sig: '0a8de849eda2abf6389d40f11299aaf09e7b440615a6ee0c7e01012a92a1f876' }
@@ -1007,14 +1008,11 @@ await assert('HTTP transport attaches a verifiable signature (query, body, space
 })
 
 await assert('canonicalSigningPath strips the /ws data-channel suffix', () => {
-  if (canonicalSigningPath('/appmesh/file/download/ws') !== '/appmesh/file/download') {
-    throw new Error('download/ws must sign the route without /ws')
+  if (canonicalSigningPath('/appmesh/files/ws') !== '/appmesh/files') {
+    throw new Error('files/ws must sign the route without /ws')
   }
-  if (canonicalSigningPath('/appmesh/file/upload/ws') !== '/appmesh/file/upload') {
-    throw new Error('upload/ws must sign the route without /ws')
-  }
-  if (canonicalSigningPath('/appmesh/file/delete') !== '/appmesh/file/delete') throw new Error('delete route passes through')
-  if (canonicalSigningPath('/appmesh/applications') !== '/appmesh/applications') throw new Error('other paths pass through')
+  if (canonicalSigningPath('/appmesh/files') !== '/appmesh/files') throw new Error('delete route passes through')
+  if (canonicalSigningPath('/appmesh/apps') !== '/appmesh/apps') throw new Error('other paths pass through')
 })
 
 await assert('HTTP signature binds the wire path (space, baseURL prefix, /ws strip)', async () => {
@@ -1049,10 +1047,10 @@ await assert('HTTP signature binds the wire path (space, baseURL prefix, /ws str
 
   // The /ws data-channel route signs the route WITHOUT the trailing "/ws"
   // (daemon canonicalFileRoute) with the empty-string body hash.
-  await client.request('get', '/appmesh/file/download/ws')
+  await client.request('get', '/appmesh/files/ws')
   captured = signedRequests[signedRequests.length - 1]
-  if (captured.url !== '/appmesh/file/download/ws') throw new Error(`unexpected capture url: ${captured.url}`)
-  const wsCanonical = canonicalString('GET', '/appmesh/file/download', '', EMPTY_BODY_SHA256,
+  if (captured.url !== '/appmesh/files/ws') throw new Error(`unexpected capture url: ${captured.url}`)
+  const wsCanonical = canonicalString('GET', '/appmesh/files', '', EMPTY_BODY_SHA256,
     captured.headers['x-timestamp'], captured.headers['x-nonce'])
   if (captured.headers['x-signature'] !== hmacHex(wsCanonical)) {
     throw new Error('/ws route must sign the stripped path with the empty-body hash')
@@ -1101,7 +1099,7 @@ await assert('streamed file upload signs the empty-body hash (documented exempti
     await client.uploadFile(localFile, '/remote/file.txt')
     if (!uploadHeaders) throw new Error('upload request was not captured')
     // The file bytes go on the wire, but the signature binds the empty hash.
-    const canonical = canonicalString('POST', '/appmesh/file/upload', '', EMPTY_BODY_SHA256,
+    const canonical = canonicalString('POST', '/appmesh/files', '', EMPTY_BODY_SHA256,
       uploadHeaders['x-timestamp'], uploadHeaders['x-nonce'])
     if (uploadHeaders['x-signature'] !== hmacHex(canonical)) {
       throw new Error('upload signature must verify with the empty-string body hash')
@@ -1114,7 +1112,7 @@ await assert('streamed file upload signs the empty-body hash (documented exempti
 await assert('TCP frame carries the four headers and verifies', async () => {
   const { client, sent } = makeScriptedTcpClient()
   client.enableRequestSignature(SIG_KEY_ID, SIG_SECRET)
-  await client._request('put', '/appmesh/app/t', { command: 'true' }, { params: { b: '2', a: '1' } })
+  await client._request('put', '/appmesh/apps/t', { command: 'true' }, { params: { b: '2', a: '1' } })
   const frame = msgpack.decode(sent[0])
   if (frame.headers['X-Request-Key'] !== SIG_KEY_ID) throw new Error('X-Request-Key missing from frame headers')
   if (!/^\d+$/.test(frame.headers['X-Timestamp'] || '')) throw new Error('X-Timestamp must be unix seconds')
@@ -1136,7 +1134,7 @@ await assert('TCP 401 retry re-signs with a fresh nonce', async () => {
   const { client, sent } = makeUnauthorizedThenOkTcpClient()
   client.setTokenProvider(makeRefreshableProvider([]))
   client.enableRequestSignature(SIG_KEY_ID, SIG_SECRET)
-  const response = await client._request('get', '/appmesh/app/t')
+  const response = await client._request('get', '/appmesh/apps/t')
   if (response.status !== 200) throw new Error(`expected retried request to succeed, got ${response.status}`)
   if (sent.length !== 2) throw new Error(`expected original + one retry, got ${sent.length}`)
   const frames = sent.map(data => msgpack.decode(data))
@@ -1167,6 +1165,38 @@ await assert('enableRequestSignature validates keyId and secret', () => {
     }
     if (!threw) throw new Error(`expected TypeError for ${JSON.stringify(bad)}`)
   }
+})
+
+await assert('_extractErrorMessage handles JSON objects, bare strings, null, arrays, and plain text', () => {
+  const client = new AppMeshClient(baseURL)
+  const toArrayBuffer = (str) => {
+    const u8 = new TextEncoder().encode(str)
+    return u8.buffer.slice(u8.byteOffset, u8.byteOffset + u8.byteLength)
+  }
+
+  const cases = [
+    ['{"message":"bad"}', 'bad'],
+    ['{"error":"denied"}', 'denied'],
+    ['"Failed to connect to forwarding host"', 'Failed to connect to forwarding host'],
+    ['null', 'null'],
+    ['[1,2]', '[1,2]'],
+    ['42', '42'],
+    ['plain text error', 'plain text error']
+  ]
+
+  for (const [raw, expected] of cases) {
+    const fromStr = client._extractErrorMessage(raw)
+    if (fromStr !== expected) throw new Error(`string ${raw}: expected ${expected}, got ${fromStr}`)
+
+    const fromAb = client._extractErrorMessage(toArrayBuffer(raw))
+    if (fromAb !== expected) throw new Error(`ArrayBuffer ${raw}: expected ${expected}, got ${fromAb}`)
+
+    const fromBuf = client._extractErrorMessage(Buffer.from(raw, 'utf8'))
+    if (fromBuf !== expected) throw new Error(`Buffer ${raw}: expected ${expected}, got ${fromBuf}`)
+  }
+
+  if (client._extractErrorMessage(null) !== 'Unknown error') throw new Error('null input should return Unknown error')
+  if (client._extractErrorMessage({ message: 'obj msg' }) !== 'obj msg') throw new Error('object message failed')
 })
 
 // ---- Summary ----

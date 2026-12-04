@@ -93,8 +93,7 @@ func TestLiveTCPAtomicAddAppDeliversStartEvent(t *testing.T) {
 	_, _ = client.DeleteApp(name)
 }
 
-// F1: a TCP file transfer must be rejected while the event demuxer owns the read
-// side, and must succeed again once the subscription is gone.
+// File transfers must succeed via an ephemeral connection while subscribed and after unsubscribe.
 func TestLiveTCPFileTransferGuard(t *testing.T) {
 	client := liveTCPClient(t)
 	defer client.CloseConnection()
@@ -102,30 +101,11 @@ func TestLiveTCPFileTransferGuard(t *testing.T) {
 	sub, err := client.Subscribe(SubscribeOption{AppName: "*", Events: []string{"START"}}, func(AppEvent) {})
 	require.NoError(t, err)
 
-	err = client.DownloadFile("/opt/appmesh/bin/appmesh", t.TempDir()+"/guarded", false)
-	require.Error(t, err, "download must be rejected while a subscription is active")
-	assert.Contains(t, err.Error(), "not supported")
+	require.NoError(t, client.UploadFile("/etc/hosts", "/opt/appmesh/work/share/guarded-seed", true))
+	require.NoError(t, client.DownloadFile("/opt/appmesh/work/share/guarded-seed", t.TempDir()+"/while-sub", false))
 
-	err = client.UploadFile("/etc/hosts", "/tmp/e2e-upload-guarded", false)
-	require.Error(t, err, "upload must be rejected while a subscription is active")
-	assert.Contains(t, err.Error(), "not supported")
-
-	// Unsubscribe only removes the callback — the demuxer keeps owning the read
-	// side (Python semantics), so the guard still applies on this connection...
 	require.NoError(t, client.Unsubscribe(sub.SubscriptionID))
-	err = client.DownloadFile("/opt/appmesh/bin/appmesh", t.TempDir()+"/still-guarded", false)
-	require.Error(t, err, "the demuxer owns the read side until close")
-	assert.Contains(t, err.Error(), "not supported")
-
-	// ...and a separate client instance (its own connection) transfers fine.
-	// The remote path must sit in the exchangeable work/share area (the
-	// default jail), so upload a seed there and download it back.
-	plain, err := NewTCPClient(Option{InsecureSkipVerify: true})
-	require.NoError(t, err)
-	plain.SetToken(requireBearerToken(t))
-	defer plain.CloseConnection()
-	require.NoError(t, plain.UploadFile("/etc/hosts", "/opt/appmesh/work/share/guarded-seed", true))
-	require.NoError(t, plain.DownloadFile("/opt/appmesh/work/share/guarded-seed", t.TempDir()+"/separate-client", false))
+	require.NoError(t, client.DownloadFile("/opt/appmesh/work/share/guarded-seed", t.TempDir()+"/after-unsub", false))
 }
 
 // WSS variant of the subscribe-based wait.

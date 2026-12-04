@@ -419,13 +419,18 @@ public class Utils {
 
     /** Read the response body as a UTF-8 string. */
     static String readResponse(HttpURLConnection conn) throws IOException {
-        try (InputStream inputStream = conn.getInputStream()) {
-            return new String(readAllBytes(inputStream), StandardCharsets.UTF_8);
-        }
+        return new String(readResponseBytes(conn), StandardCharsets.UTF_8);
     }
 
-    /** Read the response body as raw bytes. */
+    /** Read the response body as raw bytes; throws IOException carrying the error body on >= 400. */
     static byte[] readResponseBytes(HttpURLConnection conn) throws IOException {
+        int code = conn.getResponseCode();
+        if (code >= 400) {
+            String errorBody = readErrorResponse(conn);
+            throw new IOException(errorBody.isEmpty()
+                    ? "HTTP error " + code
+                    : "HTTP error " + code + ": " + errorBody);
+        }
         try (InputStream inputStream = conn.getInputStream()) {
             return readAllBytes(inputStream);
         }

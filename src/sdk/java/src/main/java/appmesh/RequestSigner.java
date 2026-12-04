@@ -35,8 +35,9 @@ import javax.crypto.spec.SecretKeySpec;
  *       value, empty string when there is no query ({@code %XX}-decoding only — {@code +} stays
  *       literal, matching the daemon);</li>
  *   <li>body hash: lowercase hex SHA-256 of the raw body bytes; no body hashes the empty string;</li>
- *   <li>streamed file endpoints ({@code /appmesh/file/download|upload|delete}) sign the
- *       empty-string body hash (documented exemption: the file content is not bound).</li>
+ *   <li>streamed file endpoints ({@code /appmesh/files}: download, upload and delete share the
+ *       route) sign the empty-string body hash (documented exemption: the file content is not
+ *       bound).</li>
  * </ul>
  *
  * <p>The secret is never logged and never exposed through a getter or {@link #toString()}.
@@ -54,7 +55,7 @@ public final class RequestSigner {
     /** Streamed file routes: the signature binds method/path/query/timestamp/nonce, not the bytes.
      * The exact daemon set — subpaths are not exempt. */
     private static final Set<String> EMPTY_BODY_EXEMPT_PATHS = Set.of(
-        "/appmesh/file/download", "/appmesh/file/upload", "/appmesh/file/delete"
+        "/appmesh/files"
     );
 
     private static final byte[] EMPTY_BODY = new byte[0];
@@ -92,8 +93,8 @@ public final class RequestSigner {
      * @param headers        request header map (mutated)
      * @param method         HTTP method exactly as sent on the wire
      * @param path           request path without query, exactly as sent; the WSS
-     *                       data-channel file routes ({@code /appmesh/file/{upload,download}/ws})
-     *                       are signed under the route without the trailing {@code /ws}
+     *                       data-channel file route ({@code /appmesh/files/ws})
+     *                       is signed under the route without the trailing {@code /ws}
      *                       ({@link #canonicalSigningPath(String)})
      * @param canonicalQuery already-canonicalized query (empty string when none)
      * @param body           raw body bytes; null means no body; ignored for streamed
@@ -136,11 +137,8 @@ public final class RequestSigner {
      * other path passes through unchanged.
      */
     public static String canonicalSigningPath(String path) {
-        if ("/appmesh/file/download/ws".equals(path)) {
-            return "/appmesh/file/download";
-        }
-        if ("/appmesh/file/upload/ws".equals(path)) {
-            return "/appmesh/file/upload";
+        if ("/appmesh/files/ws".equals(path)) {
+            return "/appmesh/files";
         }
         return path;
     }

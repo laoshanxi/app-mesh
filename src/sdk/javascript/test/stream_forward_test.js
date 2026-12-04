@@ -110,7 +110,7 @@ const tests = [
     const end = await drainTaskStream(client)
     if (end.result !== 'node-b') throw new Error(`unexpected result ${end.result}`)
     if (seen.length !== 1) throw new Error(`expected one stream request, saw ${seen.length}`)
-    if (!seen[0].url.startsWith('https://gateway.local:6060/appmesh/app/worker/task/stream')) {
+    if (!seen[0].url.startsWith('https://gateway.local:6060/appmesh/apps/worker/task/stream')) {
       throw new Error(`forwarded stream dialled ${seen[0].url}`)
     }
     // Sent as given: an explicit TCP port would land the stream on the target's TCP listener.
@@ -137,7 +137,7 @@ const tests = [
     client.setBearerToken('token')
     const seen = recordRequests(client._ensureRestChannel(), SSE_TASK)
     await drainTaskStream(client)
-    if (!seen[0].url.startsWith('https://gateway.local:6063/appmesh/app/worker/task/stream')) {
+    if (!seen[0].url.startsWith('https://gateway.local:6063/appmesh/apps/worker/task/stream')) {
       throw new Error(`local stream dialled ${seen[0].url}`)
     }
     if (header(seen[0], 'X-Target-Host') !== undefined) throw new Error('unexpected X-Target-Host')

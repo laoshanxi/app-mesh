@@ -25,7 +25,7 @@ Celery, AWS SQS), with the worker pulling work via **HTTP long-poll** (cf. SQS
    reply   <--complete held--                                   <--PUT .../task--  (result)
 ```
 
-### REST surface — `…/appmesh/app/{name}/task`
+### REST surface — `…/appmesh/apps/{name}/task`
 
 | Verb | Caller | Auth | Effect |
 |------|--------|------|--------|

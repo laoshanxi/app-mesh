@@ -24,7 +24,7 @@ value also selects all events.
 ### Subscribe (per-app)
 
 ```
-POST /appmesh/app/{app_name}/subscribe?events=START,EXIT,STDOUT
+POST /appmesh/apps/{app_name}/subscribe?events=START,EXIT,STDOUT
 Authorization: Bearer <token>
 ```
 
@@ -40,13 +40,13 @@ Authorization: Bearer <token>
 ### Subscribe (all apps)
 
 ```
-POST /appmesh/subscribe?events=START,EXIT
+POST /appmesh/apps/subscribe?events=START,EXIT
 ```
 
 ### Unsubscribe
 
 ```
-DELETE /appmesh/app/{app_name}/subscribe?subscription_id=cqk8g7l4d
+DELETE /appmesh/apps/{app_name}/subscribe?subscription_id=cqk8g7l4d
 ```
 
 ### Subscribe at Registration
@@ -54,7 +54,7 @@ DELETE /appmesh/app/{app_name}/subscribe?subscription_id=cqk8g7l4d
 Register an app and subscribe atomically (no events missed):
 
 ```
-PUT /appmesh/app/{app_name}?subscribe_events=START,EXIT,STDOUT
+PUT /appmesh/apps/{app_name}?subscribe_events=START,EXIT,STDOUT
 Content-Type: application/json
 
 { "name": "myapp", "command": "python3 server.py" }
@@ -238,6 +238,6 @@ client.unsubscribe(&result.subscription_id).await?;
 ## Limitations
 
 - **REST/HTTP** does not support subscriptions (no persistent connection). Use TCP or WebSocket.
-- **Wildcard stdout** (`/appmesh/subscribe?events=STDOUT`) is supported; it participates in live delivery and the final stdout drain for every matching application.
+- **Wildcard stdout** (`/appmesh/apps/subscribe?events=STDOUT`) is supported; it participates in live delivery and the final stdout drain for every matching application.
 - **Server restart** clears all subscriptions (in-memory only). Clients must re-subscribe after reconnecting.
 - **Event ordering** is guaranteed per-subscription via a monotonic `sequence` counter. Cross-subscription ordering is not guaranteed.

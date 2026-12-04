@@ -22,6 +22,7 @@ from __future__ import annotations
 import argparse
 import json
 import logging
+from logging.handlers import RotatingFileHandler
 import os
 import sys
 import threading
@@ -93,9 +94,12 @@ def _setup_logging(args, workspace: str):
     target = _env("LLMAGENT_LOG_FILE", "" if not args.session_worker else
                   os.path.join(workspace, ".llmagent", f"worker-{_env('APP_MESH_APPLICATION_NAME', 'sess')}.log"))
     if target:
-        os.makedirs(os.path.dirname(target), exist_ok=True)
+        parent = os.path.dirname(target)
+        if parent:
+            os.makedirs(parent, exist_ok=True)
+        handler = RotatingFileHandler(target, maxBytes=10 * 1024 * 1024, backupCount=2, encoding="utf-8")
         logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s",
-                            filename=target)
+                            handlers=[handler])
         log.info("llm-agent logging to %s", target)
     else:
         logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")

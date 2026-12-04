@@ -73,8 +73,8 @@ fi
 BOT_PW_FILE="$TEAM_RT/dh-bot.password"
 printf '%s' "$DH_BOT_PASSWORD" > "$BOT_PW_FILE"
 chmod 600 "$BOT_PW_FILE"
-role_code=$(curl -s --cacert "$APPMESH_CA" -X POST -H "Authorization: Bearer $APPMESH_BEARER_TOKEN" -H "Content-Type: application/json" \
-	-d '["app-run-task","app-view","app-output-view"]' -o /dev/null -w '%{http_code}' "${APPMESH_URL}/appmesh/role/digital-human")
+role_code=$(curl -s --cacert "$APPMESH_CA" -X PUT -H "Authorization: Bearer $APPMESH_BEARER_TOKEN" -H "Content-Type: application/json" \
+	-d '["app-run-task","app-view","app-output-view"]' -o /dev/null -w '%{http_code}' "${APPMESH_URL}/appmesh/roles/digital-human")
 case "$role_code" in 200|201|204) ;; *) echo "警告: 角色 digital-human 创建失败 (HTTP $role_code) — dh-bot 将无法通过密码流认证" >&2 ;; esac
 if add_out=$(printf '%s' "$DH_BOT_PASSWORD" | bash "$AUTH_SCRIPT" add-user "$DH_BOT_USER" digital-human 2>&1); then
 	echo "$add_out" | grep -m1 . || true

@@ -1,8 +1,8 @@
 # streaming.py
 """Server-sent-events (SSE) primitives shared by the streaming client APIs.
 
-The daemon answers ``GET /appmesh/app/{name}/output/stream`` and
-``POST /appmesh/app/{name}/task/stream`` with ``text/event-stream`` frames:
+The daemon answers ``GET /appmesh/apps/{name}/output/stream`` and
+``POST /appmesh/apps/{name}/task/stream`` with ``text/event-stream`` frames:
 
     event: stdout   data: {"position": <int>, "raw_size"?: <int>, "output": "<text>"}
     event: partial  data: {"data": "<text>"}

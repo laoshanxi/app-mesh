@@ -59,20 +59,19 @@ oauth2:
     enforce: true
     codeChallengeMethodsSupported: ["S256"]
 
+signer:
+  type: local
+  config:
+    keysRotationPeriod: 6h
+
 expiry:
-  signingKeys: 6h
   idTokens: 30m
   authRequests: 5m
   deviceRequests: 5m
-  # Refresh tokens rotate on every use; a superseded token stays valid inside
-  # reuseInterval so a CLI killed between refresh and session persist (or
-  # concurrent CLI processes) does not break the login chain. Idle logins
-  # survive validIfNotUsedFor; absoluteLifetime caps the whole refresh-token
-  # chain (default 168h), and rotation does not extend it. The launchers
-  # (appmesh-auth.sh and appmesh-auth.ps1) rewrite the absoluteLifetime line
-  # from oidc.yaml refresh_token_max_lifetime / APPMESH_AUTH_REFRESH_TOKEN_MAX_LIFETIME.
+  # Refreshes inside reuseInterval reuse the current token; later refreshes rotate with a 30s grace window.
+  # Launchers rewrite absoluteLifetime from oidc.yaml refresh_token_max_lifetime / APPMESH_AUTH_REFRESH_TOKEN_MAX_LIFETIME.
   refreshTokens:
-    reuseInterval: 5m
+    reuseInterval: 30s
     validIfNotUsedFor: 168h
     absoluteLifetime: 168h
 

@@ -13,7 +13,7 @@ from appmesh import AppMeshClient
 
 
 def appmesh_url() -> str:
-    return _absolute_base_url(os.environ.get("APPMESH_URL", "https://127.0.0.1:6060"), "APPMESH_URL")
+    return absolute_base_url(os.environ.get("APPMESH_URL", "https://127.0.0.1:6060"), "APPMESH_URL")
 
 
 def _ssl_verify():
@@ -27,7 +27,7 @@ def auth_issuer() -> str:
     value = os.environ.get("APPMESH_AUTH_ISSUER")
     if not value:
         raise RuntimeError("APPMESH_AUTH_ISSUER is required")
-    return _absolute_base_url(value, "APPMESH_AUTH_ISSUER")
+    return absolute_base_url(value, "APPMESH_AUTH_ISSUER")
 
 
 def auth_access_url() -> str:
@@ -35,10 +35,12 @@ def auth_access_url() -> str:
     value = os.environ.get("APPMESH_AUTH_ACCESS_URL")
     if not value:
         raise RuntimeError("APPMESH_AUTH_ACCESS_URL is required")
-    return _absolute_base_url(value, "APPMESH_AUTH_ACCESS_URL")
+    return absolute_base_url(value, "APPMESH_AUTH_ACCESS_URL")
 
 
-def _absolute_base_url(value: str, name: str) -> str:
+def absolute_base_url(value: str, name: str) -> str:
+    if isinstance(value, str) and any(ch in value for ch in ("\x00", "\r", "\n")):
+        raise RuntimeError(name + " must not contain NUL, CR, or LF characters")
     candidate = value.strip().rstrip("/") if isinstance(value, str) else ""
     parsed = parse.urlsplit(candidate)
     try:

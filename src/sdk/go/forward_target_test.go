@@ -37,14 +37,15 @@ func TestConstructorKeepsForwardToForEveryTransport(t *testing.T) {
 // data request; every request still sent must carry the forwarding target.
 func TestWSSFileDataChannelCarriesForwardTarget(t *testing.T) {
 	var mu sync.Mutex
-	controlTargets := map[string]string{} // control request URI -> X-Target-Host
-	dataTargets := map[string]string{}    // data request path -> X-Target-Host
+	controlTargets := map[string]string{} // framed control request URI -> X-Target-Host
+	controlCount := 0                     // framed control requests received
+	dataTargets := map[string]string{}    // "METHOD path" -> X-Target-Host
 	upgrader := websocket.Upgrader{Subprotocols: []string{"appmesh-ws"}}
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if !websocket.IsWebSocketUpgrade(r) {
 			mu.Lock()
-			dataTargets[r.URL.Path] = r.Header.Get(headerTargetHost)
+			dataTargets[r.Method+" "+r.URL.Path] = r.Header.Get(headerTargetHost)
 			mu.Unlock()
 			_, _ = w.Write([]byte("file-bytes"))
 			return
@@ -68,6 +69,7 @@ func TestWSSFileDataChannelCarriesForwardTarget(t *testing.T) {
 			if err := msgpack.Unmarshal(data, &sent); err == nil {
 				resp.UUID = sent.UUID
 				mu.Lock()
+				controlCount++
 				controlTargets[sent.RequestURI] = sent.Headers[headerTargetHost]
 				mu.Unlock()
 			}
@@ -104,9 +106,12 @@ func TestWSSFileDataChannelCarriesForwardTarget(t *testing.T) {
 	want := "appmesh_slave1" // sent as given: the server resolves its own service port
 	mu.Lock()
 	defer mu.Unlock()
-	// Download no longer sends a control request; it must not fall back to a non-forwarded hop.
-	assert.NotContains(t, controlTargets, restPathDownload, "download must not send a control request")
-	assert.Equal(t, want, controlTargets[restPathUpload], "upload control request")
-	assert.Equal(t, want, dataTargets["/appmesh/file/download/ws"], "download data request")
-	assert.Equal(t, want, dataTargets["/appmesh/file/upload/ws"], "upload data request")
+	// Download no longer sends a control request; it must not fall back to a
+	// non-forwarded hop. Both control requests share the one canonical file
+	// route ("/appmesh/files"); the HTTP method selects the arm.
+	assert.Equal(t, 1, controlCount, "only the upload sends a control request")
+	assert.Equal(t, want, controlTargets[restPathFiles], "upload control request")
+	// The /ws data requests share one path too, so the arm is the method.
+	assert.Equal(t, want, dataTargets[http.MethodGet+" /appmesh/files/ws"], "download data request")
+	assert.Equal(t, want, dataTargets[http.MethodPost+" /appmesh/files/ws"], "upload data request")
 }

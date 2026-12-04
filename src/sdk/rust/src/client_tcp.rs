@@ -276,6 +276,17 @@ impl Requester for TCPRequester {
     }
 }
 
+struct EphemeralTransfer {
+    client: Arc<AppMeshClient>,
+    transport: Arc<Mutex<TCPTransport>>,
+}
+
+impl Drop for EphemeralTransfer {
+    fn drop(&mut self) {
+        self.transport.lock().unwrap_or_else(|e| e.into_inner()).close();
+    }
+}
+
 /// TCP-based AppMesh client.
 ///
 /// This transport reuses the standard [`AppMeshClient`] API for control requests and switches to
@@ -340,18 +351,16 @@ impl AppMeshClientTCP {
         &self.client
     }
 
-    /// Reject TCP file transfers while the event demuxer owns the read side: the
-    /// demuxer read loop would steal the raw (non-msgpack) chunk frames and
-    /// corrupt the transfer (mirrors the Python SDK).
-    fn ensure_no_active_demuxer(&self) -> Result<()> {
-        if self.client.demuxer_running() {
-            return Err(AppMeshError::Other(
-                "file transfer is not supported while an event subscription is active over the same TCP \
-						 connection; use a separate client instance"
-                    .into(),
-            ));
-        }
-        Ok(())
+    fn open_ephemeral_transfer(&self) -> EphemeralTransfer {
+        let cloned = self.tcp_transport.lock().unwrap_or_else(|e| e.into_inner()).clone_disconnected();
+        let transport = Arc::new(Mutex::new(cloned));
+        let requester = TCPRequester::with_shared_transport(Arc::clone(&transport));
+        requester.set_token(self.client.get_access_token());
+        requester.set_forward_to(self.client.get_forward_to());
+        requester.set_request_signer(self.client.req.request_signer());
+        let client = AppMeshClient::with_requester(Box::new(requester), String::new());
+        client.set_token_provider(self.client.get_token_provider());
+        EphemeralTransfer { client, transport }
     }
 
     /// Download a file using the TCP file-socket side channel.
@@ -360,7 +369,6 @@ impl AppMeshClientTCP {
     ///
     /// An empty `local_file` defaults to the basename of `remote_file`.
     pub async fn download_file(&self, remote_file: &str, local_file: &str, preserve_permissions: bool) -> Result<()> {
-        self.ensure_no_active_demuxer()?;
         // Empty local_file: derive the local path from the remote file's basename.
         let local_file = if local_file.is_empty() {
             Path::new(remote_file).file_name().and_then(|n| n.to_str()).unwrap_or(remote_file)
@@ -372,7 +380,16 @@ impl AppMeshClientTCP {
         headers.insert(HTTP_HEADER_KEY_X_FILE_PATH.into(), encode_file_path(remote_file));
         headers.insert(HTTP_HEADER_KEY_X_RECV_FILE_SOCKET.into(), "true".into());
 
-        let resp = self.client.raw_request(Method::GET, "/appmesh/file/download", None, Some(headers), None, true).await?;
+        let ephemeral = if self.client.demuxer_running() { Some(self.open_ephemeral_transfer()) } else { None };
+        let req_client = ephemeral.as_ref().map(|e| &e.client).unwrap_or(&self.client);
+        let data_transport = ephemeral.as_ref().map(|e| &e.transport).unwrap_or(&self.tcp_transport);
+
+        let resp = req_client.raw_request(Method::GET, "/appmesh/files", None, Some(headers), None, true).await?;
+        if let Some(ep) = ephemeral.as_ref() {
+            if let Some(tok) = ep.client.get_access_token() {
+                self.client.req.handle_token_update(Some(tok));
+            }
+        }
 
         if !resp.headers().contains_key(HTTP_HEADER_KEY_X_RECV_FILE_SOCKET) {
             return Err(AppMeshError::RequestFailed {
@@ -387,7 +404,7 @@ impl AppMeshClientTCP {
         let local_path = Path::new(local_file);
         let mut file = File::create(local_path)?;
 
-        let mut transport = self.tcp_transport.lock().unwrap_or_else(|e| e.into_inner());
+        let mut transport = data_transport.lock().unwrap_or_else(|e| e.into_inner());
 
         loop {
             match transport.receive_message()? {
@@ -407,10 +424,9 @@ impl AppMeshClientTCP {
     /// Delete a remote file. The same path validation as upload/download applies
     /// on the daemon; a missing file fails with 404.
     pub async fn delete_file(&self, remote_file: &str) -> Result<()> {
-        self.ensure_no_active_demuxer()?;
         let mut headers = HashMap::new();
         headers.insert(HTTP_HEADER_KEY_X_FILE_PATH.into(), encode_file_path(remote_file));
-        self.client.raw_request(Method::DELETE, "/appmesh/file/delete", None, Some(headers), None, true).await?;
+        self.client.raw_request(Method::DELETE, "/appmesh/files", None, Some(headers), None, true).await?;
         Ok(())
     }
 
@@ -433,7 +449,6 @@ impl AppMeshClientTCP {
         preserve_permissions: bool,
         overwrite: bool,
     ) -> Result<()> {
-        self.ensure_no_active_demuxer()?;
         let remote_file = if remote_file.is_empty() {
             Path::new(local_file).file_name().and_then(|n| n.to_str()).unwrap_or(local_file)
         } else {
@@ -448,6 +463,7 @@ impl AppMeshClientTCP {
         headers.insert(HTTP_HEADER_KEY_X_FILE_PATH.into(), encode_file_path(remote_file));
         headers.insert(HTTP_HEADER_CONTENT_TYPE.into(), "application/octet-stream".into());
         headers.insert(HTTP_HEADER_KEY_X_SEND_FILE_SOCKET.into(), "true".into());
+        headers.insert("X-File-Upload-Ack".into(), "true".into());
         if overwrite {
             headers.insert(HTTP_HEADER_KEY_X_FILE_OVERWRITE.into(), "true".into());
         }
@@ -455,7 +471,16 @@ impl AppMeshClientTCP {
             AppMeshClient::get_file_attributes(local_path, &mut headers);
         }
 
-        let resp = self.client.raw_request(Method::POST, "/appmesh/file/upload", None, Some(headers), None, true).await?;
+        let ephemeral = if self.client.demuxer_running() { Some(self.open_ephemeral_transfer()) } else { None };
+        let req_client = ephemeral.as_ref().map(|e| &e.client).unwrap_or(&self.client);
+        let data_transport = ephemeral.as_ref().map(|e| &e.transport).unwrap_or(&self.tcp_transport);
+
+        let resp = req_client.raw_request(Method::POST, "/appmesh/files", None, Some(headers), None, true).await?;
+        if let Some(ep) = ephemeral.as_ref() {
+            if let Some(tok) = ep.client.get_access_token() {
+                self.client.req.handle_token_update(Some(tok));
+            }
+        }
 
         if !resp.headers().contains_key(HTTP_HEADER_KEY_X_SEND_FILE_SOCKET) {
             return Err(AppMeshError::RequestFailed {
@@ -470,7 +495,7 @@ impl AppMeshClientTCP {
         let mut file = File::open(local_path)?;
         let mut buffer = vec![0u8; TCP_BLOCK_SIZE];
 
-        let mut transport = self.tcp_transport.lock().unwrap_or_else(|e| e.into_inner());
+        let mut transport = data_transport.lock().unwrap_or_else(|e| e.into_inner());
 
         loop {
             match file.read(&mut buffer)? {
@@ -481,6 +506,28 @@ impl AppMeshClientTCP {
                 n => {
                     transport.send_message(&buffer[..n])?;
                 }
+            }
+        }
+
+        if resp
+            .headers()
+            .get("X-File-Upload-Ack")
+            .and_then(|v| v.to_str().ok())
+            .map(|v| v.eq_ignore_ascii_case("true"))
+            .unwrap_or(false)
+        {
+            let ack_bytes = transport.receive_message()?.ok_or_else(|| AppMeshError::RequestFailed {
+                status: StatusCode::BAD_GATEWAY,
+                message: "Upload commit acknowledgment failed: connection closed".into(),
+            })?;
+            let ack = ResponseMessage::deserialize(&ack_bytes).map_err(|e| AppMeshError::RequestFailed {
+                status: StatusCode::BAD_GATEWAY,
+                message: format!("Failed to decode upload acknowledgment: {}", e),
+            })?;
+            if ack.http_status != 200 {
+                let status = StatusCode::from_u16(ack.http_status as u16).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
+                let message = String::from_utf8_lossy(&ack.body).into_owned();
+                return Err(AppMeshError::RequestFailed { status, message });
             }
         }
         Ok(())
@@ -529,7 +576,7 @@ impl AppMeshClientTCP {
         follow: bool,
         timeout: i32,
     ) -> Result<SseStream> {
-        let path = format!("/appmesh/app/{}/output/stream", encode_path_segment(app_name));
+        let path = format!("/appmesh/apps/{}/output/stream", encode_path_segment(app_name));
         let query = AppMeshClient::output_stream_query(stdout_position, process_uuid, follow, timeout);
         let resp = self
             .open_stream(Method::GET, &path, Some(&query), None)
@@ -565,7 +612,7 @@ impl AppMeshClientTCP {
     /// With a forward target set the task runs on that node.
     pub async fn run_task_stream(&self, app_name: &str, data: Value, timeout: i32) -> Result<SseStream> {
         let timeout = if timeout <= 0 { 300 } else { timeout };
-        let path = format!("/appmesh/app/{}/task/stream", encode_path_segment(app_name));
+        let path = format!("/appmesh/apps/{}/task/stream", encode_path_segment(app_name));
         let query = AppMeshClient::task_stream_query(timeout);
         let body = task_body_bytes(data)?;
         self.open_stream(Method::POST, &path, Some(&query), Some(&body))
@@ -595,5 +642,157 @@ impl std::ops::Deref for AppMeshClientTCP {
 impl Drop for AppMeshClientTCP {
     fn drop(&mut self) {
         self.close();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ClientBuilderTCP;
+    use byteorder::{BigEndian, ReadBytesExt, WriteBytesExt};
+    use std::net::TcpListener;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    const MAGIC: u32 = 0x07C707F8;
+
+    fn read_frame(stream: &mut std::net::TcpStream) -> std::io::Result<Option<Vec<u8>>> {
+        let magic = match stream.read_u32::<BigEndian>() {
+            Ok(m) => m,
+            Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof => return Ok(None),
+            Err(e) => return Err(e),
+        };
+        assert_eq!(magic, MAGIC);
+        let len = stream.read_u32::<BigEndian>()? as usize;
+        let mut buf = vec![0u8; len];
+        if len > 0 {
+            stream.read_exact(&mut buf)?;
+        }
+        Ok(Some(buf))
+    }
+
+    fn write_frame(stream: &mut std::net::TcpStream, data: &[u8]) -> std::io::Result<()> {
+        stream.write_u32::<BigEndian>(MAGIC)?;
+        stream.write_u32::<BigEndian>(data.len() as u32)?;
+        if !data.is_empty() {
+            stream.write_all(data)?;
+        }
+        stream.flush()
+    }
+
+    #[tokio::test]
+    async fn file_transfer_and_delete_succeed_while_demuxer_active() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let conns = Arc::new(AtomicUsize::new(0));
+        let uploaded = Arc::new(Mutex::new(Vec::<u8>::new()));
+        let seen_headers = Arc::new(Mutex::new(Vec::<HashMap<String, String>>::new()));
+        let (upload_tx, upload_rx) = tokio::sync::oneshot::channel::<()>();
+        let upload_tx = Arc::new(Mutex::new(Some(upload_tx)));
+        let download_payload = b"rust-ephemeral-download".to_vec();
+        let upload_payload = b"rust-ephemeral-upload".to_vec();
+
+        let conns_s = Arc::clone(&conns);
+        let uploaded_s = Arc::clone(&uploaded);
+        let seen_s = Arc::clone(&seen_headers);
+        let dl_s = download_payload.clone();
+        let tx_s = Arc::clone(&upload_tx);
+        std::thread::spawn(move || {
+            for stream in listener.incoming().flatten() {
+                conns_s.fetch_add(1, Ordering::SeqCst);
+                let uploaded_c = Arc::clone(&uploaded_s);
+                let seen_c = Arc::clone(&seen_s);
+                let dl_c = dl_s.clone();
+                let tx_c = Arc::clone(&tx_s);
+                std::thread::spawn(move || {
+                    let mut stream = stream;
+                    while let Ok(Some(frame)) = read_frame(&mut stream) {
+                        if frame.is_empty() {
+                            break;
+                        }
+                        let req: RequestMessage = rmp_serde::from_slice(&frame).unwrap();
+                        let mut resp = ResponseMessage {
+                            uuid: req.uuid.clone(),
+                            request_uri: req.request_uri.clone(),
+                            http_status: 200,
+                            body_msg_type: "application/json".into(),
+                            body: Vec::new(),
+                            headers: HashMap::new(),
+                        };
+                        match (req.http_method.as_str(), req.request_uri.as_str()) {
+                            ("POST", "/appmesh/apps/subscribe") => {
+                                resp.body = br#"{"subscription_id":"sub-1","app_name":"*","events":["START"]}"#.to_vec();
+                                let buf = rmp_serde::to_vec_named(&resp).unwrap();
+                                let _ = write_frame(&mut stream, &buf);
+                            }
+                            ("DELETE", "/appmesh/files") => {
+                                let buf = rmp_serde::to_vec_named(&resp).unwrap();
+                                let _ = write_frame(&mut stream, &buf);
+                            }
+                            ("GET", "/appmesh/files") => {
+                                seen_c.lock().unwrap().push(req.headers);
+                                resp.headers.insert(HTTP_HEADER_KEY_X_RECV_FILE_SOCKET.into(), "true".into());
+                                let buf = rmp_serde::to_vec_named(&resp).unwrap();
+                                let _ = write_frame(&mut stream, &buf);
+                                let _ = write_frame(&mut stream, &dl_c);
+                                let _ = write_frame(&mut stream, &[]);
+                                return;
+                            }
+                            ("POST", "/appmesh/files") => {
+                                seen_c.lock().unwrap().push(req.headers);
+                                resp.headers.insert(HTTP_HEADER_KEY_X_SEND_FILE_SOCKET.into(), "true".into());
+                                let buf = rmp_serde::to_vec_named(&resp).unwrap();
+                                let _ = write_frame(&mut stream, &buf);
+                                let mut rec = Vec::new();
+                                while let Ok(Some(chunk)) = read_frame(&mut stream) {
+                                    if chunk.is_empty() {
+                                        break;
+                                    }
+                                    rec.extend_from_slice(&chunk);
+                                }
+                                *uploaded_c.lock().unwrap() = rec;
+                                if let Some(tx) = tx_c.lock().unwrap().take() {
+                                    let _ = tx.send(());
+                                }
+                                return;
+                            }
+                            _ => return,
+                        }
+                    }
+                });
+            }
+        });
+
+        let client = ClientBuilderTCP::new().address("127.0.0.1", port).plain_transport(true).build().unwrap();
+        client.client().set_token("ephemeral-rust-tok");
+        client.set_forward_to(Some("10.0.0.2:6062".into()));
+
+        client.subscribe("*", Some(&["START"]), None).await.unwrap();
+        assert!(client.demuxer_running());
+
+        client.delete_file("/remote/old").await.unwrap();
+
+        let dir = std::env::temp_dir().join(format!("appmesh_rust_r4_15_{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let dl_path = dir.join("dl.bin");
+        let ul_path = dir.join("ul.bin");
+        std::fs::write(&ul_path, &upload_payload).unwrap();
+
+        client.download_file("/remote/file", dl_path.to_str().unwrap(), false).await.unwrap();
+        assert_eq!(std::fs::read(&dl_path).unwrap(), download_payload);
+
+        client.upload_file(ul_path.to_str().unwrap(), "/remote/up", false).await.unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(2), upload_rx).await.unwrap().unwrap();
+        assert_eq!(*uploaded.lock().unwrap(), upload_payload);
+
+        let headers = seen_headers.lock().unwrap();
+        assert_eq!(headers.len(), 2);
+        for h in headers.iter() {
+            assert_eq!(h.get(HTTP_HEADER_JWT_AUTHORIZATION).map(String::as_str), Some("Bearer ephemeral-rust-tok"));
+            assert_eq!(h.get(HTTP_HEADER_KEY_FORWARDING_HOST).map(String::as_str), Some("10.0.0.2:6062"));
+        }
+        assert!(client.demuxer_running());
+        assert_eq!(conns.load(Ordering::SeqCst), 3);
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

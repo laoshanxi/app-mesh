@@ -369,7 +369,24 @@ func (c *Connection) sendRequestDataWithContext(ctx context.Context, request *Re
 
 func (c *Connection) waitForResponse(ctx context.Context, uuid string, respCh <-chan *Response) (*Response, error) {
 	select {
+	case resp, ok := <-respCh:
+		if !ok {
+			return nil, fmt.Errorf("response channel closed (UUID: %s)", uuid)
+		}
+		return resp, nil
+	default:
+	}
+
+	select {
 	case <-c.closed:
+		// Prefer an already-buffered response if the peer closed right after replying.
+		select {
+		case resp, ok := <-respCh:
+			if ok {
+				return resp, nil
+			}
+		default:
+		}
 		return nil, fmt.Errorf("connection closed (UUID: %s)", uuid)
 
 	case <-ctx.Done():
@@ -475,6 +492,19 @@ func (c *Connection) sendFileDataWithContext(ctx context.Context, localFile stri
 
 	// Send EOF marker
 	return c.SendMessage(ctx, []byte{})
+}
+
+func (c *Connection) sendFileDataAndWaitAck(ctx context.Context, uuid, localFile string, ackTimeout time.Duration) (*Response, error) {
+	ackCh := c.registerPendingResp(uuid)
+	defer c.unregisterPendingResp(uuid)
+
+	if err := c.sendFileDataWithContext(ctx, localFile); err != nil {
+		return nil, err
+	}
+
+	ackCtx, cancel := context.WithTimeout(ctx, ackTimeout)
+	defer cancel()
+	return c.waitForResponse(ackCtx, uuid, ackCh)
 }
 
 // refreshLocalConnection evicts the stale pooled local connection unless a

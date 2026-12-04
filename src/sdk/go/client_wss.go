@@ -135,7 +135,7 @@ func (c *AppMeshClientWSS) DownloadFileContext(ctx context.Context, remoteFile, 
 	if base.Scheme == "ws" {
 		scheme = "http"
 	}
-	fullURL := fmt.Sprintf("%s://%s/appmesh/file/download/ws", scheme, base.Host)
+	fullURL := fmt.Sprintf("%s://%s/appmesh/files/ws", scheme, base.Host)
 
 	httpConn, err := newHTTPConnection(c.sslClientCert, c.sslClientCertKey, c.sslCAFile)
 	if err != nil {
@@ -227,7 +227,7 @@ func (c *AppMeshClientWSS) UploadFileContext(ctx context.Context, localFile, rem
 		}
 	}
 
-	status, msg, _, err := c.post(restPathUpload, nil, headers, nil)
+	status, msg, _, err := c.post(restPathFiles, nil, headers, nil)
 	if err != nil {
 		return fmt.Errorf("upload request failed: %w", err)
 	}
@@ -248,7 +248,7 @@ func (c *AppMeshClientWSS) UploadFileContext(ctx context.Context, localFile, rem
 	if base.Scheme == "ws" {
 		scheme = "http"
 	}
-	fullURL := fmt.Sprintf("%s://%s/appmesh/file/upload/ws", scheme, base.Host)
+	fullURL := fmt.Sprintf("%s://%s/appmesh/files/ws", scheme, base.Host)
 
 	httpConn, err := newHTTPConnection(c.sslClientCert, c.sslClientCertKey, c.sslCAFile)
 	if err != nil {

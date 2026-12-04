@@ -82,7 +82,7 @@ public class AppMeshWorker {
         String appName = env[1];
         String path;
         try {
-            path = "/appmesh/app/" + URLEncoder.encode(appName, StandardCharsets.UTF_8.name()).replace("+", "%20") + "/task";
+            path = "/appmesh/apps/" + URLEncoder.encode(appName, StandardCharsets.UTF_8.name()).replace("+", "%20") + "/task";
         } catch (java.io.UnsupportedEncodingException e) {
             throw new RuntimeException("UTF-8 encoding not supported", e);
         }
@@ -136,7 +136,7 @@ public class AppMeshWorker {
         String[] env = getRuntimeEnv();
         String pkey = env[0];
         String appName = env[1];
-        String path = "/appmesh/app/" + URLEncoder.encode(appName, StandardCharsets.UTF_8.name()).replace("+", "%20")
+        String path = "/appmesh/apps/" + URLEncoder.encode(appName, StandardCharsets.UTF_8.name()).replace("+", "%20")
                 + "/task";
 
         Map<String, String> headers = new HashMap<>();
@@ -164,7 +164,7 @@ public class AppMeshWorker {
         String[] env = getRuntimeEnv();
         String pkey = env[0];
         String appName = env[1];
-        String path = "/appmesh/app/" + URLEncoder.encode(appName, StandardCharsets.UTF_8.name()).replace("+", "%20")
+        String path = "/appmesh/apps/" + URLEncoder.encode(appName, StandardCharsets.UTF_8.name()).replace("+", "%20")
                 + "/task/partial";
 
         Map<String, String> headers = new HashMap<>();

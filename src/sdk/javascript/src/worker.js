@@ -181,7 +181,7 @@ class AppMeshWorker {
    */
   async fetchTask() {
     const { processKey, appName } = this._getRuntimeEnv()
-    const path = `/appmesh/app/${appName}/task`
+    const path = `/appmesh/apps/${appName}/task`
 
     const retryDelay = 100
 
@@ -250,7 +250,7 @@ class AppMeshWorker {
    */
   async sendTaskResult(result) {
     const { processKey, appName } = this._getRuntimeEnv()
-    const path = `/appmesh/app/${appName}/task`
+    const path = `/appmesh/apps/${appName}/task`
 
     let response
     try {
@@ -280,7 +280,7 @@ class AppMeshWorker {
    */
   async sendTaskPartial(partial) {
     const { processKey, appName } = this._getRuntimeEnv()
-    const path = `/appmesh/app/${appName}/task/partial`
+    const path = `/appmesh/apps/${appName}/task/partial`
 
     let response
     try {

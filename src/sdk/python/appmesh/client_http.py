@@ -36,7 +36,7 @@ from .token_provider import StaticAccessTokenProvider, TokenProvider
 logger = logging.getLogger(__name__)
 
 # SSE stream routes sign the empty-body hash, the same exemption set as the JS SDK.
-_EMPTY_BODY_EXEMPT_STREAM_RE = re.compile(r"^/appmesh/app/[^/]+/(output|task)/stream$")
+_EMPTY_BODY_EXEMPT_STREAM_RE = re.compile(r"^/appmesh/apps/[^/]+/(output|task)/stream$")
 
 
 def _error_detail(resp) -> str:
@@ -48,11 +48,37 @@ def _error_detail(resp) -> str:
     except Exception:  # noqa: BLE001 - the detail is best effort, never masks the status error
         return ""
     try:
-        body = json.loads(body).get("message", "")
+        parsed = json.loads(body)
     except ValueError:
         pass
+    else:
+        if isinstance(parsed, dict):
+            body = parsed.get("message") or parsed.get("error") or ""
+        elif parsed is None:
+            body = ""
+        else:
+            body = parsed
     body = " ".join(str(body).split())
     return f": {body[:300]}" if body else ""
+
+
+def _raise_for_response(resp: requests.Response) -> None:
+    if resp.status_code < 400:
+        return
+    reason = resp.reason
+    if not reason:
+        try:
+            reason = HTTPStatus(resp.status_code).phrase
+        except ValueError:
+            reason = ""
+    msg = (
+        f"HTTP {resp.status_code}: {reason}{_error_detail(resp)}"
+        if reason
+        else f"HTTP {resp.status_code}{_error_detail(resp)}"
+    )
+    if resp.status_code in (HTTPStatus.UNAUTHORIZED, HTTPStatus.FORBIDDEN):
+        raise AppMeshAuthError(msg, resp.status_code)
+    raise AppMeshRequestError(msg, resp.status_code)
 
 
 class _RejectAllCookiesPolicy(DefaultCookiePolicy):
@@ -195,6 +221,7 @@ class AppMeshClient:
         GET_STREAM = "GET_STREAM"
         PUT = "PUT"
         POST = "POST"
+        PATCH = "PATCH"
         DELETE = "DELETE"
         POST_STREAM = "POST_STREAM"
 
@@ -493,7 +520,7 @@ class AppMeshClient:
 
     def get_current_principal(self) -> Dict[str, Any]:
         """Return the verified principal represented by the current bearer token."""
-        resp = self._request_http(AppMeshClient._Method.GET, path="/appmesh/principal/self")
+        resp = self._request_http(AppMeshClient._Method.GET, path="/appmesh/principals/self")
         return resp.json()
 
     ########################################
@@ -501,12 +528,12 @@ class AppMeshClient:
     ########################################
     def get_app(self, app_name: str) -> App:
         """Get information about a specific application."""
-        resp = self._request_http(AppMeshClient._Method.GET, path=f"/appmesh/app/{app_name}")
+        resp = self._request_http(AppMeshClient._Method.GET, path=f"/appmesh/apps/{app_name}")
         return App(resp.json())
 
     def list_apps(self) -> List[App]:
         """Get information about all applications."""
-        resp = self._request_http(AppMeshClient._Method.GET, path="/appmesh/applications")
+        resp = self._request_http(AppMeshClient._Method.GET, path="/appmesh/apps")
         return [App(app) for app in resp.json()]
 
     def get_app_output(
@@ -535,7 +562,7 @@ class AppMeshClient:
         """
         resp = self._request_http(
             AppMeshClient._Method.GET,
-            path=f"/appmesh/app/{app_name}/output",
+            path=f"/appmesh/apps/{app_name}/output",
             query={
                 **({"stdout_position": str(stdout_position)} if stdout_position != 0 else {}),
                 **({"stdout_index": str(stdout_index)} if stdout_index != 0 else {}),
@@ -554,7 +581,7 @@ class AppMeshClient:
 
     def check_app_health(self, app_name: str) -> bool:
         """Check the health status of an application."""
-        resp = self._request_http(AppMeshClient._Method.GET, path=f"/appmesh/app/{app_name}/health")
+        resp = self._request_http(AppMeshClient._Method.GET, path=f"/appmesh/apps/{app_name}/health")
         return int(resp.text) == 0
 
     ########################################
@@ -572,7 +599,7 @@ class AppMeshClient:
             warnings.warn("subscribe_events has no effect over HTTP; use AppMeshClientTCP/AppMeshClientWSS to receive "
                 "events", RuntimeWarning, stacklevel=2)
         query = {"subscribe_events": ",".join(subscribe_events)} if subscribe_events else None
-        resp = self._request_http(AppMeshClient._Method.PUT, path=f"/appmesh/app/{app.name}", query=query,
+        resp = self._request_http(AppMeshClient._Method.PUT, path=f"/appmesh/apps/{app.name}", query=query,
             body=app.to_dict())
         return App(resp.json())
 
@@ -581,9 +608,9 @@ class AppMeshClient:
 
         Returns:
             bool: ``True`` when the app was deleted, ``False`` when it did not exist (404).
-            Any other non-OK status is logged and raised as an ``AppMeshRequestError``.
+            Any other error status raises ``AppMeshAuthError`` (401/403) or ``AppMeshRequestError``.
         """
-        resp = self._request_http(AppMeshClient._Method.DELETE, path=f"/appmesh/app/{app_name}", raise_on_fail=False)
+        resp = self._request_http(AppMeshClient._Method.DELETE, path=f"/appmesh/apps/{app_name}", raise_on_fail=False)
 
         if resp.status_code == HTTPStatus.OK:
             return True
@@ -591,19 +618,16 @@ class AppMeshClient:
             return False
 
         logger.warning("Failed to delete app: %s", resp.text)
-        try:
-            resp.raise_for_status()
-        except requests.exceptions.HTTPError as e:
-            raise AppMeshRequestError(f"Failed to delete app: {e}") from e
+        _raise_for_response(resp)
         return False
 
     def enable_app(self, app_name: str) -> None:
         """Enable an application."""
-        self._request_http(AppMeshClient._Method.POST, path=f"/appmesh/app/{app_name}/enable")
+        self._request_http(AppMeshClient._Method.POST, path=f"/appmesh/apps/{app_name}/enable")
 
     def disable_app(self, app_name: str) -> None:
         """Disable an application."""
-        self._request_http(AppMeshClient._Method.POST, path=f"/appmesh/app/{app_name}/disable")
+        self._request_http(AppMeshClient._Method.POST, path=f"/appmesh/apps/{app_name}/disable")
 
     ########################################
     # Configuration
@@ -620,7 +644,7 @@ class AppMeshClient:
 
     def set_config(self, config: dict) -> Dict[str, Any]:
         """Update the configuration."""
-        resp = self._request_http(AppMeshClient._Method.POST, path="/appmesh/config", body=config)
+        resp = self._request_http(AppMeshClient._Method.PUT, path="/appmesh/config", body=config)
         return resp.json()
 
     def set_log_level(self, level: str = "DEBUG") -> str:
@@ -639,12 +663,12 @@ class AppMeshClient:
     def update_principal(self, principal_id: str, principal_data: dict) -> None:
         """Create or update an App Mesh authorization overlay for a principal."""
         principal = parse.quote(principal_id, safe="")
-        self._request_http(method=AppMeshClient._Method.POST, path=f"/appmesh/principal/{principal}", body=principal_data)
+        self._request_http(method=AppMeshClient._Method.PATCH, path=f"/appmesh/principals/{principal}", body=principal_data)
 
     def delete_principal(self, principal_id: str) -> None:
         """Delete an App Mesh authorization overlay; this never deletes an identity-provider user."""
         principal = parse.quote(principal_id, safe="")
-        self._request_http(method=AppMeshClient._Method.DELETE, path=f"/appmesh/principal/{principal}")
+        self._request_http(method=AppMeshClient._Method.DELETE, path=f"/appmesh/principals/{principal}")
 
     def list_permissions(self) -> List[str]:
         """Get information about all available permissions."""
@@ -653,7 +677,7 @@ class AppMeshClient:
 
     def get_principal_permissions(self) -> List[str]:
         """Return effective permissions for the current verified principal."""
-        resp = self._request_http(method=AppMeshClient._Method.GET, path="/appmesh/principal/self/permissions")
+        resp = self._request_http(method=AppMeshClient._Method.GET, path="/appmesh/principals/self/permissions")
         return resp.json()
 
     def list_roles(self) -> Dict[str, Dict]:
@@ -663,22 +687,22 @@ class AppMeshClient:
 
     def update_role(self, role_name: str, permission_set: list) -> None:
         """Update or add a role with defined permissions."""
-        self._request_http(method=AppMeshClient._Method.POST, path=f"/appmesh/role/{role_name}", body=permission_set)
+        self._request_http(method=AppMeshClient._Method.PUT, path=f"/appmesh/roles/{role_name}", body=permission_set)
 
     def delete_role(self, role_name: str) -> None:
         """Delete an App Mesh authorization role."""
-        self._request_http(method=AppMeshClient._Method.DELETE, path=f"/appmesh/role/{role_name}")
+        self._request_http(method=AppMeshClient._Method.DELETE, path=f"/appmesh/roles/{role_name}")
 
     ########################################
     # Label management
     ########################################
     def add_label(self, label_name: str, label_value: str) -> None:
         """Add a new label."""
-        self._request_http(AppMeshClient._Method.PUT, query={"value": label_value}, path=f"/appmesh/label/{label_name}")
+        self._request_http(AppMeshClient._Method.PUT, query={"value": label_value}, path=f"/appmesh/labels/{label_name}")
 
     def delete_label(self, label_name: str) -> None:
         """Delete a label."""
-        self._request_http(AppMeshClient._Method.DELETE, path=f"/appmesh/label/{label_name}")
+        self._request_http(AppMeshClient._Method.DELETE, path=f"/appmesh/labels/{label_name}")
 
     def list_labels(self) -> Dict[str, str]:
         """Get information about all labels."""
@@ -803,7 +827,7 @@ class AppMeshClient:
 
         r = self._request_http(
             AppMeshClient._Method.GET_STREAM,
-            path="/appmesh/file/download",
+            path="/appmesh/files",
             header={self._HTTP_HEADER_KEY_X_FILE_PATH: parse.quote(remote_file)},
         )
         # A JSON reply without Content-Disposition is a legacy placeholder, not content.
@@ -854,7 +878,7 @@ class AppMeshClient:
 
         r = self._request_http(
             AppMeshClient._Method.POST,
-            path="/appmesh/file/upload",
+            path="/appmesh/files",
             header=header,
             body=lambda: local_path.open("rb"),
         )
@@ -900,7 +924,7 @@ class AppMeshClient:
             timeout = 300
         resp = self._request_http(
             AppMeshClient._Method.POST,
-            path=f"/appmesh/app/{app_name}/task",
+            path=f"/appmesh/apps/{app_name}/task",
             body=data,
             query={"timeout": str(timeout)},
         )
@@ -909,25 +933,20 @@ class AppMeshClient:
     def cancel_task(self, app_name: str) -> bool:
         """Cancel a running task for an App Mesh application.
 
-        Args:
-            app_name: Name of the target application (as registered in App Mesh).
-
         Returns:
-            bool: ``True`` if a task existed and was cancelled. ``False`` means no task
-            was pending (208), the application was not found (404), or the request failed
-            for another reason (e.g. 401/403); unexpected failures are logged as warnings,
-            never raised.
+            bool: ``True`` if a task existed and was cancelled, ``False`` when no task
+            was pending (208). Any error status (>=400) raises ``AppMeshAuthError`` or
+            ``AppMeshRequestError``.
         """
         resp = self._request_http(
-            AppMeshClient._Method.DELETE, path=f"/appmesh/app/{app_name}/task", raise_on_fail=False
+            AppMeshClient._Method.DELETE, path=f"/appmesh/apps/{app_name}/task", raise_on_fail=False
         )
-        if resp.status_code not in (
-            HTTPStatus.OK,
-            HTTPStatus.ALREADY_REPORTED,
-            HTTPStatus.NOT_FOUND,
-        ):
-            logger.warning("Failed to cancel task for app '%s' with status %d: %s", app_name, resp.status_code, resp.text)
-        return resp.status_code == HTTPStatus.OK
+        if resp.status_code == HTTPStatus.OK:
+            return True
+        if resp.status_code == HTTPStatus.ALREADY_REPORTED:
+            return False
+        _raise_for_response(resp)
+        return False
 
     ########################################
     # Streaming (SSE)
@@ -984,7 +1003,7 @@ class AppMeshClient:
             AppMeshRequestError: The stream ended with an error.
         """
         query = {"timeout": str(timeout)} if timeout and timeout > 0 else None
-        resp = self._sse_request(AppMeshClient._Method.POST_STREAM, path=f"/appmesh/app/{app_name}/task/stream",
+        resp = self._sse_request(AppMeshClient._Method.POST_STREAM, path=f"/appmesh/apps/{app_name}/task/stream",
             query=query, body=data)
         end: Optional[SseEnd] = None
         final_result: Optional[str] = None
@@ -1043,7 +1062,7 @@ class AppMeshClient:
         }
         if process_uuid:
             query["process_uuid"] = process_uuid
-        resp = self._sse_request(AppMeshClient._Method.GET_STREAM, path=f"/appmesh/app/{app_name}/output/stream",
+        resp = self._sse_request(AppMeshClient._Method.GET_STREAM, path=f"/appmesh/apps/{app_name}/output/stream",
             query=query)
         end: Optional[SseEnd] = None
         try:
@@ -1121,7 +1140,7 @@ class AppMeshClient:
         query = {"process_uuid": process_uuid} if process_uuid else None
         resp = self._request_http(
             AppMeshClient._Method.POST,
-            path=f"/appmesh/app/{app_name}/input",
+            path=f"/appmesh/apps/{app_name}/input",
             query=query,
             header=header,
             body=data,
@@ -1162,7 +1181,7 @@ class AppMeshClient:
         resp = self._request_http(
             AppMeshClient._Method.POST,
             body=app.to_dict(),
-            path="/appmesh/app/run",
+            path="/appmesh/apps/run",
             query={
                 "timeout": str(self._parse_duration(max_time)),
                 "lifecycle": str(self._parse_duration(lifecycle)),
@@ -1263,8 +1282,9 @@ class AppMeshClient:
         resp = self._request_http(
             AppMeshClient._Method.POST,
             body=app.to_dict(),
-            path="/appmesh/app/syncrun",
+            path="/appmesh/apps/run",
             query={
+                "sync": "1",
                 "timeout": str(self._parse_duration(max_time)),
                 "lifecycle": str(self._parse_duration(lifecycle)),
             },
@@ -1277,6 +1297,12 @@ class AppMeshClient:
         run_name = resp.headers.get(self._HTTP_HEADER_KEY_X_APP_NAME)
         if run_name and resp.headers.get(self._HTTP_HEADER_KEY_X_OUTPUT_TRUNCATED) == "1":
             return exit_code, self._read_truncated_run_output(resp, run_name, max_output_bytes)
+
+        if max_output_bytes is not None and len(resp.content) > max_output_bytes:
+            raise AppMeshRequestError(
+                f"run output exceeds max_output_bytes={max_output_bytes} ({len(resp.content)} bytes)",
+                resp.status_code,
+            )
 
         return exit_code, resp.text
 
@@ -1299,7 +1325,7 @@ class AppMeshClient:
             while True:
                 page = self._request_http(
                     AppMeshClient._Method.GET,
-                    path=f"/appmesh/app/{run_name}/output",
+                    path=f"/appmesh/apps/{run_name}/output",
                     query={"stdout_position": str(position)},
                 ).content
                 content += page
@@ -1416,6 +1442,8 @@ class AppMeshClient:
                         resp = self.session.delete(params=params, **request_kwargs)
                     elif method == AppMeshClient._Method.PUT:
                         resp = self.session.put(params=params, data=payload, **request_kwargs)
+                    elif method == AppMeshClient._Method.PATCH:
+                        resp = self.session.patch(params=params, data=payload, **request_kwargs)
                     else:
                         raise AppMeshRequestError(f"Invalid http method: {method}")
                 finally:
@@ -1435,9 +1463,7 @@ class AppMeshClient:
                     continue
 
                 if raise_on_fail:
-                    if resp.status_code in (HTTPStatus.UNAUTHORIZED, HTTPStatus.FORBIDDEN):
-                        raise AppMeshAuthError(f"HTTP {resp.status_code}: {resp.reason}{_error_detail(resp)}", resp.status_code)
-                    resp.raise_for_status()
+                    _raise_for_response(resp)
 
                 return resp
 

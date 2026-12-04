@@ -4,7 +4,7 @@ This document specifies the file transfer behavior of the App Mesh file API: the
 
 ## 1. Transferable area
 
-- With the packaged defaults, only `work/share` is exchangeable; every other path under the work directory is refused.
+- With the packaged defaults, only `work/share` and `work/workspaces` are exchangeable; every other path under the work directory is refused.
 - The daemon's own installation tree (the directory that holds `bin/`, `ssl/`, `config/`, `script/`, and `work/`) is refused in both directions regardless of configuration; symbolic links into it are resolved before the check.
 - Pseudo filesystems (`/proc`, `/sys`, `/dev`) are refused on every transfer: their files stat as empty regular files and would download as empty bodies.
 - An unset `REST.FileAllowedBaseDir` jails transfers to the work directory tree. Set it to an absolute path to open another tree: the whole external tree becomes exchangeable and the work directory does not.
@@ -35,7 +35,7 @@ This document specifies the file transfer behavior of the App Mesh file API: the
 
 ## 4. Delete
 
-`DELETE /appmesh/file/delete` removes one regular file named by `X-File-Path`:
+`DELETE /appmesh/files` removes one regular file named by `X-File-Path`:
 
 - it is guarded by the dedicated `file-delete` permission, independent of `file-upload`;
 - a missing file returns `404`;
@@ -43,7 +43,7 @@ This document specifies the file transfer behavior of the App Mesh file API: the
 
 ## 5. Signatures
 
-The five file routes (`/appmesh/file/download`, `/appmesh/file/upload`, `/appmesh/file/delete`, and the two `/ws` data-channel variants) are exempt from the request-signature body hash: they sign the empty string in place of the body, and the signed path is the file route without the trailing `/ws`. See [Security](../security/Security.md#signature-format).
+The five file routes (`GET`, `POST`, and `DELETE` on `/appmesh/files`, plus the two `/appmesh/files/ws` data-channel variants) are exempt from the request-signature body hash: they sign the empty string in place of the body, and the signed path is the file route without the trailing `/ws`. See [Security](../security/Security.md#signature-format).
 
 ## 6. Related
 

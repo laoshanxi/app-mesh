@@ -136,6 +136,10 @@ An application stores `owner_principal_id`. A response can also contain `owner_d
 
 The Engine refuses to delete a principal that owns an application. A deleted principal becomes a role-free tombstone. This rule prevents automatic provisioning from creating a new owner with the same identity.
 
+## Application file system sandbox
+
+The [application sandbox](../engine/Sandbox.md) confines the file access of native application processes with Linux Landlock. The sandbox is disabled by default. An application definition has no sandbox field: the node (`Sandbox.Enable`, `Sandbox.Mode`) and the Principal (`sandbox.mode`) define the mode, and an application cannot weaken it. [Sandbox.md](../engine/Sandbox.md) is the single specification of the modes, the workspace, the requirements, and the limits.
+
 ## First administrator
 
 The built-in installation creates one packaged administrator identity. This identity has no App Mesh role before enrollment.
@@ -174,10 +178,11 @@ The `dexuser` administration UI listens on `127.0.0.1:6068`. Its administration 
 - The gRPC listener (`127.0.0.1:6067`) is protected only by mutual TLS. A caller who can read `ssl/client.pem` and `ssl/client-key.pem` can invoke the gRPC administration API directly, without the UI.
 - A local process that can reach the UI and holds an access token of this deployment can reach the same administrative operations. The UI therefore grants no privilege beyond what local access to the node already provides.
 
-Two rules follow from this model:
+Three rules follow from this model:
 
 1. Never bind the UI to a non-loopback interface (`APPMESH_AUTH_ADMIN_LISTEN`) and never place it behind a reverse proxy. Doing so exposes user and client management to every account that can reach it.
 2. When no operator needs the UI, disable it with `APPMESH_AUTH_ADMIN_UI=off`. The `dexuser` App is a system App, so a disabled UI cannot be re-enabled through the application API. See [Authentication](Authentication.md#disabling-the-administration-ui).
+3. A production deployment sets `APPMESH_AUTH_ADMIN_UI=off`. `add-user` needs the UI: set it to `on`, add the user, then set it back to `off`. A test deployment can keep the UI enabled for the web UI **Security > Users** page.
 
 ## Secret protection
 
@@ -276,7 +281,7 @@ METHOD + "\n" + path + "\n" + sortedQuery + "\n" + sha256hex(body) + "\n" + time
 - `path` is the request path without the query. Use the path exactly as sent. Do not percent-decode it.
 - `sortedQuery` joins the query parameters as `key=value` pairs with `&`. Sort the pairs by key, then by value. Use the decoded parameter values. An empty query is an empty string.
 - `sha256hex(body)` is the lowercase hex SHA-256 of the request body. A request without a body hashes the empty string.
-- The five file routes (`/appmesh/file/download`, `/appmesh/file/upload`, `/appmesh/file/delete`, and the two `/ws` data-channel variants) sign the empty string in place of the body hash, and the signed path is the file route without the trailing `/ws`. The `/ws` suffix selects the transfer channel; it is not part of the signed resource. This exemption is documented: the signature binds the method, path, query, timestamp, and nonce, but not the file content.
+- The five file routes (`GET`, `POST`, and `DELETE` on `/appmesh/files`, plus the two `/appmesh/files/ws` data-channel variants) sign the empty string in place of the body hash, and the signed path is the file route without the trailing `/ws`. The `/ws` suffix selects the transfer channel; it is not part of the signed resource. This exemption is documented: the signature binds the method, path, query, timestamp, and nonce, but not the file content.
 
 TCP and WSS clients carry the four headers in the request header map. The framed message `uuid` may serve as the nonce.
 
@@ -297,7 +302,7 @@ The daemon compares signatures in constant time. A request that fails verificati
 | --- | --- |
 | `GET /.well-known/oauth-protected-resource` | Return resource metadata. |
 | `GET /appmesh/auth/config` | Return public issuer, audience, client, scopes, and flow hints. |
-| `GET /appmesh/principal/self` | Return the verified principal and effective authorization. |
-| `GET /appmesh/principal/self/permissions` | Return effective permission IDs. |
+| `GET /appmesh/principals/self` | Return the verified principal and effective authorization. |
+| `GET /appmesh/principals/self/permissions` | Return effective permission IDs. |
 
 The first-administrator endpoint is a restricted authorization operation. It is not a login endpoint.

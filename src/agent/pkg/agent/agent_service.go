@@ -4,18 +4,21 @@ import (
 	"context"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/binary"
 	"encoding/json"
 	"fmt"
 	"io"
 	"net"
 	"net/http"
 	"net/http/httputil"
+	"net/netip"
 	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/gorilla/mux"
@@ -30,8 +33,8 @@ import (
 
 // Constants for REST paths and headers
 const (
-	RestPathUpload          = "/appmesh/file/upload"
-	RestPathDownload        = "/appmesh/file/download"
+	RestPathUpload          = "/appmesh/files"
+	RestPathDownload        = "/appmesh/files"
 	HTTPUserAgentHeaderName = "User-Agent"
 	UserAgentAppmeshSDK     = "appmesh/sdk"
 	UserAgentAppmeshTCP     = "appmesh/sdk/tcp"
@@ -45,17 +48,20 @@ const (
 	HTTPHeaderKeyAgentPrecheck   = "X-Appmesh-Agent-Precheck"
 	HTTPHeaderKeyXSendFileSocket = "X-Send-File-Socket"
 	HTTPHeaderKeyXRecvFileSocket = "X-Recv-File-Socket"
+	HTTPHeaderKeyXFileUploadAck  = "X-File-Upload-Ack"
 	HTTPHeaderKeyFilePath        = "X-File-Path"
 
 	// PermissionHostForward gates X-Target-Host forwarding on the engine; the
 	// agent enforces the same grant before it opens the outbound connection.
 	PermissionHostForward = "host-forward"
 
+	delegateControlHeaderTimeout = 30 * time.Second
+
 	TCPChunkBlockSize = appmesh.TCPChunkBlockSize
 )
 
 func isSubscriptionRequest(r *http.Request) bool {
-	return r.URL.Path == "/appmesh/subscribe" || strings.HasSuffix(r.URL.Path, "/subscribe") ||
+	return r.URL.Path == "/appmesh/apps/subscribe" || strings.HasSuffix(r.URL.Path, "/subscribe") ||
 		r.URL.Query().Get("subscribe_events") != ""
 }
 
@@ -85,13 +91,13 @@ func localProcessProof(r *http.Request) string {
 	return strings.TrimSpace(r.Header.Get(HTTPHeaderKeyAppmeshProcess))
 }
 
-// newForwardPrecheckRequest builds the bearer-only /appmesh/principal/self probe
+// newForwardPrecheckRequest builds the bearer-only /appmesh/principals/self probe
 // gating X-Target-Host forwarding; the precheck marker exempts it from the
 // daemon's mandatory signature enforcement.
 func newForwardPrecheckRequest(authorization string) *Request {
 	request := &Request{appmesh.NewRequest()}
 	request.HTTPMethod = http.MethodGet
-	request.RequestURI = "/appmesh/principal/self"
+	request.RequestURI = "/appmesh/principals/self"
 	request.ClientAddress = "agent-forward-check"
 	request.Headers[HTTPUserAgentHeaderName] = UserAgentAppmeshSDK
 	request.Headers[HTTPHeaderKeyAuthorization] = authorization
@@ -118,7 +124,7 @@ func writeForwardValidationResponse(w http.ResponseWriter, response *Response) {
 	}
 }
 
-// forwardPermissionGranted reads the /appmesh/principal/self validation answer
+// forwardPermissionGranted reads the /appmesh/principals/self validation answer
 // and reports whether the principal holds the host-forward permission. The
 // outbound connection itself is a capability: without this gate any
 // authenticated principal could probe the network through open/closed/timeout
@@ -144,7 +150,12 @@ var (
 	localWSSAddr string   // local daemon WSS address, set by ListenAndServeREST
 
 	delegateClient     *http.Client
+	delegateLongClient *http.Client
 	delegateClientOnce sync.Once
+
+	uploadAckTimeout        = 30 * time.Second
+	errBlockedForwardTarget = errors.New("forwarding to loopback, link-local, or unspecified addresses is not allowed")
+	errInsecureForwardHost  = errors.New("HTTPS is required for X-Target-Host when SSL is enabled")
 )
 
 // getLocalConnection returns the pooled connection to the local daemon,
@@ -187,20 +198,165 @@ func retryLocalRequest(ctx context.Context, method string, err error) bool {
 	return isRequestNotSent(err) || idempotentHTTPMethod(method)
 }
 
-// getDelegateClient lazily builds the shared HTTP client for forwarding requests
-// (http.Client is concurrency-safe and pools connections, so one instance suffices).
+func parseForwardTargetURL(forwardingHost string, sslEnabled bool) (*url.URL, error) {
+	forwardingURL, err := appmesh.ParseURL(forwardingHost)
+	if err != nil || (forwardingURL.Scheme != "http" && forwardingURL.Scheme != "https") ||
+		forwardingURL.Hostname() == "" || forwardingURL.User != nil ||
+		(forwardingURL.Path != "" && forwardingURL.Path != "/") || forwardingURL.RawQuery != "" ||
+		forwardingURL.Fragment != "" {
+		if err == nil {
+			err = errors.New("invalid target host")
+		}
+		return nil, err
+	}
+	if sslEnabled {
+		if forwardingURL.Scheme != "https" {
+			return nil, errInsecureForwardHost
+		}
+	} else if !strings.Contains(strings.TrimSpace(forwardingHost), "://") {
+		forwardingURL.Scheme = "http"
+	}
+	return forwardingURL, nil
+}
+
+func checkForwardAddr(addr netip.Addr) error {
+	if !addr.IsValid() {
+		return errBlockedForwardTarget
+	}
+	addr = addr.Unmap()
+	if addr.IsLoopback() || addr.IsLinkLocalUnicast() || addr.IsLinkLocalMulticast() || addr.IsUnspecified() {
+		return errBlockedForwardTarget
+	}
+	return nil
+}
+
+// checkForwardHost judges the host text itself, so every IP encoding the
+// resolver may accept (inet_aton hex/octal/integer/short forms) is blocked
+// before dialing; anything unparsable stays a hostname whose resolved address
+// is re-checked in forwardDialControl.
+func checkForwardHost(host string) error {
+	if addr, err := netip.ParseAddr(host); err == nil {
+		return checkForwardAddr(addr)
+	}
+	if addr, ok := parseIPv4Literal(host); ok {
+		return checkForwardAddr(addr)
+	}
+	return nil
+}
+
+// parseIPv4Literal decodes the textual IPv4 forms inet_aton accepts beyond
+// canonical dotted decimal (hex/octal/decimal parts, 1-4 parts, leading-zero
+// octal); net.ParseIP only takes the canonical form.
+func parseIPv4Literal(host string) (netip.Addr, bool) {
+	parts := strings.Split(host, ".")
+	if len(parts) == 0 || len(parts) > 4 {
+		return netip.Addr{}, false
+	}
+	values := make([]uint64, len(parts))
+	for i, part := range parts {
+		if value, ok := parseIPNumber(part); ok {
+			values[i] = value
+		} else {
+			return netip.Addr{}, false
+		}
+	}
+	var value uint64
+	switch len(parts) {
+	case 1:
+		if values[0] > 0xFFFFFFFF {
+			return netip.Addr{}, false
+		}
+		value = values[0]
+	case 2:
+		if values[0] > 0xFF || values[1] > 0xFFFFFF {
+			return netip.Addr{}, false
+		}
+		value = values[0]<<24 | values[1]
+	case 3:
+		if values[0] > 0xFF || values[1] > 0xFF || values[2] > 0xFFFF {
+			return netip.Addr{}, false
+		}
+		value = values[0]<<24 | values[1]<<16 | values[2]
+	default:
+		if values[0] > 0xFF || values[1] > 0xFF || values[2] > 0xFF || values[3] > 0xFF {
+			return netip.Addr{}, false
+		}
+		value = values[0]<<24 | values[1]<<16 | values[2]<<8 | values[3]
+	}
+	var raw [4]byte
+	binary.BigEndian.PutUint32(raw[:], uint32(value))
+	addr, ok := netip.AddrFromSlice(raw[:])
+	return addr, ok
+}
+
+// parseIPNumber reads one dotted part as a C-style number: 0x hex, leading-0
+// octal, otherwise decimal.
+func parseIPNumber(part string) (uint64, bool) {
+	base, digits := 10, "0123456789"
+	if strings.HasPrefix(part, "0x") || strings.HasPrefix(part, "0X") {
+		base, digits = 16, "0123456789abcdefABCDEF"
+		part = part[2:]
+	} else if len(part) > 1 && part[0] == '0' {
+		base, digits = 8, "01234567"
+		part = part[1:]
+	}
+	if part == "" {
+		return 0, false
+	}
+	var value uint64
+	for i := 0; i < len(part); i++ {
+		digit := strings.IndexByte(digits, part[i])
+		if digit < 0 {
+			return 0, false
+		}
+		value = value*uint64(base) + uint64(digit)
+		if value > 0xFFFFFFFF {
+			return 0, false
+		}
+	}
+	return value, true
+}
+
+func checkForwardIP(ip net.IP) error {
+	addr, ok := netip.AddrFromSlice(ip)
+	if !ok {
+		return errBlockedForwardTarget
+	}
+	return checkForwardAddr(addr)
+}
+
+func forwardDialControl(_, address string, _ syscall.RawConn) error {
+	ap, err := netip.ParseAddrPort(address)
+	if err != nil {
+		return err
+	}
+	return checkForwardAddr(ap.Addr())
+}
 
 // newAgentTransport is the shared dial/keepalive tuning for the agent's
 // internal HTTP clients; callers own the TLS policy.
 func newAgentTransport(tlsCfg *tls.Config) *http.Transport {
 	return &http.Transport{
-		TLSClientConfig: tlsCfg,
-		DialContext:     (&net.Dialer{Timeout: 10 * time.Second}).DialContext,
-		IdleConnTimeout: 90 * time.Second,
+		TLSClientConfig:       tlsCfg,
+		DialContext:           (&net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second}).DialContext,
+		TLSHandshakeTimeout:   10 * time.Second,
+		ExpectContinueTimeout: 1 * time.Second,
+		IdleConnTimeout:       90 * time.Second,
 	}
 }
 
-func getDelegateClient() *http.Client {
+func newForwardTransport(tlsCfg *tls.Config, responseHeaderTimeout time.Duration) *http.Transport {
+	tr := newAgentTransport(tlsCfg)
+	tr.DialContext = (&net.Dialer{
+		Timeout:   10 * time.Second,
+		KeepAlive: 30 * time.Second,
+		Control:   forwardDialControl,
+	}).DialContext
+	tr.ResponseHeaderTimeout = responseHeaderTimeout
+	return tr
+}
+
+func getDelegateClient(longRunning bool) *http.Client {
 	delegateClientOnce.Do(func() {
 		// Load custom CA if server verification is enabled
 		var serverCA *x509.CertPool
@@ -211,15 +367,20 @@ func getDelegateClient() *http.Client {
 			}
 		}
 
+		tlsCfg := &tls.Config{
+			InsecureSkipVerify: !config.ConfigData.REST.SSL.VerifyServer,
+			RootCAs:            serverCA,
+		}
 		delegateClient = &http.Client{
-			// No overall/header timeout: the async backend may legitimately delay the
-			// response (long-poll, async run/wait, large transfers); only connect is bounded.
-			Transport: newAgentTransport(&tls.Config{
-				InsecureSkipVerify: !config.ConfigData.REST.SSL.VerifyServer,
-				RootCAs:            serverCA, // Use the custom CA if available
-			}),
+			Transport: newForwardTransport(tlsCfg, delegateControlHeaderTimeout),
+		}
+		delegateLongClient = &http.Client{
+			Transport: newForwardTransport(tlsCfg.Clone(), 0),
 		}
 	})
+	if longRunning {
+		return delegateLongClient
+	}
 	return delegateClient
 }
 
@@ -236,7 +397,12 @@ func MonitorConnectionResponse(conn *Connection, allowError bool) {
 	for {
 		response, err := readResponseFromConn(conn)
 		if err != nil {
-			logger.Errorf("Failed to parse response from host %s: %v", conn, err)
+			select {
+			case <-conn.closed:
+				logger.Debugf("Stopped monitoring closed connection %s: %v", conn, err)
+			default:
+				logger.Errorf("Failed to parse response from host %s: %v", conn, err)
+			}
 			return
 		}
 
@@ -244,9 +410,7 @@ func MonitorConnectionResponse(conn *Connection, allowError bool) {
 	}
 }
 
-// watchCorsAllowlist reloads config.yaml when its mtime changes and swaps the
-// CORS allowlist, mirroring the daemon's hot reload without an agent restart.
-func watchCorsAllowlist(ctx context.Context, allowlist *utils.CORSAllowlist) {
+func watchConfigReload(ctx context.Context, allowlist *utils.CORSAllowlist) {
 	latestMtime := func() time.Time {
 		var latest time.Time
 		for _, path := range config.ConfigFileCandidates() {
@@ -269,13 +433,16 @@ func watchCorsAllowlist(ctx context.Context, allowlist *utils.CORSAllowlist) {
 				continue
 			}
 			lastMod = current
-			if err := config.Reload(); err != nil {
-				logger.Warnf("Config reload for the CORS allowlist failed: %v", err)
+			reloaded, err := config.Reload()
+			if err != nil {
+				logger.Warnf("Config reload failed: %v", err)
 				continue
 			}
-			origins := config.ConfigData.REST.CorsAllowOrigins
-			allowlist.Set(origins)
-			logger.Infof("CORS allowlist reloaded from config: %d origin(s)", len(origins))
+			if allowlist != nil {
+				origins := reloaded.REST.CorsAllowOrigins
+				allowlist.Set(origins)
+				logger.Infof("CORS allowlist reloaded from config: %d origin(s)", len(origins))
+			}
 		}
 	}
 }
@@ -327,12 +494,12 @@ func ListenAndServeREST(ctx context.Context) error {
 	})
 
 	// Apply CORS globally
+	var liveAllowlist *utils.CORSAllowlist
 	if !corsDisabled {
 		router.Use(utils.Cors(corsConfig))
-		// Follow daemon-side CORS hot reloads (PUT /appmesh/config, SIGHUP): a stale
-		// startup snapshot would keep serving the old allowlist until an agent restart.
-		go watchCorsAllowlist(ctx, corsAllowlist)
+		liveAllowlist = corsAllowlist
 	}
+	go watchConfigReload(ctx, liveAllowlist)
 
 	// Grafana
 	grafana.RegisterGrafanaRESTHandler(router)
@@ -396,11 +563,13 @@ func newAuthReverseProxy() (http.Handler, string, error) {
 			return nil, "", fmt.Errorf("failed to load the authentication-service CA: %w", err)
 		}
 	}
-	proxy.Transport = newAgentTransport(&tls.Config{
+	authTransport := newAgentTransport(&tls.Config{
 		MinVersion:         tls.VersionTLS12,
 		InsecureSkipVerify: !config.OIDCData.TLSVerify,
 		RootCAs:            authRoots,
 	})
+	authTransport.ResponseHeaderTimeout = delegateControlHeaderTimeout
+	proxy.Transport = authTransport
 	proxy.ErrorHandler = func(w http.ResponseWriter, _ *http.Request, proxyErr error) {
 		logger.Warnf("Authentication-service reverse proxy failed: %v", proxyErr)
 		utils.HTTPError(w, "Authentication service is unavailable", http.StatusBadGateway)
@@ -596,7 +765,7 @@ func HandleAppMeshRequest(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if !forwardPermissionGranted(validation) {
-			utils.HTTPError(w, "forwarding requires the "+PermissionHostForward+" permission", http.StatusForbidden)
+			utils.HTTPJSONError(w, "Permission denied", http.StatusForbidden)
 			return
 		}
 		if isSubscriptionRequest(r) {
@@ -606,13 +775,20 @@ func HandleAppMeshRequest(w http.ResponseWriter, r *http.Request) {
 
 		logger.Debugf("Forward request to %s", forwardingHost)
 
-		forwardingURL, err := appmesh.ParseURL(forwardingHost)
-		if err != nil || (forwardingURL.Scheme != "http" && forwardingURL.Scheme != "https") ||
-			forwardingURL.Hostname() == "" || forwardingURL.User != nil ||
-			(forwardingURL.Path != "" && forwardingURL.Path != "/") || forwardingURL.RawQuery != "" ||
-			forwardingURL.Fragment != "" {
+		forwardingURL, err := parseForwardTargetURL(forwardingHost, config.ConfigData.REST.SSL.Enabled())
+		if err != nil {
+			if errors.Is(err, errInsecureForwardHost) {
+				logger.Warnf("Rejected non-HTTPS target host %q while SSL is enabled", forwardingHost)
+				utils.HTTPJSONError(w, err.Error(), http.StatusBadRequest)
+				return
+			}
 			logger.Errorf("Failed to parse target host %q: %v", forwardingHost, err)
 			utils.HTTPError(w, "invalid target host", http.StatusBadRequest)
+			return
+		}
+		if ipErr := checkForwardHost(forwardingURL.Hostname()); ipErr != nil {
+			logger.Warnf("Blocked forward target %q: %v", forwardingHost, ipErr)
+			utils.HTTPJSONError(w, ipErr.Error(), http.StatusBadRequest)
 			return
 		}
 		r.Header.Set(HTTPHeaderKeyAppmeshForwarded, "1")
@@ -629,6 +805,11 @@ func HandleAppMeshRequest(w http.ResponseWriter, r *http.Request) {
 			if resolveErr != nil {
 				logger.Errorf("Failed to resolve target host %q: %v", forwardingHost, resolveErr)
 				utils.HTTPError(w, "invalid target host", http.StatusBadRequest)
+				return
+			}
+			if ipErr := checkForwardIP(forwardingAddr.IP); ipErr != nil {
+				logger.Warnf("Blocked TCP forward target %q (%s): %v", forwardingHost, forwardingAddr.IP, ipErr)
+				utils.HTTPJSONError(w, ipErr.Error(), http.StatusBadRequest)
 				return
 			}
 			targetConnection, err = getOrCreateConnection(forwardingAddr, config.ConfigData.REST.SSL.VerifyServer, true)
@@ -673,7 +854,7 @@ func HandleAppMeshRequest(w http.ResponseWriter, r *http.Request) {
 	if targetConnection != localConn {
 		request.Headers[HTTPUserAgentHeaderName] = UserAgentAppmeshTCP
 		markFileTransferHeaders(request)
-	} else if request.RequestURI == RestPathDownload || request.RequestURI == RestPathUpload {
+	} else if request.RequestURI == RestPathDownload { // GET/POST /appmesh/files: download/upload
 		// TOCTOU: the daemon precheck validates the path and pins the file with
 		// open-then-verify; re-opening the client-supplied path on this side
 		// would race a swapped symlink component and bypass the jail. Route
@@ -732,17 +913,32 @@ func HandleAppMeshRequest(w http.ResponseWriter, r *http.Request) {
 	// Handle file upload after response to client
 	if resp.TempUploadFilePath != "" {
 		defer os.Remove(resp.TempUploadFilePath)
-		sendErr = targetConnection.sendFileDataWithContext(r.Context(), resp.TempUploadFilePath)
-		if sendErr != nil {
-			logger.Errorf("Failed to send file data: %v", sendErr)
-			// Only delete connection on file send error
+		ackResp, ackErr := targetConnection.sendFileDataAndWaitAck(r.Context(), request.UUID, resp.TempUploadFilePath, uploadAckTimeout)
+		if ackErr != nil {
+			logger.Errorf("Failed to store uploaded file: %v", ackErr)
 			if targetConnection != localConn {
 				deleteConnection(targetConnection)
 			}
-			// Nothing reached the client yet for an upload: the success status
-			// is only staged until the daemon transfer completes, so a lost
-			// transfer fails the request instead of acking data never stored.
-			utils.HTTPError(w, "failed to store the file: "+sendErr.Error(), http.StatusBadGateway)
+			utils.HTTPError(w, "failed to store the file: "+ackErr.Error(), http.StatusBadGateway)
+			return
+		}
+		if ackResp.HTTPStatus != http.StatusOK {
+			h := w.Header()
+			h.Del("Content-Length")
+			for k, v := range ackResp.Headers {
+				h.Set(k, v)
+			}
+			contentType := ackResp.BodyMsgType
+			if contentType == "" {
+				contentType = "application/json"
+			}
+			h.Set("Content-Type", contentType)
+			w.WriteHeader(ackResp.HTTPStatus)
+			if len(ackResp.Body) > 0 {
+				if _, err := w.Write(ackResp.Body); err != nil {
+					logger.Warnf("Failed to write upload ACK response for %s: %v", request.UUID, err)
+				}
+			}
 		}
 	}
 }
@@ -750,6 +946,9 @@ func HandleAppMeshRequest(w http.ResponseWriter, r *http.Request) {
 // isStreamRequest reports whether the request targets one of the engine's SSE
 // endpoints, which stream incrementally only on the engine's HTTP listener.
 func isStreamRequest(r *http.Request) bool {
+	if !strings.HasPrefix(r.URL.Path, "/appmesh/apps/") {
+		return false
+	}
 	switch {
 	case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/output/stream"):
 		return true
@@ -810,9 +1009,23 @@ func newStreamRelayClient() (*http.Client, error) {
 	return &http.Client{Transport: newAgentTransport(tlsConfig)}, nil
 }
 
+func isLongRunningForwardRequest(r *http.Request) bool {
+	p := r.URL.Path
+	if (p == "/appmesh/apps/run" && r.URL.Query().Get("sync") == "1") ||
+		p == RestPathUpload || p == RestPathDownload || isStreamRequest(r) {
+		return true
+	}
+	if rest, ok := strings.CutPrefix(p, "/appmesh/apps/"); ok {
+		if middle, ok := strings.CutSuffix(rest, "/task"); ok {
+			return middle != "" && !strings.Contains(middle, "/")
+		}
+	}
+	return false
+}
+
 // ForwardAppMeshRequest forwards the incoming request to another host and copies the response back.
 func ForwardAppMeshRequest(w http.ResponseWriter, r *http.Request, forwardingHost *url.URL) {
-	forwardWithClient(w, r, forwardingHost, getDelegateClient())
+	forwardWithClient(w, r, forwardingHost, getDelegateClient(isLongRunningForwardRequest(r)))
 }
 
 // forwardWithClient forwards the request through the given HTTP client.
@@ -844,26 +1057,34 @@ func forwardWithClient(w http.ResponseWriter, r *http.Request, forwardingHost *u
 	resp, err := client.Do(req)
 	if err != nil {
 		logger.Errorf("Forward request failed with error: %v", err)
+		if errors.Is(err, errBlockedForwardTarget) {
+			utils.HTTPJSONError(w, errBlockedForwardTarget.Error(), http.StatusBadRequest)
+			return
+		}
 		utils.HTTPError(w, "failed to forward request", http.StatusBadGateway)
 		return
 	}
 	defer resp.Body.Close() // Ensure the response body is closed after use
 
-	// Copy response headers from the forwarded response
+	dst := w.Header()
 	for key, values := range resp.Header {
+		dst.Del(key)
 		for _, value := range values {
-			w.Header().Set(key, value)
+			dst.Add(key, value)
 		}
 	}
 
-	// Copy the status code from the forwarded response
 	w.WriteHeader(resp.StatusCode)
 
 	// Copy the response body to the original response, flushing per chunk so
 	// streaming answers (SSE) pass through incrementally.
-	_, err = io.Copy(flushingResponseWriter{ResponseWriter: w}, resp.Body)
-	if err != nil {
-		utils.HTTPError(w, "Failed to copy response body", http.StatusInternalServerError)
+	if _, err = io.Copy(flushingResponseWriter{ResponseWriter: w}, resp.Body); err != nil {
+		if r.Context().Err() != nil {
+			logger.Debugf("Forward response stream canceled for %s: %v", targetURL, err)
+			return
+		}
+		logger.Warnf("Failed to copy forwarded response body from %s: %v", targetURL, err)
+		panic(http.ErrAbortHandler)
 	}
 }
 

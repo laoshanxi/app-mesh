@@ -2,8 +2,12 @@ package agent
 
 import (
 	"fmt"
+	"net"
 	"net/http"
+	"strconv"
 	"time"
+
+	"github.com/laoshanxi/app-mesh/src/agent/pkg/config"
 )
 
 const (
@@ -52,7 +56,11 @@ func (s *PrometheusServer) handler() http.Handler {
 
 // ListenAndServe starts the Prometheus exporter server
 func (s *PrometheusServer) ListenAndServe() error {
-	addr := fmt.Sprintf(":%d", s.port)
+	host := config.ConfigData.REST.RESTListenAddress
+	if host == "" {
+		host = "127.0.0.1"
+	}
+	addr := net.JoinHostPort(host, strconv.Itoa(s.port))
 	logger.Infof("Starting Prometheus exporter server on %s", addr)
 
 	// Bound slow or idle connections.

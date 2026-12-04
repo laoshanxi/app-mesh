@@ -213,7 +213,8 @@ func TestE2E_ExpressionFullPipeline(t *testing.T) {
 		{"${{ steps.build.exit_code }}", "0"},
 		{"${{ steps.test.status }}", "failure"},
 		{"ver=${{ steps.build.stdout }},env=${{ inputs.env }}", "ver=v2.0.1,env=prod"},
-		{"${{ steps.missing.stdout }}", ""},
+		// Unknown references stay literal (see TestSubstitute_Missing), never silently empty.
+		{"${{ steps.missing.stdout }}", "${{ steps.missing.stdout }}"},
 	}
 	for _, tc := range cases {
 		got := expression.SubstituteForJob(tc.tmpl, ctx, "test")

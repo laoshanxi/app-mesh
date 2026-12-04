@@ -1099,7 +1099,7 @@ add_user() {
         case "${ui_result}" in
             *"already exists"*)
                 echo "Bind the role to the Principal that identity already uses:" >&2
-                echo "  POST /appmesh/principal/<principal-id>  {\"roles\": [\"${role}\"]}" >&2
+                echo "  PATCH /appmesh/principals/<principal-id>  {\"roles\": [\"${role}\"]}" >&2
                 ;;
         esac
         return 1
@@ -1131,7 +1131,7 @@ add_user() {
     fi
     if [[ "${engine_state}" != "stopped" ]]; then
         echo "Note: a running Engine adopts this binding on the user's first request. If the user has already authenticated before, the Engine holds a role-less record; apply the role through the REST API while the Engine is ${engine_state}:" >&2
-        echo "  POST /appmesh/principal/${principal_id}  {\"roles\": [\"${role}\"]}" >&2
+        echo "  PATCH /appmesh/principals/${principal_id}  {\"roles\": [\"${role}\"]}" >&2
     fi
     echo "${principal_id}"
 }
@@ -1205,7 +1205,7 @@ delete_user() {
     fi
     if [[ -n "${principal_id}" && "${engine_state}" != "stopped" ]]; then
         echo "Warning: the Engine owns the authorization policy and rewrites it from memory. Remove the Principal through the REST API when the Engine is ${engine_state}:" >&2
-        echo "  DELETE /appmesh/principal/${principal_id}" >&2
+        echo "  DELETE /appmesh/principals/${principal_id}" >&2
     fi
     [[ -n "${principal_id}" ]] && echo "${principal_id}"
     return 0

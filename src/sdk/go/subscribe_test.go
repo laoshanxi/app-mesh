@@ -112,7 +112,7 @@ func TestMessageDemuxerRequestResponse(t *testing.T) {
 	// Simulate server response for this request
 	resp := &Response{
 		UUID:       reqUUID,
-		RequestURI: "/appmesh/app/test",
+		RequestURI: "/appmesh/apps/test",
 		HTTPStatus: 200,
 		Body:       []byte(`{"name":"test"}`),
 		Headers:    map[string]string{},
@@ -230,7 +230,7 @@ func (f *fakeWaitRequester) SendContext(ctx context.Context, method string, apiP
 	headers map[string]string, body io.Reader) (int, []byte, http.Header, error) {
 	f.actions = append(f.actions, "request")
 	switch {
-	case method == http.MethodPut && strings.HasPrefix(apiPath, "/appmesh/app/"):
+	case method == http.MethodPut && strings.HasPrefix(apiPath, "/appmesh/apps/"):
 		return http.StatusOK, []byte(`{"name":"atomic-app","subscription_id":"sub-add"}`), http.Header{}, nil
 	case method == http.MethodPost && strings.HasSuffix(apiPath, "/subscribe"):
 		return http.StatusOK, []byte(`{"subscription_id":"sub-wait","app_name":"waitapp",` +

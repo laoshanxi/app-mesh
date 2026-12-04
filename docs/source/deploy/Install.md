@@ -162,7 +162,9 @@ network. Do the first sign-in inside the master container over the loopback
 WSS listener. Then copy the authorization data of the owner to every
 follower. The `appmesh_ui` service serves the web UI on port 443. See
 [Cluster](../engine/Cluster.md) for the exact commands
-and the UI entry.
+and the UI entry. The compose cluster is a test environment. A production
+deployment disables the user administration UI with `APPMESH_AUTH_ADMIN_UI=off`;
+see [Security](../security/Security.md#administration-interfaces).
 
 ## External authentication service
 
@@ -206,6 +208,8 @@ The main files are:
 - `authorization.yaml` for principals, roles, and bindings;
 - `auth-stack.yaml` for built-in service ownership and ports.
 
+The application file system sandbox is disabled by default. It needs a Linux kernel
+with Landlock (5.13 or later). See [Application sandbox](../engine/Sandbox.md).
 
 Use these environment variables for non-interactive authentication setup:
 

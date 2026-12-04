@@ -113,12 +113,17 @@ func (m *Manager) UpdateRunInIndex(wfName, runID, status string, duration float6
 	defer m.indexMu.Unlock()
 	indexPath := runIndexPath(m.baseDir, wfName)
 	entries := m.loadIndex(indexPath)
+	found := false
 	for i := range entries {
 		if entries[i].RunID == runID {
 			entries[i].Status = status
 			entries[i].Duration = duration
+			found = true
 			break
 		}
+	}
+	if !found {
+		return
 	}
 	m.saveIndex(indexPath, entries)
 }

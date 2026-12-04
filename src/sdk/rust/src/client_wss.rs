@@ -480,13 +480,13 @@ impl AppMeshClientWSS {
         })?;
         let auth_token = format!("Bearer {}", auth_token);
 
-        let url = format!("{}/appmesh/file/download/ws", self.base_url);
+        let url = format!("{}/appmesh/files/ws", self.base_url);
         let request = self
             .http_client
             .get(&url)
             .header(HTTP_HEADER_KEY_X_FILE_PATH, encode_file_path(remote_file))
             .header(HTTP_HEADER_JWT_AUTHORIZATION, &auth_token);
-        let mut request = self.sign_https_side_channel(request, "GET", "/appmesh/file/download/ws");
+        let mut request = self.sign_https_side_channel(request, "GET", "/appmesh/files/ws");
         // The data channel is a separate HTTPS hop: without the forwarding header
         // of the WSS control request the bytes land on the gateway.
         if let Some(target) = self.client.get_forward_to() {
@@ -549,7 +549,7 @@ impl AppMeshClientWSS {
     pub async fn delete_file(&self, remote_file: &str) -> Result<(), AppMeshError> {
         let mut headers = HashMap::new();
         headers.insert(HTTP_HEADER_KEY_X_FILE_PATH.into(), encode_file_path(remote_file));
-        self.client.raw_request(Method::DELETE, "/appmesh/file/delete", None, Some(headers), None, true).await?;
+        self.client.raw_request(Method::DELETE, "/appmesh/files", None, Some(headers), None, true).await?;
         Ok(())
     }
 
@@ -593,7 +593,7 @@ impl AppMeshClientWSS {
             headers.insert(HTTP_HEADER_KEY_X_FILE_OVERWRITE.into(), "true".into());
         }
 
-        self.client.raw_request(Method::POST, "/appmesh/file/upload", None, Some(headers), None, true).await?;
+        self.client.raw_request(Method::POST, "/appmesh/files", None, Some(headers), None, true).await?;
 
         let auth_token = self.client.get_access_token().ok_or_else(|| AppMeshError::RequestFailed {
             status: StatusCode::UNAUTHORIZED,
@@ -641,10 +641,10 @@ impl AppMeshClientWSS {
         }
 
         let file_content = std::fs::read(local_path)?;
-        let url = format!("{}/appmesh/file/upload/ws", self.base_url);
+        let url = format!("{}/appmesh/files/ws", self.base_url);
 
         let request = self.http_client.post(&url).headers(upload_headers).body(file_content);
-        let request = self.sign_https_side_channel(request, "POST", "/appmesh/file/upload/ws");
+        let request = self.sign_https_side_channel(request, "POST", "/appmesh/files/ws");
         let response = request.send().await.map_err(|e| {
             AppMeshError::RequestFailed { status: StatusCode::INTERNAL_SERVER_ERROR, message: e.to_string() }
         })?;
@@ -729,7 +729,7 @@ impl AppMeshClientWSS {
         follow: bool,
         timeout: i32,
     ) -> Result<SseStream, AppMeshError> {
-        let path = format!("/appmesh/app/{}/output/stream", encode_path_segment(app_name));
+        let path = format!("/appmesh/apps/{}/output/stream", encode_path_segment(app_name));
         let query = AppMeshClient::output_stream_query(stdout_position, process_uuid, follow, timeout);
         let resp = self.open_stream(Method::GET, &path, Some(&query), None).await?;
         Ok(SseStream::new(SseKind::Output, resp))
@@ -769,7 +769,7 @@ impl AppMeshClientWSS {
         timeout: i32,
     ) -> Result<SseStream, AppMeshError> {
         let timeout = if timeout <= 0 { 300 } else { timeout };
-        let path = format!("/appmesh/app/{}/task/stream", encode_path_segment(app_name));
+        let path = format!("/appmesh/apps/{}/task/stream", encode_path_segment(app_name));
         let query = AppMeshClient::task_stream_query(timeout);
         let body = task_body_bytes(data)?;
         let resp = self.open_stream(Method::POST, &path, Some(&query), Some(&body)).await?;

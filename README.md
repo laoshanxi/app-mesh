@@ -16,7 +16,7 @@ Declare an app once. The daemon keeps it running.
 
 - **Lifecycle** — start, stop, and recover the app after a crash or a daemon restart
 - **Scheduling** — cron, fixed intervals, start and end dates, daily time windows
-- **Protection** — health checks, CPU and memory limits, OS user, tenant isolation
+- **Protection** — health checks, CPU and memory limits, OS user, file system sandbox, tenant isolation
 - **Any app** — a native process or a Docker app
 
 Think systemd on every machine. Or Kubernetes desired state, for any app.
@@ -106,7 +106,7 @@ For native packages (`.deb`/`.rpm`), systemd setup, and cluster initialization, 
 | Hosting   | Scheduling            | Periodic jobs, cron expressions, start/end dates, daily time windows, and policy-driven [exit behaviors](https://app-mesh.readthedocs.io/en/latest/engine/AppManagement.html#exit-behavior) |
 | Computing | Remote execution      | Run commands and scripts on any node; send [in-memory task messages](https://app-mesh.readthedocs.io/en/latest/engine/TaskRun.html) to running applications for high-performance computing |
 | Computing | Workflow engine       | GitHub-Actions-style [YAML pipelines](https://app-mesh.readthedocs.io/en/latest/engine/workflow/Workflow.html) with DAG scheduling, running natively on App Mesh |
-| Platform  | Security              | OAuth/OIDC bearer authentication (RFC 6750) with Principal-based [RBAC and multi-tenant isolation](https://app-mesh.readthedocs.io/en/latest/security/Security.html); TLS everywhere; HMAC-PSK internal verification |
+| Platform  | Security              | OAuth/OIDC bearer authentication (RFC 6750) with Principal-based [RBAC and multi-tenant isolation](https://app-mesh.readthedocs.io/en/latest/security/Security.html); [file system sandbox](https://app-mesh.readthedocs.io/en/latest/engine/Sandbox.html); TLS everywhere; HMAC-PSK internal verification |
 | Platform  | Observability         | Built-in [Prometheus exporter](https://app-mesh.readthedocs.io/en/latest/observability/Prometheus.html), [Grafana datasource](https://app-mesh.readthedocs.io/en/latest/observability/Grafana.html), [Loki](https://app-mesh.readthedocs.io/en/latest/observability/Loki.html) integration, host/app resource metrics |
 | Platform  | AI & LLM              | Managed [agent runtime](https://app-mesh.readthedocs.io/en/latest/engine/LLM.html), streaming chat, workflow message steps, [MCP server](src/integrations/mcp-server) |
 | Platform  | Files & platform extras | [File upload/download API](https://app-mesh.readthedocs.io/en/latest/engine/Files.html) with attribute preservation, remote shell execution, hot config reload, bash completion |
@@ -141,24 +141,35 @@ Agents are just managed Apps: the same RBAC, scheduling, encrypted secrets, heal
 
 ## 🆚 Comparison
 
-| Feature                       | App Mesh     | [Nomad](https://www.nomadproject.io/) | [Rundeck](https://www.rundeck.com/open-source) | [Kubernetes](https://kubernetes.io/) | [systemd](https://systemd.io/) |
-| ----------------------------- | ------------ | ------------------------------------- | ---------------------------------------------- | ------------------------------------ | ------------------------------ |
-| Control plane                 | None         | 3–5 servers                           | 1 (HA: Enterprise)                             | 3+ nodes                             | None                           |
-| Native (non-container) app    | √            | √                                     |                                                |                                      | √                              |
-| Docker app                    | √            | √                                     |                                                | √                                    |                                |
-| Cron schedule                 | √            | √                                     | √                                              | CronJob                              | Timers                         |
-| Remote command or script      | √            | √                                     | √ SSH                                          | √                                    |                                |
-| Task message to a running app | √            |                                       |                                                |                                      |                                |
-| Workflow                      | DAG          |                                       | Steps                                          | Add-on                               |                                |
-| LLM agent runtime, MCP server | √            |                                       |                                                |                                      |                                |
-| Auth and per-tenant RBAC      | OIDC         | OIDC                                  | ACL                                            | OIDC, RBAC                           |                                |
-| SDK                           | 5 languages  | Go                                    |                                                | Official                             |                                |
+App Mesh differs in three ways: a decentralized multi-node architecture, a Landlock file sandbox, and task messages to warm processes.
+
+| Capability       | App Mesh    | [Nomad](https://www.nomadproject.io/) | [Kubernetes](https://kubernetes.io/) | [Rundeck](https://www.rundeck.com/open-source) | [systemd](https://systemd.io/) |
+| ---------------- | ----------- | ------------------------------------- | ------------------------------------ | ---------------------------------------------- | ------------------------------ |
+| **Architecture** |             |                                       |                                      |                                                |                                |
+| Cluster          | Decentralized | Centralized                          | Centralized                          | Centralized                                    |                                |
+| **Hosting**      |             |                                       |                                      |                                                |                                |
+| Native app       | √           | √                                     |                                      |                                                | √                              |
+| Container app    | √           | √                                     | √                                    |                                                |                                |
+| File sandbox     | Landlock    | Chroot                                | Containers                           |                                                | Namespaces                     |
+| Resource limits  | √           | √                                     | √                                    |                                                | √                              |
+| Self-healing     | √           | √                                     | √                                    |                                                | Restart only                   |
+| Cron scheduling  | √           | √                                     | CronJob                              | √                                              | Timers                         |
+| **Computing**    |             |                                       |                                      |                                                |                                |
+| Remote execution | √           | √                                     | √                                    | SSH                                            |                                |
+| Task message     | √           |                                       |                                      |                                                |                                |
+| Workflow (DAG)   | √           |                                       | Add-on                               | Steps                                          |                                |
+| **Platform**     |             |                                       |                                      |                                                |                                |
+| Auth & RBAC      | OIDC, RBAC  | ACL                                   | OIDC, RBAC                           | ACL                                            |                                |
+| CLI              | appm        | nomad                                 | kubectl                              | rd                                             | systemctl                      |
+| Web UI           | √           | √                                     | Dashboard                            | √                                              |                                |
+| AI runtime & MCP | √           |                                       |                                      |                                                |                                |
+| SDK              | 5 languages | Go                                    | Official                             |                                                |                                |
 
 ## 📚 Documentation
 
 - [Read the Docs](https://app-mesh.readthedocs.io/) — full documentation
 - [Feature Overview](docs/source/FeatureOverview.md) — the full capability map behind Hosting and Computing, including the AI and LLM group
-- [Installation Guide](https://app-mesh.readthedocs.io/en/latest/deploy/Install.html) · [Security](https://app-mesh.readthedocs.io/en/latest/security/Security.html) · [Workflow Guide](https://app-mesh.readthedocs.io/en/latest/engine/workflow/Workflow.html)
+- [Installation Guide](https://app-mesh.readthedocs.io/en/latest/deploy/Install.html) · [Security](https://app-mesh.readthedocs.io/en/latest/security/Security.html) · [Application Sandbox](https://app-mesh.readthedocs.io/en/latest/engine/Sandbox.html) · [Workflow Guide](https://app-mesh.readthedocs.io/en/latest/engine/workflow/Workflow.html)
 - [Success stories](https://app-mesh.readthedocs.io/en/latest/success/remote_run_cli_and_python.html) — worked recipes: remote execution, monitoring stack, Kubernetes, file serving, and more
 
 ## Community & License

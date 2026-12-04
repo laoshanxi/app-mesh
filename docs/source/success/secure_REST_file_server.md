@@ -8,8 +8,8 @@ Use below API to manage file:
 
 | Method | URI                    | Body/Headers                                                             | Desc                                                  |
 | ------ | ---------------------- | ------------------------------------------------------------------------ | ----------------------------------------------------- |
-| GET    | /appmesh/file/download | Header: <br> X-File-Path=/opt/remote/filename                            | Download a file from REST server and grant permission |
-| POST   | /appmesh/file/upload   | Header: <br> X-File-Path=/opt/remote/filename <br> Body: <br> file steam | Upload a file to REST server and grant permission     |
+| GET    | /appmesh/files         | Header: <br> X-File-Path=/opt/remote/filename                            | Download a file from REST server and grant permission |
+| POST   | /appmesh/files         | Header: <br> X-File-Path=/opt/remote/filename <br> Body: <br> file steam | Upload a file to REST server and grant permission     |
 
 - The simple way is use [Python SDK](https://app-mesh.readthedocs.io/en/latest/api/appmesh.html#module-appmesh.client_http)
 - Use appmesh cli is also fine: `appm put -l /opt/appmesh/work/server.log -r /tmp/1.log`

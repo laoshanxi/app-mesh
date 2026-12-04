@@ -6,6 +6,8 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"gopkg.in/yaml.v3"
+
+	"github.com/laoshanxi/app-mesh/src/agent/pkg/utils"
 )
 
 func TestConfig(t *testing.T) {
@@ -48,4 +50,18 @@ func TestConfig(t *testing.T) {
 	var withDocker Configuration
 	require.NoError(t, yaml.Unmarshal([]byte("REST:\n  RestEnabled: true\nDocker:\n  Enable: false\n"), &withDocker))
 	require.False(t, withDocker.Docker.Enable)
+
+	require.Equal(t, "info", utils.DefaultConfig().Level)
+	require.NoError(t, utils.SetLogLevel("notice"))
+	require.Error(t, utils.SetLogLevel("bogus-level"))
+
+	var withLog Configuration
+	require.NoError(t, yaml.Unmarshal([]byte("BaseConfig:\n  LogLevel: NOTICE\n"), &withLog))
+	require.Equal(t, "NOTICE", withLog.BaseConfig.LogLevel)
+
+	savedLevel := ConfigData.BaseConfig.LogLevel
+	t.Cleanup(func() {
+		applyLogLevel(savedLevel)
+	})
+	applyLogLevel("INVALID_LEVEL")
 }

@@ -178,7 +178,7 @@ Key facts:
   identities are static and cannot be changed here.
 - A user created in the UI has no App Mesh role. Use
   [`add-user`](#adding-a-user) to create and bind in one step, or set the role
-  through the REST API: `POST /appmesh/principal/<principal-id>` with
+  through the REST API: `PATCH /appmesh/principals/<principal-id>` with
   `{"roles": ["appmesh-viewer"]}`.
 - The UI's demonstration pages (Flows, Token tools) use an unregistered
   `example-app` OAuth client; only the administration pages are supported.
@@ -227,7 +227,7 @@ Engine adopts the new binding on the user's first request — no restart is
 needed. If the user has already authenticated before the binding was written,
 the Engine holds a role-less record for that Principal; apply the role through
 the REST API in that case — the command prints the exact
-`POST /appmesh/principal/<principal-id>` request when the Engine is running.
+`PATCH /appmesh/principals/<principal-id>` request when the Engine is running.
 
 ## Deleting a user
 
@@ -239,7 +239,7 @@ Removes the identity and its role binding. The command prints the `user_id` and
 the Principal ID when it can recover them from the administration UI. When it
 cannot, it reports that no Principal record was removed. The user can no longer
 sign in. A running Engine keeps its in-memory copy of the Principal: remove it
-through the REST API (`DELETE /appmesh/principal/<principal-id>`) or restart,
+through the REST API (`DELETE /appmesh/principals/<principal-id>`) or restart,
 otherwise the next Engine policy save writes the binding back.
 
 Unlike the REST API's DELETE, which keeps an auditable tombstone
@@ -436,8 +436,9 @@ Shared provider behavior (identical across SDKs):
   a 401.
 - The refresh grant posts `grant_type=refresh_token&refresh_token=...&client_id=...`
   to the token endpoint; the stored refresh token is replaced only when the
-  response carries a new one — Dex rotation with `reuseInterval: 5m` means an
-  absent token keeps the old one valid.
+  response carries a new one — Dex with `reuseInterval: 30s` reuses the current
+  token within the window without rotating, so an absent or unchanged token
+  keeps the old one valid.
 - Racing refreshes coalesce: `refresh_access_token(rejected_token)` returns
   the current token without a grant when the rejected token is no longer the
   stored one.
@@ -557,7 +558,7 @@ OAuth clients defined in `src/apps/identity/dex.yaml`:
 | --- | --- |
 | Access token | 30 minutes (JWT `exp - iat` = 1800 seconds; the grant response reports `expires_in: 1799`) |
 | Signing keys | 6 hours |
-| Refresh token | Rotates on every use; `reuseInterval: 5m`; idle expiry `validIfNotUsedFor: 168h`; absolute cap `absoluteLifetime: 168h` (configurable via `oidc.yaml` `refresh_token_max_lifetime`) — rotation does not extend it |
+| Refresh token | Reuses current token within `reuseInterval: 30s` without rotating; after the window tokens rotate and the superseded token stays valid only within the grace window; idle expiry `validIfNotUsedFor: 168h`; absolute cap `absoluteLifetime: 168h` (configurable via `oidc.yaml` `refresh_token_max_lifetime`) — rotation does not extend it |
 
 Every SDK ships a built-in refresh-token provider fed from a
 [token set](#token-set--access--refresh-token-long-running-sdk-processes), and

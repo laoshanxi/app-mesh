@@ -75,7 +75,7 @@ application inventory and its resource use.
 
 Every series has the stable `host` label. Application metrics are registered only for persisted
 applications and the fixed-name agent; one-off runs do not create Prometheus series. This keeps the
-`application` label bounded. HTTP routes use registered templates such as `/appmesh/app/:param`; unknown
+`application` label bounded. HTTP routes use registered templates such as `/appmesh/apps/:param`; unknown
 paths use `route="unmatched"`. `status_class` is one of `1xx` through `5xx` or `unreplied`.
 PID, raw URL values, query strings, and random one-off application IDs are values or omitted from labels,
 so requests and restarts do not create unbounded time series.

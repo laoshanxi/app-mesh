@@ -23,6 +23,7 @@ Welcome to App Mesh's documentation!
    engine/AppManagement.md
    engine/TaskRun.md
    engine/Docker.md
+   engine/Sandbox.md
    engine/Files.md
    engine/Cluster.md
    engine/LLM.md

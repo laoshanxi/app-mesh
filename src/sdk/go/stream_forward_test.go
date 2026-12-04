@@ -83,8 +83,8 @@ func TestRunTaskStreamCarriesForwardTargetOnHTTPTransport(t *testing.T) {
 	defer c.Close()
 	stream, err := c.RunTaskStream("worker", "payload", 30)
 	assert.Equal(t, "result=node-b", drainTaskStream(t, stream, err))
-	assert.Equal(t, "appmesh_slave1", agent.hosts["/appmesh/app/worker/task/stream"])
-	assert.Equal(t, "Bearer token", agent.auth["/appmesh/app/worker/task/stream"])
+	assert.Equal(t, "appmesh_slave1", agent.hosts["/appmesh/apps/worker/task/stream"])
+	assert.Equal(t, "Bearer token", agent.auth["/appmesh/apps/worker/task/stream"])
 }
 
 // An explicit TCP port in the target lands a forwarded stream on a listener without
@@ -139,7 +139,7 @@ func TestForwardedStreamOnEngineListenerNamesTheLimitation(t *testing.T) {
 	assert.Contains(t, err.Error(), "does not stream through node forwarding")
 	assert.Contains(t, err.Error(), "agent REST listener")
 	assert.Contains(t, err.Error(), "6060")
-	assert.Equal(t, "appmesh_slave1", engine.hosts["/appmesh/app/worker/task/stream"])
+	assert.Equal(t, "appmesh_slave1", engine.hosts["/appmesh/apps/worker/task/stream"])
 }
 
 // A framed transport streams over a direct HTTPS side channel. A forwarded
@@ -172,15 +172,15 @@ func TestFramedSseSideChannelDialsAgentPortWhenForwarded(t *testing.T) {
 		t.Run(name+" forwarded", func(t *testing.T) {
 			req.setForwardTo("appmesh_slave1")
 			engineBefore, agentBefore := engine.count(), agent.count()
-			code, body, _, err := req.sseRequest(context.Background(), http.MethodPost, "/appmesh/app/worker/task/stream",
+			code, body, _, err := req.sseRequest(context.Background(), http.MethodPost, "/appmesh/apps/worker/task/stream",
 				url.Values{"timeout": {"30"}}, nil, []byte("payload"))
 			require.NoError(t, err)
 			defer body.Close()
 			assert.Equal(t, http.StatusOK, code)
 			assert.Equal(t, agentBefore+1, agent.count(), "the agent listener serves a forwarded stream")
 			assert.Equal(t, engineBefore, engine.count(), "the engine listener is not dialled for a forwarded stream")
-			assert.Equal(t, "appmesh_slave1", agent.hosts["/appmesh/app/worker/task/stream"])
-			assert.Equal(t, "Bearer token", agent.auth["/appmesh/app/worker/task/stream"])
+			assert.Equal(t, "appmesh_slave1", agent.hosts["/appmesh/apps/worker/task/stream"])
+			assert.Equal(t, "Bearer token", agent.auth["/appmesh/apps/worker/task/stream"])
 			agent.mu.Lock()
 			assert.Contains(t, agent.paths[agentBefore], "?timeout=30", "the query is kept on the agent hop")
 			assert.Contains(t, agent.paths[agentBefore], "body=payload", "the body is kept on the agent hop")
@@ -194,7 +194,7 @@ func TestFramedSseSideChannelDialsAgentPortWhenForwarded(t *testing.T) {
 			defer body.Close()
 			assert.Equal(t, http.StatusOK, code)
 			assert.Equal(t, engineBefore+1, engine.count(), "a local stream keeps the engine listener")
-			assert.Equal(t, "", engine.hosts["/appmesh/app/worker/output/stream"], "no target without forwarding")
+			assert.Equal(t, "", engine.hosts["/appmesh/apps/worker/output/stream"], "no target without forwarding")
 			assert.Equal(t, agentBefore, agent.count(), "the agent listener is untouched")
 		})
 	}
@@ -202,7 +202,7 @@ func TestFramedSseSideChannelDialsAgentPortWhenForwarded(t *testing.T) {
 
 // openRaw performs a GET output stream through the side channel.
 func openRaw(req sseRequester) (int, io.ReadCloser, error) {
-	code, body, _, err := req.sseRequest(context.Background(), http.MethodGet, "/appmesh/app/worker/output/stream",
+	code, body, _, err := req.sseRequest(context.Background(), http.MethodGet, "/appmesh/apps/worker/output/stream",
 		url.Values{"follow": {"false"}}, nil, nil)
 	return code, body, err
 }
@@ -218,17 +218,17 @@ func TestFramedSseSideChannelHeaderOverride(t *testing.T) {
 	req.setToken("token")
 	req.setForwardTo("appmesh_slave1")
 
-	_, body, _, err := req.sseRequest(context.Background(), http.MethodPost, "/appmesh/app/worker/task/stream", nil,
+	_, body, _, err := req.sseRequest(context.Background(), http.MethodPost, "/appmesh/apps/worker/task/stream", nil,
 		map[string]string{headerTargetHost: ""}, nil)
 	require.NoError(t, err)
 	body.Close()
-	assert.Equal(t, "", agent.hosts["/appmesh/app/worker/task/stream"], "empty override streams locally")
+	assert.Equal(t, "", agent.hosts["/appmesh/apps/worker/task/stream"], "empty override streams locally")
 
-	_, body, _, err = req.sseRequest(context.Background(), http.MethodPost, "/appmesh/app/worker/task/stream", nil,
+	_, body, _, err = req.sseRequest(context.Background(), http.MethodPost, "/appmesh/apps/worker/task/stream", nil,
 		map[string]string{headerTargetHost: "appmesh_slave2"}, nil)
 	require.NoError(t, err)
 	body.Close()
-	assert.Equal(t, "appmesh_slave2", agent.hosts["/appmesh/app/worker/task/stream"], "override reaches the agent hop")
+	assert.Equal(t, "appmesh_slave2", agent.hosts["/appmesh/apps/worker/task/stream"], "override reaches the agent hop")
 }
 
 // Without an agent listener address a forwarded stream must fail loudly rather
@@ -242,7 +242,7 @@ func TestForwardedStreamWithoutAgentBaseFailsLoudly(t *testing.T) {
 	req.setToken("token")
 	req.setForwardTo("appmesh_slave1")
 
-	_, _, _, err := req.sseRequest(context.Background(), http.MethodPost, "/appmesh/app/worker/task/stream", nil, nil,
+	_, _, _, err := req.sseRequest(context.Background(), http.MethodPost, "/appmesh/apps/worker/task/stream", nil, nil,
 		[]byte("payload"))
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "not supported by this transport")
@@ -265,10 +265,10 @@ func TestForwardedSseSideChannelIsSigned(t *testing.T) {
 	require.NoError(t, err)
 	req.setRequestSigner(signer)
 
-	_, body, _, err := req.sseRequest(context.Background(), http.MethodPost, "/appmesh/app/worker/task/stream", nil, nil,
+	_, body, _, err := req.sseRequest(context.Background(), http.MethodPost, "/appmesh/apps/worker/task/stream", nil, nil,
 		[]byte("payload"))
 	require.NoError(t, err)
 	body.Close()
-	assert.Equal(t, "key-id", agent.signKey["/appmesh/app/worker/task/stream"])
-	assert.Equal(t, "appmesh_slave1", agent.hosts["/appmesh/app/worker/task/stream"])
+	assert.Equal(t, "key-id", agent.signKey["/appmesh/apps/worker/task/stream"])
+	assert.Equal(t, "appmesh_slave1", agent.hosts["/appmesh/apps/worker/task/stream"])
 }

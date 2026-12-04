@@ -1,6 +1,6 @@
 # Application Management
 
-This document is the single specification of the managed application model: registration, lifecycle events, scheduling, exit behavior, termination, and recovery. The REST field list lives in [REST API](../interfaces/RESTAPI.md); Docker wiring lives in [Docker Applications](Docker.md); recovery semantics are part of this document.
+This document is the single specification of the managed application model: registration, lifecycle events, scheduling, exit behavior, termination, and recovery. The REST field list lives in [REST API](../interfaces/RESTAPI.md); Docker wiring lives in [Docker Applications](Docker.md); the file system sandbox lives in [Application Sandbox](Sandbox.md).
 
 ## 1. Application model
 
@@ -13,7 +13,7 @@ This document is the single specification of the managed application model: regi
 - An application name matches `[A-Za-z0-9_-]` and is at most 128 characters.
 - An application stores `owner_principal_id`. REST input cannot create `system: true` applications or choose an arbitrary process user (see [OS execution user](../security/OSUser.md)).
 - `permission` is share bits `<other><group>` (1 deny, 2 read, 3 write; `0` = everyone full access). When omitted, the application is registered owner-only (`11`).
-- Re-registering an application with the same name replaces the definition and keeps the output files.
+- Re-registering an application with the same name replaces the definition and keeps the output files and the sandbox workspace.
 
 ## 2. Lifecycle events
 
@@ -142,7 +142,8 @@ A deliberate stop — terminate, timeout, disable, or delete — terminates the 
 
 ## 9. Related
 
-- [Task Run](TaskRun.md) — on-demand `run` / `syncrun` and the task RPC
+- [Task Run](TaskRun.md) — on-demand runs and the task RPC
 - [Docker Applications](Docker.md) — container wiring, images, health, logs
+- [Application Sandbox](Sandbox.md) — file system confinement and workspaces
 - [Work Directory Specification](../deploy/WorkDir.md) — where applications run and file life time
 - [REST API](../interfaces/RESTAPI.md) — endpoints and field reference

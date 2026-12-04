@@ -232,7 +232,7 @@ func (r *AppMeshClient) GetAuthConfig() (map[string]interface{}, error) {
 
 // GetCurrentPrincipal returns the verified principal represented by the bearer.
 func (r *AppMeshClient) GetCurrentPrincipal() (map[string]interface{}, error) {
-	code, raw, _, err := r.get("/appmesh/principal/self", nil, nil)
+	code, raw, _, err := r.get("/appmesh/principals/self", nil, nil)
 	if err != nil {
 		return nil, fmt.Errorf("get current principal request failed: %w", err)
 	}
@@ -287,7 +287,7 @@ func (r *AppMeshClient) ListApps() ([]Application, error) {
 // ListAppsContext is ListApps bounded by ctx. Prefer it on a single-threaded control
 // loop: over TCP a dropped reply otherwise blocks until the connection breaks.
 func (r *AppMeshClient) ListAppsContext(ctx context.Context) ([]Application, error) {
-	code, raw, _, err := r.req.SendContext(ctx, http.MethodGet, "/appmesh/applications", nil, nil, nil)
+	code, raw, _, err := r.req.SendContext(ctx, http.MethodGet, "/appmesh/apps", nil, nil, nil)
 	if err != nil {
 		return nil, fmt.Errorf("view all apps request failed: %w", err)
 	}
@@ -307,7 +307,7 @@ func (r *AppMeshClient) GetApp(appName string) (*Application, error) {
 		return nil, fmt.Errorf("application name is required")
 	}
 
-	path := fmt.Sprintf("/appmesh/app/%s", appName)
+	path := fmt.Sprintf("/appmesh/apps/%s", appName)
 	code, raw, _, err := r.get(path, nil, nil)
 	if err != nil {
 		return nil, fmt.Errorf("view app request failed: %w", err)
@@ -329,7 +329,7 @@ func (r *AppMeshClient) CheckAppHealth(appName string) (bool, error) {
 		return false, fmt.Errorf("application name is required")
 	}
 
-	code, raw, _, err := r.get(fmt.Sprintf("/appmesh/app/%s/health", appName), nil, nil)
+	code, raw, _, err := r.get(fmt.Sprintf("/appmesh/apps/%s/health", appName), nil, nil)
 	if err != nil {
 		return false, fmt.Errorf("check app health request failed: %w", err)
 	}
@@ -373,7 +373,7 @@ func (r *AppMeshClient) getAppOutput(ctx context.Context, appName string, stdout
 	q.Set("process_uuid", processUuid)
 	q.Set("timeout", strconv.Itoa(timeout))
 
-	code, body, hdr, err := r.req.SendContext(ctx, http.MethodGet, fmt.Sprintf("/appmesh/app/%s/output", appName), q,
+	code, body, hdr, err := r.req.SendContext(ctx, http.MethodGet, fmt.Sprintf("/appmesh/apps/%s/output", appName), q,
 		extraHeaders, nil)
 	if err == nil && code != http.StatusOK {
 		err = newAPIError("get app output", code, string(body))
@@ -403,7 +403,7 @@ func (r *AppMeshClient) EnableApp(appName string) (bool, error) {
 		return false, fmt.Errorf("application name is required")
 	}
 
-	code, raw, _, err := r.post(fmt.Sprintf("/appmesh/app/%s/enable", appName), nil, nil, nil)
+	code, raw, _, err := r.post(fmt.Sprintf("/appmesh/apps/%s/enable", appName), nil, nil, nil)
 	if err != nil {
 		return false, fmt.Errorf("enable app request failed: %w", err)
 	}
@@ -419,7 +419,7 @@ func (r *AppMeshClient) DisableApp(appName string) (bool, error) {
 		return false, fmt.Errorf("application name is required")
 	}
 
-	code, raw, _, err := r.post(fmt.Sprintf("/appmesh/app/%s/disable", appName), nil, nil, nil)
+	code, raw, _, err := r.post(fmt.Sprintf("/appmesh/apps/%s/disable", appName), nil, nil, nil)
 	if err != nil {
 		return false, fmt.Errorf("disable app request failed: %w", err)
 	}
@@ -448,7 +448,7 @@ func (r *AppMeshClient) deleteApp(ctx context.Context, appName string, extraHead
 		return false, fmt.Errorf("application name is required")
 	}
 
-	code, _, _, err := r.req.SendContext(ctx, http.MethodDelete, fmt.Sprintf("/appmesh/app/%s", appName), nil,
+	code, _, _, err := r.req.SendContext(ctx, http.MethodDelete, fmt.Sprintf("/appmesh/apps/%s", appName), nil,
 		extraHeaders, nil)
 	if err != nil {
 		return false, fmt.Errorf("remove app request failed: %w", err)
@@ -496,7 +496,7 @@ func (r *AppMeshClient) AddApp(app Application, subscribeEvents ...string) (*App
 		params.Set("subscribe_events", strings.Join(subscribeEvents, ","))
 	}
 
-	code, raw, err := r.put(fmt.Sprintf("/appmesh/app/%s", app.Name), params, nil, body)
+	code, raw, err := r.put(fmt.Sprintf("/appmesh/apps/%s", app.Name), params, nil, body)
 	if err != nil {
 		return nil, fmt.Errorf("add app request failed: %w", err)
 	}
@@ -527,7 +527,7 @@ func (r *AppMeshClient) RunTaskContext(ctx context.Context, appName string, payl
 	}
 	q := url.Values{}
 	q.Set("timeout", strconv.Itoa(timeout))
-	code, raw, _, err := r.req.SendContext(ctx, http.MethodPost, fmt.Sprintf("/appmesh/app/%s/task", appName), q, nil,
+	code, raw, _, err := r.req.SendContext(ctx, http.MethodPost, fmt.Sprintf("/appmesh/apps/%s/task", appName), q, nil,
 		bytes.NewBufferString(payload))
 	if err != nil {
 		return "", fmt.Errorf("run task request failed: %w", err)
@@ -548,7 +548,7 @@ func (r *AppMeshClient) CancelTask(appName string) (bool, error) {
 		return false, fmt.Errorf("application name is required")
 	}
 
-	code, raw, err := r.delete(fmt.Sprintf("/appmesh/app/%s/task", appName))
+	code, raw, err := r.delete(fmt.Sprintf("/appmesh/apps/%s/task", appName))
 	if err != nil {
 		return false, fmt.Errorf("cancel task request failed: %w", err)
 	}
@@ -582,7 +582,7 @@ func (r *AppMeshClient) runAppAsync(ctx context.Context, app Application, maxTim
 	q := url.Values{}
 	q.Set("timeout", fmt.Sprintf("%d", maxTime))
 	q.Set("lifecycle", fmt.Sprintf("%d", lifecycle))
-	code, raw, _, err := r.req.SendContext(ctx, http.MethodPost, "/appmesh/app/run", q,
+	code, raw, _, err := r.req.SendContext(ctx, http.MethodPost, "/appmesh/apps/run", q,
 		withJSONContentType(nil, appJson), bytes.NewBuffer(appJson))
 	if err != nil {
 		return nil, fmt.Errorf("run app async request failed: %w", err)
@@ -712,7 +712,9 @@ func (r *AppMeshClient) RunAppSyncCheckedContext(ctx context.Context, app Applic
 	q := url.Values{}
 	q.Set("timeout", fmt.Sprintf("%d", maxTime))
 	q.Set("lifecycle", fmt.Sprintf("%d", lifecycle))
-	code, raw, hdr, err := r.post("/appmesh/app/syncrun", q, nil, appJson)
+	// One run endpoint serves both variants; sync=1 selects the blocking one.
+	q.Set("sync", "1")
+	code, raw, hdr, err := r.post("/appmesh/apps/run", q, nil, appJson)
 	if err != nil {
 		return 0, "", false, fmt.Errorf("run app sync request failed: %w", err)
 	}
@@ -721,16 +723,21 @@ func (r *AppMeshClient) RunAppSyncCheckedContext(ctx context.Context, app Applic
 			exitCode, ok = v, true
 		}
 	}
-	stdout = string(raw)
 	if code == http.StatusOK {
 		if runName := hdr.Get("X-App-Name"); runName != "" && hdr.Get("X-Output-Truncated") == "1" {
 			stdout, err = r.readTruncatedRunOutput(ctx, raw, hdr, runName, opts.MaxOutputBytes)
+			if err != nil {
+				return exitCode, "", ok, err
+			}
+			return exitCode, stdout, ok, nil
 		}
-		if err != nil {
-			return exitCode, "", ok, err
+		if opts.MaxOutputBytes > 0 && int64(len(raw)) > opts.MaxOutputBytes {
+			return exitCode, "", ok, fmt.Errorf("run app sync output exceeds MaxOutputBytes=%d (%d bytes)",
+				opts.MaxOutputBytes, len(raw))
 		}
-		return exitCode, stdout, ok, nil
+		return exitCode, string(raw), ok, nil
 	}
+	stdout = string(raw)
 	return exitCode, stdout, ok, newAPIError("sync run", code, stdout)
 }
 
@@ -758,7 +765,7 @@ func (r *AppMeshClient) readTruncatedRunOutput(ctx context.Context, first []byte
 	for {
 		q := url.Values{}
 		q.Set("stdout_position", strconv.FormatInt(position, 10))
-		pageCode, page, _, err := r.req.SendContext(ctx, http.MethodGet, fmt.Sprintf("/appmesh/app/%s/output", runName), q,
+		pageCode, page, _, err := r.req.SendContext(ctx, http.MethodGet, fmt.Sprintf("/appmesh/apps/%s/output", runName), q,
 			nil, nil)
 		if err == nil && pageCode != http.StatusOK {
 			err = newAPIError("get app output", pageCode, string(page))
@@ -836,7 +843,7 @@ func (r *AppMeshClient) UploadFile(localFile, remoteFile string, applyFileAttrib
 		}
 	}
 
-	code, raw, respHdr, err := r.req.Send(http.MethodPost, "/appmesh/file/upload", nil, headers, f)
+	code, raw, respHdr, err := r.req.Send(http.MethodPost, "/appmesh/files", nil, headers, f)
 	if err != nil {
 		return fmt.Errorf("upload file request failed: %w", err)
 	}
@@ -865,7 +872,7 @@ func (r *AppMeshClient) DownloadFile(remoteFile, localFile string, applyFileAttr
 
 	// Plain-HTTP transport: GET answers the file bytes.
 	headers := map[string]string{headerFilePath: escapeRemoteFilePath(remoteFile)}
-	code, body, respHdr, err := r.getStream("/appmesh/file/download", nil, headers)
+	code, body, respHdr, err := r.getStream("/appmesh/files", nil, headers)
 	if err != nil {
 		return fmt.Errorf("download request failed: %w", err)
 	}
@@ -923,7 +930,7 @@ func (r *AppMeshClient) SetConfig(config map[string]interface{}) (map[string]int
 	if err != nil {
 		return nil, fmt.Errorf("failed to marshal config: %w", err)
 	}
-	code, raw, _, err := r.post("/appmesh/config", nil, nil, body)
+	code, raw, err := r.put("/appmesh/config", nil, nil, body)
 	if err != nil {
 		return nil, fmt.Errorf("set config request failed: %w", err)
 	}
@@ -952,7 +959,7 @@ func (r *AppMeshClient) SetLogLevel(level string) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("failed to marshal log level config: %w", err)
 	}
-	code, raw, _, err := r.post("/appmesh/config", nil, nil, body)
+	code, raw, err := r.put("/appmesh/config", nil, nil, body)
 	if err != nil {
 		return "", fmt.Errorf("set log level request failed: %w", err)
 	}
@@ -1012,7 +1019,7 @@ func (r *AppMeshClient) UpdatePrincipal(principalID string, policy map[string]in
 	if err != nil {
 		return false, fmt.Errorf("failed to marshal principal policy: %w", err)
 	}
-	code, raw, _, err := r.post("/appmesh/principal/"+url.PathEscape(principalID), nil, nil, body)
+	code, raw, _, err := r.patch("/appmesh/principals/"+url.PathEscape(principalID), nil, nil, body)
 	if err != nil {
 		return false, fmt.Errorf("update principal request failed: %w", err)
 	}
@@ -1027,7 +1034,7 @@ func (r *AppMeshClient) DeletePrincipal(principalID string) (bool, error) {
 	if strings.TrimSpace(principalID) == "" {
 		return false, fmt.Errorf("principal ID is required")
 	}
-	code, raw, _, err := r.req.Send(http.MethodDelete, "/appmesh/principal/"+url.PathEscape(principalID), nil, nil, nil)
+	code, raw, _, err := r.req.Send(http.MethodDelete, "/appmesh/principals/"+url.PathEscape(principalID), nil, nil, nil)
 	if err != nil {
 		return false, fmt.Errorf("delete principal request failed: %w", err)
 	}
@@ -1039,7 +1046,7 @@ func (r *AppMeshClient) DeletePrincipal(principalID string) (bool, error) {
 
 // GetPrincipalPermissions returns effective permissions for the current principal.
 func (r *AppMeshClient) GetPrincipalPermissions() ([]string, error) {
-	code, raw, _, err := r.get("/appmesh/principal/self/permissions", nil, nil)
+	code, raw, _, err := r.get("/appmesh/principals/self/permissions", nil, nil)
 	if err != nil {
 		return nil, fmt.Errorf("get principal permissions request failed: %w", err)
 	}
@@ -1107,7 +1114,7 @@ func (r *AppMeshClient) UpdateRole(roleName string, rolePerm []string) (bool, er
 	if err != nil {
 		return false, fmt.Errorf("failed to marshal role permissions: %w", err)
 	}
-	code, _, _, err := r.post(fmt.Sprintf("/appmesh/role/%s", roleName), nil, nil, body)
+	code, _, err := r.put(fmt.Sprintf("/appmesh/roles/%s", roleName), nil, nil, body)
 	if err != nil {
 		return false, fmt.Errorf("update role request failed: %w", err)
 	}
@@ -1123,7 +1130,7 @@ func (r *AppMeshClient) DeleteRole(roleName string) (bool, error) {
 		return false, fmt.Errorf("role name is required")
 	}
 
-	code, _, err := r.delete(fmt.Sprintf("/appmesh/role/%s", roleName))
+	code, _, err := r.delete(fmt.Sprintf("/appmesh/roles/%s", roleName))
 	if err != nil {
 		return false, fmt.Errorf("delete role request failed: %w", err)
 	}
@@ -1141,7 +1148,7 @@ func (r *AppMeshClient) AddLabel(labelName string, labelValue string) (bool, err
 
 	q := url.Values{}
 	q.Set("value", labelValue)
-	code, raw, err := r.put(fmt.Sprintf("/appmesh/label/%s", url.PathEscape(labelName)), q, nil, nil)
+	code, raw, err := r.put(fmt.Sprintf("/appmesh/labels/%s", url.PathEscape(labelName)), q, nil, nil)
 	if err != nil {
 		return false, fmt.Errorf("add label request failed: %w", err)
 	}
@@ -1157,7 +1164,7 @@ func (r *AppMeshClient) DeleteLabel(labelName string) (bool, error) {
 		return false, fmt.Errorf("label name is required")
 	}
 
-	code, raw, err := r.delete(fmt.Sprintf("/appmesh/label/%s", url.PathEscape(labelName)))
+	code, raw, err := r.delete(fmt.Sprintf("/appmesh/labels/%s", url.PathEscape(labelName)))
 	if err != nil {
 		return false, fmt.Errorf("delete label request failed: %w", err)
 	}
@@ -1229,6 +1236,13 @@ func (r *AppMeshClient) put(path string, params url.Values, headers map[string]s
 func (r *AppMeshClient) post(path string, params url.Values, headers map[string]string, body []byte) (int, []byte,
 	http.Header, error) {
 	return r.req.Send(http.MethodPost, path, params, withJSONContentType(headers, body), bytes.NewBuffer(body))
+}
+
+// patch issues a PATCH request (http.MethodPatch), e.g. the principal overlay
+// update; the body is sent as JSON when non-empty.
+func (r *AppMeshClient) patch(path string, params url.Values, headers map[string]string, body []byte) (int, []byte,
+	http.Header, error) {
+	return r.req.Send(http.MethodPatch, path, params, withJSONContentType(headers, body), bytes.NewBuffer(body))
 }
 
 func (r *AppMeshClient) delete(path string) (int, []byte, error) {

@@ -25,7 +25,7 @@ jobs:
           egress-policy: audit # TODO: change to 'egress-policy: block' after couple of runs
 
       - name: Checkout Github code
-        uses: actions/checkout@v6
+        uses: actions/checkout@v7
 
       - name: URL encode Coverity project name
         id: coverity-project

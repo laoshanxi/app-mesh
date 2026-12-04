@@ -33,14 +33,12 @@ const (
 // emptyBodySignedPaths are the streamed file endpoints: their body crosses the
 // wire as a stream (or a socket side channel), so they sign the empty-string
 // body hash instead of the file content. Documented exemption, same list the
-// daemon enforces hardening on. SSE stream endpoints match by suffix instead
+// daemon enforces hardening on. GET, POST and DELETE share the one canonical
+// file route and all sign the empty-body hash (daemon isFileRoute matches the
+// path regardless of the method). SSE stream endpoints match by suffix instead
 // (isEmptyBodySignedPath).
 var emptyBodySignedPaths = map[string]bool{
-	"/appmesh/file/upload":      true,
-	"/appmesh/file/download":    true,
-	"/appmesh/file/delete":      true,
-	"/appmesh/file/upload/ws":   true,
-	"/appmesh/file/download/ws": true,
+	"/appmesh/files": true,
 }
 
 // isEmptyBodySignedPath reports whether a route signs the empty-string body
@@ -166,19 +164,15 @@ func encodeQueryPercentOnly(query url.Values) string {
 }
 
 // canonicalSigningPath returns the path the daemon signs: the trailing "/ws"
-// of the WSS HTTPS data-channel file routes selects the transfer channel, not
+// of the WSS HTTPS data-channel file route selects the transfer channel, not
 // the signed resource, so it is dropped (the daemon's
 // RequestHardening::canonicalFileRoute; docs/source/Security.md, "Request
 // replay protection and signatures"). Every other path passes through.
 func canonicalSigningPath(path string) string {
-	switch path {
-	case "/appmesh/file/download/ws":
-		return "/appmesh/file/download"
-	case "/appmesh/file/upload/ws":
-		return "/appmesh/file/upload"
-	default:
-		return path
+	if path == "/appmesh/files/ws" {
+		return "/appmesh/files"
 	}
+	return path
 }
 
 // sign computes the timestamp and signature header values for one request.

@@ -78,7 +78,7 @@ impl AppMeshWorker {
         use tokio::time::sleep;
 
         let (pkey, app_name) = Self::get_runtime_env()?;
-        let path = format!("/appmesh/app/{}/task", app_name);
+        let path = format!("/appmesh/apps/{}/task", app_name);
 
         let mut headers = HashMap::new();
         headers.insert(HTTP_HEADER_KEY_X_APPMESH_PROCESS_KEY.to_string(), pkey);
@@ -134,7 +134,7 @@ impl AppMeshWorker {
         use reqwest::Method;
 
         let (pkey, app_name) = Self::get_runtime_env()?;
-        let path = format!("/appmesh/app/{}/task", app_name);
+        let path = format!("/appmesh/apps/{}/task", app_name);
 
         let mut headers = HashMap::new();
         headers.insert(HTTP_HEADER_KEY_X_APPMESH_PROCESS_KEY.to_string(), pkey);
@@ -161,7 +161,7 @@ impl AppMeshWorker {
         use reqwest::Method;
 
         let (pkey, app_name) = Self::get_runtime_env()?;
-        let path = format!("/appmesh/app/{}/task/partial", app_name);
+        let path = format!("/appmesh/apps/{}/task/partial", app_name);
 
         let mut headers = HashMap::new();
         headers.insert(HTTP_HEADER_KEY_X_APPMESH_PROCESS_KEY.to_string(), pkey);

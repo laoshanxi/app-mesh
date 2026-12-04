@@ -75,7 +75,7 @@ func (r *WorkerHTTPContext) FetchTaskContext(ctx context.Context) (string, error
 		return "", err
 	}
 
-	path := "/appmesh/app/" + appName + "/task"
+	path := "/appmesh/apps/" + appName + "/task"
 	headers := map[string]string{headerProcessKey: key}
 
 	// Fixed 100ms floor per attempt: sleep only the remainder if the attempt
@@ -120,7 +120,7 @@ func (r *WorkerHTTPContext) SendTaskPartial(partial string) (bool, error) {
 		return false, err
 	}
 
-	path := "/appmesh/app/" + appName + "/task/partial"
+	path := "/appmesh/apps/" + appName + "/task/partial"
 	headers := map[string]string{
 		"Content-Type":   "text/plain",
 		headerProcessKey: processKey,
@@ -152,7 +152,7 @@ func (r *WorkerHTTPContext) SendTaskResult(result string) error {
 		return err
 	}
 
-	path := "/appmesh/app/" + appName + "/task"
+	path := "/appmesh/apps/" + appName + "/task"
 	headers := map[string]string{
 		"Content-Type":   "text/plain",
 		headerProcessKey: processKey,

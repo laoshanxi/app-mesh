@@ -123,11 +123,17 @@ impl fmt::Display for AppMeshError {
             Self::AppRemoved => write!(f, "App removed before exit"),
             Self::TransportDisconnected => write!(f, "Transport disconnected before exit"),
             Self::Cancelled => write!(f, "Operation cancelled"),
-            Self::OutputLimitExceeded { max_output_bytes, app_name, retention_seconds } => write!(
-                f,
-                "Run output exceeds max_output_bytes={} bytes; the rest stays readable on application '{}' for {} seconds",
-                max_output_bytes, app_name, retention_seconds
-            ),
+            Self::OutputLimitExceeded { max_output_bytes, app_name, retention_seconds } => {
+                if app_name.is_empty() {
+                    write!(f, "Run output exceeds max_output_bytes={} bytes", max_output_bytes)
+                } else {
+                    write!(
+                        f,
+                        "Run output exceeds max_output_bytes={} bytes; the rest stays readable on application '{}' for {} seconds",
+                        max_output_bytes, app_name, retention_seconds
+                    )
+                }
+            }
             Self::Other(msg) => write!(f, "{}", msg),
         }
     }

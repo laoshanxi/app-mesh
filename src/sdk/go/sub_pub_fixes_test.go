@@ -9,6 +9,9 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
+	"path/filepath"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -56,33 +59,133 @@ func newWSEchoServer(t *testing.T, upgrader websocket.Upgrader, connections *int
 	}))
 }
 
-// A file transfer must be rejected while the event demuxer owns the read side:
-// the demuxer read loop would steal the raw (non-msgpack) chunk frames and
-// corrupt the transfer (mirrors the Python SDK's _ensure_no_active_demuxer).
-func TestFileTransferRejectedWhileDemuxerActive(t *testing.T) {
-	tcpReq := &TCPRequester{TCPConnection: NewTCPConnection()}
-	blockCh := make(chan []byte) // reader blocks until test ends
-	tcpReq.demuxer = newMessageDemuxer(func() ([]byte, error) { return <-blockCh, nil })
-	tcpReq.demuxer.start()
-	defer func() {
-		tcpReq.demuxer.stop()
-		close(blockCh)
+// File transfers while the demuxer is active must use an ephemeral TCP socket
+// without disturbing the running demuxer on the primary connection.
+func TestFileTransferSucceedsWhileDemuxerActive(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	defer ln.Close()
+
+	var (
+		mu          sync.Mutex
+		uploaded    []byte
+		seenHeaders []map[string]string
+		conns       int32
+	)
+	uploadDone := make(chan struct{})
+	payload := []byte("downloaded-bytes-12345")
+	go func() {
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			atomic.AddInt32(&conns, 1)
+			go func(conn net.Conn) {
+				defer conn.Close()
+				for {
+					frame := readPipeFrame(conn)
+					if frame == nil {
+						return
+					}
+					var req Request
+					if err := msgpack.Unmarshal(frame, &req); err != nil {
+						return
+					}
+					mu.Lock()
+					seenHeaders = append(seenHeaders, req.Headers)
+					mu.Unlock()
+					// One canonical file route; the method selects the arm.
+					switch {
+					case req.HTTPMethod == http.MethodGet && req.RequestURI == restPathFiles:
+						resp := &Response{
+							UUID:       req.UUID,
+							RequestURI: req.RequestURI,
+							HTTPStatus: http.StatusOK,
+							Headers:    map[string]string{headerRecvFileSocket: "true"},
+						}
+						buf, err := resp.Serialize()
+						if err != nil {
+							return
+						}
+						writePipeFrame(conn, buf)
+						writePipeFrame(conn, payload[:10])
+						writePipeFrame(conn, payload[10:])
+						writePipeFrame(conn, []byte{})
+						return
+					case req.HTTPMethod == http.MethodPost && req.RequestURI == restPathFiles:
+						resp := &Response{
+							UUID:       req.UUID,
+							RequestURI: req.RequestURI,
+							HTTPStatus: http.StatusOK,
+							Headers:    map[string]string{headerSendFileSocket: "true"},
+						}
+						buf, err := resp.Serialize()
+						if err != nil {
+							return
+						}
+						writePipeFrame(conn, buf)
+						var rec []byte
+						for {
+							chunk := readPipeFrame(conn)
+							if len(chunk) == 0 {
+								break
+							}
+							rec = append(rec, chunk...)
+						}
+						mu.Lock()
+						uploaded = rec
+						mu.Unlock()
+						close(uploadDone)
+						return
+					default:
+						return
+					}
+				}
+			}(conn)
+		}
 	}()
 
-	c := &AppMeshClientTCP{AppMeshClient: &AppMeshClient{}, tcpReq: tcpReq}
+	client, err := NewTCPClient(Option{
+		AppMeshURI:     ln.Addr().String(),
+		PlainTransport: true,
+		JWTToken:       "ephemeral-tok",
+		ForwardTo:      "10.0.0.2:6062",
+	})
+	require.NoError(t, err)
+	defer client.CloseConnection()
 
-	err := c.DownloadFileContext(context.Background(), "/remote/file", t.TempDir()+"/local", false)
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "not supported")
+	client.tcpReq.enableDemuxer()
+	require.True(t, client.hasActiveDemuxer())
 
-	err = c.UploadFileContext(context.Background(), t.TempDir()+"/local", "/remote/file", false)
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "not supported")
+	dir := t.TempDir()
+	dst := filepath.Join(dir, "dl.bin")
+	require.NoError(t, client.DownloadFileContext(context.Background(), "/remote/file", dst, false))
+	got, err := os.ReadFile(dst)
+	require.NoError(t, err)
+	assert.Equal(t, payload, got)
 
-	// Without an active demuxer the guard passes (the request itself would then
-	// proceed over the transport).
-	c2 := &AppMeshClientTCP{AppMeshClient: &AppMeshClient{}, tcpReq: &TCPRequester{TCPConnection: NewTCPConnection()}}
-	assert.NoError(t, c2.ensureNoActiveDemuxer())
+	src := filepath.Join(dir, "ul.bin")
+	upData := []byte("uploaded-bytes-67890")
+	require.NoError(t, os.WriteFile(src, upData, 0o644))
+	require.NoError(t, client.UploadFileContext(context.Background(), src, "/remote/up", false))
+	select {
+	case <-uploadDone:
+	case <-time.After(2 * time.Second):
+		t.Fatal("server did not finish receiving upload")
+	}
+
+	mu.Lock()
+	assert.Equal(t, upData, uploaded)
+	require.Len(t, seenHeaders, 2)
+	for _, h := range seenHeaders {
+		assert.Equal(t, "Bearer ephemeral-tok", h[headerAuthorization])
+		assert.Equal(t, "10.0.0.2:6062", h[headerTargetHost])
+	}
+	mu.Unlock()
+
+	assert.True(t, client.hasActiveDemuxer(), "demuxer must stay running")
+	assert.Equal(t, int32(3), atomic.LoadInt32(&conns), "primary + 2 ephemeral connections")
 }
 
 // A zero-length frame is not a message: the read loop must skip it silently
@@ -217,7 +320,7 @@ func TestTCPRequester401RefreshRetry(t *testing.T) {
 			}
 			resp := &Response{
 				UUID:        sent.UUID,
-				RequestURI:  "/appmesh/app/test",
+				RequestURI:  "/appmesh/apps/test",
 				HTTPStatus:  status,
 				Body:        []byte("{}"),
 				Headers:     map[string]string{},
@@ -232,7 +335,7 @@ func TestTCPRequester401RefreshRetry(t *testing.T) {
 		}
 	}()
 
-	status, _, _, err := req.Send(http.MethodGet, "/appmesh/app/test", nil, nil, nil)
+	status, _, _, err := req.Send(http.MethodGet, "/appmesh/apps/test", nil, nil, nil)
 	require.NoError(t, err)
 	assert.Equal(t, http.StatusOK, status)
 	assert.Equal(t, 1, provider.refreshCount, "401 must trigger exactly one refresh")
@@ -260,7 +363,7 @@ func TestWSSRequesterKeepsLiveSessionOnTokenRotation(t *testing.T) {
 	provider := &fakeRefreshProvider{token: "token-a"}
 	wssReq.setTokenProvider(provider)
 
-	status, _, _, err := wssReq.Send(http.MethodGet, "/appmesh/app/test", nil, nil, nil)
+	status, _, _, err := wssReq.Send(http.MethodGet, "/appmesh/apps/test", nil, nil, nil)
 	require.NoError(t, err)
 	assert.Equal(t, http.StatusOK, status)
 	assert.Equal(t, int32(1), atomic.LoadInt32(&connections))
@@ -270,7 +373,7 @@ func TestWSSRequesterKeepsLiveSessionOnTokenRotation(t *testing.T) {
 	provider.token = "token-b"
 	provider.mu.Unlock()
 
-	status, _, _, err = wssReq.Send(http.MethodGet, "/appmesh/app/test", nil, nil, nil)
+	status, _, _, err = wssReq.Send(http.MethodGet, "/appmesh/apps/test", nil, nil, nil)
 	require.NoError(t, err)
 	assert.Equal(t, http.StatusOK, status)
 	assert.Equal(t, int32(1), atomic.LoadInt32(&connections), "token rotation must not re-dial a live session")

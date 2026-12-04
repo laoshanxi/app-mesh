@@ -270,7 +270,7 @@ func (h *TaskHandler) authenticate(token string) (callerPrincipal, error) {
 	if token == "" {
 		return callerPrincipal{}, fmt.Errorf("Dex access token required")
 	}
-	req, err := http.NewRequest(http.MethodGet, h.engineURL+"/appmesh/principal/self", nil)
+	req, err := http.NewRequest(http.MethodGet, h.engineURL+"/appmesh/principals/self", nil)
 	if err != nil {
 		return callerPrincipal{}, err
 	}
@@ -421,11 +421,16 @@ func appNamespaceConflict(apps []appmesh.Application, appName string) error {
 	return nil
 }
 
+const maxWorkflowYAMLSize = 1 << 20
+
 // --- Workflow CRUD ---
 
 func (h *TaskHandler) handleWorkflowAdd(req Request, callerToken, caller string, admin bool) Response {
 	if req.Workflow == "" || req.Content == "" {
 		return Response{Status: "error", Message: "workflow name and content required"}
+	}
+	if len(req.Content) > maxWorkflowYAMLSize {
+		return Response{Status: "error", Message: fmt.Sprintf("workflow YAML exceeds maximum size (%d bytes)", maxWorkflowYAMLSize)}
 	}
 
 	// Validate YAML by parsing it.
@@ -453,6 +458,11 @@ func (h *TaskHandler) handleWorkflowAdd(req Request, callerToken, caller string,
 	// letting the workflow fail only when it is first run.
 	if _, err := dag.TopoSort(wf.Jobs); err != nil {
 		return Response{Status: "error", Message: "invalid workflow DAG: " + err.Error()}
+	}
+	// A cron below the dispatch scan cadence would silently fire once per scan;
+	// refuse it here (already-registered workflows are not re-validated).
+	if err := trigger.ValidateScheduleResolution(wf); err != nil {
+		return Response{Status: "error", Message: err.Error()}
 	}
 	// An automatic trigger has no user bearer and therefore executes under an
 	// Engine-issued run capability bound to this owner. Only workflow administrators
@@ -489,10 +499,11 @@ func (h *TaskHandler) handleWorkflowAdd(req Request, callerToken, caller string,
 	// Ownership is derived from the authenticated registrant, never from the YAML
 	// (trusting YAML owner was spoofable). The owner is what per-workflow authz checks.
 	owner := caller
+	disabled := false
 	app := appmesh.Application{
 		Name:     appName,
 		Command:  &trueCmd,
-		Enabled:  false, // disabled
+		Enabled:  &disabled,
 		Metadata: &metadata,
 	}
 	if wf.Permission != 0 {
@@ -618,10 +629,10 @@ func (h *TaskHandler) handleWorkflowRm(req Request, callerToken string) Response
 	if !h.workflowExists(req.Workflow) {
 		return Response{Status: "error", Message: "workflow not found"}
 	}
-	h.svc.CancelByWorkflow(req.Workflow)
 	h.svc.Registry().Remove(req.Workflow)
 	// Drop the removed workflow's event subscription now.
 	h.svc.SyncTriggers()
+	h.svc.CancelByWorkflow(req.Workflow)
 	appName := workflowAppPrefix + req.Workflow
 	callerClient, err := h.newCallerClient(callerToken)
 	if err != nil {
@@ -727,7 +738,71 @@ func (h *TaskHandler) handleRuns(req Request) Response {
 	if runs == nil {
 		runs = []workdir.RunIndex{}
 	}
+	for i := range runs {
+		runs[i].Inputs = maskInputs(runs[i].Inputs)
+	}
 	return Response{Status: "ok", Data: runs}
+}
+
+// maskedInputValue replaces every input value in API responses (runs list and run_detail);
+// rerun replays the plaintext from storage, so only this display layer redacts.
+const maskedInputValue = "***"
+
+// maskInputs returns a copy with every value redacted; nil stays nil.
+func maskInputs(inputs map[string]string) map[string]string {
+	if inputs == nil {
+		return nil
+	}
+	masked := make(map[string]string, len(inputs))
+	for key := range inputs {
+		masked[key] = maskedInputValue
+	}
+	return masked
+}
+
+// runInputValues collects the run's non-empty input values (checkpoint first,
+// then runs.json) — the same values maskInputs redacts in run_detail.inputs.
+func (h *TaskHandler) runInputValues(wfName, runID string) []string {
+	var inputs map[string]string
+	if rec := h.svc.Checkpoint().GetRunRecord(wfName, runID); rec != nil {
+		inputs = rec.Inputs
+	}
+	if len(inputs) == 0 {
+		for _, r := range h.wdir.ListRuns(wfName) {
+			if r.RunID == runID {
+				inputs = r.Inputs
+				break
+			}
+		}
+	}
+	values := make([]string, 0, len(inputs))
+	for _, v := range inputs {
+		if v != "" {
+			values = append(values, v)
+		}
+	}
+	return values
+}
+
+// maskSecretText replaces input values in archived display text (run_detail
+// steps, step_log) with ***; checkpoints and the live output stream keep plaintext.
+func maskSecretText(text string, values []string) string {
+	for _, v := range values {
+		text = strings.ReplaceAll(text, v, maskedInputValue)
+	}
+	return text
+}
+
+// maskRunSteps redacts input values from a run record's archived step text.
+func maskRunSteps(rec *trigger.RunRecord, values []string) {
+	for name, job := range rec.Jobs {
+		for step, ss := range job.Steps {
+			ss.Stdout = maskSecretText(ss.Stdout, values)
+			ss.Response = maskSecretText(ss.Response, values)
+			job.Steps[step] = ss
+		}
+		rec.Jobs[name] = job
+	}
 }
 
 func (h *TaskHandler) handleRunDetail(req Request) Response {
@@ -737,6 +812,8 @@ func (h *TaskHandler) handleRunDetail(req Request) Response {
 
 	// Try checkpoint first (running run).
 	if rec := h.svc.Checkpoint().GetRunRecord(req.Workflow, req.RunID); rec != nil {
+		rec.Inputs = maskInputs(rec.Inputs)
+		maskRunSteps(rec, h.runInputValues(req.Workflow, req.RunID))
 		return Response{Status: "ok", Data: rec}
 	}
 
@@ -744,6 +821,7 @@ func (h *TaskHandler) handleRunDetail(req Request) Response {
 	runs := h.wdir.ListRuns(req.Workflow)
 	for _, r := range runs {
 		if r.RunID == req.RunID {
+			r.Inputs = maskInputs(r.Inputs)
 			return Response{Status: "ok", Data: r}
 		}
 	}
@@ -773,6 +851,8 @@ func (h *TaskHandler) handleStepLog(req Request) Response {
 	if err != nil {
 		return Response{Status: "error", Message: "step log not found"}
 	}
+	// Archive display layer: redact input values, like run_detail step stdout.
+	content = maskSecretText(content, h.runInputValues(req.Workflow, req.RunID))
 	return Response{Status: "ok", Data: content, Position: next, Total: total}
 }
 

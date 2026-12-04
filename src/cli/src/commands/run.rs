@@ -87,17 +87,21 @@ pub async fn run(cli: &Cli, args: &RunArgs) -> Result<i32> {
     let lifecycle = AppMeshClient::parse_duration(&args.lifetime).map_err(|e| anyhow::anyhow!("{}", e))?;
 
     if let Some(ref name) = args.app {
-        // `run` copies an existing app and starts it on demand; a keepalive task
-        // app would silently do nothing — point at the task command instead.
+        // `run` copies an existing app; a keepalive task app silently does nothing,
+        // and a restart app's run copy restarts forever — only its timeout ends it.
         if let Ok(existing) = client.get_app(name).await {
-            let is_keepalive = existing
-                .behavior
-                .as_ref()
-                .and_then(|behavior| behavior.exit.as_ref())
-                .is_some_and(|exit| *exit == ExitAction::Keepalive);
-            if is_keepalive {
+            let exit = existing.behavior.as_ref().and_then(|behavior| behavior.exit.as_ref());
+            if exit.is_some_and(|exit| *exit == ExitAction::Keepalive) {
                 bail!(
                     "'{}' is a keepalive task application; nothing was run. Send it a task instead: appm task {} '<payload>'",
+                    name,
+                    name
+                );
+            }
+            if exit.is_some_and(|exit| *exit == ExitAction::Restart) {
+                bail!(
+                    "'{}' restarts whenever it exits, so an on-demand run of it never completes — only its timeout ends it. \
+                     Enable the application, or send it a task if it serves one: appm task {} '<payload>'",
                     name,
                     name
                 );
@@ -170,22 +174,35 @@ struct SyncRunReply {
     truncated: Option<(String, i64)>,
 }
 
-/// Send a synchronous run (`/appmesh/app/syncrun`) and wait for the exit. Sent raw
-/// because `run_app_sync` hands back only the text, not the truncation headers.
+/// Send a synchronous run (POST `/appmesh/apps/run` with `sync=1`) and wait for the
+/// exit. Sent raw because `run_app_sync` hands back only the text, not the truncation
+/// headers.
 async fn sync_run(client: &AppMeshClient, app: &Application, lifecycle: i32) -> Result<SyncRunReply, AppMeshError> {
     let resp = client
         .raw_request(
             Method::POST,
-            "/appmesh/app/syncrun",
+            "/appmesh/apps/run",
             Some(&serde_json::to_vec(app)?),
             Some([("Content-Type".to_string(), "application/json".to_string())].into()),
-            Some([("timeout".to_string(), "0".to_string()), ("lifecycle".to_string(), lifecycle.to_string())].into()),
+            Some(
+                [
+                    ("sync".to_string(), "1".to_string()),
+                    ("timeout".to_string(), "0".to_string()),
+                    ("lifecycle".to_string(), lifecycle.to_string()),
+                ]
+                .into(),
+            ),
             false,
         )
         .await?;
 
+    if resp.status() != http::StatusCode::OK {
+        let status = resp.status();
+        let message = String::from_utf8_lossy(resp.body()).into_owned();
+        return Err(AppMeshError::RequestFailed { status, message });
+    }
+
     let exit_code = match resp.headers().get("X-Exit-Code") {
-        _ if resp.status() != http::StatusCode::OK => None,
         Some(value) => match value.to_str().ok().and_then(|value| value.parse::<i32>().ok()) {
             Some(code) => Some(code),
             None => {
@@ -217,7 +234,7 @@ async fn fetch_run_output(client: &AppMeshClient, run_name: &str, position: i64)
     client
         .raw_request(
             Method::GET,
-            &format!("/appmesh/app/{}/output", encode_path_segment(run_name)),
+            &format!("/appmesh/apps/{}/output", encode_path_segment(run_name)),
             None,
             None,
             Some([("stdout_position".to_string(), position.to_string())].into()),
@@ -679,5 +696,39 @@ mod tests {
     fn path_segment_is_percent_encoded_like_the_sdk() {
         assert_eq!(encode_path_segment("run-1.2_3~"), "run-1.2_3~");
         assert_eq!(encode_path_segment("a b+c/d\u{e9}"), "a%20b%2Bc%2Fd%C3%A9");
+    }
+
+    #[tokio::test]
+    async fn sync_run_surfaces_non_200_and_keeps_timeout_without_exit_code() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let replies = [
+                "HTTP/1.1 500 Internal Server Error\r\nContent-Length: 11\r\nConnection: close\r\n\r\ndaemon boom",
+                "HTTP/1.1 200 OK\r\nContent-Length: 3\r\nConnection: close\r\n\r\nout",
+            ];
+            for reply in replies {
+                let (mut sock, _) = listener.accept().await.unwrap();
+                let mut buf = [0u8; 4096];
+                let _ = sock.read(&mut buf).await;
+                sock.write_all(reply.as_bytes()).await.unwrap();
+            }
+        });
+
+        let client = appmesh::ClientBuilder::new()
+            .url(format!("http://{}", addr))
+            .danger_accept_invalid_certs(true)
+            .build()
+            .unwrap();
+        let app = Application::builder("test").command("echo hi").build();
+
+        let err = sync_run(&client, &app, 0).await.err().unwrap();
+        assert!(matches!(err, AppMeshError::RequestFailed { status, ref message } if status.as_u16() == 500 && message == "daemon boom"));
+
+        let reply = sync_run(&client, &app, 0).await.unwrap();
+        assert_eq!(reply.exit_code, None);
+        assert_eq!(reply.body, b"out");
+        server.await.unwrap();
     }
 }

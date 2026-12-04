@@ -518,8 +518,8 @@ func toHTTPHeader(headers map[string]string) http.Header {
 
 // hydrateFramedRequest copies an HTTP-shaped request into the framed wire
 // Request: path, method, first-value headers and query, and the body (except
-// on the file-upload path, which streams through the socket side channel).
-// clientAddress is the transport's local address.
+// on the TCP file-upload arm, whose body streams through the socket side
+// channel). clientAddress is the transport's local address.
 func hydrateFramedRequest(data *Request, req *http.Request, clientAddress string) error {
 	data.RequestURI = req.URL.Path
 	data.HTTPMethod = req.Method
@@ -535,7 +535,10 @@ func hydrateFramedRequest(data *Request, req *http.Request, clientAddress string
 		}
 	}
 
-	if data.RequestURI != restPathUpload && req.Body != nil {
+	// The upload arm is (POST, /appmesh/files): GET and DELETE share the path,
+	// so the arm must be selected by the method too.
+	isUploadArm := data.HTTPMethod == http.MethodPost && data.RequestURI == restPathFiles
+	if !isUploadArm && req.Body != nil {
 		bodyBytes, err := io.ReadAll(req.Body)
 		if err != nil {
 			return err
@@ -769,6 +772,27 @@ func (t *TCPRequester) getDemuxer() *MessageDemuxer {
 	t.demuxerMu.Lock()
 	defer t.demuxerMu.Unlock()
 	return t.demuxer
+}
+
+func (t *TCPRequester) newEphemeralRequester() *TCPRequester {
+	ep := &TCPRequester{
+		TCPConnection:    NewTCPConnection(),
+		baseURL:          t.baseURL,
+		psk:              t.psk,
+		connectAddr:      t.connectAddr,
+		plainTransport:   t.plainTransport,
+		sslClientCert:    t.sslClientCert,
+		sslClientCertKey: t.sslClientCertKey,
+		sslCAFile:        t.sslCAFile,
+	}
+	if provider := t.getTokenProvider(); provider != nil {
+		ep.setTokenProvider(provider)
+	} else if token := t.token.Load(); token != "" {
+		ep.setToken(token)
+	}
+	ep.setForwardTo(t.getForwardTo())
+	ep.setRequestSigner(t.getRequestSigner())
+	return ep
 }
 
 // WSSRequester handles REST-like requests over a WSS transport.

@@ -57,8 +57,10 @@ func newRequestFromHTTP(req *http.Request) (*Request, error) {
 		}
 	}
 
-	// Read body for non-file upload requests
-	if req.Body != nil && req.URL.Path != RestPathUpload {
+	// Read body for non-file-upload requests; the upload streams through the
+	// socket file channel instead (POST /appmesh/files is the upload; the same
+	// endpoint serves downloads on GET).
+	if req.Body != nil && !(req.URL.Path == RestPathUpload && req.Method == http.MethodPost) {
 		if err := r.loadBodyFromHTTP(req); err != nil {
 			return nil, fmt.Errorf("read request body for %s: %w", req.URL.Path, err)
 		}
@@ -68,13 +70,19 @@ func newRequestFromHTTP(req *http.Request) (*Request, error) {
 }
 
 // markFileTransferHeaders arms the daemon's socket file channel for a
-// download (X-Recv-File-Socket) or upload (X-Send-File-Socket) request.
+// download (X-Recv-File-Socket) or upload (X-Send-File-Socket) request. The
+// unified /appmesh/files endpoint distinguishes them by method: GET downloads,
+// POST uploads.
 func markFileTransferHeaders(request *Request) {
-	switch request.RequestURI {
-	case RestPathDownload:
+	if request.RequestURI != RestPathDownload {
+		return
+	}
+	switch request.HTTPMethod {
+	case http.MethodGet:
 		request.Headers[HTTPHeaderKeyXRecvFileSocket] = "true"
-	case RestPathUpload:
+	case http.MethodPost:
 		request.Headers[HTTPHeaderKeyXSendFileSocket] = "true"
+		request.Headers[HTTPHeaderKeyXFileUploadAck] = "true"
 	}
 }
 

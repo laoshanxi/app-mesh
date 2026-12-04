@@ -236,8 +236,8 @@ The two task-loop methods:
 
 | Operation | Endpoint |
 |---|---|
-| Fetch task | `GET /appmesh/app/{app_name}/task` |
-| Return result | `PUT /appmesh/app/{app_name}/task` |
+| Fetch task | `GET /appmesh/apps/{app_name}/task` |
+| Return result | `PUT /appmesh/apps/{app_name}/task` |
 
 `APP_MESH_PROCESS_KEY` and `APP_MESH_APPLICATION_NAME` are injected by the
 daemon; a missing variable is an immediate error, never retried. Worker SDKs
@@ -303,7 +303,7 @@ iteration, so worst-case cancel latency is one attempt plus the 100 ms floor.
 
 ## Workflow Task RPC
 
-CLI, GUI, and any external system drive the workflow engine through the App Mesh task API: `run_task("workflow", json_payload, timeout)` on any SDK, which reaches `POST /appmesh/app/workflow/task`. The `workflow` application runs the standard fetch/send loop above and dispatches on the `action` field.
+CLI, GUI, and any external system drive the workflow engine through the App Mesh task API: `run_task("workflow", json_payload, timeout)` on any SDK, which reaches `POST /appmesh/apps/workflow/task`. The `workflow` application runs the standard fetch/send loop above and dispatches on the `action` field.
 
 Twelve actions cover workflow CRUD, run management, and observability:
 

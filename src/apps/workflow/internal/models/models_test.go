@@ -69,11 +69,11 @@ func TestApplyInputDefaultsValidatesTypes(t *testing.T) {
 		t.Fatalf("unexpected error: %v", err)
 	}
 
-	// A non-numeric value for a number input is rejected, naming the field.
+	// A non-numeric value for a number input is rejected, naming the field without echoing the value.
 	_, err = ApplyInputDefaults(typed, map[string]string{"num": "notanumber", "flag": "true"})
 	if err == nil || !strings.Contains(err.Error(), `input "num" type is number`) ||
-		!strings.Contains(err.Error(), `notanumber`) {
-		t.Errorf("expected number-type rejection, got %v", err)
+		strings.Contains(err.Error(), `notanumber`) {
+		t.Errorf("expected number-type rejection without raw value, got %v", err)
 	}
 
 	// An invalid boolean is rejected; booleans are the lowercase literals the

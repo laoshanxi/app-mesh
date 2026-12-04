@@ -295,6 +295,11 @@ pub struct DeviceAuthorization {
     pub expires_in: u64,
     #[serde(default = "default_device_interval")]
     pub interval: u64,
+    /// PKCE verifier bound when the flow started with
+    /// [`OAuthClient::request_device_authorization_with_pkce`]; token polls
+    /// present it automatically. Keep this value out of logs.
+    #[serde(default)]
+    code_verifier: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -578,8 +583,7 @@ impl OAuthClient {
             ));
         }
 
-        let code_verifier = random_urlsafe(4);
-        let code_challenge = URL_SAFE_NO_PAD.encode(Sha256::digest(code_verifier.as_bytes()));
+        let (code_verifier, code_challenge) = new_pkce_pair();
         let state = random_urlsafe(2);
         let nonce = random_urlsafe(2);
         let scope = self.user_scope();
@@ -629,14 +633,33 @@ impl OAuthClient {
 
     /// Starts the device-authorization flow, returning user/verification URLs.
     pub async fn request_device_authorization(&self) -> Result<DeviceAuthorization> {
+        self.request_device_authorization_inner(false).await
+    }
+
+    /// Starts the device-authorization flow with PKCE (RFC 7636, S256). The
+    /// authentication service binds the challenge it receives here and rejects
+    /// the token grant unless the polls carry the matching verifier, which this
+    /// client attaches automatically.
+    pub async fn request_device_authorization_with_pkce(&self) -> Result<DeviceAuthorization> {
+        self.request_device_authorization_inner(true).await
+    }
+
+    async fn request_device_authorization_inner(&self, pkce: bool) -> Result<DeviceAuthorization> {
         let endpoint =
             self.metadata.device_authorization_endpoint.as_deref().ok_or_else(|| AppMeshError::UnsupportedFeature {
                 feature: "OAuth device authorization".into(),
                 transport: "authentication service discovery metadata".into(),
             })?;
         let scope = self.user_scope();
-        let response = self.post_form(endpoint, &[("client_id", &self.config.client_id), ("scope", &scope)]).await?;
+        let pkce_pair = pkce.then(new_pkce_pair);
+        let mut form = vec![("client_id", self.config.client_id.as_str()), ("scope", scope.as_str())];
+        if let Some((_, code_challenge)) = &pkce_pair {
+            form.push(("code_challenge", code_challenge.as_str()));
+            form.push(("code_challenge_method", "S256"));
+        }
+        let response = self.post_form(endpoint, &form).await?;
         let mut device: DeviceAuthorization = serde_json::from_value(response)?;
+        device.code_verifier = pkce_pair.map(|(code_verifier, _)| code_verifier);
         let verification_uri = device.verification_uri.as_deref().filter(|uri| !uri.is_empty()).ok_or_else(|| {
             AppMeshError::AuthenticationFailed("The device response did not include a verification_uri".into())
         })?;
@@ -661,11 +684,15 @@ impl OAuthClient {
     /// Polls the token endpoint once during the device flow.
     pub async fn poll_device_token(&self, device: &DeviceAuthorization) -> Result<DevicePoll> {
         let endpoint = self.access_endpoint(&self.metadata.token_endpoint)?;
-        let request = self.http.post(endpoint).form(&[
+        let mut form = vec![
             ("grant_type", DEVICE_CODE_GRANT_TYPE),
             ("device_code", device.device_code.as_str()),
             ("client_id", self.config.client_id.as_str()),
-        ]);
+        ];
+        if let Some(code_verifier) = device.code_verifier.as_deref() {
+            form.push(("code_verifier", code_verifier));
+        }
+        let request = self.http.post(endpoint).form(&form);
         let response = request.send().await?;
         let status = response.status();
         let body = response.bytes().await?;
@@ -1117,6 +1144,13 @@ fn random_urlsafe(uuid_count: usize) -> String {
     (0..uuid_count).map(|_| Uuid::new_v4().simple().to_string()).collect()
 }
 
+/// RFC 7636 S256 pair: a random verifier plus its BASE64URL(SHA256) challenge.
+fn new_pkce_pair() -> (String, String) {
+    let code_verifier = random_urlsafe(4);
+    let code_challenge = URL_SAFE_NO_PAD.encode(Sha256::digest(code_verifier.as_bytes()));
+    (code_verifier, code_challenge)
+}
+
 /// A failed token-endpoint response, classified. `invalid_grant` means the
 /// grant itself is dead (revoked or expired refresh token) and provider state
 /// must be cleared; any other failure is surfaced with the stored tokens kept.
@@ -1270,6 +1304,18 @@ mod tests {
         let trimmed = grant_scopes(&scopes, false);
         assert!(!trimmed.iter().any(|scope| scope == OFFLINE_ACCESS_SCOPE));
         assert_eq!(trimmed.len(), scopes.len() - 1);
+    }
+
+    #[test]
+    fn pkce_pair_is_rfc7636_s256() {
+        // The device and browser flows share this pair: the challenge must be the
+        // S256 transformation of the verifier in base64url without padding.
+        let (code_verifier, code_challenge) = new_pkce_pair();
+        assert_eq!(code_verifier.len(), 128);
+        assert!(code_verifier.chars().all(|character| character.is_ascii_hexdigit()));
+        assert_eq!(code_challenge.len(), 43);
+        assert!(code_challenge.chars().all(|character| character.is_ascii_alphanumeric() || character == '-' || character == '_'));
+        assert_eq!(code_challenge, URL_SAFE_NO_PAD.encode(Sha256::digest(code_verifier.as_bytes())));
     }
 
     #[test]

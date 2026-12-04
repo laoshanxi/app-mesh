@@ -16,7 +16,7 @@ class TestStrictJsonBodies(unittest.TestCase):
     def test_http_body_with_nan_raises(self):
         client = AppMeshClient(ssl_verify=True)
         with self.assertRaises(ValueError):
-            client._request_http("POST", "/appmesh/app/test", body={"health": float("nan")})
+            client._request_http("POST", "/appmesh/apps/test", body={"health": float("nan")})
 
     def test_tcp_wss_body_with_nan_raises(self):
         transport = TransportClientMixin()

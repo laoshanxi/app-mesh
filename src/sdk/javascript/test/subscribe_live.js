@@ -58,31 +58,15 @@ await assertLive('live TCP wait_for_async_run streams stdout', async () => {
   }
 })
 
-// F1: file transfers are rejected while the demuxer owns the read side;
-// a separate client instance (its own connection) transfers fine.
-await assertLive('live TCP file transfer guard', async () => {
+// File transfers use an ephemeral connection while the demuxer owns the primary socket.
+await assertLive('live TCP file transfer while subscribed', async () => {
   const client = liveTCP()
   try {
     await client.subscribe('*', ['START'], () => {})
-
-    let err = null
-    try { await client.downloadFile('/opt/appmesh/bin/appmesh', '/tmp/e2e-js-guarded') } catch (e) { err = e }
-    if (!err || !err.message.includes('not supported')) throw new Error(`download not rejected: ${err}`)
-
-    err = null
-    try { await client.uploadFile('/etc/hosts', '/tmp/e2e-js-upload') } catch (e) { err = e }
-    if (!err || !err.message.includes('not supported')) throw new Error(`upload not rejected: ${err}`)
+    await client.uploadFile('/etc/hosts', '/opt/appmesh/work/share/e2e-js-seed', true)
+    await client.downloadFile('/opt/appmesh/work/share/e2e-js-seed', '/tmp/e2e-js-subscribed')
   } finally {
     client.close()
-  }
-
-  // The remote path must sit in the exchangeable work/share area: the daemon jails transfers there.
-  const plain = liveTCP()
-  try {
-    await plain.uploadFile('/etc/hosts', '/opt/appmesh/work/share/e2e-js-seed', true)
-    await plain.downloadFile('/opt/appmesh/work/share/e2e-js-seed', '/tmp/e2e-js-plain')
-  } finally {
-    plain.close()
   }
 })
 

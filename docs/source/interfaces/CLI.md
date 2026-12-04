@@ -189,6 +189,6 @@ appm metric
 
 `get` and `put` transfer the file content only. Add `--apply-permissions` to apply the remote POSIX permissions and ownership on download, or to send the local permissions and ownership on upload. `put` refuses an existing remote file with `409`; add `--overwrite` to replace it. `rmfile` removes one remote file.
 
-File transfers work only inside the file jail. With the packaged defaults the exchangeable area is `/opt/appmesh/work/share`; every path outside it answers `403 File path is not allowed`. The full jail rules, including how `REST.FileAllowedBaseDir` widens the area, are in [REST API](RESTAPI.md#files-labels-and-configuration).
+File transfers work only inside the file jail. With the packaged defaults the exchangeable area is `/opt/appmesh/work/share` (plus the reserved `work/workspaces`); every path outside it answers `403 File path is not allowed`. The full jail rules, including how `REST.FileAllowedBaseDir` widens the area, are in [REST API](RESTAPI.md#files-labels-and-configuration).
 
 See [Deployment](../deploy/Install.md) for installation procedures. See [Security](../security/Security.md) for the security model. See [SDK Behavioral Contract](SDKContract.md) for SDK behavior.

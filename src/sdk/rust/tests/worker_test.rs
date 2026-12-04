@@ -13,7 +13,7 @@ mod tests {
         std::env::set_var("APP_MESH_APPLICATION_NAME", "test-app");
 
         server
-            .mock("GET", "/appmesh/app/test-app/task")
+            .mock("GET", "/appmesh/apps/test-app/task")
             .match_header("X-AppMesh-Process-Key", "abc")
             .with_status(200)
             .with_body("payload")
@@ -35,7 +35,7 @@ mod tests {
         std::env::set_var("APP_MESH_APPLICATION_NAME", "test-app");
 
         server
-            .mock("PUT", "/appmesh/app/test-app/task")
+            .mock("PUT", "/appmesh/apps/test-app/task")
             .match_header("X-AppMesh-Process-Key", "abc")
             .with_status(500)
             .with_body("server error")

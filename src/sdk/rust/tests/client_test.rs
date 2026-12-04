@@ -72,7 +72,7 @@ mod tests {
 
         let mut server = Server::new_async().await;
         let mock = server
-            .mock("POST", "/appmesh/config")
+            .mock("PUT", "/appmesh/config")
             .match_header("x-request-key", "ak-e2e")
             .match_header("x-timestamp", mockito::Matcher::Regex(r"^\d+$".into()))
             .match_header("x-nonce", mockito::Matcher::Regex(r"^[0-9a-f]{32}$".into()))
@@ -99,7 +99,7 @@ mod tests {
     async fn test_unsigned_client_sends_no_signature_headers() {
         let mut server = Server::new_async().await;
         let mock = server
-            .mock("GET", "/appmesh/applications")
+            .mock("GET", "/appmesh/apps")
             .match_header("x-signature", mockito::Matcher::Missing)
             .match_header("x-request-key", mockito::Matcher::Missing)
             .with_status(200)
@@ -120,14 +120,14 @@ mod tests {
         // the request is re-sent once with the fresh token.
         let mut server = Server::new_async().await;
         let rejected = server
-            .mock("POST", "/appmesh/config")
+            .mock("PUT", "/appmesh/config")
             .match_header("authorization", "Bearer old-token")
             .with_status(401)
             .expect(1)
             .create_async()
             .await;
         let accepted = server
-            .mock("POST", "/appmesh/config")
+            .mock("PUT", "/appmesh/config")
             .match_header("authorization", "Bearer new-token")
             .with_status(200)
             .with_body("{}")
@@ -150,7 +150,7 @@ mod tests {
         // unchanged and the request is not replayed.
         let mut server = Server::new_async().await;
         let rejected =
-            server.mock("POST", "/appmesh/config").with_status(401).with_body("unauthorized").expect(1).create_async().await;
+            server.mock("PUT", "/appmesh/config").with_status(401).with_body("unauthorized").expect(1).create_async().await;
 
         let client = create_test_client(&server);
         client.set_token_provider(Some(Arc::new(StaticAccessTokenProvider::new("static-token").unwrap())));
@@ -199,14 +199,14 @@ mod tests {
             .await;
 
         let rejected_old = server
-            .mock("POST", "/appmesh/config")
+            .mock("PUT", "/appmesh/config")
             .match_header("authorization", "Bearer old-token")
             .with_status(401)
             .expect(1)
             .create_async()
             .await;
         let accepted_first = server
-            .mock("POST", "/appmesh/config")
+            .mock("PUT", "/appmesh/config")
             .match_header("authorization", "Bearer new-token")
             .match_body(Matcher::Json(json!({ "k": "v1" })))
             .with_status(200)
@@ -215,7 +215,7 @@ mod tests {
             .create_async()
             .await;
         let rejected_rotated = server
-            .mock("POST", "/appmesh/config")
+            .mock("PUT", "/appmesh/config")
             .match_header("authorization", "Bearer new-token")
             .match_body(Matcher::Json(json!({ "k": "v2" })))
             .with_status(401)
@@ -223,7 +223,7 @@ mod tests {
             .create_async()
             .await;
         let accepted_second = server
-            .mock("POST", "/appmesh/config")
+            .mock("PUT", "/appmesh/config")
             .match_header("authorization", "Bearer newer-token")
             .match_body(Matcher::Json(json!({ "k": "v2" })))
             .with_status(200)
@@ -270,7 +270,7 @@ mod tests {
         let mut server = Server::new_async().await;
 
         server
-            .mock("GET", "/appmesh/applications")
+            .mock("GET", "/appmesh/apps")
             .with_status(200)
             .with_body(r#"[{"name":"app1","command":"ping"},{"name":"app2","command":"curl"}]"#)
             .create_async()
@@ -293,7 +293,7 @@ mod tests {
             "command": "echo 'test'"
         });
 
-        server.mock("PUT", "/appmesh/app/test-app").with_status(200).with_body(app_json.to_string()).create_async().await;
+        server.mock("PUT", "/appmesh/apps/test-app").with_status(200).with_body(app_json.to_string()).create_async().await;
 
         let client = create_test_client(&server);
 
@@ -306,7 +306,7 @@ mod tests {
         let mut server = Server::new_async().await;
 
         server
-            .mock("PUT", "/appmesh/app/test-app")
+            .mock("PUT", "/appmesh/apps/test-app")
             .with_status(200)
             .with_body(r#"{"name":"test-app","command":"echo 'test'","shell":true}"#)
             .create_async()
@@ -325,7 +325,7 @@ mod tests {
 
         // Use Matcher::Any for query since the method adds query params
         server
-            .mock("GET", "/appmesh/app/test-app/output")
+            .mock("GET", "/appmesh/apps/test-app/output")
             .match_query(Matcher::Any)
             .with_status(200)
             .with_header("X-Output-Position", "100")
@@ -348,7 +348,7 @@ mod tests {
 
         // A long-poll timeout carries no headers: no new output, process alive.
         server
-            .mock("GET", "/appmesh/app/test-app/output")
+            .mock("GET", "/appmesh/apps/test-app/output")
             .match_query(Matcher::Any)
             .with_status(200)
             .with_body("")
@@ -367,7 +367,7 @@ mod tests {
         let mut server = Server::new_async().await;
 
         server
-            .mock("GET", "/appmesh/app/test-app/output")
+            .mock("GET", "/appmesh/apps/test-app/output")
             .match_query(Matcher::Any)
             .with_status(200)
             .with_header("X-Exit-Code", "not-a-number")
@@ -386,7 +386,7 @@ mod tests {
         let mut server = Server::new_async().await;
 
         server
-            .mock("GET", "/appmesh/app/test-app/output")
+            .mock("GET", "/appmesh/apps/test-app/output")
             .match_query(Matcher::Any)
             .with_status(200)
             .with_header("X-Output-Position", "bogus")
@@ -402,9 +402,10 @@ mod tests {
     async fn test_run_app_sync() {
         let mut server = Server::new_async().await;
 
+        // The blocking variant of the merged run route is selected by sync=1.
         server
-            .mock("POST", "/appmesh/app/syncrun")
-            .match_query(Matcher::Any)
+            .mock("POST", "/appmesh/apps/run")
+            .match_query(Matcher::UrlEncoded("sync".into(), "1".into()))
             .with_status(200)
             .with_header("X-Exit-Code", "0")
             .with_body("execution successful")
@@ -425,7 +426,7 @@ mod tests {
         let mut server = Server::new_async().await;
 
         server
-            .mock("POST", "/appmesh/app/syncrun")
+            .mock("POST", "/appmesh/apps/run")
             .match_query(Matcher::Any)
             .with_status(200)
             .with_header("X-Exit-Code", "0")
@@ -445,7 +446,7 @@ mod tests {
         let mut server = Server::new_async().await;
 
         server
-            .mock("POST", "/appmesh/app/syncrun")
+            .mock("POST", "/appmesh/apps/run")
             .match_query(Matcher::Any)
             .with_status(200)
             .with_header("X-Exit-Code", "NaN")
@@ -466,7 +467,7 @@ mod tests {
         let mut server = Server::new_async().await;
 
         server
-            .mock("POST", "/appmesh/app/run")
+            .mock("POST", "/appmesh/apps/run")
             .match_query(Matcher::Any)
             .with_status(200)
             .with_body(r#"{"name":"waitapp","process_uuid":"uid-1"}"#)
@@ -474,7 +475,7 @@ mod tests {
             .await;
         // Poll 1 (no stdout_position in the query yet): deliver output and a cursor.
         server
-            .mock("GET", "/appmesh/app/waitapp/output")
+            .mock("GET", "/appmesh/apps/waitapp/output")
             .match_query(Matcher::Any)
             .expect(1)
             .with_status(200)
@@ -485,7 +486,7 @@ mod tests {
         // Poll 2 (stdout_position=5): long-poll timeout, no headers. The cursor
         // must stay at 5 — resetting to 0 would re-deliver output from byte 0.
         server
-            .mock("GET", "/appmesh/app/waitapp/output")
+            .mock("GET", "/appmesh/apps/waitapp/output")
             .match_query(Matcher::UrlEncoded("stdout_position".into(), "5".into()))
             .expect(1)
             .with_status(200)
@@ -494,7 +495,7 @@ mod tests {
             .await;
         // Poll 3 must still ask from stdout_position=5 to reach the exit code.
         server
-            .mock("GET", "/appmesh/app/waitapp/output")
+            .mock("GET", "/appmesh/apps/waitapp/output")
             .match_query(Matcher::UrlEncoded("stdout_position".into(), "5".into()))
             .expect(1)
             .with_status(200)
@@ -502,7 +503,7 @@ mod tests {
             .with_body("")
             .create_async()
             .await;
-        server.mock("DELETE", "/appmesh/app/waitapp").with_status(200).create_async().await;
+        server.mock("DELETE", "/appmesh/apps/waitapp").with_status(200).create_async().await;
 
         let client = create_test_client(&server);
         let run =
@@ -519,13 +520,13 @@ mod tests {
         let mut server = Server::new_async().await;
 
         server
-            .mock("PUT", "/appmesh/label/env")
+            .mock("PUT", "/appmesh/labels/env")
             .match_query(Matcher::UrlEncoded("value".into(), "prod".into()))
             .with_status(200)
             .create_async()
             .await;
         server.mock("GET", "/appmesh/labels").with_status(200).with_body(r#"{"env": "prod"}"#).create_async().await;
-        server.mock("DELETE", "/appmesh/label/env").with_status(200).create_async().await;
+        server.mock("DELETE", "/appmesh/labels/env").with_status(200).create_async().await;
 
         let client = create_test_client(&server);
 
@@ -571,7 +572,7 @@ mod tests {
         upload_src.flush().unwrap();
 
         let mock = server
-            .mock("POST", "/appmesh/file/upload")
+            .mock("POST", "/appmesh/files")
             .match_header("x-file-path", "/tmp/upload_wire.txt")
             .match_body(Matcher::Exact("AppMesh raw upload unit test\n".to_string()))
             .with_status(201)
@@ -602,7 +603,7 @@ mod tests {
         upload_src.flush().unwrap();
 
         let overwrite_mock = server
-            .mock("POST", "/appmesh/file/upload")
+            .mock("POST", "/appmesh/files")
             .match_header("x-file-path", "/tmp/upload_overwrite.txt")
             .match_header("x-file-overwrite", "true")
             .with_status(201)
@@ -618,7 +619,7 @@ mod tests {
 
         // The default upload must not carry the header.
         let plain_mock = server
-            .mock("POST", "/appmesh/file/upload")
+            .mock("POST", "/appmesh/files")
             .match_header("x-file-path", "/tmp/upload_overwrite.txt")
             .match_header("x-file-overwrite", Matcher::Missing)
             .with_status(201)
@@ -650,7 +651,7 @@ mod tests {
         let expected_host = "127.0.0.1";
 
         let run_mock = server
-            .mock("POST", "/appmesh/app/run")
+            .mock("POST", "/appmesh/apps/run")
             .match_query(Matcher::Any)
             .match_header("x-target-host", expected_host)
             .with_status(200)
@@ -660,7 +661,7 @@ mod tests {
         // The wait's poll must still carry the snapshot even after the client
         // clears forward_to.
         let output_mock = server
-            .mock("GET", "/appmesh/app/fwd-app/output")
+            .mock("GET", "/appmesh/apps/fwd-app/output")
             .match_query(Matcher::Any)
             .match_header("x-target-host", expected_host)
             .with_status(200)
@@ -668,7 +669,7 @@ mod tests {
             .with_body("")
             .create_async()
             .await;
-        let delete_mock = server.mock("DELETE", "/appmesh/app/fwd-app").with_status(200).create_async().await;
+        let delete_mock = server.mock("DELETE", "/appmesh/apps/fwd-app").with_status(200).create_async().await;
 
         client.set_forward_to(Some("127.0.0.1".to_string()));
         let app = Application::builder("fwd-app").command("true").build();

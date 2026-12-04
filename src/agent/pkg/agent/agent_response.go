@@ -6,10 +6,13 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"path"
+	"strings"
 	"syscall"
+	"time"
 
 	"github.com/laoshanxi/app-mesh/src/agent/pkg/config"
 	"github.com/laoshanxi/app-mesh/src/agent/pkg/utils"
@@ -147,7 +150,8 @@ func (r *Response) writeToHTTPResponse(w http.ResponseWriter, req *http.Request)
 	}
 
 	// Only an OK answer carries a file; error replies proxy like any REST reply.
-	if r.HTTPStatus == http.StatusOK && (r.RequestURI == RestPathDownload || r.RequestURI == RestPathUpload) {
+	// Download and upload share the unified /appmesh/files endpoint.
+	if r.HTTPStatus == http.StatusOK && r.RequestURI == RestPathDownload {
 		if err := HandleRESTFile(w, req, r); err != nil {
 			// Client mistakes (bad destination path) are not server failures; a
 			// permission denial stays a plain I/O error (500), matching the daemon.
@@ -171,6 +175,13 @@ func (r *Response) writeToHTTPResponse(w http.ResponseWriter, req *http.Request)
 		}
 		logger.Debugf("File REST call finished %s", r.UUID)
 	} else {
+		// A rejected upload drains its request body so the client can reuse the
+		// connection; the unified /appmesh/files endpoint uploads only via POST.
+		if r.HTTPStatus != http.StatusOK && req != nil && req.Method == http.MethodPost &&
+			(r.RequestURI == RestPathUpload || (req.URL != nil && req.URL.Path == RestPathUpload)) {
+			drainRejectedUploadBody(w, req, r.HTTPStatus)
+		}
+
 		// Set content type
 		if len(r.BodyMsgType) > 0 {
 			w.Header().Set("Content-Type", r.BodyMsgType)
@@ -187,4 +198,28 @@ func (r *Response) writeToHTTPResponse(w http.ResponseWriter, req *http.Request)
 		logger.Debugf("REST call finished %s", r.UUID)
 	}
 	return nil
+}
+
+const (
+	maxDrainUploadBytes = 16 << 20
+	drainUploadDeadline = 2 * time.Second
+)
+
+func drainRejectedUploadBody(w http.ResponseWriter, req *http.Request, status int) {
+	if req == nil || req.Body == nil || status == http.StatusUnauthorized {
+		return
+	}
+	for _, v := range req.Header.Values("Expect") {
+		if strings.EqualFold(strings.TrimSpace(v), "100-continue") {
+			return
+		}
+	}
+	if req.ContentLength <= 0 || req.ContentLength > maxDrainUploadBytes {
+		return
+	}
+	rc := http.NewResponseController(w)
+	if err := rc.SetReadDeadline(time.Now().Add(drainUploadDeadline)); err == nil {
+		defer func() { _ = rc.SetReadDeadline(time.Time{}) }()
+	}
+	_, _ = io.Copy(io.Discard, io.LimitReader(req.Body, maxDrainUploadBytes))
 }

@@ -5,6 +5,7 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
+import java.nio.charset.StandardCharsets;
 import java.util.TreeMap;
 
 /**
@@ -51,7 +52,10 @@ class TransportHttpURLConnection extends HttpURLConnection {
     @Override
     public InputStream getInputStream() throws IOException {
         if (getResponseCode() >= 400) {
-            throw new IOException("HTTP error " + getResponseCode());
+            String body = new String(content, StandardCharsets.UTF_8);
+            throw new IOException(body.isEmpty()
+                    ? "HTTP error " + getResponseCode()
+                    : "HTTP error " + getResponseCode() + ": " + body);
         }
         return new ByteArrayInputStream(content);
     }

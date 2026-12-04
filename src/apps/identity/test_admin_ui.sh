@@ -71,7 +71,7 @@ fi
 
 echo "== the dexuser system App cannot be enabled through the REST API =="
 CODE=$(curl --silent --output /dev/null --write-out '%{http_code}' --insecure \
-    --request POST "${REST_ENTRY}/appmesh/app/dexuser/enable" \
+    --request POST "${REST_ENTRY}/appmesh/apps/dexuser/enable" \
     --header "Authorization: Bearer ${APPMESH_BEARER_TOKEN:-}")
 [ "${CODE}" = "403" ] || { echo "FAIL: enable returned ${CODE}, want 403"; exit 1; }
 

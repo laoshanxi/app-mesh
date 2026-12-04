@@ -26,12 +26,12 @@ Each host runs its own App Mesh with its own built-in authentication, so a Job s
 | Static bearer | `APPMESH_BEARER_TOKEN` environment variable | 15 minutes — short jobs only |
 | Node-local credentials (recommended) | A `hostPath`-mounted password file; the agent container exchanges it for a token at startup and re-authenticates on expiry; the host-side cleanup monitor re-authenticates the same way | Unattended, any container lifetime |
 
-One-time setup on each node — create a least-privilege role, then a dedicated user bound to it. The agent runs applications through `POST /appmesh/app/run`, which needs `app-run-async` — not `app-reg`. Without the second argument, `add-user` binds the read-only `appmesh-viewer` role and every run fails with 403:
+One-time setup on each node — create a least-privilege role, then a dedicated user bound to it. The agent runs applications through `POST /appmesh/apps/run`, which needs `app-run-async` — not `app-reg`. Without the second argument, `add-user` binds the read-only `appmesh-viewer` role and every run fails with 403:
 
 ```shell
 # Requires an administrator token; see Authentication, "Password grant".
 export APPMESH_BEARER_TOKEN=$(echo 'admin-password' | sudo /opt/appmesh/script/appmesh-auth.sh user-token)
-curl -k -X POST https://127.0.0.1:6060/appmesh/role/appmesh-agent \
+curl -k -X PUT https://127.0.0.1:6060/appmesh/roles/appmesh-agent \
   -H "Authorization: Bearer $APPMESH_BEARER_TOKEN" \
   -H "Content-Type: application/json" \
   -d '["app-run-async", "app-output-view", "app-delete", "app-view"]'

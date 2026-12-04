@@ -117,7 +117,7 @@ func TestRunAppSyncUntruncatedPathUnchanged(t *testing.T) {
 		assert.True(t, ok)
 		assert.Equal(t, 3, exit)
 		assert.Equal(t, body, out)
-		assert.Equal(t, []string{"POST /appmesh/app/syncrun"}, client.req.(*scriptedRequester).paths())
+		assert.Equal(t, []string{"POST /appmesh/apps/run"}, client.req.(*scriptedRequester).paths())
 
 		// A named run that is not truncated (or an old daemon) is not paged either.
 		client = &AppMeshClient{req: &scriptedRequester{responses: []scriptedResponse{{status: http.StatusOK,
@@ -126,7 +126,7 @@ func TestRunAppSyncUntruncatedPathUnchanged(t *testing.T) {
 		_, out, err = client.RunAppSync(Application{Name: "app1"}, 10, 20)
 		require.NoError(t, err)
 		assert.Equal(t, body, out)
-		assert.Equal(t, []string{"POST /appmesh/app/syncrun"}, client.req.(*scriptedRequester).paths())
+		assert.Equal(t, []string{"POST /appmesh/apps/run"}, client.req.(*scriptedRequester).paths())
 	}
 
 	// A failing run keeps returning the API error with the first page as message.
@@ -136,6 +136,28 @@ func TestRunAppSyncUntruncatedPathUnchanged(t *testing.T) {
 	require.ErrorAs(t, err, &apiErr)
 	assert.Equal(t, http.StatusInternalServerError, apiErr.StatusCode)
 	assert.Equal(t, "sync run failed with status 500: boom", err.Error())
+}
+
+func TestRunAppSyncUntruncatedEnforcesMaxOutputBytes(t *testing.T) {
+	// "é" is 2 UTF-8 bytes; ceiling counts bytes, not runes.
+	body := []byte("café")
+	require.Len(t, body, 5)
+
+	client := &AppMeshClient{req: &scriptedRequester{responses: []scriptedResponse{{status: http.StatusOK,
+		body: body, header: http.Header{"X-Exit-Code": []string{"0"}}}}}}
+	_, out, err := client.RunAppSyncWithContext(context.Background(), Application{Name: "app1"}, 10, 20,
+		SyncRunOptions{MaxOutputBytes: 4})
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "exceeds MaxOutputBytes=4 (5 bytes)")
+	assert.Empty(t, out)
+
+	client = &AppMeshClient{req: &scriptedRequester{responses: []scriptedResponse{{status: http.StatusOK,
+		body: body, header: http.Header{"X-Exit-Code": []string{"0"}}}}}}
+	exit, out, err := client.RunAppSyncWithContext(context.Background(), Application{Name: "app1"}, 10, 20,
+		SyncRunOptions{MaxOutputBytes: 5})
+	require.NoError(t, err)
+	assert.Equal(t, 0, exit)
+	assert.Equal(t, "café", out)
 }
 
 // A full first page is followed from X-Output-Position; every full page leads
@@ -165,15 +187,17 @@ func TestRunAppSyncTruncatedJoinsPagesAndAdvancesPosition(t *testing.T) {
 
 	require.Len(t, req.sent, 4)
 	assert.Equal(t, "POST", req.sent[0].method)
+	assert.Equal(t, "/appmesh/apps/run", req.sent[0].path)
 	assert.Equal(t, []string{"10"}, req.sent[0].queries["timeout"])
 	assert.Equal(t, []string{"20"}, req.sent[0].queries["lifecycle"])
+	assert.Equal(t, []string{"1"}, req.sent[0].queries["sync"], "the blocking run must request sync mode")
 	for i, want := range []string{strconv.Itoa(syncRunOutputPageBytes), strconv.Itoa(2 * syncRunOutputPageBytes)} {
 		assert.Equal(t, "GET", req.sent[i+1].method)
-		assert.Equal(t, "/appmesh/app/run-abc/output", req.sent[i+1].path)
+		assert.Equal(t, "/appmesh/apps/run-abc/output", req.sent[i+1].path)
 		assert.Equal(t, []string{want}, req.sent[i+1].queries["stdout_position"], "page %d", i)
 	}
 	assert.Equal(t, "DELETE", req.sent[3].method)
-	assert.Equal(t, "/appmesh/app/run-abc", req.sent[3].path)
+	assert.Equal(t, "/appmesh/apps/run-abc", req.sent[3].path)
 }
 
 // Exactly one page: the follow-up read returns an empty page and the run is removed.
@@ -194,8 +218,8 @@ func TestRunAppSyncTruncatedExactlyOnePage(t *testing.T) {
 	_, out, err := client.RunAppSync(Application{Name: "app1"}, 10, 20)
 	require.NoError(t, err)
 	assert.Equal(t, string(page), out)
-	assert.Equal(t, []string{"POST /appmesh/app/syncrun", "GET /appmesh/app/run-abc/output",
-		"DELETE /appmesh/app/run-abc"}, req.paths())
+	assert.Equal(t, []string{"POST /appmesh/apps/run", "GET /appmesh/apps/run-abc/output",
+		"DELETE /appmesh/apps/run-abc"}, req.paths())
 }
 
 // A multi-byte character split across a page boundary survives: the pages are
@@ -253,7 +277,7 @@ func TestRunAppSyncMaxOutputBytesExceededKeepsRun(t *testing.T) {
 	assert.Equal(t, 0, exit)
 	assert.Empty(t, out)
 	// Stops right after the page that crossed the ceiling; no delete.
-	assert.Equal(t, []string{"POST /appmesh/app/syncrun", "GET /appmesh/app/run-abc/output"}, req.paths())
+	assert.Equal(t, []string{"POST /appmesh/apps/run", "GET /appmesh/apps/run-abc/output"}, req.paths())
 
 	// The ceiling is inclusive: exactly MaxOutputBytes of output is accepted.
 	page2 := repeat('c', 10)
@@ -290,7 +314,7 @@ func TestRunAppSyncMaxOutputBytesCeilingShapes(t *testing.T) {
 	assert.Contains(t, err.Error(), fmt.Sprintf("exceeds MaxOutputBytes=%d", syncRunOutputPageBytes-1))
 	assert.Contains(t, err.Error(), "application 'run-abc' for 600 seconds")
 	assert.Empty(t, out)
-	assert.Equal(t, []string{"POST /appmesh/app/syncrun"}, req.paths())
+	assert.Equal(t, []string{"POST /appmesh/apps/run"}, req.paths())
 
 	// (2) 1.4 pages over: one read, error, no delete.
 	for _, tail := range []int{10, 1200000} {
@@ -301,7 +325,7 @@ func TestRunAppSyncMaxOutputBytesCeilingShapes(t *testing.T) {
 		require.Error(t, err, "tail %d", tail)
 		assert.Contains(t, err.Error(), "exceeds MaxOutputBytes=")
 		assert.Empty(t, out)
-		assert.Equal(t, []string{"POST /appmesh/app/syncrun", "GET /appmesh/app/run-abc/output"}, req.paths())
+		assert.Equal(t, []string{"POST /appmesh/apps/run", "GET /appmesh/apps/run-abc/output"}, req.paths())
 	}
 
 	// (3) A short final page crosses the ceiling.
@@ -311,7 +335,7 @@ func TestRunAppSyncMaxOutputBytesCeilingShapes(t *testing.T) {
 		SyncRunOptions{MaxOutputBytes: syncRunOutputPageBytes + 10})
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), fmt.Sprintf("exceeds MaxOutputBytes=%d", syncRunOutputPageBytes+10))
-	assert.Equal(t, []string{"POST /appmesh/app/syncrun", "GET /appmesh/app/run-abc/output"}, req.paths())
+	assert.Equal(t, []string{"POST /appmesh/apps/run", "GET /appmesh/apps/run-abc/output"}, req.paths())
 
 	// (4) Exactly at the ceiling is returned, on a short final page and on a full one.
 	req = truncatedRunScript(full, page(100), http.StatusOK)
@@ -320,8 +344,8 @@ func TestRunAppSyncMaxOutputBytesCeilingShapes(t *testing.T) {
 		SyncRunOptions{MaxOutputBytes: syncRunOutputPageBytes + 100})
 	require.NoError(t, err)
 	assert.Equal(t, string(full)+string(page(100)), out)
-	assert.Equal(t, []string{"POST /appmesh/app/syncrun", "GET /appmesh/app/run-abc/output",
-		"DELETE /appmesh/app/run-abc"}, req.paths())
+	assert.Equal(t, []string{"POST /appmesh/apps/run", "GET /appmesh/apps/run-abc/output",
+		"DELETE /appmesh/apps/run-abc"}, req.paths())
 
 	req = truncatedRunScript(full, full, http.StatusOK)
 	req.responses = append(req.responses[:2], scriptedResponse{status: http.StatusOK, body: nil},
@@ -367,7 +391,7 @@ func TestRunAppSyncTruncatedPageFailureKeepsRun(t *testing.T) {
 	var apiErr *APIError
 	require.ErrorAs(t, err, &apiErr)
 	assert.Equal(t, http.StatusNotFound, apiErr.StatusCode)
-	assert.Equal(t, []string{"POST /appmesh/app/syncrun", "GET /appmesh/app/run-abc/output"}, req.paths())
+	assert.Equal(t, []string{"POST /appmesh/apps/run", "GET /appmesh/apps/run-abc/output"}, req.paths())
 
 	// A truncated reply without a usable position cannot be continued.
 	req = &scriptedRequester{responses: []scriptedResponse{
@@ -390,7 +414,7 @@ func TestRunAppSyncTruncatedPageFailureKeepsRun(t *testing.T) {
 	_, _, err = client.RunAppSyncWithContext(ctx, Application{Name: "app1"}, 10, 20, SyncRunOptions{})
 	require.Error(t, err)
 	assert.True(t, errors.Is(err, context.Canceled))
-	assert.Equal(t, []string{"POST /appmesh/app/syncrun", "GET /appmesh/app/run-abc/output"}, req.paths())
+	assert.Equal(t, []string{"POST /appmesh/apps/run", "GET /appmesh/apps/run-abc/output"}, req.paths())
 }
 
 // The real HTTP transport carries the truncation headers through to the shared layer.
@@ -427,6 +451,6 @@ func TestRunAppSyncTruncatedOverHTTPTransport(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, string(page)+"tail", out)
 	require.Len(t, calls, 3)
-	assert.Equal(t, fmt.Sprintf("GET /appmesh/app/run-abc/output?stdout_position=%d", len(page)), calls[1])
-	assert.Equal(t, "DELETE /appmesh/app/run-abc", calls[2])
+	assert.Equal(t, fmt.Sprintf("GET /appmesh/apps/run-abc/output?stdout_position=%d", len(page)), calls[1])
+	assert.Equal(t, "DELETE /appmesh/apps/run-abc", calls[2])
 }

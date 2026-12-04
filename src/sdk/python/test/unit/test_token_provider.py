@@ -257,9 +257,6 @@ class TokenProviderTests(unittest.TestCase):
         self.assertFalse(oauth.revoke())
         self.assertIsNone(engine.token_provider)
 
-if __name__ == "__main__":
-    unittest.main()
-
 
 class PlainHttpIssuerPolicy(unittest.TestCase):
     """Plain-HTTP issuers stay fail-closed unless the caller opts in."""
@@ -272,6 +269,23 @@ class PlainHttpIssuerPolicy(unittest.TestCase):
             OAuthClient._normalize_base_url(url, "access_url")
         self.assertEqual(OAuthClient._normalize_base_url(url, "issuer", True), url)
         self.assertEqual(OAuthClient._normalize_base_url(url, "access_url", True), url)
+
+    def test_from_appmesh_forwards_allow_plain_http(self):
+        issuer = "http://appmesh_master:6065/dex"
+        engine = AppMeshClient(ssl_verify=True)
+        config = {"issuer": issuer, "public_client_id": "appmesh-cli"}
+
+        class _PlainOAuthSession(_OAuthSession):
+            ISSUER = issuer
+
+        with patch("appmesh.oauth.requests.Session", return_value=_PlainOAuthSession()), patch.object(
+            engine, "get_auth_config", return_value=config
+        ):
+            with self.assertRaisesRegex(ValueError, "must use HTTPS"):
+                OAuthClient.from_appmesh(engine)
+            oauth = OAuthClient.from_appmesh(engine, allow_plain_http=True)
+        self.assertEqual(oauth.issuer, issuer)
+        self.assertEqual(oauth.access_url, issuer)
 
 
 class FromTokenSetTests(unittest.TestCase):
@@ -399,3 +413,19 @@ class FromTokenSetTests(unittest.TestCase):
             with patch("appmesh.oauth.requests.Session", return_value=session):
                 oauth = OAuthClient.from_token_set(token_url=url, access_token="access-1", refresh_token="refresh-1")
             self.assertTrue(oauth.can_refresh)
+
+    def test_from_token_set_allow_plain_http(self):
+        url = "http://auth.example:6060/auth/token"
+        session = _TokenOnlySession()
+        with patch("appmesh.oauth.requests.Session", return_value=session):
+            oauth = OAuthClient.from_token_set(
+                token_url=url,
+                access_token="access-1",
+                refresh_token="refresh-1",
+                allow_plain_http=True,
+            )
+        self.assertTrue(oauth.can_refresh)
+
+
+if __name__ == "__main__":
+    unittest.main()

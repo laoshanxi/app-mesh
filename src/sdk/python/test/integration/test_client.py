@@ -104,12 +104,15 @@ class TestHTTP(ProtocolTestMixin, AppOutputMixin, PrincipalManagementMixin, Task
             self.assertEqual(original_verify, restored["REST"]["SSL"]["VerifyServer"])
 
     def test_17_forward_to(self):
-        """HTTP-specific: forward_to header."""
+        """HTTP-specific: forward_to header is enforced (loopback rejected by SSRF guard)."""
         config.attach_test_bearer(self.client)
         self.client.forward_to = "127.0.0.1"
-        apps = self.client.list_apps()
-        self.assertGreater(len(apps), 0)
-        self.client.forward_to = None
+        try:
+            with self.assertRaises(AppMeshRequestError) as ctx:
+                self.client.list_apps()
+            self.assertEqual(400, ctx.exception.status_code)
+        finally:
+            self.client.forward_to = None
 
 
 class TestTCP(
@@ -398,9 +401,9 @@ class TestUnauthenticatedSurface(TestCase):
         ("GET", "/appmesh/metrics"),
         ("GET", "/metrics"),
         ("GET", "/no-such-route"),
-        ("GET", "/appmesh/applications"),
-        ("OPTIONS", "/appmesh/applications"),
-        ("FOO", "/appmesh/applications"),
+        ("GET", "/appmesh/apps"),
+        ("OPTIONS", "/appmesh/apps"),
+        ("FOO", "/appmesh/apps"),
     )
 
     def setUp(self):

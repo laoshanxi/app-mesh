@@ -4,16 +4,17 @@ This document specifies the two execution models that send work to a node on dem
 
 ## 1. One-shot runs
 
-`POST /appmesh/app/run` starts a command asynchronously; `POST /appmesh/app/syncrun` waits for it. Both create a `OneShot` application (see [Application Management](AppManagement.md)):
+`POST /appmesh/apps/run` starts a command. Without the query `sync=1` the call returns `process_uuid` at once; with `sync=1` it blocks until the process exits and returns the exit code and the output. Both modes create a `OneShot` application (see [Application Management](AppManagement.md)):
 
 - an anonymous run takes the command from the request body;
 - a run naming a registered application uses a temporary copy of that definition (a managed application's normal launches stay with the scheduler);
-- the async reply carries `process_uuid`; follow the run with the output API or events;
+- the default reply carries `process_uuid`; follow the run with the output API or events;
+- the `sync=1` reply carries the exit code and the output;
 - on-demand Docker runs start the container, stream its output, and report the container exit code; the image must exist locally — an on-demand run never pulls (register the application to pull first).
 
 ### 1.1 Sync output paging
 
-`syncrun` returns at most 5 MiB of output in one response. When more output may follow:
+A blocking run (`sync=1`) returns at most 5 MiB of output in one response. When more output may follow:
 
 | Header | Meaning |
 | --- | --- |
@@ -21,11 +22,11 @@ This document specifies the two execution models that send work to a node on dem
 | `X-Output-Position` | The position that follows the returned output |
 | `X-App-Name` | The run's application name |
 
-Read the rest with `GET /appmesh/app/{X-App-Name}/output?stdout_position={X-Output-Position}` and repeat until a response is shorter than 5 MiB. A multi-page run stays registered for 10 minutes after the reply; delete it or let retention remove it. A run whose output fits one page is removed when the reply is sent.
+Read the rest with `GET /appmesh/apps/{X-App-Name}/output?stdout_position={X-Output-Position}` and repeat until a response is shorter than 5 MiB. A multi-page run stays registered for 10 minutes after the reply; delete it or let retention remove it. A run whose output fits one page is removed when the reply is sent.
 
 ### 1.2 Client disconnect
 
-`syncrun` stops the on-demand run when the waiting client disconnects. This cleanup needs a direct connection to the REST listener: the agent port and the CLI/WebSocket transports multiplex requests over one connection, so the engine cannot observe the disconnect there and the run continues until it finishes or times out.
+A blocking run stops the on-demand run when the waiting client disconnects. This cleanup needs a direct connection to the REST listener: the agent port and the CLI/WebSocket transports multiplex requests over one connection, so the engine cannot observe the disconnect there and the run continues until it finishes or times out.
 
 ## 2. Task RPC
 
