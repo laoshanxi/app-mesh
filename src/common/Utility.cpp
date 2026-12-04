@@ -430,6 +430,11 @@ Utility::JailUnlinkStatus Utility::unlinkFileWithinJail(const std::string &fileP
 	// Walk every parent component relative to the pinned dirfd (the walk may traverse legitimate symlinks), but the
 	// final pinned directory is reflected and re-validated below, so a middle swap outside the jail is rejected first.
 	int dirFd = ::open("/", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+	if (dirFd < 0)
+	{
+		LOG_ERR << fname << "Failed to open root directory: " << last_error_msg();
+		return JailUnlinkStatus::Failed;
+	}
 	for (const auto &component : target.parent_path())
 	{
 		if (component == "/" || component.empty())

@@ -14,7 +14,7 @@ SseStream::SseStream(void *wsi, uint64_t reqId, uint64_t sessionId, std::string 
 SseStream::~SseStream()
 {
 	// Teardown must never let an exception escape the implicitly noexcept
-	// destructor: canceling the heartbeat posts into the timer io thread.
+	// destructor: the transport close and registry erase may allocate.
 	try
 	{
 		{
