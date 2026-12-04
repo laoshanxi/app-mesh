@@ -898,14 +898,20 @@ class AppMeshClient {
     return this._client(config);
   }
 
-  /** Return Engine's public OAuth/OIDC configuration. */
-  async getAuthConfig() {
-    return (await this._request("get", "/appmesh/auth/config")).data;
+  /**
+   * Return Engine's public OAuth/OIDC configuration.
+   * @param {Object} [options] - Request options forwarded to the transport (e.g. { config: { timeout } })
+   */
+  async getAuthConfig(options = {}) {
+    return (await this._request("get", "/appmesh/auth/config", null, options)).data;
   }
 
-  /** Return the verified principal represented by the current bearer. */
-  async getCurrentPrincipal() {
-    return (await this._request("get", "/appmesh/principals/self")).data;
+  /**
+   * Return the verified principal represented by the current bearer.
+   * @param {Object} [options] - Request options forwarded to the transport (e.g. { config: { timeout } })
+   */
+  async getCurrentPrincipal(options = {}) {
+    return (await this._request("get", "/appmesh/principals/self", null, options)).data;
   }
 
   /**
@@ -1682,15 +1688,18 @@ class AppMeshClient {
     return response.data;
   }
 
-  /** Get effective permissions for the current verified principal. */
-  async getPrincipalPermissions() {
-    const response = await this._request("get", "/appmesh/principals/self/permissions");
+  /**
+   * Get effective permissions for the current verified principal.
+   * @param {Object} [options] - Request options forwarded to the transport (e.g. { config: { timeout } })
+   */
+  async getPrincipalPermissions(options = {}) {
+    const response = await this._request("get", "/appmesh/principals/self/permissions", null, options);
     return response.data;
   }
 
   /** Safe compatibility alias for getPrincipalPermissions(). */
-  async getUserPermissions() {
-    return this.getPrincipalPermissions();
+  async getUserPermissions(options = {}) {
+    return this.getPrincipalPermissions(options);
   }
 
   /**
