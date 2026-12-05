@@ -26,7 +26,9 @@ import (
 	appmesh "github.com/laoshanxi/app-mesh/src/sdk/go"
 )
 
-var controlOperations = []string{"app-view-all", "app-subscribe", "workflow-secret"}
+// app-view rides along with app-view-all: the application list route gates on
+// app-view, the workflow registry on app-view-all.
+var controlOperations = []string{"app-view", "app-view-all", "app-subscribe", "workflow-secret"}
 
 func main() {
 	var server, clusterNodes string

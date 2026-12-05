@@ -29,7 +29,7 @@ type AppMeshClient struct {
 type Option struct {
 	AppMeshURI string // URI of the App Mesh server; use "https://127.0.0.1:6060" for HTTP or "127.0.0.1:6062" for TCP.
 	// The target host to which all requests will be forwarded; with this set, AppMeshURI will act as a proxy to
-	// forward requests, the streaming calls (RunTaskStream, FollowOutput, StreamRun) included:
+	// forward requests, the streaming calls (RunTaskStream, FollowOutput, RunAppStream) included:
 	// TCP/WSS dial the agent REST listener (AgentPort) for a forwarded stream; an
 	// AppMeshURI on the engine's own listener fails with a 400.
 	ForwardTo string
@@ -341,24 +341,25 @@ func (r *AppMeshClient) CheckAppHealth(appName string) (bool, error) {
 
 // GetAppOutput fetches incremental stdout/stderr from a running or completed application.
 // OutputPosition is the next cursor to read from, and ExitCode is populated once the process
-// has finished. timeout controls how long the server may long-poll for new output.
+// has finished. maxSize caps the read buffer in bytes (wire query "stdout_maxsize"). timeout
+// controls how long the server may long-poll for new output.
 // AppOutput.Error is non-nil on transport failure or any non-200 HTTP status.
-func (r *AppMeshClient) GetAppOutput(appName string, stdoutPosition int64, stdoutIndex int, stdoutMaxsize int,
+func (r *AppMeshClient) GetAppOutput(appName string, stdoutPosition int64, stdoutIndex int, maxSize int,
 	processUuid string, timeout int) AppOutput {
-	return r.GetAppOutputContext(context.Background(), appName, stdoutPosition, stdoutIndex, stdoutMaxsize, processUuid,
+	return r.GetAppOutputContext(context.Background(), appName, stdoutPosition, stdoutIndex, maxSize, processUuid,
 		timeout)
 }
 
 // GetAppOutputContext is GetAppOutput with a caller-supplied context controlling cancellation.
 func (r *AppMeshClient) GetAppOutputContext(ctx context.Context, appName string, stdoutPosition int64, stdoutIndex int,
-	stdoutMaxsize int, processUuid string, timeout int) AppOutput {
-	return r.getAppOutput(ctx, appName, stdoutPosition, stdoutIndex, stdoutMaxsize, processUuid, timeout, nil)
+	maxSize int, processUuid string, timeout int) AppOutput {
+	return r.getAppOutput(ctx, appName, stdoutPosition, stdoutIndex, maxSize, processUuid, timeout, nil)
 }
 
 // getAppOutput implements the output fetch; extraHeaders allows per-request
 // X-Target-Host overrides without mutating shared client state.
 func (r *AppMeshClient) getAppOutput(ctx context.Context, appName string, stdoutPosition int64, stdoutIndex int,
-	stdoutMaxsize int, processUuid string, timeout int, extraHeaders Headers) AppOutput {
+	maxSize int, processUuid string, timeout int, extraHeaders Headers) AppOutput {
 	if appName == "" {
 		return AppOutput{
 			Error:       fmt.Errorf("application name is required"),
@@ -369,7 +370,7 @@ func (r *AppMeshClient) getAppOutput(ctx context.Context, appName string, stdout
 	q := url.Values{}
 	q.Set("stdout_position", strconv.FormatInt(stdoutPosition, 10))
 	q.Set("stdout_index", strconv.Itoa(stdoutIndex))
-	q.Set("stdout_maxsize", strconv.Itoa(stdoutMaxsize))
+	q.Set("stdout_maxsize", strconv.Itoa(maxSize))
 	q.Set("process_uuid", processUuid)
 	q.Set("timeout", strconv.Itoa(timeout))
 
@@ -569,7 +570,7 @@ func (r *AppMeshClient) RunAppAsync(app Application, maxTime int, lifecycle int)
 	return r.runAppAsync(context.Background(), app, maxTime, lifecycle)
 }
 
-// runAppAsync implements RunAppAsync bounded by ctx (shared with StreamRunContext).
+// runAppAsync implements RunAppAsync bounded by ctx (shared with RunAppStreamContext).
 func (r *AppMeshClient) runAppAsync(ctx context.Context, app Application, maxTime int, lifecycle int) (*AppRun, error) {
 	if app.Name == "" {
 		return nil, fmt.Errorf("application name is required")
@@ -1044,31 +1045,20 @@ func (r *AppMeshClient) DeletePrincipal(principalID string) (bool, error) {
 	return true, nil
 }
 
-// GetPrincipalPermissions returns effective permissions for the current principal.
-func (r *AppMeshClient) GetPrincipalPermissions() ([]string, error) {
+// GetEffectivePermissions returns effective permissions for the current principal.
+func (r *AppMeshClient) GetEffectivePermissions() ([]string, error) {
 	code, raw, _, err := r.get("/appmesh/principals/self/permissions", nil, nil)
 	if err != nil {
-		return nil, fmt.Errorf("get principal permissions request failed: %w", err)
+		return nil, fmt.Errorf("get effective permissions request failed: %w", err)
 	}
 	if code != http.StatusOK {
-		return nil, newAPIError("get principal permissions", code, string(raw))
+		return nil, newAPIError("get effective permissions", code, string(raw))
 	}
 	var permissions []string
 	if err := json.Unmarshal(raw, &permissions); err != nil {
-		return nil, fmt.Errorf("failed to unmarshal principal permissions: %w", err)
+		return nil, fmt.Errorf("failed to unmarshal effective permissions: %w", err)
 	}
 	return permissions, nil
-}
-
-// GetCurrentUser is a source-compatibility alias for GetCurrentPrincipal. It does
-// not query or mutate an identity-provider user account.
-func (r *AppMeshClient) GetCurrentUser() (map[string]interface{}, error) {
-	return r.GetCurrentPrincipal()
-}
-
-// GetUserPermissions is a source-compatibility alias for GetPrincipalPermissions.
-func (r *AppMeshClient) GetUserPermissions() ([]string, error) {
-	return r.GetPrincipalPermissions()
 }
 
 // ListPermissions retrieves all available permissions in the system.
@@ -1140,8 +1130,8 @@ func (r *AppMeshClient) DeleteRole(roleName string) (bool, error) {
 	return true, nil
 }
 
-// AddLabel creates or updates a label with the specified name and value.
-func (r *AppMeshClient) AddLabel(labelName string, labelValue string) (bool, error) {
+// UpdateLabel creates or updates a label with the specified name and value.
+func (r *AppMeshClient) UpdateLabel(labelName string, labelValue string) (bool, error) {
 	if labelName == "" {
 		return false, fmt.Errorf("label name is required")
 	}
@@ -1150,10 +1140,10 @@ func (r *AppMeshClient) AddLabel(labelName string, labelValue string) (bool, err
 	q.Set("value", labelValue)
 	code, raw, err := r.put(fmt.Sprintf("/appmesh/labels/%s", url.PathEscape(labelName)), q, nil, nil)
 	if err != nil {
-		return false, fmt.Errorf("add label request failed: %w", err)
+		return false, fmt.Errorf("update label request failed: %w", err)
 	}
 	if code != http.StatusOK {
-		return false, newAPIError("add label", code, string(raw))
+		return false, newAPIError("update label", code, string(raw))
 	}
 	return true, nil
 }

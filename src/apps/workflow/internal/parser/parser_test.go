@@ -478,6 +478,26 @@ jobs:
 	}
 }
 
+// The error must point at the source line, not line 1.
+func TestUnknownFieldErrorLine(t *testing.T) {
+	path := writeTmp(t, `
+name: typo
+jobs:
+  build:
+    steps:
+      - name: greet
+        command: "echo hello"
+neeeds: [other]
+`)
+	_, err := LoadWorkflow(path)
+	if err == nil {
+		t.Fatal("misspelled field 'neeeds' must fail strict parsing")
+	}
+	if !strings.Contains(err.Error(), "line 8") {
+		t.Fatalf("error must report line 8, got: %s", err.Error())
+	}
+}
+
 func TestUnknownStepFieldRejected(t *testing.T) {
 	path := writeTmp(t, `
 name: typo2

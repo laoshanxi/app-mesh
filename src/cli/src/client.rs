@@ -21,17 +21,19 @@ pub fn get_current_endpoint(cli: &Cli) -> Result<String> {
     Ok(canonical_endpoint(&host, port, tls.plain))
 }
 
+/// The flag value, falling back to the environment; empty values count as unset.
+fn flag_or_env(flag: &Option<String>, env: &str) -> Option<String> {
+    flag.clone()
+        .or_else(|| std::env::var(env).ok())
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty())
+}
+
 /// Attach the HMAC request signer when an API key pair is configured via
 /// --api-key/--api-secret or APPMESH_API_KEY/APPMESH_API_SECRET. The secret is
 /// used in memory only and never persisted or logged; `--api-secret -` reads
 /// one line from stdin so the value never crosses argv.
 fn apply_request_signer(client: &Arc<AppMeshClientWSS>, cli: &Cli) {
-    let flag_or_env = |flag: &Option<String>, env: &str| {
-        flag.clone()
-            .or_else(|| std::env::var(env).ok())
-            .map(|value| value.trim().to_string())
-            .filter(|value| !value.is_empty())
-    };
     let secret = match flag_or_env(&cli.api_secret, ENV_API_SECRET) {
         // argv is visible to every process through `ps`; `-` keeps the secret out of it.
         Some(secret) if secret == "-" => read_secret_from_stdin(),
@@ -49,6 +51,12 @@ fn apply_request_signer(client: &Arc<AppMeshClientWSS>, cli: &Cli) {
              APPMESH_API_KEY/APPMESH_API_SECRET); requests are sent unsigned."
         ),
     }
+}
+
+/// Whether an API key pair is configured, so the no-session error and the logon
+/// note can say the key signs requests but is not a credential by itself.
+pub(crate) fn api_key_configured(cli: &Cli) -> bool {
+    flag_or_env(&cli.api_key, ENV_API_KEY).is_some() && flag_or_env(&cli.api_secret, ENV_API_SECRET).is_some()
 }
 
 /// One trimmed line from stdin; `None` when nothing readable arrived.
@@ -135,8 +143,18 @@ pub async fn build_client_with_auth(cli: &Cli) -> Result<Arc<AppMeshClientWSS>> 
     }
 
     let endpoint = get_current_endpoint(cli)?;
-    let session = config::load_session(&endpoint)?
-        .ok_or_else(|| anyhow::anyhow!("No sign-in session is configured for {}. Run 'appm logon'.", endpoint))?;
+    let session = match config::load_session(&endpoint)? {
+        Some(session) => session,
+        None => {
+            let mut message = format!("No sign-in session is configured for {}. Run 'appm logon'.", endpoint);
+            if api_key_configured(cli) {
+                // A request signer is an integrity layer on top of bearer authentication,
+                // not a credential: it cannot sign in on its own.
+                message.push_str(" (--api-key signs requests but does not replace sign-in)");
+            }
+            anyhow::bail!(message);
+        }
+    };
     // Forwarded requests require a bearer token on every route, so the anonymous
     // discovery GET below would always answer 401 — noise on every -F invocation.
     // Skip it: use the stored token as-is, exactly what the degraded fallback did.

@@ -1,8 +1,8 @@
 # App 定义模板 —— setup.sh 渲染 @PLACEHOLDER@ 后注册
-name: @TEAM@-ops-action
+name: "@TEAM@-ops-action"
 description: 高危运维操作示例（@TEAM@ team 数字人技能，未审批只登记不执行）
-command: @VENV_PY@ @PKG@/skills/ops_action.py
-working_dir: @PKG@
+command: "@VENV_PY@ @PKG@/skills/ops_action.py"
+working_dir: "@PKG@"
 behavior:
   exit: keepalive
 env:

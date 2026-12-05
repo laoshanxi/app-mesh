@@ -77,6 +77,10 @@ const signedRefreshRequests = []
 // so a test can assert the 401 retry sequence.
 let authRequests = []
 
+// Wire snapshots (url, headers) of the identity routes, so a test can assert
+// that the convenience methods forward request options.
+const identityRequests = []
+
 // Bodies and Content-Types the mock server received on the token endpoint, in
 // order, so a test can assert the refresh grant form fields.
 let tokenRequests = []
@@ -156,6 +160,16 @@ function startMockServer () {
         res.writeHead(200, { 'Content-Type': 'application/json' })
         res.end('{"ok": true}')
       })
+    } else if (req.url.startsWith('/appmesh/auth/config') ||
+               req.url.startsWith('/appmesh/principals/self')) {
+      identityRequests.push({ url: req.url, headers: req.headers })
+      const answer = () => {
+        res.writeHead(200, { 'Content-Type': 'application/json' })
+        res.end('{"ok": true}')
+      }
+      // slow=1 delays past the per-request timeout the forwarding test sets.
+      if (req.url.includes('slow=1')) setTimeout(answer, 600)
+      else answer()
     } else {
       res.writeHead(404, { 'Content-Type': 'application/json' })
       res.end('{"message": "Not Found"}')
@@ -274,10 +288,10 @@ await assert('second 401 after refresh rejects with typed error, refresh still c
   if (authRequests.length !== 2) throw new Error(`expected original + one retry, got ${authRequests.length} requests`)
 })
 
-await assert('setToken/clearBearerToken attach and detach through the provider', async () => {
+await assert('setBearerToken/clearBearerToken attach and detach through the provider', async () => {
   const client = new AppMeshClient(baseURL)
-  client.setToken('alias-token')
-  if ((await client._getAccessToken()) !== 'alias-token') throw new Error('setToken must attach the token')
+  client.setBearerToken('bearer-token')
+  if ((await client._getAccessToken()) !== 'bearer-token') throw new Error('setBearerToken must attach the token')
   client.clearBearerToken()
   if ((await client._getAccessToken()) !== null) throw new Error('clear_bearer_token must detach the token')
   client.setBearerToken(null)
@@ -1197,6 +1211,34 @@ await assert('_extractErrorMessage handles JSON objects, bare strings, null, arr
 
   if (client._extractErrorMessage(null) !== 'Unknown error') throw new Error('null input should return Unknown error')
   if (client._extractErrorMessage({ message: 'obj msg' }) !== 'obj msg') throw new Error('object message failed')
+})
+
+// ---- Identity convenience methods forward request options ----
+
+await assert('identity methods forward options (params, headers) to the transport', async () => {
+  const client = new AppMeshClient(baseURL)
+  identityRequests.length = 0
+  const data = await client.getAuthConfig({ params: { probe: 'xyz' }, headers: { 'X-Probe': 'abc' } })
+  if (data.ok !== true) throw new Error(`expected the route payload, got ${JSON.stringify(data)}`)
+  let seen = identityRequests.pop()
+  if (!seen.url.includes('probe=xyz')) throw new Error(`params not forwarded, url was ${seen.url}`)
+  if (seen.headers['x-probe'] !== 'abc') throw new Error('custom header not forwarded')
+
+  await client.getCurrentPrincipal()
+  await client.getEffectivePermissions()
+  const urls = identityRequests.map(entry => entry.url.split('?')[0])
+  if (urls.join(',') !== '/appmesh/principals/self,/appmesh/principals/self/permissions') {
+    throw new Error(`unexpected identity routes: ${urls.join(',')}`)
+  }
+})
+
+await assert('per-request config.timeout overrides the transport default', async () => {
+  const client = new AppMeshClient(baseURL)
+  const thrown = await expectAppMeshError(
+    client.getCurrentPrincipal({ params: { slow: 1 }, config: { timeout: 150 } }),
+    { statusCode: null }
+  )
+  if (!/timeout/i.test(thrown.message)) throw new Error(`expected a timeout error, got ${thrown.message}`)
 })
 
 // ---- Summary ----

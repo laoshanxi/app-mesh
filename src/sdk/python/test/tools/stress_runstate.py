@@ -95,7 +95,7 @@ def progress(predicate, timeout: float, grace: float) -> str:
 
 
 def starts(client, name) -> int:
-    return int(client.get_app(name).starts or 0)
+    return int(client.get_app(name).start_count or 0)
 
 
 def pid(client, name) -> int:
@@ -111,7 +111,7 @@ def app_exists(client, name) -> bool:
 def app_state(client, name) -> str:
     try:
         a = client.get_app(name)
-        return (f"enabled={a.enabled} pid={a.pid} starts={a.starts} "
+        return (f"enabled={a.enabled} pid={a.pid} starts={a.start_count} "
                 f"next_start={a.next_start_time} health={a.health} err={a.last_error!r}")
     except Exception as ex:  # noqa: BLE001
         return f"<get_app failed: {ex}>"

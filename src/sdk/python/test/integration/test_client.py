@@ -190,7 +190,7 @@ class TestWSS(
         on, so this pins the reverse route, not just request/response.
         """
         config.attach_test_bearer(self.client)
-        self.assertIn("app-subscribe", self.client.get_principal_permissions())
+        self.assertIn("app-subscribe", self.client.get_effective_permissions())
         app_name = "SDK_FWD_19"
         sub_result = None
         try:
@@ -227,7 +227,7 @@ class TestWSS(
         forwarded subscription is silently lost.
         """
         config.attach_test_bearer(self.client)
-        self.assertIn("app-subscribe", self.client.get_principal_permissions())
+        self.assertIn("app-subscribe", self.client.get_effective_permissions())
         app_name = "SDK_FWD_20"
         sub_result = None
         idle_seconds = 90

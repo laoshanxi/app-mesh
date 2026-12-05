@@ -610,19 +610,19 @@ impl AppMeshClientTCP {
 
     /// Streaming task RPC over the REST side channel; see [`AppMeshClient::run_task_stream`].
     /// With a forward target set the task runs on that node.
-    pub async fn run_task_stream(&self, app_name: &str, data: Value, timeout: i32) -> Result<SseStream> {
+    pub async fn run_task_stream(&self, app_name: &str, payload: Value, timeout: i32) -> Result<SseStream> {
         let timeout = if timeout <= 0 { 300 } else { timeout };
         let path = format!("/appmesh/apps/{}/task/stream", encode_path_segment(app_name));
         let query = AppMeshClient::task_stream_query(timeout);
-        let body = task_body_bytes(data)?;
+        let body = task_body_bytes(payload)?;
         self.open_stream(Method::POST, &path, Some(&query), Some(&body))
             .await
             .map(|resp| SseStream::new(SseKind::Task, resp))
     }
 
-    /// One-shot run + stdout stream over the REST side channel; see [`AppMeshClient::stream_run`].
+    /// One-shot run + stdout stream over the REST side channel; see [`AppMeshClient::run_app_stream`].
     /// The temporary app is always deleted when the stream terminates or is dropped.
-    pub async fn stream_run(self: &Arc<Self>, app: &Application, max_time: i32, lifecycle: i32) -> Result<RunStream> {
+    pub async fn run_app_stream(self: &Arc<Self>, app: &Application, max_time: i32, lifecycle: i32) -> Result<RunStream> {
         let run = self.run_app_async(app, max_time, lifecycle).await?;
         let stream = self.follow_output(&run.app_name, 0, &run.proc_uid, true, max_time.max(lifecycle)).await?;
         Ok(RunStream::new(stream, Arc::clone(&self.client), run.app_name))

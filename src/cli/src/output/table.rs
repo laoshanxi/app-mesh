@@ -76,13 +76,13 @@ fn format_row(i: usize, app: &Application) -> Vec<String> {
         format_enabled(app),
         format_health(app),
         app.pid.map(|p| p.to_string()).unwrap_or_else(|| "-".to_string()),
-        app.user.clone().unwrap_or_else(|| "-".to_string()),
-        app.memory.map(human_readable_size).unwrap_or_else(|| "-".to_string()),
-        app.cpu.map(|c| format!("{:.0}", c)).unwrap_or_else(|| "-".to_string()),
-        app.return_code.map(|c| c.to_string()).unwrap_or_else(|| "-".to_string()),
+        app.pid_user.clone().unwrap_or_else(|| "-".to_string()),
+        app.memory_usage.map(human_readable_size).unwrap_or_else(|| "-".to_string()),
+        app.cpu_usage.map(|c| format!("{:.0}", c)).unwrap_or_else(|| "-".to_string()),
+        app.exit_code.map(|c| c.to_string()).unwrap_or_else(|| "-".to_string()),
         format_age(app.register_time),
         format_duration(app),
-        app.starts.map(|s| s.to_string()).unwrap_or_else(|| "-".to_string()),
+        app.start_count.map(|s| s.to_string()).unwrap_or_else(|| "-".to_string()),
         app.command.clone().unwrap_or_default(),
     ]
 }

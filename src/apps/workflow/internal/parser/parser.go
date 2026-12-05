@@ -38,43 +38,16 @@ func LoadWorkflow(path string) (*models.Workflow, error) {
 		return nil, fmt.Errorf("read workflow file: %w", err)
 	}
 
-	// First unmarshal into raw map to handle YAML 'on' key (parsed as bool true).
-	var raw map[any]any
-	if err := yaml.Unmarshal(data, &raw); err != nil {
-		return nil, fmt.Errorf("parse YAML: %w", err)
-	}
-
-	// Fix the 'on' key: YAML parses bare `on:` as boolean true.
-	if v, ok := raw[true]; ok {
-		raw["on"] = v
-		delete(raw, true)
-	}
-
-	// A bare trigger key (`workflow_call:` with no value) means "enabled with no
-	// inputs" in GitHub Actions semantics, but YAML decodes it as null, which
-	// would drop the trigger and make the workflow silently not callable.
-	if onMap, ok := raw["on"].(map[string]any); ok {
-		for _, trigger := range []string{"manual", "workflow_dispatch", "workflow_call"} {
-			if v, ok := onMap[trigger]; ok && v == nil {
-				onMap[trigger] = map[string]any{}
-			}
-		}
-	}
-
-	// Re-marshal the fixed map, then unmarshal into the Workflow struct.
-	fixed, err := yaml.Marshal(raw)
-	if err != nil {
-		return nil, fmt.Errorf("re-marshal YAML: %w", err)
-	}
-
 	// Strict decode: reject unknown fields so a typo (e.g. `neeeds:`) fails
-	// loudly at registration instead of being silently dropped.
+	// loudly at registration instead of being silently dropped. Decoding the
+	// original bytes keeps the source line numbers in the error.
 	var wf models.Workflow
-	dec := yaml.NewDecoder(bytes.NewReader(fixed))
+	dec := yaml.NewDecoder(bytes.NewReader(data))
 	dec.KnownFields(true)
 	if err := dec.Decode(&wf); err != nil {
 		return nil, fmt.Errorf("parse workflow: %s", rewriteYamlFieldErrors(err.Error()))
 	}
+	applyBareTriggers(data, &wf)
 
 	// GA compatibility: `workflow_dispatch` is GitHub Actions' name for the
 	// manual trigger; normalize it to `manual` (an explicit `manual` wins) and
@@ -542,4 +515,51 @@ func rewriteYamlFieldErrors(msg string) string {
 		}
 		return fmt.Sprintf("line %s: unsupported field %q — check the workflow schema", line, field)
 	})
+}
+
+// applyBareTriggers restores GitHub Actions semantics for bare trigger keys:
+// `workflow_dispatch:` with no value decodes as null and is dropped, so
+// re-attach an empty config for the triggers a bare key enables.
+func applyBareTriggers(data []byte, wf *models.Workflow) {
+	var root yaml.Node
+	if err := yaml.Unmarshal(data, &root); err != nil {
+		return // decode already validated the document
+	}
+	if root.Kind != yaml.DocumentNode || len(root.Content) == 0 || root.Content[0].Tag != "!!map" {
+		return
+	}
+	onNode := root.Content[0]
+	for i := 0; i+1 < len(onNode.Content); i += 2 {
+		key, val := onNode.Content[i], onNode.Content[i+1]
+		if key.Value != "on" || val.Tag != "!!map" {
+			continue
+		}
+		for j := 0; j+1 < len(val.Content); j += 2 {
+			setBareTrigger(wf, val.Content[j].Value, val.Content[j+1].Tag == "!!null")
+		}
+	}
+}
+
+// setBareTrigger enables one trigger whose YAML value was null.
+func setBareTrigger(wf *models.Workflow, trigger string, bare bool) {
+	if !bare {
+		return
+	}
+	if wf.On == nil {
+		wf.On = &models.TriggerConfig{}
+	}
+	switch trigger {
+	case "manual":
+		if wf.On.Manual == nil {
+			wf.On.Manual = &models.ManualTrigger{}
+		}
+	case "workflow_dispatch":
+		if wf.On.WorkflowDispatch == nil {
+			wf.On.WorkflowDispatch = &models.ManualTrigger{}
+		}
+	case "workflow_call":
+		if wf.On.WorkflowCall == nil {
+			wf.On.WorkflowCall = &models.WorkflowCallTrigger{}
+		}
+	}
 }

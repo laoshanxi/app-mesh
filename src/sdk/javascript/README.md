@@ -48,7 +48,7 @@ partial result; the instance is left in place for the daemon to clean up.
 #### Forwarding and streaming in a cluster
 
 `client.forwardingHost` (the `X-Target-Host` header) applies to every call, the streaming
-ones included (`runTaskStream`, `followOutput`, `streamRun`): the task runs on the target
+ones included (`runTaskStream`, `followOutput`, `runAppStream`): the task runs on the target
 node and its stream is served from there, and a target the gateway cannot reach rejects
 the call with 502 like any other forwarded request. `AppMeshClientTCP` streams over a
 direct HTTPS side channel: a forwarded stream on it dials the agent REST listener on the

@@ -73,11 +73,13 @@ type Application struct {
 	OwnerDisplayName *string `json:"owner_display_name,omitempty"`
 	Permission       *int    `json:"permission"`
 	ShellMode        *bool   `json:"shell"`
-	SessionLogin     *bool   `json:"session_login"`
-	Command          *string `json:"command"`
-	Description      *string `json:"description"`
-	WorkingDir       *string `json:"working_dir"`
-	HealthCheckCMD   *string `json:"health_check_cmd"`
+	// LoginShell runs the app in a login shell, inheriting the user's full login
+	// environment (JSON tag "session_login" is wire-fixed).
+	LoginShell     *bool   `json:"session_login"`
+	Command        *string `json:"command"`
+	Description    *string `json:"description"`
+	WorkingDir     *string `json:"working_dir"`
+	HealthCheckCMD *string `json:"health_check_cmd"`
 	// DependsOn lists app names that must be running and healthy before this
 	// app starts (continuously scheduled apps only).
 	DependsOn []string `json:"depends_on,omitempty"`
@@ -107,18 +109,23 @@ type Application struct {
 	CronSchedule *string `json:"cron_schedule"`
 
 	// Runtime attributes
-	Pid        *int    `json:"pid"`
-	User       *string `json:"pid_user"`
-	ReturnCode *int    `json:"return_code"`
-	Health     *int    `json:"health"`
-	// FileDescriptors is the process file descriptor count (JSON tag "fd" is wire-fixed).
-	FileDescriptors *int    `json:"fd"`
-	Starts          *int    `json:"starts"`
-	PsTree          *string `json:"pstree"`
-	ContainerID     *string `json:"container_id"`
+	Pid *int `json:"pid"`
+	// PidUser is the OS user name of the process; distinct from the owning principal.
+	PidUser *string `json:"pid_user"`
+	// ExitCode is the last process exit code (JSON tag "return_code" is wire-fixed).
+	ExitCode *int `json:"return_code"`
+	Health   *int `json:"health"`
+	// FdCount is the process tree's open file descriptor count (JSON tag "fd" is wire-fixed).
+	FdCount *int `json:"fd"`
+	// StartCount is how many times the app was started (JSON tag "starts" is wire-fixed).
+	StartCount  *int    `json:"starts"`
+	PsTree      *string `json:"pstree"`
+	ContainerID *string `json:"container_id"`
 
-	CPU    *float64 `json:"cpu"`
-	Memory *int     `json:"memory"`
+	// CpuUsage is the process tree CPU percent; can exceed 100 on multi-core (JSON tag "cpu").
+	CpuUsage *float64 `json:"cpu"`
+	// MemoryUsage is the process tree RSS in bytes (JSON tag "memory" is wire-fixed).
+	MemoryUsage *int `json:"memory"`
 	// UUID identifies a run-application process.
 	UUID *string `json:"process_uuid,omitempty"` // For run application
 	// StdoutFileCount is the read-only count of rotated output files.
@@ -136,10 +143,13 @@ type Application struct {
 	// DockerNetwork is the container network mode: host, bridge, none or a network name.
 	DockerNetwork *string `json:"docker_network,omitempty"`
 
-	DailyLimit    *DailyLimitation    `json:"daily_limitation"`
-	ResourceLimit *ResourceLimitation `json:"resource_limit"`
-	Env           *Environments       `json:"env"`
-	SecretEnv     *Environments       `json:"secret_env"`
+	// DailyWindow is the daily availability window; DailyStart/DailyEnd are seconds
+	// after UTC midnight (JSON tag "daily_limitation" is wire-fixed).
+	DailyWindow *DailyWindow `json:"daily_limitation"`
+	// ResourceLimits are the CPU and memory limits (JSON tag "resource_limit" is wire-fixed).
+	ResourceLimits *ResourceLimits `json:"resource_limit"`
+	Env            *Environments   `json:"env"`
+	SecretEnv      *Environments   `json:"secret_env"`
 
 	TaskId     *int    `json:"task_id"`
 	TaskStatus *string `json:"task_status"`
@@ -157,21 +167,26 @@ type AppRun struct {
 
 // Behavior represents the behavior configuration of an application.
 type Behavior struct {
-	Exit            string            `json:"exit"`
+	// DefaultAction is the default exit behavior: "restart", "standby", "keepalive"
+	// or "remove" (JSON tag "exit" is wire-fixed).
+	DefaultAction   string            `json:"exit"`
 	ExitCodeActions map[string]string `json:"exit_code_actions,omitempty"`
 }
 
-// DailyLimitation represents the daily time limitation for an application.
-type DailyLimitation struct {
+// DailyWindow represents the daily availability window of an application.
+// DailyStart/DailyEnd are seconds after UTC midnight; the daemon reads them modulo one day.
+type DailyWindow struct {
 	DailyStart *int64 `json:"daily_start"`
 	DailyEnd   *int64 `json:"daily_end"`
 }
 
-// ResourceLimitation represents the CPU and memory limitations for an application.
-type ResourceLimitation struct {
-	MemoryMb        int `json:"memory_mb"`
-	MemoryVirtualMb int `json:"memory_virt_mb"`
-	CpuShares       int `json:"cpu_shares"`
+// ResourceLimits represents the CPU and memory limitations for an application.
+// The numeric fields are pointers so an unset limit is omitted from the JSON:
+// the daemon treats an explicit 0/null as "specified", not as "absent".
+type ResourceLimits struct {
+	MemoryMb        *int `json:"memory_mb,omitempty"`
+	MemoryVirtualMb *int `json:"memory_virt_mb,omitempty"`
+	CpuShares       *int `json:"cpu_shares,omitempty"`
 	// Cpu is the CPU core limit (fractional), mapped to NanoCPUs for containers.
 	Cpu float64 `json:"cpu,omitempty"`
 }

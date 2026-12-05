@@ -22,7 +22,7 @@ cargo test
 ## Forwarding and streaming in a cluster
 
 `set_forward_to` (the `X-Target-Host` header) applies to every call, the streaming ones
-included (`run_task_stream`, `follow_output`, `stream_run`): the task runs on the target
+included (`run_task_stream`, `follow_output`, `run_app_stream`): the task runs on the target
 node and its stream is served from there, and a target the gateway cannot reach fails the
 call like any other forwarded request. The TCP and WSS clients stream over a direct HTTPS
 side channel; a forwarded stream on them dials the agent REST listener on the same host

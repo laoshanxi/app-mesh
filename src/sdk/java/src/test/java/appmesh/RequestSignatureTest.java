@@ -197,9 +197,9 @@ public class RequestSignatureTest {
         // A non-file path binds the body.
         Map<String, String> headers = new HashMap<>();
         byte[] body = "x".getBytes(StandardCharsets.UTF_8);
-        signer.attach(headers, "POST", "/appmesh/app", "", body, "1700000000", "n-1");
+        signer.attach(headers, "POST", "/appmesh/apps/demo", "", body, "1700000000", "n-1");
         assertFalse(headers.get(RequestSigner.SIGNATURE_HEADER)
-                .equals(signer.sign(RequestSigner.canonicalString("POST", "/appmesh/app", "",
+                .equals(signer.sign(RequestSigner.canonicalString("POST", "/appmesh/apps/demo", "",
                         EMPTY_SHA256, "1700000000", "n-1"))));
     }
 

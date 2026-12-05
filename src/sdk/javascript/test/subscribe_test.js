@@ -266,7 +266,7 @@ await assertAsync('wait_for_async_run disconnect unblocks with typed error', asy
 
 await assertAsync('file transfer succeeds over ephemeral transport while demuxer active', async () => {
   const client = new AppMeshClientTCP(false, ['127.0.0.1', 6062])
-  client.setToken('tok-ephemeral')
+  client.setBearerToken('tok-ephemeral')
   client.forwardingHost = 'node-b'
   client.enableRequestSignature('k1', 's1')
   client._demuxer = {

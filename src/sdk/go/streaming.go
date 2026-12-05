@@ -26,16 +26,16 @@ const sseEndClosed = "closed"
 // SseEnd is the terminal marker of an SSE stream: every stream emits exactly
 // one end frame whose reason says how it ended.
 type SseEnd struct {
-	Reason   string // exit | removed | timeout | eof | final | disconnected | error | closed
-	ExitCode *int   // output streams: process exit code when Reason is "exit"
-	Position *int64 // output streams: final stdout byte cursor
-	Status   *int   // task streams: HTTP status carried by an error end frame
-	Message  string // task streams: error message
-	Result   string // task streams: the final result payload (what RunTask returns)
+	Reason     string // exit | removed | timeout | eof | final | disconnected | error | closed
+	ExitCode   *int   // output streams: process exit code when Reason is "exit"
+	Position   *int64 // output streams: final stdout byte cursor
+	HttpStatus *int   // task streams: HTTP status carried by an error end frame (wire field "status")
+	Message    string // task streams: error message
+	Result     string // task streams: the final result payload (what RunTask returns)
 }
 
 // SseStream delivers the chunks of one daemon SSE stream (FollowOutput,
-// RunTaskStream, StreamRun). Next returns each chunk, io.EOF on a natural
+// RunTaskStream, RunAppStream). Next returns each chunk, io.EOF on a natural
 // end, an error wrapping ErrStreamTimeout on a "timeout" end and an *APIError
 // on an "error" end. End exposes the terminal marker once Next reported the
 // end; Close aborts an unfinished stream. Single-consumer, not safe for
@@ -48,7 +48,7 @@ type SseStream struct {
 	err      error   // terminal or fatal error already reported by Next
 	final    string  // task streams: result carried by the "final" frame
 	hasFinal bool    // final was seen
-	onFinish func()  // StreamRun: best-effort cleanup of the temporary run app
+	onFinish func()  // RunAppStream: best-effort cleanup of the temporary run app
 	closed   bool
 }
 
@@ -124,7 +124,7 @@ func (s *SseStream) End() *SseEnd {
 }
 
 // Close aborts the stream and releases its connection. An unfinished stream
-// also runs its completion hook (StreamRun removes its temporary run app).
+// also runs its completion hook (RunAppStream removes its temporary run app).
 func (s *SseStream) Close() error {
 	if s.closed {
 		return nil
@@ -169,11 +169,11 @@ func (s *SseStream) endFromData(data string) (*SseEnd, error) {
 	end := &SseEnd{Reason: sseEndClosed}
 	if data != "" {
 		var payload struct {
-			Reason   string `json:"reason"`
-			ExitCode *int   `json:"exit_code"`
-			Position *int64 `json:"position"`
-			Status   *int   `json:"status"`
-			Message  string `json:"message"`
+			Reason     string `json:"reason"`
+			ExitCode   *int   `json:"exit_code"`
+			Position   *int64 `json:"position"`
+			HttpStatus *int   `json:"status"`
+			Message    string `json:"message"`
 		}
 		if err := json.Unmarshal([]byte(data), &payload); err != nil {
 			return nil, fmt.Errorf("malformed SSE frame (end): %w", err)
@@ -181,8 +181,8 @@ func (s *SseStream) endFromData(data string) (*SseEnd, error) {
 		if payload.Reason != "" {
 			end.Reason = payload.Reason
 		}
-		end.ExitCode, end.Position, end.Status, end.Message = payload.ExitCode, payload.Position, payload.Status,
-			payload.Message
+		end.ExitCode, end.Position, end.HttpStatus, end.Message = payload.ExitCode, payload.Position,
+			payload.HttpStatus, payload.Message
 	}
 	if s.hasFinal {
 		end.Result = s.final
@@ -212,8 +212,8 @@ func streamTerminalError(end *SseEnd) error {
 		if message == "" {
 			message = "stream failed with an error"
 		}
-		if end.Status != nil {
-			return newAPIError("stream", *end.Status, message)
+		if end.HttpStatus != nil {
+			return newAPIError("stream", *end.HttpStatus, message)
 		}
 		return errors.New(message)
 	case "exit", "removed", "eof", "final", "disconnected", sseEndClosed:
@@ -360,15 +360,15 @@ func (r *AppMeshClient) RunTaskStreamContext(ctx context.Context, appName string
 		fmt.Sprintf("/appmesh/apps/%s/task/stream", appName), q, []byte(payload), true)
 }
 
-// StreamRun runs a one-shot app and streams its stdout as it is produced
+// RunAppStream runs a one-shot app and streams its stdout as it is produced
 // (RunAppAsync + FollowOutput + DeleteApp) instead of buffering like
 // RunAppSync; the temporary run app is always removed at end or Close.
-func (r *AppMeshClient) StreamRun(app Application, maxTime int, lifecycle int) (*SseStream, error) {
-	return r.StreamRunContext(context.Background(), app, maxTime, lifecycle)
+func (r *AppMeshClient) RunAppStream(app Application, maxTime int, lifecycle int) (*SseStream, error) {
+	return r.RunAppStreamContext(context.Background(), app, maxTime, lifecycle)
 }
 
-// StreamRunContext is StreamRun with a caller-supplied context controlling cancellation.
-func (r *AppMeshClient) StreamRunContext(ctx context.Context, app Application, maxTime int,
+// RunAppStreamContext is RunAppStream with a caller-supplied context controlling cancellation.
+func (r *AppMeshClient) RunAppStreamContext(ctx context.Context, app Application, maxTime int,
 	lifecycle int) (*SseStream, error) {
 	run, err := r.runAppAsync(ctx, app, maxTime, lifecycle)
 	if err != nil {

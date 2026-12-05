@@ -53,7 +53,6 @@ public class AppMeshClient implements Closeable {
     static final String X_INPUT_CLOSE_HEADER = "X-Input-Close";
     static final String X_SEND_FILE_SOCKET_HEADER = "X-Send-File-Socket";
     static final String X_RECV_FILE_SOCKET_HEADER = "X-Recv-File-Socket";
-    static final String X_APPMESH_PROCESS_KEY_HEADER = "X-AppMesh-Process-Key";
     private static final String HTTP_USER_AGENT_HEADER_NAME = "User-Agent";
     private static final String HTTP_USER_AGENT = "appmesh/java";
     private static final String CONTENT_TYPE_HEADER = "Content-Type";
@@ -364,11 +363,6 @@ public class AppMeshClient implements Closeable {
         }
     }
 
-    /** Source-compatible alias for {@link #setBearerToken(String)}. */
-    public void setToken(String token) {
-        setBearerToken(token);
-    }
-
     /** Remove the locally attached bearer without contacting Engine or the authentication service. */
     public void clearBearerToken() {
         this.tokenProvider.set(null);
@@ -576,12 +570,12 @@ public class AppMeshClient implements Closeable {
         return labels;
     }
 
-    /** Add or update a label. Throws IOException on failure. */
-    public boolean addLabel(String key, String value) throws IOException {
+    /** Create or update a label. Throws IOException on failure. */
+    public boolean updateLabel(String key, String value) throws IOException {
         Map<String, String> params = new HashMap<>();
         params.put("value", value);
         HttpURLConnection conn = request("PUT", "/appmesh/labels/" + encodeURIComponent(key), null, null, params);
-        return ensureOk("addLabel", conn);
+        return ensureOk("updateLabel", conn);
     }
 
 
@@ -779,19 +773,20 @@ public class AppMeshClient implements Closeable {
      *
      * <p>{@code outputPosition} is the next cursor to read from, {@code exitCode} is populated once
      * the process has finished, and {@code timeout} lets the server long-poll for new output.
+     * {@code maxSize} is the read buffer cap in bytes (wire query {@code stdout_maxsize}).
      */
-    public AppOutput getAppOutput(String appName, long stdoutPosition, int stdoutIndex, int stdoutMaxsize,
+    public AppOutput getAppOutput(String appName, long stdoutPosition, int stdoutIndex, int maxSize,
             String processUuid, int timeout) throws IOException {
-        return getAppOutput(appName, stdoutPosition, stdoutIndex, stdoutMaxsize, processUuid, timeout, null);
+        return getAppOutput(appName, stdoutPosition, stdoutIndex, maxSize, processUuid, timeout, null);
     }
 
     /** Internal variant with per-request header overrides (e.g. {@code X-Target-Host} forwarding). */
-    AppOutput getAppOutput(String appName, long stdoutPosition, int stdoutIndex, int stdoutMaxsize,
+    AppOutput getAppOutput(String appName, long stdoutPosition, int stdoutIndex, int maxSize,
             String processUuid, int timeout, Map<String, String> extraHeaders) throws IOException {
         Map<String, String> query = new HashMap<>();
         query.put("stdout_position", String.valueOf(stdoutPosition));
         query.put("stdout_index", String.valueOf(stdoutIndex));
-        query.put("stdout_maxsize", String.valueOf(stdoutMaxsize));
+        query.put("stdout_maxsize", String.valueOf(maxSize));
         query.put("process_uuid", processUuid);
         query.put("timeout", String.valueOf(timeout));
         HttpURLConnection conn = request("GET", "/appmesh/apps/" + encodeURIComponent(appName) + "/output", null,
@@ -1065,14 +1060,14 @@ public class AppMeshClient implements Closeable {
     // -------- Task Management --------
 
     /** Send a task payload to a running application and wait for its response body. */
-    public String runTask(String appName, String data, int timeout) throws IOException {
+    public String runTask(String appName, String payload, int timeout) throws IOException {
         if (timeout <= 0) {
             timeout = 300;
         }
         Map<String, String> query = new HashMap<>();
         query.put("timeout", String.valueOf(timeout));
 
-        HttpURLConnection conn = request("POST", "/appmesh/apps/" + encodeURIComponent(appName) + "/task", data, null,
+        HttpURLConnection conn = request("POST", "/appmesh/apps/" + encodeURIComponent(appName) + "/task", payload, null,
                 query);
 
         if (conn.getResponseCode() != HttpURLConnection.HTTP_OK) {
@@ -1133,26 +1128,26 @@ public class AppMeshClient implements Closeable {
      * lands in {@link SseEnd#getResult()}.
      *
      * @param appName        name of the target application
-     * @param data           payload to deliver to the application (same contract as runTask)
+     * @param payload        payload to deliver to the application (same contract as runTask)
      * @param timeoutSeconds maximum seconds for the whole call (server-side)
      * @return the stream; the final reply is {@link SseEnd#getResult()} after iteration
      * @throws IOException the stream request failed; terminal error/timeout ends throw
      *                     from {@link SseStream#nextChunk()} instead
      */
-    public SseStream runTaskStream(String appName, String data, int timeoutSeconds) throws IOException {
+    public SseStream runTaskStream(String appName, String payload, int timeoutSeconds) throws IOException {
         Map<String, String> params = null;
         if (timeoutSeconds > 0) {
             params = new HashMap<>();
             params.put("timeout", String.valueOf(timeoutSeconds));
         }
         HttpURLConnection conn = sseRequest("POST",
-                "/appmesh/apps/" + encodeURIComponent(appName) + "/task/stream", data, params);
+                "/appmesh/apps/" + encodeURIComponent(appName) + "/task/stream", payload, params);
         return new SseStream(conn, "partial", "data", "final", "result");
     }
 
     /** Streaming task RPC with the default 300 second timeout (see {@link #runTaskStream(String, String, int)}). */
-    public SseStream runTaskStream(String appName, String data) throws IOException {
-        return runTaskStream(appName, data, 300);
+    public SseStream runTaskStream(String appName, String payload) throws IOException {
+        return runTaskStream(appName, payload, 300);
     }
 
     /**
@@ -1169,7 +1164,7 @@ public class AppMeshClient implements Closeable {
      * @throws Exception the async run failed; terminal error/timeout ends throw
      *                     from {@link SseStream#nextChunk()} instead
      */
-    public SseStream streamRun(JSONObject appJson, long maxTimeSeconds, long lifecycleSeconds) throws Exception {
+    public SseStream runAppStream(JSONObject appJson, long maxTimeSeconds, long lifecycleSeconds) throws Exception {
         AppRun run = runAppAsync(appJson, maxTimeSeconds, lifecycleSeconds);
         SseStream stream = followOutput(run.getAppName(), 0, run.getProcessUuid(), true,
                 (int) Math.min(Math.max(maxTimeSeconds, lifecycleSeconds), Integer.MAX_VALUE));
@@ -1183,9 +1178,9 @@ public class AppMeshClient implements Closeable {
         return stream;
     }
 
-    /** Run a one-shot application with ISO 8601 durations (see {@link #streamRun(JSONObject, long, long)}). */
-    public SseStream streamRun(JSONObject appJson, String maxTime, String lifecycle) throws Exception {
-        return streamRun(appJson, Utils.toSeconds(maxTime), Utils.toSeconds(lifecycle));
+    /** Run a one-shot application with ISO 8601 durations (see {@link #runAppStream(JSONObject, long, long)}). */
+    public SseStream runAppStream(JSONObject appJson, String maxTime, String lifecycle) throws Exception {
+        return runAppStream(appJson, Utils.toSeconds(maxTime), Utils.toSeconds(lifecycle));
     }
 
     /**
@@ -1452,11 +1447,6 @@ public class AppMeshClient implements Closeable {
         throw new IOException("deletePrincipal failed with status " + status + ": " + Utils.readErrorResponse(conn));
     }
 
-    /** Safe source-compatibility alias; returns a Principal, not an IdP user record. */
-    public JSONObject getCurrentUser() throws IOException {
-        return getCurrentPrincipal();
-    }
-
     // -------- Permissions & Roles --------
 
     /** List all available permissions. */
@@ -1471,7 +1461,7 @@ public class AppMeshClient implements Closeable {
     }
 
     /** List effective permissions for the current verified principal. */
-    public Set<String> getPrincipalPermissions() throws IOException {
+    public Set<String> getEffectivePermissions() throws IOException {
         HttpURLConnection conn = request("GET", "/appmesh/principals/self/permissions", null, null, null);
         JSONArray jsonArray = new JSONArray(Utils.readResponse(conn));
         Set<String> permissions = new HashSet<>();
@@ -1479,11 +1469,6 @@ public class AppMeshClient implements Closeable {
             permissions.add(jsonArray.getString(i));
         }
         return permissions;
-    }
-
-    /** Safe source-compatibility alias for {@link #getPrincipalPermissions()}. */
-    public Set<String> getUserPermissions() throws IOException {
-        return getPrincipalPermissions();
     }
 
     /** List all roles and their permissions. */

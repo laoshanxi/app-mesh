@@ -21,6 +21,8 @@ import org.json.JSONObject;
 public class AppMeshWorker {
     private static final Logger LOGGER = Logger.getLogger(AppMeshWorker.class.getName());
     private static final long RETRY_DELAY_MS = 100;
+    // Wire header the daemon stamps on worker tasks (see X-AppMesh-Process-Key).
+    private static final String X_APPMESH_PROCESS_KEY_HEADER = "X-AppMesh-Process-Key";
 
     protected final AppMeshClient client;
     private volatile boolean stopped = false;
@@ -88,7 +90,7 @@ public class AppMeshWorker {
         }
 
         Map<String, String> headers = new HashMap<>();
-        headers.put(AppMeshClient.X_APPMESH_PROCESS_KEY_HEADER, pkey);
+        headers.put(X_APPMESH_PROCESS_KEY_HEADER, pkey);
 
         while (!stopped) {
             long attemptStart = System.nanoTime();
@@ -140,7 +142,7 @@ public class AppMeshWorker {
                 + "/task";
 
         Map<String, String> headers = new HashMap<>();
-        headers.put(AppMeshClient.X_APPMESH_PROCESS_KEY_HEADER, pkey);
+        headers.put(X_APPMESH_PROCESS_KEY_HEADER, pkey);
 
         String body = result == null ? "" : new String(result, StandardCharsets.UTF_8);
         HttpURLConnection conn = client.request("PUT", path, body, headers, null);
@@ -168,7 +170,7 @@ public class AppMeshWorker {
                 + "/task/partial";
 
         Map<String, String> headers = new HashMap<>();
-        headers.put(AppMeshClient.X_APPMESH_PROCESS_KEY_HEADER, pkey);
+        headers.put(X_APPMESH_PROCESS_KEY_HEADER, pkey);
 
         HttpURLConnection conn = client.request("POST", path, partial, headers, null);
         int status = conn.getResponseCode();

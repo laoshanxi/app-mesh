@@ -765,20 +765,20 @@ impl AppMeshClientWSS {
     pub async fn run_task_stream(
         &self,
         app_name: &str,
-        data: serde_json::Value,
+        payload: serde_json::Value,
         timeout: i32,
     ) -> Result<SseStream, AppMeshError> {
         let timeout = if timeout <= 0 { 300 } else { timeout };
         let path = format!("/appmesh/apps/{}/task/stream", encode_path_segment(app_name));
         let query = AppMeshClient::task_stream_query(timeout);
-        let body = task_body_bytes(data)?;
+        let body = task_body_bytes(payload)?;
         let resp = self.open_stream(Method::POST, &path, Some(&query), Some(&body)).await?;
         Ok(SseStream::new(SseKind::Task, resp))
     }
 
-    /// One-shot run + stdout stream over the REST side channel; see [`AppMeshClient::stream_run`].
+    /// One-shot run + stdout stream over the REST side channel; see [`AppMeshClient::run_app_stream`].
     /// The temporary app is always deleted when the stream terminates or is dropped.
-    pub async fn stream_run(
+    pub async fn run_app_stream(
         self: &Arc<Self>,
         app: &Application,
         max_time: i32,

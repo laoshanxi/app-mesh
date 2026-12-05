@@ -302,5 +302,10 @@ target
 *.out
 .DS_Store
 
+# Local ctest state
+Testing/
+.claude/
+llm-agent-workspace/
+
 # Local container build trees
 build_*/

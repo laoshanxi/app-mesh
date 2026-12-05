@@ -30,13 +30,13 @@ async function test() {
   console.log('=== JavaScript SDK Integration Tests ===\n')
 
   // ---- Principal / Roles ----
-  await assert('get_user_permissions', async () => {
-    const perms = await client.getUserPermissions()
+  await assert('get_effective_permissions', async () => {
+    const perms = await client.getEffectivePermissions()
     if (!Array.isArray(perms)) throw new Error('expected array')
   })
 
-  await assert('get_current_user', async () => {
-    const user = await client.getCurrentUser()
+  await assert('get_current_principal', async () => {
+    const user = await client.getCurrentPrincipal()
     if (!user) throw new Error('expected user object')
   })
 
@@ -128,8 +128,8 @@ async function test() {
   })
 
   // ---- Labels ----
-  await assert('add_label + list_labels + delete_label', async () => {
-    await client.addLabel('js_test_label', 'js_value')
+  await assert('update_label + list_labels + delete_label', async () => {
+    await client.updateLabel('js_test_label', 'js_value')
     const labels = await client.listLabels()
     if (labels['js_test_label'] !== 'js_value') throw new Error('label not found')
     await client.deleteLabel('js_test_label')

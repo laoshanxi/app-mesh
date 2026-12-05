@@ -166,12 +166,12 @@ def get_app_output(
     app_name: str,
     stdout_position: int = 0,
     stdout_index: int = 0,
-    stdout_maxsize: int = 10240,
+    max_size: int = 10240,
     process_uuid: str = "",
     timeout: int = 0,
     token: AccessToken = CurrentAccessToken(),
 ) -> dict:
-    out = _client(token).get_app_output(app_name, stdout_position, stdout_index, stdout_maxsize, process_uuid, timeout)
+    out = _client(token).get_app_output(app_name, stdout_position, stdout_index, max_size, process_uuid, timeout)
     if out.status_code >= 400:
         detail = (out.output or "").strip()[:300]
         raise ToolError(f"HTTP {int(out.status_code)}: {detail}" if detail else f"HTTP {int(out.status_code)}")
@@ -357,8 +357,8 @@ def list_labels(token: AccessToken = CurrentAccessToken()) -> dict:
 
 
 @_tool(description="Add or update a host label.")
-def add_label(label_name: str, label_value: str, token: AccessToken = CurrentAccessToken()) -> dict:
-    _client(token).add_label(label_name, label_value)
+def update_label(label_name: str, label_value: str, token: AccessToken = CurrentAccessToken()) -> dict:
+    _client(token).update_label(label_name, label_value)
     return {"success": True}
 
 
@@ -399,8 +399,8 @@ def list_permissions(token: AccessToken = CurrentAccessToken()) -> dict:
 
 
 @_tool(description="List the current principal's effective permissions.")
-def get_principal_permissions(token: AccessToken = CurrentAccessToken()) -> dict:
-    return {"permissions": _client(token).get_principal_permissions()}
+def get_effective_permissions(token: AccessToken = CurrentAccessToken()) -> dict:
+    return {"permissions": _client(token).get_effective_permissions()}
 
 
 @_tool(description="List all roles and their permission sets.")

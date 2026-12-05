@@ -2,7 +2,7 @@
  * Daemon-free tests for node forwarding on the streaming (SSE) path.
  *
  * A client with `forwardingHost` set must forward its streams (runTaskStream /
- * followOutput / streamRun) exactly like its other requests: the task runs on the target
+ * followOutput / runAppStream) exactly like its other requests: the task runs on the target
  * node, never silently on the local one. The HTTP client carries X-Target-Host on the
  * stream request itself. AppMeshClientTCP streams over a direct HTTPS side channel; a
  * forwarded stream there must dial the agent REST listener (which relays streams through

@@ -1,8 +1,8 @@
 # App 定义模板 —— setup.sh 渲染 @PLACEHOLDER@ 后注册
-name: @TEAM@-im-adapter
+name: "@TEAM@-im-adapter"
 description: "@TEAM@ team 数字人 IM 适配器（mock 收件箱 + 飞书事件格式）"
-command: @VENV_PY@ @PKG@/im/adapter.py
-working_dir: @PKG@
+command: "@VENV_PY@ @PKG@/im/adapter.py"
+working_dir: "@PKG@"
 behavior:
   exit: restart
 env:
