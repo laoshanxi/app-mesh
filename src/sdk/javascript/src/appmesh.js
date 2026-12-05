@@ -971,7 +971,7 @@ class AppMeshClient {
    *   env: {},
    *   secret_env: {},
    *   pid: null,
-   *   resource_limit: { cpu_shares: null, cpu: null, memory_mb: null, memory_virt_mb: null }, // cpu = fractional cores (NanoCPUs)
+   *   resource_limit: { cpu_shares: 1024, cpu: 1.5, memory_mb: 512, memory_virt_mb: 512 }, // cpu = fractional cores; omit unset limits — the daemon treats explicit null/0 as "specified"
    *   behavior: { exit: "standby", exit_code_actions: { "0": "keepalive" } }
    * };
    * await client.addApp("ping", appConfig);

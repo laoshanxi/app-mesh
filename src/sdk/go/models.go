@@ -181,10 +181,12 @@ type DailyWindow struct {
 }
 
 // ResourceLimits represents the CPU and memory limitations for an application.
+// The numeric fields are pointers so an unset limit is omitted from the JSON:
+// the daemon treats an explicit 0/null as "specified", not as "absent".
 type ResourceLimits struct {
-	MemoryMb        int `json:"memory_mb"`
-	MemoryVirtualMb int `json:"memory_virt_mb"`
-	CpuShares       int `json:"cpu_shares"`
+	MemoryMb        *int `json:"memory_mb,omitempty"`
+	MemoryVirtualMb *int `json:"memory_virt_mb,omitempty"`
+	CpuShares       *int `json:"cpu_shares,omitempty"`
 	// Cpu is the CPU core limit (fractional), mapped to NanoCPUs for containers.
 	Cpu float64 `json:"cpu,omitempty"`
 }

@@ -142,11 +142,14 @@ impl DailyWindow {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 /// CPU shares and memory limits applied to the process or container.
 pub struct ResourceLimits {
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub cpu_shares: Option<i32>,
     /// CPU core limit (fractional); containers map it to NanoCPUs.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cpu: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub memory_mb: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub memory_virt_mb: Option<u64>,
 }
 
@@ -590,5 +593,26 @@ mod tests {
         assert_eq!(back.fd_count, Some(12));
         assert_eq!(back.exit_code, Some(-2));
         assert_eq!(back.behavior.unwrap().default_action, Some(ExitAction::Restart));
+    }
+}
+
+#[cfg(test)]
+mod resource_limits_tests {
+    use super::*;
+
+    #[test]
+    fn unset_resource_limit_fields_are_omitted() {
+        // The daemon treats a present null member as "specified", so None fields
+        // must be absent from the JSON rather than serialized as null.
+        let app = Application {
+            resource_limits: Some(ResourceLimits { cpu_shares: Some(100), cpu: None, memory_mb: None, memory_virt_mb: None }),
+            ..Default::default()
+        };
+        let json: serde_json::Value = serde_json::to_value(&app).unwrap();
+        let rl = &json["resource_limit"];
+        assert_eq!(rl["cpu_shares"], 100);
+        assert!(rl.get("memory_mb").is_none());
+        assert!(rl.get("memory_virt_mb").is_none());
+        assert!(rl.get("cpu").is_none());
     }
 }
