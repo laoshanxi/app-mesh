@@ -2609,7 +2609,7 @@ void Application::recordProcessExit(int code, bool naturalExit, AppProcess *repo
 		// (the grace keeps output readable for late pollers, SDKs do an exit
 		// backfill). Managed apps keep their registration by design.
 		if (isOneShot())
-			scheduleRemoval(exitRemovalDelaySeconds());
+			scheduleRemoval(RUN_INSTANCE_EXIT_GRACE_SECONDS);
 	}
 
 	EventDispatcher::instance()->flushStdout(m_name, reporter, stdoutDispatchedBytes);
@@ -2783,6 +2783,13 @@ void Application::scheduleNext(std::chrono::system_clock::time_point startFrom)
 void Application::scheduleRemoval(int timeoutSeconds)
 {
 	const static char fname[] = "Application::scheduleRemoval() ";
+
+	// The removal hold never shortens: the run request's lifecycle stays in
+	// charge and the exit grace / reply retention only extend it.
+	const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(timeoutSeconds);
+	if (deadline <= m_removeDeadline)
+		return;
+	m_removeDeadline = deadline;
 
 	LOG_DBG << fname << "Application <" << getName() << "> will be removed after <" << timeoutSeconds << "> seconds";
 	this->registerTimer(m_timerRemoveId, 1000L * timeoutSeconds, 0, fname, std::bind(&Application::onTimerRemoval, this));

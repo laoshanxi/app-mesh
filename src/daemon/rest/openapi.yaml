@@ -440,9 +440,9 @@ paths:
           required: false
           schema: { type: integer, minimum: 0 }
           description: >-
-            Retention of the run after exit, in seconds. Raised to timeout when
-            smaller and floored at the 60-second exit grace. Without it the run
-            stays registered for the default exit grace only.
+            Retention of the run, in seconds, armed when the request is accepted
+            and never shortened below the 60-second exit grace. Without it the
+            run stays registered for the default exit grace only.
       requestBody:
         required: true
         content:

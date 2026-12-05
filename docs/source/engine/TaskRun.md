@@ -11,7 +11,7 @@ This document specifies the two execution models that send work to a node on dem
 - a run naming an application that is not registered on the node and carrying no command fails with `404 unknown application <name>` — it is never turned into a new definition by accident;
 - the default reply carries `process_uuid`; follow the run with the output API or events;
 - the `sync=1` reply carries the exit code and the output;
-- the `lifecycle` query keeps the run registered that many seconds after exit (never below the 60-second exit grace); without it the run is removed after the default exit grace;
+- the `lifecycle` query arms the run's removal hold for that many seconds when the request is accepted (the 60-second exit grace and the sync-reply retention only extend it); without it the run is removed after the default exit grace;
 - on-demand Docker runs start the container, stream its output, and report the container exit code; the image must exist locally — an on-demand run never pulls (register the application to pull first).
 
 ### 1.1 Sync output paging

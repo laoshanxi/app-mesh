@@ -348,8 +348,7 @@ HttpRequestAutoCleanup::~HttpRequestAutoCleanup()
 		// Trigger suicide timer to remove app (avoid using Application lock to access Configuration)
 		if (auto app = m_app.lock())
 		{
-			// A run request's declared lifecycle wins over the reply-driven retention.
-			app->scheduleRemoval(std::max(m_runRetentionSeconds.load(), app->runLifecycleSeconds()));
+			app->scheduleRemoval(m_runRetentionSeconds.load());
 		}
 	}
 	catch (...)

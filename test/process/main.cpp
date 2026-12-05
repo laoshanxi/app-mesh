@@ -814,28 +814,6 @@ TEST_CASE("managed application keeps its event name", "[application][events]")
 	REQUIRE(app->eventAppName() == "evt-managed");
 }
 
-// A declared ?lifecycle pins how long the run instance stays registered after
-// exit; without it only the fixed 60-second exit grace applies.
-TEST_CASE("declared run lifecycle controls the post-exit removal delay", "[application][events]")
-{
-	configureRunWorkTree();
-	const auto app = defineRunInstance("lc-run_1", "lc-run");
-
-	// Unset keeps the current default: the fixed exit grace.
-	REQUIRE(app->runLifecycleSeconds() == 0);
-	REQUIRE(app->exitRemovalDelaySeconds() == RUN_INSTANCE_EXIT_GRACE_SECONDS);
-
-	// The declared window wins when it exceeds the grace.
-	app->setRunLifecycle(3600);
-	REQUIRE(app->exitRemovalDelaySeconds() == 3600);
-	app->setRunLifecycle(600);
-	REQUIRE(app->exitRemovalDelaySeconds() == 600);
-
-	// Shorter declarations never drop below the exit grace (late poller window).
-	app->setRunLifecycle(2);
-	REQUIRE(app->exitRemovalDelaySeconds() == RUN_INSTANCE_EXIT_GRACE_SECONDS);
-}
-
 // The output endpoint surfaces a bad stdout_index or process_uuid as a
 // NotFoundException (the 404 funnel), never as an internal 417.
 TEST_CASE("getOutput rejects unknown run outputs with NotFoundException", "[application][events]")

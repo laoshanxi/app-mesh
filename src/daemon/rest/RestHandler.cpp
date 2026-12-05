@@ -2124,14 +2124,15 @@ std::shared_ptr<Application> RestHandler::parseAndRegRunApp(const std::shared_pt
 	if (!executionUser.empty())
 		jsonApp[JSON_KEY_APP_execution_user] = executionUser;
 	auto app = Configuration::instance()->addApp(jsonApp, false);
-	if (lifecycleDeclared)
-		app->setRunLifecycle(lifecycle);
 	if (fromApp)
 		LOG_INF << fname << "Run application <" << app->getName() << "> from <" << fromApp->getName() << ">";
 	else
 		LOG_INF << fname << "Run application <" << app->getName() << ">";
 
-	app->scheduleRemoval(lifecycle);
+	// The declared lifecycle arms the removal hold; the undeclared default
+	// (2.5 days) stays unarmed so the exit grace governs as before.
+	if (lifecycleDeclared)
+		app->scheduleRemoval(lifecycle);
 	app->dump();
 	return app;
 }
