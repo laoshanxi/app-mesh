@@ -1424,7 +1424,8 @@ void RestHandler::apiWorkflowCapability(const std::shared_ptr<HttpRequest> &mess
 		workflowId = "__control__";
 		runId = processUuid;
 		ownerPrincipalId = WORKFLOW_CONTROLLER_PRINCIPAL_PREFIX + processUuid;
-		allowedOperations = {PERMISSION_KEY_view_all_app, PERMISSION_KEY_app_subscribe, PERMISSION_KEY_workflow_secret};
+		allowedOperations = {PERMISSION_KEY_view_app,    PERMISSION_KEY_view_all_app, PERMISSION_KEY_app_subscribe,
+							 PERMISSION_KEY_workflow_secret};
 	}
 	else if (audience == InternalCapability::audienceName(InternalCapability::Audience::WorkflowRun))
 	{
@@ -1780,8 +1781,8 @@ void RestHandler::apiAuthReplicationPolicy(const std::shared_ptr<HttpRequest> &m
 		LOG_DBG << fname << "replication policy requested but no replication token source is configured";
 		throw NotFoundException("Path not found");
 	}
-	// The bearer is checked against the accepted set on every request (a short
-	// TTL for a Vault source), so revocation lands on the next pull.
+	// Cache freshness stays below the follower pull interval: every legitimate
+	// pull re-verifies against Vault, the cached set answers only bursts.
 	const auto authorization = Utility::stdStringTrim(message->m_headers.get(HTTP_HEADER_JWT_Authorization));
 	constexpr char scheme[] = HTTP_HEADER_JWT_BearerSpace;
 	std::string presented;
@@ -1795,68 +1796,82 @@ void RestHandler::apiAuthReplicationPolicy(const std::shared_ptr<HttpRequest> &m
 		// the pull closed (the follower retries next cycle).
 		const auto vaultTokenFile = Utility::getenvTrimmed(AuthReplication::ENV_VAULT_TOKEN_FILE);
 		VaultClient::Config config{vaultAddress, vaultTokenFile};
-			constexpr auto TOKEN_CACHE_TTL = std::chrono::seconds(3);
-			const auto requestedLabel = Utility::stdStringTrim(message->m_headers.get("X-Replication-Label"));
-			if (!requestedLabel.empty() && AuthReplication::isValidLabel(requestedLabel))
+		// The backstop stays below the follower pull interval, so bursts and
+		// probe floods dedupe without masking a revocation.
+		constexpr auto TOKEN_READ_SPACING = std::chrono::seconds(3);
+		constexpr auto TOKEN_VERIFY_BACKSTOP = std::chrono::seconds(15);
+		const auto now = std::chrono::steady_clock::now();
+		bool sameSource = false;
+		bool mayReadVault = true;
+		{
+			std::lock_guard<std::mutex> lock(m_vaultTokenCache.mutex);
+			sameSource = m_vaultTokenCache.address == vaultAddress && m_vaultTokenCache.tokenFile == vaultTokenFile;
+			mayReadVault = !sameSource || now - m_vaultTokenCache.lastVaultRead >= TOKEN_READ_SPACING;
+		}
+		const auto requestedLabel = Utility::stdStringTrim(message->m_headers.get("X-Replication-Label"));
+		if (!requestedLabel.empty() && AuthReplication::isValidLabel(requestedLabel))
+		{
+			std::string expectedToken;
+			bool verifiedRecently = false;
 			{
-				std::string expectedToken;
-				bool cached = false;
+				std::lock_guard<std::mutex> lock(m_vaultTokenCache.mutex);
+				if (sameSource)
 				{
-					std::lock_guard<std::mutex> lock(m_vaultTokenCache.mutex);
-					if (m_vaultTokenCache.address == vaultAddress && m_vaultTokenCache.tokenFile == vaultTokenFile)
+					const auto it = m_vaultTokenCache.byLabel.find(requestedLabel);
+					if (it != m_vaultTokenCache.byLabel.end())
 					{
-						const auto it = m_vaultTokenCache.byLabel.find(requestedLabel);
-						if (it != m_vaultTokenCache.byLabel.end() &&
-							std::chrono::steady_clock::now() - it->second.refreshedAt < TOKEN_CACHE_TTL)
-						{
-							expectedToken = it->second.token;
-							cached = true;
-						}
+						expectedToken = it->second.token;
+						verifiedRecently = now - it->second.refreshedAt < TOKEN_VERIFY_BACKSTOP;
 					}
 				}
-				if (!cached)
+			}
+			if (!expectedToken.empty())
+				matchedLabel = AuthReplication::matchToken({{expectedToken, requestedLabel}}, presented);
+			if ((matchedLabel.empty() || !verifiedRecently) && mayReadVault)
+			{
+				try
 				{
-					try
-					{
-						expectedToken = VaultClient::readReplicationToken(config, requestedLabel);
-					}
-					catch (const std::exception &e)
-					{
-						LOG_WAR << fname << "replication token source unavailable: " << e.what();
-						message->reply(web::http::status_codes::ServiceUnavailable,
+					expectedToken = VaultClient::readReplicationToken(config, requestedLabel);
+				}
+				catch (const std::exception &e)
+				{
+					LOG_WAR << fname << "replication token source unavailable: " << e.what();
+					message->reply(web::http::status_codes::ServiceUnavailable,
 									   Utility::text2json("replication token source unavailable"));
-						return;
-					}
-					std::lock_guard<std::mutex> lock(m_vaultTokenCache.mutex);
-					if (m_vaultTokenCache.address != vaultAddress || m_vaultTokenCache.tokenFile != vaultTokenFile)
-					{
-						m_vaultTokenCache.address = vaultAddress;
-						m_vaultTokenCache.tokenFile = vaultTokenFile;
-						m_vaultTokenCache.valid = false;
-						m_vaultTokenCache.byLabel.clear();
-					}
-					if (m_vaultTokenCache.byLabel.size() >= 64)
-						m_vaultTokenCache.byLabel.clear();
-					m_vaultTokenCache.byLabel[requestedLabel] = {expectedToken, std::chrono::steady_clock::now()};
+					return;
 				}
+				std::lock_guard<std::mutex> lock(m_vaultTokenCache.mutex);
+				if (!sameSource)
+				{
+					m_vaultTokenCache.address = vaultAddress;
+					m_vaultTokenCache.tokenFile = vaultTokenFile;
+					m_vaultTokenCache.valid = false;
+					m_vaultTokenCache.byLabel.clear();
+				}
+				if (m_vaultTokenCache.byLabel.size() >= 64)
+					m_vaultTokenCache.byLabel.clear();
+				m_vaultTokenCache.byLabel[requestedLabel] = {expectedToken, now};
+				m_vaultTokenCache.lastVaultRead = now;
 				if (!expectedToken.empty())
 					matchedLabel = AuthReplication::matchToken({{expectedToken, requestedLabel}}, presented);
 			}
-			else
-			{
-				// A Vault list is N+1 requests; the TTL cache stops a flood from holding
-				// this worker. Only a successful list refreshes; an empty set is a result.
-				std::vector<AuthReplication::AcceptedToken> tokens;
-			bool cached = false;
+		}
+		else
+		{
+			// A Vault list is N+1 requests, so it runs only on a miss or a backstop
+			// expiry; only a successful list refreshes, an empty set is a result.
+			std::vector<AuthReplication::AcceptedToken> tokens;
+			bool verifiedRecently = false;
 			{
 				std::lock_guard<std::mutex> lock(m_vaultTokenCache.mutex);
-				cached = m_vaultTokenCache.valid && m_vaultTokenCache.address == vaultAddress &&
-						 m_vaultTokenCache.tokenFile == vaultTokenFile &&
-						 std::chrono::steady_clock::now() - m_vaultTokenCache.refreshedAt < TOKEN_CACHE_TTL;
-				if (cached)
+				if (sameSource && m_vaultTokenCache.valid)
+				{
 					tokens = m_vaultTokenCache.tokens;
+					verifiedRecently = now - m_vaultTokenCache.refreshedAt < TOKEN_VERIFY_BACKSTOP;
+				}
 			}
-			if (!cached)
+			matchedLabel = AuthReplication::matchToken(tokens, presented);
+			if ((matchedLabel.empty() || !verifiedRecently) && mayReadVault)
 			{
 				try
 				{
@@ -1866,19 +1881,20 @@ void RestHandler::apiAuthReplicationPolicy(const std::shared_ptr<HttpRequest> &m
 				{
 					LOG_WAR << fname << "replication token source unavailable: " << e.what();
 					message->reply(web::http::status_codes::ServiceUnavailable,
-								   Utility::text2json("replication token source unavailable"));
+									   Utility::text2json("replication token source unavailable"));
 					return;
 				}
 				std::lock_guard<std::mutex> lock(m_vaultTokenCache.mutex);
-				if (m_vaultTokenCache.address != vaultAddress || m_vaultTokenCache.tokenFile != vaultTokenFile)
+				if (!sameSource)
 					m_vaultTokenCache.byLabel.clear();
 				m_vaultTokenCache.address = vaultAddress;
 				m_vaultTokenCache.tokenFile = vaultTokenFile;
 				m_vaultTokenCache.tokens = tokens;
-				m_vaultTokenCache.refreshedAt = std::chrono::steady_clock::now();
+				m_vaultTokenCache.refreshedAt = now;
 				m_vaultTokenCache.valid = true;
+				m_vaultTokenCache.lastVaultRead = now;
+				matchedLabel = AuthReplication::matchToken(tokens, presented);
 			}
-			matchedLabel = AuthReplication::matchToken(tokens, presented);
 		}
 	}
 	else
@@ -2375,7 +2391,10 @@ void RestHandler::apiAppOutputView(const std::shared_ptr<HttpRequest> &message)
 
 void RestHandler::apiAppsView(const std::shared_ptr<HttpRequest> &message)
 {
-	const auto tokenUser = permissionCheck(message, PERMISSION_KEY_view_all_app);
+	// app-view suffices: serializeApplication filters the list by each app's
+	// owner share bits, so a plain viewer sees only owned and shared apps while
+	// app-view-all holders (whose grant expands to app-view) see every app.
+	const auto tokenUser = permissionCheck(message, PERMISSION_KEY_view_app);
 	auto response = Configuration::instance()->serializeApplication(true, tokenUser, true);
 	addOwnerDisplayNames(response);
 	message->reply(web::http::status_codes::OK, response);

@@ -145,25 +145,25 @@ private:
 	// Prometheus metrics exporter (composition, was a base class before)
 	std::shared_ptr<PrometheusRest> m_metrics;
 
-	/// Vault-sourced replication accept list for apiAuthReplicationPolicy,
-	/// refreshed on a short TTL: a Vault list is O(N) reads, and request floods
-	/// (the endpoint answers before authentication) must not hold a worker for
-	/// a Vault round trip per request. Keyed by (address, token file).
-		struct VaultTokenCache
+	/// Vault-sourced replication accept list for apiAuthReplicationPolicy.
+	/// Freshness stays below the follower pull interval, so legitimate pulls
+	/// always verify against Vault while bursts dedupe. Keyed by (address, token file).
+	struct VaultTokenCache
+	{
+		struct LabelEntry
 		{
-			struct LabelEntry
-			{
-				std::string token;
-				std::chrono::steady_clock::time_point refreshedAt;
-			};
-			std::mutex mutex;
+			std::string token;
 			std::chrono::steady_clock::time_point refreshedAt;
-			std::string address;
-			std::string tokenFile;
-			std::vector<AuthReplication::AcceptedToken> tokens;
-			std::unordered_map<std::string, LabelEntry> byLabel;
-			bool valid = false;
 		};
+		std::mutex mutex;
+		std::chrono::steady_clock::time_point refreshedAt;
+		std::chrono::steady_clock::time_point lastVaultRead;
+		std::string address;
+		std::string tokenFile;
+		std::vector<AuthReplication::AcceptedToken> tokens;
+		std::unordered_map<std::string, LabelEntry> byLabel;
+		bool valid = false;
+	};
 	VaultTokenCache m_vaultTokenCache;
 };
 

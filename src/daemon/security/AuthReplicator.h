@@ -1,5 +1,6 @@
 #pragma once
 
+#include <chrono>
 #include <condition_variable>
 #include <mutex>
 #include <string>
@@ -44,6 +45,12 @@ private:
 	std::string m_tokenFile; // shared replication bearer token file
 	std::string m_caPath;    // optional CA to verify the owner TLS certificate
 	int m_intervalSeconds = 30;
+	// Vault-sourced token cache, touched only by the worker thread: every KV
+	// read lands in the Vault audit log, so the token is re-read on a TTL (and
+	// on a rejected pull) instead of once per interval.
+	std::string m_vaultToken;
+	std::chrono::steady_clock::time_point m_vaultTokenAt;
+	bool m_vaultTokenStale = false;
 	std::mutex m_mutex;
 	std::condition_variable m_wakeup;
 	std::thread m_worker;

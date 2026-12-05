@@ -12,7 +12,7 @@ This document is the single specification of the managed application model: regi
 
 - An application name matches `[A-Za-z0-9_-]` and is at most 128 characters.
 - An application stores `owner_principal_id`. REST input cannot create `system: true` applications or choose an arbitrary process user (see [OS execution user](../security/OSUser.md)).
-- `permission` is share bits `<other><group>` (1 deny, 2 read, 3 write; `0` = everyone full access). When omitted, the application is registered owner-only (`11`).
+- `permission` is share bits `<other><group>` (1 deny, 2 read, 3 write; `0` = everyone full access). When omitted, the application is registered owner-only (`11`). The application list and single-app reads filter on these bits; only `app-view-all` (see [Authentication](../security/Authentication.md)) sees every application.
 - Re-registering an application with the same name replaces the definition and keeps the output files and the sandbox workspace.
 
 ## 2. Lifecycle events
