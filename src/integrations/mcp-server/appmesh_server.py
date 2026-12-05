@@ -133,7 +133,7 @@ def get_app(app_name: str, token: AccessToken = CurrentAccessToken()) -> dict:
 @_tool(description="Register a new application. 'app' is the application definition "
                       "(e.g. {\"name\":\"x\",\"command\":\"...\"}).")
 def add_app(app: dict, token: AccessToken = CurrentAccessToken()) -> dict:
-    return _client(token).add_app(App(app)).to_dict()
+    return _client(token).register_app(App(app)).to_dict()
 
 
 @_tool(description="Delete (remove) an application by name.")
@@ -191,7 +191,7 @@ def run_app_sync(
         raise ValueError("provide either 'command' or 'app'")
     target = command if command else App(app)
     kwargs = {"max_time": max_time} if max_time else {}
-    exit_code, output = _client(token).run_app_sync(target, **kwargs)
+    exit_code, output = _client(token).run_app(target, **kwargs)
     return {"exit_code": exit_code, "output": output}
 
 
@@ -205,7 +205,7 @@ def run_app_async(
     if not command and not app:
         raise ValueError("provide either 'command' or 'app'")
     definition = App({"command": command, "shell": True}) if command else App(app)
-    run = _client(token).run_app_async(definition)
+    run = _client(token).run_app_nowait(definition)
     return {"app_name": run.app_name, "process_uuid": run.process_uuid}
 
 

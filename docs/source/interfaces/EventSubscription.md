@@ -147,7 +147,7 @@ result, _ := client.Subscribe(appmesh.SubscribeOption{
 
 // Register app with atomic subscribe
 command := "ping github.com"
-app, _ := client.AddApp(appmesh.Application{
+app, _ := client.RegisterApp(appmesh.Application{
     Name:    "myapp",
     Command: &command,
 }, "START", "EXIT", "STDOUT")
@@ -172,7 +172,7 @@ def on_event(event):
 result = client.subscribe("myapp", ["START", "EXIT"], on_event)
 
 # Register app with atomic subscribe
-app = client.add_app(
+app = client.register_app(
     App({"name": "myapp", "command": "ping github.com"}),
     subscribe_events=["START", "EXIT", "STDOUT"]
 )
@@ -210,7 +210,7 @@ String subId = result.getString("subscription_id");
 
 // Register app with atomic subscribe
 JSONObject app = new JSONObject().put("name", "myapp").put("command", "ping github.com");
-JSONObject appResult = client.addApp("myapp", app, "START", "EXIT", "STDOUT");
+JSONObject appResult = client.registerApp("myapp", app, "START", "EXIT", "STDOUT");
 // appResult has "subscription_id" when active
 
 // Unsubscribe
@@ -228,7 +228,7 @@ let result = client.subscribe("myapp", Some(&["START", "EXIT"]), None).await?;
 
 // Register app with atomic subscribe
 let app = Application::builder("myapp").command("ping github.com").build();
-let created = client.add_app(&app, Some(&["START", "STDOUT"])).await?;
+let created = client.register_app(&app, Some(&["START", "STDOUT"])).await?;
 println!("subscription_id: {:?}", created.subscription_id);
 
 // Unsubscribe

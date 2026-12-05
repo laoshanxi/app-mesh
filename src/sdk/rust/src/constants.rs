@@ -75,7 +75,7 @@ pub const EVENT_URI: &str = "/appmesh/event";
 
 /// Synthetic event_type pushed to every registered callback when the demuxer
 /// stops or the underlying transport disconnects. Lets long-running waits
-/// (e.g. wait_for_async_run) unblock instead of hanging forever.
+/// (e.g. wait_for_run) unblock instead of hanging forever.
 pub const EVENT_TYPE_DISCONNECTED: &str = "__disconnected__";
 
 // TCP file transfer

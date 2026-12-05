@@ -65,7 +65,7 @@ public class SubscribeTest {
     @Test
     public void testEventRequestsEnableDemuxerBeforeSend() throws IOException {
         OrderingClient addClient = new OrderingClient();
-        addClient.addApp("test", new JSONObject().put("name", "test"), "START", "EXIT");
+        addClient.registerApp("test", new JSONObject().put("name", "test"), "START", "EXIT");
         assertEquals(Arrays.asList("demuxer", "request"), addClient.actions);
 
         OrderingClient subscribeClient = new OrderingClient();

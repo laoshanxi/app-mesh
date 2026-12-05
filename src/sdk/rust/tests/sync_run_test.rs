@@ -1,4 +1,4 @@
-// sync_run_test.rs: paging of truncated `run_app_sync` output against a stub server.
+// sync_run_test.rs: paging of truncated `run_app` output against a stub server.
 
 use appmesh::{
     AppMeshClient, AppMeshError, ClientBuilder, SYNC_RUN_OUTPUT_PAGE_BYTES, SYNC_RUN_TRUNCATED_RETENTION_SECONDS,

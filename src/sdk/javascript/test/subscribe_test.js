@@ -79,9 +79,9 @@ await assertAsync('event requests enable demuxer before send', async () => {
     }
   }
 
-  await AppMeshClientTCP.prototype.addApp.call(stub, 'test', { command: 'true' }, ['START'], () => {})
+  await AppMeshClientTCP.prototype.registerApp.call(stub, 'test', { command: 'true' }, ['START'], () => {})
   if (actions.join(',') !== 'demuxer,request,callback') {
-    throw new Error(`atomic add ordering mismatch: ${actions}`)
+    throw new Error(`atomic register ordering mismatch: ${actions}`)
   }
 
   actions.length = 0
@@ -213,7 +213,7 @@ await assertAsync('MessageDemuxer disconnect broadcast unblocks waiters', async 
   if (received.subscription_id !== 'sub-s2') throw new Error('wrong subscription_id on disconnect event')
 })
 
-// Scripted client for the wait_for_async_run path (no network): injectEvent fires from
+// Scripted client for the wait_for_run path (no network): injectEvent fires from
 // the backfill call, after subscribe registered the callback (event arriving mid-wait).
 function makeStubWaitClient () {
   const stub = {
@@ -234,10 +234,10 @@ function makeStubWaitClient () {
 
 // Conformance S6 (SDKContract.md): a negative exit code (signal kill, e.g. -2 = SIGINT)
 // is returned as-is, never conflated with an error sentinel.
-await assertAsync('wait_for_async_run returns negative exit code as-is', async () => {
+await assertAsync('wait_for_run returns negative exit code as-is', async () => {
   const stub = makeStubWaitClient()
   stub.injectEvent = { event_type: 'EXIT', data: { exit_code: -2 } }
-  const code = await AppMeshClientTCP.prototype.waitForAsyncRun.call(
+  const code = await AppMeshClientTCP.prototype.waitForRun.call(
     stub, { appName: 'waitapp', procUid: 'proc-1' }, null, 5)
   if (code !== -2) throw new Error(`expected exit code -2, got ${code}`)
   if (!stub.unsubscribed) throw new Error('live transport must be unsubscribed after the wait')
@@ -247,12 +247,12 @@ await assertAsync('wait_for_async_run returns negative exit code as-is', async (
 // Conformance S2 (SDKContract.md): transport disconnect mid-wait throws
 // TransportDisconnectedError promptly instead of hanging, and skips cleanup
 // requests on the dead transport (SDKContract cleanup policy).
-await assertAsync('wait_for_async_run disconnect unblocks with typed error', async () => {
+await assertAsync('wait_for_run disconnect unblocks with typed error', async () => {
   const stub = makeStubWaitClient()
   stub.injectEvent = { event_type: EVENT_TYPE_DISCONNECTED }
   let thrown = null
   try {
-    await AppMeshClientTCP.prototype.waitForAsyncRun.call(
+    await AppMeshClientTCP.prototype.waitForRun.call(
       stub, { appName: 'waitapp', procUid: 'proc-1' }, null, 30)
   } catch (e) {
     thrown = e

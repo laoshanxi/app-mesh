@@ -56,9 +56,9 @@ pub async fn add(cli: &Cli, args: &AddArgs) -> Result<i32> {
         // instead of the app being silently registered to the caller.
         // -e/-z bypass build_app_from_args on this path; overlay them onto the document.
         let raw_app = overlay_env_args(raw_app, args)?;
-        client.add_app_raw(raw_app).await.context("Failed to add application")?
+        client.register_app_raw(raw_app).await.context("Failed to add application")?
     } else {
-        client.add_app(&app, None).await.context("Failed to add application")?
+        client.register_app(&app, None).await.context("Failed to add application")?
     };
     let json = serde_json::to_value(&result)?;
     format::print_yaml(&json)?;
@@ -217,12 +217,12 @@ fn build_app_from_args(args: &AddArgs) -> Result<Application> {
         app.permission = Some(perm);
     }
 
-    // Begin/end time as epoch seconds
+    // Validity window as epoch seconds
     if let Some(ref begin) = args.begin_time {
-        app.start_time = Some(parse_iso8601_datetime(begin)?);
+        app.valid_from = Some(parse_iso8601_datetime(begin)?);
     }
     if let Some(ref end) = args.end_time {
-        app.end_time = Some(parse_iso8601_datetime(end)?);
+        app.valid_until = Some(parse_iso8601_datetime(end)?);
     }
 
     Ok(app)

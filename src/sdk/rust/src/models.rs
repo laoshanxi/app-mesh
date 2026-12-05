@@ -79,24 +79,24 @@ pub struct AppOutput {
     pub exit_code: Option<i32>,
 }
 
-/// Handle for an asynchronous application run started via [`AppMeshClient::run_app_async`].
+/// Handle for an asynchronous application run started via [`AppMeshClient::run_app_nowait`].
 /// Call [`AppRun::wait`] to await completion.
 #[derive(Debug, Clone)]
 pub struct AppRun {
     pub(crate) client: Arc<AppMeshClient>,
     pub app_name: String,
     pub proc_uid: String,
-    /// Forwarding target captured when the run was started; [`AppMeshClient::wait_for_async_run`]
+    /// Forwarding target captured when the run was started; [`AppMeshClient::wait_for_run`]
     /// temporarily pins the client to it so polling keeps talking to the same cluster node.
     pub(crate) forward_to: Option<String>,
 }
 
 impl AppRun {
     /// Wait for this async run to finish through the originating client; see
-    /// [`AppMeshClient::wait_for_async_run`] for the full result semantics.
+    /// [`AppMeshClient::wait_for_run`] for the full result semantics.
     /// Returns the process exit code on success, or `None` on caller-side timeout.
     pub async fn wait(&self, stdout_handler: OutputHandler, timeout: i32) -> Result<Option<i32>, AppMeshError> {
-        self.client.wait_for_async_run(self, stdout_handler, timeout).await
+        self.client.wait_for_run(self, stdout_handler, timeout).await
     }
 }
 
@@ -144,13 +144,14 @@ impl DailyWindow {
 pub struct ResourceLimits {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cpu_shares: Option<i32>,
-    /// CPU core limit (fractional); containers map it to NanoCPUs.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub cpu: Option<f64>,
+    /// CPU core limit (fractional, wire field `cpu`); containers map it to NanoCPUs.
+    #[serde(rename = "cpu", skip_serializing_if = "Option::is_none")]
+    pub cpu_cores: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub memory_mb: Option<u64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub memory_virt_mb: Option<u64>,
+    /// Total virtual memory cap in MiB (wire field `memory_virt_mb`).
+    #[serde(rename = "memory_virt_mb", skip_serializing_if = "Option::is_none")]
+    pub memory_total_mb: Option<u64>,
 }
 
 /// Comprehensive application configuration.
@@ -201,12 +202,18 @@ pub struct Application {
     /// Container network mode (host, bridge, none or a network name).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub docker_network: Option<String>,
+    /// Number of rotated stdout files kept on disk; the response-only produced
+    /// count is `stdout_file_count`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub stdout_backup_count: Option<u32>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub start_time: Option<u64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub end_time: Option<u64>,
+    /// App validity window start (wire field `start_time`): epoch timestamp from
+    /// which the app may start.
+    #[serde(rename = "start_time", skip_serializing_if = "Option::is_none")]
+    pub valid_from: Option<u64>,
+    /// App validity window end (wire field `end_time`): epoch timestamp after
+    /// which the app no longer starts.
+    #[serde(rename = "end_time", skip_serializing_if = "Option::is_none")]
+    pub valid_until: Option<u64>,
     /// Start interval: integer seconds or ISO 8601 duration string.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub interval: Option<String>,
@@ -258,9 +265,9 @@ pub struct Application {
     /// Startup phase name; the daemon omits the default ("normal") phase.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub startup_phase: Option<String>,
-    /// Process OS user name; distinct from the owning principal.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub pid_user: Option<String>,
+    /// Process OS user name (wire field `pid_user`); distinct from the owning principal.
+    #[serde(rename = "pid_user", skip_serializing_if = "Option::is_none")]
+    pub process_user: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pstree: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -274,7 +281,8 @@ pub struct Application {
     /// Open file descriptor count of the process tree (wire field `fd`).
     #[serde(rename = "fd", skip_serializing_if = "Option::is_none")]
     pub fd_count: Option<u32>,
-    /// Response-only: count of rotated stdout output files.
+    /// Response-only: count of rotated stdout output files on disk; the
+    /// configured retention is `stdout_backup_count`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub stdout_file_count: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -465,8 +473,8 @@ impl ApplicationBuilder {
 
     /// Set the app availability window (epoch timestamps).
     pub fn valid_time(mut self, start: u64, end: u64) -> Self {
-        self.app.start_time = Some(start);
-        self.app.end_time = Some(end);
+        self.app.valid_from = Some(start);
+        self.app.valid_until = Some(end);
         self
     }
 
@@ -514,8 +522,8 @@ impl ApplicationBuilder {
     }
 
     /// Set resource limits.
-    pub fn resource_limits(mut self, cpu_shares: Option<i32>, memory_mb: Option<u64>, memory_virt_mb: Option<u64>) -> Self {
-        self.app.resource_limits = Some(ResourceLimits { cpu_shares, cpu: None, memory_mb, memory_virt_mb });
+    pub fn resource_limits(mut self, cpu_shares: Option<i32>, memory_mb: Option<u64>, memory_total_mb: Option<u64>) -> Self {
+        self.app.resource_limits = Some(ResourceLimits { cpu_shares, cpu_cores: None, memory_mb, memory_total_mb });
         self
     }
 
@@ -547,7 +555,7 @@ mod tests {
     #[test]
     fn exit_action_unknown_variant_is_preserved() {
         // Forward compatibility: a daemon that adds one exit behavior must not
-        // fail every get_app/list_apps/add_app call in this SDK.
+        // fail every get_app/list_apps/register_app call in this SDK.
         let action: ExitAction = serde_json::from_str("\"deferred\"").unwrap();
         assert_eq!(action, ExitAction::Unknown("deferred".to_string()));
         assert_eq!(serde_json::to_string(&action).unwrap(), "\"deferred\"");
@@ -560,8 +568,10 @@ mod tests {
         let app = Application {
             login_shell: Some(true),
             daily_window: Some(DailyWindow { daily_start: Some(3600), daily_end: Some(7200) }),
-            resource_limits: Some(ResourceLimits { cpu_shares: Some(1024), cpu: None, memory_mb: Some(512), memory_virt_mb: None }),
-            pid_user: Some("daemon".into()),
+            resource_limits: Some(ResourceLimits { cpu_shares: Some(1024), cpu_cores: None, memory_mb: Some(512), memory_total_mb: None }),
+            process_user: Some("daemon".into()),
+            valid_from: Some(1000),
+            valid_until: Some(2000),
             start_count: Some(3),
             memory_usage: Some(4096),
             cpu_usage: Some(150.0),
@@ -575,6 +585,8 @@ mod tests {
         assert_eq!(json["daily_limitation"]["daily_start"], 3600);
         assert_eq!(json["resource_limit"]["memory_mb"], 512);
         assert_eq!(json["pid_user"], "daemon");
+        assert_eq!(json["start_time"], 1000);
+        assert_eq!(json["end_time"], 2000);
         assert_eq!(json["starts"], 3);
         assert_eq!(json["memory"], 4096);
         assert_eq!(json["cpu"], 150.0);
@@ -586,7 +598,9 @@ mod tests {
         assert_eq!(back.login_shell, Some(true));
         assert_eq!(back.daily_window.unwrap().daily_end, Some(7200));
         assert_eq!(back.resource_limits.unwrap().cpu_shares, Some(1024));
-        assert_eq!(back.pid_user, Some("daemon".into()));
+        assert_eq!(back.process_user, Some("daemon".into()));
+        assert_eq!(back.valid_from, Some(1000));
+        assert_eq!(back.valid_until, Some(2000));
         assert_eq!(back.start_count, Some(3));
         assert_eq!(back.memory_usage, Some(4096));
         assert_eq!(back.cpu_usage, Some(150.0));
@@ -605,7 +619,7 @@ mod resource_limits_tests {
         // The daemon treats a present null member as "specified", so None fields
         // must be absent from the JSON rather than serialized as null.
         let app = Application {
-            resource_limits: Some(ResourceLimits { cpu_shares: Some(100), cpu: None, memory_mb: None, memory_virt_mb: None }),
+            resource_limits: Some(ResourceLimits { cpu_shares: Some(100), cpu_cores: None, memory_mb: None, memory_total_mb: None }),
             ..Default::default()
         };
         let json: serde_json::Value = serde_json::to_value(&app).unwrap();

@@ -18,7 +18,7 @@ EVENT_URI = "/appmesh/event"
 
 # Synthetic event_type pushed to every registered callback when the demuxer
 # stops or the underlying transport disconnects. Lets long-running waits
-# (e.g. wait_for_async_run) unblock instead of hanging forever.
+# (e.g. wait_for_run) unblock instead of hanging forever.
 EVENT_TYPE_DISCONNECTED = "__disconnected__"
 
 
@@ -64,8 +64,8 @@ class MessageDemuxer:
         self._pending_responses: Dict[str, Optional[ResponseMessage]] = {}
         self._event_callbacks: Dict[str, EventCallback] = {}
         # Events that arrive between server-side subscription and the client
-        # registering its callback (e.g. atomic add_app(subscribe_events) on a fast
-        # app, whose output is pushed before add_app returns). Held per sub_id and
+        # registering its callback (e.g. atomic register_app(subscribe_events) on a fast
+        # app, whose output is pushed before register_app returns). Held per sub_id and
         # flushed on register_event_callback so no events are lost.
         self._event_buffers: Dict[str, "deque[AppEvent]"] = {}
         self._reader_thread: Optional[threading.Thread] = None
@@ -91,7 +91,7 @@ class MessageDemuxer:
         # relies on this ordering to avoid registering a never-woken waiter.
         self._running = False
         # Fan out a synthetic disconnect event to every registered callback so
-        # long-running waits (wait_for_async_run, custom subscribers) unblock.
+        # long-running waits (wait_for_run, custom subscribers) unblock.
         self._broadcast_disconnect()
         # Then drain pending request waiters.
         with self._lock:
@@ -126,7 +126,7 @@ class MessageDemuxer:
     def send_and_receive(self, uuid: str, data: bytes, timeout: Optional[float] = None) -> Optional[ResponseMessage]:
         """Send a request and wait for the matching response via the demuxer.
 
-        ``timeout=None`` waits indefinitely (long-blocking calls like ``run_app_sync`` can
+        ``timeout=None`` waits indefinitely (long-blocking calls like ``run_app`` can
         exceed any fixed cap); ``stop()`` wakes all pending waiters on disconnect."""
         evt = threading.Event()
         with self._lock:

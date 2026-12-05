@@ -45,7 +45,7 @@ def demo_app_mgmt():
     myapp.command = "ping cloudflare.com"
 
     # Add app
-    print("Application added:", client.add_app(myapp))
+    print("Application added:", client.register_app(myapp))
 
     # View app details
     print("Application details:", client.get_app(myapp.name))

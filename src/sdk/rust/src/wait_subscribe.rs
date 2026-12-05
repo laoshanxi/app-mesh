@@ -1,5 +1,5 @@
 // wait_subscribe.rs
-//! Subscribe-based `wait_for_async_run` shared by TCP and WSS transports.
+//! Subscribe-based `wait_for_run` shared by TCP and WSS transports.
 
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -110,7 +110,7 @@ pub(crate) async fn run_and_wait_subscribe(
     let on_event = make_event_callback(Arc::clone(&delivered_until), Arc::clone(&done_tx), stdout_handler.clone());
 
     // Run the app, then subscribe with specific app_name
-    let app_run = client.run_app_async(app, max_time, lifecycle).await?;
+    let app_run = client.run_app_nowait(app, max_time, lifecycle).await?;
 
     // Subscribe with specific app_name (no wildcard permission needed)
     let sub = client.subscribe(&app_run.app_name, Some(&["STDOUT", "EXIT", "REMOVED"]), Some(on_event)).await?;
@@ -121,8 +121,8 @@ pub(crate) async fn run_and_wait_subscribe(
     Ok((app_run, code))
 }
 
-/// Subscribe-based wait used by `AppMeshClient::wait_for_async_run` on TCP/WSS transports.
-pub(crate) async fn wait_for_async_run_subscribe(
+/// Subscribe-based wait used by `AppMeshClient::wait_for_run` on TCP/WSS transports.
+pub(crate) async fn wait_for_run_subscribe(
     client: &AppMeshClient,
     run: &AppRun,
     stdout_handler: OutputHandler,

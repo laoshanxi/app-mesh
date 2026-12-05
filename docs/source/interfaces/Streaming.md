@@ -142,7 +142,7 @@ an agent REPL) into a conversational resource:
 from appmesh import App, AppMeshClient
 
 client = AppMeshClient(bearer_token=TOKEN)
-client.add_app(App({"name": "chat", "command": "my-model-cli", "stdin": "pipe"}))
+client.register_app(App({"name": "chat", "command": "my-model-cli", "stdin": "pipe"}))
 for turn in ["Hello!", "What did I say?"]:
     client.send_input("chat", turn + "\n")
     for token in client.follow_output("chat"):
@@ -164,7 +164,7 @@ Permission: `app-control` plus write access to the application.
 ## Python SDK
 
 The SDK (>= 3.0.20) wraps all three primitives as generators; the
-generator's return value is an `SseEnd` marker:
+generator's return value is a `StreamEnd` marker:
 
 ```python
 from appmesh import AppMeshClient

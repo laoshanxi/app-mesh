@@ -318,9 +318,9 @@ public class AppMeshClient implements Closeable {
             return forwardingHost;
         }
 
-        /** Wait for this run to finish, streaming stdout to the handler. See {@link AppMeshClient#waitForAsyncRun}. */
+        /** Wait for this run to finish, streaming stdout to the handler. See {@link AppMeshClient#waitForRun}. */
         public Integer wait(OutputHandler stdoutHandler, int timeoutSeconds) throws Exception {
-            return clientRef.waitForAsyncRun(this, stdoutHandler, timeoutSeconds);
+            return clientRef.waitForRun(this, stdoutHandler, timeoutSeconds);
         }
     }
 
@@ -639,9 +639,8 @@ public class AppMeshClient implements Closeable {
         return ensureOkOrNotFound("deleteApp", conn);
     }
 
-    /** Register or update an application. */
     /**
-     * Add or update an application.
+     * Register or update an application.
      * <p>Docker applications: set {@code docker_image} (container Cmd comes from {@code command});
      * common wiring is first-class — {@code docker_ports} (docker run -p spelling
      * {@code "[hostIp:]hostPort:containerPort[/protocol]"}), {@code docker_volumes} (docker run -v
@@ -657,8 +656,8 @@ public class AppMeshClient implements Closeable {
      * @param appJson application definition
      * @return the registered application view
      */
-    public JSONObject addApp(String appName, JSONObject appJson) throws IOException {
-        return addApp(appName, appJson, (String[]) null);
+    public JSONObject registerApp(String appName, JSONObject appJson) throws IOException {
+        return registerApp(appName, appJson, (String[]) null);
     }
 
     /**
@@ -670,7 +669,7 @@ public class AppMeshClient implements Closeable {
      *
      * @param subscribeEvents event types: "START", "EXIT", "STDOUT", "ALL", etc.
      */
-    public JSONObject addApp(String appName, JSONObject appJson, String... subscribeEvents) throws IOException {
+    public JSONObject registerApp(String appName, JSONObject appJson, String... subscribeEvents) throws IOException {
         Map<String, String> query = null;
         if (subscribeEvents != null && subscribeEvents.length > 0) {
             // START may be pushed before the add-app response. The persistent
@@ -823,16 +822,16 @@ public class AppMeshClient implements Closeable {
      * @param lifecycle application lifecycle time (0 = server default)
      * @return (exitCode, stdout) pair
      */
-    public Pair<Integer, String> runAppSync(JSONObject appJson, int maxTime, int lifecycle)
+    public Pair<Integer, String> runApp(JSONObject appJson, int maxTime, int lifecycle)
             throws Exception {
-        return runAppSync(appJson, maxTime, lifecycle, 0);
+        return runApp(appJson, maxTime, lifecycle, 0);
     }
 
     /**
      * Run an application synchronously (overload without lifecycle).
      */
-    public Pair<Integer, String> runAppSync(JSONObject appJson, int maxTime) throws Exception {
-        return runAppSync(appJson, maxTime, 0, 0);
+    public Pair<Integer, String> runApp(JSONObject appJson, int maxTime) throws Exception {
+        return runApp(appJson, maxTime, 0, 0);
     }
 
     /**
@@ -853,7 +852,7 @@ public class AppMeshClient implements Closeable {
      *                        output can still be read.
      * @return (exitCode, stdout) pair
      */
-    public Pair<Integer, String> runAppSync(JSONObject appJson, int maxTime, int lifecycle, long maxOutputBytes)
+    public Pair<Integer, String> runApp(JSONObject appJson, int maxTime, int lifecycle, long maxOutputBytes)
             throws Exception {
         Map<String, String> query = new HashMap<>();
         query.put("timeout", String.valueOf(maxTime));
@@ -987,8 +986,8 @@ public class AppMeshClient implements Closeable {
      * @param lifecycleSeconds application lifecycle time in seconds
      * @return an {@link AppRun} handle to track the execution
      */
-    public AppRun runAppAsync(JSONObject appJson, long maxTimeSeconds, long lifecycleSeconds) throws Exception {
-        return runAppAsyncImpl(appJson, maxTimeSeconds, lifecycleSeconds);
+    public AppRun runAppNowait(JSONObject appJson, long maxTimeSeconds, long lifecycleSeconds) throws Exception {
+        return runAppNowaitImpl(appJson, maxTimeSeconds, lifecycleSeconds);
     }
 
     /**
@@ -999,11 +998,11 @@ public class AppMeshClient implements Closeable {
      * @param lifecycle application lifecycle time as an ISO 8601 duration
      * @return an {@link AppRun} handle to track the execution
      */
-    public AppRun runAppAsync(JSONObject appJson, String maxTime, String lifecycle) throws Exception {
-        return runAppAsyncImpl(appJson, Utils.toSeconds(maxTime), Utils.toSeconds(lifecycle));
+    public AppRun runAppNowait(JSONObject appJson, String maxTime, String lifecycle) throws Exception {
+        return runAppNowaitImpl(appJson, Utils.toSeconds(maxTime), Utils.toSeconds(lifecycle));
     }
 
-    private AppRun runAppAsyncImpl(JSONObject appJson, long maxTimeSeconds, long lifecycleSeconds) throws Exception {
+    private AppRun runAppNowaitImpl(JSONObject appJson, long maxTimeSeconds, long lifecycleSeconds) throws Exception {
         Map<String, String> query = new HashMap<>();
         query.put("timeout", String.valueOf(maxTimeSeconds));
         query.put("lifecycle", String.valueOf(lifecycleSeconds));
@@ -1025,7 +1024,7 @@ public class AppMeshClient implements Closeable {
      * <p>The forwarding host captured on the {@link AppRun} is applied per-request without mutating
      * the shared {@link #setForwardTo} state.
      */
-    public Integer waitForAsyncRun(AppRun run, OutputHandler stdoutHandler, int timeoutSeconds) throws Exception {
+    public Integer waitForRun(AppRun run, OutputHandler stdoutHandler, int timeoutSeconds) throws Exception {
         if (run == null) {
             return null;
         }
@@ -1125,12 +1124,12 @@ public class AppMeshClient implements Closeable {
      *
      * <p>The {@link #runTask} counterpart for continuous-output services (LLM agents): the
      * worker pushes partial results ({@code sendTaskPartial}) before its final reply, which
-     * lands in {@link SseEnd#getResult()}.
+     * lands in {@link StreamEnd#getResult()}.
      *
      * @param appName        name of the target application
      * @param payload        payload to deliver to the application (same contract as runTask)
      * @param timeoutSeconds maximum seconds for the whole call (server-side)
-     * @return the stream; the final reply is {@link SseEnd#getResult()} after iteration
+     * @return the stream; the final reply is {@link StreamEnd#getResult()} after iteration
      * @throws IOException the stream request failed; terminal error/timeout ends throw
      *                     from {@link SseStream#nextChunk()} instead
      */
@@ -1153,19 +1152,19 @@ public class AppMeshClient implements Closeable {
     /**
      * Run a one-shot application remotely and stream its stdout incrementally.
      *
-     * <p>Equivalent to {@link #runAppAsync(JSONObject, long, long)} + {@link #followOutput}
+     * <p>Equivalent to {@link #runAppNowait(JSONObject, long, long)} + {@link #followOutput}
      * + {@link #deleteApp}: stdout chunks are delivered as produced. The temporary application
      * is always deleted when the stream ends or is closed.
      *
-     * @param appJson            application JSON definition (same contract as runAppAsync)
+     * @param appJson            application JSON definition (same contract as runAppNowait)
      * @param maxTimeSeconds     maximum runtime for the remote process
      * @param lifecycleSeconds   retention window for the temporary run app
-     * @return the stream; the run's exit code is {@link SseEnd#getExitCode()} after iteration
+     * @return the stream; the run's exit code is {@link StreamEnd#getExitCode()} after iteration
      * @throws Exception the async run failed; terminal error/timeout ends throw
      *                     from {@link SseStream#nextChunk()} instead
      */
     public SseStream runAppStream(JSONObject appJson, long maxTimeSeconds, long lifecycleSeconds) throws Exception {
-        AppRun run = runAppAsync(appJson, maxTimeSeconds, lifecycleSeconds);
+        AppRun run = runAppNowait(appJson, maxTimeSeconds, lifecycleSeconds);
         SseStream stream = followOutput(run.getAppName(), 0, run.getProcessUuid(), true,
                 (int) Math.min(Math.max(maxTimeSeconds, lifecycleSeconds), Integer.MAX_VALUE));
         stream.onCompletion(() -> {

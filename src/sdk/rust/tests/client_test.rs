@@ -285,7 +285,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_add_app_raw() {
+    async fn test_register_app_raw() {
         let mut server = Server::new_async().await;
 
         let app_json = json!({
@@ -297,12 +297,12 @@ mod tests {
 
         let client = create_test_client(&server);
 
-        let result = client.add_app_raw(app_json.clone()).await.unwrap();
+        let result = client.register_app_raw(app_json.clone()).await.unwrap();
         assert_eq!(result.name, Some("test-app".to_string()));
     }
 
     #[tokio::test]
-    async fn test_add_app_typed() {
+    async fn test_register_app_typed() {
         let mut server = Server::new_async().await;
 
         server
@@ -315,7 +315,7 @@ mod tests {
         let client = create_test_client(&server);
 
         let app = Application::builder("test-app").command("echo 'test'").shell(true).build();
-        let result = client.add_app(&app, None).await.unwrap();
+        let result = client.register_app(&app, None).await.unwrap();
         assert_eq!(result.name, Some("test-app".to_string()));
     }
 
@@ -399,7 +399,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_run_app_sync() {
+    async fn test_run_app() {
         let mut server = Server::new_async().await;
 
         // The blocking variant of the merged run route is selected by sync=1.
@@ -415,7 +415,7 @@ mod tests {
         let client = create_test_client(&server);
 
         let app = Application::builder("test-app").command("echo 'test'").build();
-        let (exit_code, output) = client.run_app_sync(&app, 3600, 7200).await.unwrap();
+        let (exit_code, output) = client.run_app(&app, 3600, 7200).await.unwrap();
 
         assert_eq!(exit_code, Some(0));
         assert_eq!(output, "execution successful");
@@ -442,7 +442,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_run_app_sync_malformed_exit_code_is_error() {
+    async fn test_run_app_malformed_exit_code_is_error() {
         let mut server = Server::new_async().await;
 
         server
@@ -459,7 +459,7 @@ mod tests {
         let app = Application::builder("test-app").command("false").build();
         // A malformed exit code must error — reading it as 0 would turn a
         // failed process into a success for every caller.
-        assert!(client.run_app_sync(&app, 60, 120).await.is_err());
+        assert!(client.run_app(&app, 60, 120).await.is_err());
     }
 
     #[tokio::test]
@@ -507,9 +507,9 @@ mod tests {
 
         let client = create_test_client(&server);
         let run =
-            client.run_app_async(&Application::builder("waitapp").command("echo hello").build(), 30, 60).await.unwrap();
+            client.run_app_nowait(&Application::builder("waitapp").command("echo hello").build(), 30, 60).await.unwrap();
 
-        let code = client.wait_for_async_run(&run, None, 30).await.unwrap();
+        let code = client.wait_for_run(&run, None, 30).await.unwrap();
         // A cursor reset would send poll 3 without stdout_position, miss the
         // exit-code mock, and end in a caller-side timeout (None) instead.
         assert_eq!(code, Some(0));
@@ -673,7 +673,7 @@ mod tests {
 
         client.set_forward_to(Some("127.0.0.1".to_string()));
         let app = Application::builder("fwd-app").command("true").build();
-        let run = client.run_app_async(&app, 10, 10).await.expect("run_app_async failed");
+        let run = client.run_app_nowait(&app, 10, 10).await.expect("run_app_nowait failed");
         client.set_forward_to(None);
 
         let exit_code = run.wait(None, 5).await.expect("wait failed");
@@ -722,7 +722,7 @@ mod integration {
 
         // Create a long-lived test app (keep-alive so it stays registered).
         let app = Application::builder(app_name).command("sleep 300").shell(true).build();
-        let created = client.add_app(&app, None).await.expect("add_app failed");
+        let created = client.register_app(&app, None).await.expect("register_app failed");
         assert_eq!(created.name.as_deref(), Some(app_name));
 
         // Disable the app and verify health reflects disabled state.
@@ -811,7 +811,7 @@ mod integration {
     }
 
     // -----------------------------------------------------------------------
-    // 4. Async run: run_app_async + AppRun::wait
+    // 4. Async run: run_app_nowait + AppRun::wait
     // -----------------------------------------------------------------------
 
     #[tokio::test]
@@ -822,7 +822,7 @@ mod integration {
         // Fire an async run for a quick command.
         let app = Application::builder("_integ_async_run_").command("echo async-hello").shell(true).build();
 
-        let run_handle = client.run_app_async(&app, 30, 60).await.expect("run_app_async failed");
+        let run_handle = client.run_app_nowait(&app, 30, 60).await.expect("run_app_nowait failed");
 
         assert!(!run_handle.app_name.is_empty(), "app_name must not be empty");
         assert!(!run_handle.proc_uid.is_empty(), "proc_uid must not be empty");

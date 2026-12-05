@@ -30,7 +30,7 @@ from .app import App
 from .app_output import AppOutput
 from .app_run import AppRun, OutputHandler
 from .exceptions import AppMeshAuthError, AppMeshConnectionError, AppMeshError, AppMeshRequestError
-from .streaming import SseEnd, end_from_payload, iter_sse_events, raise_on_error_end, route_hint
+from .streaming import StreamEnd, end_from_payload, iter_sse_events, raise_on_error_end, route_hint
 from .token_provider import StaticAccessTokenProvider, TokenProvider
 
 logger = logging.getLogger(__name__)
@@ -123,15 +123,15 @@ class AppMeshClient:
         - list_apps()
         - get_app_output()
         - check_app_health()
-        - add_app()
+        - register_app()
         - delete_app()
         - enable_app()
         - disable_app()
 
         # Run Application Operations
-        - run_app_async()
-        - wait_for_async_run()
-        - run_app_sync()
+        - run_app_nowait()
+        - wait_for_run()
+        - run_app()
         - run_task()
         - cancel_task()
 
@@ -179,7 +179,7 @@ class AppMeshClient:
         >>> app = client.get_app(app_name="ping")
     """
 
-    # Polling interval for wait_for_async_run (seconds)
+    # Polling interval for wait_for_run (seconds)
     _POLL_INTERVAL = 1
 
     # Whether this client can deliver app events (True on TCP/WSS transports only)
@@ -587,7 +587,7 @@ class AppMeshClient:
     ########################################
     # Application manage
     ########################################
-    def add_app(self, app: App, subscribe_events: Optional[List[str]] = None) -> App:
+    def register_app(self, app: App, subscribe_events: Optional[List[str]] = None) -> App:
         """Register a new application.
 
         ``subscribe_events`` only takes effect on a persistent connection (TCP/WSS) and is
@@ -995,7 +995,7 @@ class AppMeshClient:
             timeout: Maximum seconds for the whole call; exceeding it raises AppMeshTimeoutError.
 
         Returns:
-            The generator's return value is an ``SseEnd`` whose ``result`` carries the final
+            The generator's return value is a ``StreamEnd`` whose ``result`` carries the final
             payload (the same string run_task would return); retrieve it with
             ``end = yield from client.run_task_stream(...)`` or StopIteration.value.
 
@@ -1006,7 +1006,7 @@ class AppMeshClient:
         query = {"timeout": str(timeout)} if timeout and timeout > 0 else None
         resp = self._sse_request(AppMeshClient._Method.POST_STREAM, path=f"/appmesh/apps/{app_name}/task/stream",
             query=query, body=payload)
-        end: Optional[SseEnd] = None
+        end: Optional[StreamEnd] = None
         final_result: Optional[str] = None
         try:
             for event, payload in iter_sse_events(resp):
@@ -1020,7 +1020,7 @@ class AppMeshClient:
         finally:
             resp.close()
         if end is None:
-            end = SseEnd(reason="closed", result=final_result)
+            end = StreamEnd(reason="closed", result=final_result)
         raise_on_error_end(end)
         return end
 
@@ -1049,7 +1049,7 @@ class AppMeshClient:
             timeout: Overall stream lifetime cap in seconds (server-side).
 
         Returns:
-            The generator's return value is an ``SseEnd`` (``exit_code``/``position``
+            The generator's return value is a ``StreamEnd`` (``exit_code``/``position``
             filled on a natural exit); retrieve it with
             ``end = yield from client.follow_output(...)`` or StopIteration.value.
 
@@ -1065,7 +1065,7 @@ class AppMeshClient:
             query["process_uuid"] = process_uuid
         resp = self._sse_request(AppMeshClient._Method.GET_STREAM, path=f"/appmesh/apps/{app_name}/output/stream",
             query=query)
-        end: Optional[SseEnd] = None
+        end: Optional[StreamEnd] = None
         try:
             for event, payload in iter_sse_events(resp):
                 if event == "stdout":
@@ -1076,7 +1076,7 @@ class AppMeshClient:
         finally:
             resp.close()
         if end is None:
-            end = SseEnd(reason="closed")
+            end = StreamEnd(reason="closed")
         raise_on_error_end(end)
         return end
 
@@ -1088,25 +1088,25 @@ class AppMeshClient:
     ) -> Iterator[str]:
         """Run a one-shot application remotely and stream its stdout incrementally.
 
-        Equivalent to run_app_async() + follow_output() + delete_app(); serves continuous-output
-        processes (model inference, log producers) that the fully-buffered run_app_sync()
+        Equivalent to run_app_nowait() + follow_output() + delete_app(); serves continuous-output
+        processes (model inference, log producers) that the fully-buffered run_app()
         cannot show until completion. Like ``follow_output``, this uses the streaming
         routes (engine-native 6063, relayed by the agent REST listener 6060), so a
         ``forward_to`` target runs the app and serves its stream on the target node.
 
         Args:
-            app: An ``App`` instance or a shell command string (same contract as run_app_async).
+            app: An ``App`` instance or a shell command string (same contract as run_app_nowait).
             max_time: Maximum runtime for the remote process (seconds or ISO 8601 duration).
             lifecycle: Retention window for the temporary run app (seconds or ISO 8601 duration).
 
         Returns:
-            The generator's return value is the run's ``SseEnd`` (``exit_code`` on a
+            The generator's return value is the run's ``StreamEnd`` (``exit_code`` on a
             natural exit). The temporary application is always deleted on exit.
 
         Raises:
             AppMeshRequestError: The stream ended with an error.
         """
-        run = self.run_app_async(app, max_time, lifecycle)
+        run = self.run_app_nowait(app, max_time, lifecycle)
         try:
             end = yield from self.follow_output(run.app_name, process_uuid=run.process_uuid, follow=True,
                 timeout=max(self._parse_duration(max_time), self._parse_duration(lifecycle)))
@@ -1148,7 +1148,7 @@ class AppMeshClient:
         )
         return int(resp.json().get("bytes_written", 0))
 
-    def run_app_async(
+    def run_app_nowait(
         self,
         app: Union[App, str],
         max_time: Union[int, str] = _DURATION_TWO_DAYS_ISO,
@@ -1192,12 +1192,12 @@ class AppMeshClient:
         response_data = resp.json()
         return AppRun(self, response_data["name"], response_data["process_uuid"])
 
-    def wait_for_async_run(self, run: AppRun, stdout_handler: Optional[OutputHandler] = None,
+    def wait_for_run(self, run: AppRun, stdout_handler: Optional[OutputHandler] = None,
         timeout: int = 0) -> Optional[int]:
         """Wait for an asynchronous run to finish.
 
         Args:
-            run: asynchronous run handle returned by run_app_async().
+            run: asynchronous run handle returned by run_app_nowait().
             stdout_handler: optional callback ``(data, position) -> None`` invoked with each
                 chunk of remote stdout (``print_output_handler`` prints to console).
             timeout: wait max timeout seconds and return if not finished, 0 means wait until finished
@@ -1238,7 +1238,7 @@ class AppMeshClient:
                 return app_out.exit_code
 
             if app_out.status_code != HTTPStatus.OK:
-                raise AppMeshConnectionError(f"wait_for_async_run polling failed for '{run.app_name}' with status "
+                raise AppMeshConnectionError(f"wait_for_run polling failed for '{run.app_name}' with status "
                     f"{app_out.status_code}: {app_out.output}")
 
             if timeout > 0 and (datetime.now() - start).total_seconds() > timeout:
@@ -1247,7 +1247,7 @@ class AppMeshClient:
 
         return None
 
-    def run_app_sync(
+    def run_app(
         self,
         app: Union[App, str],
         max_time: Union[int, str] = _DURATION_TWO_DAYS_ISO,

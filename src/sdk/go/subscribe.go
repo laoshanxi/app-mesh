@@ -12,7 +12,7 @@ import (
 	"time"
 )
 
-// Sentinel errors returned by WaitForAsyncRun and Wait/WaitContext to disambiguate
+// Sentinel errors returned by WaitForRun and Wait/WaitContext to disambiguate
 // non-EXIT terminations from real (possibly negative) process exit codes (e.g. -SIGINT = -2).
 var (
 	ErrTransportDisconnected = errors.New("transport disconnected before exit")
@@ -21,7 +21,7 @@ var (
 	// expires or the context is cancelled before the process exits.
 	ErrWaitTimeout = errors.New("wait timed out before process exit")
 	// ErrSubscriptionNotSupported is returned by Subscribe/Unsubscribe and by
-	// AddApp with subscribe events when the underlying transport has no event
+	// RegisterApp with subscribe events when the underlying transport has no event
 	// demuxer (plain HTTP): the subscription would never deliver any callback.
 	ErrSubscriptionNotSupported = errors.New("event subscriptions require a TCP or WSS transport")
 )
@@ -31,7 +31,7 @@ const (
 
 	// EventTypeDisconnected is a synthetic event_type pushed to every registered
 	// callback when the demuxer stops or the underlying transport disconnects.
-	// This lets long-running waits (e.g. wait_for_async_run) unblock instead of
+	// This lets long-running waits (e.g. wait_for_run) unblock instead of
 	// hanging forever.
 	EventTypeDisconnected = "__disconnected__"
 )
@@ -58,8 +58,8 @@ type MessageDemuxer struct {
 	pending  map[string]chan *Response // uuid -> response channel
 	eventCBs map[string]EventCallback  // subscription_id -> callback
 	// Events that arrive between server-side subscription and the client
-	// registering its callback (e.g. atomic add_app(subscribe_events) on a fast
-	// app, whose output is pushed before add_app returns). Held per subID and
+	// registering its callback (e.g. atomic register_app(subscribe_events) on a fast
+	// app, whose output is pushed before register_app returns). Held per subID and
 	// flushed on registerEventCallback so no events are lost.
 	eventBufs map[string][]AppEvent
 	started   bool
@@ -292,7 +292,7 @@ func (d *MessageDemuxer) dispatchEvent(resp *Response) {
 	d.mu.Lock()
 	cb, ok := d.eventCBs[subID]
 	if (!ok || cb == nil) && subID != "" {
-		// No callback yet: buffer the event so an atomic add_app(subscribe_events)
+		// No callback yet: buffer the event so an atomic register_app(subscribe_events)
 		// on a fast app does not lose output pushed before the client registers.
 		d.bufferEventLocked(subID, event)
 		d.mu.Unlock()
@@ -304,7 +304,7 @@ func (d *MessageDemuxer) dispatchEvent(resp *Response) {
 		return
 	}
 	// Enqueue for serial dispatch. Order matters — STDOUT dedup by byte-position
-	// in WaitForAsyncRun assumes events arrive in the order the daemon emitted them.
+	// in WaitForRun assumes events arrive in the order the daemon emitted them.
 	d.enqueueTask(dispatchTask{cb: cb, event: event})
 }
 
@@ -440,8 +440,8 @@ func (r *AppMeshClient) UnsubscribeContext(ctx context.Context, subscriptionID s
 }
 
 // RegisterEventCallback attaches a callback to an existing subscription ID —
-// primarily the SubscriptionID returned by AddApp with subscribe events (atomic
-// add_app(subscribe_events), mirroring the Python SDK's add_app(callback=...)).
+// primarily the SubscriptionID returned by RegisterApp with subscribe events (atomic
+// register_app(subscribe_events), mirroring the Python SDK's register_app(callback=...)).
 // Events the daemon pushed before registration are held by the demuxer's bounded
 // pre-registration buffer and flushed to the callback in arrival order, ahead of
 // any later live event, so none are lost. Requires a subscription-capable
@@ -467,7 +467,7 @@ func (r *AppMeshClient) RegisterEventCallback(subscriptionID string, callback Ev
 	return fmt.Errorf("register event callback: event demuxer unavailable")
 }
 
-// WaitForAsyncRun waits for an asynchronous application run to complete using
+// WaitForRun waits for an asynchronous application run to complete using
 // subscribe-based streaming instead of polling. It subscribes to STDOUT, EXIT,
 // and REMOVED events, then backfills any output emitted before the subscription
 // took effect. Stdout is deduplicated by byte position to handle overlap between
@@ -480,9 +480,9 @@ func (r *AppMeshClient) RegisterEventCallback(subscriptionID string, callback Ev
 //   - (nil, ErrTransportDisconnected): TCP/WSS connection lost
 //   - (nil, err):                    subscribe failed
 //
-// WaitForAsyncRun requires a subscription-capable transport (TCP/WSS); Wait and
+// WaitForRun requires a subscription-capable transport (TCP/WSS); Wait and
 // WaitContext are the HTTP-polling equivalents usable on any transport.
-func (r *AppMeshClient) WaitForAsyncRun(ctx context.Context, run *AppRun, stdoutHandler OutputHandler,
+func (r *AppMeshClient) WaitForRun(ctx context.Context, run *AppRun, stdoutHandler OutputHandler,
 	timeout time.Duration) (*int, error) {
 	if run == nil || run.AppName == "" {
 		return nil, fmt.Errorf("invalid async run")
@@ -551,7 +551,7 @@ func (r *AppMeshClient) WaitForAsyncRun(ctx context.Context, run *AppRun, stdout
 				Position int64  `json:"position"`
 			}
 			if err := json.Unmarshal(event.Data, &data); err != nil {
-				logf("WaitForAsyncRun: drop malformed STDOUT payload for app %s: %v", event.AppName, err)
+				logf("WaitForRun: drop malformed STDOUT payload for app %s: %v", event.AppName, err)
 				return
 			}
 			deliver(data.Output, data.Position)
@@ -596,7 +596,7 @@ func (r *AppMeshClient) WaitForAsyncRun(ctx context.Context, run *AppRun, stdout
 		Events:  []string{"STDOUT", "EXIT", "REMOVED"},
 	}, onEvent)
 	if err != nil {
-		logf("WaitForAsyncRun: subscribe failed for %s: %v", run.AppName, err)
+		logf("WaitForRun: subscribe failed for %s: %v", run.AppName, err)
 		return nil, fmt.Errorf("subscribe: %w", err)
 	}
 
@@ -624,7 +624,7 @@ func (r *AppMeshClient) WaitForAsyncRun(ctx context.Context, run *AppRun, stdout
 	// detect a process that already exited.
 	backfill := r.GetAppOutput(run.AppName, 0, 0, 0, run.ProcUid, 0)
 	if backfill.Error != nil {
-		logf("WaitForAsyncRun: backfill failed for %s: %v", run.AppName, backfill.Error)
+		logf("WaitForRun: backfill failed for %s: %v", run.AppName, backfill.Error)
 	}
 	if backfill.HTTPBody != "" {
 		deliver(backfill.HTTPBody, 0)

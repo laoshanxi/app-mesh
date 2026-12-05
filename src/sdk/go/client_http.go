@@ -466,7 +466,7 @@ func (r *AppMeshClient) deleteApp(ctx context.Context, appName string, extraHead
 	}
 }
 
-// AddApp registers a new application or updates an existing one.
+// RegisterApp registers a new application or updates an existing one.
 // Optional subscribeEvents specifies event types to subscribe atomically with registration,
 // ensuring no events are missed. Pass event names like "START", "EXIT", "STDOUT",
 // or "ALL" for all events. Requires a TCP or WSS connection; on HTTP (which has no
@@ -474,7 +474,7 @@ func (r *AppMeshClient) deleteApp(ctx context.Context, appName string, extraHead
 // When subscribeEvents is set, the returned Application.SubscriptionID will be non-empty;
 // attach an EventCallback to it with RegisterEventCallback (events pushed before
 // registration are buffered and flushed in order on registration).
-func (r *AppMeshClient) AddApp(app Application, subscribeEvents ...string) (*Application, error) {
+func (r *AppMeshClient) RegisterApp(app Application, subscribeEvents ...string) (*Application, error) {
 	if app.Name == "" {
 		return nil, fmt.Errorf("application name is required")
 	}
@@ -563,15 +563,15 @@ func (r *AppMeshClient) CancelTask(appName string) (bool, error) {
 	}
 }
 
-// RunAppAsync starts an application asynchronously and returns a handle for monitoring.
+// RunAppNowait starts an application asynchronously and returns a handle for monitoring.
 // The returned AppRun captures the current forward target so Wait can keep polling the same
 // cluster node even if the client forwarding setting changes later.
-func (r *AppMeshClient) RunAppAsync(app Application, maxTime int, lifecycle int) (*AppRun, error) {
-	return r.runAppAsync(context.Background(), app, maxTime, lifecycle)
+func (r *AppMeshClient) RunAppNowait(app Application, maxTime int, lifecycle int) (*AppRun, error) {
+	return r.runAppNowait(context.Background(), app, maxTime, lifecycle)
 }
 
-// runAppAsync implements RunAppAsync bounded by ctx (shared with RunAppStreamContext).
-func (r *AppMeshClient) runAppAsync(ctx context.Context, app Application, maxTime int, lifecycle int) (*AppRun, error) {
+// runAppNowait implements RunAppNowait bounded by ctx (shared with RunAppStreamContext).
+func (r *AppMeshClient) runAppNowait(ctx context.Context, app Application, maxTime int, lifecycle int) (*AppRun, error) {
 	if app.Name == "" {
 		return nil, fmt.Errorf("application name is required")
 	}
@@ -607,8 +607,8 @@ func (r *AppMeshClient) runAppAsync(ctx context.Context, app Application, maxTim
 // (timeoutSeconds <= 0 waits forever). On success it best-effort removes the temporary run
 // app and returns the process exit code. On timeout/cancellation it returns 0 with an
 // error wrapping ErrWaitTimeout; the exit code is only meaningful when err is nil.
-// Safe for concurrent use: it polls the node captured at RunAppAsync via a per-request
-// forwarding override. Works on any transport; for TCP/WSS streaming see WaitForAsyncRun.
+// Safe for concurrent use: it polls the node captured at RunAppNowait via a per-request
+// forwarding override. Works on any transport; for TCP/WSS streaming see WaitForRun.
 func (r *AppMeshClient) Wait(asyncRun *AppRun, stdoutHandler OutputHandler, timeoutSeconds int) (int, error) {
 	ctx := context.Background()
 	var cancel context.CancelFunc
@@ -625,7 +625,7 @@ func (r *AppMeshClient) WaitContext(ctx context.Context, asyncRun *AppRun, stdou
 		return 0, fmt.Errorf("invalid async run object")
 	}
 
-	// Poll the node the run was started on (captured at RunAppAsync) via a per-request
+	// Poll the node the run was started on (captured at RunAppNowait) via a per-request
 	// X-Target-Host override; an empty ForwardTo explicitly disables forwarding for
 	// these requests regardless of the client-wide setting.
 	forwardHeaders := Headers{headerTargetHost: asyncRun.ForwardTo}
@@ -660,8 +660,8 @@ func (r *AppMeshClient) WaitContext(ctx context.Context, asyncRun *AppRun, stdou
 	}
 }
 
-// SyncRunOptions tunes the synchronous run calls (RunAppSyncCheckedContext and
-// RunAppSyncWithContext). The zero value matches the behavior of the option-less calls.
+// SyncRunOptions tunes the synchronous run calls (RunAppCheckedContext and
+// RunAppWithContext). The zero value matches the behavior of the option-less calls.
 type SyncRunOptions struct {
 	// MaxOutputBytes caps the collected output (<= 0: unlimited). When exceeded an
 	// error is returned instead of a truncated result and the run stays readable for 600 seconds.
@@ -675,36 +675,36 @@ const (
 	syncRunTruncatedRetentionSeconds = 600
 )
 
-// RunAppSync runs an application synchronously and returns the exit code plus collected stdout.
+// RunApp runs an application synchronously and returns the exit code plus collected stdout.
 // A reply the daemon reports truncated (X-Output-Truncated) is completed from the
 // run's remaining pages, and the run instance is removed.
 // The exit code is derived from the X-Exit-Code response header when present; when the
 // server omits the header, 0 is returned and is indistinguishable from a real exit code 0.
-// Use RunAppSyncChecked to tell the two cases apart, or RunAppSyncWithContext to cap the output.
-func (r *AppMeshClient) RunAppSync(app Application, maxTime int, lifecycle int) (int, string, error) {
-	return r.RunAppSyncWithContext(context.Background(), app, maxTime, lifecycle, SyncRunOptions{})
+// Use RunAppChecked to tell the two cases apart, or RunAppWithContext to cap the output.
+func (r *AppMeshClient) RunApp(app Application, maxTime int, lifecycle int) (int, string, error) {
+	return r.RunAppWithContext(context.Background(), app, maxTime, lifecycle, SyncRunOptions{})
 }
 
-// RunAppSyncWithContext is RunAppSync bounded by ctx and tuned by opts.
-func (r *AppMeshClient) RunAppSyncWithContext(ctx context.Context, app Application, maxTime int, lifecycle int,
+// RunAppWithContext is RunApp bounded by ctx and tuned by opts.
+func (r *AppMeshClient) RunAppWithContext(ctx context.Context, app Application, maxTime int, lifecycle int,
 	opts SyncRunOptions) (int, string, error) {
-	exit, out, _, err := r.RunAppSyncCheckedContext(ctx, app, maxTime, lifecycle, opts)
+	exit, out, _, err := r.RunAppCheckedContext(ctx, app, maxTime, lifecycle, opts)
 	return exit, out, err
 }
 
-// RunAppSyncChecked runs an application synchronously like RunAppSync, but reports
+// RunAppChecked runs an application synchronously like RunApp, but reports
 // whether the exit code is authoritative: ok is true when the server returned a
 // X-Exit-Code header (matching the Python SDK, where a missing header yields None).
-func (r *AppMeshClient) RunAppSyncChecked(app Application, maxTime int, lifecycle int) (exitCode int, stdout string,
+func (r *AppMeshClient) RunAppChecked(app Application, maxTime int, lifecycle int) (exitCode int, stdout string,
 	ok bool, err error) {
-	return r.RunAppSyncCheckedContext(context.Background(), app, maxTime, lifecycle, SyncRunOptions{})
+	return r.RunAppCheckedContext(context.Background(), app, maxTime, lifecycle, SyncRunOptions{})
 }
 
-// RunAppSyncCheckedContext is RunAppSyncChecked bounded by ctx and tuned by opts.
+// RunAppCheckedContext is RunAppChecked bounded by ctx and tuned by opts.
 // A truncated reply (X-Output-Truncated, X-App-Name, X-Output-Position) is completed
 // from the run's output endpoint, decoded once with the reply's charset, and the run is
 // deleted best-effort. A daemon without these headers takes the single-response path.
-func (r *AppMeshClient) RunAppSyncCheckedContext(ctx context.Context, app Application, maxTime int, lifecycle int,
+func (r *AppMeshClient) RunAppCheckedContext(ctx context.Context, app Application, maxTime int, lifecycle int,
 	opts SyncRunOptions) (exitCode int, stdout string, ok bool, err error) {
 	appJson, err := json.Marshal(app)
 	if err != nil {

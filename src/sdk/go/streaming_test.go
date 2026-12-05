@@ -122,7 +122,7 @@ func TestSseStreamClosedWithoutEndFrame(t *testing.T) {
 	_, err = stream.Next()
 	require.ErrorIs(t, err, io.EOF)
 	require.NotNil(t, stream.End())
-	require.Equal(t, sseEndClosed, stream.End().Reason)
+	require.Equal(t, streamEndClosed, stream.End().Reason)
 }
 
 func TestSseStreamMalformedFrameIsAnError(t *testing.T) {
@@ -144,10 +144,10 @@ func TestSseStreamCloseRunsFinishHookOnce(t *testing.T) {
 }
 
 func TestStreamTerminalErrorNaturalReasonsAreNil(t *testing.T) {
-	for _, reason := range []string{"exit", "removed", "eof", "final", "disconnected", sseEndClosed} {
-		require.NoError(t, streamTerminalError(&SseEnd{Reason: reason}), reason)
+	for _, reason := range []string{"exit", "removed", "eof", "final", "disconnected", streamEndClosed} {
+		require.NoError(t, streamTerminalError(&StreamEnd{Reason: reason}), reason)
 	}
-	require.ErrorContains(t, streamTerminalError(&SseEnd{Reason: "surprise"}), "unknown reason")
+	require.ErrorContains(t, streamTerminalError(&StreamEnd{Reason: "surprise"}), "unknown reason")
 }
 
 func TestIsEmptyBodySignedPathCoversStreamEndpoints(t *testing.T) {

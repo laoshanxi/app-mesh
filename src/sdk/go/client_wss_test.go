@@ -56,7 +56,7 @@ func TestAppmeshWSSOperations(t *testing.T) {
 	require.NoError(t, err)
 	defer client.CloseConnection()
 
-	// 2. RunAppSync - echo command, verify exit code 0
+	// 2. RunApp - echo command, verify exit code 0
 	cmd := "echo hello_wss"
 	shellMode := true
 	runApp := Application{
@@ -64,13 +64,13 @@ func TestAppmeshWSSOperations(t *testing.T) {
 		Command:   &cmd,
 		ShellMode: &shellMode,
 	}
-	exitCode, output, err := client.RunAppSync(runApp, 10, 15)
-	require.NoError(t, err, "WSS RunAppSync should succeed")
-	require.Equal(t, 0, exitCode, "WSS RunAppSync exit code should be 0")
-	require.Contains(t, output, "hello_wss", "WSS RunAppSync output should contain echoed text")
-	t.Logf("WSS RunAppSync output: %q, exit: %d", output, exitCode)
+	exitCode, output, err := client.RunApp(runApp, 10, 15)
+	require.NoError(t, err, "WSS RunApp should succeed")
+	require.Equal(t, 0, exitCode, "WSS RunApp exit code should be 0")
+	require.Contains(t, output, "hello_wss", "WSS RunApp output should contain echoed text")
+	t.Logf("WSS RunApp output: %q, exit: %d", output, exitCode)
 
-	// 3. AddApp + DisableApp + EnableApp + DeleteApp
+	// 3. RegisterApp + DisableApp + EnableApp + DeleteApp
 	const testAppName = "go-wss-lifecycle-test"
 	appCmd := fmt.Sprintf("echo wss-lifecycle-%s", testAppName)
 	newApp := Application{
@@ -83,13 +83,13 @@ func TestAppmeshWSSOperations(t *testing.T) {
 		_, _ = client.DeleteApp(testAppName)
 	}()
 
-	addedApp, err := client.AddApp(newApp)
-	require.NoError(t, err, "WSS AddApp should succeed")
-	require.NotNil(t, addedApp, "WSS AddApp should return the created app")
-	require.Equal(t, testAppName, addedApp.Name, "WSS AddApp returned app should have correct name")
+	addedApp, err := client.RegisterApp(newApp)
+	require.NoError(t, err, "WSS RegisterApp should succeed")
+	require.NotNil(t, addedApp, "WSS RegisterApp should return the created app")
+	require.Equal(t, testAppName, addedApp.Name, "WSS RegisterApp returned app should have correct name")
 	// The daemon defaults an omitted enabled to true; the test app omits it.
-	require.NotNil(t, addedApp.Enabled, "WSS AddApp response should report the enabled state")
-	require.True(t, *addedApp.Enabled, "WSS AddApp without Enabled should register the app enabled")
+	require.NotNil(t, addedApp.Enabled, "WSS RegisterApp response should report the enabled state")
+	require.True(t, *addedApp.Enabled, "WSS RegisterApp without Enabled should register the app enabled")
 
 	disabled, err := client.DisableApp(testAppName)
 	require.NoError(t, err, "WSS DisableApp should succeed")
