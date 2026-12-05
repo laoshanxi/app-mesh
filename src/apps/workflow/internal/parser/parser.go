@@ -47,7 +47,7 @@ func LoadWorkflow(path string) (*models.Workflow, error) {
 	if err := dec.Decode(&wf); err != nil {
 		return nil, fmt.Errorf("parse workflow: %s", rewriteYamlFieldErrors(err.Error()))
 	}
-	applyBareTriggers(data, &wf)
+	cronLines := scanTriggers(data, &wf)
 
 	// GA compatibility: `workflow_dispatch` is GitHub Actions' name for the
 	// manual trigger; normalize it to `manual` (an explicit `manual` wins) and
@@ -176,7 +176,6 @@ func LoadWorkflow(path string) (*models.Workflow, error) {
 	// Validate cron syntax here too: a schedule typo must fail the load, not
 	// silently never fire (the trigger service also revalidates on scan).
 	if wf.On != nil {
-		cronLines := scheduleCronLines(data)
 		for i, sched := range wf.On.Schedule {
 			if _, err := schedule.Parse(sched.Cron); err != nil {
 				if i < len(cronLines) && cronLines[i] > 0 {
@@ -527,9 +526,9 @@ func rewriteYamlFieldErrors(msg string) string {
 	})
 }
 
-// scheduleCronLines returns, in document order, the source line of each
-// `on.schedule` entry's cron value so semantic errors can point at the entry.
-func scheduleCronLines(data []byte) []int {
+// scanTriggers restores bare trigger keys (null values dropped by the strict
+// decode) and returns each on.schedule entry's cron source line, in order.
+func scanTriggers(data []byte, wf *models.Workflow) []int {
 	var root yaml.Node
 	if err := yaml.Unmarshal(data, &root); err != nil {
 		return nil // decode already reported the syntax error
@@ -537,24 +536,23 @@ func scheduleCronLines(data []byte) []int {
 	if root.Kind != yaml.DocumentNode || len(root.Content) == 0 || root.Content[0].Tag != "!!map" {
 		return nil
 	}
+	doc := root.Content[0]
 	var lines []int
-	var visit func(node *yaml.Node)
-	visit = func(node *yaml.Node) {
-		if node.Tag != "!!map" {
-			return
+	for i := 0; i+1 < len(doc.Content); i += 2 {
+		key, val := doc.Content[i], doc.Content[i+1]
+		if key.Value != "on" || val.Tag != "!!map" {
+			continue
 		}
-		for i := 0; i+1 < len(node.Content); i += 2 {
-			key, val := node.Content[i], node.Content[i+1]
-			switch key.Value {
-			case "on":
-				visit(val)
-			case "schedule":
-				for _, entry := range val.Content {
+		for j := 0; j+1 < len(val.Content); j += 2 {
+			trigger, cfg := val.Content[j], val.Content[j+1]
+			setBareTrigger(wf, trigger.Value, cfg.Tag == "!!null")
+			if trigger.Value == "schedule" {
+				for _, entry := range cfg.Content {
 					line := entry.Line
 					if entry.Tag == "!!map" {
-						for j := 0; j+1 < len(entry.Content); j += 2 {
-							if entry.Content[j].Value == "cron" {
-								line = entry.Content[j+1].Line
+						for k := 0; k+1 < len(entry.Content); k += 2 {
+							if entry.Content[k].Value == "cron" {
+								line = entry.Content[k+1].Line
 								break
 							}
 						}
@@ -564,31 +562,7 @@ func scheduleCronLines(data []byte) []int {
 			}
 		}
 	}
-	visit(root.Content[0])
 	return lines
-}
-
-// applyBareTriggers restores GitHub Actions semantics for bare trigger keys:
-// `workflow_dispatch:` with no value decodes as null and is dropped, so
-// re-attach an empty config for the triggers a bare key enables.
-func applyBareTriggers(data []byte, wf *models.Workflow) {
-	var root yaml.Node
-	if err := yaml.Unmarshal(data, &root); err != nil {
-		return // decode already validated the document
-	}
-	if root.Kind != yaml.DocumentNode || len(root.Content) == 0 || root.Content[0].Tag != "!!map" {
-		return
-	}
-	onNode := root.Content[0]
-	for i := 0; i+1 < len(onNode.Content); i += 2 {
-		key, val := onNode.Content[i], onNode.Content[i+1]
-		if key.Value != "on" || val.Tag != "!!map" {
-			continue
-		}
-		for j := 0; j+1 < len(val.Content); j += 2 {
-			setBareTrigger(wf, val.Content[j].Value, val.Content[j+1].Tag == "!!null")
-		}
-	}
 }
 
 // setBareTrigger enables one trigger whose YAML value was null.

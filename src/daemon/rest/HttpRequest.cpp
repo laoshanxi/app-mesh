@@ -382,7 +382,7 @@ void HttpRequestAutoCleanup::abortDisconnectedRun() const
 // HttpRequestWithTimeout - HTTP request with timeout support
 ////////////////////////////////////////////////////////////////////////////////
 HttpRequestWithTimeout::HttpRequestWithTimeout(const std::shared_ptr<HttpRequest> &message)
-	: HttpRequest(*message), m_timerResponseId(INVALID_TIMER_ID), m_httpRequestReplyFlag(false), m_id(0)
+	: HttpRequest(*message), m_timerResponseId(INVALID_TIMER_ID), m_httpRequestReplyFlag(false)
 {
 }
 
@@ -434,10 +434,6 @@ void HttpRequestWithTimeout::abandon()
 	cancelTimer(m_timerResponseId);
 	m_httpRequestReplyFlag.store(true);
 }
-
-void HttpRequestWithTimeout::id(int id) { m_id = id; }
-
-int HttpRequestWithTimeout::id() { return m_id.load(); }
 
 bool HttpRequestWithTimeout::reply(const std::string &requestUri, const std::string &uuid,
 								   const std::vector<std::uint8_t> &body, const std::map<std::string, std::string> &headers,
@@ -761,7 +757,7 @@ void TaskRequest::sendTask(std::shared_ptr<HttpRequestWithTimeout> &taskRequest)
 		std::lock_guard guard(m_mutex);
 		if (m_processKey.empty())
 			throw std::invalid_argument("No process running");
-		taskRequest->id(++m_taskId);
+		++m_taskId;
 
 		// If the server is already waiting for a task, claim it under the state lock.
 		if (m_fetchTask)

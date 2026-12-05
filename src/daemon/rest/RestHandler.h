@@ -150,7 +150,8 @@ private:
 	struct VaultTokenCache
 	{
 		std::mutex mutex;
-		std::chrono::steady_clock::time_point refreshedAt;
+		// Last successful Vault read; it serves both the re-read spacing and
+		// the unlabeled verify backstop, since a refresh writes it for both.
 		std::chrono::steady_clock::time_point lastVaultRead;
 		std::string address;
 		std::string tokenFile;

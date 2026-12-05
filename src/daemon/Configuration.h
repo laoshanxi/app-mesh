@@ -129,7 +129,6 @@ public:
 	void hotUpdate(Json::Value &config);
 	/// `reportIgnored` is false for a side document: its variables belong to the main configuration.
 	static bool overrideConfigWithEnv(Json::Value &jsonConfig, bool reportIgnored = true);
-	static bool applyEnvConfig(Json::Value &jsonValue, std::string envValue);
 	void registerPrometheus();
 	bool prometheusEnabled() const;
 
@@ -144,15 +143,8 @@ public:
 	/// the registered application (stale remove). The map update is atomic;
 	/// process destruction and persistence run outside the mutation lock.
 	bool removeApp(const std::string &appName, const Application *expected = nullptr);
-	std::shared_ptr<Application> parseApp(const Json::Value &jsonApp);
 	/// Existing name matching `appName` case-insensitively but not exactly, or empty.
 	std::string caseInsensitiveNameConflict(const std::string &appName) const;
-	/// Registers a parsed application from app recovery without REST-path
-	/// validation (see validateRecoveredDependencies). Takes the app mutation lock.
-	void registerRecoveredApp(const std::shared_ptr<Application> &app);
-	/// Rejects non-converging depends_on: on-demand or recurring apps, unknown
-	/// names, cycles.
-	void validateDependencies(const std::shared_ptr<Application> &app, bool persistable) const noexcept(false);
 	/// Graph-wide depends_on validation of recovered apps; call once after all
 	/// loadApps calls. Cycles refuse partial recovery, dangling names only warn.
 	void validateRecoveredDependencies() const noexcept(false);
@@ -204,7 +196,6 @@ public:
 	std::string getSSLClientCertificateFile() const;
 	std::string getSSLClientCertificateKeyFile() const;
 	bool getRestEnabled() const;
-	bool getCorsDisabled() const;
 	bool metricsRequireAuth() const;
 	std::set<std::string> getCorsAllowOrigins() const;
 	/// Shared CORS decision (opt-in, no wildcard): true when the origin may be echoed.
@@ -229,6 +220,15 @@ public:
 private:
 	friend class RestHandler;
 	friend class AuthorizationStore;
+	static bool applyEnvConfig(Json::Value &jsonValue, std::string envValue);
+	std::shared_ptr<Application> parseApp(const Json::Value &jsonApp);
+	/// Registers a parsed application from app recovery without REST-path
+	/// validation (see validateRecoveredDependencies). Takes the app mutation lock.
+	void registerRecoveredApp(const std::shared_ptr<Application> &app);
+	/// Rejects non-converging depends_on: on-demand or recurring apps, unknown
+	/// names, cycles.
+	void validateDependencies(const std::shared_ptr<Application> &app, bool persistable) const noexcept(false);
+	bool getCorsDisabled() const;
 	std::unique_lock<std::recursive_mutex> lockAppMutation() const;
 	bool isCurrentApp(const std::string &appName, const std::shared_ptr<Application> &expected) const;
 	/// True when depends_on edges reachable from `seedDeps` reach `targetName`.

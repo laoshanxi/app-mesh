@@ -955,7 +955,7 @@ bool Configuration::removeApp(const std::string &appName, const Application *exp
 						});
 		// generateRunAppName() indexes a run instance under its base name, not its own.
 		if (app)
-			m_appNameIndexMap.erase(app->runBaseApp().empty() ? appName : app->runBaseApp());
+			m_appNameIndexMap.erase(app->eventAppName());
 		// Delete the YAML under the lock: addApp() persists a same-name re-registration
 		// under it too, so an unlocked delete could remove the new file.
 		if (app)

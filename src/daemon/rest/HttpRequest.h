@@ -92,9 +92,6 @@ public:
 	const std::shared_ptr<WSS::ReplyContext> &wsReplyContext() const { return m_wsReplyContext; }
 	/// Return true when the frontend transport can receive later event frames.
 	bool isPersistentClientTransport() const;
-	/// Bind the immutable principal established by a WebSocket upgrade. Framed
-	/// requests may omit Authorization; policy is still checked for every route.
-	void bindTransportPrincipal(std::string principalId);
 	const std::string &transportPrincipalId() const { return m_transportPrincipalId; }
 	/// Mark a loopback-only WebSocket session that is restricted to managed worker RPC.
 	bool isManagedPrivateTransport() const;
@@ -106,6 +103,9 @@ public:
 
 private:
 	void notifyReply(int status) const;
+	/// Bind the immutable principal established by a WebSocket upgrade. Framed
+	/// requests may omit Authorization; policy is still checked for every route.
+	void bindTransportPrincipal(std::string principalId);
 	std::shared_ptr<HttpReplyMetricState> m_replyMetric;
 	std::shared_ptr<WSS::ReplyContext> m_wsReplyContext;
 	std::string m_transportPrincipalId;
@@ -156,8 +156,6 @@ public:
 	// Interrupts this request with ExpectationFailed status
 	bool interrupt();
 	void abandon();
-	void id(int id);
-	int id();
 	/// Non-empty only for a parked SSE stream request: the sink marker that
 	/// lets a disconnect cancel its own task without touching anyone else's.
 	virtual std::string sseStreamId() const { return {}; }
@@ -171,7 +169,6 @@ protected:
 private:
 	mutable std::atomic_long m_timerResponseId;
 	mutable std::atomic<bool> m_httpRequestReplyFlag;
-	mutable std::atomic_int m_id;
 };
 
 // HttpRequest for viewing application output

@@ -1867,7 +1867,7 @@ void RestHandler::apiAuthReplicationPolicy(const std::shared_ptr<HttpRequest> &m
 				if (sameSource && m_vaultTokenCache.valid)
 				{
 					tokens = m_vaultTokenCache.tokens;
-					verifiedRecently = now - m_vaultTokenCache.refreshedAt < AuthReplication::LABEL_VERIFY_BACKSTOP;
+					verifiedRecently = now - m_vaultTokenCache.lastVaultRead < AuthReplication::LABEL_VERIFY_BACKSTOP;
 				}
 			}
 			matchedLabel = AuthReplication::matchToken(tokens, presented);
@@ -1888,7 +1888,6 @@ void RestHandler::apiAuthReplicationPolicy(const std::shared_ptr<HttpRequest> &m
 				m_vaultTokenCache.address = vaultAddress;
 				m_vaultTokenCache.tokenFile = vaultTokenFile;
 				m_vaultTokenCache.tokens = tokens;
-				m_vaultTokenCache.refreshedAt = now;
 				m_vaultTokenCache.valid = true;
 				m_vaultTokenCache.lastVaultRead = now;
 				matchedLabel = AuthReplication::matchToken(tokens, presented);
