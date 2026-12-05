@@ -1028,3 +1028,21 @@ func TestForwardWithClientHeadersAndCopyError(t *testing.T) {
 		t.Fatalf("truncated body recovered %v, want http.ErrAbortHandler", recovered)
 	}
 }
+
+func TestDeleteFileSuccessProxiesPlainJSON(t *testing.T) {
+	// The daemon's DELETE answer is plain JSON, not an armed file transfer:
+	// routing it through HandleRESTFile turned the success body into a 500.
+	resp := &Response{}
+	resp.RequestURI = RestPathDownload
+	resp.HTTPStatus = http.StatusOK
+	resp.BodyMsgType = "application/json"
+	resp.Body = []byte(`{"message":"success"}`)
+	req := httptest.NewRequest(http.MethodDelete, "https://agent"+RestPathDownload, nil)
+	rec := httptest.NewRecorder()
+	if err := resp.writeToHTTPResponse(rec, req); err != nil {
+		t.Fatalf("writeToHTTPResponse: %v", err)
+	}
+	if rec.Code != http.StatusOK || rec.Body.String() != `{"message":"success"}` {
+		t.Fatalf("DELETE success mangled: code=%d body=%q", rec.Code, rec.Body.String())
+	}
+}
