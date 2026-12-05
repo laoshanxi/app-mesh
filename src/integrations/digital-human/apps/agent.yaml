@@ -1,9 +1,9 @@
 # App 定义模板 —— setup.sh 渲染 @PLACEHOLDER@ 后注册。
 # 复用仓库 src/apps/llm-agent（零改动），仅通过 env 定制团队与凭据。
-name: @TEAM@-agent
+name: "@TEAM@-agent"
 description: "@TEAM@ team 数字人大脑（复用 llm-agent，Scenario A 共享模式）"
-command: @VENV_PY@ -m llm_agent --server @TCP_API@
-working_dir: @LLM_DIR@
+command: "@VENV_PY@ -m llm_agent --server @TCP_API@"
+working_dir: "@LLM_DIR@"
 behavior:
   exit: restart
 env:

@@ -144,7 +144,7 @@ type Application struct {
 	DockerNetwork *string `json:"docker_network,omitempty"`
 
 	// DailyWindow is the daily availability window; DailyStart/DailyEnd are seconds
-	// after local midnight (JSON tag "daily_limitation" is wire-fixed).
+	// after UTC midnight (JSON tag "daily_limitation" is wire-fixed).
 	DailyWindow *DailyWindow `json:"daily_limitation"`
 	// ResourceLimits are the CPU and memory limits (JSON tag "resource_limit" is wire-fixed).
 	ResourceLimits *ResourceLimits `json:"resource_limit"`
@@ -174,7 +174,7 @@ type Behavior struct {
 }
 
 // DailyWindow represents the daily availability window of an application.
-// DailyStart/DailyEnd are seconds after local midnight; the daemon reads them modulo one day.
+// DailyStart/DailyEnd are seconds after UTC midnight; the daemon reads them modulo one day.
 type DailyWindow struct {
 	DailyStart *int64 `json:"daily_start"`
 	DailyEnd   *int64 `json:"daily_end"`

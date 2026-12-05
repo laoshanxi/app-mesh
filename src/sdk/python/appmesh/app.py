@@ -103,7 +103,7 @@ class App:
     class DailyWindow:
         """
         Application availability within a daily time window.
-        Values are seconds after local midnight; the daemon reads them modulo one day.
+        Values are seconds after UTC midnight; the daemon reads them modulo one day.
         """
 
         def __init__(self, data: Optional[dict] = None) -> None:
@@ -111,15 +111,15 @@ class App:
                 data = json.loads(data)
 
             self.daily_start = _get_int(data, "daily_start")
-            """Window start, seconds after local midnight."""
+            """Window start, seconds after UTC midnight."""
 
             self.daily_end = _get_int(data, "daily_end")
-            """Window end, seconds after local midnight."""
+            """Window end, seconds after UTC midnight."""
 
         def set_daily_range(self, start: datetime, end: datetime) -> None:
-            """Set the window from clock times; only the time of day of each argument is used."""
-            self.daily_start = start.hour * 3600 + start.minute * 60 + start.second
-            self.daily_end = end.hour * 3600 + end.minute * 60 + end.second
+            """Set the window from clock times; each argument is projected to UTC seconds of day (naive counts as local)."""
+            self.daily_start = int(start.timestamp()) % 86400
+            self.daily_end = int(end.timestamp()) % 86400
 
     class ResourceLimits:
         """

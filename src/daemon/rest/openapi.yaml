@@ -375,8 +375,23 @@ paths:
           required: false
           schema: { type: integer, minimum: 0 }
           description: Byte offset the response starts at (the X-Output-Position of the previous page).
+        - name: stdout_index
+          in: query
+          required: false
+          schema: { type: integer, minimum: 0 }
+          description: History slot of a past run; 0 targets the current output.
+        - name: stdout_maxsize
+          in: query
+          required: false
+          schema: { type: integer, minimum: 1024, maximum: 5242880, default: 5242880 }
+          description: Maximum output bytes to return.
+        - name: process_uuid
+          in: query
+          required: false
+          schema: { type: string }
+          description: Read the output of this run instead of the current process.
       responses:
-        "200": { description: Output bytes or text. }
+        "200": { description: Output bytes or text; X-Exit-Code carries the process exit code once the run has finished. }
         "401": { $ref: "#/components/responses/Unauthorized" }
         "403": { $ref: "#/components/responses/Forbidden" }
 
@@ -400,9 +415,9 @@ paths:
         process metadata immediately. With sync=1 the call blocks until the
         process exits and returns the exit code and output; it returns at most
         5 MiB of output, and a full page carries X-Output-Truncated: 1,
-        X-Output-Position (where the rest starts) and X-App-Name (the run); the
-        run stays registered for 10 minutes so the rest can be read from the
-        output endpoint.
+        X-Output-Position (where the rest starts), X-App-Name (the run) and
+        X-Exit-Code (the process exit code); the run stays registered for
+        10 minutes so the rest can be read from the output endpoint.
       parameters:
         - name: sync
           in: query
@@ -1283,6 +1298,23 @@ components:
             Present when sandbox_mode is not off. An application with sandbox_mode
             other than off must not set working_dir.
         docker_image: { type: string, description: Docker image to run instead of a local command. }
+        docker_ports:
+          type: array
+          items: { type: string }
+          description: >-
+            Publish specs, each "[hostIp:]hostPort:containerPort[/protocol]" with
+            protocol tcp, udp or sctp. Requires docker_image.
+        docker_volumes:
+          type: array
+          items: { type: string }
+          description: >-
+            Bind specs, each "/host:/container" with an optional "rw"/"ro" suffix.
+            Requires docker_image.
+        docker_network:
+          type: string
+          description: >-
+            Container network: host, bridge, none, or a user-defined network name.
+            Requires docker_image.
         env:
           type: object
           additionalProperties: { type: string }
@@ -1332,10 +1364,10 @@ components:
           properties:
             daily_start:
               type: integer
-              description: Seconds within a day when the window opens. The value is taken modulo 86400.
+              description: UTC seconds within a day when the window opens. The value is taken modulo 86400.
             daily_end:
               type: integer
-              description: Seconds within a day when the window closes. The value is taken modulo 86400.
+              description: UTC seconds within a day when the window closes. The value is taken modulo 86400.
         resource_limit:
           type: object
           description: Resource caps applied to the process (Linux cgroups).
@@ -1343,6 +1375,7 @@ components:
             memory_mb: { type: integer, description: Physical memory cap in megabytes. }
             memory_virt_mb: { type: integer, description: Virtual memory cap in megabytes. }
             cpu_shares: { type: integer, description: Relative CPU weight. }
+            cpu: { type: number, description: CPU core limit (fractional); container applications map it to NanoCPUs. }
         stdout_backup_count:
           type: integer
           description: >-

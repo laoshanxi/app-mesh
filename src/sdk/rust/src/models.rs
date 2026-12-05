@@ -123,16 +123,16 @@ impl Behavior {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 /// Daily availability window (wire field `daily_limitation`). Values are seconds
-/// after local midnight; the daemon reads them modulo one day.
+/// after UTC midnight; the daemon reads them modulo one day.
 pub struct DailyWindow {
-    /// Window start, seconds after local midnight.
+    /// Window start, seconds after UTC midnight.
     pub daily_start: Option<u64>,
-    /// Window end, seconds after local midnight.
+    /// Window end, seconds after UTC midnight.
     pub daily_end: Option<u64>,
 }
 
 impl DailyWindow {
-    /// Set the daily active range; values are seconds after local midnight, NOT epoch timestamps.
+    /// Set the daily active range; values are seconds after UTC midnight, NOT epoch timestamps.
     pub fn set_daily_range(&mut self, start: u64, end: u64) {
         self.daily_start = Some(start);
         self.daily_end = Some(end);
@@ -211,7 +211,7 @@ pub struct Application {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cron_schedule: Option<String>,
     /// Daily availability window (wire field `daily_limitation`); values are
-    /// seconds after local midnight.
+    /// seconds after UTC midnight.
     #[serde(rename = "daily_limitation", skip_serializing_if = "Option::is_none")]
     pub daily_window: Option<DailyWindow>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -501,7 +501,7 @@ impl ApplicationBuilder {
         self
     }
 
-    /// Set the daily availability window; values are seconds after local midnight, NOT epoch timestamps.
+    /// Set the daily availability window; values are seconds after UTC midnight, NOT epoch timestamps.
     pub fn daily_range(mut self, start: u64, end: u64) -> Self {
         self.app
             .daily_window
