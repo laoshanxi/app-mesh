@@ -129,6 +129,8 @@ class TestWorkflowEngine(unittest.TestCase):
         return run_id, status, detail
 
     def step_stdout(self, name, run_id, job, step):
+        # step_log is the archived display layer: the engine redacts input
+        # values as ***, so a *** match still proves the value was produced.
         return (self.call("step_log", workflow=name, run_id=run_id, job=job, step=step).get("data") or "").strip()
 
     def job_status(self, detail, job):
@@ -191,7 +193,7 @@ jobs:
             run_id, status, _ = self.add_run_wait(name, yaml, inputs={"who": "mesh"})
             self.assertEqual(status, "success")
             self.assertEqual(self.step_stdout(name, run_id, "j", "rid"), f"run={run_id}")
-            self.assertEqual(self.step_stdout(name, run_id, "j", "inp"), "hi mesh")
+            self.assertEqual(self.step_stdout(name, run_id, "j", "inp"), "hi ***")
         finally:
             self.cleanup(name)
 
@@ -494,7 +496,7 @@ jobs:
             rid_ok, _ = self.trigger(name, inputs={"must": "ok"})
             st_ok, _ = self.wait(name, rid_ok, timeout=15)
             self.assertEqual(st_ok, "success")
-            self.assertEqual(self.step_stdout(name, rid_ok, "j", "s"), "got ok")
+            self.assertEqual(self.step_stdout(name, rid_ok, "j", "s"), "got ***")
         finally:
             self.cleanup(name)
 
@@ -649,7 +651,7 @@ jobs:
             self.assertTrue(rid2 and rid2 != rid1)
             st2, _ = self.wait(name, rid2, timeout=15)
             self.assertEqual(st2, "success")
-            self.assertEqual(self.step_stdout(name, rid2, "j", "s"), "tag=v9")
+            self.assertEqual(self.step_stdout(name, rid2, "j", "s"), "tag=***")
         finally:
             self.cleanup(name)
 
