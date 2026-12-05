@@ -7,7 +7,7 @@ use tokio::net::{TcpListener, TcpStream};
 use zeroize::Zeroizing;
 
 use crate::app::{Cli, LoginfoArgs, LogoffArgs, LogonArgs};
-use crate::client::{build_client, build_client_with_auth, get_current_endpoint};
+use crate::client::{api_key_configured, build_client, build_client_with_auth, get_current_endpoint};
 use crate::output::format::short_principal;
 use crate::util::config::{self, StoredSession, ENV_AUTH_ACCESS_URL, ENV_AUTH_ALLOW_HTTP};
 use crate::util::display_env::has_display;
@@ -138,6 +138,11 @@ fn env_allows_plain_http() -> bool {
 }
 
 pub async fn logon(cli: &Cli, args: &LogonArgs) -> Result<i32> {
+    if api_key_configured(cli) {
+        // The key signs requests after sign-in; saying this up front keeps the
+        // interactive flow below from reading as if the key were being ignored.
+        eprintln!("Note: --api-key signs requests but does not replace sign-in; continuing with interactive sign-in.");
+    }
     let engine = build_client(cli).await?;
     let engine_endpoint = get_current_endpoint(cli)?;
     // Discovery goes over the HTTPS side channel: the WSS transport presents its

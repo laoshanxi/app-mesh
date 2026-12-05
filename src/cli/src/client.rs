@@ -53,9 +53,9 @@ fn apply_request_signer(client: &Arc<AppMeshClientWSS>, cli: &Cli) {
     }
 }
 
-/// Whether an API key pair is configured, so the no-session error can say the
-/// key signs requests but is not a credential by itself.
-fn api_key_configured(cli: &Cli) -> bool {
+/// Whether an API key pair is configured, so the no-session error and the logon
+/// note can say the key signs requests but is not a credential by itself.
+pub(crate) fn api_key_configured(cli: &Cli) -> bool {
     flag_or_env(&cli.api_key, ENV_API_KEY).is_some() && flag_or_env(&cli.api_secret, ENV_API_SECRET).is_some()
 }
 
