@@ -99,7 +99,16 @@ jobs:
       - name: Generate Changelog
         run: |
           cat > CHANGELOG.txt <<'CHANGELOG'
-          The legacy line keeps App Mesh on the LTS platform tiers: CentOS 7 (GCC 4.8, C++11) and Ubuntu 18.04 (GCC 7, C++14), with libwebsockets as the single HTTPS/WSS transport.
+          - Transport: Drogon and trantor replace uWebSockets and ACE; the wire protocol is unchanged.
+          - Engine: Boost.Process V2 replaces ACE; C++17 required. libcurl and the C++ SDK are removed.
+          - Docker: containers run in the agent with the official Docker client; Docker.Enable is the master switch.
+          - LLM streaming: output follow, task partial events, and stdin, in all five SDKs.
+          - Request protection: replay protection, HMAC signatures, and API keys; off by default. Metrics require authentication.
+          - Plaintext: REST.SSL.SSLEnabled=false for TLS-terminating gateways; TLS stays the default.
+          - Cluster: owner-to-follower authorization replication; optional Vault for tokens and TLS.
+          - CLI: remembers endpoint transport, verification, and CA path.
+          - Files: jailed transfers; separate overwrite and delete permissions.
+          - Sandbox: optional Landlock file system confinement for native applications (write/strict modes), off by default; the mode comes from the node and the principal.
           CHANGELOG
           ls -R
 
