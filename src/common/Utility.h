@@ -506,6 +506,8 @@ public:
 #define HTTP_HEADER_KEY_X_Input_Close "X-Input-Close"
 
 #define HTTP_QUERY_KEY_stdout_position "stdout_position"
+// Defined only to be rejected at the output endpoint: the wire takes stdout_position.
+#define HTTP_QUERY_KEY_position "position"
 #define HTTP_QUERY_KEY_stdout_index "stdout_index"
 #define HTTP_QUERY_KEY_stdout_maxsize "stdout_maxsize"
 #define HTTP_QUERY_KEY_stdout_timeout "timeout"

@@ -73,11 +73,24 @@ The MCP server publishes protected-resource metadata at:
 /.well-known/oauth-protected-resource/mcp
 ```
 
+## Node selection
+
+The application and file tools accept an optional `target_host` argument. Pass the node's full
+hostname (the compose hostname, for example `appmesh_slave1`) to forward the call to that node; the
+server sends it as the Engine's `X-Target-Host` header, the same semantics as REST forwarding. Omit
+the argument to target the node the server is configured with (`APPMESH_URL`). A client that can set
+HTTP headers may instead send `X-Target-Host` on the MCP request; the tool argument wins when both
+are present.
+
 ## File transfer
 
 File tools return a `curl` command. The MCP server does not read file bytes. The client transfers bytes directly to or from the Engine.
 
-Set `APPMESH_TOKEN` to an App Mesh access token before you run a returned command.
+Set `APPMESH_TOKEN` to an App Mesh access token before you run a returned command. The command
+includes `-k` because the Engine normally presents a self-signed or private-CA certificate; replace
+it with `--cacert` when the client machine trusts the Engine CA. The Engine only serves files inside
+its allowed base directory (by default the daemon work directory; put exchange files under `share/`,
+for example `/opt/appmesh/work/share`).
 
 ## Tasks
 

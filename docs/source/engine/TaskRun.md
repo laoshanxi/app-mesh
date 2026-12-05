@@ -8,8 +8,10 @@ This document specifies the two execution models that send work to a node on dem
 
 - an anonymous run takes the command from the request body;
 - a run naming a registered application uses a temporary copy of that definition (a managed application's normal launches stay with the scheduler);
+- a run naming an application that is not registered on the node and carrying no command fails with `404 unknown application <name>` — it is never turned into a new definition by accident;
 - the default reply carries `process_uuid`; follow the run with the output API or events;
 - the `sync=1` reply carries the exit code and the output;
+- the `lifecycle` query keeps the run registered that many seconds after exit (never below the 60-second exit grace); without it the run is removed after the default exit grace;
 - on-demand Docker runs start the container, stream its output, and report the container exit code; the image must exist locally — an on-demand run never pulls (register the application to pull first).
 
 ### 1.1 Sync output paging
@@ -22,7 +24,7 @@ A blocking run (`sync=1`) returns at most 5 MiB of output in one response. When 
 | `X-Output-Position` | The position that follows the returned output |
 | `X-App-Name` | The run's application name |
 
-Read the rest with `GET /appmesh/apps/{X-App-Name}/output?stdout_position={X-Output-Position}` and repeat until a response is shorter than 5 MiB. A multi-page run stays registered for 10 minutes after the reply; delete it or let retention remove it. A run whose output fits one page is removed when the reply is sent.
+Read the rest with `GET /appmesh/apps/{X-App-Name}/output?stdout_position={X-Output-Position}` and repeat until a response is shorter than 5 MiB. A multi-page run stays registered for 10 minutes after the reply; delete it or let retention remove it. A run whose output fits one page is removed when the reply is sent. The endpoint takes `stdout_position` (never `position`, which answers 400), and an unknown `stdout_index` or `process_uuid` answers 404.
 
 ### 1.2 Client disconnect
 

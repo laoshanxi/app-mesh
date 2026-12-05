@@ -916,6 +916,12 @@ void RestHandler::apiAppEnable(const std::shared_ptr<HttpRequest> &message)
 	auto config = Configuration::instance();
 	const auto app = config->getApp(appName);
 	checkAppAccessPermission(message, app, true);
+	// A run instance is a one-shot execution: enable/disable is a registration
+	// concept and would silently do nothing here.
+	if (app->isOneShot())
+		throw ConflictException(Utility::stringFormat(
+			"application <%s> is a one-shot run instance; enable/disable only applies to registered applications",
+			appName.c_str()));
 	bool stale = false;
 	{
 		const auto mutation = config->lockAppMutation();
@@ -946,6 +952,12 @@ void RestHandler::apiAppDisable(const std::shared_ptr<HttpRequest> &message)
 	auto config = Configuration::instance();
 	const auto app = config->getApp(appName);
 	checkAppAccessPermission(message, app, true);
+	// A run instance is a one-shot execution: enable/disable is a registration
+	// concept and would silently do nothing here.
+	if (app->isOneShot())
+		throw ConflictException(Utility::stringFormat(
+			"application <%s> is a one-shot run instance; enable/disable only applies to registered applications",
+			appName.c_str()));
 	// Termination runs outside the mutation lock; a slow Docker backend
 	// cannot stall other management.
 	if (!config->disableApp(appName, app.get()))
@@ -1796,39 +1808,28 @@ void RestHandler::apiAuthReplicationPolicy(const std::shared_ptr<HttpRequest> &m
 		// the pull closed (the follower retries next cycle).
 		const auto vaultTokenFile = Utility::getenvTrimmed(AuthReplication::ENV_VAULT_TOKEN_FILE);
 		VaultClient::Config config{vaultAddress, vaultTokenFile};
-		// The backstop stays below the follower pull interval, so bursts and
-		// probe floods dedupe without masking a revocation.
-		constexpr auto TOKEN_READ_SPACING = std::chrono::seconds(3);
-		constexpr auto TOKEN_VERIFY_BACKSTOP = std::chrono::seconds(15);
 		const auto now = std::chrono::steady_clock::now();
 		bool sameSource = false;
 		bool mayReadVault = true;
 		{
 			std::lock_guard<std::mutex> lock(m_vaultTokenCache.mutex);
 			sameSource = m_vaultTokenCache.address == vaultAddress && m_vaultTokenCache.tokenFile == vaultTokenFile;
-			mayReadVault = !sameSource || now - m_vaultTokenCache.lastVaultRead >= TOKEN_READ_SPACING;
+			// Spacing for the set match below; labeled requests pace themselves
+			// per label in m_replicationLabelCache and never share this gate.
+			mayReadVault = !sameSource || now - m_vaultTokenCache.lastVaultRead >= AuthReplication::LABEL_READ_SPACING;
 		}
 		const auto requestedLabel = Utility::stdStringTrim(message->m_headers.get("X-Replication-Label"));
 		if (!requestedLabel.empty() && AuthReplication::isValidLabel(requestedLabel))
 		{
-			std::string expectedToken;
-			bool verifiedRecently = false;
+			// Per-label gates: first sight or spacing expiry reads Vault, the
+			// backstop bounds how long a cached match keeps answering bursts.
+			const auto cached = sameSource ? m_replicationLabelCache.lookup(requestedLabel, now)
+										   : AuthReplication::ReplicationLabelCache::Entry{};
+			if (!cached.token.empty())
+				matchedLabel = AuthReplication::matchToken({{cached.token, requestedLabel}}, presented);
+			if ((matchedLabel.empty() || !cached.verifiedRecently) && cached.mayReadVault)
 			{
-				std::lock_guard<std::mutex> lock(m_vaultTokenCache.mutex);
-				if (sameSource)
-				{
-					const auto it = m_vaultTokenCache.byLabel.find(requestedLabel);
-					if (it != m_vaultTokenCache.byLabel.end())
-					{
-						expectedToken = it->second.token;
-						verifiedRecently = now - it->second.refreshedAt < TOKEN_VERIFY_BACKSTOP;
-					}
-				}
-			}
-			if (!expectedToken.empty())
-				matchedLabel = AuthReplication::matchToken({{expectedToken, requestedLabel}}, presented);
-			if ((matchedLabel.empty() || !verifiedRecently) && mayReadVault)
-			{
+				std::string expectedToken;
 				try
 				{
 					expectedToken = VaultClient::readReplicationToken(config, requestedLabel);
@@ -1840,18 +1841,17 @@ void RestHandler::apiAuthReplicationPolicy(const std::shared_ptr<HttpRequest> &m
 									   Utility::text2json("replication token source unavailable"));
 					return;
 				}
-				std::lock_guard<std::mutex> lock(m_vaultTokenCache.mutex);
-				if (!sameSource)
 				{
-					m_vaultTokenCache.address = vaultAddress;
-					m_vaultTokenCache.tokenFile = vaultTokenFile;
-					m_vaultTokenCache.valid = false;
-					m_vaultTokenCache.byLabel.clear();
+					std::lock_guard<std::mutex> lock(m_vaultTokenCache.mutex);
+					if (!sameSource)
+					{
+						m_vaultTokenCache.address = vaultAddress;
+						m_vaultTokenCache.tokenFile = vaultTokenFile;
+						m_vaultTokenCache.valid = false;
+						m_replicationLabelCache.clear();
+					}
 				}
-				if (m_vaultTokenCache.byLabel.size() >= 64)
-					m_vaultTokenCache.byLabel.clear();
-				m_vaultTokenCache.byLabel[requestedLabel] = {expectedToken, now};
-				m_vaultTokenCache.lastVaultRead = now;
+				m_replicationLabelCache.store(requestedLabel, expectedToken, now);
 				if (!expectedToken.empty())
 					matchedLabel = AuthReplication::matchToken({{expectedToken, requestedLabel}}, presented);
 			}
@@ -1867,7 +1867,7 @@ void RestHandler::apiAuthReplicationPolicy(const std::shared_ptr<HttpRequest> &m
 				if (sameSource && m_vaultTokenCache.valid)
 				{
 					tokens = m_vaultTokenCache.tokens;
-					verifiedRecently = now - m_vaultTokenCache.refreshedAt < TOKEN_VERIFY_BACKSTOP;
+					verifiedRecently = now - m_vaultTokenCache.refreshedAt < AuthReplication::LABEL_VERIFY_BACKSTOP;
 				}
 			}
 			matchedLabel = AuthReplication::matchToken(tokens, presented);
@@ -1885,8 +1885,6 @@ void RestHandler::apiAuthReplicationPolicy(const std::shared_ptr<HttpRequest> &m
 					return;
 				}
 				std::lock_guard<std::mutex> lock(m_vaultTokenCache.mutex);
-				if (!sameSource)
-					m_vaultTokenCache.byLabel.clear();
 				m_vaultTokenCache.address = vaultAddress;
 				m_vaultTokenCache.tokenFile = vaultTokenFile;
 				m_vaultTokenCache.tokens = tokens;
@@ -2093,8 +2091,9 @@ std::shared_ptr<Application> RestHandler::parseAndRegRunApp(const std::shared_pt
 			// CASE: new a application and run, client provide command
 			if (!HAS_JSON_FIELD(jsonApp, JSON_KEY_APP_command) && !HAS_JSON_FIELD(jsonApp, JSON_KEY_APP_docker_image))
 			{
-				LOG_WAR << fname << "Missing required command to run application <" << clientProvideAppName << ">";
-				throw std::invalid_argument("Should specify command to run application");
+				// A named run without a definition nor a command targets an application
+				// missing on this node (a typo or a forward to the wrong node).
+				throw NotFoundException(Utility::stringFormat("unknown application <%s>", clientProvideAppName.c_str()));
 			}
 		}
 	}
@@ -2110,6 +2109,9 @@ std::shared_ptr<Application> RestHandler::parseAndRegRunApp(const std::shared_pt
 
 	int timeout = getHttpQueryValue(*message, HTTP_QUERY_KEY_timeout, bodyTimeout, 0, MAX_RUN_APP_TIMEOUT_SECONDS);
 	runTimeout = timeout;
+	// An explicitly declared lifecycle pins the run instance's post-exit retention;
+	// the default keeps the daemon's fixed exit grace instead.
+	const bool lifecycleDeclared = message->m_query.count(HTTP_QUERY_KEY_lifecycle) != 0;
 	int lifecycle = getHttpQueryValue(*message, HTTP_QUERY_KEY_lifecycle, DEFAULT_RUN_APP_LIFECYCLE_SECONDS, timeout,
 									  MAX_RUN_APP_TIMEOUT_SECONDS);
 	if (lifecycle == 0)
@@ -2122,6 +2124,8 @@ std::shared_ptr<Application> RestHandler::parseAndRegRunApp(const std::shared_pt
 	if (!executionUser.empty())
 		jsonApp[JSON_KEY_APP_execution_user] = executionUser;
 	auto app = Configuration::instance()->addApp(jsonApp, false);
+	if (lifecycleDeclared)
+		app->setRunLifecycle(lifecycle);
 	if (fromApp)
 		LOG_INF << fname << "Run application <" << app->getName() << "> from <" << fromApp->getName() << ">";
 	else

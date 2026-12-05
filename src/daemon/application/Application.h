@@ -65,6 +65,16 @@ public:
 	/// Base application name this on-demand run instance was spawned from
 	/// (empty for unnamed/new-app runs); the engine-injected run_base marker.
 	const std::string &runBaseApp() const { return m_runBaseApp; }
+	/// App-event fan-out name: a run instance reports its process events under
+	/// the base app, where app_event subscribers (workflow triggers) registered.
+	const std::string &eventAppName() const { return m_runBaseApp.empty() ? m_name : m_runBaseApp; }
+	/// Post-exit retention declared on the run request (?lifecycle=N); 0 keeps
+	/// the daemon's fixed exit grace.
+	int runLifecycleSeconds() const { return m_runLifecycleSeconds; }
+	void setRunLifecycle(int seconds) { m_runLifecycleSeconds = seconds; }
+	/// Removal delay when a one-shot run exits: the declared lifecycle window,
+	/// never below the fixed exit grace; the grace alone when nothing is declared.
+	int exitRemovalDelaySeconds() const { return std::max(RUN_INSTANCE_EXIT_GRACE_SECONDS, m_runLifecycleSeconds); }
 	/// True for cron and interval schedules (point-in-time runs).
 	bool isRecurring() const;
 	// stop_grace_period in seconds; 0 when unset. Container backends apply
@@ -267,6 +277,8 @@ private:
 	// run_base marker: non-empty only for run instances copied from an existing
 	// app (RestHandler::parseAndRegRunApp); never client-writable.
 	std::string m_runBaseApp;
+	// Declared post-exit retention of a run instance (?lifecycle=N); engine-set.
+	int m_runLifecycleSeconds{0};
 	std::string m_ownerPrincipalId;
 	std::string m_executionUser;
 	int m_startupPhase;

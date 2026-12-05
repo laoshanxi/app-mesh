@@ -176,8 +176,12 @@ func LoadWorkflow(path string) (*models.Workflow, error) {
 	// Validate cron syntax here too: a schedule typo must fail the load, not
 	// silently never fire (the trigger service also revalidates on scan).
 	if wf.On != nil {
-		for _, sched := range wf.On.Schedule {
+		cronLines := scheduleCronLines(data)
+		for i, sched := range wf.On.Schedule {
 			if _, err := schedule.Parse(sched.Cron); err != nil {
+				if i < len(cronLines) && cronLines[i] > 0 {
+					err = fmt.Errorf("line %d: %w", cronLines[i], err)
+				}
 				return nil, err
 			}
 		}
@@ -513,8 +517,55 @@ func rewriteYamlFieldErrors(msg string) string {
 		if typ == "models.TriggerConfig" {
 			return fmt.Sprintf("line %s: unsupported trigger %q (triggers: manual, workflow_dispatch, schedule, workflow_call, app_event)", line, field)
 		}
+		if typ == "models.ScheduleTrigger" {
+			if field == "interval" {
+				return fmt.Sprintf("line %s: cron and interval are mutually exclusive — a schedule entry takes only \"cron\"", line)
+			}
+			return fmt.Sprintf("line %s: unsupported schedule field %q (a schedule entry takes only \"cron\")", line, field)
+		}
 		return fmt.Sprintf("line %s: unsupported field %q — check the workflow schema", line, field)
 	})
+}
+
+// scheduleCronLines returns, in document order, the source line of each
+// `on.schedule` entry's cron value so semantic errors can point at the entry.
+func scheduleCronLines(data []byte) []int {
+	var root yaml.Node
+	if err := yaml.Unmarshal(data, &root); err != nil {
+		return nil // decode already reported the syntax error
+	}
+	if root.Kind != yaml.DocumentNode || len(root.Content) == 0 || root.Content[0].Tag != "!!map" {
+		return nil
+	}
+	var lines []int
+	var visit func(node *yaml.Node)
+	visit = func(node *yaml.Node) {
+		if node.Tag != "!!map" {
+			return
+		}
+		for i := 0; i+1 < len(node.Content); i += 2 {
+			key, val := node.Content[i], node.Content[i+1]
+			switch key.Value {
+			case "on":
+				visit(val)
+			case "schedule":
+				for _, entry := range val.Content {
+					line := entry.Line
+					if entry.Tag == "!!map" {
+						for j := 0; j+1 < len(entry.Content); j += 2 {
+							if entry.Content[j].Value == "cron" {
+								line = entry.Content[j+1].Line
+								break
+							}
+						}
+					}
+					lines = append(lines, line)
+				}
+			}
+		}
+	}
+	visit(root.Content[0])
+	return lines
 }
 
 // applyBareTriggers restores GitHub Actions semantics for bare trigger keys:

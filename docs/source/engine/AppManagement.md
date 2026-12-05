@@ -25,6 +25,8 @@ Every accepted run publishes events in the fixed order `START → STDOUT* → EX
 | `STDOUT_OUTPUT` | `output`, `position`, `finished` |
 | `PROCESS_EXIT` | `exit_code`, `pid`, `last_error` |
 
+`PROCESS_START` and `PROCESS_EXIT` of an on-demand run instance are published under its base application's name (the name an `app_event` trigger subscribes to); stdout and registration-scoped events keep the `<base>_N` instance name.
+
 - Output is written to `work/runtime/stdout/appmesh.<name>.out`. `stdout_backup_count` sets how many earlier outputs are kept (default `0`: each start replaces the previous run's output). An application that starts again after an exit — `restart`, `keepalive`, or a recurring schedule — keeps at least one earlier output. Docker applications fetch output from the container instead of rotated files.
 - The SDK observation surface is: `pid` (running), `status` (enabled), `starts` (accepted starts), `last_error` (start failure reason), `last_exit_time` and `return_code` (exit committed). The daemon does not expose internal scheduling or finalization state.
 - See [Event Subscription](../interfaces/EventSubscription.md) for the push channels and the message format.

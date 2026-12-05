@@ -272,7 +272,7 @@ func TestNewPrincipalHTTPClientEndpointFollowsDaemonConfig(t *testing.T) {
 }
 
 // The registration-time namespace guard must reject a colliding non-workflow
-// app (AddApp would silently overwrite it), pass a workflow-owned pseudo-App
+// app (RegisterApp would silently overwrite it), pass a workflow-owned pseudo-App
 // through to the owner-checked overwrite path, and pass a free name.
 func TestAppNamespaceConflict(t *testing.T) {
 	meta := func(m map[string]string) *json.RawMessage {

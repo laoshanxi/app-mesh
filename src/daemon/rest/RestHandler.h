@@ -145,26 +145,20 @@ private:
 	// Prometheus metrics exporter (composition, was a base class before)
 	std::shared_ptr<PrometheusRest> m_metrics;
 
-	/// Vault-sourced replication accept list for apiAuthReplicationPolicy.
-	/// Freshness stays below the follower pull interval, so legitimate pulls
-	/// always verify against Vault while bursts dedupe. Keyed by (address, token file).
+	/// Vault-sourced replication accept list (unlabeled set match) for
+	/// apiAuthReplicationPolicy; labeled reads pace in m_replicationLabelCache.
 	struct VaultTokenCache
 	{
-		struct LabelEntry
-		{
-			std::string token;
-			std::chrono::steady_clock::time_point refreshedAt;
-		};
 		std::mutex mutex;
 		std::chrono::steady_clock::time_point refreshedAt;
 		std::chrono::steady_clock::time_point lastVaultRead;
 		std::string address;
 		std::string tokenFile;
 		std::vector<AuthReplication::AcceptedToken> tokens;
-		std::unordered_map<std::string, LabelEntry> byLabel;
 		bool valid = false;
 	};
 	VaultTokenCache m_vaultTokenCache;
+	AuthReplication::ReplicationLabelCache m_replicationLabelCache;
 };
 
 using RESTHANDLER = RestHandler;

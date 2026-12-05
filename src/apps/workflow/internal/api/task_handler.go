@@ -389,7 +389,7 @@ func (h *TaskHandler) workflowExists(wfName string) bool {
 }
 
 // checkAppNamespaceFree refuses registration when the derived pseudo-App name is
-// already taken by an application the workflow engine does not own. AddApp
+// already taken by an application the workflow engine does not own. RegisterApp
 // silently upserts, so without this guard registering `zebra` would overwrite a
 // manual app named `workflow-zebra` (and workflow rm would delete it).
 func (h *TaskHandler) checkAppNamespaceFree(appName string) error {
@@ -397,7 +397,7 @@ func (h *TaskHandler) checkAppNamespaceFree(appName string) error {
 	defer cancel()
 	apps, err := h.client.ListAppsContext(ctx)
 	if err != nil {
-		// Fail closed: without the namespace check an AddApp could destroy an
+		// Fail closed: without the namespace check a RegisterApp could destroy an
 		// existing app, so registration must not proceed on an unknown state.
 		return fmt.Errorf("cannot verify app name availability (%v) — this is transient, retry the operation", err)
 	}
@@ -478,10 +478,10 @@ func (h *TaskHandler) handleWorkflowAdd(req Request, callerToken, caller string,
 	}
 
 	// Register the daemon App FIRST. If it succeeds, we then write the YAML.
-	// This order avoids orphan YAML on crash between write and AddApp.
+	// This order avoids orphan YAML on crash between write and RegisterApp.
 	yamlPath := filepath.Join(h.wdir.BaseDir(), wf.Name, "workflow.yaml")
 	appName := workflowAppPrefix + req.Workflow
-	// AddApp silently upserts: registering over a same-named app the engine does
+	// RegisterApp silently upserts: registering over a same-named app the engine does
 	// not own would destroy it (and workflow rm would delete it unrecoverably).
 	if err := h.checkAppNamespaceFree(appName); err != nil {
 		return Response{Status: "error", Message: err.Error()}
@@ -514,7 +514,7 @@ func (h *TaskHandler) handleWorkflowAdd(req Request, callerToken, caller string,
 		return Response{Status: "error", Message: "failed to create caller Engine client: " + err.Error()}
 	}
 	defer callerClient.CloseConnection()
-	if _, err := callerClient.AddApp(app); err != nil {
+	if _, err := callerClient.RegisterApp(app); err != nil {
 		return Response{Status: "error", Message: "failed to register App: " + err.Error()}
 	}
 

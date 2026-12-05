@@ -97,71 +97,78 @@ def _tool(*args, **kwargs):
     return decorator
 
 
-def _target_host() -> Optional[str]:
-    raw = (get_http_headers() or {}).get("x-target-host")
+def _target_host(explicit: str = "") -> Optional[str]:
+    """Resolve the forward target: the tool argument wins over the request's X-Target-Host header."""
+    raw = explicit or (get_http_headers() or {}).get("x-target-host") or ""
     if not raw:
         return None
     if any(ch in raw for ch in ("\x00", "\r", "\n")):
-        raise ValueError("X-Target-Host header must not contain NUL, CR, or LF characters")
+        raise ValueError("target host must not contain NUL, CR, or LF characters")
     host = raw.strip()
     return host or None
 
 
-def _client(token: AccessToken) -> AppMeshClient:
+def _client(token: AccessToken, target_host: str = "") -> AppMeshClient:
     """Build an App Mesh client bound to the caller's access token."""
     client = make_appmesh_client(bearer_token=token.token)
-    target_host = _target_host()
-    if target_host:
-        client.forward_to = target_host
+    host = _target_host(target_host)
+    if host:
+        client.forward_to = host
     return client
+
+
+_TARGET_HOST_DOC = ("Pass 'target_host' with the node's full hostname (the compose hostname, e.g. "
+                    "'appmesh_slave1') to forward this call to that node via X-Target-Host; "
+                    "omit it for the local node.")
 
 
 # --------------------------------------------------------------------------- #
 # Application management
 # --------------------------------------------------------------------------- #
-@_tool(description="List all registered applications. Empty values are omitted from the returned application data.")
-def list_apps(token: AccessToken = CurrentAccessToken()) -> list:
-    return [a.to_dict() for a in _client(token).list_apps()]
+@_tool(description="List all registered applications. Empty values are omitted from the returned application data. "
+                      + _TARGET_HOST_DOC)
+def list_apps(target_host: str = "", token: AccessToken = CurrentAccessToken()) -> list:
+    return [a.to_dict() for a in _client(token, target_host).list_apps()]
 
 
 @_tool(description="Get detailed configuration and runtime status of one application by name. "
-                      "Empty values are omitted from the returned application data.")
-def get_app(app_name: str, token: AccessToken = CurrentAccessToken()) -> dict:
-    return _client(token).get_app(app_name).to_dict()
+                      "Empty values are omitted from the returned application data. " + _TARGET_HOST_DOC)
+def get_app(app_name: str, target_host: str = "", token: AccessToken = CurrentAccessToken()) -> dict:
+    return _client(token, target_host).get_app(app_name).to_dict()
 
 
 @_tool(description="Register a new application. 'app' is the application definition "
-                      "(e.g. {\"name\":\"x\",\"command\":\"...\"}).")
-def add_app(app: dict, token: AccessToken = CurrentAccessToken()) -> dict:
-    return _client(token).register_app(App(app)).to_dict()
+                      "(e.g. {\"name\":\"x\",\"command\":\"...\"}). " + _TARGET_HOST_DOC)
+def add_app(app: dict, target_host: str = "", token: AccessToken = CurrentAccessToken()) -> dict:
+    return _client(token, target_host).register_app(App(app)).to_dict()
 
 
-@_tool(description="Delete (remove) an application by name.")
-def delete_app(app_name: str, token: AccessToken = CurrentAccessToken()) -> dict:
-    if not _client(token).delete_app(app_name):
+@_tool(description="Delete (remove) an application by name. " + _TARGET_HOST_DOC)
+def delete_app(app_name: str, target_host: str = "", token: AccessToken = CurrentAccessToken()) -> dict:
+    if not _client(token, target_host).delete_app(app_name):
         raise ToolError(f"HTTP 404: Application '{app_name}' not found")
     return {"success": True}
 
 
-@_tool(description="Enable an application so it can be scheduled/run.")
-def enable_app(app_name: str, token: AccessToken = CurrentAccessToken()) -> dict:
-    _client(token).enable_app(app_name)
+@_tool(description="Enable an application so it can be scheduled/run. " + _TARGET_HOST_DOC)
+def enable_app(app_name: str, target_host: str = "", token: AccessToken = CurrentAccessToken()) -> dict:
+    _client(token, target_host).enable_app(app_name)
     return {"success": True}
 
 
-@_tool(description="Disable an application (stops it and prevents scheduling).")
-def disable_app(app_name: str, token: AccessToken = CurrentAccessToken()) -> dict:
-    _client(token).disable_app(app_name)
+@_tool(description="Disable an application (stops it and prevents scheduling). " + _TARGET_HOST_DOC)
+def disable_app(app_name: str, target_host: str = "", token: AccessToken = CurrentAccessToken()) -> dict:
+    _client(token, target_host).disable_app(app_name)
     return {"success": True}
 
 
-@_tool(description="Check whether an application is healthy. Returns {healthy: bool}.")
-def check_app_health(app_name: str, token: AccessToken = CurrentAccessToken()) -> dict:
-    return {"healthy": _client(token).check_app_health(app_name)}
+@_tool(description="Check whether an application is healthy. Returns {healthy: bool}. " + _TARGET_HOST_DOC)
+def check_app_health(app_name: str, target_host: str = "", token: AccessToken = CurrentAccessToken()) -> dict:
+    return {"healthy": _client(token, target_host).check_app_health(app_name)}
 
 
 @_tool(description="Read incremental stdout/stderr output of an application. "
-                      "Returns output text, next cursor, and exit_code when finished.")
+                      "Returns output text, next cursor, and exit_code when finished. " + _TARGET_HOST_DOC)
 def get_app_output(
     app_name: str,
     stdout_position: int = 0,
@@ -169,9 +176,10 @@ def get_app_output(
     max_size: int = 10240,
     process_uuid: str = "",
     timeout: int = 0,
+    target_host: str = "",
     token: AccessToken = CurrentAccessToken(),
 ) -> dict:
-    out = _client(token).get_app_output(app_name, stdout_position, stdout_index, max_size, process_uuid, timeout)
+    out = _client(token, target_host).get_app_output(app_name, stdout_position, stdout_index, max_size, process_uuid, timeout)
     if out.status_code >= 400:
         detail = (out.output or "").strip()[:300]
         raise ToolError(f"HTTP {int(out.status_code)}: {detail}" if detail else f"HTTP {int(out.status_code)}")
@@ -180,32 +188,35 @@ def get_app_output(
 
 
 @_tool(description="Run a command or application synchronously, blocking until completion. "
-                      "Provide either 'command' (shell command) or 'app' (definition dict). ""Returns exit_code and stdout.")
+                      "Provide either 'command' (shell command) or 'app' (definition dict). ""Returns exit_code and stdout. "
+                      + _TARGET_HOST_DOC)
 def run_app_sync(
     command: Optional[str] = None,
     app: Optional[dict] = None,
     max_time: int = 0,
+    target_host: str = "",
     token: AccessToken = CurrentAccessToken(),
 ) -> dict:
     if not command and not app:
         raise ValueError("provide either 'command' or 'app'")
     target = command if command else App(app)
     kwargs = {"max_time": max_time} if max_time else {}
-    exit_code, output = _client(token).run_app(target, **kwargs)
+    exit_code, output = _client(token, target_host).run_app(target, **kwargs)
     return {"exit_code": exit_code, "output": output}
 
 
 @_tool(description="Run a command or application asynchronously. Returns app_name and process_uuid "
-                      "to poll with get_app_output. Provide 'command' or 'app'.")
+                      "to poll with get_app_output. Provide 'command' or 'app'. " + _TARGET_HOST_DOC)
 def run_app_async(
     command: Optional[str] = None,
     app: Optional[dict] = None,
+    target_host: str = "",
     token: AccessToken = CurrentAccessToken(),
 ) -> dict:
     if not command and not app:
         raise ValueError("provide either 'command' or 'app'")
     definition = App({"command": command, "shell": True}) if command else App(app)
-    run = _client(token).run_app_nowait(definition)
+    run = _client(token, target_host).run_app_nowait(definition)
     return {"app_name": run.app_name, "process_uuid": run.process_uuid}
 
 
@@ -231,14 +242,15 @@ def _task_reply(data: str, result: str):
                       '{"action":"session_close","session_id":"..."} deletes the session. '
                       "A session_send response is returned as an object: "
                       "{status:ok,data:{answer,iterations,turn_tokens}} or {status:error,code,message}. "
-                      "Any other payload is returned as the raw response string.")
-def run_task(app_name: str, data: str, timeout: int = 300, token: AccessToken = CurrentAccessToken()) -> dict:
-    return {"result": _task_reply(data, _client(token).run_task(app_name, data, timeout))}
+                      "Any other payload is returned as the raw response string. " + _TARGET_HOST_DOC)
+def run_task(app_name: str, data: str, timeout: int = 300, target_host: str = "",
+             token: AccessToken = CurrentAccessToken()) -> dict:
+    return {"result": _task_reply(data, _client(token, target_host).run_task(app_name, data, timeout))}
 
 
-@_tool(description="Cancel the in-flight task of an application.")
-def cancel_task(app_name: str, token: AccessToken = CurrentAccessToken()) -> dict:
-    if not _client(token).cancel_task(app_name):
+@_tool(description="Cancel the in-flight task of an application. " + _TARGET_HOST_DOC)
+def cancel_task(app_name: str, target_host: str = "", token: AccessToken = CurrentAccessToken()) -> dict:
+    if not _client(token, target_host).cancel_task(app_name):
         return {"success": False, "message": "No pending task to cancel"}
     return {"success": True}
 
@@ -284,14 +296,18 @@ def _curl_form_file(local_file: str) -> str:
 
 # Double-quoted intentionally so the user's shell expands $APPMESH_TOKEN.
 _CURL_AUTH_HEADER = '-H "Authorization: Bearer $APPMESH_TOKEN"'
-_CURL_TOKEN_NOTE = ("Set APPMESH_TOKEN to an access token for the App Mesh API before running. "
-                    "Add -k if the daemon uses a self-signed certificate.")
+_CURL_TOKEN_NOTE = ("Set APPMESH_TOKEN to an access token for the App Mesh API before running. -k is included "
+                    "because the daemon normally presents a self-signed or private-CA certificate; use --cacert "
+                    "instead if the client trusts the daemon CA. The daemon only serves files inside its allowed "
+                    "base directory (default the daemon work directory; exchange files under share/, "
+                    "e.g. /opt/appmesh/work/share).")
 
 
 @_tool(description="Return a ready-to-run curl command that downloads a file DIRECTLY from the App Mesh daemon "
                       "to the client machine. The MCP server never reads the file — bytes stream daemon->client, "
-                      "never entering MCP memory or the LLM context. Works for any size.")
-def file_download_command(remote_file: str, local_file: str = "", token: AccessToken = CurrentAccessToken()) -> dict:
+                      "never entering MCP memory or the LLM context. Works for any size. " + _TARGET_HOST_DOC)
+def file_download_command(remote_file: str, local_file: str = "", target_host: str = "",
+                          token: AccessToken = CurrentAccessToken()) -> dict:
     _validate_path(remote_file, "remote_file")
     _validate_path(local_file, "local_file", allow_empty=True)
     dst = local_file or os.path.basename(remote_file.rstrip("/")) or "download.bin"
@@ -299,13 +315,13 @@ def file_download_command(remote_file: str, local_file: str = "", token: AccessT
         dst = "./-"
     url = _daemon_public_url() + "/appmesh/files"
     parts = [
-        "curl -fSL",
+        "curl -k -fSL",
         _CURL_AUTH_HEADER,
         f"-H {shlex.quote(f'X-File-Path: {quote(remote_file)}')}",
     ]
-    target_host = _target_host()
-    if target_host:
-        parts.append(f"-H {shlex.quote(f'X-Target-Host: {target_host}')}")
+    forward = _target_host(target_host)
+    if forward:
+        parts.append(f"-H {shlex.quote(f'X-Target-Host: {forward}')}")
     parts.append(shlex.quote(url))
     parts.append(f"-o {shlex.quote(dst)}")
     return {"command": " ".join(parts), "remote_file": remote_file, "local_file": dst, "note": _CURL_TOKEN_NOTE}
@@ -313,20 +329,21 @@ def file_download_command(remote_file: str, local_file: str = "", token: AccessT
 
 @_tool(description="Return a ready-to-run curl command that uploads a local file DIRECTLY to the App Mesh daemon. "
                       "The MCP server never reads the file — bytes stream client->daemon, never entering MCP memory. "
-                      "Works for any size.")
-def file_upload_command(local_file: str, remote_file: str, token: AccessToken = CurrentAccessToken()) -> dict:
+                      "Works for any size. " + _TARGET_HOST_DOC)
+def file_upload_command(local_file: str, remote_file: str, target_host: str = "",
+                        token: AccessToken = CurrentAccessToken()) -> dict:
     _validate_path(local_file, "local_file")
     _validate_path(remote_file, "remote_file")
     src = "./-" if local_file == "-" else local_file
     url = _daemon_public_url() + "/appmesh/files"
     parts = [
-        "curl -fSL -X POST",
+        "curl -k -fSL -X POST",
         _CURL_AUTH_HEADER,
         f"-H {shlex.quote(f'X-File-Path: {quote(remote_file)}')}",
     ]
-    target_host = _target_host()
-    if target_host:
-        parts.append(f"-H {shlex.quote(f'X-Target-Host: {target_host}')}")
+    forward = _target_host(target_host)
+    if forward:
+        parts.append(f"-H {shlex.quote(f'X-Target-Host: {forward}')}")
     parts.append(f"-F {shlex.quote(_curl_form_file(src))}")
     parts.append(shlex.quote(url))
     return {"command": " ".join(parts), "local_file": src, "remote_file": remote_file, "note": _CURL_TOKEN_NOTE}

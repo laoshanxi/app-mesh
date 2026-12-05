@@ -4,10 +4,13 @@
 // deliverable through the daemon).
 #define CATCH_CONFIG_MAIN // This tells Catch to provide a main() - only do this in one cpp file
 #include "../../src/daemon/Configuration.h"
+#include "../../src/daemon/application/Application.h"
 #include "../../src/daemon/process/DockerApiProcess.h"
 #include "../../src/daemon/process/ForkExec.h"
 #include "../../src/daemon/process/ShellScriptLaunch.h"
 #include "../../src/daemon/process/StdoutPump.h"
+#include "../../src/daemon/rest/EventDispatcher.h"
+#include "../../src/daemon/rest/HttpRequest.h"
 #include "../../src/daemon/rest/FileUpload.h"
 #include <catch.hpp>
 
@@ -22,6 +25,7 @@
 #include <fcntl.h>
 #include <filesystem>
 #include <fstream>
+#include <future>
 #include <iterator>
 #include <memory>
 #include <mutex>
@@ -726,5 +730,132 @@ TEST_CASE("Docker run output survives container teardown through the stdout arch
 	std::error_code ec;
 	fs::remove(stdoutFile, ec);
 	Configuration::instance(std::make_shared<Configuration>());
+}
+#endif
+
+#if !defined(_WIN32)
+namespace
+{
+	// One work tree for the whole binary: Application fixes its stdout directory
+	// at the first definition it parses (same pattern as the sandbox suite).
+	struct RunWorkTree
+	{
+		std::string path;
+		RunWorkTree() : path((fs::temp_directory_path() / ("appmesh-runtest-" + Utility::shortID())).string())
+		{
+			for (const auto *leaf : {"runtime/stdin", "runtime/stdout", "runtime/shell", "share"})
+				std::filesystem::create_directories(std::filesystem::path(path) / leaf);
+		}
+	};
+	const RunWorkTree g_runWorkTree;
+
+	void configureRunWorkTree()
+	{
+		Json::Value root;
+		root["BaseConfig"]["WorkingDirectory"] = g_runWorkTree.path;
+		Configuration::instance(Configuration::FromJson(root));
+	}
+
+	// A run instance like the engine registers for POST /appmesh/apps/run.
+	std::shared_ptr<Application> defineRunInstance(const std::string &name, const std::string &baseName,
+												   bool oneShot = true)
+	{
+		Json::Value definition;
+		definition["name"] = name;
+		if (!baseName.empty())
+			definition["run_base"] = baseName;
+		definition["command"] = "true";
+		definition["owner_principal_id"] = "oidc:owner";
+		auto app = std::make_shared<Application>();
+		Application::FromJson(app, definition);
+		if (oneShot)
+			app->setUnPersistable();
+		return app;
+	}
+} // namespace
+
+// An app_event workflow trigger subscribes under the base application name while
+// its run instance registers as <base>_N; the run's process events must still
+// reach that subscription (this is the daemon half of "run fired my workflow").
+TEST_CASE("run instance exit fans out under the base app name", "[application][events]")
+{
+	configureRunWorkTree();
+	const auto app = defineRunInstance("evt-base_1", "evt-base");
+	REQUIRE(app->isOneShot());
+	REQUIRE(app->eventAppName() == "evt-base");
+
+	std::promise<std::string> exitSeen;
+	auto subId = EventDispatcher::instance()->subscribe(
+		"evt-base", static_cast<uint32_t>(AppEventType::PROCESS_EXIT), "oidc:owner",
+		[&exitSeen](const EventEnvelope &envelope)
+		{
+			exitSeen.set_value(envelope.appName + ":" + envelope.eventType);
+			return true;
+		},
+		ConnectionKey::wss(1));
+
+	REQUIRE_FALSE(app->runAsync(0).empty());
+	auto future = exitSeen.get_future();
+	REQUIRE(future.wait_for(std::chrono::seconds(10)) == std::future_status::ready);
+	REQUIRE(future.get() == "evt-base:EXIT");
+
+	EventDispatcher::instance()->unsubscribe(subId);
+	app->destroy(); // cancels the exit-armed removal timer
+	// Let the timer thread settle the cancelled removal before the test ends.
+	std::this_thread::sleep_for(std::chrono::milliseconds(200));
+}
+
+// A managed application reports its process events under its own name.
+TEST_CASE("managed application keeps its event name", "[application][events]")
+{
+	configureRunWorkTree();
+	const auto app = defineRunInstance("evt-managed", "", false);
+	REQUIRE_FALSE(app->isOneShot());
+	REQUIRE(app->eventAppName() == "evt-managed");
+}
+
+// A declared ?lifecycle pins how long the run instance stays registered after
+// exit; without it only the fixed 60-second exit grace applies.
+TEST_CASE("declared run lifecycle controls the post-exit removal delay", "[application][events]")
+{
+	configureRunWorkTree();
+	const auto app = defineRunInstance("lc-run_1", "lc-run");
+
+	// Unset keeps the current default: the fixed exit grace.
+	REQUIRE(app->runLifecycleSeconds() == 0);
+	REQUIRE(app->exitRemovalDelaySeconds() == RUN_INSTANCE_EXIT_GRACE_SECONDS);
+
+	// The declared window wins when it exceeds the grace.
+	app->setRunLifecycle(3600);
+	REQUIRE(app->exitRemovalDelaySeconds() == 3600);
+	app->setRunLifecycle(600);
+	REQUIRE(app->exitRemovalDelaySeconds() == 600);
+
+	// Shorter declarations never drop below the exit grace (late poller window).
+	app->setRunLifecycle(2);
+	REQUIRE(app->exitRemovalDelaySeconds() == RUN_INSTANCE_EXIT_GRACE_SECONDS);
+}
+
+// The output endpoint surfaces a bad stdout_index or process_uuid as a
+// NotFoundException (the 404 funnel), never as an internal 417.
+TEST_CASE("getOutput rejects unknown run outputs with NotFoundException", "[application][events]")
+{
+	configureRunWorkTree();
+	const auto app = defineRunInstance("outidx_1", "outidx");
+	long position = 0;
+	REQUIRE_THROWS_AS(app->getOutput(position, 1024, "", 5, 0), NotFoundException);
+	REQUIRE_THROWS_AS(app->getOutput(position, 1024, "bogus-uuid", 0, 0), NotFoundException);
+}
+
+// The output endpoint never accepted `position`; the daemon must refuse it
+// (400 through the invalid_argument funnel) instead of silently returning page 0.
+TEST_CASE("output view rejects the unsupported position query", "[application][events]")
+{
+	configureRunWorkTree();
+	const auto app = defineRunInstance("posrun_1", "posrun");
+	Request request;
+	request.query["position"] = "5";
+	auto view = std::make_shared<HttpRequestOutputView>(std::make_shared<HttpRequest>(std::move(request)), app);
+	REQUIRE_THROWS_AS(view->init(), std::invalid_argument);
 }
 #endif

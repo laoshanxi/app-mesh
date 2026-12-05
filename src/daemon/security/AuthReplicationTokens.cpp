@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cctype>
 #include <sstream>
+#include <utility>
 
 #include "../../common/Utility.h"
 
@@ -70,5 +71,37 @@ namespace AuthReplication
 			   std::all_of(label.begin(), label.end(), [](unsigned char c) {
 				   return std::isalnum(c) || c == '.' || c == '_' || c == '-';
 			   });
+	}
+
+	ReplicationLabelCache::Entry ReplicationLabelCache::lookup(const std::string &label,
+															  std::chrono::steady_clock::time_point now) const
+	{
+		std::lock_guard<std::mutex> lock(m_mutex);
+		const auto it = m_labels.find(label);
+		if (it == m_labels.end())
+			return {};
+		const auto age = now - it->second.refreshedAt;
+		return {it->second.token, age < LABEL_VERIFY_BACKSTOP, age >= LABEL_READ_SPACING};
+	}
+
+	void ReplicationLabelCache::store(const std::string &label, const std::string &token,
+									  std::chrono::steady_clock::time_point now)
+	{
+		std::lock_guard<std::mutex> lock(m_mutex);
+		if (m_labels.size() >= LABEL_LIMIT && m_labels.find(label) == m_labels.end())
+			m_labels.clear();
+		m_labels[label] = {token, now};
+	}
+
+	void ReplicationLabelCache::clear()
+	{
+		std::lock_guard<std::mutex> lock(m_mutex);
+		m_labels.clear();
+	}
+
+	size_t ReplicationLabelCache::size() const
+	{
+		std::lock_guard<std::mutex> lock(m_mutex);
+		return m_labels.size();
 	}
 } // namespace AuthReplication

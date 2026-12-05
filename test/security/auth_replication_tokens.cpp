@@ -5,6 +5,7 @@
 // dies with an empty accept list otherwise.
 #include "../../src/daemon/security/AuthReplicationTokens.h"
 #include <catch.hpp>
+#include <chrono>
 #include <string>
 
 namespace
@@ -103,4 +104,68 @@ TEST_CASE("isValidLabel keeps the follower label whitelist", "[security][replica
 	REQUIRE_FALSE(AuthReplication::isValidLabel(""));
 	REQUIRE_FALSE(AuthReplication::isValidLabel("../kv/path"));
 	REQUIRE_FALSE(AuthReplication::isValidLabel("slave 1"));
+}
+
+TEST_CASE("ReplicationLabelCache gates each label by its own last Vault read", "[security][replication]")
+{
+	using Clock = std::chrono::steady_clock;
+	const auto t0 = Clock::now();
+
+	SECTION("an unseen label may read Vault and carries no token")
+	{
+		const auto entry = AuthReplication::ReplicationLabelCache{}.lookup("appmesh_llm", t0);
+		REQUIRE(entry.token.empty());
+		REQUIRE(entry.mayReadVault);
+		REQUIRE_FALSE(entry.verifiedRecently);
+	}
+
+	SECTION("a stored token replays inside the spacing window without a read")
+	{
+		AuthReplication::ReplicationLabelCache cache;
+		cache.store("appmesh_slave1", TOKEN_A, t0);
+		const auto fresh = cache.lookup("appmesh_slave1", t0 + std::chrono::milliseconds(100));
+		REQUIRE(fresh.token == TOKEN_A);
+		REQUIRE(fresh.verifiedRecently);
+		REQUIRE_FALSE(fresh.mayReadVault);
+	}
+
+	SECTION("a co-located label's read is never suppressed by another label's read")
+	{
+		// The compose fault: slave1/slave2 read Vault ~10 ms before llm's pull
+		// on a shared 30 s cadence; a shared read timestamp 401'd llm forever.
+		AuthReplication::ReplicationLabelCache cache;
+		cache.store("appmesh_slave1", TOKEN_A, t0);
+		cache.store("appmesh_slave2", TOKEN_B, t0 + std::chrono::milliseconds(1));
+		const auto trailing = cache.lookup("appmesh_llm", t0 + std::chrono::milliseconds(10));
+		REQUIRE(trailing.mayReadVault);
+		REQUIRE(trailing.token.empty());
+	}
+
+	SECTION("spacing expiry re-admits the read and the backstop forces re-verification")
+	{
+		AuthReplication::ReplicationLabelCache cache;
+		cache.store("appmesh_llm", TOKEN_A, t0);
+		const auto spaced = cache.lookup("appmesh_llm", t0 + AuthReplication::LABEL_READ_SPACING);
+		REQUIRE(spaced.mayReadVault);
+		const auto backstopped = cache.lookup("appmesh_llm", t0 + AuthReplication::LABEL_VERIFY_BACKSTOP);
+		REQUIRE(backstopped.mayReadVault);
+		REQUIRE_FALSE(backstopped.verifiedRecently);
+	}
+
+	SECTION("store refreshes the label and bounds the map on unknown-label floods")
+	{
+		AuthReplication::ReplicationLabelCache cache;
+		cache.store("appmesh_llm", TOKEN_A, t0);
+		cache.store("appmesh_llm", TOKEN_B, t0 + std::chrono::seconds(4));
+		const auto refreshed = cache.lookup("appmesh_llm", t0 + std::chrono::seconds(4) + AuthReplication::LABEL_READ_SPACING);
+		REQUIRE(refreshed.token == TOKEN_B);
+		REQUIRE(refreshed.mayReadVault);
+		REQUIRE(refreshed.verifiedRecently);
+		for (int i = 0; i < 64; ++i)
+			cache.store("label" + std::to_string(i), TOKEN_A, t0);
+		REQUIRE(cache.size() <= 64);
+		cache.clear();
+		REQUIRE(cache.size() == 0);
+		REQUIRE(cache.lookup("appmesh_llm", t0).token.empty());
+	}
 }

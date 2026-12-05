@@ -1824,7 +1824,7 @@ void Application::onStartAccepted(const std::string &runId, pid_t pid)
 	Json::Value startPayload;
 	startPayload["pid"] = (Json::Int64)pid;
 	startPayload[JSON_KEY_process_uuid] = runId;
-	EventDispatcher::instance()->dispatch(m_name, AppEventType::PROCESS_START, startPayload);
+	EventDispatcher::instance()->dispatch(eventAppName(), AppEventType::PROCESS_START, startPayload);
 }
 
 void Application::recordStartFailure(const std::string &runId, const std::string &error, bool onDemand)
@@ -2609,7 +2609,7 @@ void Application::recordProcessExit(int code, bool naturalExit, AppProcess *repo
 		// (the grace keeps output readable for late pollers, SDKs do an exit
 		// backfill). Managed apps keep their registration by design.
 		if (isOneShot())
-			scheduleRemoval(RUN_INSTANCE_EXIT_GRACE_SECONDS);
+			scheduleRemoval(exitRemovalDelaySeconds());
 	}
 
 	EventDispatcher::instance()->flushStdout(m_name, reporter, stdoutDispatchedBytes);
@@ -2617,7 +2617,7 @@ void Application::recordProcessExit(int code, bool naturalExit, AppProcess *repo
 	exitPayload["exit_code"] = (Json::Int64)code;
 	exitPayload["pid"] = (Json::Int64)prevPid;
 	exitPayload["last_error"] = currentRun ? getLastError() : std::move(exitError);
-	EventDispatcher::instance()->dispatch(m_name, AppEventType::PROCESS_EXIT, exitPayload);
+	EventDispatcher::instance()->dispatch(eventAppName(), AppEventType::PROCESS_EXIT, exitPayload);
 }
 
 void Application::completeRun(const std::string &runId)

@@ -348,7 +348,8 @@ HttpRequestAutoCleanup::~HttpRequestAutoCleanup()
 		// Trigger suicide timer to remove app (avoid using Application lock to access Configuration)
 		if (auto app = m_app.lock())
 		{
-			app->scheduleRemoval(m_runRetentionSeconds.load());
+			// A run request's declared lifecycle wins over the reply-driven retention.
+			app->scheduleRemoval(std::max(m_runRetentionSeconds.load(), app->runLifecycleSeconds()));
 		}
 	}
 	catch (...)
@@ -539,6 +540,11 @@ void HttpRequestOutputView::init()
 {
 	const static char fname[] = "HttpRequestOutputView::init() ";
 
+	// `position` was never a supported query (stdout_position is); reject it
+	// instead of silently ignoring it and returning the wrong page.
+	if (m_query.count(HTTP_QUERY_KEY_position) != 0)
+		throw std::invalid_argument("unsupported query parameter <position>; use stdout_position");
+
 	auto app = m_app.lock();
 	if (!app)
 	{
@@ -663,6 +669,12 @@ bool HttpRequestOutputView::onTimerResponse()
 			}
 			HttpRequest::reply(web::http::status_codes::OK, output, headers);
 		}
+	}
+	catch (const NotFoundException &e)
+	{
+		// A bad stdout_index or process_uuid is the client's fault, not a broken view.
+		LOG_WAR << fname << "Output request <" << m_uuid << "> not found: " << e.what();
+		HttpRequest::reply(web::http::status_codes::NotFound, Utility::text2json(e.what()));
 	}
 	catch (const std::exception &e)
 	{
