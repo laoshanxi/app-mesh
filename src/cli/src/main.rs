@@ -12,6 +12,9 @@ use std::process;
 
 #[tokio::main]
 async fn main() {
+    // A closed consumer (`appm view -o | head`) must end the process like any
+    // classic Unix tool; Rust ignores SIGPIPE by default and print! would panic.
+    unsafe { libc::signal(libc::SIGPIPE, libc::SIG_DFL) };
     rustls::crypto::ring::default_provider().install_default().ok();
     env_logger::init();
 

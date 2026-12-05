@@ -12,6 +12,15 @@ void AppBehavior::behaviorInit(Json::Value config)
 	m_exitCodeEvent.clear();
 	if (!config.isNull())
 	{
+		// The application-level unknown-field check does not descend into nested
+		// objects; reject unknown behavior keys here so a typo like behavior.cron
+		// fails loudly instead of being silently dropped.
+		for (const auto &key : config.getMemberNames())
+		{
+			if (key != JSON_KEY_APP_behavior_exit && key != JSON_KEY_APP_behavior_exit_code_actions)
+				throw std::invalid_argument("unknown behavior field(s): " + key +
+											"; see the Application schema in the REST API documentation");
+		}
 		auto exit = GET_JSON_STR_VALUE(config, JSON_KEY_APP_behavior_exit);
 		if (exit.length())
 		{
@@ -73,7 +82,7 @@ AppBehavior::Action AppBehavior::str2action(const std::string &actionStr)
 		return AppBehavior::Action::REMOVE;
 	}
 	LOG_WAR << fname << "Invalid behavior action <" << actionStr << ">";
-	throw std::invalid_argument("invalid action input");
+	throw std::invalid_argument("invalid behavior action <" + actionStr + ">: expected standby, restart, keepalive, or remove");
 }
 
 std::string AppBehavior::action2str(AppBehavior::Action action)

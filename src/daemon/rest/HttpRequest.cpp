@@ -667,7 +667,7 @@ bool HttpRequestOutputView::onTimerResponse()
 	catch (const std::exception &e)
 	{
 		LOG_WAR << fname << "Failed to respond to output request <" << m_uuid << ">: " << e.what();
-		HttpRequest::reply(web::http::status_codes::ExpectationFailed);
+		HttpRequest::reply(web::http::status_codes::ExpectationFailed, Utility::text2json(e.what()));
 	}
 	return false;
 }

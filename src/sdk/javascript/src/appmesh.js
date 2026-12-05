@@ -977,7 +977,9 @@ class AppMeshClient {
    * await client.addApp("ping", appConfig);
    */
   async addApp(name, appJson) {
-    const response = await this._request("put", `/appmesh/apps/${name}`, appJson);
+    // The daemon requires the name in the body as well as the path; inject it
+    // so a config without a name field (as in the example above) still registers.
+    const response = await this._request("put", `/appmesh/apps/${name}`, { ...appJson, name });
     return response.data;
   }
 

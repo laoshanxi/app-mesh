@@ -47,7 +47,7 @@ namespace
 	{
 		if (!Utility::validateFilePath(file, Configuration::instance()->getFileAllowedBaseDir()))
 		{
-			message->reply(web::http::status_codes::Forbidden, Utility::text2json("File path is not allowed"));
+			message->reply(web::http::status_codes::Forbidden, Utility::text2json(Utility::filePathNotAllowedMessage(Configuration::instance()->getFileAllowedBaseDir())));
 			return true;
 		}
 		return false;
@@ -1090,7 +1090,7 @@ void RestHandler::apiFileDownload(const std::shared_ptr<HttpRequest> &message)
 		if (jailRejected)
 		{
 			LOG_ERR << fname << "Resolved file path is not allowed | FilePath=" << file;
-			message->reply(web::http::status_codes::Forbidden, Utility::text2json("File path is not allowed"));
+			message->reply(web::http::status_codes::Forbidden, Utility::text2json(Utility::filePathNotAllowedMessage(Configuration::instance()->getFileAllowedBaseDir())));
 			return;
 		}
 		message->reply(web::http::status_codes::InternalError, Utility::text2json("failed to read file"));
@@ -1199,7 +1199,7 @@ void RestHandler::apiFileUpload(const std::shared_ptr<HttpRequest> &message)
 			// The fd check saw the resolved temp location leave the jail: a
 			// component was swapped between validation and open.
 			LOG_ERR << fname << "Resolved upload path is not allowed | FilePath=" << file;
-			message->reply(web::http::status_codes::Forbidden, Utility::text2json("File path is not allowed"));
+			message->reply(web::http::status_codes::Forbidden, Utility::text2json(Utility::filePathNotAllowedMessage(Configuration::instance()->getFileAllowedBaseDir())));
 			return;
 		}
 		if (!upload.m_file.is_open())
@@ -1248,7 +1248,7 @@ void RestHandler::apiFileDelete(const std::shared_ptr<HttpRequest> &message)
 	case Utility::JailUnlinkStatus::Removed:
 		break;
 	case Utility::JailUnlinkStatus::Rejected:
-		message->reply(web::http::status_codes::Forbidden, Utility::text2json("File path is not allowed"));
+		message->reply(web::http::status_codes::Forbidden, Utility::text2json(Utility::filePathNotAllowedMessage(Configuration::instance()->getFileAllowedBaseDir())));
 		return;
 	case Utility::JailUnlinkStatus::NotFound:
 		// Missing leaf or a (never-deletable) directory; a symlink leaf lands in Rejected.

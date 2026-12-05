@@ -548,7 +548,7 @@ void Application::FromJson(const std::shared_ptr<Application> &app, const Json::
 
 	if (app->m_dockerImage.empty() && app->m_commandLine.empty())
 	{
-		throw std::invalid_argument("no command line provide");
+		throw std::invalid_argument("command is required unless docker_image is set");
 	}
 
 	if (!app->m_dockerImage.empty())
@@ -736,13 +736,18 @@ void Application::FromJson(const std::shared_ptr<Application> &app, const Json::
 	// A containerized app's cold image pull is its own run (starts=2): two slots keep the pull progress readable at stdout[1].
 	if (!app->m_dockerImage.empty() && stdoutCacheNum < 2)
 		stdoutCacheNum = 2;
-	// Any restart path needs one backup slot so the respawn's truncating open leaves the previous run readable.
+	// Any path that starts again after an exit — restart, keepalive, or a recurring
+	// schedule — needs one backup slot so the next spawn's truncating open leaves
+	// the previous run readable.
 	const auto restartsOnAnyExit = app->m_exitEvent == AppBehavior::Action::RESTART ||
 								   std::any_of(app->m_exitCodeEvent.begin(), app->m_exitCodeEvent.end(),
 											   [](const std::pair<const int, AppBehavior::Action> &action) {
-												   return action.second == AppBehavior::Action::RESTART;
+												   return action.second == AppBehavior::Action::RESTART ||
+														  action.second == AppBehavior::Action::KEEPALIVE;
 											   });
-	if (restartsOnAnyExit && stdoutCacheNum < 1)
+	const auto startsAgain = restartsOnAnyExit || app->m_exitEvent == AppBehavior::Action::KEEPALIVE ||
+							 app->m_scheduleKind != ScheduleKind::Continuous;
+	if (startsAgain && stdoutCacheNum < 1)
 		stdoutCacheNum = 1;
 	const static auto outputDir = (fs::path(Configuration::instance()->getRuntimeDir()) / "stdout");
 	app->m_stdoutFile = (outputDir / Utility::stringFormat("appmesh.%s.out", app->m_name.c_str())).string();

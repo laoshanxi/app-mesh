@@ -136,6 +136,9 @@ public:
 	static bool isFileExist(const std::string &path);
 	static bool isPathTraversalSafe(const std::string &baseDir, const std::string &filePath);
 	static bool validateFilePath(const std::string &filePath, const std::string &allowedBaseDir);
+	// 403 body text for a jailed file path: names the allowed base so a rejected
+	// client can self-correct instead of guessing.
+	static std::string filePathNotAllowedMessage(const std::string &allowedBaseDir);
 	// Open-then-verify: opens the file (O_EXCL create for the upload temp name) and
 	// runs the full validateFilePath rules against the fd's RESOLVED location, so a
 	// path component swapped to a symlink between validation and open cannot escape.

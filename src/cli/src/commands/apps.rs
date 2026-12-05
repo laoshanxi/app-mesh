@@ -413,7 +413,11 @@ async fn view_output(client: &Arc<appmesh::AppMeshClientWSS>, app_name: &str, ar
         // Fetched with fail_on_error=false so the exit-code header survives a non-2xx
         // reply, so check the status here — else a 404 body prints as app output, exit 0.
         if !(200..300).contains(&output.status_code) {
-            bail!("Failed to get output: {}", output.output.trim());
+            let detail = output.output.trim();
+            bail!(
+                "Failed to get output: {}",
+                if detail.is_empty() { format!("HTTP {}", output.status_code) } else { detail.to_string() }
+            );
         }
         if !output.output.is_empty() {
             print!("{}", output.output);

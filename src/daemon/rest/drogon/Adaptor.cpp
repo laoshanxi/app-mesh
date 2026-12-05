@@ -174,7 +174,7 @@ namespace
 		}
 		if (!Utility::validateFilePath(filePath, Configuration::instance()->getFileAllowedBaseDir()))
 		{
-			callback(plainResponse(drogon::k403Forbidden, "File path is not allowed"));
+			callback(plainResponse(drogon::k403Forbidden, Utility::filePathNotAllowedMessage(Configuration::instance()->getFileAllowedBaseDir())));
 			return std::nullopt;
 		}
 		return filePath;
@@ -915,7 +915,7 @@ void DrogonAdaptor::handleDownload(const drogon::HttpRequestPtr &req, drogon::Ad
 	{
 		LOG_ERR << fname << (jailRejected ? "resolved path escaped the jail: " : "cannot open file: ") << filePathStr;
 		callback(plainResponse(jailRejected ? drogon::k403Forbidden : drogon::k500InternalServerError,
-							   jailRejected ? "File path is not allowed" : "Cannot open file for reading"));
+							   jailRejected ? Utility::filePathNotAllowedMessage(Configuration::instance()->getFileAllowedBaseDir()) : "Cannot open file for reading"));
 		return;
 	}
 	auto stream = std::make_shared<FdFileStream>(fd);
@@ -1052,7 +1052,7 @@ void DrogonAdaptor::handleUpload(const drogon::HttpRequestPtr &req, drogon::Requ
 		// The fd check saw the resolved temp location leave the jail: a
 		// component was swapped between validation and open.
 		LOG_ERR << fname << "Resolved upload path escaped the jail: " << fullPath;
-		callback(plainResponse(drogon::k403Forbidden, "File path is not allowed"));
+		callback(plainResponse(drogon::k403Forbidden, Utility::filePathNotAllowedMessage(Configuration::instance()->getFileAllowedBaseDir())));
 		return;
 	}
 	if (!upload->m_file.is_open())
@@ -1155,7 +1155,7 @@ void DrogonAdaptor::handleFileDelete(const drogon::HttpRequestPtr &req, drogon::
 	case Utility::JailUnlinkStatus::Removed:
 		break;
 	case Utility::JailUnlinkStatus::Rejected:
-		callback(plainResponse(drogon::k403Forbidden, "File path is not allowed"));
+		callback(plainResponse(drogon::k403Forbidden, Utility::filePathNotAllowedMessage(Configuration::instance()->getFileAllowedBaseDir())));
 		return;
 	case Utility::JailUnlinkStatus::NotFound:
 		// Missing leaf or a (never-deletable) directory; a symlink leaf lands in Rejected.
