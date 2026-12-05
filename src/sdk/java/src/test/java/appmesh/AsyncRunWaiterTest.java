@@ -39,7 +39,7 @@ public class AsyncRunWaiterTest {
         }
 
         @Override
-        AppOutput getAppOutput(String appName, long stdoutPosition, int stdoutIndex, int stdoutMaxsize,
+        AppOutput getAppOutput(String appName, long stdoutPosition, int stdoutIndex, int maxSize,
                 String processUuid, int timeout, Map<String, String> extraHeaders) {
             MessageDemuxer.EventCallback cb = callback.get();
             if (cb != null && injectEvent != null) {

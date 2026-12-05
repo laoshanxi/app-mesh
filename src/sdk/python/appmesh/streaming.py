@@ -32,7 +32,7 @@ class SseEnd:
     """output streams: process exit code when reason is 'exit'"""
     position: Optional[int] = None
     """output streams: final stdout byte cursor"""
-    status: Optional[int] = None
+    http_status: Optional[int] = None
     """task streams: HTTP status carried by an error end frame"""
     message: Optional[str] = None
     """task streams: error message"""
@@ -86,7 +86,7 @@ def end_from_payload(payload: dict, **extra) -> SseEnd:
         reason=str(payload.get("reason", "closed")),
         exit_code=payload.get("exit_code"),
         position=payload.get("position"),
-        status=payload.get("status"),
+        http_status=payload.get("status"),
         message=payload.get("message"),
     )
     for key, value in extra.items():

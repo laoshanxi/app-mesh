@@ -83,7 +83,7 @@ fn cli_auth() {
 #[ignore]
 async fn sdk_07_labels_crud() {
     let c = authed().await;
-    c.add_label("RustTag", "RustValue").await.unwrap();
+    c.update_label("RustTag", "RustValue").await.unwrap();
     let labels = c.list_labels().await.unwrap();
     assert_eq!(labels["RustTag"].as_str(), Some("RustValue"));
     c.delete_label("RustTag").await.unwrap();

@@ -84,7 +84,7 @@ def make_client() -> AppMeshClient:
 
 def call_skill(client: AppMeshClient, name: str, payload: dict, timeout: int = 60) -> dict:
 	"""run_task 调一个技能 App（自动加 team 前缀），返回解析后的 JSON dict。"""
-	raw = client.run_task(app_name=skill_app(name), data=json.dumps(payload, ensure_ascii=False), timeout=timeout)
+	raw = client.run_task(app_name=skill_app(name), payload=json.dumps(payload, ensure_ascii=False), timeout=timeout)
 	try:
 		return json.loads(raw)
 	except (TypeError, ValueError):
@@ -94,5 +94,5 @@ def call_skill(client: AppMeshClient, name: str, payload: dict, timeout: int = 6
 def send_turn(client: AppMeshClient, session_id: str, text: str, timeout: int = 300) -> dict:
 	"""向大脑（<team>-agent）发一轮对话（session_send），返回完整 JSON 响应。"""
 	payload = {"action": "session_send", "session_id": session_id, "input": text}
-	raw = client.run_task(app_name=agent_app(), data=json.dumps(payload, ensure_ascii=False), timeout=timeout)
+	raw = client.run_task(app_name=agent_app(), payload=json.dumps(payload, ensure_ascii=False), timeout=timeout)
 	return json.loads(raw)

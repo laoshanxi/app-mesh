@@ -176,7 +176,7 @@ from appmesh import AppMeshClient
 client = AppMeshClient("https://127.0.0.1:6063", bearer_token=TOKEN)
 
 # 1) stream a one-shot run
-for chunk in client.stream_run("python3 infer.py --prompt '...'"):
+for chunk in client.run_app_stream("python3 infer.py --prompt '...'"):
     print(chunk, end="")
 
 # 2) streaming task RPC (LLM agent stream: one partial per assistant message)

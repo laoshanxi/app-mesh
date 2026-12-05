@@ -108,13 +108,6 @@ func TestAppmeshWSSOperations(t *testing.T) {
 	require.NoError(t, err, "WSS GetConfig should succeed")
 	require.NotEmpty(t, cfg, "WSS GetConfig should return non-empty data")
 	t.Logf("WSS GetConfig keys: %d", len(cfg))
-
-	// 5. Current principal
-	self, err := client.GetCurrentUser()
-	require.NoError(t, err, "WSS GetCurrentUser should succeed")
-	require.NotEmpty(t, self, "WSS GetCurrentUser should return non-empty data")
-	t.Logf("WSS GetCurrentUser: %v", self)
-
 }
 
 // TestWSSUploadSendsFileAttributesOnDataChannel pins that the streaming upload

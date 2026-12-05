@@ -93,7 +93,7 @@ class ProtocolTestMixin:
         """Authorization data is principal-based; directory users are not exposed."""
         config.attach_test_bearer(self.client)
         self.assertIn("permission-list", self.client.list_permissions())
-        self.assertIn("permission-list", self.client.get_principal_permissions())
+        self.assertIn("permission-list", self.client.get_effective_permissions())
         self.assertIsInstance(self.client.list_principals(), dict)
         self.assertIsInstance(self.client.list_roles(), dict)
 
@@ -102,7 +102,7 @@ class ProtocolTestMixin:
     def test_07_labels(self):
         """CRUD for labels."""
         config.attach_test_bearer(self.client)
-        self.assertIsNone(self.client.add_label("PyTag", "PyValue"))
+        self.assertIsNone(self.client.update_label("PyTag", "PyValue"))
         self.assertIn("PyTag", self.client.list_labels())
         self.assertIsNone(self.client.delete_label("PyTag"))
         self.assertNotIn("PyTag", self.client.list_labels())
@@ -348,7 +348,7 @@ class AppOutputMixin:
         try:
             self.client.add_app(App({"command": "seq 1 20", "name": app_name, "shell": True}))
             time.sleep(2)
-            r1 = self.client.get_app_output(app_name, stdout_maxsize=32)
+            r1 = self.client.get_app_output(app_name, max_size=32)
             self.assertIsNotNone(r1.output_position)
             self.assertGreater(r1.output_position, 0)
             r2 = self.client.get_app_output(app_name, stdout_position=r1.output_position)
@@ -357,15 +357,15 @@ class AppOutputMixin:
         finally:
             self.client.delete_app(app_name)
 
-    def test_32_app_output_maxsize_limit(self):
-        """stdout_maxsize limits output — smaller maxsize returns less data."""
+    def test_32_app_output_max_size_limit(self):
+        """max_size limits output — smaller max_size returns less data."""
         config.attach_test_bearer(self.client)
         app_name = "SDK_OUTPUT_32"
         try:
             self.client.add_app(App({"command": "seq 1 1000", "name": app_name, "shell": True}))
             time.sleep(2)
-            small = self.client.get_app_output(app_name, stdout_maxsize=64)
-            large = self.client.get_app_output(app_name, stdout_maxsize=8192)
+            small = self.client.get_app_output(app_name, max_size=64)
+            large = self.client.get_app_output(app_name, max_size=8192)
             self.assertLessEqual(len(small.output), len(large.output))
         finally:
             self.client.delete_app(app_name)
@@ -406,7 +406,7 @@ class PrincipalManagementMixin:
 
     def test_41_effective_permissions(self):
         config.attach_test_bearer(self.client)
-        self.assertIsInstance(self.client.get_principal_permissions(), list)
+        self.assertIsInstance(self.client.get_effective_permissions(), list)
 
     def test_42_delete_nonexistent_principal(self):
         config.attach_test_bearer(self.client)
@@ -477,16 +477,16 @@ def drain(gen):
 
 
 class StreamingMixin:
-    """Streaming-surface tests: follow_output / run_task_stream / stream_run / send_input.
+    """Streaming-surface tests: follow_output / run_task_stream / run_app_stream / send_input.
 
     SSE answers only on the daemon REST listener, so these run on the plain-HTTP class
     that dials the listener directly (TestWSSRest; the agent-facing TestHTTP cannot forward).
     """
 
-    def test_70_stream_run_incremental(self):
-        """stream_run yields stdout incrementally and returns the exit marker."""
+    def test_70_run_app_stream_incremental(self):
+        """run_app_stream yields stdout incrementally and returns the exit marker."""
         config.attach_test_bearer(self.client)
-        chunks, end = drain(self.client.stream_run(
+        chunks, end = drain(self.client.run_app_stream(
             "for i in 1 2 3; do echo line$i; sleep 0.3; done", max_time=30, lifecycle=60))
         self.assertEqual("exit", end.reason)
         self.assertEqual(0, end.exit_code)
@@ -693,7 +693,7 @@ class SubscribeMixin:
 
     def _ensure_subscribe_permission(self):
         """The pre-provisioned test principal must include app-subscribe."""
-        self.assertIn("app-subscribe", self.client.get_principal_permissions())
+        self.assertIn("app-subscribe", self.client.get_effective_permissions())
 
     def test_60_subscribe_process_start(self):
         """Subscribe to START, enable a disabled app, verify event."""
@@ -1264,7 +1264,7 @@ class StressTestMixin:
         config.attach_test_bearer(self.client)
         for i in range(20):
             label = f"STRESS_LABEL_{i}"
-            self.client.add_label(label, f"value_{i}")
+            self.client.update_label(label, f"value_{i}")
             self.client.delete_label(label)
         labels = self.client.list_labels()
         for i in range(20):

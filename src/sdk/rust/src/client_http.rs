@@ -772,8 +772,8 @@ impl AppMeshClient {
         Ok(())
     }
 
-    /// Returns the permissions granted to a principal.
-    pub async fn get_principal_permissions(&self) -> Result<Vec<String>> {
+    /// Returns the effective permissions for the current verified principal.
+    pub async fn get_effective_permissions(&self) -> Result<Vec<String>> {
         let resp = self.send(Method::GET, "/appmesh/principals/self/permissions", None, None, None, true).await?;
         json_string_array(&resp.json()?)
     }
@@ -885,13 +885,14 @@ impl AppMeshClient {
     /// Get incremental stdout/stderr for a running or completed process.
     ///
     /// `output_position` is the next cursor to read from, and `exit_code` is populated once the
-    /// process has already finished. `timeout` controls server-side long polling.
+    /// process has already finished. `timeout` controls server-side long polling. `max_size` is
+    /// the max read buffer size in bytes (wire query `stdout_maxsize`).
     pub async fn get_app_output(
         &self,
         name: &str,
         stdout_position: i64,
         stdout_index: i32,
-        stdout_maxsize: i32,
+        max_size: i32,
         process_uuid: Option<&str>,
         timeout: Option<i32>,
     ) -> Result<AppOutput> {
@@ -902,8 +903,8 @@ impl AppMeshClient {
         if stdout_position > 0 {
             query.insert(HTTP_QUERY_KEY_STDOUT_POSITION.into(), stdout_position.to_string());
         }
-        if stdout_maxsize > 0 {
-            query.insert(HTTP_QUERY_KEY_STDOUT_MAXSIZE.into(), stdout_maxsize.to_string());
+        if max_size > 0 {
+            query.insert(HTTP_QUERY_KEY_STDOUT_MAXSIZE.into(), max_size.to_string());
         }
         if let Some(uuid) = process_uuid {
             query.insert(HTTP_QUERY_KEY_PROCESS_UUID.into(), uuid.to_string());
@@ -1422,10 +1423,10 @@ impl AppMeshClient {
     }
 
     /// Run a task by sending JSON data to a running app and returning its response body.
-    pub async fn run_task(&self, name: &str, data: Value, timeout: i32) -> Result<String> {
+    pub async fn run_task(&self, name: &str, payload: Value, timeout: i32) -> Result<String> {
         let timeout = if timeout <= 0 { 300 } else { timeout };
         let query = hmap! {HTTP_QUERY_KEY_TIMEOUT => timeout};
-        let body_bytes = task_body_bytes(data)?;
+        let body_bytes = task_body_bytes(payload)?;
 
         let resp = self
             .send(
@@ -1515,11 +1516,11 @@ impl AppMeshClient {
     ///
     /// Each [`SseStream::next`] returns one partial; the final payload (the
     /// string `run_task` returns) is in [`SseEnd::result`] on reason "final".
-    pub async fn run_task_stream(&self, app_name: &str, data: Value, timeout: i32) -> Result<SseStream> {
+    pub async fn run_task_stream(&self, app_name: &str, payload: Value, timeout: i32) -> Result<SseStream> {
         let timeout = if timeout <= 0 { 300 } else { timeout };
         let path = format!("/appmesh/apps/{}/task/stream", encode_path_segment(app_name));
         let query = Self::task_stream_query(timeout);
-        let body = task_body_bytes(data)?;
+        let body = task_body_bytes(payload)?;
         self.prepare_bearer().await?;
         let Some(resp) = self
             .req
@@ -1571,7 +1572,7 @@ impl AppMeshClient {
     ///
     /// Each [`RunStream::next`] yields one stdout chunk; the temporary app is
     /// always deleted when the stream terminates or the handle is dropped.
-    pub async fn stream_run(self: &Arc<Self>, app: &Application, max_time: i32, lifecycle: i32) -> Result<RunStream> {
+    pub async fn run_app_stream(self: &Arc<Self>, app: &Application, max_time: i32, lifecycle: i32) -> Result<RunStream> {
         let run = self.run_app_async(app, max_time, lifecycle).await?;
         let stream = self.follow_output(&run.app_name, 0, &run.proc_uid, true, max_time.max(lifecycle)).await?;
         Ok(RunStream::new(stream, Arc::clone(self), run.app_name))
@@ -1600,8 +1601,8 @@ pub struct SseEnd {
     pub exit_code: Option<i32>,
     /// Output streams: final stdout byte cursor.
     pub position: Option<i64>,
-    /// Task streams: HTTP status carried by an "error" end frame.
-    pub status: Option<u16>,
+    /// Task streams: HTTP status carried by an "error" end frame (wire field `status`).
+    pub http_status: Option<u16>,
     /// Error message of an "error" end frame.
     pub message: Option<String>,
     /// Task streams: final result payload (the string `run_task` would return).
@@ -1615,7 +1616,7 @@ impl SseEnd {
             reason: payload.get("reason").and_then(Value::as_str).unwrap_or("closed").to_string(),
             exit_code: payload.get("exit_code").and_then(Value::as_i64).map(|v| v as i32),
             position: payload.get("position").and_then(Value::as_i64),
-            status: payload.get("status").and_then(Value::as_u64).map(|v| v as u16),
+            http_status: payload.get("status").and_then(Value::as_u64).map(|v| v as u16),
             message: payload.get("message").and_then(Value::as_str).map(String::from),
             result,
         }
@@ -1627,7 +1628,7 @@ impl SseEnd {
         match self.reason.as_str() {
             "error" => {
                 let status = self
-                    .status
+                    .http_status
                     .and_then(|s| StatusCode::from_u16(s).ok())
                     .unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
                 Err(AppMeshError::RequestFailed {
@@ -1801,7 +1802,7 @@ impl SseStream {
     }
 }
 
-/// Output stream of a one-shot remote run ([`AppMeshClient::stream_run`]); the
+/// Output stream of a one-shot remote run ([`AppMeshClient::run_app_stream`]); the
 /// temporary app is deleted when the stream terminates or the handle drops.
 pub struct RunStream {
     stream: SseStream,
@@ -2041,8 +2042,8 @@ impl AppMeshClient {
         resp.json()
     }
 
-    /// Adds or updates a host label.
-    pub async fn add_label(&self, label: &str, value: &str) -> Result<()> {
+    /// Creates or updates a host label.
+    pub async fn update_label(&self, label: &str, value: &str) -> Result<()> {
         let query = hmap! {HTTP_QUERY_KEY_VALUE => value};
         self.send(Method::PUT, &format!("/appmesh/labels/{}", encode_path_segment(label)), None, None, Some(query), true)
             .await?;
@@ -2369,7 +2370,7 @@ mod tests {
         let payload = json!({"reason":"error","status":412,"message":"pipe full"});
         let end = SseEnd::from_payload(&payload, Some("final payload".into()));
         assert_eq!(end.reason, "error");
-        assert_eq!(end.status, Some(412));
+        assert_eq!(end.http_status, Some(412));
         assert_eq!(end.result.as_deref(), Some("final payload"));
         match end.check() {
             Err(AppMeshError::RequestFailed { status, message }) => {

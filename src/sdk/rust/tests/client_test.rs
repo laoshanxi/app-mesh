@@ -530,7 +530,7 @@ mod tests {
 
         let client = create_test_client(&server);
 
-        client.add_label("env", "prod").await.unwrap();
+        client.update_label("env", "prod").await.unwrap();
         let tags: serde_json::Value = client.list_labels().await.unwrap();
         assert_eq!(tags["env"], "prod");
         client.delete_label("env").await.unwrap();
@@ -766,8 +766,8 @@ mod integration {
         let perms = client.list_permissions().await.expect("list_permissions failed");
         assert!(!perms.is_empty(), "list_permissions returned empty list");
 
-        // get_principal_permissions returns the current principal's permissions.
-        let user_perms = client.get_principal_permissions().await.expect("get_principal_permissions failed");
+        // get_effective_permissions returns the current principal's permissions.
+        let user_perms = client.get_effective_permissions().await.expect("get_effective_permissions failed");
         let _ = user_perms;
     }
 

@@ -288,10 +288,10 @@ await assert('second 401 after refresh rejects with typed error, refresh still c
   if (authRequests.length !== 2) throw new Error(`expected original + one retry, got ${authRequests.length} requests`)
 })
 
-await assert('setToken/clearBearerToken attach and detach through the provider', async () => {
+await assert('setBearerToken/clearBearerToken attach and detach through the provider', async () => {
   const client = new AppMeshClient(baseURL)
-  client.setToken('alias-token')
-  if ((await client._getAccessToken()) !== 'alias-token') throw new Error('setToken must attach the token')
+  client.setBearerToken('bearer-token')
+  if ((await client._getAccessToken()) !== 'bearer-token') throw new Error('setBearerToken must attach the token')
   client.clearBearerToken()
   if ((await client._getAccessToken()) !== null) throw new Error('clear_bearer_token must detach the token')
   client.setBearerToken(null)
@@ -1225,10 +1225,9 @@ await assert('identity methods forward options (params, headers) to the transpor
   if (seen.headers['x-probe'] !== 'abc') throw new Error('custom header not forwarded')
 
   await client.getCurrentPrincipal()
-  await client.getPrincipalPermissions()
-  await client.getUserPermissions()
+  await client.getEffectivePermissions()
   const urls = identityRequests.map(entry => entry.url.split('?')[0])
-  if (urls.join(',') !== '/appmesh/principals/self,/appmesh/principals/self/permissions,/appmesh/principals/self/permissions') {
+  if (urls.join(',') !== '/appmesh/principals/self,/appmesh/principals/self/permissions') {
     throw new Error(`unexpected identity routes: ${urls.join(',')}`)
   }
 })

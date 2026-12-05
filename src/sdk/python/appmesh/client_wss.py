@@ -75,7 +75,7 @@ class AppMeshClientWSS(TransportClientMixin, AppMeshClient):
               - str: Path to single PEM with cert+key
               - tuple: (cert_path, key_path)
             agent_port: Port of the agent REST listener on the same host, used by the
-              streaming side channel (follow_output / run_task_stream / stream_run) when
+              streaming side channel (follow_output / run_task_stream / run_app_stream) when
               ``forward_to`` is set: the engine listener does not stream through node
               forwarding, the agent relays it; default 6060.
             bearer_token: Caller-owned access token.

@@ -34,7 +34,6 @@ const CONSTANTS = Object.freeze({
   HTTP_HEADER_KEY_X_APP_NAME: "X-App-Name",
   HTTP_HEADER_KEY_X_INPUT_CLOSE: "X-Input-Close",
   HTTP_HEADER_KEY_X_SUBSCRIPTION_ID: "X-Subscription-Id",
-  HTTP_HEADER_KEY_X_APPMESH_PROCESS_KEY: "X-AppMesh-Process-Key",
 });
 
 // Environment detection
@@ -495,7 +494,7 @@ class SseEnd {
    * @param {Object} [fields] - Fields carried by the terminal `end` frame
    * @param {number|null} [fields.exitCode] - Process exit code when reason is 'exit'
    * @param {number|null} [fields.position] - Output streams: final stdout byte cursor
-   * @param {number|null} [fields.status] - Task streams: HTTP status carried by an error end frame
+   * @param {number|null} [fields.httpStatus] - Task streams: HTTP status carried by an error end frame
    * @param {string|null} [fields.message] - Task streams: error message
    * @param {string|null} [fields.result] - Task streams: the final result payload
    */
@@ -506,8 +505,8 @@ class SseEnd {
     this.exitCode = fields.exitCode ?? null;
     /** @type {number|null} Output streams: final stdout byte cursor */
     this.position = fields.position ?? null;
-    /** @type {number|null} Task streams: HTTP status carried by an error end frame */
-    this.status = fields.status ?? null;
+    /** @type {number|null} Task streams: HTTP status carried by an error end frame (wire field ``status``) */
+    this.httpStatus = fields.httpStatus ?? null;
     /** @type {string|null} Task streams: error message */
     this.message = fields.message ?? null;
     /** @type {string|null} Task streams: the final result payload (the same string runTask would return) */
@@ -569,7 +568,7 @@ function _endFromPayload(payload, extra = {}) {
   return new SseEnd(String(payload.reason ?? 'closed'), {
     exitCode: payload.exit_code,
     position: payload.position,
-    status: payload.status,
+    httpStatus: payload.status,
     message: payload.message,
     ...extra
   });
@@ -585,7 +584,7 @@ function _endFromPayload(payload, extra = {}) {
  */
 function _raiseOnErrorEnd(end) {
   if (end.reason === 'error') {
-    throw new AppMeshRequestError(end.message || 'stream failed with an error', end.status ?? null);
+    throw new AppMeshRequestError(end.message || 'stream failed with an error', end.httpStatus ?? null);
   }
   if (end.reason === 'timeout') {
     throw new AppMeshTimeoutError(end.message || 'stream timed out');
@@ -707,11 +706,6 @@ class AppMeshClient {
       return;
     }
     this.setTokenProvider(new StaticAccessTokenProvider(token));
-  }
-
-  /** Source-compatible alias for setBearerToken(). */
-  setToken(token) {
-    this.setBearerToken(token);
   }
 
   /** Remove the locally attached bearer without contacting Engine or the authentication service. */
@@ -1028,17 +1022,17 @@ class AppMeshClient {
    * @param {number} [stdout_position=0] - Output cursor; use the previous `AppOutput.outPosition`
    * value to continue reading
    * @param {number} [stdout_index=0] - History slot; `0` targets the current process
-   * @param {number} [stdout_maxsize=10240] - Max output size
+   * @param {number} [maxSize=10240] - Max output size in bytes (wire query ``stdout_maxsize``)
    * @param {string} [process_uuid=""] - Process UUID
    * @param {number} [timeout=0] - Server long-poll timeout in seconds
    * @returns {Promise<AppOutput>} Output body, next cursor, and exit code when available
    */
-  async getAppOutput(app_name, stdout_position = 0, stdout_index = 0, stdout_maxsize = 10240,
+  async getAppOutput(app_name, stdout_position = 0, stdout_index = 0, maxSize = 10240,
     process_uuid = "", timeout = 0) {
     const params = {
       stdout_position: stdout_position.toString(),
       stdout_index: stdout_index.toString(),
-      stdout_maxsize: stdout_maxsize.toString(),
+      stdout_maxsize: maxSize.toString(),
       process_uuid: process_uuid,
       timeout: parseDuration(timeout).toString()
     };
@@ -1236,15 +1230,15 @@ class AppMeshClient {
   /**
    * Send task to running application
    * @param {string} appName - App name
-   * @param {string} data - Task data
+   * @param {string} payload - Payload to deliver to the application
    * @param {number} [timeout=300] - Timeout in seconds
    * @returns {Promise<string>} Response from app
    */
-  async runTask(appName, data, timeout = 300) {
+  async runTask(appName, payload, timeout = 300) {
     if (timeout <= 0) {
       timeout = 300;
     }
-    const response = await this._request("post", `/appmesh/apps/${appName}/task`, data, {
+    const response = await this._request("post", `/appmesh/apps/${appName}/task`, payload, {
       params: { timeout: timeout.toString() }
     });
     return response.data;
@@ -1318,7 +1312,7 @@ class AppMeshClient {
    * pushes partial results (`worker.sendTaskPartial`) before its final reply, in order.
    *
    * @param {string} appName - Name of the target application
-   * @param {string} data - Payload to deliver to the application (same contract as runTask)
+   * @param {string} payload - Payload to deliver to the application (same contract as runTask)
    * @param {Object} [opts={}] - Stream options
    * @param {number} [opts.timeout=300] - Maximum seconds for the whole call; the stream ends
    *   with `SseEnd(reason='timeout')` (raised as AppMeshTimeoutError) when exceeded
@@ -1327,10 +1321,10 @@ class AppMeshClient {
    * @throws {AppMeshTimeoutError} The task did not finish within `timeout`
    * @throws {AppMeshRequestError} The stream ended with an error
    */
-  async *runTaskStream(appName, data, opts = {}) {
+  async *runTaskStream(appName, payload, opts = {}) {
     const { timeout = 300 } = opts;
     const params = timeout && timeout > 0 ? { timeout: String(timeout) } : {};
-    const response = await this._sseRequest("post", `/appmesh/apps/${appName}/task/stream`, { params, body: data });
+    const response = await this._sseRequest("post", `/appmesh/apps/${appName}/task/stream`, { params, body: payload });
     let end = null;
     let finalResult = null;
     try {
@@ -1370,7 +1364,7 @@ class AppMeshClient {
    *   {@link SseEnd} (`exitCode` on a natural exit). The temporary app is always deleted on exit.
    * @throws {AppMeshRequestError} The stream ended with an error
    */
-  async *streamRun(app, maxTime = CONSTANTS.DEFAULT_RUN_APP_TIMEOUT_SECONDS,
+  async *runAppStream(app, maxTime = CONSTANTS.DEFAULT_RUN_APP_TIMEOUT_SECONDS,
     lifecycle = CONSTANTS.DEFAULT_RUN_APP_LIFECYCLE_SECONDS) {
     const appConfig = typeof app === "string" ? { command: app, shell: true } : app;
     const run = await this.runAppAsync(appConfig, maxTime, lifecycle);
@@ -1625,12 +1619,12 @@ class AppMeshClient {
   }
 
   /**
-   * Add label to server
+   * Create or update a label
    * @param {string} labelName - Label name
    * @param {string} labelValue - Label value
    * @returns {Promise<boolean>} true on success; failures throw AppMeshError
    */
-  async addLabel(labelName, labelValue) {
+  async updateLabel(labelName, labelValue) {
     await this._request("put", `/appmesh/labels/${labelName}`, null, { params: { value: labelValue } });
     return true;
   }
@@ -1674,11 +1668,6 @@ class AppMeshClient {
     return true;
   }
 
-  /** Safe compatibility alias returning a Principal, not an IdP user. */
-  async getCurrentUser() {
-    return this.getCurrentPrincipal();
-  }
-
   /**
    * Get available permissions
    * @returns {Object[]} Permission list
@@ -1692,14 +1681,9 @@ class AppMeshClient {
    * Get effective permissions for the current verified principal.
    * @param {Object} [options] - Request options forwarded to the transport (e.g. { config: { timeout } })
    */
-  async getPrincipalPermissions(options = {}) {
+  async getEffectivePermissions(options = {}) {
     const response = await this._request("get", "/appmesh/principals/self/permissions", null, options);
     return response.data;
-  }
-
-  /** Safe compatibility alias for getPrincipalPermissions(). */
-  async getUserPermissions(options = {}) {
-    return this.getPrincipalPermissions(options);
   }
 
   /**

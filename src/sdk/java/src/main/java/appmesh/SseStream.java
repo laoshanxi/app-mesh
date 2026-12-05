@@ -17,7 +17,7 @@ import org.json.JSONObject;
 
 /**
  * Incremental server-sent-events stream returned by the streaming client APIs
- * ({@code followOutput}, {@code runTaskStream}, {@code streamRun}). Read chunks with
+ * ({@code followOutput}, {@code runTaskStream}, {@code runAppStream}). Read chunks with
  * {@link #nextChunk()} (null once ended); the terminal marker stays available through
  * {@link #getEnd()} after a thrown exception: reason {@code timeout} throws
  * {@link SocketTimeoutException}, reason {@code error} throws {@link IOException}
@@ -69,7 +69,7 @@ public class SseStream implements Iterator<String>, Closeable {
                 new InputStreamReader(connection.getInputStream(), StandardCharsets.UTF_8));
     }
 
-    /** Run {@code action} once the stream terminates or is closed (streamRun deletes its temporary app). */
+    /** Run {@code action} once the stream terminates or is closed (runAppStream deletes its temporary app). */
     void onCompletion(Runnable action) {
         this.completionAction = action;
     }

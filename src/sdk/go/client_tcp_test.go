@@ -85,13 +85,13 @@ func TestAppmeshTCPOperations(t *testing.T) {
 	require.NotEmpty(t, cfg, "TCP GetConfig should return non-empty data")
 	t.Logf("TCP GetConfig keys: %d", len(cfg))
 
-	// 6. AddLabel / ListLabels / DeleteLabel
+	// 6. UpdateLabel / ListLabels / DeleteLabel
 	const tagName = "go-tcp-test-tag"
 	const tagValue = "tcp-test-value"
 
-	added, err := client.AddLabel(tagName, tagValue)
-	require.NoError(t, err, "TCP AddLabel should succeed")
-	require.True(t, added, "TCP AddLabel should return true")
+	added, err := client.UpdateLabel(tagName, tagValue)
+	require.NoError(t, err, "TCP UpdateLabel should succeed")
+	require.True(t, added, "TCP UpdateLabel should return true")
 
 	tags, err := client.ListLabels()
 	require.NoError(t, err, "TCP ListLabels should succeed")

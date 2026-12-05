@@ -54,7 +54,7 @@ public class AppMeshClientWSSTest {
 
         String label = "java_wss_bearer_test";
         try { client.deleteLabel(label); } catch (Exception ignored) { }
-        assertTrue(client.addLabel(label, "value"));
+        assertTrue(client.updateLabel(label, "value"));
         Map<String, String> labels = client.listLabels();
         assertEquals("value", labels.get(label));
         assertTrue(client.deleteLabel(label));

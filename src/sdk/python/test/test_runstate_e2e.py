@@ -78,7 +78,7 @@ class TestRunStateE2E(unittest.TestCase):
         return {a.name for a in self.client.list_apps()}
 
     def _starts(self, name: str) -> int:
-        return int(self.client.get_app(name).starts or 0)
+        return int(self.client.get_app(name).start_count or 0)
 
     def _pid(self, name: str) -> int:
         return int(self.client.get_app(name).pid or 0)
@@ -215,7 +215,7 @@ class TestRunStateE2E(unittest.TestCase):
         )
         self.assertTrue(failed, "spawn failure did not publish last_error without a live pid")
         self.assertTrue(failed.last_error, "spawn failure did not expose last_error")
-        failed_starts = failed.starts or 0
+        failed_starts = failed.start_count or 0
 
         # Fix the app via update: it must come up without disable/enable or daemon restart.
         self._add({"name": name, "command": "sleep 1000"})
@@ -275,7 +275,7 @@ class TestRunStateE2E(unittest.TestCase):
 
         def replacement_published():
             app = self.client.get_app(name)
-            replaced = (app and (app.starts or 0) > baseline
+            replaced = (app and (app.start_count or 0) > baseline
                         and (app.pid or 0) > 1 and app.pid != first_pid)
             return app if replaced else None
 

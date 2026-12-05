@@ -153,7 +153,7 @@ public class SseStreamTest {
         try (SseStream stream = taskStream(wire)) {
             IOException e = assertThrows(IOException.class, stream::nextChunk);
             assertEquals("app not found", e.getMessage());
-            assertEquals(Integer.valueOf(404), stream.getEnd().getStatus());
+            assertEquals(Integer.valueOf(404), stream.getEnd().getHttpStatus());
         }
     }
 

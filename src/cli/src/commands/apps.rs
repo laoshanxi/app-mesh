@@ -124,7 +124,7 @@ fn build_app_from_args(args: &AddArgs) -> Result<Application> {
     }
     // Always set shell and session_login (C++ always sends false/true)
     builder = builder.shell(args.shell);
-    builder = builder.session_login(args.session_login);
+    builder = builder.login_shell(args.session_login);
     if let Some(ref hc) = args.health_check {
         builder = builder.health_check_cmd(hc);
     }
@@ -194,7 +194,7 @@ fn build_app_from_args(args: &AddArgs) -> Result<Application> {
 
     // Resource limits
     if args.memory_limit.is_some() || args.virtual_memory.is_some() || args.cpu_shares.is_some() {
-        builder = builder.resource_limit(args.cpu_shares, args.memory_limit, args.virtual_memory);
+        builder = builder.resource_limits(args.cpu_shares, args.memory_limit, args.virtual_memory);
     }
 
     // Daily limitation (both required together)

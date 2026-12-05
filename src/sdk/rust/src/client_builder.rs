@@ -272,7 +272,7 @@ pub fn rest_port(mut self, port : u16) -> Self
 /// Agent REST port on the same host for the SSE streaming side channel when a
 /// forward target is set with `set_forward_to` (default 6060). The engine
 /// listener does not stream through node forwarding; the agent relays it, so
-/// `follow_output` / `run_task_stream` / `stream_run` are served by the target node.
+/// `follow_output` / `run_task_stream` / `run_app_stream` are served by the target node.
 pub fn agent_port(mut self, port : u16) -> Self
 {
 	self.agent_port = Some(port);

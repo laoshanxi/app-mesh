@@ -549,7 +549,7 @@ class AppMeshClientTCP extends AppMeshClient {
    * (null=default CA, object=custom ca/cert/key, false=insecure).
    * @param {Array<string, number>|{host: string, port: number}} [tcpAddress=['127.0.0.1', 6062]] - TCP server address
    * @param {number} [restPort=6063] - REST port of the same daemon for the streaming side channel
-   * (followOutput / runTaskStream / streamRun) for local streams; also honored as a `restPort` key on the
+   * (followOutput / runTaskStream / runAppStream) for local streams; also honored as a `restPort` key on the
    * `{host, port}` address object
    * @param {number} [agentPort=6060] - Agent REST port on the same host for the streaming side channel when
    * `forwardingHost` is set (the engine listener does not stream through node forwarding, the agent relays it);

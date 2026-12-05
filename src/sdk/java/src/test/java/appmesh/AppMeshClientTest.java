@@ -53,7 +53,7 @@ public class AppMeshClientTest {
         client = newLiveClient();
         assertNotNull(client.getToken());
         assertNotNull(client.getCurrentPrincipal());
-        assertNotNull(client.getPrincipalPermissions());
+        assertNotNull(client.getEffectivePermissions());
         JSONArray apps = client.listApps();
         assertNotNull(apps);
     }
@@ -78,7 +78,7 @@ public class AppMeshClientTest {
         client = newLiveClient();
         String label = "java_bearer_test";
         try { client.deleteLabel(label); } catch (Exception ignored) { }
-        assertTrue(client.addLabel(label, "value"));
+        assertTrue(client.updateLabel(label, "value"));
         Map<String, String> labels = client.listLabels();
         assertEquals("value", labels.get(label));
         assertTrue(client.deleteLabel(label));

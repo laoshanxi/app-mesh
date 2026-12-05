@@ -65,7 +65,7 @@ mod tcp {
     }
 
     // -----------------------------------------------------------------------
-    // 3. Labels: add_label, list_labels, delete_label
+    // 3. Labels: update_label, list_labels, delete_label
     // -----------------------------------------------------------------------
 
     #[tokio::test]
@@ -75,7 +75,7 @@ mod tcp {
         let label_key = unique_name("tcp-label");
 
         // Add a label.
-        client.add_label(&label_key, "tcp-value").await.expect("TCP add_label failed");
+        client.update_label(&label_key, "tcp-value").await.expect("TCP update_label failed");
 
         // Read it back.
         let labels: serde_json::Value = client.list_labels().await.expect("TCP list_labels failed");
