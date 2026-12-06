@@ -3,7 +3,7 @@ name: "ci-image-ubuntu"
 on:
   workflow_dispatch:
   schedule:
-    - cron: "0 9 * * 3" # every Thursday at 9:00 UTC
+    - cron: "0 9 * * 3" # every Wednesday at 9:00 UTC
   push:
     branches:
       - main
@@ -11,6 +11,11 @@ on:
       - ".github/workflows/ci-image-ubuntu.yml"
       - "docker/Dockerfile.build_ubuntu"
       - "script/bootstrap/*"
+
+# Same shared-platform-tag race as release-image (build pushes the arch tag,
+# merge deletes it): serialize in one group.
+concurrency:
+  group: ${{ github.workflow }}
 
 env:
   DOCKER_REGISTRY: docker.io

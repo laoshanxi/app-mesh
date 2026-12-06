@@ -17,6 +17,12 @@ on:
     types: [completed]
     branches: [main]
 
+# An SDK push fires this directly and again once release-linux republishes; the
+# later run sees the new deb, so it supersedes the earlier one.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 env:
   APPMESH_VERSION: "3.0.1"
 

@@ -1,0 +1,69 @@
+// cover some element-ui styles
+
+.el-breadcrumb__inner,
+.el-breadcrumb__inner a {
+  font-weight: 400 !important;
+}
+
+// The global `label { font-weight: 700 }` only reaches labels Element Plus
+// renders as a <label>. When a form item's content is not a single form control
+// (the Permission rows, the exit-code action rows) it renders something else and
+// the label falls back to 400, so pin the weight on the class instead.
+.el-form-item__label {
+  font-weight: 700;
+}
+
+.el-upload {
+  input[type="file"] {
+    display: none !important;
+  }
+}
+
+.el-upload__input {
+  display: none;
+}
+
+
+// to fixed https://github.com/ElemeFE/element/issues/2461
+.el-dialog {
+  transform: none;
+  left: 0;
+  position: relative;
+  margin: 0 auto;
+}
+
+// refine element ui upload
+.upload-container {
+  .el-upload {
+    width: 100%;
+
+    .el-upload-dragger {
+      width: 100%;
+      height: 200px;
+    }
+  }
+}
+
+// dropdown
+.el-dropdown-menu {
+  a {
+    display: block
+  }
+}
+
+// to fix el-date-picker css style
+.el-range-separator {
+  box-sizing: content-box;
+}
+
+.el-progress-bar__outer{
+  background-color: #67c23a;
+  border-radius: 2px;
+}
+.el-progress-bar__inner{
+  border-radius: 2px;
+}
+
+.el-form-item__content .el-transfer{
+	line-height: 0px;
+}

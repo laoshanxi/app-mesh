@@ -2,9 +2,13 @@ name: "ci-go-mod"
 
 on:
   pull_request:
+    paths-ignore:
+      - "ui/**"
   push:
     branches:
       - main
+    paths-ignore:
+      - "ui/**"
 
 permissions:
   contents: read

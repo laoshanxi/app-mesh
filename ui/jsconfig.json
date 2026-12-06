@@ -1,0 +1,13 @@
+{
+  "compilerOptions": {
+    "typeRoots": ["node_modules/@types"],
+    "types": ["@babel/core", "node"],
+    "checkJs": true,
+    "baseUrl": ".",
+    "paths": {
+      "@/*": ["src/*"]
+    }
+  },
+  "exclude": ["node_modules", "dist"],
+  "include": ["src/**/*"]
+}

@@ -1,0 +1,117 @@
+name: Build UI image and publish
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+    paths:
+      - "ui/**"
+      - .github/workflows/release-image-ui.yml
+
+# Same race as release-image: overlapping runs fight over the shared arch tags
+# (a dispatch during a push build deletes tags the other run folds into its
+# manifest), so serialize in one group. No cancel-in-progress, matching the
+# reason documented there.
+concurrency:
+  group: ui-image
+
+# The image tag tracks ui/package.json — the single version source; the old
+# workflow carried a hand-maintained APPMESH_VERSION that had already drifted
+env:
+  DOCKER_REGISTRY: docker.io
+  DOCKER_IMAGE: laoshanxi/appmesh-ui
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build Platform Image
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-latest, ubuntu-24.04-arm]
+        include:
+          - runner: ubuntu-latest
+            platform: linux/amd64
+          - runner: ubuntu-24.04-arm
+            platform: linux/arm64
+    runs-on: ${{ matrix.runner }}
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+
+    steps:
+      - name: Checkout Github code
+        uses: actions/checkout@v7
+
+      - name: Read version from ui/package.json
+        id: version
+        run: echo "version=$(jq -r .version ui/package.json)" >> "$GITHUB_OUTPUT"
+
+      - name: Setup Docker buildx
+        uses: docker/setup-buildx-action@v4
+        with:
+          platforms: ${{ matrix.platform }}
+
+      - name: Login to DockerHub
+        uses: docker/login-action@v4
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      - name: Extract Docker metadata
+        id: meta
+        uses: docker/metadata-action@v6
+        with:
+          images: ${{ env.DOCKER_REGISTRY }}/${{ env.DOCKER_IMAGE }}
+
+      - name: Build and Push Platform Image
+        id: build-platform
+        uses: docker/build-push-action@v7
+        with:
+          context: ui
+          file: ui/Dockerfile
+          no-cache: true
+          platforms: ${{ matrix.platform }}
+          push: true
+          provenance: false
+          tags: ${{ env.DOCKER_REGISTRY }}/${{ env.DOCKER_IMAGE }}:${{ steps.version.outputs.version }}-${{ matrix.platform == 'linux/amd64' && 'amd64' || 'arm64' }}
+          labels: ${{ steps.meta.outputs.labels }}
+
+  merge-and-push:
+    name: Merge and Release Multi-arch Image
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Login to DockerHub
+        uses: docker/login-action@v4
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      - name: Create Multi-arch Manifests
+        run: |
+          for tag in ${{ needs.build.outputs.version }} latest; do
+            docker buildx imagetools create -t ${{ env.DOCKER_REGISTRY }}/${{ env.DOCKER_IMAGE }}:${tag} \
+              ${{ env.DOCKER_REGISTRY }}/${{ env.DOCKER_IMAGE }}:${{ needs.build.outputs.version }}-amd64 \
+              ${{ env.DOCKER_REGISTRY }}/${{ env.DOCKER_IMAGE }}:${{ needs.build.outputs.version }}-arm64
+          done
+
+      - name: Cleanup Platform Tags
+        run: |
+          set -e
+          TOKEN=$(curl -s -X POST -H "Content-Type: application/json" \
+            -d '{"username": "'${{ secrets.DOCKERHUB_USERNAME }}'", "password": "'${{ secrets.DOCKERHUB_TOKEN }}'"}' \
+            https://hub.docker.com/v2/users/login/ | jq -r .token)
+
+          for arch in amd64 arm64; do
+            IMAGE_URL="https://hub.docker.com/v2/repositories/${{ env.DOCKER_IMAGE }}/tags/${{ needs.build.outputs.version }}-${arch}/"
+            curl -X DELETE -H "Authorization: Bearer ${TOKEN}" ${IMAGE_URL} || echo "Failed to delete ${arch} tag"
+          done
