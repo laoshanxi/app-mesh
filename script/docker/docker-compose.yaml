@@ -113,7 +113,7 @@ services:
 
   appmesh_ui:
     restart: always
-    image: laoshanxi/appmesh-ui
+    image: laoshanxi/appmesh:ui
     logging:
       driver: "json-file"
       options:

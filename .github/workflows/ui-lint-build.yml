@@ -1,0 +1,40 @@
+name: "ui-lint-build"
+
+# Verifies dependency-bump PRs; publishing runs in the docker workflow on main
+on:
+  pull_request:
+    paths:
+      - "ui/**"
+      - .github/workflows/ui-lint-build.yml
+
+permissions:
+  contents: read
+
+jobs:
+  lint-and-build:
+    name: Lint and build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: ui
+    steps:
+      - name: Checkout Github code
+        uses: actions/checkout@v7
+
+      - name: Setup Node
+        uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: ui/package-lock.json
+
+      # npm ci fails the PR if package.json and the lock disagree
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Lint
+        run: npm run lint
+
+      - name: Build
+        run: npm run build

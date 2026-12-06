@@ -7,7 +7,15 @@ on:
     paths:
       - "src/**"
       - "script/**"
+      - "CMakeLists.txt"
+      - "cmake/**"
       - .github/workflows/release-linux.yml
+
+# Asset republish overwrites the same release, so a newer push supersedes the
+# in-flight build instead of stacking parallel full rebuilds.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 env:
   REGISTRY: docker.io

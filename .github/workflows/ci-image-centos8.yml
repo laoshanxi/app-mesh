@@ -9,6 +9,10 @@ on:
       - "docker/Dockerfile.build_centos8"
       - "script/bootstrap/*"
 
+# Overlapping pushes would overwrite the same single tag: serialize in one group.
+concurrency:
+  group: ${{ github.workflow }}
+
 env:
   REGISTRY: docker.io
   IMAGE_NAME: laoshanxi/appmesh

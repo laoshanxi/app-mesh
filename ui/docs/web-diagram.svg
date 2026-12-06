@@ -1,0 +1,69 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="780" viewBox="0 0 1200 780" font-family="Helvetica, Arial, sans-serif">
+  <title>App Mesh Web GUI architecture</title>
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 9 5 L 0 9 z" fill="#5c6b7a"/>
+    </marker>
+  </defs>
+
+  <rect x="0" y="0" width="1200" height="780" rx="16" fill="#f7f9fb"/>
+
+  <!-- User -->
+  <circle cx="600" cy="52" r="16" fill="#ffffff" stroke="#33414e" stroke-width="2.5"/>
+  <path d="M 572 108 a 28 24 0 0 1 56 0 z" fill="#ffffff" stroke="#33414e" stroke-width="2.5"/>
+  <text x="600" y="132" text-anchor="middle" font-size="16" font-weight="bold" fill="#33414e">User (Browser)</text>
+
+  <!-- User -> Web UI -->
+  <line x1="600" y1="142" x2="600" y2="176" stroke="#5c6b7a" stroke-width="2" marker-end="url(#arrow)"/>
+  <text x="614" y="166" font-size="13" fill="#7b8794">HTTPS :443</text>
+
+  <!-- Web UI container -->
+  <rect x="270" y="180" width="660" height="262" rx="12" fill="#ffffff" stroke="#3a8ee6" stroke-width="2"/>
+  <text x="292" y="210" font-size="17" font-weight="bold" fill="#1f5f9e">App Mesh Web UI · nginx · Docker</text>
+
+  <!-- SPA -->
+  <rect x="300" y="226" width="600" height="48" rx="8" fill="#eaf3fc" stroke="#3a8ee6" stroke-width="1.5"/>
+  <text x="600" y="256" text-anchor="middle" font-size="15" fill="#303133">Vue.js SPA (static files)</text>
+
+  <!-- proxy routes -->
+  <rect x="300" y="296" width="184" height="64" rx="8" fill="#eaf3fc" stroke="#3a8ee6" stroke-width="1.5"/>
+  <rect x="508" y="296" width="184" height="64" rx="8" fill="#eaf3fc" stroke="#3a8ee6" stroke-width="1.5"/>
+  <rect x="716" y="296" width="184" height="64" rx="8" fill="#eaf3fc" stroke="#3a8ee6" stroke-width="1.5"/>
+  <text x="392" y="322" text-anchor="middle" font-size="15" font-weight="bold" fill="#1f5f9e">/appmesh/*</text>
+  <text x="392" y="344" text-anchor="middle" font-size="13" fill="#606266">REST proxy</text>
+  <text x="600" y="322" text-anchor="middle" font-size="15" font-weight="bold" fill="#1f5f9e">/auth/*</text>
+  <text x="600" y="344" text-anchor="middle" font-size="13" fill="#606266">OIDC proxy</text>
+  <text x="808" y="322" text-anchor="middle" font-size="15" font-weight="bold" fill="#1f5f9e">/dexuser/*</text>
+  <text x="808" y="344" text-anchor="middle" font-size="13" fill="#606266">Admin proxy</text>
+
+  <!-- notes -->
+  <text x="600" y="398" text-anchor="middle" font-size="13" fill="#7b8794">One exposed port (443): the static site and the API share one origin</text>
+  <text x="600" y="422" text-anchor="middle" font-size="13" fill="#7b8794">Upstreams: APP_MESH_API_URL · APP_MESH_AUTH_URL · APP_MESH_ADMIN_UI_URL</text>
+
+  <!-- proxy -> targets arrows (start at the container edge) -->
+  <line x1="392" y1="442" x2="392" y2="516" stroke="#5c6b7a" stroke-width="2" marker-end="url(#arrow)"/>
+  <line x1="600" y1="442" x2="600" y2="516" stroke="#5c6b7a" stroke-width="2" marker-end="url(#arrow)"/>
+  <line x1="808" y1="442" x2="808" y2="516" stroke="#5c6b7a" stroke-width="2" marker-end="url(#arrow)"/>
+
+  <!-- targets -->
+  <rect x="292" y="520" width="200" height="86" rx="10" fill="#e8f6ec" stroke="#52a96c" stroke-width="2"/>
+  <rect x="500" y="520" width="200" height="86" rx="10" fill="#f3eafb" stroke="#8e6bb8" stroke-width="2"/>
+  <rect x="708" y="520" width="200" height="86" rx="10" fill="#fdf0e4" stroke="#e89a3c" stroke-width="2"/>
+  <text x="392" y="550" text-anchor="middle" font-size="16" font-weight="bold" fill="#2f7a4a">App Mesh Daemon</text>
+  <text x="392" y="572" text-anchor="middle" font-size="13" fill="#4d5761">REST API :6060 (TLS)</text>
+  <text x="392" y="592" text-anchor="middle" font-size="13" fill="#4d5761">app lifecycle · files · shell</text>
+  <text x="600" y="550" text-anchor="middle" font-size="16" font-weight="bold" fill="#6a4a94">Dex</text>
+  <text x="600" y="572" text-anchor="middle" font-size="13" fill="#4d5761">OIDC issuer :6065</text>
+  <text x="600" y="592" text-anchor="middle" font-size="13" fill="#4d5761">login · token · RBAC identity</text>
+  <text x="808" y="550" text-anchor="middle" font-size="16" font-weight="bold" fill="#b06f1e">User Admin UI</text>
+  <text x="808" y="572" text-anchor="middle" font-size="13" fill="#4d5761">dexuser :6068</text>
+  <text x="808" y="592" text-anchor="middle" font-size="13" fill="#4d5761">manage login accounts</text>
+
+  <!-- forward: daemon to peer nodes -->
+  <line x1="392" y1="606" x2="392" y2="654" stroke="#5c6b7a" stroke-width="2" stroke-dasharray="6 5" marker-end="url(#arrow)"/>
+  <text x="406" y="636" font-size="13" fill="#7b8794">Forward</text>
+
+  <rect x="292" y="660" width="616" height="76" rx="10" fill="#ffffff" stroke="#8a96a3" stroke-width="1.5"/>
+  <text x="600" y="690" text-anchor="middle" font-size="15" font-weight="bold" fill="#303133">Peer Nodes</text>
+  <text x="600" y="712" text-anchor="middle" font-size="13" fill="#606266">cluster · same bearer token</text>
+</svg>

@@ -31,7 +31,7 @@ services:
 
   appmesh-ui:
     restart: always
-    image: laoshanxi/appmesh-ui:latest
+    image: laoshanxi/appmesh:ui
     depends_on:
       - appmesh_node
     # Shares the node's network namespace. The image itself waits for the

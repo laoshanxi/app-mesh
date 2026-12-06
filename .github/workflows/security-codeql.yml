@@ -9,6 +9,8 @@ on:
   pull_request:
     # The branches below must be a subset of the branches above
     branches: [main]
+    paths-ignore:
+      - "ui/**"
   schedule:
     - cron: "21 11 * * 6"
 

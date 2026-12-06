@@ -1,0 +1,148 @@
+@use './variables.scss';
+@use './mixin.scss';
+@use './transition.scss';
+@use './element-ui.scss';
+@use './sidebar.scss';
+
+// Console palette — one definition for every command/log surface (Shell, Run App,
+// Run Task, app log, workflow YAML editor, run/step logs, agent output) so the
+// dark console look cannot drift between pages.
+:root {
+  --console-bg: #001528;
+  --console-fg: #bfcbd9;
+  --console-border: #1b2948;
+  --console-accent: #67c23a; // prompt and echoed commands
+  --mono-font: Consolas, Menlo, Monaco, Courier, monospace;
+}
+
+// Type scale — four sizes, one per purpose, applied app-wide:
+//   18px  page title / brand  (.page-title, sidebar brand)
+//   14px  nav chrome          Element Plus base: sidebar menu, buttons, inputs
+//   13px  page content        tables, key/value rows, form labels
+//   12px  secondary           tags, monospace meta, hints
+// Chrome deliberately keeps Element Plus's own 14px base, so only the content
+// tier is stepped down here rather than the whole component library.
+body {
+  height: 100%;
+  -moz-osx-font-smoothing: grayscale;
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+  font-size: 13px; // non-component text sits on the content tier
+  font-family: Helvetica Neue, Helvetica, PingFang SC, Hiragino Sans GB, Microsoft YaHei, Arial, sans-serif;
+}
+
+// Content sits one step below chrome. Dense tables opt into
+// --el-font-size-extra-small (12px) in Element Plus, so they are pinned here too.
+.el-table,
+.el-table--small,
+.el-form-item__label {
+  font-size: 13px;
+}
+
+label {
+  font-weight: 700;
+}
+
+html {
+  height: 100%;
+  box-sizing: border-box;
+}
+
+#app {
+  height: 100%;
+}
+
+*,
+*:before,
+*:after {
+  box-sizing: inherit;
+}
+
+a:focus,
+a:active {
+  outline: none;
+}
+
+a,
+a:focus,
+a:hover {
+  cursor: pointer;
+  color: inherit;
+  text-decoration: none;
+}
+
+div:focus {
+  outline: none;
+}
+
+.clearfix {
+  &:after {
+    visibility: hidden;
+    display: block;
+    font-size: 0;
+    content: " ";
+    clear: both;
+    height: 0;
+  }
+}
+
+// main-container global css
+/* Element's drawer defaults leave a 32px gap under the title plus 20px body
+   padding — over half the chrome above console drawers. Tighten both so the
+   content (log output, YAML editor, forms) starts near the title. */
+.el-drawer__header {
+  margin-bottom: 12px;
+}
+
+.el-drawer__body {
+  padding: 12px 16px;
+}
+
+/* right-drawer: form drawers whose content scrolls above a pinned action bar */
+.right-drawer .el-drawer__body {
+  position: relative;
+  overflow: hidden;
+}
+
+.app-container {
+  padding: 10px;
+}
+
+// Standard page heading — replaces ad-hoc gray <h4> titles for a consistent hierarchy.
+.page-title {
+  font-size: 18px;
+  font-weight: 600;
+  color: #303133;
+  margin: 0 0 12px;
+}
+
+.iconfont{
+  font-family: "iconfont" !important;
+  font-size: 14px;
+  margin-right: 5px;
+  font-style: normal;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+//解决table表头错位
+  .el-table th.gutter{
+    display: table-cell!important;
+  }
+.el-table {
+    --el-table-header-bg-color: #f5f7fa;
+}
+.el-tabs__content{
+    height: calc(100vh - 174px) !important;
+    overflow: auto;
+}
+.el-input, .el-textarea{
+  max-width:400px !important;
+}
+tr.current-row>td {
+    background-color: rgba(64, 158, 255, 0.1) !important;
+}
+
+.fix-table {
+  height: calc(100vh - 215px) !important;
+}

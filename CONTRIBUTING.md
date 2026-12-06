@@ -100,20 +100,7 @@ The hooks run: cpplint, pylint, golangci-lint, shellcheck, eslint, Checkstyle, g
 
 ## Commit Messages
 
-Follow the [Conventional Commits](https://www.conventionalcommits.org/) specification:
-
-```
-type(scope): description
-
-[optional body]
-```
-
-Types: `feat`, `fix`, `docs`, `style`, `refactor`, `test`, `chore`, `perf`, `ci`
-
-Examples:
-- `feat(cli): add output format option for ls command`
-- `fix(daemon): resolve memory leak in application monitor`
-- `docs: update REST API examples`
+Write one descriptive paragraph per commit: a complete summary of what changed and why, in the imperative mood. No attribution trailers (`Co-Authored-By` and similar) — `git log` shows the established style.
 
 ## Testing
 
