@@ -17,6 +17,8 @@ fn access_token() -> String {
 }
 
 async fn new_client() -> Arc<appmesh::AppMeshClientWSS> {
+    // ring provider, deliberate (pure-Rust build chain): see the SDK's tls_config.
+    #[allow(deprecated)]
     rustls::crypto::ring::default_provider().install_default().ok();
     ClientBuilderWSS::new()
         .address(wss_host(), wss_port())
