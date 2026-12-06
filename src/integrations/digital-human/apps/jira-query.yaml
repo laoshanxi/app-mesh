@@ -1,8 +1,8 @@
 # App 定义模板 —— setup.sh 渲染 @PLACEHOLDER@ 后注册
-name: @TEAM@-jira-query
+name: "@TEAM@-jira-query"
 description: 工单查询 connector（@TEAM@ team 数字人技能，Phase 0 mock 数据）
-command: @VENV_PY@ @PKG@/skills/jira_query.py
-working_dir: @PKG@
+command: "@VENV_PY@ @PKG@/skills/jira_query.py"
+working_dir: "@PKG@"
 behavior:
   exit: keepalive
 env:

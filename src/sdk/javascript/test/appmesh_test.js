@@ -30,13 +30,13 @@ async function test() {
   console.log('=== JavaScript SDK Integration Tests ===\n')
 
   // ---- Principal / Roles ----
-  await assert('get_user_permissions', async () => {
-    const perms = await client.getUserPermissions()
+  await assert('get_effective_permissions', async () => {
+    const perms = await client.getEffectivePermissions()
     if (!Array.isArray(perms)) throw new Error('expected array')
   })
 
-  await assert('get_current_user', async () => {
-    const user = await client.getCurrentUser()
+  await assert('get_current_principal', async () => {
+    const user = await client.getCurrentPrincipal()
     if (!user) throw new Error('expected user object')
   })
 
@@ -72,9 +72,9 @@ async function test() {
     if (!Array.isArray(apps)) throw new Error('expected array')
   })
 
-  await assert('add_app + get_app + delete_app', async () => {
+  await assert('register_app + get_app + delete_app', async () => {
     try { await client.deleteApp('js_test_app') } catch (_) {}
-    const app = await client.addApp('js_test_app', {
+    const app = await client.registerApp('js_test_app', {
       name: 'js_test_app',
       command: 'echo hello_js',
       description: 'JS SDK test'
@@ -88,7 +88,7 @@ async function test() {
   })
 
   await assert('enable_app + disable_app', async () => {
-    await client.addApp('js_test_ed', { name: 'js_test_ed', command: 'sleep 60' })
+    await client.registerApp('js_test_ed', { name: 'js_test_ed', command: 'sleep 60' })
     await client.disableApp('js_test_ed')
     await client.enableApp('js_test_ed')
     await client.deleteApp('js_test_ed')
@@ -109,16 +109,16 @@ async function test() {
   })
 
   // ---- Sync / Async Run ----
-  await assert('run_app_sync', async () => {
-    const exitCode = await client.runAppSync(
+  await assert('run_app', async () => {
+    const exitCode = await client.runApp(
       { command: 'echo hello_sync_js', shell: true },
       null, 10, 20
     )
     // exitCode may be 0 or null depending on server
   })
 
-  await assert('run_app_async + wait', async () => {
-    const run = await client.runAppAsync(
+  await assert('run_app_nowait + wait', async () => {
+    const run = await client.runAppNowait(
       { command: 'echo hello_async_js', shell: true },
       10, 20
     )
@@ -128,8 +128,8 @@ async function test() {
   })
 
   // ---- Labels ----
-  await assert('add_label + list_labels + delete_label', async () => {
-    await client.addLabel('js_test_label', 'js_value')
+  await assert('update_label + list_labels + delete_label', async () => {
+    await client.updateLabel('js_test_label', 'js_value')
     const labels = await client.listLabels()
     if (labels['js_test_label'] !== 'js_value') throw new Error('label not found')
     await client.deleteLabel('js_test_label')
@@ -142,7 +142,7 @@ async function test() {
     const appName = 'js_test_output'
     try { await client.deleteApp(appName) } catch (_) {}
     // Register a persistent app with output caching so output survives after run
-    await client.addApp(appName, {
+    await client.registerApp(appName, {
       name: appName,
       command: 'echo js_output_test',
       shell: true,

@@ -80,6 +80,9 @@ RUN pip3 install --break-system-packages --no-cache-dir -r /opt/appmesh/lib/llm-
     # This image runs the agent: auto-start the App on boot.
     sed -i 's/^enabled: false$/enabled: true/' /opt/appmesh/apps/llm-agent.yaml && \
     chmod 0644 /opt/appmesh/apps/llm-agent.yaml && \
+    # The App runs as appmesh and builds per-session workspaces here; a missing
+    # or root-owned directory would leave every session without a fixed cwd.
+    install -d -o appmesh -g appmesh -m 0755 /opt/appmesh/lib/llm-agent/llm-agent-workspace && \
     grep -q '^enabled: true$' /opt/appmesh/apps/llm-agent.yaml
 USER ${APPMESH_ID}:${APPMESH_ID}
 

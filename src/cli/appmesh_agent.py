@@ -147,14 +147,14 @@ def main():
 
         # Start monitor application
         monitor_app = create_monitor_app(native_app_name, monitor_app_name, monitor_env)
-        appmesh_client.run_app_async(app=monitor_app)
+        appmesh_client.run_app_nowait(app=monitor_app)
 
         # Start shadow application
         native_app = create_native_app(native_app_name, command)
-        run_handle = appmesh_client.run_app_async(app=native_app)
+        run_handle = appmesh_client.run_app_nowait(app=native_app)
 
         # Wait shadow application exit, relaying its stdout to container stdout (pod logs)
-        exit_code = appmesh_client.wait_for_async_run(run_handle, stdout_handler=appmesh.print_output_handler)
+        exit_code = appmesh_client.wait_for_run(run_handle, stdout_handler=appmesh.print_output_handler)
         sys.exit(exit_code)
 
     except Exception as e:

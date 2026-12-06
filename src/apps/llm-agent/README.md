@@ -152,6 +152,7 @@ for chunk in client.run_task_stream("llm-agent", json.dumps({...})):
 | `LLMAGENT_SYSTEM_PROMPT` | — | system prompt prepended to the agent |
 | `LLMAGENT_ALLOWED_TOOLS` | all | comma list to restrict the built-in tool set |
 | `LLMAGENT_PERMISSION_MODE` | `bypassPermissions` | SDK permission mode |
+| `LLMAGENT_MAX_RETRIES` | `2` | CLI API retries per turn (`CLAUDE_CODE_MAX_RETRIES`); the low default surfaces a bad key or gateway in seconds instead of the CLI's ~10-retry backoff |
 | `LLMAGENT_WORKSPACE_DIR` | `./llm-agent-workspace` | parent of per-session workdirs (the SDK's cwd) |
 | `LLMAGENT_MAX_ITERATIONS` | `0` (no ceiling) | per-turn SDK `max_turns` ceiling; a request may only tighten it |
 | `LLMAGENT_SESSION_TTL_HOURS` | `168` | shared App: idle session-workdir reap (the runtime dirs `.claude` / `.llmagent` inside the workspace are never reaped) |

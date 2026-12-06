@@ -29,8 +29,8 @@ class AppMeshClientWSS(TransportClientMixin, AppMeshClient):
         # Overridden for the WSS transport
         - download_file()
         - upload_file()
-        - add_app()             # subscribe atomically when the app starts
-        - wait_for_async_run()  # subscribe-based output streaming
+        - register_app()        # subscribe atomically when the app starts
+        - wait_for_run()        # subscribe-based output streaming
         - close()
 
         # Event Subscription (TCP/WSS only)
@@ -75,7 +75,7 @@ class AppMeshClientWSS(TransportClientMixin, AppMeshClient):
               - str: Path to single PEM with cert+key
               - tuple: (cert_path, key_path)
             agent_port: Port of the agent REST listener on the same host, used by the
-              streaming side channel (follow_output / run_task_stream / stream_run) when
+              streaming side channel (follow_output / run_task_stream / run_app_stream) when
               ``forward_to`` is set: the engine listener does not stream through node
               forwarding, the agent relays it; default 6060.
             bearer_token: Caller-owned access token.

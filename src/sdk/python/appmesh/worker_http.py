@@ -18,7 +18,7 @@ from .exceptions import AppMeshError, AppMeshProcessSupersededError, AppMeshWork
 logger = logging.getLogger(__name__)
 
 # Wire header the daemon stamps on worker tasks (see X-AppMesh-Process-Key).
-HTTP_HEADER_KEY_X_APPMESH_PROCESS_KEY = "X-AppMesh-Process-Key"
+_HTTP_HEADER_KEY_X_APPMESH_PROCESS_KEY = "X-AppMesh-Process-Key"
 
 
 class AppMeshWorker:
@@ -111,7 +111,7 @@ class AppMeshWorker:
         """
         pkey, app_name = self._get_runtime_env()
         path = f"/appmesh/apps/{app_name}/task"
-        headers = {HTTP_HEADER_KEY_X_APPMESH_PROCESS_KEY: pkey}
+        headers = {_HTTP_HEADER_KEY_X_APPMESH_PROCESS_KEY: pkey}
         failed_attempts = 0
 
         while True:
@@ -169,7 +169,7 @@ class AppMeshWorker:
         """
         pkey, app_name = self._get_runtime_env()
         path = f"/appmesh/apps/{app_name}/task"
-        headers = {HTTP_HEADER_KEY_X_APPMESH_PROCESS_KEY: pkey}
+        headers = {_HTTP_HEADER_KEY_X_APPMESH_PROCESS_KEY: pkey}
 
         resp = self._client._request_http(
             AppMeshClient._Method.PUT,
@@ -197,7 +197,7 @@ class AppMeshWorker:
         """
         pkey, app_name = self._get_runtime_env()
         path = f"/appmesh/apps/{app_name}/task/partial"
-        headers = {HTTP_HEADER_KEY_X_APPMESH_PROCESS_KEY: pkey}
+        headers = {_HTTP_HEADER_KEY_X_APPMESH_PROCESS_KEY: pkey}
 
         resp = self._client._request_http(
             AppMeshClient._Method.POST,

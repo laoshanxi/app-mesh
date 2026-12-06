@@ -38,43 +38,16 @@ func LoadWorkflow(path string) (*models.Workflow, error) {
 		return nil, fmt.Errorf("read workflow file: %w", err)
 	}
 
-	// First unmarshal into raw map to handle YAML 'on' key (parsed as bool true).
-	var raw map[any]any
-	if err := yaml.Unmarshal(data, &raw); err != nil {
-		return nil, fmt.Errorf("parse YAML: %w", err)
-	}
-
-	// Fix the 'on' key: YAML parses bare `on:` as boolean true.
-	if v, ok := raw[true]; ok {
-		raw["on"] = v
-		delete(raw, true)
-	}
-
-	// A bare trigger key (`workflow_call:` with no value) means "enabled with no
-	// inputs" in GitHub Actions semantics, but YAML decodes it as null, which
-	// would drop the trigger and make the workflow silently not callable.
-	if onMap, ok := raw["on"].(map[string]any); ok {
-		for _, trigger := range []string{"manual", "workflow_dispatch", "workflow_call"} {
-			if v, ok := onMap[trigger]; ok && v == nil {
-				onMap[trigger] = map[string]any{}
-			}
-		}
-	}
-
-	// Re-marshal the fixed map, then unmarshal into the Workflow struct.
-	fixed, err := yaml.Marshal(raw)
-	if err != nil {
-		return nil, fmt.Errorf("re-marshal YAML: %w", err)
-	}
-
 	// Strict decode: reject unknown fields so a typo (e.g. `neeeds:`) fails
-	// loudly at registration instead of being silently dropped.
+	// loudly at registration instead of being silently dropped. Decoding the
+	// original bytes keeps the source line numbers in the error.
 	var wf models.Workflow
-	dec := yaml.NewDecoder(bytes.NewReader(fixed))
+	dec := yaml.NewDecoder(bytes.NewReader(data))
 	dec.KnownFields(true)
 	if err := dec.Decode(&wf); err != nil {
 		return nil, fmt.Errorf("parse workflow: %s", rewriteYamlFieldErrors(err.Error()))
 	}
+	cronLines, appEventLine := scanTriggers(data, &wf)
 
 	// GA compatibility: `workflow_dispatch` is GitHub Actions' name for the
 	// manual trigger; normalize it to `manual` (an explicit `manual` wins) and
@@ -149,14 +122,14 @@ func LoadWorkflow(path string) (*models.Workflow, error) {
 		// registering a trigger that silently does nothing.
 		if wf.On.AppEvent != nil {
 			if wf.On.AppEvent.App == "" || len(wf.On.AppEvent.Events) == 0 {
-				return nil, fmt.Errorf("app_event trigger requires app and events")
+				return nil, lineError(appEventLine, fmt.Errorf("app_event trigger requires app and events"))
 			}
 			// The event listener subscribes with exactly the appEventNames set;
 			// any other value would load but never fire.
 			for _, ev := range wf.On.AppEvent.Events {
 				if !isKnownAppEvent(ev) {
-					return nil, fmt.Errorf("app_event event %q is not supported (valid events: %s)",
-						ev, strings.Join(appEventNames, ", "))
+					return nil, lineError(appEventLine, fmt.Errorf("app_event event %q is not supported (valid events: %s)",
+						ev, strings.Join(appEventNames, ", ")))
 				}
 			}
 		}
@@ -203,8 +176,11 @@ func LoadWorkflow(path string) (*models.Workflow, error) {
 	// Validate cron syntax here too: a schedule typo must fail the load, not
 	// silently never fire (the trigger service also revalidates on scan).
 	if wf.On != nil {
-		for _, sched := range wf.On.Schedule {
+		for i, sched := range wf.On.Schedule {
 			if _, err := schedule.Parse(sched.Cron); err != nil {
+				if i < len(cronLines) {
+					err = lineError(cronLines[i], err)
+				}
 				return nil, err
 			}
 		}
@@ -540,6 +516,88 @@ func rewriteYamlFieldErrors(msg string) string {
 		if typ == "models.TriggerConfig" {
 			return fmt.Sprintf("line %s: unsupported trigger %q (triggers: manual, workflow_dispatch, schedule, workflow_call, app_event)", line, field)
 		}
+		if typ == "models.ScheduleTrigger" {
+			if field == "interval" {
+				return fmt.Sprintf("line %s: cron and interval are mutually exclusive — a schedule entry takes only \"cron\"", line)
+			}
+			return fmt.Sprintf("line %s: unsupported schedule field %q (a schedule entry takes only \"cron\")", line, field)
+		}
 		return fmt.Sprintf("line %s: unsupported field %q — check the workflow schema", line, field)
 	})
+}
+
+// lineError prefixes a trigger error with its YAML source line; 0 (unknown
+// line) returns the error untouched.
+func lineError(line int, err error) error {
+	if line <= 0 {
+		return err
+	}
+	return fmt.Errorf("line %d: %w", line, err)
+}
+
+// scanTriggers restores bare trigger keys (null values dropped by the strict
+// decode) and returns each on.schedule entry's cron source line in order plus
+// the on.app_event key's line for trigger validation errors.
+func scanTriggers(data []byte, wf *models.Workflow) ([]int, int) {
+	var root yaml.Node
+	if err := yaml.Unmarshal(data, &root); err != nil {
+		return nil, 0 // decode already reported the syntax error
+	}
+	if root.Kind != yaml.DocumentNode || len(root.Content) == 0 || root.Content[0].Tag != "!!map" {
+		return nil, 0
+	}
+	doc := root.Content[0]
+	var lines []int
+	appEventLine := 0
+	for i := 0; i+1 < len(doc.Content); i += 2 {
+		key, val := doc.Content[i], doc.Content[i+1]
+		if key.Value != "on" || val.Tag != "!!map" {
+			continue
+		}
+		for j := 0; j+1 < len(val.Content); j += 2 {
+			trigger, cfg := val.Content[j], val.Content[j+1]
+			setBareTrigger(wf, trigger.Value, cfg.Tag == "!!null")
+			if trigger.Value == "schedule" {
+				for _, entry := range cfg.Content {
+					line := entry.Line
+					if entry.Tag == "!!map" {
+						for k := 0; k+1 < len(entry.Content); k += 2 {
+							if entry.Content[k].Value == "cron" {
+								line = entry.Content[k+1].Line
+								break
+							}
+						}
+					}
+					lines = append(lines, line)
+				}
+			} else if trigger.Value == "app_event" {
+				appEventLine = trigger.Line
+			}
+		}
+	}
+	return lines, appEventLine
+}
+
+// setBareTrigger enables one trigger whose YAML value was null.
+func setBareTrigger(wf *models.Workflow, trigger string, bare bool) {
+	if !bare {
+		return
+	}
+	if wf.On == nil {
+		wf.On = &models.TriggerConfig{}
+	}
+	switch trigger {
+	case "manual":
+		if wf.On.Manual == nil {
+			wf.On.Manual = &models.ManualTrigger{}
+		}
+	case "workflow_dispatch":
+		if wf.On.WorkflowDispatch == nil {
+			wf.On.WorkflowDispatch = &models.ManualTrigger{}
+		}
+	case "workflow_call":
+		if wf.On.WorkflowCall == nil {
+			wf.On.WorkflowCall = &models.WorkflowCallTrigger{}
+		}
+	}
 }

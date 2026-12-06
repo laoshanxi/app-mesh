@@ -56,9 +56,9 @@ pub async fn add(cli: &Cli, args: &AddArgs) -> Result<i32> {
         // instead of the app being silently registered to the caller.
         // -e/-z bypass build_app_from_args on this path; overlay them onto the document.
         let raw_app = overlay_env_args(raw_app, args)?;
-        client.add_app_raw(raw_app).await.context("Failed to add application")?
+        client.register_app_raw(raw_app).await.context("Failed to add application")?
     } else {
-        client.add_app(&app, None).await.context("Failed to add application")?
+        client.register_app(&app, None).await.context("Failed to add application")?
     };
     let json = serde_json::to_value(&result)?;
     format::print_yaml(&json)?;
@@ -124,7 +124,7 @@ fn build_app_from_args(args: &AddArgs) -> Result<Application> {
     }
     // Always set shell and session_login (C++ always sends false/true)
     builder = builder.shell(args.shell);
-    builder = builder.session_login(args.session_login);
+    builder = builder.login_shell(args.session_login);
     if let Some(ref hc) = args.health_check {
         builder = builder.health_check_cmd(hc);
     }
@@ -194,7 +194,7 @@ fn build_app_from_args(args: &AddArgs) -> Result<Application> {
 
     // Resource limits
     if args.memory_limit.is_some() || args.virtual_memory.is_some() || args.cpu_shares.is_some() {
-        builder = builder.resource_limit(args.cpu_shares, args.memory_limit, args.virtual_memory);
+        builder = builder.resource_limits(args.cpu_shares, args.memory_limit, args.virtual_memory);
     }
 
     // Daily limitation (both required together)
@@ -217,12 +217,12 @@ fn build_app_from_args(args: &AddArgs) -> Result<Application> {
         app.permission = Some(perm);
     }
 
-    // Begin/end time as epoch seconds
+    // Validity window as epoch seconds
     if let Some(ref begin) = args.begin_time {
-        app.start_time = Some(parse_iso8601_datetime(begin)?);
+        app.valid_from = Some(parse_iso8601_datetime(begin)?);
     }
     if let Some(ref end) = args.end_time {
-        app.end_time = Some(parse_iso8601_datetime(end)?);
+        app.valid_until = Some(parse_iso8601_datetime(end)?);
     }
 
     Ok(app)
@@ -413,7 +413,11 @@ async fn view_output(client: &Arc<appmesh::AppMeshClientWSS>, app_name: &str, ar
         // Fetched with fail_on_error=false so the exit-code header survives a non-2xx
         // reply, so check the status here — else a 404 body prints as app output, exit 0.
         if !(200..300).contains(&output.status_code) {
-            bail!("Failed to get output: {}", output.output.trim());
+            let detail = output.output.trim();
+            bail!(
+                "Failed to get output: {}",
+                if detail.is_empty() { format!("HTTP {}", output.status_code) } else { detail.to_string() }
+            );
         }
         if !output.output.is_empty() {
             print!("{}", output.output);

@@ -382,7 +382,7 @@ void HttpRequestAutoCleanup::abortDisconnectedRun() const
 // HttpRequestWithTimeout - HTTP request with timeout support
 ////////////////////////////////////////////////////////////////////////////////
 HttpRequestWithTimeout::HttpRequestWithTimeout(const std::shared_ptr<HttpRequest> &message)
-	: HttpRequest(*message), m_timerResponseId(INVALID_TIMER_ID), m_httpRequestReplyFlag(false), m_id(0)
+	: HttpRequest(*message), m_timerResponseId(INVALID_TIMER_ID), m_httpRequestReplyFlag(false)
 {
 }
 
@@ -434,10 +434,6 @@ void HttpRequestWithTimeout::abandon()
 	cancelTimer(m_timerResponseId);
 	m_httpRequestReplyFlag.store(true);
 }
-
-void HttpRequestWithTimeout::id(int id) { m_id = id; }
-
-int HttpRequestWithTimeout::id() { return m_id.load(); }
 
 bool HttpRequestWithTimeout::reply(const std::string &requestUri, const std::string &uuid,
 								   const std::vector<std::uint8_t> &body, const std::map<std::string, std::string> &headers,
@@ -538,6 +534,29 @@ void HttpRequestOutputView::onConnectionClosed(const std::string &connectionId)
 void HttpRequestOutputView::init()
 {
 	const static char fname[] = "HttpRequestOutputView::init() ";
+
+	// `position` was never a supported query (stdout_position is); reject it
+	// instead of silently ignoring it and returning the wrong page.
+	if (m_query.count(HTTP_QUERY_KEY_position) != 0)
+		throw std::invalid_argument("unsupported query parameter <position>; use stdout_position");
+
+	// A non-numeric stdout_index would silently read as index 0 downstream; reject
+	// it so a client typo cannot fetch the current output instead of the asked page.
+	if (auto it = m_query.find(HTTP_QUERY_KEY_stdout_index); it != m_query.end())
+	{
+		std::size_t parsed = 0;
+		long long index = -1;
+		try
+		{
+			index = std::stoll(it->second, &parsed);
+		}
+		catch (const std::exception &)
+		{
+			parsed = 0;
+		}
+		if (index < 0 || parsed != it->second.size())
+			throw std::invalid_argument("stdout_index must be a non-negative integer");
+	}
 
 	auto app = m_app.lock();
 	if (!app)
@@ -664,10 +683,16 @@ bool HttpRequestOutputView::onTimerResponse()
 			HttpRequest::reply(web::http::status_codes::OK, output, headers);
 		}
 	}
+	catch (const NotFoundException &e)
+	{
+		// A bad stdout_index or process_uuid is the client's fault, not a broken view.
+		LOG_WAR << fname << "Output request <" << m_uuid << "> not found: " << e.what();
+		HttpRequest::reply(web::http::status_codes::NotFound, Utility::text2json(e.what()));
+	}
 	catch (const std::exception &e)
 	{
 		LOG_WAR << fname << "Failed to respond to output request <" << m_uuid << ">: " << e.what();
-		HttpRequest::reply(web::http::status_codes::ExpectationFailed);
+		HttpRequest::reply(web::http::status_codes::ExpectationFailed, Utility::text2json(e.what()));
 	}
 	return false;
 }
@@ -750,7 +775,7 @@ void TaskRequest::sendTask(std::shared_ptr<HttpRequestWithTimeout> &taskRequest)
 		std::lock_guard guard(m_mutex);
 		if (m_processKey.empty())
 			throw std::invalid_argument("No process running");
-		taskRequest->id(++m_taskId);
+		++m_taskId;
 
 		// If the server is already waiting for a task, claim it under the state lock.
 		if (m_fetchTask)

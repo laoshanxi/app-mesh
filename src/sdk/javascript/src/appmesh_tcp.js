@@ -371,7 +371,7 @@ const EVENT_URI = '/appmesh/event'
 /**
  * Synthetic event_type pushed to every registered callback when the demuxer
  * stops or the underlying transport disconnects. Lets long-running waits
- * (e.g. waitForAsyncRun) unblock instead of hanging forever.
+ * (e.g. waitForRun) unblock instead of hanging forever.
  */
 const EVENT_TYPE_DISCONNECTED = '__disconnected__'
 
@@ -392,8 +392,8 @@ class MessageDemuxer {
     this._pending = new Map()
     this._eventCallbacks = new Map()
     // Events that arrive between server-side subscription and the client
-    // registering its callback (e.g. atomic addApp(subscribe_events) on a fast
-    // app, whose output is pushed before addApp returns). Held per subId and
+    // registering its callback (e.g. atomic registerApp(subscribe_events) on a fast
+    // app, whose output is pushed before registerApp returns). Held per subId and
     // flushed on registerEventCallback so no events are lost.
     this._eventBuffers = new Map()
     this._running = false
@@ -549,7 +549,7 @@ class AppMeshClientTCP extends AppMeshClient {
    * (null=default CA, object=custom ca/cert/key, false=insecure).
    * @param {Array<string, number>|{host: string, port: number}} [tcpAddress=['127.0.0.1', 6062]] - TCP server address
    * @param {number} [restPort=6063] - REST port of the same daemon for the streaming side channel
-   * (followOutput / runTaskStream / streamRun) for local streams; also honored as a `restPort` key on the
+   * (followOutput / runTaskStream / runAppStream) for local streams; also honored as a `restPort` key on the
    * `{host, port}` address object
    * @param {number} [agentPort=6060] - Agent REST port on the same host for the streaming side channel when
    * `forwardingHost` is set (the engine listener does not stream through node forwarding, the agent relays it);
@@ -1156,7 +1156,7 @@ class AppMeshClientTCP extends AppMeshClient {
    * @param {function} [callback] - Event callback (required when subscribeEvents is set).
    * @returns {Promise<Object>} Registered app (includes subscription_id when subscribed).
    */
-  async addApp(name, appJson, subscribeEvents, callback) {
+  async registerApp(name, appJson, subscribeEvents, callback) {
     const options = {}
     if (subscribeEvents && subscribeEvents.length > 0) {
       await this._enableDemuxer()
@@ -1252,7 +1252,7 @@ class AppMeshClientTCP extends AppMeshClient {
    * @throws {TransportDisconnectedError} If the transport disconnected while waiting, or the daemon delivered
    * an unparseable exit code.
    */
-  async waitForAsyncRun(run, stdoutHandler, timeout = 0) {
+  async waitForRun(run, stdoutHandler, timeout = 0) {
     if (!run || !run.appName) return null
 
     let exitCode = null

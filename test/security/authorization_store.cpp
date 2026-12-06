@@ -276,6 +276,41 @@ TEST_CASE("API keys are never issued for the system principal", "[security][auth
 // packaged runner role or the workflow-admin permission; pin that both resolve
 // through the same store lookups the gate performs (principal roles + flattened
 // permissions) and that they stay distinct.
+TEST_CASE("app-view-all resolves as a superset of app-view", "[security][authorization]")
+{
+	ConfigGuard guard;
+	AuthorizationStore store;
+	const auto viewerId = Principal::stableId(ISSUER, "subject-plain-viewer");
+	const auto monitorId = Principal::stableId(ISSUER, "subject-cluster-monitor");
+
+	Json::Value root;
+	root["Authorization"]["roles"]["appmesh-admin"] = Json::Value(Json::arrayValue);
+	root["Authorization"]["roles"]["plain-viewer"] = Json::Value(Json::arrayValue);
+	root["Authorization"]["roles"]["plain-viewer"].append("app-view");
+	root["Authorization"]["roles"]["cluster-monitor"] = Json::Value(Json::arrayValue);
+	root["Authorization"]["roles"]["cluster-monitor"].append("app-view-all");
+	for (const auto &binding : std::vector<std::pair<const char *, const char *>>{{"subject-plain-viewer", "plain-viewer"},
+																				   {"subject-cluster-monitor", "cluster-monitor"}})
+	{
+		Json::Value principal;
+		principal["kind"] = "user";
+		principal["issuer"] = ISSUER;
+		principal["subject"] = binding.first;
+		principal["roles"] = Json::Value(Json::arrayValue);
+		principal["roles"].append(binding.second);
+		root["Authorization"]["principals"][Principal::stableId(ISSUER, binding.first)] = principal;
+	}
+	REQUIRE(store.applyReplicatedPolicy(root));
+
+	REQUIRE(store.permissions(viewerId).count("app-view") == 1);
+	REQUIRE(store.permissions(viewerId).count("app-view-all") == 0);
+	// The cluster-wide grant keeps the owner-filtered list route available.
+	REQUIRE(store.permissions(monitorId).count("app-view") == 1);
+	REQUIRE(store.permissions(monitorId).count("app-view-all") == 1);
+
+	REQUIRE(store.applyReplicatedPolicy(policyRoot(Principal::stableId(ISSUER, SUBJECT))));
+}
+
 TEST_CASE("workflow gate roles resolve through the policy store", "[security][authorization]")
 {
 	ConfigGuard guard;

@@ -61,9 +61,9 @@ func (AppmeshGrafanaJSON) GrafanaQueryTable(ctx context.Context, target string,
 		appEnabled = append(appEnabled, optNumberFlag(meshApp.Enabled != nil && *meshApp.Enabled))
 		appHealth = append(appHealth, optNumber(meshApp.Health))
 		appPid = append(appPid, optNumber(meshApp.Pid))
-		appMemory = append(appMemory, optNumber(meshApp.Memory))
-		appCpu = append(appCpu, optNumber(meshApp.CPU))
-		appReturn = append(appReturn, optNumber(meshApp.ReturnCode))
+		appMemory = append(appMemory, optNumber(meshApp.MemoryUsage))
+		appCpu = append(appCpu, optNumber(meshApp.CpuUsage))
+		appReturn = append(appReturn, optNumber(meshApp.ExitCode))
 		appCmd = append(appCmd, optString(meshApp.Command))
 	}
 	return []TableColumn{

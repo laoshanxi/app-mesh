@@ -595,6 +595,11 @@ namespace
 	}
 } // namespace
 
+std::string Utility::filePathNotAllowedMessage(const std::string &allowedBaseDir)
+{
+	return "File path is not allowed; the allowed base directory is <" + allowedBaseDir + ">";
+}
+
 bool Utility::validateFilePath(const std::string &filePath, const std::string &allowedBaseDir)
 {
 	// Reject null bytes

@@ -48,7 +48,7 @@ mod tcp {
     }
 
     // -----------------------------------------------------------------------
-    // 2. Synchronous run: run_app_sync with echo
+    // 2. Synchronous run: run_app with echo
     // -----------------------------------------------------------------------
 
     #[tokio::test]
@@ -58,14 +58,14 @@ mod tcp {
 
         let app = Application::builder("_tcp_sync_run_").command("echo tcp-hello").shell(true).build();
 
-        let (exit_code, output) = client.run_app_sync(&app, 30, 60).await.expect("TCP run_app_sync failed");
+        let (exit_code, output) = client.run_app(&app, 30, 60).await.expect("TCP run_app failed");
 
         assert_eq!(exit_code, Some(0), "echo should exit 0 over TCP");
         assert!(output.contains("tcp-hello"), "output should contain 'tcp-hello', got: {}", output);
     }
 
     // -----------------------------------------------------------------------
-    // 3. Labels: add_label, list_labels, delete_label
+    // 3. Labels: update_label, list_labels, delete_label
     // -----------------------------------------------------------------------
 
     #[tokio::test]
@@ -75,7 +75,7 @@ mod tcp {
         let label_key = unique_name("tcp-label");
 
         // Add a label.
-        client.add_label(&label_key, "tcp-value").await.expect("TCP add_label failed");
+        client.update_label(&label_key, "tcp-value").await.expect("TCP update_label failed");
 
         // Read it back.
         let labels: serde_json::Value = client.list_labels().await.expect("TCP list_labels failed");
@@ -163,7 +163,7 @@ mod wss {
     }
 
     // -----------------------------------------------------------------------
-    // 2. Synchronous run: run_app_sync with echo
+    // 2. Synchronous run: run_app with echo
     // -----------------------------------------------------------------------
 
     #[tokio::test]
@@ -173,14 +173,14 @@ mod wss {
 
         let app = Application::builder("_wss_sync_run_").command("echo wss-hello").shell(true).build();
 
-        let (exit_code, output) = client.run_app_sync(&app, 30, 60).await.expect("WSS run_app_sync failed");
+        let (exit_code, output) = client.run_app(&app, 30, 60).await.expect("WSS run_app failed");
 
         assert_eq!(exit_code, Some(0), "echo should exit 0 over WSS");
         assert!(output.contains("wss-hello"), "output should contain 'wss-hello', got: {}", output);
     }
 
     // -----------------------------------------------------------------------
-    // 3. App management: add_app, disable_app, enable_app, delete_app
+    // 3. App management: register_app, disable_app, enable_app, delete_app
     // -----------------------------------------------------------------------
 
     #[tokio::test]
@@ -192,7 +192,7 @@ mod wss {
         // Create a persistent app.
         let app = Application::builder(&app_name).command("sleep 300").shell(true).build();
 
-        let created = client.add_app(&app, None).await.expect("WSS add_app failed");
+        let created = client.register_app(&app, None).await.expect("WSS register_app failed");
         assert_eq!(created.name.as_deref(), Some(app_name.as_str()), "created app name should match");
 
         // Disable it.

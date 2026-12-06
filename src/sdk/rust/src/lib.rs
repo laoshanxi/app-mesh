@@ -23,14 +23,14 @@ mod worker_wss;
 mod wss_transport;
 
 pub use client_builder::*;
-pub use client_http::{AppMeshClient, RunStream, SseEnd, SseStream};
+pub use client_http::{AppMeshClient, RunStream, StreamEnd, SseStream};
 pub use client_tcp::AppMeshClientTCP;
 pub use client_wss::AppMeshClientWSS;
 pub use error::{AppMeshError, TransportError};
 pub use request_signature::RequestSigner;
 pub use models::{
-    print_output_handler, AppEvent, AppOutput, AppRun, Application, ApplicationBuilder, Behavior, DailyLimitation,
-    ExitAction, OutputFn, OutputHandler, Permission, ResourceLimitation, SubscriptionResult,
+    print_output_handler, AppEvent, AppOutput, AppRun, Application, ApplicationBuilder, Behavior, DailyWindow,
+    ExitAction, OutputFn, OutputHandler, Permission, ResourceLimits, SubscriptionResult,
 };
 pub use oauth::{
     AuthorizationRequest, DeviceAuthorization, DevicePoll, OAuthClient, OAuthConfig, OidcMetadata,

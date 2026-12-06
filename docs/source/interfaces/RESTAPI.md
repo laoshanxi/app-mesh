@@ -59,9 +59,10 @@ the override. See [Application sandbox](../engine/Sandbox.md).
 ### Application field notes
 
 - `permission` — share bits `<other><group>` (1 deny, 2 read, 3 write; `0` = everyone full access). When the field is omitted the application is registered **owner-only** (`11`); pass `0` explicitly to open it to every principal.
-- `stdout_backup_count` — output files kept per application across restarts (default `0`: each start replaces the previous run's output). Ignored (with a warning) for Docker applications: their output is fetched from the container, not rotated files.
+- `stdout_backup_count` — output files kept per application across restarts (default `0`: each start replaces the previous run's output). An application that starts again after an exit — `restart`, `keepalive`, or a recurring schedule — keeps at least one earlier output. Ignored (with a warning) for Docker applications: their output is fetched from the container, not rotated files.
 - `daily_limitation.daily_start` / `daily_end` — seconds since UTC midnight (integers).
 - `sandbox_mode` / `sandbox_workdir` — read-only runtime fields of native applications: the file system sandbox of the current or next run (`off`, `write`, `strict`) and its private workspace. A definition that sets `working_dir` is rejected with `400` while the sandbox mode of its owner is not `off`.
+- Run metrics echoed by `GET` (`memory` bytes, `cpu`, `pid`, `starts`, `return_code`, …) are read-only: they are accepted on `PUT` and ignored, never stored as limits. Limits go through `resource_limit` fields (`memory_mb`, `cpu_shares`, …).
 - An application whose `end_time` is in the past, or whose `interval` is not a positive duration, is rejected with `400`.
 
 Applications use `owner_principal_id`; REST input cannot create
@@ -163,9 +164,9 @@ retention, and client-disconnect cleanup — are specified in
 
 ### File transfer notes
 
-- `X-File-Path` must be absolute; `X-File-Mode` is the **decimal** file mode (for example `493` for `0755`), matching the `st_mode` convention used by the SDKs. A value outside `0..511` (for example the octal digits `"755"`) is ignored on every transport — the file keeps its default mode; it is never masked.
+- `X-File-Path` must be absolute; `X-File-Mode` is the **decimal** file mode (for example `493` for `0755`), matching the `st_mode` convention used by the SDKs. An upload carrying a value outside `0..511` (for example the octal digits `"755"`) is rejected with `400` before any byte lands; the SDKs always send the masked `st_mode` bits, so they never trip this.
 - Uploads never overwrite by default: an existing destination returns `409`. Send `X-File-Overwrite: true` to replace it (the new content is published atomically).
-- `DELETE /appmesh/files` removes one regular file named by `X-File-Path` under its own `file-delete` permission (independent of `file-upload`); a missing file returns `404`, a directory or anything else is refused.
+- `DELETE /appmesh/files` removes one regular file named by `X-File-Path` under its own `file-delete` permission (independent of `file-upload`); a missing file or a directory answers `404` ("file not found").
 - The daemon's own installation tree (the directory that holds `bin/`, `ssl/`, `config/`, `script/` and `work/`, for example `/opt/appmesh`) is refused on both directions regardless of `REST.FileAllowedBaseDir`; symbolic links into it are resolved before the check. The `work/share` and `work/workspaces` subtrees inside it are the only exchangeable exception.
 - An unset `REST.FileAllowedBaseDir` (the packaged default) jails transfers to the daemon's work directory tree (`BaseConfig.WorkingDirectory`, `/opt/appmesh/work` by default). Combined with the installation-tree exclusion above, the exchangeable default is the `work/share` and `work/workspaces` area. Set the option to an absolute path to allow transfers in another tree; every absolute path outside the jail is refused for download, upload, and delete.
 - Pseudo filesystems (`/proc`, `/sys`, `/dev`) are refused on every transfer: their files stat as regular size-0 files and would otherwise download as empty `200` bodies.

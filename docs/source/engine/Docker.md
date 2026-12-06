@@ -43,7 +43,7 @@ app.name = "myweb"
 app.docker_image = "nginx:1.27"
 app.command = "nginx -g 'daemon off;'"
 app.docker_ports = ["8080:80"]
-client.add_app(app)
+client.register_app(app)
 ```
 
 Rust SDK:
@@ -54,7 +54,7 @@ let app = AppMeshClient::builder("myweb")
     .command("nginx -g 'daemon off;'")
     .docker_ports(vec!["8080:80".into()])
     .build();
-client.add_app(app).await?;
+client.register_app(app).await?;
 ```
 
 ## Container wiring fields

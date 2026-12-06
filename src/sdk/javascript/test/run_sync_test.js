@@ -1,5 +1,5 @@
 /**
- * Daemon-free tests for runAppSync output paging.
+ * Daemon-free tests for runApp output paging.
  *
  * A sync-run reply carries at most one page of output. When the reply fills a page the
  * daemon names the run instance (X-App-Name) and flags it (X-Output-Truncated); the
@@ -132,7 +132,7 @@ function makeScriptedTcpClient (script) {
   return { client, log }
 }
 
-console.log('=== runAppSync output paging (no daemon) ===\n')
+console.log('=== runApp output paging (no daemon) ===\n')
 
 const transports = [
   ['HTTP', makeHttpScriptedClient],
@@ -148,7 +148,7 @@ for (const [label, make] of transports) {
   await assert(`${label}: untruncated output is returned unchanged and the run is not touched`, async () => {
     const { client, log } = make(plain)
     const calls = []
-    const exitCode = await client.runAppSync({ command: 'echo hello world', shell: true }, (out, pos) => calls.push([out, pos]), 10, 20)
+    const exitCode = await client.runApp({ command: 'echo hello world', shell: true }, (out, pos) => calls.push([out, pos]), 10, 20)
     if (exitCode !== 3) throw new Error(`expected exit code 3, got ${exitCode}`)
     if (calls.length !== 1 || calls[0][0] !== 'hello world' || calls[0][1] !== 0) {
       throw new Error(`expected one handler call with the body, got ${JSON.stringify(calls)}`)
@@ -161,7 +161,7 @@ for (const [label, make] of transports) {
 
   await assert(`${label}: untruncated output with no stdout handler still resolves the exit code`, async () => {
     const { client } = make(plain)
-    const exitCode = await client.runAppSync({ command: 'echo hello world', shell: true }, null, 10, 20)
+    const exitCode = await client.runApp({ command: 'echo hello world', shell: true }, null, 10, 20)
     if (exitCode !== 3) throw new Error(`expected exit code 3, got ${exitCode}`)
   })
 
@@ -176,7 +176,7 @@ for (const [label, make] of transports) {
     const calls = []
     let thrown = null
     try {
-      await client.runAppSync({ command: 'x', shell: true }, (out) => calls.push(out), 10, 20, 10)
+      await client.runApp({ command: 'x', shell: true }, (out) => calls.push(out), 10, 20, 10)
     } catch (error) {
       thrown = error
     }
@@ -196,7 +196,7 @@ for (const [label, make] of transports) {
   await assert(`${label}: untruncated single-page output equal to maxOutputBytes succeeds`, async () => {
     const { client } = make(utf8SinglePage)
     const calls = []
-    const exitCode = await client.runAppSync({ command: 'x', shell: true }, (out) => calls.push(out), 10, 20, 12)
+    const exitCode = await client.runApp({ command: 'x', shell: true }, (out) => calls.push(out), 10, 20, 12)
     if (exitCode !== 0) throw new Error(`expected exit code 0, got ${exitCode}`)
     if (calls.length !== 1 || calls[0] !== '中中中中') {
       throw new Error(`expected decoded output, got ${JSON.stringify(calls)}`)
@@ -216,7 +216,7 @@ for (const [label, make] of transports) {
   await assert(`${label}: multi-page output is joined as bytes, offsets advance by bytes, run deleted`, async () => {
     const { client, log } = make(multi)
     const calls = []
-    const exitCode = await client.runAppSync({ command: 'x', shell: true }, (out, pos) => calls.push([out, pos]), 10, 20)
+    const exitCode = await client.runApp({ command: 'x', shell: true }, (out, pos) => calls.push([out, pos]), 10, 20)
     if (exitCode !== 0) throw new Error(`expected exit code 0, got ${exitCode}`)
     if (calls.length !== 1 || calls[0][1] !== 0) throw new Error(`expected a single handler call at position 0, got ${JSON.stringify(calls)}`)
     const out = calls[0][0]
@@ -246,7 +246,7 @@ for (const [label, make] of transports) {
   await assert(`${label}: exactly one page reads an empty second page and still deletes the run`, async () => {
     const { client, log } = make(exact)
     const calls = []
-    const exitCode = await client.runAppSync({ command: 'x', shell: true }, (out) => calls.push(out), 10, 20)
+    const exitCode = await client.runApp({ command: 'x', shell: true }, (out) => calls.push(out), 10, 20)
     if (exitCode !== 7) throw new Error(`expected exit code 7, got ${exitCode}`)
     if (calls.length !== 1 || calls[0].length !== PAGE) throw new Error(`expected one handler call with one page, got ${calls.length} calls`)
     if (log.filter(e => e.method === 'GET').length !== 1) throw new Error('expected exactly one output request')
@@ -266,7 +266,7 @@ for (const [label, make] of transports) {
     const calls = []
     let thrown = null
     try {
-      await client.runAppSync({ command: 'x', shell: true }, (out) => calls.push(out), 10, 20, PAGE + 1024)
+      await client.runApp({ command: 'x', shell: true }, (out) => calls.push(out), 10, 20, PAGE + 1024)
     } catch (error) {
       thrown = error
     }
@@ -295,7 +295,7 @@ for (const [label, make] of transports) {
     const { client, log } = make(ceilingBelowFirstPage)
     let thrown = null
     try {
-      await client.runAppSync({ command: 'x', shell: true }, null, 10, 20, 1024)
+      await client.runApp({ command: 'x', shell: true }, null, 10, 20, 1024)
     } catch (error) {
       thrown = error
     }
@@ -315,7 +315,7 @@ for (const [label, make] of transports) {
     const { client, log } = make(overOnLastPage)
     let thrown = null
     try {
-      await client.runAppSync({ command: 'x', shell: true }, null, 10, 20, PAGE + 1024)
+      await client.runApp({ command: 'x', shell: true }, null, 10, 20, PAGE + 1024)
     } catch (error) {
       thrown = error
     }
@@ -339,7 +339,7 @@ for (const [label, make] of transports) {
     console.warn = (...args) => warnings.push(args.join(' '))
     let exitCode
     try {
-      exitCode = await client.runAppSync({ command: 'x', shell: true }, null, 10, 20)
+      exitCode = await client.runApp({ command: 'x', shell: true }, null, 10, 20)
     } finally {
       console.warn = originalWarn
     }
@@ -359,7 +359,7 @@ for (const [label, make] of transports) {
   await assert(`${label}: paged output is decoded in the charset of the first reply`, async () => {
     const { client } = make(latin)
     const calls = []
-    await client.runAppSync({ command: 'x', shell: true }, (out) => calls.push(out), 10, 20)
+    await client.runApp({ command: 'x', shell: true }, (out) => calls.push(out), 10, 20)
     if (calls.length !== 1 || calls[0] !== 'café finé') throw new Error(`expected 'café finé', got ${JSON.stringify(calls)}`)
   })
 }
@@ -376,7 +376,7 @@ const wire = await startMockServer({
 })
 const wireClient = new AppMeshClient(`http://127.0.0.1:${wire.server.address().port}`)
 const wireCalls = []
-const wireExit = await wireClient.runAppSync({ command: 'x', shell: true }, (out) => wireCalls.push(out), 10, 20)
+const wireExit = await wireClient.runApp({ command: 'x', shell: true }, (out) => wireCalls.push(out), 10, 20)
 await assert('HTTP wire: paged run is joined, offset passed on the query and the run deleted', async () => {
   if (wireExit !== 0) throw new Error(`expected exit code 0, got ${wireExit}`)
   if (wireCalls.length !== 1 || !wireCalls[0].endsWith('a中 done')) throw new Error(`unexpected output tail ${JSON.stringify(wireCalls[0]?.slice(-8))}`)

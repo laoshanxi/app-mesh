@@ -1,7 +1,7 @@
 // subscribe_live.rs
 //
 // Live-daemon tests for the sub/pub fixes (file-transfer guard, atomic
-// add_app callback flush, subscribe-based wait streaming, 401 refresh-retry).
+// register_app callback flush, subscribe-based wait streaming, 401 refresh-retry).
 // Gated like tests/client_test.rs: run with
 //   APPMESH_BEARER_TOKEN=<dex-token> cargo test --test subscribe_live -- --ignored
 
@@ -42,14 +42,14 @@ async fn test_live_tcp_wait_streams_stdout() {
         shell: Some(true),
         ..Default::default()
     };
-    let run = client.run_app_async(&app, 10, 0).await.expect("run async");
+    let run = client.run_app_nowait(&app, 10, 0).await.expect("run async");
 
     let collected: Arc<Mutex<String>> = Arc::new(Mutex::new(String::new()));
     let sink = collected.clone();
     let handler = Some(Arc::new(move |data: &str, _pos: i64| {
         sink.lock().unwrap().push_str(data);
     }) as appmesh::OutputFn);
-    let code = client.wait_for_async_run(&run, handler, 20).await.expect("wait must not fail");
+    let code = client.wait_for_run(&run, handler, 20).await.expect("wait must not fail");
     assert_eq!(code, Some(0), "echo must exit 0");
     let out = collected.lock().unwrap().clone();
     assert!(out.contains("live-rust-line-1"), "stdout not streamed: {}", out);
@@ -85,7 +85,7 @@ async fn test_live_tcp_atomic_add_delivers_events() {
     };
 
     let added =
-        client.add_app_with_callback(&app, Some(&["START", "EXIT"]), Some(cb)).await.expect("atomic add with events");
+        client.register_app_with_callback(&app, Some(&["START", "EXIT"]), Some(cb)).await.expect("atomic add with events");
     assert!(added.subscription_id.is_some(), "atomic add must return a subscription_id");
 
     client.enable_app(&name).await.expect("enable app");
@@ -143,14 +143,14 @@ async fn test_live_wss_wait_streams_stdout() {
         shell: Some(true),
         ..Default::default()
     };
-    let run = client.run_app_async(&app, 10, 0).await.expect("run async");
+    let run = client.run_app_nowait(&app, 10, 0).await.expect("run async");
 
     let collected: Arc<Mutex<String>> = Arc::new(Mutex::new(String::new()));
     let sink = collected.clone();
     let handler = Some(Arc::new(move |data: &str, _pos: i64| {
         sink.lock().unwrap().push_str(data);
     }) as appmesh::OutputFn);
-    let code = client.wait_for_async_run(&run, handler, 20).await.expect("wait");
+    let code = client.wait_for_run(&run, handler, 20).await.expect("wait");
     assert_eq!(code, Some(0));
     assert!(collected.lock().unwrap().contains("wss-rust-line"), "stdout not streamed");
 }

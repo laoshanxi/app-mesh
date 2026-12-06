@@ -40,10 +40,11 @@ namespace
 		return tokens.empty() ? std::string() : tokens.front().token;
 	}
 
-	/// Vault-sourced token: read fresh on every pull, so a rotation done in
-	/// Vault propagates within one pull cycle (no restart, no materialized
-	/// copy). A missing KV entry returns an empty token and fails the pull
-	/// closed; a Vault outage throws and the pull retries next cycle.
+	/// Vault-sourced token: one KV read per cache miss (TTL or rejected pull),
+	/// so a rotation done in Vault propagates without a restart while an idle
+	/// cluster keeps the Vault audit log quiet. A missing KV entry returns an
+	/// empty token and fails the pull closed; a Vault outage throws and the
+	/// pull retries next cycle.
 	std::string readVaultToken(const std::string &label)
 	{
 		VaultClient::Config config;
@@ -202,7 +203,26 @@ void AuthReplicator::pullOnce()
 						   " letters, digits, '.', '_' or '-'";
 				return;
 			}
-			token = readVaultToken(label);
+			// Cached: the owner re-verifies every pull, so the TTL only bounds
+			// rotation pickup; a rejected pull re-reads via the stale flag.
+			constexpr auto TOKEN_TTL = std::chrono::minutes(15);
+			const auto now = std::chrono::steady_clock::now();
+			if (m_vaultTokenStale || m_vaultToken.empty() || now - m_vaultTokenAt >= TOKEN_TTL)
+			{
+				try
+				{
+					m_vaultToken = readVaultToken(label);
+					m_vaultTokenAt = now;
+					m_vaultTokenStale = false;
+				}
+				catch (const std::exception &e)
+				{
+					if (m_vaultToken.empty())
+						throw;
+					LOG_WAR << fname << "replication token refresh failed, keeping the cached token: " << e.what();
+				}
+			}
+			token = m_vaultToken;
 		}
 		else
 			token = readTokenFile(m_tokenFile);
@@ -234,6 +254,11 @@ void AuthReplicator::pullOnce()
 		if (response->statusCode != web::http::status_codes::OK)
 		{
 			LOG_WAR << fname << "replication pull failed: HTTP <" << response->statusCode << ">";
+			// A rejection usually means the token was rotated or revoked in
+			// Vault: re-read it on the next pull instead of waiting out the TTL.
+			if (response->statusCode == web::http::status_codes::Unauthorized ||
+				response->statusCode == web::http::status_codes::Forbidden)
+				m_vaultTokenStale = true;
 			return;
 		}
 		std::string parseError;

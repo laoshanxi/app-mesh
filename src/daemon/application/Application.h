@@ -58,13 +58,15 @@ public:
 	int getOwnerPermission() const;
 	/// Sandbox of the next start of this application (Off for containers and system applications).
 	SandboxMode effectiveSandboxMode() const;
-	STATUS getStatus() const;
 	bool isPersistAble() const;
 	bool isManaged() const;
 	bool isOneShot() const;
 	/// Base application name this on-demand run instance was spawned from
 	/// (empty for unnamed/new-app runs); the engine-injected run_base marker.
 	const std::string &runBaseApp() const { return m_runBaseApp; }
+	/// App-event fan-out name: a run instance reports its process events under
+	/// the base app, where app_event subscribers (workflow triggers) registered.
+	const std::string &eventAppName() const { return m_runBaseApp.empty() ? m_name : m_runBaseApp; }
 	/// True for cron and interval schedules (point-in-time runs).
 	bool isRecurring() const;
 	// stop_grace_period in seconds; 0 when unset. Container backends apply
@@ -86,8 +88,6 @@ public:
 	bool isSystemProtected() const;
 	int startupPhase() const;
 	const std::vector<std::string> &dependsOn() const;
-	// Dependency names not yet satisfied at the last scheduler pass (runtime info).
-	const std::vector<std::string> waitingFor() const;
 	void health(bool health);
 	void setUnPersistable();
 
@@ -106,7 +106,6 @@ public:
 	static void removePrincipalWorkspaces(const std::string &principalId);
 
 	virtual void dump();
-	virtual std::string getYamlPath();
 
 	// Managed lifecycle
 	bool available(const std::chrono::system_clock::time_point &now = std::chrono::system_clock::now());
@@ -140,7 +139,6 @@ public:
 	// Interactive stdin (apps registered with "stdin": "pipe"): injects bytes
 	// into the running process; `closePipe` sends EOF. Returns bytes written.
 	long writeStdin(const std::vector<std::uint8_t> &data, bool closePipe, const std::string &processUuid = "");
-	bool isStdinPipe() const { return m_stdinPipe; }
 
 	// Current process identity and managed process proof
 	bool isCurrentProcessUuid(const std::string &processUuid);
@@ -160,12 +158,14 @@ public:
 	// Prometheus metrics
 	void initMetrics();
 	void initMetrics(std::shared_ptr<Application> fromApp);
-	void syncStateMetrics();
 	void clearMetrics();
 
 private:
 	friend class AppProcess;
 	friend class HttpRequestOutputView;
+
+	STATUS getStatus() const;
+	std::string getYamlPath();
 
 	/// Delete this application's YAML only when the file still carries its exact name.
 	void removeOwnedYamlFile(const std::string &path);
@@ -180,6 +180,8 @@ private:
 	bool unmetDependencies(std::vector<std::string> &unmet) const;
 	// Recomputes the gate, updates the waiting_for snapshot, logs transitions.
 	bool refreshDependencyGate();
+	// Dependency names not yet satisfied at the last scheduler pass (runtime info).
+	const std::vector<std::string> waitingFor() const;
 	void stopUnavailableRun(const std::chrono::system_clock::time_point &now);
 	bool stopCurrentRun();
 	bool onTimerRemoval();
@@ -267,6 +269,8 @@ private:
 	// run_base marker: non-empty only for run instances copied from an existing
 	// app (RestHandler::parseAndRegRunApp); never client-writable.
 	std::string m_runBaseApp;
+	// Deadline of the armed removal hold; scheduleRemoval never shortens it.
+	std::chrono::steady_clock::time_point m_removeDeadline{};
 	std::string m_ownerPrincipalId;
 	std::string m_executionUser;
 	int m_startupPhase;
@@ -357,5 +361,6 @@ private:
 		unsigned long long starts = 0;
 	};
 	std::shared_ptr<MetricsState> m_metrics;
+	void syncStateMetrics();
 	static void resetMetricHandles(MetricsState &metrics);
 };

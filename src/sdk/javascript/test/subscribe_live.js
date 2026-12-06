@@ -42,13 +42,13 @@ console.log('Subscribe Live Tests')
 console.log('='.repeat(50))
 
 // Subscribe-based wait streams STDOUT and returns the exit code over TCP.
-await assertLive('live TCP wait_for_async_run streams stdout', async () => {
+await assertLive('live TCP wait_for_run streams stdout', async () => {
   const client = liveTCP()
   try {
-    const run = await client.runAppAsync(
+    const run = await client.runAppNowait(
       { name: unique('live-js-wait'), command: 'echo live-js-line-1; echo live-js-line-2', shell: true }, 10, 0)
     let out = ''
-    const code = await client.waitForAsyncRun(run, (data) => { out += data }, 20)
+    const code = await client.waitForRun(run, (data) => { out += data }, 20)
     if (code !== 0) throw new Error(`expected exit 0, got ${code}`)
     if (!out.includes('live-js-line-1') || !out.includes('live-js-line-2')) {
       throw new Error(`stdout not streamed: ${out}`)

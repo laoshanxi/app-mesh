@@ -88,17 +88,17 @@ AppMeshClient client = new AppMeshClient.Builder()
 client.setBearerToken(System.getenv("APPMESH_BEARER_TOKEN"));
 
 JSONObject app = new JSONObject().put("command", "echo hello from App Mesh");
-Pair<Integer, String> result = client.runAppSync(app, 60);
+Pair<Integer, String> result = client.runApp(app, 60);
 System.out.println(result.getValue());
 ```
 
-`runAppSync(app, maxTime, lifecycle)` adds the lifecycle in seconds (0 = server default). The daemon answers a sync run one 5 MiB output page at a time; the client reads the following pages itself, so the returned stdout is complete whatever its size. HTTP, TCP and WebSocket clients behave the same.
+`runApp(app, maxTime, lifecycle)` adds the lifecycle in seconds (0 = server default). The daemon answers a sync run one 5 MiB output page at a time; the client reads the following pages itself, so the returned stdout is complete whatever its size. HTTP, TCP and WebSocket clients behave the same.
 
-`runAppSync(app, maxTime, lifecycle, maxOutputBytes)` caps the returned output. When the output is larger, the call throws an `IOException` that names the run instance instead of returning a truncated result, and that instance stays readable on the server for 600 seconds.
+`runApp(app, maxTime, lifecycle, maxOutputBytes)` caps the returned output. When the output is larger, the call throws an `IOException` that names the run instance instead of returning a truncated result, and that instance stays readable on the server for 600 seconds.
 
 ```java
 try {
-    Pair<Integer, String> result = client.runAppSync(app, 60, 0, 16L * 1024 * 1024);
+    Pair<Integer, String> result = client.runApp(app, 60, 0, 16L * 1024 * 1024);
 } catch (java.io.IOException e) {
     // output larger than 16 MiB: the remaining output is still on the named run instance
 }

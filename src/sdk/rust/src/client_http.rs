@@ -772,8 +772,8 @@ impl AppMeshClient {
         Ok(())
     }
 
-    /// Returns the permissions granted to a principal.
-    pub async fn get_principal_permissions(&self) -> Result<Vec<String>> {
+    /// Returns the effective permissions for the current verified principal.
+    pub async fn get_effective_permissions(&self) -> Result<Vec<String>> {
         let resp = self.send(Method::GET, "/appmesh/principals/self/permissions", None, None, None, true).await?;
         json_string_array(&resp.json()?)
     }
@@ -885,13 +885,14 @@ impl AppMeshClient {
     /// Get incremental stdout/stderr for a running or completed process.
     ///
     /// `output_position` is the next cursor to read from, and `exit_code` is populated once the
-    /// process has already finished. `timeout` controls server-side long polling.
+    /// process has already finished. `timeout` controls server-side long polling. `max_size` is
+    /// the max read buffer size in bytes (wire query `stdout_maxsize`).
     pub async fn get_app_output(
         &self,
         name: &str,
         stdout_position: i64,
         stdout_index: i32,
-        stdout_maxsize: i32,
+        max_size: i32,
         process_uuid: Option<&str>,
         timeout: Option<i32>,
     ) -> Result<AppOutput> {
@@ -902,8 +903,8 @@ impl AppMeshClient {
         if stdout_position > 0 {
             query.insert(HTTP_QUERY_KEY_STDOUT_POSITION.into(), stdout_position.to_string());
         }
-        if stdout_maxsize > 0 {
-            query.insert(HTTP_QUERY_KEY_STDOUT_MAXSIZE.into(), stdout_maxsize.to_string());
+        if max_size > 0 {
+            query.insert(HTTP_QUERY_KEY_STDOUT_MAXSIZE.into(), max_size.to_string());
         }
         if let Some(uuid) = process_uuid {
             query.insert(HTTP_QUERY_KEY_PROCESS_UUID.into(), uuid.to_string());
@@ -946,21 +947,21 @@ impl AppMeshClient {
     /// Requires TCP or WebSocket transport.
     ///
     /// Events pushed before the response returns are buffered by the demuxer per
-    /// subscription ID; use [`Self::add_app_with_callback`] to register an event
+    /// subscription ID; use [`Self::register_app_with_callback`] to register an event
     /// callback and receive them.
-    pub async fn add_app(&self, app: &Application, subscribe_events: Option<&[&str]>) -> Result<Application> {
-        self.add_app_with_callback(app, subscribe_events, None).await
+    pub async fn register_app(&self, app: &Application, subscribe_events: Option<&[&str]>) -> Result<Application> {
+        self.register_app_with_callback(app, subscribe_events, None).await
     }
 
     /// Add or update an application, subscribing to events atomically and wiring a
-    /// local event callback (matching the Python SDK's `add_app(callback=...)`).
+    /// local event callback (matching the Python SDK's `register_app(callback=...)`).
     ///
     /// The daemon creates the subscription before starting the app, so events (e.g.
     /// START on a fast app) can be pushed before the add-app response returns; the
     /// demuxer buffers them per subscription ID and this method registers `callback`
     /// for the returned `Application.subscription_id`, flushing the buffer so no
     /// events are lost. Requires TCP or WebSocket transport.
-    pub async fn add_app_with_callback(
+    pub async fn register_app_with_callback(
         &self,
         app: &Application,
         subscribe_events: Option<&[&str]>,
@@ -1006,7 +1007,7 @@ impl AppMeshClient {
     }
 
     /// Add or update an application from raw JSON (advanced).
-    pub async fn add_app_raw(&self, app: Value) -> Result<Application> {
+    pub async fn register_app_raw(&self, app: Value) -> Result<Application> {
         let name =
             app[JSON_KEY_APP_NAME].as_str().ok_or_else(|| AppMeshError::ConfigurationError("App name required".into()))?;
         let body_bytes = serde_json::to_vec(&app)?;
@@ -1141,8 +1142,8 @@ impl AppMeshClient {
     ///
     /// Output longer than one page ([`SYNC_RUN_OUTPUT_PAGE_BYTES`]) is paged in from the
     /// run's output endpoint, so the result is complete.
-    pub async fn run_app_sync(&self, app: &Application, max_time: i32, lifecycle: i32) -> Result<(Option<i32>, String)> {
-        self.run_app_sync_with_max_output(app, max_time, lifecycle, None).await
+    pub async fn run_app(&self, app: &Application, max_time: i32, lifecycle: i32) -> Result<(Option<i32>, String)> {
+        self.run_app_with_max_output(app, max_time, lifecycle, None).await
     }
 
     /// Run an application synchronously with an optional ceiling on the returned output.
@@ -1151,7 +1152,7 @@ impl AppMeshClient {
     /// fine) returns [`AppMeshError::OutputLimitExceeded`] and the run instance is kept.
     /// The collected bytes are decoded once (UTF-8, lossy), so a character split across
     /// pages survives.
-    pub async fn run_app_sync_with_max_output(
+    pub async fn run_app_with_max_output(
         &self,
         app: &Application,
         max_time: i32,
@@ -1285,7 +1286,7 @@ impl AppMeshClient {
     }
 
     /// Convenience: run a shell command synchronously with an output ceiling; see
-    /// [`Self::run_app_sync_with_max_output`].
+    /// [`Self::run_app_with_max_output`].
     pub async fn run_sync_with_max_output(
         &self,
         command: &str,
@@ -1294,14 +1295,14 @@ impl AppMeshClient {
         max_output_bytes: Option<u64>,
     ) -> Result<(Option<i32>, String)> {
         let app = Application { command: Some(command.to_string()), shell: Some(true), ..Default::default() };
-        self.run_app_sync_with_max_output(&app, max_time, lifecycle, max_output_bytes).await
+        self.run_app_with_max_output(&app, max_time, lifecycle, max_output_bytes).await
     }
 
     /// Run an application asynchronously and return an [`AppRun`] handle.
     ///
     /// The handle captures the current forwarding target so later polling can keep talking to the
     /// same cluster node.
-    pub async fn run_app_async(self: &Arc<Self>, app: &Application, max_time: i32, lifecycle: i32) -> Result<AppRun> {
+    pub async fn run_app_nowait(self: &Arc<Self>, app: &Application, max_time: i32, lifecycle: i32) -> Result<AppRun> {
         let query = hmap! {
             HTTP_QUERY_KEY_TIMEOUT => max_time,
             HTTP_QUERY_KEY_LIFECYCLE => lifecycle,
@@ -1339,14 +1340,14 @@ impl AppMeshClient {
     /// carries the server-assigned name.
     pub async fn run_async(self: &Arc<Self>, command: &str, max_time: i32, lifecycle: i32) -> Result<AppRun> {
         let app = Application { command: Some(command.to_string()), shell: Some(true), ..Default::default() };
-        self.run_app_async(&app, max_time, lifecycle).await
+        self.run_app_nowait(&app, max_time, lifecycle).await
     }
 
     /// Wait for an async run to complete, optionally invoking a callback with incremental stdout.
     /// Uses the subscribe-based wait on TCP/WSS; HTTP falls back to polling.
     ///
     /// While waiting, the client's forwarding target is temporarily set to the snapshot
-    /// captured by [`AppMeshClient::run_app_async`] (and restored afterwards), so polling
+    /// captured by [`AppMeshClient::run_app_nowait`] (and restored afterwards), so polling
     /// keeps talking to the cluster node that runs the process.
     ///
     /// Returns:
@@ -1356,7 +1357,7 @@ impl AppMeshClient {
     /// - `Err(AppMeshError::TransportDisconnected)` — TCP/WSS connection lost
     ///
     /// On success, this method makes a best-effort attempt to delete the temporary run app.
-    pub async fn wait_for_async_run(
+    pub async fn wait_for_run(
         &self,
         run: &AppRun,
         stdout_handler: OutputHandler,
@@ -1364,23 +1365,23 @@ impl AppMeshClient {
     ) -> Result<Option<i32>> {
         let original_forward_to = self.req.get_forward_to();
         self.req.set_forward_to(run.forward_to.clone());
-        let result = self.wait_for_async_run_inner(run, stdout_handler, timeout).await;
+        let result = self.wait_for_run_inner(run, stdout_handler, timeout).await;
         self.req.set_forward_to(original_forward_to);
         result
     }
 
-    async fn wait_for_async_run_inner(
+    async fn wait_for_run_inner(
         &self,
         run: &AppRun,
         stdout_handler: OutputHandler,
         timeout: i32,
     ) -> Result<Option<i32>> {
         if self.req.supports_demuxer() {
-            return crate::wait_subscribe::wait_for_async_run_subscribe(self, run, stdout_handler, timeout).await;
+            return crate::wait_subscribe::wait_for_run_subscribe(self, run, stdout_handler, timeout).await;
         }
 
         let mut last_output_position = 0i64;
-        let start_time = std::time::Instant::now();
+        let wait_started_at = std::time::Instant::now();
 
         loop {
             let app_out =
@@ -1412,7 +1413,7 @@ impl AppMeshClient {
                 return Err(AppMeshError::AppRemoved);
             }
             if app_out.status_code != StatusCode::OK.as_u16()
-                || (timeout > 0 && start_time.elapsed().as_secs() >= timeout as u64)
+                || (timeout > 0 && wait_started_at.elapsed().as_secs() >= timeout as u64)
             {
                 return Ok(None);
             }
@@ -1422,10 +1423,10 @@ impl AppMeshClient {
     }
 
     /// Run a task by sending JSON data to a running app and returning its response body.
-    pub async fn run_task(&self, name: &str, data: Value, timeout: i32) -> Result<String> {
+    pub async fn run_task(&self, name: &str, payload: Value, timeout: i32) -> Result<String> {
         let timeout = if timeout <= 0 { 300 } else { timeout };
         let query = hmap! {HTTP_QUERY_KEY_TIMEOUT => timeout};
-        let body_bytes = task_body_bytes(data)?;
+        let body_bytes = task_body_bytes(payload)?;
 
         let resp = self
             .send(
@@ -1514,12 +1515,12 @@ impl AppMeshClient {
     /// agents) whose worker pushes partials with `AppMeshWorker::send_task_partial`.
     ///
     /// Each [`SseStream::next`] returns one partial; the final payload (the
-    /// string `run_task` returns) is in [`SseEnd::result`] on reason "final".
-    pub async fn run_task_stream(&self, app_name: &str, data: Value, timeout: i32) -> Result<SseStream> {
+    /// string `run_task` returns) is in [`StreamEnd::result`] on reason "final".
+    pub async fn run_task_stream(&self, app_name: &str, payload: Value, timeout: i32) -> Result<SseStream> {
         let timeout = if timeout <= 0 { 300 } else { timeout };
         let path = format!("/appmesh/apps/{}/task/stream", encode_path_segment(app_name));
         let query = Self::task_stream_query(timeout);
-        let body = task_body_bytes(data)?;
+        let body = task_body_bytes(payload)?;
         self.prepare_bearer().await?;
         let Some(resp) = self
             .req
@@ -1566,13 +1567,13 @@ impl AppMeshClient {
     }
 
     /// Run a one-shot application remotely and stream its stdout incrementally
-    /// (`run_app_async` + `follow_output` + `delete_app`) for continuous-output
-    /// processes that `run_app_sync` cannot show until completion.
+    /// (`run_app_nowait` + `follow_output` + `delete_app`) for continuous-output
+    /// processes that `run_app` cannot show until completion.
     ///
     /// Each [`RunStream::next`] yields one stdout chunk; the temporary app is
     /// always deleted when the stream terminates or the handle is dropped.
-    pub async fn stream_run(self: &Arc<Self>, app: &Application, max_time: i32, lifecycle: i32) -> Result<RunStream> {
-        let run = self.run_app_async(app, max_time, lifecycle).await?;
+    pub async fn run_app_stream(self: &Arc<Self>, app: &Application, max_time: i32, lifecycle: i32) -> Result<RunStream> {
+        let run = self.run_app_nowait(app, max_time, lifecycle).await?;
         let stream = self.follow_output(&run.app_name, 0, &run.proc_uid, true, max_time.max(lifecycle)).await?;
         Ok(RunStream::new(stream, Arc::clone(self), run.app_name))
     }
@@ -1591,31 +1592,31 @@ pub(crate) fn task_body_bytes(data: Value) -> Result<Vec<u8>> {
 }
 
 /// Terminal marker of a server-sent-events stream (the `end` frame; the value
-/// a Python generator returns as `SseEnd`). See docs/source/Streaming.md.
+/// a Python generator returns as `StreamEnd`). See docs/source/Streaming.md.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct SseEnd {
+pub struct StreamEnd {
     /// exit | removed | timeout | eof | final | disconnected | error | closed (peer cut the stream).
     pub reason: String,
     /// Output streams: process exit code when the reason is "exit".
     pub exit_code: Option<i32>,
     /// Output streams: final stdout byte cursor.
     pub position: Option<i64>,
-    /// Task streams: HTTP status carried by an "error" end frame.
-    pub status: Option<u16>,
+    /// Task streams: HTTP status carried by an "error" end frame (wire field `status`).
+    pub http_status: Option<u16>,
     /// Error message of an "error" end frame.
     pub message: Option<String>,
     /// Task streams: final result payload (the string `run_task` would return).
     pub result: Option<String>,
 }
 
-impl SseEnd {
+impl StreamEnd {
     /// Build the marker from an `end` frame payload (Python `end_from_payload`).
     fn from_payload(payload: &Value, result: Option<String>) -> Self {
         Self {
             reason: payload.get("reason").and_then(Value::as_str).unwrap_or("closed").to_string(),
             exit_code: payload.get("exit_code").and_then(Value::as_i64).map(|v| v as i32),
             position: payload.get("position").and_then(Value::as_i64),
-            status: payload.get("status").and_then(Value::as_u64).map(|v| v as u16),
+            http_status: payload.get("status").and_then(Value::as_u64).map(|v| v as u16),
             message: payload.get("message").and_then(Value::as_str).map(String::from),
             result,
         }
@@ -1627,7 +1628,7 @@ impl SseEnd {
         match self.reason.as_str() {
             "error" => {
                 let status = self
-                    .status
+                    .http_status
                     .and_then(|s| StatusCode::from_u16(s).ok())
                     .unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
                 Err(AppMeshError::RequestFailed {
@@ -1721,7 +1722,7 @@ pub struct SseStream {
     kind: SseKind,
     /// Task streams: the `final` payload, attached to the terminal marker.
     result: Option<String>,
-    terminal: Option<SseEnd>,
+    terminal: Option<StreamEnd>,
 }
 
 impl SseStream {
@@ -1753,7 +1754,7 @@ impl SseStream {
                 Some(chunk) => self.pending.extend_from_slice(&chunk),
                 None => {
                     // Peer closed without a terminal end frame (Python "closed").
-                    self.terminal = Some(SseEnd { reason: "closed".into(), ..Default::default() });
+                    self.terminal = Some(StreamEnd { reason: "closed".into(), ..Default::default() });
                     return Ok(None);
                 }
             }
@@ -1766,7 +1767,7 @@ impl SseStream {
         match self.kind {
             SseKind::Output => match event {
                 "stdout" => Ok(Some(field(&payload, "output"))),
-                "end" => self.finish(SseEnd::from_payload(&payload, None)),
+                "end" => self.finish(StreamEnd::from_payload(&payload, None)),
                 _ => Ok(None),
             },
             SseKind::Task => match event {
@@ -1777,7 +1778,7 @@ impl SseStream {
                 }
                 "end" => {
                     let result = self.result.take();
-                    self.finish(SseEnd::from_payload(&payload, result))
+                    self.finish(StreamEnd::from_payload(&payload, result))
                 }
                 _ => Ok(None),
             },
@@ -1785,23 +1786,23 @@ impl SseStream {
     }
 
     /// Record the terminal marker and map its reason to the stream result.
-    fn finish(&mut self, end: SseEnd) -> Result<Option<String>> {
+    fn finish(&mut self, end: StreamEnd) -> Result<Option<String>> {
         self.terminal = Some(end.clone());
         end.check().map(|_| None)
     }
 
     /// The terminal marker, present once `next()` returned `None` or failed.
-    pub fn end(&self) -> Option<&SseEnd> {
+    pub fn end(&self) -> Option<&StreamEnd> {
         self.terminal.as_ref()
     }
 
     /// Consuming form of [`Self::end`].
-    pub fn into_end(self) -> Option<SseEnd> {
+    pub fn into_end(self) -> Option<StreamEnd> {
         self.terminal
     }
 }
 
-/// Output stream of a one-shot remote run ([`AppMeshClient::stream_run`]); the
+/// Output stream of a one-shot remote run ([`AppMeshClient::run_app_stream`]); the
 /// temporary app is deleted when the stream terminates or the handle drops.
 pub struct RunStream {
     stream: SseStream,
@@ -1827,7 +1828,7 @@ impl RunStream {
     }
 
     /// The terminal marker once the stream finished (see [`SseStream::end`]).
-    pub fn end(&self) -> Option<&SseEnd> {
+    pub fn end(&self) -> Option<&StreamEnd> {
         self.stream.end()
     }
 
@@ -2041,8 +2042,8 @@ impl AppMeshClient {
         resp.json()
     }
 
-    /// Adds or updates a host label.
-    pub async fn add_label(&self, label: &str, value: &str) -> Result<()> {
+    /// Creates or updates a host label.
+    pub async fn update_label(&self, label: &str, value: &str) -> Result<()> {
         let query = hmap! {HTTP_QUERY_KEY_VALUE => value};
         self.send(Method::PUT, &format!("/appmesh/labels/{}", encode_path_segment(label)), None, None, Some(query), true)
             .await?;
@@ -2367,9 +2368,9 @@ mod tests {
     #[test]
     fn test_sse_end_from_payload_and_reason_mapping() {
         let payload = json!({"reason":"error","status":412,"message":"pipe full"});
-        let end = SseEnd::from_payload(&payload, Some("final payload".into()));
+        let end = StreamEnd::from_payload(&payload, Some("final payload".into()));
         assert_eq!(end.reason, "error");
-        assert_eq!(end.status, Some(412));
+        assert_eq!(end.http_status, Some(412));
         assert_eq!(end.result.as_deref(), Some("final payload"));
         match end.check() {
             Err(AppMeshError::RequestFailed { status, message }) => {
@@ -2380,15 +2381,15 @@ mod tests {
         }
 
         // A timeout end maps to a connection (timeout) error.
-        let timeout = SseEnd { reason: "timeout".into(), ..Default::default() };
+        let timeout = StreamEnd { reason: "timeout".into(), ..Default::default() };
         assert!(matches!(timeout.check(), Err(AppMeshError::ConnectionError(_))));
         // The natural ends pass through to the caller as the stream result.
         for reason in ["exit", "removed", "eof", "final", "disconnected", "closed"] {
-            assert!(SseEnd { reason: reason.into(), ..Default::default() }.check().is_ok());
+            assert!(StreamEnd { reason: reason.into(), ..Default::default() }.check().is_ok());
         }
         // An unknown reason from a newer daemon fails loudly.
         assert!(matches!(
-            SseEnd { reason: "migrated".into(), ..Default::default() }.check(),
+            StreamEnd { reason: "migrated".into(), ..Default::default() }.check(),
             Err(AppMeshError::Other(_))
         ));
     }
@@ -2734,7 +2735,7 @@ mod tests {
         assert_eq!(got, vec![5, 10, 20, 40, 60, 60, 60]);
     }
 
-    // -- S4: add_app_with_callback wiring ------------------------------------
+    // -- S4: register_app_with_callback wiring ------------------------------------
 
     use crate::constants::EVENT_URI;
     use crate::subscribe::{MessageDemuxer, MessageReader};
@@ -2836,13 +2837,13 @@ mod tests {
         }
     }
 
-    // Conformance: S4 — atomic add_app(subscribe_events, callback): the demuxer
+    // Conformance: S4 — atomic register_app(subscribe_events, callback): the demuxer
     // is enabled before the request, the callback is registered on the
     // response's subscription_id, and events the daemon pushed ahead of the
     // response are flushed in order before later live events;
     // see docs/source/SDKContract.md.
     #[tokio::test]
-    async fn conformance_s4_add_app_with_callback_flushes_buffered_events() {
+    async fn conformance_s4_register_app_with_callback_flushes_buffered_events() {
         let (event_tx, event_rx) = mpsc::unbounded_channel::<Vec<u8>>();
         let state = Arc::new(MockDemuxerState {
             demuxer: Arc::new(MessageDemuxer::new()),
@@ -2862,9 +2863,9 @@ mod tests {
 
         let app = Application::builder("atomic-app").command("true").build();
         let result = client
-            .add_app_with_callback(&app, Some(&["START", "EXIT"]), Some(callback))
+            .register_app_with_callback(&app, Some(&["START", "EXIT"]), Some(callback))
             .await
-            .expect("add_app_with_callback failed");
+            .expect("register_app_with_callback failed");
         assert_eq!(result.subscription_id.as_deref(), Some("sub-atomic"));
 
         // The demuxer must own the read side before the request is sent.

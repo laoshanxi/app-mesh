@@ -41,7 +41,7 @@ appmesh_client = AppMeshClient(
 
 def process_device_data(data):
     """Local processing logic - send to App Mesh"""
-    appmesh_client.run_task(app_name="py-task", data=data)
+    appmesh_client.run_task(app_name="py-task", payload=data)
     print("Sent to App Mesh")
 
 

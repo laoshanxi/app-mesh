@@ -161,7 +161,7 @@ curl -s -u "appmesh-mcp-user:" -X POST http://127.0.0.1:6065/auth/token \
     --data-urlencode "scope=openid audience:server:client_id:appmesh-api"
 ```
 
-Point the MCP client at `http://127.0.0.1:6070/mcp` with the returned access token as the bearer. The endpoint is plaintext on host loopback only, the same posture as the Dex port.
+Point the MCP client at `http://127.0.0.1:6070/mcp` with the returned access token as the bearer. The endpoint is plaintext on host loopback only, the same posture as the Dex port. The application and file tools accept an optional `target_host` argument: pass a follower's full hostname (the compose hostname, e.g. `appmesh_slave1`) and the server forwards the call with `X-Target-Host`, the same semantics as REST forwarding.
 
 ### 5.2 First sign-in in the compose cluster
 

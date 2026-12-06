@@ -3,7 +3,7 @@ package appmesh;
 import java.io.IOException;
 
 /**
- * Thrown by {@code waitForAsyncRun} (TCP/WSS) when the watched app was removed before
+ * Thrown by {@code waitForRun} (TCP/WSS) when the watched app was removed before
  * its exit code was observed — a typed failure instead of a sentinel exit code.
  */
 public class AppRemovedException extends IOException {

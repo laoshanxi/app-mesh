@@ -45,6 +45,7 @@ type EventListener struct {
 	generation    uint64                   // incremented on disconnect; subscribes from old generations are discarded
 	failStreak    map[string]int           // app name → consecutive subscribe failures
 	nextAttempt   map[string]time.Time     // app name → earliest retry time (failure backoff)
+	lastFired     map[string]time.Time     // workflow|app|event → last dispatch (same-source merge)
 	// passMu serializes whole SyncSubscriptions passes: two concurrent passes
 	// would subscribe the same app twice and fire its workflows twice per event.
 	passMu sync.Mutex
@@ -59,6 +60,7 @@ func NewEventListener(client *appmesh.AppMeshClient, registry *Registry,
 		subscriptions: make(map[string]*subscription),
 		failStreak:    make(map[string]int),
 		nextAttempt:   make(map[string]time.Time),
+		lastFired:     make(map[string]time.Time),
 	}
 }
 
@@ -311,8 +313,31 @@ func (el *EventListener) onEvent(event appmesh.AppEvent) {
 				continue
 			}
 		}
+		if !el.markFired(wf.Name, event.AppName, event.EventType) {
+			continue
+		}
 		el.runCallback(wf, "app_event:"+event.AppName+":"+event.EventType, nil)
 	}
+}
+
+// markFired enforces the same-source merge window: one scan interval between
+// dispatches of the same workflow by the same (app, event) source. This both
+// collapses event storms (bursty repeated runs of one app fire one workflow
+// run) and breaks feedback loops where a workflow step re-runs the very app
+// whose event triggered it — the self-exit arrives within the window and the
+// chain stops. Manual and schedule triggers are unaffected.
+func (el *EventListener) markFired(workflow, appName, eventType string) bool {
+	key := workflow + "|" + appName + "|" + eventType
+	now := time.Now()
+	el.mu.Lock()
+	defer el.mu.Unlock()
+	if now.Sub(el.lastFired[key]) < scanInterval {
+		logger.Warn("TRIGGER merged app_event " + appName + ":" + eventType + " for workflow '" + workflow +
+			"' (same source fired within one scan interval)")
+		return false
+	}
+	el.lastFired[key] = now
+	return true
 }
 
 func evalEventCondition(condition string, data json.RawMessage) bool {

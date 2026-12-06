@@ -34,7 +34,7 @@ public class MessageDemuxer {
     /**
      * Synthetic event_type pushed to every registered callback when the demuxer
      * stops or the underlying transport disconnects. Lets long-running waits
-     * (e.g. wait_for_async_run) unblock instead of hanging forever.
+     * (e.g. wait_for_run) unblock instead of hanging forever.
      */
     public static final String EVENT_TYPE_DISCONNECTED = "__disconnected__";
 
@@ -55,8 +55,8 @@ public class MessageDemuxer {
     private final Object eventLock = new Object();
     /**
      * Events that arrive between server-side subscription and the client registering
-     * its callback (e.g. atomic addApp(subscribeEvents) on a fast app, whose output is
-     * pushed before addApp returns). Held per sub_id and flushed on
+     * its callback (e.g. atomic registerApp(subscribeEvents) on a fast app, whose output is
+     * pushed before registerApp returns). Held per sub_id and flushed on
      * registerEventCallback so no events are lost. Guarded by {@link #eventLock}.
      */
     private final Map<String, Deque<AppEvent>> eventBuffers = new HashMap<>();

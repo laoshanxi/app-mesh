@@ -12,7 +12,7 @@ This document is the single specification of the managed application model: regi
 
 - An application name matches `[A-Za-z0-9_-]` and is at most 128 characters.
 - An application stores `owner_principal_id`. REST input cannot create `system: true` applications or choose an arbitrary process user (see [OS execution user](../security/OSUser.md)).
-- `permission` is share bits `<other><group>` (1 deny, 2 read, 3 write; `0` = everyone full access). When omitted, the application is registered owner-only (`11`).
+- `permission` is share bits `<other><group>` (1 deny, 2 read, 3 write; `0` = everyone full access). When omitted, the application is registered owner-only (`11`). The application list and single-app reads filter on these bits; only `app-view-all` (see [Authentication](../security/Authentication.md)) sees every application.
 - Re-registering an application with the same name replaces the definition and keeps the output files and the sandbox workspace.
 
 ## 2. Lifecycle events
@@ -25,7 +25,9 @@ Every accepted run publishes events in the fixed order `START → STDOUT* → EX
 | `STDOUT_OUTPUT` | `output`, `position`, `finished` |
 | `PROCESS_EXIT` | `exit_code`, `pid`, `last_error` |
 
-- Output is written to `work/runtime/stdout/appmesh.<name>.out`. `stdout_backup_count` sets how many earlier outputs are kept (default `0`: each start replaces the previous run's output). Docker applications fetch output from the container instead of rotated files.
+`PROCESS_START` and `PROCESS_EXIT` of an on-demand run instance are published under its base application's name (the name an `app_event` trigger subscribes to); stdout and registration-scoped events keep the `<base>_N` instance name.
+
+- Output is written to `work/runtime/stdout/appmesh.<name>.out`. `stdout_backup_count` sets how many earlier outputs are kept (default `0`: each start replaces the previous run's output). An application that starts again after an exit — `restart`, `keepalive`, or a recurring schedule — keeps at least one earlier output. Docker applications fetch output from the container instead of rotated files.
 - The SDK observation surface is: `pid` (running), `status` (enabled), `starts` (accepted starts), `last_error` (start failure reason), `last_exit_time` and `return_code` (exit committed). The daemon does not expose internal scheduling or finalization state.
 - See [Event Subscription](../interfaces/EventSubscription.md) for the push channels and the message format.
 

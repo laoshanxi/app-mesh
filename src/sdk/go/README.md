@@ -54,10 +54,10 @@ func main() {
 
 ## Run synchronously
 
-`RunAppSync(app, maxTime, lifecycle)` returns `(exitCode, stdout, err)` and `RunAppSyncChecked` additionally reports whether the exit code came from the daemon. The daemon answers one page of at most 5 MiB per request; when the output fills the page the client reads the remaining pages of the run and removes it, so `stdout` is complete on every transport. `RunAppSyncWithContext` and `RunAppSyncCheckedContext` take a `context.Context` and `SyncRunOptions`:
+`RunApp(app, maxTime, lifecycle)` returns `(exitCode, stdout, err)` and `RunAppChecked` additionally reports whether the exit code came from the daemon. The daemon answers one page of at most 5 MiB per request; when the output fills the page the client reads the remaining pages of the run and removes it, so `stdout` is complete on every transport. `RunAppWithContext` and `RunAppCheckedContext` take a `context.Context` and `SyncRunOptions`:
 
 ```go
-exit, out, err := client.RunAppSyncWithContext(ctx, app, 3600, 3660,
+exit, out, err := client.RunAppWithContext(ctx, app, 3600, 3660,
     appmesh.SyncRunOptions{MaxOutputBytes: 64 * 1024 * 1024})
 ```
 
@@ -65,7 +65,7 @@ exit, out, err := client.RunAppSyncWithContext(ctx, app, 3600, 3660,
 
 `AppMeshClientTCP` and `AppMeshClientWSS` speak the TCP (port 6062) and WebSocket (port 6063) transports. `NewHTTPClient` accepts one `Option` struct with the endpoint, TLS material, forwarding target, and token provider.
 
-`Option.ForwardTo` (the `X-Target-Host` header) applies to every call on every transport, including the streaming ones (`RunTaskStream`, `FollowOutput`, `StreamRun`): the task runs on the target node and its stream is served from there, and a target the gateway cannot reach fails with 502 like any other forwarded request. The TCP and WSS transports stream over a direct HTTPS side channel; a forwarded stream on them dials the agent REST listener on the same host (`Option.AgentPort`, default 6060), because the engine listener itself answers a forwarded stream with 400. An HTTP client whose `AppMeshURI` points at the engine listener (default port 6063) therefore cannot forward a stream: the call fails with a 400 whose message says so; use the agent REST listener (default port 6060) as `AppMeshURI` for forwarded streams.
+`Option.ForwardTo` (the `X-Target-Host` header) applies to every call on every transport, including the streaming ones (`RunTaskStream`, `FollowOutput`, `RunAppStream`): the task runs on the target node and its stream is served from there, and a target the gateway cannot reach fails with 502 like any other forwarded request. The TCP and WSS transports stream over a direct HTTPS side channel; a forwarded stream on them dials the agent REST listener on the same host (`Option.AgentPort`, default 6060), because the engine listener itself answers a forwarded stream with 400. An HTTP client whose `AppMeshURI` points at the engine listener (default port 6063) therefore cannot forward a stream: the call fails with a 400 whose message says so; use the agent REST listener (default port 6060) as `AppMeshURI` for forwarded streams.
 
 ## Test
 

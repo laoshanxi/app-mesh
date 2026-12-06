@@ -79,38 +79,40 @@ pub struct AppOutput {
     pub exit_code: Option<i32>,
 }
 
-/// Handle for an asynchronous application run started via [`AppMeshClient::run_app_async`].
+/// Handle for an asynchronous application run started via [`AppMeshClient::run_app_nowait`].
 /// Call [`AppRun::wait`] to await completion.
 #[derive(Debug, Clone)]
 pub struct AppRun {
     pub(crate) client: Arc<AppMeshClient>,
     pub app_name: String,
     pub proc_uid: String,
-    /// Forwarding target captured when the run was started; [`AppMeshClient::wait_for_async_run`]
+    /// Forwarding target captured when the run was started; [`AppMeshClient::wait_for_run`]
     /// temporarily pins the client to it so polling keeps talking to the same cluster node.
     pub(crate) forward_to: Option<String>,
 }
 
 impl AppRun {
     /// Wait for this async run to finish through the originating client; see
-    /// [`AppMeshClient::wait_for_async_run`] for the full result semantics.
+    /// [`AppMeshClient::wait_for_run`] for the full result semantics.
     /// Returns the process exit code on success, or `None` on caller-side timeout.
     pub async fn wait(&self, stdout_handler: OutputHandler, timeout: i32) -> Result<Option<i32>, AppMeshError> {
-        self.client.wait_for_async_run(self, stdout_handler, timeout).await
+        self.client.wait_for_run(self, stdout_handler, timeout).await
     }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 /// Action taken when a process exits (standby, keepalive, restart, remove).
 pub struct Behavior {
-    pub exit: Option<ExitAction>,
+    /// Default exit behavior (wire field `exit`): restart | standby | keepalive | remove.
+    #[serde(rename = "exit")]
+    pub default_action: Option<ExitAction>,
     pub exit_code_actions: Option<HashMap<String, String>>,
 }
 
 impl Behavior {
     /// Set the default exit behavior
     pub fn set_exit_behavior(&mut self, action: ExitAction) {
-        self.exit = Some(action);
+        self.default_action = Some(action);
     }
 
     /// Map a specific exit code to a behavior action
@@ -120,14 +122,17 @@ impl Behavior {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-/// Window of day during which the application may run.
-pub struct DailyLimitation {
+/// Daily availability window (wire field `daily_limitation`). Values are seconds
+/// after UTC midnight; the daemon reads them modulo one day.
+pub struct DailyWindow {
+    /// Window start, seconds after UTC midnight.
     pub daily_start: Option<u64>,
+    /// Window end, seconds after UTC midnight.
     pub daily_end: Option<u64>,
 }
 
-impl DailyLimitation {
-    /// Set the daily active time range (epoch timestamps)
+impl DailyWindow {
+    /// Set the daily active range; values are seconds after UTC midnight, NOT epoch timestamps.
     pub fn set_daily_range(&mut self, start: u64, end: u64) {
         self.daily_start = Some(start);
         self.daily_end = Some(end);
@@ -136,13 +141,17 @@ impl DailyLimitation {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 /// CPU shares and memory limits applied to the process or container.
-pub struct ResourceLimitation {
-    pub cpu_shares: Option<i32>,
-    /// CPU core limit (fractional); containers map it to NanoCPUs.
+pub struct ResourceLimits {
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub cpu: Option<f64>,
+    pub cpu_shares: Option<i32>,
+    /// CPU core limit (fractional, wire field `cpu`); containers map it to NanoCPUs.
+    #[serde(rename = "cpu", skip_serializing_if = "Option::is_none")]
+    pub cpu_cores: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub memory_mb: Option<u64>,
-    pub memory_virt_mb: Option<u64>,
+    /// Total virtual memory cap in MiB (wire field `memory_virt_mb`).
+    #[serde(rename = "memory_virt_mb", skip_serializing_if = "Option::is_none")]
+    pub memory_total_mb: Option<u64>,
 }
 
 /// Comprehensive application configuration.
@@ -166,8 +175,10 @@ pub struct Application {
     pub command: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub shell: Option<bool>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub session_login: Option<bool>,
+    /// Whether to run in a login shell (wire field `session_login`), inheriting
+    /// the user's full login environment.
+    #[serde(rename = "session_login", skip_serializing_if = "Option::is_none")]
+    pub login_shell: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -191,20 +202,28 @@ pub struct Application {
     /// Container network mode (host, bridge, none or a network name).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub docker_network: Option<String>,
+    /// Number of rotated stdout files kept on disk; the response-only produced
+    /// count is `stdout_file_count`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub stdout_backup_count: Option<u32>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub start_time: Option<u64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub end_time: Option<u64>,
+    /// App validity window start (wire field `start_time`): epoch timestamp from
+    /// which the app may start.
+    #[serde(rename = "start_time", skip_serializing_if = "Option::is_none")]
+    pub valid_from: Option<u64>,
+    /// App validity window end (wire field `end_time`): epoch timestamp after
+    /// which the app no longer starts.
+    #[serde(rename = "end_time", skip_serializing_if = "Option::is_none")]
+    pub valid_until: Option<u64>,
     /// Start interval: integer seconds or ISO 8601 duration string.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub interval: Option<String>,
     /// Cron expression schedule (mutually exclusive with `interval`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cron_schedule: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub daily_limitation: Option<DailyLimitation>,
+    /// Daily availability window (wire field `daily_limitation`); values are
+    /// seconds after UTC midnight.
+    #[serde(rename = "daily_limitation", skip_serializing_if = "Option::is_none")]
+    pub daily_window: Option<DailyWindow>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub stop_grace_period: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -223,12 +242,14 @@ pub struct Application {
     pub secret_env: Option<HashMap<String, String>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pid: Option<u32>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub resource_limit: Option<ResourceLimitation>,
+    /// Resource limits (wire field `resource_limit`).
+    #[serde(rename = "resource_limit", skip_serializing_if = "Option::is_none")]
+    pub resource_limits: Option<ResourceLimits>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub register_time: Option<u64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub starts: Option<u32>,
+    /// Number of times started (wire field `starts`).
+    #[serde(rename = "starts", skip_serializing_if = "Option::is_none")]
+    pub start_count: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub owner_principal_id: Option<String>,
     /// Response-only human label for the owner. Authorization always uses
@@ -244,19 +265,24 @@ pub struct Application {
     /// Startup phase name; the daemon omits the default ("normal") phase.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub startup_phase: Option<String>,
+    /// Process OS user name (wire field `pid_user`); distinct from the owning principal.
     #[serde(rename = "pid_user", skip_serializing_if = "Option::is_none")]
-    pub user: Option<String>,
+    pub process_user: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pstree: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub container_id: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub memory: Option<u64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub cpu: Option<f64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub fd: Option<u32>,
-    /// Response-only: count of rotated stdout output files.
+    /// Process-tree memory usage in bytes (wire field `memory`).
+    #[serde(rename = "memory", skip_serializing_if = "Option::is_none")]
+    pub memory_usage: Option<u64>,
+    /// Process-tree CPU usage in percent; can exceed 100 on multi-core (wire field `cpu`).
+    #[serde(rename = "cpu", skip_serializing_if = "Option::is_none")]
+    pub cpu_usage: Option<f64>,
+    /// Open file descriptor count of the process tree (wire field `fd`).
+    #[serde(rename = "fd", skip_serializing_if = "Option::is_none")]
+    pub fd_count: Option<u32>,
+    /// Response-only: count of rotated stdout output files on disk; the
+    /// configured retention is `stdout_backup_count`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub stdout_file_count: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -272,8 +298,9 @@ pub struct Application {
     pub next_start_time: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub health: Option<u32>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub return_code: Option<i32>,
+    /// Last process exit code (wire field `return_code`).
+    #[serde(rename = "return_code", skip_serializing_if = "Option::is_none")]
+    pub exit_code: Option<i32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub task_id: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -354,9 +381,9 @@ impl ApplicationBuilder {
         self
     }
 
-    /// Marks the app as an interactive login session.
-    pub fn session_login(mut self, enabled: bool) -> Self {
-        self.app.session_login = Some(enabled);
+    /// Marks the app as an interactive login session (wire field `session_login`).
+    pub fn login_shell(mut self, enabled: bool) -> Self {
+        self.app.login_shell = Some(enabled);
         self
     }
 
@@ -446,8 +473,8 @@ impl ApplicationBuilder {
 
     /// Set the app availability window (epoch timestamps).
     pub fn valid_time(mut self, start: u64, end: u64) -> Self {
-        self.app.start_time = Some(start);
-        self.app.end_time = Some(end);
+        self.app.valid_from = Some(start);
+        self.app.valid_until = Some(end);
         self
     }
 
@@ -472,7 +499,7 @@ impl ApplicationBuilder {
 
     /// Set the default exit behavior.
     pub fn exit_behavior(mut self, action: ExitAction) -> Self {
-        self.app.behavior.get_or_insert(Behavior { exit: None, exit_code_actions: None }).set_exit_behavior(action);
+        self.app.behavior.get_or_insert(Behavior { default_action: None, exit_code_actions: None }).set_exit_behavior(action);
         self
     }
 
@@ -480,23 +507,23 @@ impl ApplicationBuilder {
     pub fn exit_code_action(mut self, exit_code: i32, action: ExitAction) -> Self {
         self.app
             .behavior
-            .get_or_insert(Behavior { exit: None, exit_code_actions: None })
+            .get_or_insert(Behavior { default_action: None, exit_code_actions: None })
             .set_exit_code_action(exit_code, action);
         self
     }
 
-    /// Set the daily active time range (epoch timestamps).
+    /// Set the daily availability window; values are seconds after UTC midnight, NOT epoch timestamps.
     pub fn daily_range(mut self, start: u64, end: u64) -> Self {
         self.app
-            .daily_limitation
-            .get_or_insert(DailyLimitation { daily_start: None, daily_end: None })
+            .daily_window
+            .get_or_insert(DailyWindow { daily_start: None, daily_end: None })
             .set_daily_range(start, end);
         self
     }
 
     /// Set resource limits.
-    pub fn resource_limit(mut self, cpu_shares: Option<i32>, memory_mb: Option<u64>, memory_virt_mb: Option<u64>) -> Self {
-        self.app.resource_limit = Some(ResourceLimitation { cpu_shares, cpu: None, memory_mb, memory_virt_mb });
+    pub fn resource_limits(mut self, cpu_shares: Option<i32>, memory_mb: Option<u64>, memory_total_mb: Option<u64>) -> Self {
+        self.app.resource_limits = Some(ResourceLimits { cpu_shares, cpu_cores: None, memory_mb, memory_total_mb });
         self
     }
 
@@ -528,9 +555,78 @@ mod tests {
     #[test]
     fn exit_action_unknown_variant_is_preserved() {
         // Forward compatibility: a daemon that adds one exit behavior must not
-        // fail every get_app/list_apps/add_app call in this SDK.
+        // fail every get_app/list_apps/register_app call in this SDK.
         let action: ExitAction = serde_json::from_str("\"deferred\"").unwrap();
         assert_eq!(action, ExitAction::Unknown("deferred".to_string()));
         assert_eq!(serde_json::to_string(&action).unwrap(), "\"deferred\"");
+    }
+
+    #[test]
+    fn renamed_fields_serialize_under_wire_names() {
+        // SDK field names diverge from the REST wire names (Python `_WIRE_NAMES`);
+        // serde renames must keep the wire contract unchanged in both directions.
+        let app = Application {
+            login_shell: Some(true),
+            daily_window: Some(DailyWindow { daily_start: Some(3600), daily_end: Some(7200) }),
+            resource_limits: Some(ResourceLimits { cpu_shares: Some(1024), cpu_cores: None, memory_mb: Some(512), memory_total_mb: None }),
+            process_user: Some("daemon".into()),
+            valid_from: Some(1000),
+            valid_until: Some(2000),
+            start_count: Some(3),
+            memory_usage: Some(4096),
+            cpu_usage: Some(150.0),
+            fd_count: Some(12),
+            exit_code: Some(-2),
+            behavior: Some(Behavior { default_action: Some(ExitAction::Restart), exit_code_actions: None }),
+            ..Default::default()
+        };
+        let json: serde_json::Value = serde_json::to_value(&app).unwrap();
+        assert_eq!(json["session_login"], true);
+        assert_eq!(json["daily_limitation"]["daily_start"], 3600);
+        assert_eq!(json["resource_limit"]["memory_mb"], 512);
+        assert_eq!(json["pid_user"], "daemon");
+        assert_eq!(json["start_time"], 1000);
+        assert_eq!(json["end_time"], 2000);
+        assert_eq!(json["starts"], 3);
+        assert_eq!(json["memory"], 4096);
+        assert_eq!(json["cpu"], 150.0);
+        assert_eq!(json["fd"], 12);
+        assert_eq!(json["return_code"], -2);
+        assert_eq!(json["behavior"]["exit"], "restart");
+
+        let back: Application = serde_json::from_value(json).unwrap();
+        assert_eq!(back.login_shell, Some(true));
+        assert_eq!(back.daily_window.unwrap().daily_end, Some(7200));
+        assert_eq!(back.resource_limits.unwrap().cpu_shares, Some(1024));
+        assert_eq!(back.process_user, Some("daemon".into()));
+        assert_eq!(back.valid_from, Some(1000));
+        assert_eq!(back.valid_until, Some(2000));
+        assert_eq!(back.start_count, Some(3));
+        assert_eq!(back.memory_usage, Some(4096));
+        assert_eq!(back.cpu_usage, Some(150.0));
+        assert_eq!(back.fd_count, Some(12));
+        assert_eq!(back.exit_code, Some(-2));
+        assert_eq!(back.behavior.unwrap().default_action, Some(ExitAction::Restart));
+    }
+}
+
+#[cfg(test)]
+mod resource_limits_tests {
+    use super::*;
+
+    #[test]
+    fn unset_resource_limit_fields_are_omitted() {
+        // The daemon treats a present null member as "specified", so None fields
+        // must be absent from the JSON rather than serialized as null.
+        let app = Application {
+            resource_limits: Some(ResourceLimits { cpu_shares: Some(100), cpu_cores: None, memory_mb: None, memory_total_mb: None }),
+            ..Default::default()
+        };
+        let json: serde_json::Value = serde_json::to_value(&app).unwrap();
+        let rl = &json["resource_limit"];
+        assert_eq!(rl["cpu_shares"], 100);
+        assert!(rl.get("memory_mb").is_none());
+        assert!(rl.get("memory_virt_mb").is_none());
+        assert!(rl.get("cpu").is_none());
     }
 }

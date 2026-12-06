@@ -19,7 +19,7 @@ def print_output_handler(data: str, position: int) -> None:
 class AppRun:
     """
     Application run object for monitoring and retrieving results
-    of a remote application run initiated by `run_app_async()`.
+    of a remote application run initiated by `run_app_nowait()`.
     """
 
     def __init__(self, client: "AppMeshClient", app_name: str, process_uuid: str):
@@ -27,7 +27,7 @@ class AppRun:
         """Name of the application associated with this run."""
 
         self.process_uuid = process_uuid
-        """Unique process UUID from `run_app_async()` (wire field ``process_uuid``)."""
+        """Unique process UUID from `run_app_nowait()` (wire field ``process_uuid``)."""
 
         self._client = client
         self._forward_to = client.forward_to
@@ -72,4 +72,4 @@ class AppRun:
             (see ``_use_forward_host``); concurrent requests are routed to that host.
         """
         with self._use_forward_host():
-            return self._client.wait_for_async_run(self, stdout_handler, timeout)
+            return self._client.wait_for_run(self, stdout_handler, timeout)

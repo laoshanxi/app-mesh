@@ -26,13 +26,22 @@ import (
 	appmesh "github.com/laoshanxi/app-mesh/src/sdk/go"
 )
 
-var controlOperations = []string{"app-view-all", "app-subscribe", "workflow-secret"}
+// app-view rides along with app-view-all: the application list route gates on
+// app-view, the workflow registry on app-view-all.
+var controlOperations = []string{"app-view", "app-view-all", "app-subscribe", "workflow-secret"}
 
 func main() {
 	var server, clusterNodes string
 	flag.StringVar(&server, "server", appmesh.DefaultTCPURI, "App Mesh TCP server address (host:port)")
 	flag.StringVar(&clusterNodes, "cluster-nodes", "", "Comma-separated cluster node addresses")
 	flag.Parse()
+	// Cross-node triggers need the topology; deployments that never edit the
+	// engine app's command declare their follower set through the daemon's
+	// APPMESH_AUTH_REPLICATION_FOLLOWERS env (space or comma separated), which
+	// the daemon passes to this child process.
+	if clusterNodes == "" {
+		clusterNodes = os.Getenv("APPMESH_AUTH_REPLICATION_FOLLOWERS")
+	}
 
 	appmesh.SetLogger(func(format string, args ...any) {
 		logger.Error("SDK " + fmt.Sprintf(format, args...))
@@ -191,12 +200,7 @@ func parseCSV(s string) []string {
 	if s == "" {
 		return nil
 	}
-	parts := strings.Split(s, ",")
-	result := make([]string, 0, len(parts))
-	for _, part := range parts {
-		if part = strings.TrimSpace(part); part != "" {
-			result = append(result, part)
-		}
-	}
-	return result
+	// The flag is comma separated; the daemon's follower env is space separated.
+	parts := strings.Fields(strings.ReplaceAll(s, ",", " "))
+	return parts
 }

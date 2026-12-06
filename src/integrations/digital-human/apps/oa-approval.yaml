@@ -1,8 +1,8 @@
 # App 定义模板 —— setup.sh 渲染 @PLACEHOLDER@ 后注册
-name: @TEAM@-oa-approval
+name: "@TEAM@-oa-approval"
 description: 审批登记与确认（@TEAM@ team 数字人技能，P1 mock 确认）
-command: @VENV_PY@ @PKG@/skills/oa_approval.py
-working_dir: @PKG@
+command: "@VENV_PY@ @PKG@/skills/oa_approval.py"
+working_dir: "@PKG@"
 behavior:
   exit: keepalive
 env:

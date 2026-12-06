@@ -548,7 +548,7 @@ void Application::FromJson(const std::shared_ptr<Application> &app, const Json::
 
 	if (app->m_dockerImage.empty() && app->m_commandLine.empty())
 	{
-		throw std::invalid_argument("no command line provide");
+		throw std::invalid_argument("command is required unless docker_image is set");
 	}
 
 	if (!app->m_dockerImage.empty())
@@ -736,13 +736,18 @@ void Application::FromJson(const std::shared_ptr<Application> &app, const Json::
 	// A containerized app's cold image pull is its own run (starts=2): two slots keep the pull progress readable at stdout[1].
 	if (!app->m_dockerImage.empty() && stdoutCacheNum < 2)
 		stdoutCacheNum = 2;
-	// Any restart path needs one backup slot so the respawn's truncating open leaves the previous run readable.
+	// Any path that starts again after an exit — restart, keepalive, or a recurring
+	// schedule — needs one backup slot so the next spawn's truncating open leaves
+	// the previous run readable.
 	const auto restartsOnAnyExit = app->m_exitEvent == AppBehavior::Action::RESTART ||
 								   std::any_of(app->m_exitCodeEvent.begin(), app->m_exitCodeEvent.end(),
 											   [](const std::pair<const int, AppBehavior::Action> &action) {
-												   return action.second == AppBehavior::Action::RESTART;
+												   return action.second == AppBehavior::Action::RESTART ||
+														  action.second == AppBehavior::Action::KEEPALIVE;
 											   });
-	if (restartsOnAnyExit && stdoutCacheNum < 1)
+	const auto startsAgain = restartsOnAnyExit || app->m_exitEvent == AppBehavior::Action::KEEPALIVE ||
+							 app->m_scheduleKind != ScheduleKind::Continuous;
+	if (startsAgain && stdoutCacheNum < 1)
 		stdoutCacheNum = 1;
 	const static auto outputDir = (fs::path(Configuration::instance()->getRuntimeDir()) / "stdout");
 	app->m_stdoutFile = (outputDir / Utility::stringFormat("appmesh.%s.out", app->m_name.c_str())).string();
@@ -1819,7 +1824,7 @@ void Application::onStartAccepted(const std::string &runId, pid_t pid)
 	Json::Value startPayload;
 	startPayload["pid"] = (Json::Int64)pid;
 	startPayload[JSON_KEY_process_uuid] = runId;
-	EventDispatcher::instance()->dispatch(m_name, AppEventType::PROCESS_START, startPayload);
+	EventDispatcher::instance()->dispatch(eventAppName(), AppEventType::PROCESS_START, startPayload);
 }
 
 void Application::recordStartFailure(const std::string &runId, const std::string &error, bool onDemand)
@@ -2612,7 +2617,7 @@ void Application::recordProcessExit(int code, bool naturalExit, AppProcess *repo
 	exitPayload["exit_code"] = (Json::Int64)code;
 	exitPayload["pid"] = (Json::Int64)prevPid;
 	exitPayload["last_error"] = currentRun ? getLastError() : std::move(exitError);
-	EventDispatcher::instance()->dispatch(m_name, AppEventType::PROCESS_EXIT, exitPayload);
+	EventDispatcher::instance()->dispatch(eventAppName(), AppEventType::PROCESS_EXIT, exitPayload);
 }
 
 void Application::completeRun(const std::string &runId)
@@ -2778,6 +2783,13 @@ void Application::scheduleNext(std::chrono::system_clock::time_point startFrom)
 void Application::scheduleRemoval(int timeoutSeconds)
 {
 	const static char fname[] = "Application::scheduleRemoval() ";
+
+	// The removal hold never shortens: the run request's lifecycle stays in
+	// charge and the exit grace / reply retention only extend it.
+	const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(timeoutSeconds);
+	if (deadline <= m_removeDeadline)
+		return;
+	m_removeDeadline = deadline;
 
 	LOG_DBG << fname << "Application <" << getName() << "> will be removed after <" << timeoutSeconds << "> seconds";
 	this->registerTimer(m_timerRemoveId, 1000L * timeoutSeconds, 0, fname, std::bind(&Application::onTimerRemoval, this));

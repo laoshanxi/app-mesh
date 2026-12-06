@@ -1,6 +1,10 @@
 #pragma once
 
+#include <chrono>
+#include <cstddef>
+#include <mutex>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 /// Per-follower replication tokens for the owner's policy snapshot endpoint.
@@ -52,4 +56,41 @@ std::string matchToken(const std::string &fileContent, const std::string &presen
 /// The same whitelist the shell tooling applies, so an operator typo fails in
 /// the tooling instead of building a Vault URL the label was never meant for.
 bool isValidLabel(const std::string &label);
+
+// Vault read pacing of the labeled replication match; both stay below the
+// follower pull interval, so legit pulls re-verify while sub-spacing bursts dedupe.
+inline constexpr std::chrono::seconds LABEL_READ_SPACING{3};
+inline constexpr std::chrono::seconds LABEL_VERIFY_BACKSTOP{15};
+
+/// Owner-side per-label cache of Vault-read replication tokens: spacing and
+/// backstop key off each label's own last read, never a shared timestamp.
+class ReplicationLabelCache
+{
+public:
+	/// The label's cached token with both gates evaluated at now; token is
+	/// empty without an entry, mayReadVault grants a Vault read.
+	struct Entry
+	{
+		std::string token;
+		bool verifiedRecently = false;
+		bool mayReadVault = true;
+	};
+	Entry lookup(const std::string &label, std::chrono::steady_clock::time_point now) const;
+	/// Record a Vault read as the label's fresh value; bounds the map so an
+	/// unknown-label flood cannot grow it without limit.
+	void store(const std::string &label, const std::string &token, std::chrono::steady_clock::time_point now);
+	void clear();
+	/// Test seam: assert the flood bound; production code never polls sizes.
+	size_t size() const;
+
+private:
+	struct Cached
+	{
+		std::string token;
+		std::chrono::steady_clock::time_point refreshedAt;
+	};
+	static constexpr size_t LABEL_LIMIT = 64;
+	mutable std::mutex m_mutex;
+	std::unordered_map<std::string, Cached> m_labels;
+};
 } // namespace AuthReplication

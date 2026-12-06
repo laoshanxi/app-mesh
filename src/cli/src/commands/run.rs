@@ -38,7 +38,7 @@ pub async fn run(cli: &Cli, args: &RunArgs) -> Result<i32> {
 
     // Build Application — only set name if user specified -a (C++ behavior)
     let mut app = Application::default();
-    app.behavior = Some(appmesh::Behavior { exit: Some(ExitAction::Remove), exit_code_actions: None });
+    app.behavior = Some(appmesh::Behavior { default_action: Some(ExitAction::Remove), exit_code_actions: None });
 
     if let Some(ref name) = args.app {
         app.name = Some(name.clone());
@@ -65,7 +65,7 @@ pub async fn run(cli: &Cli, args: &RunArgs) -> Result<i32> {
         }
     }
     app.shell = Some(args.shell);
-    app.session_login = Some(args.session_login);
+    app.login_shell = Some(args.session_login);
 
     if let Some(ref meta) = args.metadata {
         app.metadata = Some(parse::parse_metadata(meta)?);
@@ -90,7 +90,7 @@ pub async fn run(cli: &Cli, args: &RunArgs) -> Result<i32> {
         // `run` copies an existing app; a keepalive task app silently does nothing,
         // and a restart app's run copy restarts forever — only its timeout ends it.
         if let Ok(existing) = client.get_app(name).await {
-            let exit = existing.behavior.as_ref().and_then(|behavior| behavior.exit.as_ref());
+            let exit = existing.behavior.as_ref().and_then(|behavior| behavior.default_action.as_ref());
             if exit.is_some_and(|exit| *exit == ExitAction::Keepalive) {
                 bail!(
                     "'{}' is a keepalive task application; nothing was run. Send it a task instead: appm task {} '<payload>'",
@@ -175,7 +175,7 @@ struct SyncRunReply {
 }
 
 /// Send a synchronous run (POST `/appmesh/apps/run` with `sync=1`) and wait for the
-/// exit. Sent raw because `run_app_sync` hands back only the text, not the truncation
+/// exit. Sent raw because `run_app` hands back only the text, not the truncation
 /// headers.
 async fn sync_run(client: &AppMeshClient, app: &Application, lifecycle: i32) -> Result<SyncRunReply, AppMeshError> {
     let resp = client
@@ -520,7 +520,7 @@ fn build_exec_app(
         .exit_behavior(ExitAction::Remove);
 
     if session_login {
-        builder = builder.session_login(true);
+        builder = builder.login_shell(true);
     }
 
     // Forward current working directory. A forwarded exec runs on another host

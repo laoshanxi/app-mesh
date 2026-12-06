@@ -34,7 +34,6 @@ const CONSTANTS = Object.freeze({
   HTTP_HEADER_KEY_X_APP_NAME: "X-App-Name",
   HTTP_HEADER_KEY_X_INPUT_CLOSE: "X-Input-Close",
   HTTP_HEADER_KEY_X_SUBSCRIPTION_ID: "X-Subscription-Id",
-  HTTP_HEADER_KEY_X_APPMESH_PROCESS_KEY: "X-AppMesh-Process-Key",
 });
 
 // Environment detection
@@ -488,14 +487,14 @@ function _resolveSslOptions(sslConfig) {
   return opts;
 }
 
-/** Terminal marker of an SSE stream: the async generator's return value (Python SseEnd counterpart). */
-class SseEnd {
+/** Terminal marker of a stream: the async generator's return value (Python StreamEnd counterpart). */
+class StreamEnd {
   /**
    * @param {string} reason - exit | removed | timeout | eof | final | disconnected | error | closed
    * @param {Object} [fields] - Fields carried by the terminal `end` frame
    * @param {number|null} [fields.exitCode] - Process exit code when reason is 'exit'
    * @param {number|null} [fields.position] - Output streams: final stdout byte cursor
-   * @param {number|null} [fields.status] - Task streams: HTTP status carried by an error end frame
+   * @param {number|null} [fields.httpStatus] - Task streams: HTTP status carried by an error end frame
    * @param {string|null} [fields.message] - Task streams: error message
    * @param {string|null} [fields.result] - Task streams: the final result payload
    */
@@ -506,8 +505,8 @@ class SseEnd {
     this.exitCode = fields.exitCode ?? null;
     /** @type {number|null} Output streams: final stdout byte cursor */
     this.position = fields.position ?? null;
-    /** @type {number|null} Task streams: HTTP status carried by an error end frame */
-    this.status = fields.status ?? null;
+    /** @type {number|null} Task streams: HTTP status carried by an error end frame (wire field ``status``) */
+    this.httpStatus = fields.httpStatus ?? null;
     /** @type {string|null} Task streams: error message */
     this.message = fields.message ?? null;
     /** @type {string|null} Task streams: the final result payload (the same string runTask would return) */
@@ -563,13 +562,13 @@ async function* _iterSseEvents(body) {
  * @private
  * @param {Object} payload - Parsed `end` frame data
  * @param {Object} [extra] - Additional fields (e.g. the collected final result)
- * @returns {SseEnd} Terminal marker
+ * @returns {StreamEnd} Terminal marker
  */
 function _endFromPayload(payload, extra = {}) {
-  return new SseEnd(String(payload.reason ?? 'closed'), {
+  return new StreamEnd(String(payload.reason ?? 'closed'), {
     exitCode: payload.exit_code,
     position: payload.position,
-    status: payload.status,
+    httpStatus: payload.status,
     message: payload.message,
     ...extra
   });
@@ -578,14 +577,14 @@ function _endFromPayload(payload, extra = {}) {
 /**
  * Turn an error/timeout terminal frame into the matching exception.
  * @private
- * @param {SseEnd} end - Terminal marker
+ * @param {StreamEnd} end - Terminal marker
  * @throws {AppMeshRequestError} reason is 'error'
  * @throws {AppMeshTimeoutError} reason is 'timeout'
  * @throws {AppMeshError} reason is unknown
  */
 function _raiseOnErrorEnd(end) {
   if (end.reason === 'error') {
-    throw new AppMeshRequestError(end.message || 'stream failed with an error', end.status ?? null);
+    throw new AppMeshRequestError(end.message || 'stream failed with an error', end.httpStatus ?? null);
   }
   if (end.reason === 'timeout') {
     throw new AppMeshTimeoutError(end.message || 'stream timed out');
@@ -707,11 +706,6 @@ class AppMeshClient {
       return;
     }
     this.setTokenProvider(new StaticAccessTokenProvider(token));
-  }
-
-  /** Source-compatible alias for setBearerToken(). */
-  setToken(token) {
-    this.setBearerToken(token);
   }
 
   /** Remove the locally attached bearer without contacting Engine or the authentication service. */
@@ -898,14 +892,20 @@ class AppMeshClient {
     return this._client(config);
   }
 
-  /** Return Engine's public OAuth/OIDC configuration. */
-  async getAuthConfig() {
-    return (await this._request("get", "/appmesh/auth/config")).data;
+  /**
+   * Return Engine's public OAuth/OIDC configuration.
+   * @param {Object} [options] - Request options forwarded to the transport (e.g. { config: { timeout } })
+   */
+  async getAuthConfig(options = {}) {
+    return (await this._request("get", "/appmesh/auth/config", null, options)).data;
   }
 
-  /** Return the verified principal represented by the current bearer. */
-  async getCurrentPrincipal() {
-    return (await this._request("get", "/appmesh/principals/self")).data;
+  /**
+   * Return the verified principal represented by the current bearer.
+   * @param {Object} [options] - Request options forwarded to the transport (e.g. { config: { timeout } })
+   */
+  async getCurrentPrincipal(options = {}) {
+    return (await this._request("get", "/appmesh/principals/self", null, options)).data;
   }
 
   /**
@@ -971,13 +971,15 @@ class AppMeshClient {
    *   env: {},
    *   secret_env: {},
    *   pid: null,
-   *   resource_limit: { cpu_shares: null, cpu: null, memory_mb: null, memory_virt_mb: null }, // cpu = fractional cores (NanoCPUs)
+   *   resource_limit: { cpu_shares: 1024, cpu: 1.5, memory_mb: 512, memory_virt_mb: 512 }, // cpu = fractional cores; omit unset limits — the daemon treats explicit null/0 as "specified"
    *   behavior: { exit: "standby", exit_code_actions: { "0": "keepalive" } }
    * };
-   * await client.addApp("ping", appConfig);
+   * await client.registerApp("ping", appConfig);
    */
-  async addApp(name, appJson) {
-    const response = await this._request("put", `/appmesh/apps/${name}`, appJson);
+  async registerApp(name, appJson) {
+    // The daemon requires the name in the body as well as the path; inject it
+    // so a config without a name field (as in the example above) still registers.
+    const response = await this._request("put", `/appmesh/apps/${name}`, { ...appJson, name });
     return response.data;
   }
 
@@ -1022,17 +1024,17 @@ class AppMeshClient {
    * @param {number} [stdout_position=0] - Output cursor; use the previous `AppOutput.outPosition`
    * value to continue reading
    * @param {number} [stdout_index=0] - History slot; `0` targets the current process
-   * @param {number} [stdout_maxsize=10240] - Max output size
+   * @param {number} [maxSize=10240] - Max output size in bytes (wire query ``stdout_maxsize``)
    * @param {string} [process_uuid=""] - Process UUID
    * @param {number} [timeout=0] - Server long-poll timeout in seconds
    * @returns {Promise<AppOutput>} Output body, next cursor, and exit code when available
    */
-  async getAppOutput(app_name, stdout_position = 0, stdout_index = 0, stdout_maxsize = 10240,
+  async getAppOutput(app_name, stdout_position = 0, stdout_index = 0, maxSize = 10240,
     process_uuid = "", timeout = 0) {
     const params = {
       stdout_position: stdout_position.toString(),
       stdout_index: stdout_index.toString(),
-      stdout_maxsize: stdout_maxsize.toString(),
+      stdout_maxsize: maxSize.toString(),
       process_uuid: process_uuid,
       timeout: parseDuration(timeout).toString()
     };
@@ -1060,13 +1062,13 @@ class AppMeshClient {
    * @returns {Promise<number|null>} Exit code parsed from `X-Exit-Code`, or `null` when absent
    * @throws {AppMeshRequestError} The output exceeds `maxOutputBytes`.
    */
-  async runAppSync(app, stdoutHandler = defaultOutputHandler, maxTime = CONSTANTS.DEFAULT_RUN_APP_TIMEOUT_SECONDS,
+  async runApp(app, stdoutHandler = defaultOutputHandler, maxTime = CONSTANTS.DEFAULT_RUN_APP_TIMEOUT_SECONDS,
     lifecycle = CONSTANTS.DEFAULT_RUN_APP_LIFECYCLE_SECONDS, maxOutputBytes = null) {
     const params = {
       timeout: parseDuration(maxTime),
       lifecycle: parseDuration(lifecycle),
       // Blocking variant of the shared run endpoint: without it the daemon answers
-      // immediately with the process uuid (runAppAsync).
+      // immediately with the process uuid (runAppNowait).
       sync: 1
     };
 
@@ -1174,7 +1176,7 @@ class AppMeshClient {
    * @param {string|number} [lifecycle] - Lifecycle time
    * @returns {AppRun} Running app handle that also snapshots the current forwarding host
    */
-  async runAppAsync(app, maxTime = CONSTANTS.DEFAULT_RUN_APP_TIMEOUT_SECONDS,
+  async runAppNowait(app, maxTime = CONSTANTS.DEFAULT_RUN_APP_TIMEOUT_SECONDS,
     lifecycle = CONSTANTS.DEFAULT_RUN_APP_LIFECYCLE_SECONDS) {
     const params = {
       timeout: parseDuration(maxTime),
@@ -1194,7 +1196,7 @@ class AppMeshClient {
    * the SDK also attempts to delete the temporary run app.
    * @throws {AppMeshError} If polling the app output fails.
    */
-  async waitForAsyncRun(run, stdoutHandler = defaultOutputHandler, timeout = 0) {
+  async waitForRun(run, stdoutHandler = defaultOutputHandler, timeout = 0) {
     if (run) {
       let lastOutputPosition = 0;
       const start = new Date();
@@ -1230,15 +1232,15 @@ class AppMeshClient {
   /**
    * Send task to running application
    * @param {string} appName - App name
-   * @param {string} data - Task data
+   * @param {string} payload - Payload to deliver to the application
    * @param {number} [timeout=300] - Timeout in seconds
    * @returns {Promise<string>} Response from app
    */
-  async runTask(appName, data, timeout = 300) {
+  async runTask(appName, payload, timeout = 300) {
     if (timeout <= 0) {
       timeout = 300;
     }
-    const response = await this._request("post", `/appmesh/apps/${appName}/task`, data, {
+    const response = await this._request("post", `/appmesh/apps/${appName}/task`, payload, {
       params: { timeout: timeout.toString() }
     });
     return response.data;
@@ -1267,7 +1269,7 @@ class AppMeshClient {
    * @param {boolean} [opts.follow=true] - `false` replays to the current end of output and stops
    * @param {number} [opts.timeout=3600] - Overall stream lifetime cap in seconds (server-side)
    * @returns {AsyncGenerator<string>} Yields each stdout chunk; the return value (final
-   *   `next()` result, `{ done: true, value }`) is the terminal {@link SseEnd} with
+   *   `next()` result, `{ done: true, value }`) is the terminal {@link StreamEnd} with
    *   `exitCode`/`position` filled on a natural exit
    * @throws {AppMeshRequestError} The stream ended with an error
    */
@@ -1299,7 +1301,7 @@ class AppMeshClient {
       response.data?.destroy?.();
     }
     if (end === null) {
-      end = new SseEnd("closed");
+      end = new StreamEnd("closed");
     }
     _raiseOnErrorEnd(end);
     return end;
@@ -1312,19 +1314,19 @@ class AppMeshClient {
    * pushes partial results (`worker.sendTaskPartial`) before its final reply, in order.
    *
    * @param {string} appName - Name of the target application
-   * @param {string} data - Payload to deliver to the application (same contract as runTask)
+   * @param {string} payload - Payload to deliver to the application (same contract as runTask)
    * @param {Object} [opts={}] - Stream options
    * @param {number} [opts.timeout=300] - Maximum seconds for the whole call; the stream ends
-   *   with `SseEnd(reason='timeout')` (raised as AppMeshTimeoutError) when exceeded
-   * @returns {AsyncGenerator<string>} Yields each partial; the return value is an {@link SseEnd}
+   *   with `StreamEnd(reason='timeout')` (raised as AppMeshTimeoutError) when exceeded
+   * @returns {AsyncGenerator<string>} Yields each partial; the return value is an {@link StreamEnd}
    *   whose `result` carries the final payload (what runTask would return)
    * @throws {AppMeshTimeoutError} The task did not finish within `timeout`
    * @throws {AppMeshRequestError} The stream ended with an error
    */
-  async *runTaskStream(appName, data, opts = {}) {
+  async *runTaskStream(appName, payload, opts = {}) {
     const { timeout = 300 } = opts;
     const params = timeout && timeout > 0 ? { timeout: String(timeout) } : {};
-    const response = await this._sseRequest("post", `/appmesh/apps/${appName}/task/stream`, { params, body: data });
+    const response = await this._sseRequest("post", `/appmesh/apps/${appName}/task/stream`, { params, body: payload });
     let end = null;
     let finalResult = null;
     try {
@@ -1345,7 +1347,7 @@ class AppMeshClient {
       response.data?.destroy?.();
     }
     if (end === null) {
-      end = new SseEnd("closed", { result: finalResult });
+      end = new StreamEnd("closed", { result: finalResult });
     }
     _raiseOnErrorEnd(end);
     return end;
@@ -1354,20 +1356,20 @@ class AppMeshClient {
   /**
    * Run a one-shot application remotely and stream its stdout incrementally.
    *
-   * runAppAsync() + followOutput() + deleteApp(): stdout chunks are yielded as produced,
-   * unlike the fully-buffered runAppSync() that answers only after completion.
+   * runAppNowait() + followOutput() + deleteApp(): stdout chunks are yielded as produced,
+   * unlike the fully-buffered runApp() that answers only after completion.
    *
    * @param {Object|string} app - App config, or a shell command string (runs with `shell: true`, daemon-generated name)
    * @param {string|number} [maxTime] - Maximum runtime for the remote process (seconds or ISO 8601 duration)
    * @param {string|number} [lifecycle] - Retention window for the temporary run app (seconds or ISO 8601 duration)
    * @returns {AsyncGenerator<string>} Yields each stdout chunk; the return value is the run's
-   *   {@link SseEnd} (`exitCode` on a natural exit). The temporary app is always deleted on exit.
+   *   {@link StreamEnd} (`exitCode` on a natural exit). The temporary app is always deleted on exit.
    * @throws {AppMeshRequestError} The stream ended with an error
    */
-  async *streamRun(app, maxTime = CONSTANTS.DEFAULT_RUN_APP_TIMEOUT_SECONDS,
+  async *runAppStream(app, maxTime = CONSTANTS.DEFAULT_RUN_APP_TIMEOUT_SECONDS,
     lifecycle = CONSTANTS.DEFAULT_RUN_APP_LIFECYCLE_SECONDS) {
     const appConfig = typeof app === "string" ? { command: app, shell: true } : app;
-    const run = await this.runAppAsync(appConfig, maxTime, lifecycle);
+    const run = await this.runAppNowait(appConfig, maxTime, lifecycle);
     let end;
     try {
       // Delegate to followOutput and re-yield: JS has no `yield from`.
@@ -1619,12 +1621,12 @@ class AppMeshClient {
   }
 
   /**
-   * Add label to server
+   * Create or update a label
    * @param {string} labelName - Label name
    * @param {string} labelValue - Label value
    * @returns {Promise<boolean>} true on success; failures throw AppMeshError
    */
-  async addLabel(labelName, labelValue) {
+  async updateLabel(labelName, labelValue) {
     await this._request("put", `/appmesh/labels/${labelName}`, null, { params: { value: labelValue } });
     return true;
   }
@@ -1668,11 +1670,6 @@ class AppMeshClient {
     return true;
   }
 
-  /** Safe compatibility alias returning a Principal, not an IdP user. */
-  async getCurrentUser() {
-    return this.getCurrentPrincipal();
-  }
-
   /**
    * Get available permissions
    * @returns {Object[]} Permission list
@@ -1682,15 +1679,13 @@ class AppMeshClient {
     return response.data;
   }
 
-  /** Get effective permissions for the current verified principal. */
-  async getPrincipalPermissions() {
-    const response = await this._request("get", "/appmesh/principals/self/permissions");
+  /**
+   * Get effective permissions for the current verified principal.
+   * @param {Object} [options] - Request options forwarded to the transport (e.g. { config: { timeout } })
+   */
+  async getEffectivePermissions(options = {}) {
+    const response = await this._request("get", "/appmesh/principals/self/permissions", null, options);
     return response.data;
-  }
-
-  /** Safe compatibility alias for getPrincipalPermissions(). */
-  async getUserPermissions() {
-    return this.getPrincipalPermissions();
   }
 
   /**
@@ -2013,16 +2008,16 @@ class AppOutput {
  */
 class AppRun {
   /**
-   * Application run object indicating a remote run from runAsync()
+   * Application run object indicating a remote run from runAppNowait()
    * @param {AppMeshClient} client - AppMeshClient object
    * @param {string} appName - Application name
-   * @param {string} processId - Process UUID from runAsync()
+   * @param {string} processId - Process UUID from runAppNowait()
    */
   constructor(client, appName, processId) {
     /** @type {string} Application name */
     this.appName = appName;
 
-    /** @type {string} Process UUID from runAsync() */
+    /** @type {string} Process UUID from runAppNowait() */
     this.procUid = processId;
 
     /** @type {AppMeshClient} AppMeshClient object */
@@ -2058,7 +2053,7 @@ class AppRun {
    */
   async wait(stdoutHandler = defaultOutputHandler, timeout = 0) {
     return this.withForwardingHost(() =>
-      this._client.waitForAsyncRun(this, stdoutHandler, timeout)
+      this._client.waitForRun(this, stdoutHandler, timeout)
     );
   }
 }
@@ -2066,7 +2061,7 @@ class AppRun {
 // Export the main classes
 export {
   AppMeshClient, AppOutput, AppRun, AppMeshError, AppRemovedError, TransportDisconnectedError,
-  AppMeshRequestError, AppMeshTimeoutError, SseEnd,
+  AppMeshRequestError, AppMeshTimeoutError, StreamEnd,
   DEFAULT_CA_FILE, StaticAccessTokenProvider, RefreshTokenProvider, RequestSigner, CONSTANTS
 };
 // Exported for the TCP client (Node.js only); not part of the browser-facing API

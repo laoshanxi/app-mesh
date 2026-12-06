@@ -651,9 +651,14 @@ appm workflow rm trigger-on-event
 ```
 
 > Events are published under the registered App name. Runs the Engine starts
-> itself (enable, restart, restart-on-exit) match. An ad-hoc `appm run
-> data-collector` creates an instance named `data-collector_<N>` whose events
-> carry that instance name and do not feed the subscription.
+> itself (enable, restart, restart-on-exit) match, and an ad-hoc run of the App
+> (`appm run data-collector`, `POST /appmesh/apps/run`) publishes its START/EXIT
+> events under that same base name, so they feed the subscription too.
+> Repeated events from one (App, event) source inside a single scan interval
+> (30 s) merge into one run: a burst of runs fires the workflow once, and a
+> workflow step that re-runs its own source App cannot loop. Disabling the
+> definition App (`workflow-<name>`) parks the workflow — no triggers, no manual
+> runs — until it is enabled again.
 
 > **Automatic triggers require `workflow-admin` at registration.** Event-triggered and
 > recovered runs use a short-lived Engine-local capability bound to the registered owner,

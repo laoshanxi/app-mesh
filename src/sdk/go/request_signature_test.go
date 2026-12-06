@@ -334,7 +334,7 @@ func TestHTTPRequesterAttachesSignatureHeaders(t *testing.T) {
 
 	// GET with a query that contains a space: the wire query is percent-only
 	// encoded, so the daemon-side decoded value matches the signed value.
-	ok, err := client.AddLabel("team label", "hello world")
+	ok, err := client.UpdateLabel("team label", "hello world")
 	require.NoError(t, err)
 	assert.True(t, ok)
 

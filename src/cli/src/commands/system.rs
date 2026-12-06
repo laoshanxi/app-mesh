@@ -25,7 +25,7 @@ pub async fn label(cli: &Cli, args: &LabelArgs) -> Result<i32> {
                 .filter(|(key, _)| !key.is_empty())
                 .with_context(|| format!("Invalid label '{lbl}': expected <key>=<value> with a non-empty key"))?;
             validate_key(lbl, key)?;
-            client.add_label(key, value).await.context("Failed to add label")?;
+            client.update_label(key, value).await.context("Failed to add label")?;
         }
     } else if args.delete {
         for lbl in &args.label {

@@ -68,7 +68,7 @@ void FileTransferHandler::prepareTransfer(Response &resp, int clientId, const st
 		}
 		if (!Utility::validateFilePath(fileName, Configuration::instance()->getFileAllowedBaseDir()))
 		{
-			auto msg = JSON::dump(Utility::text2json("File path is not allowed"));
+			auto msg = JSON::dump(Utility::text2json(Utility::filePathNotAllowedMessage(Configuration::instance()->getFileAllowedBaseDir())));
 			resp.http_status = web::http::status_codes::Forbidden;
 			resp.body = std::vector<std::uint8_t>(msg.begin(), msg.end());
 			LOG_ERR << fname << "Path traversal detected in upload | ClientID=" << clientId << " | FilePath=" << fileName;
@@ -119,7 +119,7 @@ void FileTransferHandler::prepareTransfer(Response &resp, int clientId, const st
 		{
 			// The fd check saw the resolved temp location leave the jail: a
 			// component was swapped between validation and open.
-			auto msg = JSON::dump(Utility::text2json("File path is not allowed"));
+			auto msg = JSON::dump(Utility::text2json(Utility::filePathNotAllowedMessage(Configuration::instance()->getFileAllowedBaseDir())));
 			resp.http_status = web::http::status_codes::Forbidden;
 			resp.body = std::vector<std::uint8_t>(msg.begin(), msg.end());
 			LOG_ERR << fname << "Path traversal detected in upload | ClientID=" << clientId << " | FilePath=" << fileName;
@@ -158,7 +158,7 @@ void FileTransferHandler::prepareTransfer(Response &resp, int clientId, const st
 		}
 		if (!Utility::validateFilePath(fileName, Configuration::instance()->getFileAllowedBaseDir()))
 		{
-			auto msg = JSON::dump(Utility::text2json("File path is not allowed"));
+			auto msg = JSON::dump(Utility::text2json(Utility::filePathNotAllowedMessage(Configuration::instance()->getFileAllowedBaseDir())));
 			resp.http_status = web::http::status_codes::Forbidden;
 			resp.body = std::vector<std::uint8_t>(msg.begin(), msg.end());
 			LOG_ERR << fname << "Path traversal detected in download | ClientID=" << clientId << " | FilePath=" << fileName;
@@ -175,7 +175,7 @@ void FileTransferHandler::prepareTransfer(Response &resp, int clientId, const st
 		{
 			if (jailRejected)
 			{
-				auto msg = JSON::dump(Utility::text2json("File path is not allowed"));
+				auto msg = JSON::dump(Utility::text2json(Utility::filePathNotAllowedMessage(Configuration::instance()->getFileAllowedBaseDir())));
 				resp.http_status = web::http::status_codes::Forbidden;
 				resp.body = std::vector<std::uint8_t>(msg.begin(), msg.end());
 				LOG_ERR << fname << "Path traversal detected in download | ClientID=" << clientId

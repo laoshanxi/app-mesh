@@ -30,7 +30,7 @@ import org.junit.jupiter.api.Test;
  * Sync-run output paging against a scripted daemon (no real engine): the first page arrives in the
  * sync-run reply, the following ones are read from the output endpoint, the run is deleted after.
  */
-public class RunAppSyncTest {
+public class RunAppTest {
     private static final int PAGE = AppMeshClient.SYNC_RUN_OUTPUT_PAGE_BYTES;
     private static final String RUN = "sync-run-instance";
 
@@ -242,7 +242,7 @@ public class RunAppSyncTest {
         daemon.syncReply = daemon.syncRun(3, hello, false);
         client = httpClient(daemon);
 
-        Pair<Integer, String> result = client.runAppSync(new JSONObject().put("command", "echo hello"), 60);
+        Pair<Integer, String> result = client.runApp(new JSONObject().put("command", "echo hello"), 60);
 
         assertEquals(Integer.valueOf(3), result.getLeft());
         assertEquals("hello\n", result.getValue());
@@ -256,7 +256,7 @@ public class RunAppSyncTest {
         daemon.syncReply = daemon.syncRun(0, "x".getBytes(StandardCharsets.UTF_8), false);
         client = httpClient(daemon);
 
-        Pair<Integer, String> result = client.runAppSync(new JSONObject(), 5, 30, 1024);
+        Pair<Integer, String> result = client.runApp(new JSONObject(), 5, 30, 1024);
 
         assertEquals(Integer.valueOf(0), result.getLeft());
         assertEquals("x", result.getValue());
@@ -272,7 +272,7 @@ public class RunAppSyncTest {
                 .header("X-Output-Truncated", "1").header("X-Output-Position", "7");
         client = httpClient(daemon);
 
-        assertEquals("partial", client.runAppSync(new JSONObject(), 60).getValue());
+        assertEquals("partial", client.runApp(new JSONObject(), 60).getValue());
         assertEquals(Collections.singletonList("sync-run"), daemon.requests);
     }
 
@@ -282,14 +282,14 @@ public class RunAppSyncTest {
         daemon.syncReply = new Reply(404).text("app not found", StandardCharsets.UTF_8);
         client = httpClient(daemon);
 
-        IOException err = assertThrows(IOException.class, () -> client.runAppSync(new JSONObject(), 60));
+        IOException err = assertThrows(IOException.class, () -> client.runApp(new JSONObject(), 60));
         assertTrue(err.getMessage().contains("404"), err.getMessage());
         assertTrue(err.getMessage().contains("app not found"), err.getMessage());
 
         Daemon tcpDaemon = new Daemon();
         tcpDaemon.syncReply = new Reply(500).text("engine failure", StandardCharsets.UTF_8);
         AppMeshClient framed = framedClient(tcpDaemon, false);
-        IOException tcpErr = assertThrows(IOException.class, () -> framed.runAppSync(new JSONObject(), 60));
+        IOException tcpErr = assertThrows(IOException.class, () -> framed.runApp(new JSONObject(), 60));
         assertTrue(tcpErr.getMessage().contains("500"), tcpErr.getMessage());
         assertTrue(tcpErr.getMessage().contains("engine failure"), tcpErr.getMessage());
     }
@@ -301,10 +301,10 @@ public class RunAppSyncTest {
         daemon.syncReply = new Reply(200).text("café", StandardCharsets.UTF_8).header("X-Exit-Code", "0");
         client = httpClient(daemon);
 
-        IOException err = assertThrows(IOException.class, () -> client.runAppSync(new JSONObject(), 60, 0, 4));
+        IOException err = assertThrows(IOException.class, () -> client.runApp(new JSONObject(), 60, 0, 4));
         assertTrue(err.getMessage().contains("maxOutputBytes=4"), err.getMessage());
 
-        Pair<Integer, String> ok = client.runAppSync(new JSONObject(), 60, 0, 5);
+        Pair<Integer, String> ok = client.runApp(new JSONObject(), 60, 0, 5);
         assertEquals(Integer.valueOf(0), ok.getLeft());
         assertEquals("café", ok.getValue());
     }
@@ -343,7 +343,7 @@ public class RunAppSyncTest {
                 new byte[0]);
         client = httpClient(daemon);
 
-        Pair<Integer, String> result = client.runAppSync(new JSONObject(), 60);
+        Pair<Integer, String> result = client.runApp(new JSONObject(), 60);
 
         char[] expected = new char[PAGE];
         Arrays.fill(expected, 'a');
@@ -371,7 +371,7 @@ public class RunAppSyncTest {
         daemon.pages(second);
         client = httpClient(daemon);
 
-        String output = client.runAppSync(new JSONObject(), 60).getValue();
+        String output = client.runApp(new JSONObject(), 60).getValue();
 
         char[] expected = new char[PAGE];
         Arrays.fill(expected, 'a');
@@ -394,7 +394,7 @@ public class RunAppSyncTest {
         daemon.pages("输出".getBytes(gbk));
         client = httpClient(daemon);
 
-        Pair<Integer, String> result = client.runAppSync(new JSONObject(), 60);
+        Pair<Integer, String> result = client.runApp(new JSONObject(), 60);
 
         assertEquals(Integer.valueOf(2), result.getLeft());
         assertEquals("中文输出", result.getValue());
@@ -408,7 +408,7 @@ public class RunAppSyncTest {
         daemon.pages(new byte[0]);
         client = httpClient(daemon);
 
-        Pair<Integer, String> result = client.runAppSync(new JSONObject(), 60);
+        Pair<Integer, String> result = client.runApp(new JSONObject(), 60);
 
         assertEquals(Integer.valueOf(7), result.getLeft());
         assertEquals(PAGE, result.getValue().length());
@@ -425,7 +425,7 @@ public class RunAppSyncTest {
         daemon.delete(500);
         client = httpClient(daemon);
 
-        Pair<Integer, String> result = client.runAppSync(new JSONObject(), 60);
+        Pair<Integer, String> result = client.runApp(new JSONObject(), 60);
 
         assertEquals(Integer.valueOf(0), result.getLeft());
         assertEquals(PAGE + 3, result.getValue().length());
@@ -442,7 +442,7 @@ public class RunAppSyncTest {
         client = httpClient(daemon);
 
         IOException error = assertThrows(IOException.class,
-                () -> client.runAppSync(new JSONObject(), 60, 0, PAGE + 10));
+                () -> client.runApp(new JSONObject(), 60, 0, PAGE + 10));
 
         assertTrue(error.getMessage().contains("maxOutputBytes=" + (PAGE + 10)), error.getMessage());
         assertTrue(error.getMessage().contains("'" + RUN + "'"), error.getMessage());
@@ -460,7 +460,7 @@ public class RunAppSyncTest {
         client = httpClient(daemon);
 
         // exactly the ceiling is allowed
-        Pair<Integer, String> result = client.runAppSync(new JSONObject(), 60, 0, PAGE + 3);
+        Pair<Integer, String> result = client.runApp(new JSONObject(), 60, 0, PAGE + 3);
 
         assertEquals(PAGE + 3, result.getValue().length());
         assertEquals(Arrays.asList("sync-run", "output stdout_position=" + PAGE, "delete"), daemon.requests);
@@ -475,7 +475,7 @@ public class RunAppSyncTest {
         client = httpClient(daemon);
 
         IOException error = assertThrows(IOException.class,
-                () -> client.runAppSync(new JSONObject(), 60, 0, PAGE - 1));
+                () -> client.runApp(new JSONObject(), 60, 0, PAGE - 1));
 
         assertTrue(error.getMessage().contains("maxOutputBytes=" + (PAGE - 1)), error.getMessage());
         // the first page alone is over the ceiling: no page is read and the run is kept
@@ -492,7 +492,7 @@ public class RunAppSyncTest {
         client = httpClient(daemon);
 
         IOException error = assertThrows(IOException.class,
-                () -> client.runAppSync(new JSONObject(), 60, 0, PAGE + 10));
+                () -> client.runApp(new JSONObject(), 60, 0, PAGE + 10));
 
         assertTrue(error.getMessage().contains("maxOutputBytes=" + (PAGE + 10)), error.getMessage());
         assertTrue(error.getMessage().contains("'" + RUN + "'"), error.getMessage());
@@ -510,7 +510,7 @@ public class RunAppSyncTest {
         client = httpClient(daemon);
 
         IOException error = assertThrows(IOException.class,
-                () -> client.runAppSync(new JSONObject(), 60, 0, PAGE + 9));
+                () -> client.runApp(new JSONObject(), 60, 0, PAGE + 9));
 
         assertTrue(error.getMessage().contains("maxOutputBytes=" + (PAGE + 9)), error.getMessage());
         assertEquals(Arrays.asList("sync-run", "output stdout_position=" + PAGE), daemon.requests);
@@ -523,7 +523,7 @@ public class RunAppSyncTest {
         daemon.noPages();
         client = httpClient(daemon);
 
-        IOException error = assertThrows(IOException.class, () -> client.runAppSync(new JSONObject(), 60));
+        IOException error = assertThrows(IOException.class, () -> client.runApp(new JSONObject(), 60));
 
         assertTrue(error.getMessage().contains(RUN), error.getMessage());
         assertEquals(Arrays.asList("sync-run", "output stdout_position=" + PAGE), daemon.requests);
@@ -547,7 +547,7 @@ public class RunAppSyncTest {
         daemon.pages("tail".getBytes(StandardCharsets.UTF_8));
         client = framedClient(daemon, wss);
 
-        Pair<Integer, String> result = client.runAppSync(new JSONObject(), 60, 0);
+        Pair<Integer, String> result = client.runApp(new JSONObject(), 60, 0);
 
         assertEquals(Integer.valueOf(4), result.getLeft());
         assertEquals(PAGE + 4, result.getValue().length());

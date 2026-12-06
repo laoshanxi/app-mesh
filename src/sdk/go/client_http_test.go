@@ -96,20 +96,20 @@ func newFakeClient(status int, body string) (*AppMeshClient, *fakeRequester) {
 
 // A 200 run response without a usable app name must be an error: a silently
 // empty name gives the caller an AppRun handle that no follow-up call resolves.
-func TestRunAppAsyncRequiresNameInResponse(t *testing.T) {
+func TestRunAppNowaitRequiresNameInResponse(t *testing.T) {
 	for _, body := range []string{
 		`{"process_uuid":"proc-1"}`,
 		`{"name":123,"process_uuid":"proc-1"}`,
 	} {
 		client, _ := newFakeClient(http.StatusOK, body)
-		run, err := client.RunAppAsync(Application{Name: "app1"}, 60, 0)
+		run, err := client.RunAppNowait(Application{Name: "app1"}, 60, 0)
 		require.Error(t, err, "body %s must not produce a runnable AppRun", body)
 		assert.Nil(t, run)
 		assert.Contains(t, err.Error(), "missing app name")
 	}
 
 	client, _ := newFakeClient(http.StatusOK, `{"name":"app-123","process_uuid":"proc-1"}`)
-	run, err := client.RunAppAsync(Application{Name: "app1"}, 60, 0)
+	run, err := client.RunAppNowait(Application{Name: "app1"}, 60, 0)
 	require.NoError(t, err)
 	require.NotNil(t, run)
 	assert.Equal(t, "app-123", run.AppName)
@@ -165,34 +165,34 @@ func TestCancelTaskStatusSemantics(t *testing.T) {
 	assert.Equal(t, http.StatusInternalServerError, apiErr.StatusCode)
 }
 
-// RunAppSync cannot distinguish a missing X-Exit-Code header from exit code 0;
-// RunAppSyncChecked exposes the distinction (Python returns None for a missing header).
-func TestRunAppSyncExitCodePresence(t *testing.T) {
+// RunApp cannot distinguish a missing X-Exit-Code header from exit code 0;
+// RunAppChecked exposes the distinction (Python returns None for a missing header).
+func TestRunAppExitCodePresence(t *testing.T) {
 	client, fake := newFakeClient(http.StatusOK, "out")
 	fake.header = http.Header{"X-Exit-Code": []string{"3"}}
-	exit, out, err := client.RunAppSync(Application{Name: "app1"}, 10, 20)
+	exit, out, err := client.RunApp(Application{Name: "app1"}, 10, 20)
 	require.NoError(t, err)
 	assert.Equal(t, 3, exit)
 	assert.Equal(t, "out", out)
 
 	client, fake = newFakeClient(http.StatusOK, "out")
 	fake.header = http.Header{"X-Exit-Code": []string{"0"}}
-	exit, _, ok, err := client.RunAppSyncChecked(Application{Name: "app1"}, 10, 20)
+	exit, _, ok, err := client.RunAppChecked(Application{Name: "app1"}, 10, 20)
 	require.NoError(t, err)
 	assert.True(t, ok, "an explicit 0 exit code must be reported as present")
 	assert.Equal(t, 0, exit)
 
 	client, _ = newFakeClient(http.StatusOK, "out")
-	exit, out, ok, err = client.RunAppSyncChecked(Application{Name: "app1"}, 10, 20)
+	exit, out, ok, err = client.RunAppChecked(Application{Name: "app1"}, 10, 20)
 	require.NoError(t, err)
 	assert.False(t, ok, "a missing X-Exit-Code header must not be conflated with exit code 0")
 	assert.Equal(t, 0, exit)
 	assert.Equal(t, "out", out)
 
 	client, _ = newFakeClient(http.StatusOK, "out")
-	exit, _, err = client.RunAppSync(Application{Name: "app1"}, 10, 20)
+	exit, _, err = client.RunApp(Application{Name: "app1"}, 10, 20)
 	require.NoError(t, err)
-	assert.Equal(t, 0, exit, "RunAppSync keeps its legacy zero-default behavior")
+	assert.Equal(t, 0, exit, "RunApp keeps its legacy zero-default behavior")
 }
 
 // JSON request bodies carry Content-Type: application/json so the daemon does
@@ -200,7 +200,7 @@ func TestRunAppSyncExitCodePresence(t *testing.T) {
 // octet-stream per openapi.yaml) and empty bodies carry none.
 func TestJSONBodyContentType(t *testing.T) {
 	client, fake := newFakeClient(http.StatusOK, `{"name":"app1"}`)
-	_, err := client.AddApp(Application{Name: "app1"})
+	_, err := client.RegisterApp(Application{Name: "app1"})
 	require.NoError(t, err)
 	require.Len(t, fake.sent, 1)
 	assert.Equal(t, http.MethodPut, fake.sent[0].method)
@@ -230,7 +230,7 @@ func TestJSONBodyContentType(t *testing.T) {
 
 // An unset Enabled must stay off the wire: the daemon defaults an omitted field
 // to enabled, so a zero-value false would register every app as disabled.
-func TestAddAppOmitsUnsetEnabled(t *testing.T) {
+func TestRegisterAppOmitsUnsetEnabled(t *testing.T) {
 	cmd := "echo hi"
 	wire, err := json.Marshal(Application{Name: "app1", Command: &cmd})
 	require.NoError(t, err)

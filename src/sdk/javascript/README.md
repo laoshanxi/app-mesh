@@ -1,6 +1,6 @@
 # App Mesh JavaScript SDK
 
-> **Naming**: public methods use camelCase (`listApps`, `runAppSync`).
+> **Naming**: public methods use camelCase (`listApps`, `runApp`).
 
 ## Client SDK
 
@@ -32,12 +32,12 @@ client.setBearerToken(process.env.APPMESH_BEARER_TOKEN);
 ```js
 // Resolves to the exit code (null when the daemon sent none); the stdout handler
 // receives the complete output in one call.
-const exitCode = await client.runAppSync({ command: "cat big.log", shell: true }, (output) => process.stdout.write(output));
+const exitCode = await client.runApp({ command: "cat big.log", shell: true }, (output) => process.stdout.write(output));
 // Optional 5th parameter: reject instead of returning when the output grows past a byte ceiling.
-await client.runAppSync(app, (output) => process.stdout.write(output), 30, 60, 10 * 1024 * 1024);
+await client.runApp(app, (output) => process.stdout.write(output), 30, 60, 10 * 1024 * 1024);
 ```
 
-One `runAppSync` reply carries at most 5 MiB of output. When the output fills a page,
+One `runApp` reply carries at most 5 MiB of output. When the output fills a page,
 the SDK pages the rest from the daemon (in raw bytes, decoded once in the charset of the
 first reply) and only then calls the stdout handler, so the complete output is always
 delivered. The same applies to `AppMeshClientTCP`. When the output grows past
@@ -48,7 +48,7 @@ partial result; the instance is left in place for the daemon to clean up.
 #### Forwarding and streaming in a cluster
 
 `client.forwardingHost` (the `X-Target-Host` header) applies to every call, the streaming
-ones included (`runTaskStream`, `followOutput`, `streamRun`): the task runs on the target
+ones included (`runTaskStream`, `followOutput`, `runAppStream`): the task runs on the target
 node and its stream is served from there, and a target the gateway cannot reach rejects
 the call with 502 like any other forwarded request. `AppMeshClientTCP` streams over a
 direct HTTPS side channel: a forwarded stream on it dials the agent REST listener on the

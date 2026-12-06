@@ -95,7 +95,7 @@ def progress(predicate, timeout: float, grace: float) -> str:
 
 
 def starts(client, name) -> int:
-    return int(client.get_app(name).starts or 0)
+    return int(client.get_app(name).start_count or 0)
 
 
 def pid(client, name) -> int:
@@ -111,7 +111,7 @@ def app_exists(client, name) -> bool:
 def app_state(client, name) -> str:
     try:
         a = client.get_app(name)
-        return (f"enabled={a.enabled} pid={a.pid} starts={a.starts} "
+        return (f"enabled={a.enabled} pid={a.pid} starts={a.start_count} "
                 f"next_start={a.next_start_time} health={a.health} err={a.last_error!r}")
     except Exception as ex:  # noqa: BLE001
         return f"<get_app failed: {ex}>"
@@ -130,7 +130,7 @@ def _judge(client, name, kind, r):
 
 
 def scenario_restart(client, name):
-    client.add_app(App({"name": name, "command": "sh -c 'sleep 0.5; exit 0'",
+    client.register_app(App({"name": name, "command": "sh -c 'sleep 0.5; exit 0'",
                         "shell": True, "behavior": {"exit": "restart"}}))
     base = starts(client, name)
     r = progress(lambda: starts(client, name) >= base + 2, int(14 * SLOW), int(12 * SLOW))
@@ -138,7 +138,7 @@ def scenario_restart(client, name):
 
 
 def scenario_remove(client, name):
-    client.add_app(App({"name": name, "command": "sh -c 'exit 0'", "shell": True,
+    client.register_app(App({"name": name, "command": "sh -c 'exit 0'", "shell": True,
                         "behavior": {"exit": "remove"}, "stop_grace_period": str(RETENTION_SEC)}))
     if not app_exists(client, name):
         raise AssertionError(f"{name}: missing right after add")
@@ -147,7 +147,7 @@ def scenario_remove(client, name):
 
 
 def scenario_periodic(client, name):
-    client.add_app(App({"name": name, "command": "echo tick", "shell": True,
+    client.register_app(App({"name": name, "command": "echo tick", "shell": True,
                         "interval": "2"}))
     base = starts(client, name)
     # interval=2s -> 2 occurrences need >=4s ideal, plus scheduling latency under load.
@@ -156,7 +156,7 @@ def scenario_periodic(client, name):
 
 
 def scenario_toggle(client, name):
-    client.add_app(App({"name": name, "command": "sleep 1000"}))
+    client.register_app(App({"name": name, "command": "sleep 1000"}))
     if not poll(lambda: pid(client, name) > 0, timeout=12):
         raise AssertionError(f"{name}: never started")
     client.disable_app(name)
@@ -168,7 +168,7 @@ def scenario_toggle(client, name):
 
 
 def scenario_read(client, name):
-    client.add_app(App({"name": name, "command": "sh -c 'sleep 0.3; exit 1'",
+    client.register_app(App({"name": name, "command": "sh -c 'sleep 0.3; exit 1'",
                         "shell": True, "behavior": {"exit": "restart"}}))
     poll(lambda: pid(client, name) > 0, timeout=10)
     end = time.time() + 3
@@ -181,7 +181,7 @@ def scenario_read(client, name):
 def scenario_fault(client, name):
     # Disable/delete an app mid restart-loop: races disable->cancelTimer / delete->destroy
     # against process start and lifecycle maintenance; must leave consistent state.
-    client.add_app(App({"name": name, "command": "sh -c 'sleep 0.2; exit 1'",
+    client.register_app(App({"name": name, "command": "sh -c 'sleep 0.2; exit 1'",
                         "shell": True, "behavior": {"exit": "restart"}}))
     if not poll(lambda: pid(client, name) > 0, timeout=10):
         raise AssertionError(f"{name}: never started before fault injection")

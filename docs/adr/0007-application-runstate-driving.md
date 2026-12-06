@@ -95,7 +95,7 @@ The original design had problems:
 ### Deferred
 
 - Subscribe **replay-from-position** for STDOUT (today late subscribers get no replay; events
-  are live-tail only — short-lived apps need atomic `add_app(subscribe_events=…)`).
+  are live-tail only — short-lived apps need atomic `register_app(subscribe_events=…)`).
 - If sub-second restart latency is ever required, signal the scheduler thread (condition
   variable) instead of waiting for the next tick.
 - `Application` god-class split; `FromJson`/`AsJson` single-source symmetry; hoist recovery

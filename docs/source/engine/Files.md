@@ -15,7 +15,7 @@ This document specifies the file transfer behavior of the App Mesh file API: the
 | Header | Rule |
 | --- | --- |
 | `X-File-Path` | Absolute path; percent-encoded UTF-8. The daemon and the agent are the only decode points |
-| `X-File-Mode` | Decimal file mode (for example `493` for `0755`), matching the `st_mode` convention used by the SDKs. A value outside `0..511` (for example the octal digits `"755"`) is ignored on every transport — the file keeps its default mode; it is never masked |
+| `X-File-Mode` | Decimal file mode (for example `493` for `0755`), matching the `st_mode` convention used by the SDKs. An upload carrying a value outside `0..511` (for example the octal digits `"755"`) is rejected with `400` before any byte lands; the SDKs always send the masked `st_mode` bits, so they never trip this |
 | `X-File-Overwrite` | `true` to replace an existing destination |
 
 ## 3. Upload and download
@@ -38,8 +38,7 @@ This document specifies the file transfer behavior of the App Mesh file API: the
 `DELETE /appmesh/files` removes one regular file named by `X-File-Path`:
 
 - it is guarded by the dedicated `file-delete` permission, independent of `file-upload`;
-- a missing file returns `404`;
-- a directory or anything other than a regular file is refused.
+- a missing file returns `404`; a directory is never deletable here and answers the same `404` ("file not found") — only a regular file can be removed.
 
 ## 5. Signatures
 

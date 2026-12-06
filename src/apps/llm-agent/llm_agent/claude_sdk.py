@@ -47,6 +47,9 @@ def _options(cwd: str, continue_conversation: bool, max_iterations: int):
     mode = os.environ.get("LLMAGENT_PERMISSION_MODE") or "bypassPermissions"
     _allow_root_skip_permissions(mode)
     kw = {"permission_mode": mode, "stderr": _cli_stderr_line}
+    # The CLI retries API errors ~10 times with backoff; an unattended worker must
+    # surface a bad key/gateway fast instead of stalling minutes per turn.
+    kw["env"] = {"CLAUDE_CODE_MAX_RETRIES": os.environ.get("LLMAGENT_MAX_RETRIES", "2")}
     if cwd:
         kw["cwd"] = cwd
     if continue_conversation:

@@ -241,6 +241,14 @@ services:
         read_only: true
         volume:
           subpath: ca.pem
+    # Liveness only: a follower has no anonymous route, so any HTTP answer
+    # (401 included) proves the REST listener is serving.
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sk -o /dev/null https://localhost:6060/appmesh/apps"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 60s
     cap_drop:
       - ALL
     security_opt:

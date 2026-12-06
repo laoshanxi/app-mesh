@@ -47,6 +47,16 @@ std::shared_ptr<ResourceLimitation> ResourceLimitation::FromJson(const Json::Val
 	std::shared_ptr<ResourceLimitation> result;
 	if (!jsonObj.isNull())
 	{
+		// The application-level unknown-field check does not descend into nested
+		// objects; reject unknown resource_limit keys here so a near-miss like
+		// "memory" (instead of memory_mb) fails loudly instead of being dropped.
+		for (const auto &key : jsonObj.getMemberNames())
+		{
+			if (key != JSON_KEY_RESOURCE_LIMITATION_memory_mb && key != JSON_KEY_RESOURCE_LIMITATION_memory_virt_mb &&
+				key != JSON_KEY_RESOURCE_LIMITATION_cpu_shares && key != JSON_KEY_RESOURCE_LIMITATION_cpu)
+				throw std::invalid_argument("unknown resource_limit field(s): " + key +
+											"; see the Application schema in the REST API documentation");
+		}
 		result = std::make_shared<ResourceLimitation>();
 		result->m_memoryMb = GET_JSON_INT_VALUE(jsonObj, JSON_KEY_RESOURCE_LIMITATION_memory_mb);
 		result->m_memoryVirtMb = GET_JSON_INT_VALUE(jsonObj, JSON_KEY_RESOURCE_LIMITATION_memory_virt_mb);

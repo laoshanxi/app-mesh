@@ -28,8 +28,8 @@ class AppMeshClientTCP(TransportClientMixin, AppMeshClient):
         # Overridden for the TCP transport
         - download_file()
         - upload_file()
-        - add_app()             # subscribe atomically when the app starts
-        - wait_for_async_run()  # subscribe-based output streaming
+        - register_app()        # subscribe atomically when the app starts
+        - wait_for_run()        # subscribe-based output streaming
         - close()
 
         # Event Subscription (TCP/WSS only)
@@ -79,7 +79,7 @@ class AppMeshClientTCP(TransportClientMixin, AppMeshClient):
             plain_transport: Dial plaintext TCP instead of TLS.
             rest_port: Port of the engine's native HTTPS listener (the WSS port) on the
               same daemon, used by the streaming side channel (follow_output /
-              run_task_stream / stream_run) for local streams; default 6063.
+              run_task_stream / run_app_stream) for local streams; default 6063.
             agent_port: Port of the agent REST listener on the same host, used by the
               streaming side channel when ``forward_to`` is set: the engine listener
               does not stream through node forwarding, the agent relays it; default 6060.

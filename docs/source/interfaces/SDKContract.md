@@ -81,7 +81,7 @@ the read loop, so a slow callback stops reads for every subscription.
 When the demuxer stops (transport error, `close()`), it pushes a synthetic
 event with `event_type = "__disconnected__"` to **every** registered callback,
 carrying only `subscription_id` and `event_type`. It exists so long-running
-waits (e.g. `wait_for_async_run`) unblock instead of hanging (S2). Pending
+waits (e.g. `wait_for_run`) unblock instead of hanging (S2). Pending
 request waiters are woken with the empty/disconnect result at the same time.
 
 The daemon uses the same `event_type` value when a forwarded connection fails
@@ -95,8 +95,8 @@ Constant name per SDK: `EVENT_TYPE_DISCONNECTED` (Go:
 ### Pre-registration event buffering (atomic-subscribe race)
 
 Events can arrive between server-side subscription creation and the client
-registering its callback (e.g. atomic `add_app(subscribe_events=...)` on a fast
-app whose output is pushed before `add_app` returns). The demuxer buffers such
+registering its callback (e.g. atomic `register_app(subscribe_events=...)` on a fast
+app whose output is pushed before `register_app` returns). The demuxer buffers such
 events per subscription ID and flushes them — under the same lock, so buffered
 events precede any later live event — when the callback registers (S4).
 
@@ -109,7 +109,7 @@ Bounds (identical in all SDKs, S5):
 
 Buffers are discarded on demuxer stop and on unsubscribe.
 
-## `wait_for_async_run` (subscribe-based wait)
+## `wait_for_run` (subscribe-based wait)
 
 Contract: subscribe to `STDOUT`, `EXIT`, `REMOVED` for the run's app; then
 backfill output already emitted (`get_app_output` from position 0, which also
@@ -350,9 +350,9 @@ one SDK's demuxer/wait path, add or check the matching scenario in the others.
 | # | Scenario | Expected behavior |
 |---|---|---|
 | S1 | Demuxer-routed request slower than the transport receive timeout (> 60s) | completes normally; no spurious timeout |
-| S2 | Transport disconnects mid-`wait_for_async_run` | wait unblocks promptly with disconnect signaling (see matrix); no hang |
+| S2 | Transport disconnects mid-`wait_for_run` | wait unblocks promptly with disconnect signaling (see matrix); no hang |
 | S3 | Caller timeout mid-wait | timeout result (see matrix); subscription unsubscribed |
-| S4 | Atomic `add_app(subscribe_events)` on a fast app | events pushed before callback registration are buffered and flushed in order; none lost |
+| S4 | Atomic `register_app(subscribe_events)` on a fast app | events pushed before callback registration are buffered and flushed in order; none lost |
 | S5 | Event flood for a never-registered subscription | memory bounded by 64-sub / 1000-event caps; drop-oldest within a sub |
 | S6 | Process killed by signal (negative exit code) | negative code returned as the exit code, not treated as an error/sentinel |
 | S7 | Response arrives immediately after send | not dropped (pending waiter registered before send) |
@@ -368,10 +368,10 @@ race/edge the scenario names; **MISSING** = no test at all.
 | # | Python | Go | Rust | Java | JavaScript |
 |---|---|---|---|---|---|
 | S1 | MISSING | MISSING | MISSING | MISSING | MISSING |
-| S2 | `test/unit/test_subscribe_conformance.py` `test_s2_disconnect_unblocks_wait` | `subscribe_test.go` `TestWaitForAsyncRunDisconnectUnblocks` | partial: `src/subscribe.rs` `conformance_s2_disconnect_broadcast_unblocks` + `src/wait_subscribe.rs` `conformance_s2_disconnected_event_classified` (wait path not driven) | `AsyncRunWaiterTest` `testDisconnectUnblocksWait` + `testDisconnectSkipsUnsubscribeAndDelete` | `test/subscribe_test.js` `wait_for_async_run disconnect unblocks with typed error` (also asserts no unsubscribe / `delete_app` on the dead transport) |
+| S2 | `test/unit/test_subscribe_conformance.py` `test_s2_disconnect_unblocks_wait` | `subscribe_test.go` `TestWaitForRunDisconnectUnblocks` | partial: `src/subscribe.rs` `conformance_s2_disconnect_broadcast_unblocks` + `src/wait_subscribe.rs` `conformance_s2_disconnected_event_classified` (wait path not driven) | `AsyncRunWaiterTest` `testDisconnectUnblocksWait` + `testDisconnectSkipsUnsubscribeAndDelete` | `test/subscribe_test.js` `wait_for_run disconnect unblocks with typed error` (also asserts no unsubscribe / `delete_app` on the dead transport) |
 | S3 | MISSING | MISSING | MISSING | MISSING | MISSING |
-| S4 | partial: `test/_support/client_mixins.py` `test_66_add_app_with_subscribe_events` | `subscribe_test.go` `TestAddAppCallbackFlushesBufferedEvents` | `src/client_http.rs` `conformance_s4_add_app_with_callback_flushes_buffered_events` + `src/subscribe.rs` `conformance_s4_events_buffered_before_registration_flush_in_order` | `SubscribeTest` `testDemuxerBufferedEventsFlushInOrder` | `test/subscribe_test.js` `buffered events flush in order on registration (S4)` |
+| S4 | partial: `test/_support/client_mixins.py` `test_66_register_app_with_subscribe_events` | `subscribe_test.go` `TestRegisterAppCallbackFlushesBufferedEvents` | `src/client_http.rs` `conformance_s4_register_app_with_callback_flushes_buffered_events` + `src/subscribe.rs` `conformance_s4_events_buffered_before_registration_flush_in_order` | `SubscribeTest` `testDemuxerBufferedEventsFlushInOrder` | `test/subscribe_test.js` `buffered events flush in order on registration (S4)` |
 | S5 | MISSING | MISSING | MISSING | MISSING | MISSING |
-| S6 | `test/unit/test_subscribe_conformance.py` `test_s6_negative_exit_code` | `subscribe_test.go` `TestWaitForAsyncRunNegativeExitCode` | partial: `src/wait_subscribe.rs` `conformance_s6_negative_exit_code_is_exit` (callback classification only) | `AsyncRunWaiterTest` `testNegativeExitCodeReturnedAsExitCode` | `test/subscribe_test.js` `wait_for_async_run returns negative exit code as-is` |
+| S6 | `test/unit/test_subscribe_conformance.py` `test_s6_negative_exit_code` | `subscribe_test.go` `TestWaitForRunNegativeExitCode` | partial: `src/wait_subscribe.rs` `conformance_s6_negative_exit_code_is_exit` (callback classification only) | `AsyncRunWaiterTest` `testNegativeExitCodeReturnedAsExitCode` | `test/subscribe_test.js` `wait_for_run returns negative exit code as-is` |
 | S7 | `test/unit/test_subscribe_conformance.py` `test_s7_response_races_send` | partial: `subscribe_test.go` `TestMessageDemuxerRequestResponse` | partial: `src/subscribe.rs` `conformance_s7_response_routed_to_pre_registered_waiter` | partial: `SubscribeTest` `testDemuxerRoutesResponseToPreRegisteredWaiter` | partial: `test/subscribe_test.js` `MessageDemuxer routes responses by UUID` |
 | S8 | MISSING | MISSING | MISSING | MISSING | MISSING |

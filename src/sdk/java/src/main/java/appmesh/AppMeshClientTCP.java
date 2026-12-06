@@ -606,7 +606,7 @@ public class AppMeshClientTCP extends AppMeshClient {
      * {@link TransportDisconnectedException} (demuxer disconnected) instead of sentinel codes.
      */
     @Override
-    public Integer waitForAsyncRun(AppRun run, OutputHandler stdoutHandler, int timeoutSeconds) throws Exception {
+    public Integer waitForRun(AppRun run, OutputHandler stdoutHandler, int timeoutSeconds) throws Exception {
         return AsyncRunWaiter.waitViaEvents(this, run, stdoutHandler, timeoutSeconds);
     }
 

@@ -53,7 +53,6 @@ public class AppMeshClient implements Closeable {
     static final String X_INPUT_CLOSE_HEADER = "X-Input-Close";
     static final String X_SEND_FILE_SOCKET_HEADER = "X-Send-File-Socket";
     static final String X_RECV_FILE_SOCKET_HEADER = "X-Recv-File-Socket";
-    static final String X_APPMESH_PROCESS_KEY_HEADER = "X-AppMesh-Process-Key";
     private static final String HTTP_USER_AGENT_HEADER_NAME = "User-Agent";
     private static final String HTTP_USER_AGENT = "appmesh/java";
     private static final String CONTENT_TYPE_HEADER = "Content-Type";
@@ -319,9 +318,9 @@ public class AppMeshClient implements Closeable {
             return forwardingHost;
         }
 
-        /** Wait for this run to finish, streaming stdout to the handler. See {@link AppMeshClient#waitForAsyncRun}. */
+        /** Wait for this run to finish, streaming stdout to the handler. See {@link AppMeshClient#waitForRun}. */
         public Integer wait(OutputHandler stdoutHandler, int timeoutSeconds) throws Exception {
-            return clientRef.waitForAsyncRun(this, stdoutHandler, timeoutSeconds);
+            return clientRef.waitForRun(this, stdoutHandler, timeoutSeconds);
         }
     }
 
@@ -362,11 +361,6 @@ public class AppMeshClient implements Closeable {
         } else {
             this.tokenProvider.set(new StaticAccessTokenProvider(value));
         }
-    }
-
-    /** Source-compatible alias for {@link #setBearerToken(String)}. */
-    public void setToken(String token) {
-        setBearerToken(token);
     }
 
     /** Remove the locally attached bearer without contacting Engine or the authentication service. */
@@ -576,12 +570,12 @@ public class AppMeshClient implements Closeable {
         return labels;
     }
 
-    /** Add or update a label. Throws IOException on failure. */
-    public boolean addLabel(String key, String value) throws IOException {
+    /** Create or update a label. Throws IOException on failure. */
+    public boolean updateLabel(String key, String value) throws IOException {
         Map<String, String> params = new HashMap<>();
         params.put("value", value);
         HttpURLConnection conn = request("PUT", "/appmesh/labels/" + encodeURIComponent(key), null, null, params);
-        return ensureOk("addLabel", conn);
+        return ensureOk("updateLabel", conn);
     }
 
 
@@ -645,9 +639,8 @@ public class AppMeshClient implements Closeable {
         return ensureOkOrNotFound("deleteApp", conn);
     }
 
-    /** Register or update an application. */
     /**
-     * Add or update an application.
+     * Register or update an application.
      * <p>Docker applications: set {@code docker_image} (container Cmd comes from {@code command});
      * common wiring is first-class — {@code docker_ports} (docker run -p spelling
      * {@code "[hostIp:]hostPort:containerPort[/protocol]"}), {@code docker_volumes} (docker run -v
@@ -663,8 +656,8 @@ public class AppMeshClient implements Closeable {
      * @param appJson application definition
      * @return the registered application view
      */
-    public JSONObject addApp(String appName, JSONObject appJson) throws IOException {
-        return addApp(appName, appJson, (String[]) null);
+    public JSONObject registerApp(String appName, JSONObject appJson) throws IOException {
+        return registerApp(appName, appJson, (String[]) null);
     }
 
     /**
@@ -676,7 +669,7 @@ public class AppMeshClient implements Closeable {
      *
      * @param subscribeEvents event types: "START", "EXIT", "STDOUT", "ALL", etc.
      */
-    public JSONObject addApp(String appName, JSONObject appJson, String... subscribeEvents) throws IOException {
+    public JSONObject registerApp(String appName, JSONObject appJson, String... subscribeEvents) throws IOException {
         Map<String, String> query = null;
         if (subscribeEvents != null && subscribeEvents.length > 0) {
             // START may be pushed before the add-app response. The persistent
@@ -779,19 +772,20 @@ public class AppMeshClient implements Closeable {
      *
      * <p>{@code outputPosition} is the next cursor to read from, {@code exitCode} is populated once
      * the process has finished, and {@code timeout} lets the server long-poll for new output.
+     * {@code maxSize} is the read buffer cap in bytes (wire query {@code stdout_maxsize}).
      */
-    public AppOutput getAppOutput(String appName, long stdoutPosition, int stdoutIndex, int stdoutMaxsize,
+    public AppOutput getAppOutput(String appName, long stdoutPosition, int stdoutIndex, int maxSize,
             String processUuid, int timeout) throws IOException {
-        return getAppOutput(appName, stdoutPosition, stdoutIndex, stdoutMaxsize, processUuid, timeout, null);
+        return getAppOutput(appName, stdoutPosition, stdoutIndex, maxSize, processUuid, timeout, null);
     }
 
     /** Internal variant with per-request header overrides (e.g. {@code X-Target-Host} forwarding). */
-    AppOutput getAppOutput(String appName, long stdoutPosition, int stdoutIndex, int stdoutMaxsize,
+    AppOutput getAppOutput(String appName, long stdoutPosition, int stdoutIndex, int maxSize,
             String processUuid, int timeout, Map<String, String> extraHeaders) throws IOException {
         Map<String, String> query = new HashMap<>();
         query.put("stdout_position", String.valueOf(stdoutPosition));
         query.put("stdout_index", String.valueOf(stdoutIndex));
-        query.put("stdout_maxsize", String.valueOf(stdoutMaxsize));
+        query.put("stdout_maxsize", String.valueOf(maxSize));
         query.put("process_uuid", processUuid);
         query.put("timeout", String.valueOf(timeout));
         HttpURLConnection conn = request("GET", "/appmesh/apps/" + encodeURIComponent(appName) + "/output", null,
@@ -828,16 +822,16 @@ public class AppMeshClient implements Closeable {
      * @param lifecycle application lifecycle time (0 = server default)
      * @return (exitCode, stdout) pair
      */
-    public Pair<Integer, String> runAppSync(JSONObject appJson, int maxTime, int lifecycle)
+    public Pair<Integer, String> runApp(JSONObject appJson, int maxTime, int lifecycle)
             throws Exception {
-        return runAppSync(appJson, maxTime, lifecycle, 0);
+        return runApp(appJson, maxTime, lifecycle, 0);
     }
 
     /**
      * Run an application synchronously (overload without lifecycle).
      */
-    public Pair<Integer, String> runAppSync(JSONObject appJson, int maxTime) throws Exception {
-        return runAppSync(appJson, maxTime, 0, 0);
+    public Pair<Integer, String> runApp(JSONObject appJson, int maxTime) throws Exception {
+        return runApp(appJson, maxTime, 0, 0);
     }
 
     /**
@@ -858,7 +852,7 @@ public class AppMeshClient implements Closeable {
      *                        output can still be read.
      * @return (exitCode, stdout) pair
      */
-    public Pair<Integer, String> runAppSync(JSONObject appJson, int maxTime, int lifecycle, long maxOutputBytes)
+    public Pair<Integer, String> runApp(JSONObject appJson, int maxTime, int lifecycle, long maxOutputBytes)
             throws Exception {
         Map<String, String> query = new HashMap<>();
         query.put("timeout", String.valueOf(maxTime));
@@ -992,8 +986,8 @@ public class AppMeshClient implements Closeable {
      * @param lifecycleSeconds application lifecycle time in seconds
      * @return an {@link AppRun} handle to track the execution
      */
-    public AppRun runAppAsync(JSONObject appJson, long maxTimeSeconds, long lifecycleSeconds) throws Exception {
-        return runAppAsyncImpl(appJson, maxTimeSeconds, lifecycleSeconds);
+    public AppRun runAppNowait(JSONObject appJson, long maxTimeSeconds, long lifecycleSeconds) throws Exception {
+        return runAppNowaitImpl(appJson, maxTimeSeconds, lifecycleSeconds);
     }
 
     /**
@@ -1004,11 +998,11 @@ public class AppMeshClient implements Closeable {
      * @param lifecycle application lifecycle time as an ISO 8601 duration
      * @return an {@link AppRun} handle to track the execution
      */
-    public AppRun runAppAsync(JSONObject appJson, String maxTime, String lifecycle) throws Exception {
-        return runAppAsyncImpl(appJson, Utils.toSeconds(maxTime), Utils.toSeconds(lifecycle));
+    public AppRun runAppNowait(JSONObject appJson, String maxTime, String lifecycle) throws Exception {
+        return runAppNowaitImpl(appJson, Utils.toSeconds(maxTime), Utils.toSeconds(lifecycle));
     }
 
-    private AppRun runAppAsyncImpl(JSONObject appJson, long maxTimeSeconds, long lifecycleSeconds) throws Exception {
+    private AppRun runAppNowaitImpl(JSONObject appJson, long maxTimeSeconds, long lifecycleSeconds) throws Exception {
         Map<String, String> query = new HashMap<>();
         query.put("timeout", String.valueOf(maxTimeSeconds));
         query.put("lifecycle", String.valueOf(lifecycleSeconds));
@@ -1030,7 +1024,7 @@ public class AppMeshClient implements Closeable {
      * <p>The forwarding host captured on the {@link AppRun} is applied per-request without mutating
      * the shared {@link #setForwardTo} state.
      */
-    public Integer waitForAsyncRun(AppRun run, OutputHandler stdoutHandler, int timeoutSeconds) throws Exception {
+    public Integer waitForRun(AppRun run, OutputHandler stdoutHandler, int timeoutSeconds) throws Exception {
         if (run == null) {
             return null;
         }
@@ -1065,14 +1059,14 @@ public class AppMeshClient implements Closeable {
     // -------- Task Management --------
 
     /** Send a task payload to a running application and wait for its response body. */
-    public String runTask(String appName, String data, int timeout) throws IOException {
+    public String runTask(String appName, String payload, int timeout) throws IOException {
         if (timeout <= 0) {
             timeout = 300;
         }
         Map<String, String> query = new HashMap<>();
         query.put("timeout", String.valueOf(timeout));
 
-        HttpURLConnection conn = request("POST", "/appmesh/apps/" + encodeURIComponent(appName) + "/task", data, null,
+        HttpURLConnection conn = request("POST", "/appmesh/apps/" + encodeURIComponent(appName) + "/task", payload, null,
                 query);
 
         if (conn.getResponseCode() != HttpURLConnection.HTTP_OK) {
@@ -1130,47 +1124,47 @@ public class AppMeshClient implements Closeable {
      *
      * <p>The {@link #runTask} counterpart for continuous-output services (LLM agents): the
      * worker pushes partial results ({@code sendTaskPartial}) before its final reply, which
-     * lands in {@link SseEnd#getResult()}.
+     * lands in {@link StreamEnd#getResult()}.
      *
      * @param appName        name of the target application
-     * @param data           payload to deliver to the application (same contract as runTask)
+     * @param payload        payload to deliver to the application (same contract as runTask)
      * @param timeoutSeconds maximum seconds for the whole call (server-side)
-     * @return the stream; the final reply is {@link SseEnd#getResult()} after iteration
+     * @return the stream; the final reply is {@link StreamEnd#getResult()} after iteration
      * @throws IOException the stream request failed; terminal error/timeout ends throw
      *                     from {@link SseStream#nextChunk()} instead
      */
-    public SseStream runTaskStream(String appName, String data, int timeoutSeconds) throws IOException {
+    public SseStream runTaskStream(String appName, String payload, int timeoutSeconds) throws IOException {
         Map<String, String> params = null;
         if (timeoutSeconds > 0) {
             params = new HashMap<>();
             params.put("timeout", String.valueOf(timeoutSeconds));
         }
         HttpURLConnection conn = sseRequest("POST",
-                "/appmesh/apps/" + encodeURIComponent(appName) + "/task/stream", data, params);
+                "/appmesh/apps/" + encodeURIComponent(appName) + "/task/stream", payload, params);
         return new SseStream(conn, "partial", "data", "final", "result");
     }
 
     /** Streaming task RPC with the default 300 second timeout (see {@link #runTaskStream(String, String, int)}). */
-    public SseStream runTaskStream(String appName, String data) throws IOException {
-        return runTaskStream(appName, data, 300);
+    public SseStream runTaskStream(String appName, String payload) throws IOException {
+        return runTaskStream(appName, payload, 300);
     }
 
     /**
      * Run a one-shot application remotely and stream its stdout incrementally.
      *
-     * <p>Equivalent to {@link #runAppAsync(JSONObject, long, long)} + {@link #followOutput}
+     * <p>Equivalent to {@link #runAppNowait(JSONObject, long, long)} + {@link #followOutput}
      * + {@link #deleteApp}: stdout chunks are delivered as produced. The temporary application
      * is always deleted when the stream ends or is closed.
      *
-     * @param appJson            application JSON definition (same contract as runAppAsync)
+     * @param appJson            application JSON definition (same contract as runAppNowait)
      * @param maxTimeSeconds     maximum runtime for the remote process
      * @param lifecycleSeconds   retention window for the temporary run app
-     * @return the stream; the run's exit code is {@link SseEnd#getExitCode()} after iteration
+     * @return the stream; the run's exit code is {@link StreamEnd#getExitCode()} after iteration
      * @throws Exception the async run failed; terminal error/timeout ends throw
      *                     from {@link SseStream#nextChunk()} instead
      */
-    public SseStream streamRun(JSONObject appJson, long maxTimeSeconds, long lifecycleSeconds) throws Exception {
-        AppRun run = runAppAsync(appJson, maxTimeSeconds, lifecycleSeconds);
+    public SseStream runAppStream(JSONObject appJson, long maxTimeSeconds, long lifecycleSeconds) throws Exception {
+        AppRun run = runAppNowait(appJson, maxTimeSeconds, lifecycleSeconds);
         SseStream stream = followOutput(run.getAppName(), 0, run.getProcessUuid(), true,
                 (int) Math.min(Math.max(maxTimeSeconds, lifecycleSeconds), Integer.MAX_VALUE));
         stream.onCompletion(() -> {
@@ -1183,9 +1177,9 @@ public class AppMeshClient implements Closeable {
         return stream;
     }
 
-    /** Run a one-shot application with ISO 8601 durations (see {@link #streamRun(JSONObject, long, long)}). */
-    public SseStream streamRun(JSONObject appJson, String maxTime, String lifecycle) throws Exception {
-        return streamRun(appJson, Utils.toSeconds(maxTime), Utils.toSeconds(lifecycle));
+    /** Run a one-shot application with ISO 8601 durations (see {@link #runAppStream(JSONObject, long, long)}). */
+    public SseStream runAppStream(JSONObject appJson, String maxTime, String lifecycle) throws Exception {
+        return runAppStream(appJson, Utils.toSeconds(maxTime), Utils.toSeconds(lifecycle));
     }
 
     /**
@@ -1452,11 +1446,6 @@ public class AppMeshClient implements Closeable {
         throw new IOException("deletePrincipal failed with status " + status + ": " + Utils.readErrorResponse(conn));
     }
 
-    /** Safe source-compatibility alias; returns a Principal, not an IdP user record. */
-    public JSONObject getCurrentUser() throws IOException {
-        return getCurrentPrincipal();
-    }
-
     // -------- Permissions & Roles --------
 
     /** List all available permissions. */
@@ -1471,7 +1460,7 @@ public class AppMeshClient implements Closeable {
     }
 
     /** List effective permissions for the current verified principal. */
-    public Set<String> getPrincipalPermissions() throws IOException {
+    public Set<String> getEffectivePermissions() throws IOException {
         HttpURLConnection conn = request("GET", "/appmesh/principals/self/permissions", null, null, null);
         JSONArray jsonArray = new JSONArray(Utils.readResponse(conn));
         Set<String> permissions = new HashSet<>();
@@ -1479,11 +1468,6 @@ public class AppMeshClient implements Closeable {
             permissions.add(jsonArray.getString(i));
         }
         return permissions;
-    }
-
-    /** Safe source-compatibility alias for {@link #getPrincipalPermissions()}. */
-    public Set<String> getUserPermissions() throws IOException {
-        return getPrincipalPermissions();
     }
 
     /** List all roles and their permissions. */

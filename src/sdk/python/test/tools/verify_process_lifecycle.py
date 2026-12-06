@@ -232,14 +232,14 @@ def case_sync_success(ctx: Context, _: str) -> None:
     marker = "sync-success-marker"
     with ctx.client() as client:
         # String input exercises the SDK's public command-to-App run overload.
-        code, output = client.run_app_sync(f"printf '{marker}\\n'", max_time=10)
+        code, output = client.run_app(f"printf '{marker}\\n'", max_time=10)
     require(code == 0, f"expected exit 0, got {code}")
     require(marker in output, "sync completion lost stdout")
 
 
 def case_sync_nonzero(ctx: Context, _: str) -> None:
     with ctx.client() as client:
-        code, output = client.run_app_sync(
+        code, output = client.run_app(
             App({"command": "sh -c 'printf nonzero-marker; exit 23'", "shell": True}), max_time=10
         )
     require(code == 23, f"expected exit 23, got {code}")
@@ -248,7 +248,7 @@ def case_sync_nonzero(ctx: Context, _: str) -> None:
 
 def case_sync_timeout(ctx: Context, _: str) -> None:
     with ctx.client() as client:
-        code, _ = client.run_app_sync(App({"command": "sleep 30", "shell": True}), max_time=1, lifecycle=20)
+        code, _ = client.run_app(App({"command": "sleep 30", "shell": True}), max_time=1, lifecycle=20)
     require(code is not None and code != 0, f"timeout termination returned {code}")
 
 
@@ -257,7 +257,7 @@ def case_async_fast_exit(ctx: Context, _: str) -> None:
         for index in range(ctx.config.fast_runs):
             marker = f"fast-{index:04d}"
             chunks = []
-            run = client.run_app_async(App({"command": f"printf '{marker}\\n'", "shell": True}), max_time=10)
+            run = client.run_app_nowait(App({"command": f"printf '{marker}\\n'", "shell": True}), max_time=10)
             code = run.wait(lambda data, position: chunks.append((position, data)), timeout=15)
             require(code == 0, f"fast run {index} returned {code}")
             positions = [position for position, _ in chunks]
@@ -266,16 +266,16 @@ def case_async_fast_exit(ctx: Context, _: str) -> None:
 
 
 def case_async_client_wait(ctx: Context, _: str) -> None:
-    """Exercise client.wait_for_async_run separately from AppRun.wait."""
+    """Exercise client.wait_for_run separately from AppRun.wait."""
     marker = "client-wait-marker"
     chunks = []
     with ctx.client() as client:
-        run = client.run_app_async(f"printf '{marker}\\n'", max_time=10)
+        run = client.run_app_nowait(f"printf '{marker}\\n'", max_time=10)
         require(bool(run.app_name), "async run did not return an application name")
         require(bool(run.process_uuid), "async run did not return process_uuid")
-        code = client.wait_for_async_run(run, lambda data, position: chunks.append((position, data)), timeout=15)
-    require(code == 0, f"client.wait_for_async_run returned {code}")
-    require(marker in "".join(data for _, data in chunks), "client.wait_for_async_run lost stdout")
+        code = client.wait_for_run(run, lambda data, position: chunks.append((position, data)), timeout=15)
+    require(code == 0, f"client.wait_for_run returned {code}")
+    require(marker in "".join(data for _, data in chunks), "client.wait_for_run lost stdout")
 
 
 def case_async_start_failure(ctx: Context, _: str) -> None:
@@ -284,7 +284,7 @@ def case_async_start_failure(ctx: Context, _: str) -> None:
     with ctx.client() as client:
         existing_names = {app.name for app in client.list_apps()}
         try:
-            run = client.run_app_async(App({"command": invalid_command}), max_time=5)
+            run = client.run_app_nowait(App({"command": invalid_command}), max_time=5)
             run.wait(timeout=5)
         except Exception:
             failed = True
@@ -305,10 +305,10 @@ def case_run_existing_app(ctx: Context, name: str) -> None:
     marker = "existing-run-marker"
     with ctx.client() as client:
         try:
-            client.add_app(
+            client.register_app(
                 App({"name": name, "command": f"printf '{marker}\\n'", "shell": True, "enabled": 0})
             )
-            code, output = client.run_app_sync(App({"name": name}), max_time=10, lifecycle=20)
+            code, output = client.run_app(App({"name": name}), max_time=10, lifecycle=20)
             require(code == 0, f"existing application run returned {code}")
             require(marker in output, "existing application run lost inherited command/stdout")
             source = client.get_app(name)
@@ -320,7 +320,7 @@ def case_run_existing_app(ctx: Context, name: str) -> None:
 def case_registered_start_failure_recovery(ctx: Context, name: str) -> None:
     with ctx.client() as client:
         try:
-            client.add_app(App({"name": name, "command": "/definitely/not/an/appmesh-lifecycle-binary"}))
+            client.register_app(App({"name": name, "command": "/definitely/not/an/appmesh-lifecycle-binary"}))
             failed = ctx.poll(
                 lambda: (lambda app: app if app and (app.pid or 0) <= 1 and app.last_error else None)(
                     ctx.app_or_none(client, name)
@@ -328,12 +328,12 @@ def case_registered_start_failure_recovery(ctx: Context, name: str) -> None:
             )
             require(failed, "registered start failure did not publish last_error without a live pid")
             require(bool(failed.last_error), "start failure did not publish last_error")
-            failed_starts = failed.starts or 0
+            failed_starts = failed.start_count or 0
 
-            client.add_app(App({"name": name, "command": "sleep 30", "shell": True}))
+            client.register_app(App({"name": name, "command": "sleep 30", "shell": True}))
             recovered = wait_running(ctx, client, name)
             require(recovered, "corrected application did not recover and start")
-            require((recovered.starts or 0) > failed_starts, "recovery did not record an accepted start")
+            require((recovered.start_count or 0) > failed_starts, "recovery did not record an accepted start")
         finally:
             ctx.delete(client, name)
 
@@ -341,11 +341,11 @@ def case_registered_start_failure_recovery(ctx: Context, name: str) -> None:
 def case_disable_enable(ctx: Context, name: str) -> None:
     with ctx.client() as client:
         try:
-            client.add_app(App({"name": name, "command": "sleep 30", "shell": True}))
+            client.register_app(App({"name": name, "command": "sleep 30", "shell": True}))
             first = wait_running(ctx, client, name)
             require(first, "application never reached running")
             previous_exit_time = first.last_exit_time
-            first_starts = first.starts or 0
+            first_starts = first.start_count or 0
 
             client.disable_app(name)
             stopped = wait_disabled(ctx, client, name, previous_exit_time)
@@ -354,7 +354,7 @@ def case_disable_enable(ctx: Context, name: str) -> None:
             client.enable_app(name)
             second = wait_running(ctx, client, name)
             require(second, "enable did not schedule a new run")
-            require((second.starts or 0) > first_starts, "enable did not record a new accepted start")
+            require((second.start_count or 0) > first_starts, "enable did not record a new accepted start")
         finally:
             ctx.delete(client, name)
 
@@ -363,10 +363,10 @@ def case_lifecycle_generation(ctx: Context, name: str) -> None:
     """Old starts/exits must not cross a rapid disable-enable control boundary."""
     with ctx.client() as client:
         try:
-            client.add_app(App({"name": name, "command": "sleep 30", "shell": True}))
+            client.register_app(App({"name": name, "command": "sleep 30", "shell": True}))
             first = wait_running(ctx, client, name)
             require(first, "generation application never reached running")
-            first_starts = first.starts or 0
+            first_starts = first.start_count or 0
 
             # Do not wait for each forced exit. This deliberately creates the
             # disabled -> enabled ABA that lifecycleGeneration must isolate.
@@ -376,20 +376,20 @@ def case_lifecycle_generation(ctx: Context, name: str) -> None:
 
             converged = ctx.poll(
                 lambda: (lambda app: app if app and app.enabled == 1 and (app.pid or 0) > 1
-                        and (app.starts or 0) > first_starts else None)(ctx.app_or_none(client, name)),
+                        and (app.start_count or 0) > first_starts else None)(ctx.app_or_none(client, name)),
                 timeout=max(ctx.config.timeout, 20),
             )
             require(converged, "rapid disable/enable left the application without a current run")
 
             stable_pid = converged.pid
-            stable_starts = converged.starts or 0
+            stable_starts = converged.start_count or 0
             stable_until = time.monotonic() + 3
 
             def current_generation_stays_active():
                 app = ctx.app_or_none(client, name)
                 require(app and app.enabled == 1, "a stale lifecycle action disabled the current generation")
                 require((app.pid or 0) == stable_pid, "a stale exit replaced the current generation")
-                require((app.starts or 0) == stable_starts, "a stale decision scheduled an extra start")
+                require((app.start_count or 0) == stable_starts, "a stale decision scheduled an extra start")
                 return app if time.monotonic() >= stable_until else None
 
             require(
@@ -403,7 +403,7 @@ def case_lifecycle_generation(ctx: Context, name: str) -> None:
 def case_natural_restart(ctx: Context, name: str) -> None:
     with ctx.client() as client:
         try:
-            client.add_app(
+            client.register_app(
                 App({
                     "name": name,
                     "command": "sh -c 'sleep 0.5; printf restart-marker; exit 17'",
@@ -413,11 +413,11 @@ def case_natural_restart(ctx: Context, name: str) -> None:
             )
             first = wait_running(ctx, client, name)
             require(first, "natural-restart application never reached its first running state")
-            first_starts = first.starts or 0
+            first_starts = first.start_count or 0
 
             def restarted():
                 app = ctx.app_or_none(client, name)
-                return app if app and (app.starts or 0) > first_starts and (app.pid or 0) > 1 else None
+                return app if app and (app.start_count or 0) > first_starts and (app.pid or 0) > 1 else None
 
             app = ctx.poll(restarted, timeout=max(ctx.config.timeout, 20))
             require(app, "natural exit did not start a replacement process")
@@ -450,7 +450,7 @@ def case_exit_behavior_matrix(ctx: Context, name: str) -> None:
     with ctx.client() as client:
         try:
             for action, app_name in names.items():
-                client.add_app(App({
+                client.register_app(App({
                     "name": app_name,
                     "shell": True,
                     **definitions[action],
@@ -458,15 +458,15 @@ def case_exit_behavior_matrix(ctx: Context, name: str) -> None:
 
             standby = ctx.poll(
                 lambda: (lambda app: app if app and (app.pid or 0) <= 1
-                        and app.last_exit_time and app.return_code == 41 else None)(
+                        and app.last_exit_time and app.exit_code == 41 else None)(
                             ctx.app_or_none(client, names["standby"])
                         )
             )
-            require(standby and (standby.starts or 0) == 1, "standby did not remain dormant after exit")
+            require(standby and (standby.start_count or 0) == 1, "standby did not remain dormant after exit")
 
             restarted = ctx.poll(
                 lambda: (lambda states: states if all(
-                    app and (app.starts or 0) >= 2 for app in states
+                    app and (app.start_count or 0) >= 2 for app in states
                 ) else None)([
                     ctx.app_or_none(client, names["keepalive"]),
                     ctx.app_or_none(client, names["control"]),
@@ -476,7 +476,7 @@ def case_exit_behavior_matrix(ctx: Context, name: str) -> None:
             require(restarted, "keepalive or exit-code restart override did not schedule another run")
 
             standby = client.get_app(names["standby"])
-            require((standby.starts or 0) == 1 and (standby.pid or 0) <= 1,
+            require((standby.start_count or 0) == 1 and (standby.pid or 0) <= 1,
                     "standby was incorrectly changed by another exit policy")
         finally:
             for app_name in names.values():
@@ -499,7 +499,7 @@ def case_periodic(ctx: Context, name: str) -> None:
             for suffix, schedule, expected_schedule, _ in schedules:
                 app_name = f"{name}_{suffix}"[:120]
                 names.append(app_name)
-                registered = client.add_app(App({
+                registered = client.register_app(App({
                     "name": app_name,
                     "command": "printf periodic-marker",
                     "shell": True,
@@ -516,7 +516,7 @@ def case_periodic(ctx: Context, name: str) -> None:
                 states = [ctx.app_or_none(client, app_name) for app_name in names]
                 expected_starts = [item[3] for item in schedules]
                 return states if all(
-                    app and (app.starts or 0) >= expected
+                    app and (app.start_count or 0) >= expected
                     for app, expected in zip(states, expected_starts)
                 ) else None
 
@@ -531,13 +531,13 @@ def case_periodic(ctx: Context, name: str) -> None:
 
 
 def case_interval_anchor(ctx: Context, name: str) -> None:
-    """A delayed scheduler tick must stay on the start_time interval grid."""
+    """A delayed scheduler tick must stay on the valid_from interval grid."""
     now = int(time.time())
     start_at = now + 10
     interval = 3
     with ctx.client() as client:
         try:
-            client.add_app(App({
+            client.register_app(App({
                 "name": name,
                 "command": "true",
                 "shell": True,
@@ -547,14 +547,14 @@ def case_interval_anchor(ctx: Context, name: str) -> None:
             }))
 
             planned = ctx.poll(
-                lambda: (lambda app: app if app and (app.starts or 0) == 0
+                lambda: (lambda app: app if app and (app.start_count or 0) == 0
                         and app.next_start_time == start_at else None)(ctx.app_or_none(client, name)),
                 timeout=5,
             )
-            require(planned, "initial interval occurrence was not anchored at start_time")
+            require(planned, "initial interval occurrence was not anchored at valid_from")
 
             repeated = ctx.poll(
-                lambda: (lambda app: app if app and (app.starts or 0) >= 2
+                lambda: (lambda app: app if app and (app.start_count or 0) >= 2
                         and app.next_start_time and app.next_start_time > start_at else None)(
                             ctx.app_or_none(client, name)
                         ),
@@ -563,7 +563,7 @@ def case_interval_anchor(ctx: Context, name: str) -> None:
             require(repeated, "anchored interval did not re-arm after accepted starts")
             require(
                 (repeated.next_start_time - start_at) % interval == 0,
-                f"next interval drifted off the start_time grid: {repeated.next_start_time}",
+                f"next interval drifted off the valid_from grid: {repeated.next_start_time}",
             )
         finally:
             ctx.delete(client, name)
@@ -572,7 +572,7 @@ def case_interval_anchor(ctx: Context, name: str) -> None:
 def case_recurring_retention_buffer(ctx: Context, name: str) -> None:
     with ctx.client() as client:
         try:
-            client.add_app(App({
+            client.register_app(App({
                 "name": name,
                 "command": "sleep 8",
                 "shell": True,
@@ -582,11 +582,11 @@ def case_recurring_retention_buffer(ctx: Context, name: str) -> None:
             first = wait_running(ctx, client, name)
             require(first, "recurring application never reached running")
             first_pid = first.pid
-            first_starts = first.starts or 0
+            first_starts = first.start_count or 0
 
             def replacement_published():
                 app = ctx.app_or_none(client, name)
-                replaced = (app and (app.starts or 0) > first_starts
+                replaced = (app and (app.start_count or 0) > first_starts
                             and (app.pid or 0) > 1 and app.pid != first_pid)
                 return app if replaced else None
 
@@ -605,8 +605,8 @@ def case_valid_time_window(ctx: Context, name: str) -> None:
         f"{name}_combined"[:120],
         f"{name}_expires_before_open"[:120],
     )
-    # Raw seconds-of-day remain a supported wire format alongside SDK epoch values.
-    combined_limit = App.DailyLimitation({
+    # Raw seconds-of-day is the wire format; epoch inputs are normalized modulo one day.
+    combined_limit = App.DailyWindow({
         "daily_start": start_at % 86400,
         "daily_end": (end_at + 10) % 86400,
     })
@@ -618,7 +618,7 @@ def case_valid_time_window(ctx: Context, name: str) -> None:
         "start_time": now + 5,
         "end_time": end_at,
     })
-    combined.daily_limitation = combined_limit
+    combined.daily_window = combined_limit
     expires_before_open = App({
         "name": names[2],
         "command": "sleep 60",
@@ -626,24 +626,24 @@ def case_valid_time_window(ctx: Context, name: str) -> None:
         "start_time": now + 3,
         "end_time": now + 8,
     })
-    expires_before_open.daily_limitation = combined_limit
+    expires_before_open.daily_window = combined_limit
 
     with ctx.client() as client:
         try:
-            client.add_app(App({
+            client.register_app(App({
                 "name": names[0],
                 "command": "sleep 60",
                 "shell": True,
                 "start_time": start_at,
                 "end_time": end_at,
             }))
-            client.add_app(combined)
-            client.add_app(expires_before_open)
+            client.register_app(combined)
+            client.register_app(expires_before_open)
 
             def remains_dormant_before_open():
                 states = [client.get_app(app_name) for app_name in names]
                 require(
-                    all((app.pid or 0) <= 1 and (app.starts or 0) == 0 for app in states),
+                    all((app.pid or 0) <= 1 and (app.start_count or 0) == 0 for app in states),
                     "application started before the global/daily windows intersected",
                 )
                 return states if time.time() >= start_at - 2 else None
@@ -660,10 +660,10 @@ def case_valid_time_window(ctx: Context, name: str) -> None:
                 timeout=max(ctx.config.timeout, 15),
             )
             require(running, "application did not start when the global/daily windows intersected")
-            starts = [app.starts or 0 for app in running]
+            starts = [app.start_count or 0 for app in running]
             expires_before_open_state = client.get_app(names[2])
             require(
-                (expires_before_open_state.pid or 0) <= 1 and (expires_before_open_state.starts or 0) == 0,
+                (expires_before_open_state.pid or 0) <= 1 and (expires_before_open_state.start_count or 0) == 0,
                 "application started even though its global and daily windows never intersected",
             )
 
@@ -674,16 +674,16 @@ def case_valid_time_window(ctx: Context, name: str) -> None:
                 ) else None)([ctx.app_or_none(client, app_name) for app_name in names[:2]]),
                 timeout=max(ctx.config.timeout, 20),
             )
-            require(expired, "application was not stopped at the global end_time")
+            require(expired, "application was not stopped at the global valid_until")
             stable_until = time.time() + 3
 
             def remains_expired():
                 states = [client.get_app(app_name) for app_name in names]
                 require(all((app.pid or 0) <= 1 for app in states),
-                        "expired application restarted after end_time")
+                        "expired application restarted after valid_until")
                 require(
-                    [app.starts or 0 for app in states[:2]] == starts
-                    and (states[2].starts or 0) == 0,
+                    [app.start_count or 0 for app in states[:2]] == starts
+                    and (states[2].start_count or 0) == 0,
                     "expired application recorded an extra start",
                 )
                 return states if time.time() >= stable_until else None
@@ -727,15 +727,15 @@ def case_daily_range_shapes(ctx: Context, name: str) -> None:
     with ctx.client() as client:
         try:
             for shape, app_name in names.items():
-                registered = client.add_app(App({
+                registered = client.register_app(App({
                     "name": app_name,
                     "command": "sleep 30",
                     "shell": True,
                     "daily_limitation": ranges[shape],
                 }))
                 registered_range = {
-                    "daily_start": registered.daily_limitation.daily_start,
-                    "daily_end": registered.daily_limitation.daily_end,
+                    "daily_start": registered.daily_window.daily_start,
+                    "daily_end": registered.daily_window.daily_end,
                 }
                 require(
                     registered_range == ranges[shape],
@@ -752,7 +752,7 @@ def case_daily_range_shapes(ctx: Context, name: str) -> None:
 
             ordinary = ctx.poll(
                 lambda: (lambda app: app if app and (app.pid or 0) <= 1
-                        and (app.starts or 0) == 0 and app.next_start_time else None)(
+                        and (app.start_count or 0) == 0 and app.next_start_time else None)(
                             ctx.app_or_none(client, names["ordinary"])
                         ),
                 timeout=max(ctx.config.timeout, 10),
@@ -771,7 +771,7 @@ def case_daily_limitation(ctx: Context, name: str) -> None:
     now = int(time.time())
     close_at = now + 15
     reopen_at = now + 25
-    limitation = App.DailyLimitation()
+    limitation = App.DailyWindow()
     limitation.set_daily_range(
         datetime.fromtimestamp(reopen_at, timezone.utc),
         datetime.fromtimestamp(close_at, timezone.utc),
@@ -789,13 +789,13 @@ def case_daily_limitation(ctx: Context, name: str) -> None:
         )
 
     app = App({"name": name, "command": "sleep 60", "shell": True})
-    app.daily_limitation = limitation
+    app.daily_window = limitation
     with ctx.client() as client:
         try:
-            registered = client.add_app(app)
+            registered = client.register_app(app)
             require(
-                registered.daily_limitation.daily_start == reopen_at % 86400
-                and registered.daily_limitation.daily_end == close_at % 86400,
+                registered.daily_window.daily_start == reopen_at % 86400
+                and registered.daily_window.daily_end == close_at % 86400,
                 "daily limitation was not preserved as UTC seconds since midnight",
             )
             running = ctx.poll(
@@ -805,13 +805,13 @@ def case_daily_limitation(ctx: Context, name: str) -> None:
                 timeout=10,
             )
             require(running, "daily-limited application did not start in the open window")
-            starts = running.starts or 0
+            starts = running.start_count or 0
             previous_exit_time = running.last_exit_time
 
             stopped = ctx.poll(
                 lambda: (lambda state: state if state and (state.pid or 0) <= 1
                         and state.last_exit_time and state.last_exit_time != previous_exit_time
-                        and (state.starts or 0) == starts else None)(ctx.app_or_none(client, name)),
+                        and (state.start_count or 0) == starts else None)(ctx.app_or_none(client, name)),
                 timeout=max(ctx.config.timeout, close_at - int(time.time()) + 8),
             )
             require(stopped, "daily-limited application was not stopped when the window closed")
@@ -822,7 +822,7 @@ def case_daily_limitation(ctx: Context, name: str) -> None:
 
             restarted = ctx.poll(
                 lambda: (lambda state: state if state and (state.pid or 0) > 1
-                        and (state.starts or 0) > starts else None)(ctx.app_or_none(client, name)),
+                        and (state.start_count or 0) > starts else None)(ctx.app_or_none(client, name)),
                 timeout=max(ctx.config.timeout, reopen_at - int(time.time()) + 8),
             )
             require(restarted, "daily-limited application did not restart when the window reopened")
@@ -845,7 +845,7 @@ def case_daily_recurring(ctx: Context, name: str) -> None:
     with ctx.client() as client:
         try:
             for app_name, schedule in zip(names, definitions):
-                client.add_app(App({
+                client.register_app(App({
                     "name": app_name,
                     "command": "sleep 60",
                     "shell": True,
@@ -860,7 +860,7 @@ def case_daily_recurring(ctx: Context, name: str) -> None:
                 timeout=max(ctx.config.timeout, 15),
             )
             require(running, "daily interval/cron applications did not start before the window closed")
-            starts = [app.starts or 0 for app in running]
+            starts = [app.start_count or 0 for app in running]
             previous_exits = [app.last_exit_time for app in running]
 
             armed = [None] * len(names)
@@ -897,7 +897,7 @@ def case_daily_recurring(ctx: Context, name: str) -> None:
 
             restarted = ctx.poll(
                 lambda: (lambda states: states if all(
-                    app and (app.pid or 0) > 1 and (app.starts or 0) > prior
+                    app and (app.pid or 0) > 1 and (app.start_count or 0) > prior
                     for app, prior in zip(states, starts)
                 ) else None)([ctx.app_or_none(client, app_name) for app_name in names]),
                 timeout=max(ctx.config.timeout, reopen_at - int(time.time()) + 10),
@@ -912,7 +912,7 @@ def case_remove_after_exit(ctx: Context, name: str) -> None:
     stop_grace_period = 6
     with ctx.client() as client:
         try:
-            client.add_app(
+            client.register_app(
                 App({
                     "name": name,
                     "command": "true",
@@ -926,13 +926,13 @@ def case_remove_after_exit(ctx: Context, name: str) -> None:
                 lambda: (lambda app: app if app and app.last_exit_time else None)(ctx.app_or_none(client, name)),
                 timeout=ctx.config.timeout,
             )
-            require(exited and (exited.starts or 0) == 1, "remove behavior did not complete its first run")
+            require(exited and (exited.start_count or 0) == 1, "remove behavior did not complete its first run")
 
             def removed_without_restart():
                 app = ctx.app_or_none(client, name)
                 if app is None:
                     return True
-                require((app.starts or 0) == 1, "remove behavior allowed a pre-scheduled recurring restart")
+                require((app.start_count or 0) == 1, "remove behavior allowed a pre-scheduled recurring restart")
                 return None
 
             removed = ctx.poll(removed_without_restart, timeout=stop_grace_period + ctx.config.timeout)
@@ -946,7 +946,7 @@ def case_output_final_drain(ctx: Context, _: str) -> None:
     command = "i=0; while [ $i -lt 200 ]; do printf 'final-drain-%04d\\n' $i; i=$((i+1)); done"
     with ctx.client() as client:
         chunks = []
-        run = client.run_app_async(App({"command": command, "shell": True}), max_time=15)
+        run = client.run_app_nowait(App({"command": command, "shell": True}), max_time=15)
         code = run.wait(lambda data, position: chunks.append((position, data)), timeout=20)
     require(code == 0, f"output producer returned {code}")
     positions = [position for position, _ in chunks]
@@ -959,7 +959,7 @@ def case_health_check_process(ctx: Context, name: str) -> None:
     """Health probes use the same accepted-start and completion path as other children."""
     with ctx.client() as client:
         try:
-            client.add_app(App({
+            client.register_app(App({
                 "name": name,
                 "command": "sleep 30",
                 "shell": True,
@@ -972,7 +972,7 @@ def case_health_check_process(ctx: Context, name: str) -> None:
             )
             require(unhealthy, "failed health-check child was not finalized as unhealthy")
 
-            client.add_app(App({
+            client.register_app(App({
                 "name": name,
                 "command": "sleep 30",
                 "shell": True,
@@ -992,7 +992,7 @@ def case_health_check_process(ctx: Context, name: str) -> None:
 def case_concurrent_status(ctx: Context, name: str) -> None:
     with ctx.client() as controller:
         try:
-            controller.add_app(
+            controller.register_app(
                 App({
                     "name": name,
                     "command": "sh -c 'sleep 0.2; exit 1'",
@@ -1023,7 +1023,7 @@ def case_concurrent_status(ctx: Context, name: str) -> None:
 def case_stop_start_race(ctx: Context, name: str) -> None:
     with ctx.client() as controller:
         try:
-            controller.add_app(App({"name": name, "command": "sleep 30", "shell": True}))
+            controller.register_app(App({"name": name, "command": "sleep 30", "shell": True}))
             require(wait_running(ctx, controller, name), "race application never started")
             stop_readers = threading.Event()
 
@@ -1056,14 +1056,14 @@ def case_stop_start_race(ctx: Context, name: str) -> None:
 def case_delete_running(ctx: Context, name: str) -> None:
     with ctx.client() as client:
         try:
-            client.add_app(App({"name": name, "command": "sleep 30", "shell": True}))
+            client.register_app(App({"name": name, "command": "sleep 30", "shell": True}))
             require(wait_running(ctx, client, name), "application never reached running before delete")
             require(client.delete_app(name), "delete_app returned false for a running application")
             require(ctx.poll(lambda: ctx.app_or_none(client, name) is None), "deleted application remained visible")
 
             # Reuse the name immediately. Completion of this new run proves that
             # the deleted run's late exit cannot mutate or resurrect the registry entry.
-            client.add_app(App({
+            client.register_app(App({
                 "name": name,
                 "command": "sh -c 'sleep 1; exit 19'",
                 "shell": True,
@@ -1071,11 +1071,11 @@ def case_delete_running(ctx: Context, name: str) -> None:
             }))
             replacement = ctx.poll(
                 lambda: (lambda app: app if app and app.last_exit_time
-                        and app.return_code == 19 else None)(ctx.app_or_none(client, name)),
+                        and app.exit_code == 19 else None)(ctx.app_or_none(client, name)),
                 timeout=max(ctx.config.timeout, 10),
             )
             require(replacement, "stale delete callback corrupted the replacement application")
-            require((replacement.starts or 0) == 1, "replacement application recorded a stale extra start")
+            require((replacement.start_count or 0) == 1, "replacement application recorded a stale extra start")
         finally:
             ctx.delete(client, name)
 
@@ -1094,7 +1094,7 @@ def case_event_fast_exit_order(ctx: Context, name: str) -> None:
     with ctx.client() as client:
         subscription_id = None
         try:
-            app = client.add_app(
+            app = client.register_app(
                 App({"name": name, "command": "printf event-fast-marker", "shell": True}),
                 subscribe_events=["START", "STDOUT", "EXIT"],
                 callback=on_event,
@@ -1138,7 +1138,7 @@ def case_event_forced_stop(ctx: Context, name: str) -> None:
     with ctx.client() as client:
         subscription_id = None
         try:
-            app = client.add_app(
+            app = client.register_app(
                 App({"name": name, "command": "sleep 30", "shell": True, "enabled": 0}),
                 subscribe_events=["START", "EXIT"],
                 callback=on_event,
@@ -1173,7 +1173,7 @@ def case_event_subscribe_existing(ctx: Context, name: str) -> None:
     with ctx.client() as client:
         subscription_id = None
         try:
-            client.add_app(
+            client.register_app(
                 App({
                     "name": name,
                     "command": "sh -c 'printf standalone-subscribe-marker; sleep 0.2'",
@@ -1218,7 +1218,7 @@ def case_event_wildcard_stdout(ctx: Context, name: str) -> None:
             subscription = client.subscribe("*", ["START", "STDOUT", "EXIT"], callback=on_event)
             subscription_id = subscription.subscription_id
             require(subscription_id, "wildcard subscribe did not return subscription_id")
-            client.add_app(App({
+            client.register_app(App({
                 "name": name,
                 "command": "printf wildcard-stdout-marker",
                 "shell": True,
@@ -1249,7 +1249,7 @@ def case_parallel_tasks(ctx: Context, name: str) -> None:
 
     with ctx.client() as controller:
         try:
-            controller.add_app(App({"name": name, "command": ctx.config.worker_command, "shell": True}))
+            controller.register_app(App({"name": name, "command": ctx.config.worker_command, "shell": True}))
             require(wait_running(ctx, controller, name), "task worker never reached running")
 
             def invoke(index: int) -> None:
@@ -1273,7 +1273,7 @@ def case_attach_recovery(ctx: Context, name: str) -> None:
     child = subprocess.Popen(["sleep", "30"])
     with ctx.client() as client:
         try:
-            client.add_app(
+            client.register_app(
                 App({
                     "name": name,
                     "command": "sleep 30",
@@ -1306,7 +1306,7 @@ def case_docker_fast_exit(ctx: Context, name: str) -> None:
         raise CaseSkipped("set --docker-image to enable Docker lifecycle cases")
     with ctx.client() as client:
         try:
-            client.add_app(
+            client.register_app(
                 App({
                     "name": name,
                     "command": "sh -c 'printf docker-fast-marker; exit 7'",
@@ -1316,13 +1316,13 @@ def case_docker_fast_exit(ctx: Context, name: str) -> None:
             )
             exited = ctx.poll(
                 lambda: (lambda app: app if app and (app.pid or 0) <= 1 and app.last_exit_time
-                        and app.return_code == 7 else None)(
+                        and app.exit_code == 7 else None)(
                     ctx.app_or_none(client, name)
                 ),
                 timeout=max(ctx.config.timeout, 30),
             )
             require(exited, "Docker fast exit was not finalized")
-            require(exited.return_code == 7, f"Docker exit code mismatch: {exited.return_code}")
+            require(exited.exit_code == 7, f"Docker exit code mismatch: {exited.exit_code}")
             output = client.get_app_output(name)
             require("docker-fast-marker" in output.output, "Docker log decoding lost final stdout")
         finally:
@@ -1334,7 +1334,7 @@ def case_docker_image_pull(ctx: Context, name: str) -> None:
         raise CaseSkipped("set --docker-pull-image to enable the Docker pull case")
     with ctx.client() as client:
         try:
-            client.add_app(App({
+            client.register_app(App({
                 "name": name,
                 "command": "true",
                 "docker_image": ctx.config.docker_pull_image,
@@ -1342,18 +1342,18 @@ def case_docker_image_pull(ctx: Context, name: str) -> None:
             }))
             exited = ctx.poll(
                 lambda: (lambda app: app if app and (app.pid or 0) <= 1
-                        and app.last_exit_time and app.return_code is not None else None)(
+                        and app.last_exit_time and app.exit_code is not None else None)(
                     ctx.app_or_none(client, name)
                 ),
                 timeout=max(ctx.config.timeout, 360),
             )
             require(exited, "Docker pull/container run did not finish")
-            require(exited.return_code == 0, f"Docker pull/container exit code mismatch: {exited.return_code}")
-            if (exited.starts or 0) == 1:
+            require(exited.exit_code == 0, f"Docker pull/container exit code mismatch: {exited.exit_code}")
+            if (exited.start_count or 0) == 1:
                 if ctx.config.require_cold_pull:
                     raise CaseSkipped("image was already local; strict cold-pull coverage requires an absent image")
                 return
-            require((exited.starts or 0) >= 2, "successful image pull did not trigger the container run")
+            require((exited.start_count or 0) >= 2, "successful image pull did not trigger the container run")
         finally:
             ctx.delete(client, name)
 
@@ -1363,7 +1363,7 @@ def case_docker_forced_stop(ctx: Context, name: str) -> None:
         raise CaseSkipped("set --docker-image to enable Docker lifecycle cases")
     with ctx.client() as client:
         try:
-            client.add_app(
+            client.register_app(
                 App({
                     "name": name,
                     "command": "sleep 30",
@@ -1386,7 +1386,7 @@ CASES = (
     Case("sync_nonzero", "natural non-zero exit", "exit code and final stdout", case_sync_nonzero),
     Case("sync_timeout", "timer-driven termination", "terminate and forced completion", case_sync_timeout),
     Case("async_fast_exit", "many immediate async exits", "start gate and ultra-fast exit", case_async_fast_exit),
-    Case("async_client_wait", "direct client wait for async run", "run_app_async and wait_for_async_run",
+    Case("async_client_wait", "direct client wait for async run", "run_app_nowait and wait_for_run",
         case_async_client_wait),
     Case("async_start_failure", "on-demand invalid executable", "rejected start and cleanup", case_async_start_failure),
     Case("run_existing_app", "run a registered app by name", "SDK existing-app run copy", case_run_existing_app),
@@ -1399,7 +1399,7 @@ CASES = (
     Case("exit_behavior_matrix", "standby, keepalive and exit-code override", "all non-remove managed exit-policy branches",
         case_exit_behavior_matrix),
     Case("periodic", "numeric, ISO-8601 and cron schedules", "schedule parsing/plan/consume/re-arm", case_periodic),
-    Case("interval_anchor", "future start_time with repeated interval", "strict next occurrence and fixed-grid anchoring",
+    Case("interval_anchor", "future valid_from with repeated interval", "strict next occurrence and fixed-grid anchoring",
         case_interval_anchor),
     Case("recurring_retention_buffer", "long run with shorter interval and stop grace period",
         "recurring replacement and buffered old-run isolation", case_recurring_retention_buffer),
@@ -1484,7 +1484,7 @@ def probe_lifecycle_contract(config: Config, transport: str) -> Result:
     try:
         with ctx.client() as client:
             try:
-                client.add_app(App({"name": name, "command": "true", "shell": True, "enabled": 0}))
+                client.register_app(App({"name": name, "command": "true", "shell": True, "enabled": 0}))
                 app = client.get_app(name)
                 require(any(candidate.name == name for candidate in client.list_apps()), "list_apps omitted contract probe")
                 require(app.name == name, f"get_app returned the wrong application: {app.name!r}")

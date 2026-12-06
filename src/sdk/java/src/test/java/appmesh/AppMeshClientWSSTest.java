@@ -46,7 +46,7 @@ public class AppMeshClientWSSTest {
     public void testAppAndLabels() throws IOException {
         String name = "java-wss-bearer-test";
         try { client.deleteApp(name); } catch (Exception ignored) { }
-        JSONObject added = client.addApp(name, new JSONObject()
+        JSONObject added = client.registerApp(name, new JSONObject()
                 .put("name", name)
                 .put("command", "echo java-wss-bearer"));
         assertEquals(name, added.getString("name"));
@@ -54,7 +54,7 @@ public class AppMeshClientWSSTest {
 
         String label = "java_wss_bearer_test";
         try { client.deleteLabel(label); } catch (Exception ignored) { }
-        assertTrue(client.addLabel(label, "value"));
+        assertTrue(client.updateLabel(label, "value"));
         Map<String, String> labels = client.listLabels();
         assertEquals("value", labels.get(label));
         assertTrue(client.deleteLabel(label));

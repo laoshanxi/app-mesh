@@ -417,9 +417,9 @@ public class SubPubFixesTest {
                     .put("name", "live-java-wait-" + System.nanoTime() % 1000000)
                     .put("command", "echo live-java-line-1; echo live-java-line-2")
                     .put("shell", true);
-            AppMeshClient.AppRun run = client.runAppAsync(app, 10, 0);
+            AppMeshClient.AppRun run = client.runAppNowait(app, 10, 0);
             StringBuilder out = new StringBuilder();
-            Integer code = client.waitForAsyncRun(run, (data, position) -> out.append(data), 20);
+            Integer code = client.waitForRun(run, (data, position) -> out.append(data), 20);
             assertEquals(Integer.valueOf(0), code);
             assertTrue(out.toString().contains("live-java-line-1"), "stdout not streamed: " + out);
             assertTrue(out.toString().contains("live-java-line-2"), "stdout not streamed: " + out);
@@ -449,9 +449,9 @@ public class SubPubFixesTest {
                     .put("name", "live-java-wss-" + System.nanoTime() % 1000000)
                     .put("command", "echo wss-java-line")
                     .put("shell", true);
-            AppMeshClient.AppRun run = client.runAppAsync(app, 10, 0);
+            AppMeshClient.AppRun run = client.runAppNowait(app, 10, 0);
             StringBuilder out = new StringBuilder();
-            Integer code = client.waitForAsyncRun(run, (data, position) -> out.append(data), 20);
+            Integer code = client.waitForRun(run, (data, position) -> out.append(data), 20);
             assertEquals(Integer.valueOf(0), code);
             assertTrue(out.toString().contains("wss-java-line"), "stdout not streamed: " + out);
         } finally {

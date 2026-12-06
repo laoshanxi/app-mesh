@@ -422,7 +422,7 @@ func (e *StepExecutor) runAndWait(app appmesh.Application, timeout int) models.S
 		return fail(1, connErr.Error(), 0)
 	}
 
-	run, err := client.RunAppAsync(app, maxTime, maxTime+3600)
+	run, err := client.RunAppNowait(app, maxTime, maxTime+3600)
 	if err != nil {
 		return fail(1, err.Error(), time.Since(start).Seconds())
 	}
@@ -454,7 +454,7 @@ func (e *StepExecutor) runAndWait(app appmesh.Application, timeout int) models.S
 		mu.Lock()
 		defer mu.Unlock()
 		if fenced {
-			return // WaitForAsyncRun already returned; ignore late goroutine
+			return // WaitForRun already returned; ignore late goroutine
 		}
 		if stdout.Len() < maxStdoutCapture {
 			stdout.WriteString(data)
@@ -473,7 +473,7 @@ func (e *StepExecutor) runAndWait(app appmesh.Application, timeout int) models.S
 		}
 	}
 
-	exitCode, waitErr := client.WaitForAsyncRun(e.cancelContext(), run, onOutput, time.Duration(maxTime)*time.Second)
+	exitCode, waitErr := client.WaitForRun(e.cancelContext(), run, onOutput, time.Duration(maxTime)*time.Second)
 
 	// Fence: prevent any late onOutput goroutines from touching stdout/logFile.
 	mu.Lock()

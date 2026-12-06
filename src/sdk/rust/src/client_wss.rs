@@ -662,13 +662,13 @@ impl AppMeshClientWSS {
     }
 
     /// Run an application asynchronously and return the standard [`AppRun`] handle.
-    pub async fn run_app_async(
+    pub async fn run_app_nowait(
         self: &Arc<Self>,
         app: &Application,
         max_time: i32,
         lifecycle: i32,
     ) -> Result<AppRun, AppMeshError> {
-        self.client.run_app_async(app, max_time, lifecycle).await
+        self.client.run_app_nowait(app, max_time, lifecycle).await
     }
 
     /// Run an application and wait for completion using subscribe.
@@ -698,13 +698,13 @@ impl AppMeshClientWSS {
     ///   `Ok(None)`       -- caller-side timeout
     ///   `Err(AppMeshError::AppRemoved)`            -- app removed before EXIT observed
     ///   `Err(AppMeshError::TransportDisconnected)` -- demuxer disconnected (transport failure)
-    pub async fn wait_for_async_run(
+    pub async fn wait_for_run(
         &self,
         run: &AppRun,
         stdout_handler: OutputHandler,
         timeout: i32,
     ) -> Result<Option<i32>, AppMeshError> {
-        self.client.wait_for_async_run(run, stdout_handler, timeout).await
+        self.client.wait_for_run(run, stdout_handler, timeout).await
     }
 
     /// Push a fresh provider-managed bearer, then read the token the SSE side
@@ -765,33 +765,33 @@ impl AppMeshClientWSS {
     pub async fn run_task_stream(
         &self,
         app_name: &str,
-        data: serde_json::Value,
+        payload: serde_json::Value,
         timeout: i32,
     ) -> Result<SseStream, AppMeshError> {
         let timeout = if timeout <= 0 { 300 } else { timeout };
         let path = format!("/appmesh/apps/{}/task/stream", encode_path_segment(app_name));
         let query = AppMeshClient::task_stream_query(timeout);
-        let body = task_body_bytes(data)?;
+        let body = task_body_bytes(payload)?;
         let resp = self.open_stream(Method::POST, &path, Some(&query), Some(&body)).await?;
         Ok(SseStream::new(SseKind::Task, resp))
     }
 
-    /// One-shot run + stdout stream over the REST side channel; see [`AppMeshClient::stream_run`].
+    /// One-shot run + stdout stream over the REST side channel; see [`AppMeshClient::run_app_stream`].
     /// The temporary app is always deleted when the stream terminates or is dropped.
-    pub async fn stream_run(
+    pub async fn run_app_stream(
         self: &Arc<Self>,
         app: &Application,
         max_time: i32,
         lifecycle: i32,
     ) -> Result<RunStream, AppMeshError> {
-        let run = self.run_app_async(app, max_time, lifecycle).await?;
+        let run = self.run_app_nowait(app, max_time, lifecycle).await?;
         let stream = self.follow_output(&run.app_name, 0, &run.proc_uid, true, max_time.max(lifecycle)).await?;
         Ok(RunStream::new(stream, Arc::clone(&self.client), run.app_name))
     }
 }
 
 /// NOTE: Deref gives ergonomic access to the shared [`AppMeshClient`] API.
-/// Inherent methods here (e.g. `wait_for_async_run`) shadow same-named deref-target
+/// Inherent methods here (e.g. `wait_for_run`) shadow same-named deref-target
 /// methods, but both resolve to the same subscribe-based wait semantics.
 impl std::ops::Deref for AppMeshClientWSS {
     type Target = AppMeshClient;

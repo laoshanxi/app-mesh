@@ -190,11 +190,11 @@ class TestWSS(
         on, so this pins the reverse route, not just request/response.
         """
         config.attach_test_bearer(self.client)
-        self.assertIn("app-subscribe", self.client.get_principal_permissions())
+        self.assertIn("app-subscribe", self.client.get_effective_permissions())
         app_name = "SDK_FWD_19"
         sub_result = None
         try:
-            self.client.add_app(App({"command": "sleep 30", "name": app_name, "enabled": 0}))
+            self.client.register_app(App({"command": "sleep 30", "name": app_name, "enabled": 0}))
             received = []
             barrier = threading.Event()
 
@@ -227,12 +227,12 @@ class TestWSS(
         forwarded subscription is silently lost.
         """
         config.attach_test_bearer(self.client)
-        self.assertIn("app-subscribe", self.client.get_principal_permissions())
+        self.assertIn("app-subscribe", self.client.get_effective_permissions())
         app_name = "SDK_FWD_20"
         sub_result = None
         idle_seconds = 90
         try:
-            self.client.add_app(App({"command": "sleep 30", "name": app_name, "enabled": 0}))
+            self.client.register_app(App({"command": "sleep 30", "name": app_name, "enabled": 0}))
             received = []
             barrier = threading.Event()
 
@@ -312,7 +312,7 @@ class TestProtocolFixes(TestCase):
         """TCP transport handles non-trivial payload (message framing)."""
         client = AppMeshClientTCP(tcp_address=("127.0.0.1", _TCP_PORT))
         config.attach_test_bearer(client)
-        exit_code, output = client.run_app_sync(App({"command": "seq 1 100", "shell": True}), max_time=5)
+        exit_code, output = client.run_app(App({"command": "seq 1 100", "shell": True}), max_time=5)
         self.assertEqual(0, exit_code)
         self.assertIn("100", output)
 
@@ -320,7 +320,7 @@ class TestProtocolFixes(TestCase):
         """WSS transport handles non-trivial payload (WS framing)."""
         client = AppMeshClientWSS()
         config.attach_test_bearer(client)
-        exit_code, output = client.run_app_sync(App({"command": "seq 1 100", "shell": True}), max_time=5)
+        exit_code, output = client.run_app(App({"command": "seq 1 100", "shell": True}), max_time=5)
         self.assertEqual(0, exit_code)
         self.assertIn("100", output)
 
@@ -360,7 +360,7 @@ class TestProtocolFixes(TestCase):
         """REST-over-WSS returns large payload."""
         client = AppMeshClient(base_url=f"https://127.0.0.1:{_WSS_REST_PORT}")
         config.attach_test_bearer(client)
-        exit_code, output = client.run_app_sync(App({"command": "seq 1 500", "shell": True}), max_time=5)
+        exit_code, output = client.run_app(App({"command": "seq 1 500", "shell": True}), max_time=5)
         self.assertEqual(0, exit_code)
         self.assertIn("500", output)
 

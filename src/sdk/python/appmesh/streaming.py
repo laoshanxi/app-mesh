@@ -23,7 +23,7 @@ from .exceptions import AppMeshConnectionError, AppMeshError, AppMeshRequestErro
 
 
 @dataclass
-class SseEnd:
+class StreamEnd:
     """Terminal marker of an SSE stream (the generator's return value)."""
 
     reason: str
@@ -32,7 +32,7 @@ class SseEnd:
     """output streams: process exit code when reason is 'exit'"""
     position: Optional[int] = None
     """output streams: final stdout byte cursor"""
-    status: Optional[int] = None
+    http_status: Optional[int] = None
     """task streams: HTTP status carried by an error end frame"""
     message: Optional[str] = None
     """task streams: error message"""
@@ -80,13 +80,13 @@ def iter_sse_events(resp: requests.Response) -> Iterator[Tuple[str, dict]]:
         raise AppMeshConnectionError(f"stream interrupted before the terminal event: {exc}") from exc
 
 
-def end_from_payload(payload: dict, **extra) -> SseEnd:
+def end_from_payload(payload: dict, **extra) -> StreamEnd:
     """Builds the terminal marker from an ``end`` frame payload."""
-    end = SseEnd(
+    end = StreamEnd(
         reason=str(payload.get("reason", "closed")),
         exit_code=payload.get("exit_code"),
         position=payload.get("position"),
-        status=payload.get("status"),
+        http_status=payload.get("status"),
         message=payload.get("message"),
     )
     for key, value in extra.items():
@@ -94,7 +94,7 @@ def end_from_payload(payload: dict, **extra) -> SseEnd:
     return end
 
 
-def raise_on_error_end(end: SseEnd) -> None:
+def raise_on_error_end(end: StreamEnd) -> None:
     """Turns an error/timeout terminal frame into the matching exception."""
     if end.reason == "error":
         raise AppMeshRequestError(end.message or "stream failed with an error")
