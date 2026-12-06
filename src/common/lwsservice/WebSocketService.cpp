@@ -124,7 +124,9 @@ static void attach_sse_stream(struct lws *wsi, HttpSessionData *pss)
 static int returnHttpJsonMessage(struct lws *wsi, int status, const nlohmann::json &body)
 {
     const auto bodyDump = body.dump();
-    unsigned char headers[LWS_PRE + 256];
+    // lws_add_http_header_status also appends the enforced best-practice vhost headers
+    // (CSP alone is ~200 bytes): 256 could not hold them, and any overflow aborts here.
+    unsigned char headers[LWS_PRE + 2048];
     unsigned char *p = headers + LWS_PRE;
     unsigned char *end = headers + sizeof(headers) - 1;
 
@@ -924,7 +926,9 @@ int WebSocketService::handleHttpCallback(struct lws *wsi, enum lws_callback_reas
                 }
                 disposition += "; filename*=UTF-8''" + extValue;
             }
-            unsigned char headers[LWS_PRE + 1100];
+            // Content-Disposition can carry a percent-encoded 255-byte filename; keep the
+            // same enforced-security-header headroom as returnHttpJsonMessage.
+            unsigned char headers[LWS_PRE + 2048];
             unsigned char *p = headers + LWS_PRE;
             unsigned char *end = headers + sizeof(headers) - 1;
             const std::string contentLength = std::to_string(st.st_size);
