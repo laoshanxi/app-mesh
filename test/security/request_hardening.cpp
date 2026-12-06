@@ -108,19 +108,18 @@ TEST_CASE("RequestSignature canonical string is exact and stable", "[security][h
 		const std::uint8_t fakeBody[] = {1, 2, 3};
 		const auto *body = fakeBody;
 		std::size_t size = sizeof(fakeBody);
-		REQUIRE(RequestHardening::canonicalFileRoute("/appmesh/file/download/ws", body, size) ==
-				"/appmesh/file/download");
+		REQUIRE(RequestHardening::canonicalFileRoute("/appmesh/files/ws", body, size) == "/appmesh/files");
 		REQUIRE(body == nullptr);
 		REQUIRE(size == 0);
 		body = fakeBody;
 		size = sizeof(fakeBody);
-		REQUIRE(RequestHardening::canonicalFileRoute("/appmesh/file/upload", body, size) == "/appmesh/file/upload");
+		REQUIRE(RequestHardening::canonicalFileRoute("/appmesh/files", body, size) == "/appmesh/files");
 		REQUIRE(body == nullptr);
 		REQUIRE(size == 0);
 		// Non-file paths keep the body bound and the path untouched.
 		body = fakeBody;
 		size = sizeof(fakeBody);
-		REQUIRE(RequestHardening::canonicalFileRoute("/appmesh/app/my app", body, size) == "/appmesh/app/my app");
+		REQUIRE(RequestHardening::canonicalFileRoute("/appmesh/apps/my app", body, size) == "/appmesh/apps/my app");
 		REQUIRE(body == fakeBody);
 		REQUIRE(size == sizeof(fakeBody));
 	}
@@ -402,7 +401,7 @@ TEST_CASE("RequestHardening exempts the agent forwarding precheck from the signa
 	{
 		RequestHardening::Input input;
 		input.method = "GET";
-		input.path = "/appmesh/principal/self";
+		input.path = "/appmesh/principals/self";
 		input.bearer = "Bearer some.jwt.token";
 		input.agentPrecheck = true;
 		return input;

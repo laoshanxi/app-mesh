@@ -25,6 +25,7 @@
 #include <ace/Init_ACE.h>
 #include <ace/OS.h>
 #include <ace/Reactor.h>
+#include <ace/Select_Reactor.h>
 #include <ace/TP_Reactor.h>
 #include <chrono>
 #include <cstdio>
@@ -58,11 +59,23 @@ namespace
 		boost::filesystem::create_directories(config->getWorkDir() + "/tmp");
 		boost::filesystem::create_directories(config->getWorkDir() + "/stdout");
 
+		// The daemon initializes work/runtime/{stdout,stdin,shell} before any run
+		// (AppMeshDaemon directory init); AppProcess opens the run's stdout file
+		// under runtime/stdout, so a missing tree fails every start with EPERM.
+		boost::filesystem::create_directories(config->getRuntimeDir() + "/stdout");
+		boost::filesystem::create_directories(config->getRuntimeDir() + "/stdin");
+		boost::filesystem::create_directories(config->getRuntimeDir() + "/shell");
+
 		auto *tp = new ACE_TP_Reactor();
 		ACE_Reactor::instance(new ACE_Reactor(tp, true), true);
 
-		Process_Manager::instance()->open(ACE_Process_Manager::DEFAULT_SIZE,
-										   ACE_Reactor::instance());
+		// Dedicated reactor for Process_Manager: on the shared TP_Reactor the first
+		// SIGCHLD ends run_reactor_event_loop() (handle_events -1) and later run
+		// exits are never harvested. Mirrors AppMeshDaemon's setupSignalHandlers /
+		// runProcessReactorLoop shape.
+		auto *processReactor = new ACE_Reactor(new ACE_Select_Reactor(), 1);
+		processReactor->restart(1);
+		Process_Manager::instance()->open(ACE_Process_Manager::DEFAULT_SIZE, processReactor);
 		// TimerManager lazily spawns its own io thread; touch it up front like
 		// the daemon does.
 		TIMER_MANAGER::instance();
@@ -70,6 +83,20 @@ namespace
 		static std::thread reactorThread([]()
 										  { ACE_Reactor::instance()->run_reactor_event_loop(); });
 		reactorThread.detach();
+		static std::thread processReactorThread([processReactor]()
+												{
+													processReactor->owner(ACE_OS::thr_self());
+													ACE_Time_Value fallbackTimeout(1);
+													ACE_Time_Value *timeout = nullptr;
+													while (!processReactor->reactor_event_loop_done())
+													{
+														if (processReactor->handle_events(timeout) >= 0)
+															timeout = nullptr;
+														else if (timeout == nullptr)
+															timeout = &fallbackTimeout;
+													}
+												});
+		processReactorThread.detach();
 	}
 
 	// Fixed, timezone-independent base instant (2023-11-14T22:13:20Z) for deterministic math.

@@ -5,8 +5,11 @@
 #include "../../src/daemon/Configuration.h"
 #include "../../src/daemon/application/Application.h"
 #include "../../src/daemon/process/DockerApiProcess.h"
+#include "../../src/daemon/process/ProcessManager.h"
 #include "../../src/daemon/rest/EventDispatcher.h"
 #include "../../src/daemon/rest/HttpRequest.h"
+#include <ace/Reactor.h>
+#include <ace/Select_Reactor.h>
 #include <catch.hpp>
 
 #include <boost/filesystem.hpp>
@@ -285,6 +288,39 @@ namespace
 		Configuration::instance(Configuration::FromJson(root));
 	}
 
+	// The daemon arms SIGCHLD harvesting on a dedicated Select_Reactor pumped by
+	// its own thread (AppMeshDaemon::setupSignalHandlers / runProcessReactorLoop);
+	// without it the test binary never reaps a run instance, so the exit event
+	// never fires. Same shape, armed once, never destroyed (the daemon's pattern).
+	void armProcessExitReactor()
+	{
+		static struct Rig
+		{
+			ACE_Reactor *reactor = new ACE_Reactor(new ACE_Select_Reactor(), 1);
+			std::thread pump;
+			Rig()
+			{
+				Process_Manager::instance()->open(ACE_Process_Manager::DEFAULT_SIZE, reactor);
+				reactor->restart(1);
+				pump = std::thread(
+					[this]()
+					{
+						reactor->owner(ACE_OS::thr_self());
+						ACE_Time_Value fallbackTimeout(1);
+						ACE_Time_Value *timeout = nullptr;
+						while (!reactor->reactor_event_loop_done())
+						{
+							if (reactor->handle_events(timeout) >= 0)
+								timeout = nullptr;
+							else if (timeout == nullptr)
+								timeout = &fallbackTimeout;
+						}
+					});
+				pump.detach();
+			}
+		} rig;
+	}
+
 	// A run instance like the engine registers for POST /appmesh/apps/run.
 	std::shared_ptr<Application> defineRunInstance(const std::string &name, const std::string &baseName, bool oneShot = true)
 	{
@@ -308,6 +344,7 @@ namespace
 TEST_CASE("run instance exit fans out under the base app name", "[application][events]")
 {
 	configureRunWorkTree();
+	armProcessExitReactor();
 	const auto app = defineRunInstance("evt-base_1", "evt-base");
 	REQUIRE(app->isOneShot());
 	REQUIRE(app->eventAppName() == "evt-base");
