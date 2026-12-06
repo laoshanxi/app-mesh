@@ -245,7 +245,7 @@ async fn fetch_run_output(client: &AppMeshClient, run_name: &str, position: i64)
 }
 
 /// Percent-encode a URL path segment (`%20` for a space, `%2B` for a plus).
-fn encode_path_segment(value: &str) -> String {
+pub(crate) fn encode_path_segment(value: &str) -> String {
     const HEX: &[u8; 16] = b"0123456789ABCDEF";
     if value.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_' | b'~')) {
         return value.to_string();
@@ -295,18 +295,18 @@ where
 /// as `String::from_utf8_lossy` would over the whole output. An incomplete multi-byte
 /// character split across pages is held back until its remainder arrives. A failed write
 /// is kept back and reported once by `finish`, so page loop and sink error stay apart.
-struct LossyUtf8Writer<W: Write> {
+pub(crate) struct LossyUtf8Writer<W: Write> {
     out: W,
     pending: Vec<u8>,
     error: Option<std::io::Error>,
 }
 
 impl<W: Write> LossyUtf8Writer<W> {
-    fn new(out: W) -> Self {
+    pub(crate) fn new(out: W) -> Self {
         Self { out, pending: Vec::new(), error: None }
     }
 
-    fn write_all(&mut self, bytes: &[u8]) {
+    pub(crate) fn write_all(&mut self, bytes: &[u8]) {
         self.pending.extend_from_slice(bytes);
         let mut buffer = std::mem::take(&mut self.pending);
         loop {
@@ -337,7 +337,7 @@ impl<W: Write> LossyUtf8Writer<W> {
 
     /// Report the first failed write. A character still cut off at the very end of the
     /// output becomes one replacement character, as in `String::from_utf8_lossy`.
-    fn finish(&mut self) -> std::io::Result<()> {
+    pub(crate) fn finish(&mut self) -> std::io::Result<()> {
         if !self.pending.is_empty() {
             self.pending.clear();
             self.emit("\u{FFFD}".as_bytes());

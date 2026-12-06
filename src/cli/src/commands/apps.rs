@@ -4,6 +4,7 @@ use serde_json::{json, Value};
 use std::io::{self, IsTerminal, Read, Write};
 use std::sync::Arc;
 
+use super::run;
 use crate::app::{AddArgs, Cli, DisableArgs, EnableArgs, RestartArgs, RmArgs, ViewArgs};
 use crate::client::build_client_with_auth;
 use crate::output::{format, table};
@@ -404,24 +405,78 @@ async fn watch_apps(client: &Arc<appmesh::AppMeshClientWSS>, args: &ViewArgs) ->
     }
 }
 
+/// One raw stdout page from `position` (0 = head). Sent raw like `run` so pages join
+/// byte-exactly, and with fail_on_error=false so a non-2xx body formats the error.
+async fn fetch_output_page(client: &AppMeshClient, app_name: &str, log_index: i32, position: i64) -> Result<Vec<u8>> {
+    let mut query = std::collections::HashMap::new();
+    if log_index > 0 {
+        query.insert("stdout_index".to_string(), log_index.to_string());
+    }
+    if position > 0 {
+        query.insert("stdout_position".to_string(), position.to_string());
+    }
+    let response = client
+        .raw_request(
+            http::Method::GET,
+            &format!("/appmesh/apps/{}/output", run::encode_path_segment(app_name)),
+            None,
+            None,
+            Some(query),
+            false,
+        )
+        .await
+        .context("Failed to get output")?;
+    if !(200..300).contains(&response.status().as_u16()) {
+        let detail = String::from_utf8_lossy(response.body()).trim().to_string();
+        bail!(
+            "Failed to get output: {}",
+            if detail.is_empty() { format!("HTTP {}", response.status()) } else { detail }
+        );
+    }
+    Ok(response.into_body().to_vec())
+}
+
 async fn view_output(client: &Arc<appmesh::AppMeshClientWSS>, app_name: &str, args: &ViewArgs) -> Result<i32> {
     let log_index = args.log_index.unwrap_or(0);
 
     if !args.follow {
-        // One-shot: fetch current output via get_app_output
-        let output = client.get_app_output(app_name, 0, log_index, 0, None, None).await.context("Failed to get output")?;
-        // Fetched with fail_on_error=false so the exit-code header survives a non-2xx
-        // reply, so check the status here — else a 404 body prints as app output, exit 0.
-        if !(200..300).contains(&output.status_code) {
-            let detail = output.output.trim();
-            bail!(
-                "Failed to get output: {}",
-                if detail.is_empty() { format!("HTTP {}", output.status_code) } else { detail.to_string() }
-            );
+        // One-shot: the daemon answers one page per request, so page from the head to the
+        // tail like `run` does instead of silently showing only the first page.
+        let stdout = io::stdout();
+        let mut writer = run::LossyUtf8Writer::new(stdout.lock());
+        let first = match fetch_output_page(client.client(), app_name, log_index, 0).await {
+            Ok(page) => page,
+            Err(error) => {
+                writer.finish().ok();
+                return Err(error);
+            }
+        };
+        writer.write_all(&first);
+        let mut position = first.len() as i64;
+        let mut extra = 0usize;
+        while first.len() == appmesh::SYNC_RUN_OUTPUT_PAGE_BYTES {
+            let page = match fetch_output_page(client.client(), app_name, log_index, position).await {
+                Ok(page) => page,
+                Err(error) => {
+                    writer.finish().ok();
+                    return Err(error);
+                }
+            };
+            let complete = page.len() < appmesh::SYNC_RUN_OUTPUT_PAGE_BYTES;
+            position += page.len() as i64;
+            extra += page.len();
+            writer.write_all(&page);
+            if complete {
+                break;
+            }
         }
-        if !output.output.is_empty() {
-            print!("{}", output.output);
-            io::stdout().flush().ok();
+        writer.finish().context("Writing the application output to stdout failed")?;
+        if extra > 0 {
+            eprintln!(
+                "Note: output exceeds the {} MiB request page; the remaining {} bytes were fetched.",
+                appmesh::SYNC_RUN_OUTPUT_PAGE_BYTES / (1024 * 1024),
+                extra
+            );
         }
         return Ok(0);
     }

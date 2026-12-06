@@ -15,7 +15,8 @@
       </el-button-group>
 
       <el-button-group>
-        <el-button v-if="$hasPermission('app-control')" type="success" :icon="Open" :disabled="!isSelected || isEnabled" @click="btnClick('enable')">
+        <!-- daemon enable = start/restart now: block only an enabled app with a live process -->
+        <el-button v-if="$hasPermission('app-control')" type="success" :icon="Open" :disabled="!isSelected || !!(isEnabled && currentRow && currentRow.pid)" @click="btnClick('enable')">
           Enable
         </el-button>
         <el-button
