@@ -123,10 +123,6 @@ CI builds and publishes the image (`release-image-ui.yml`); do not build images 
 <img src="https://github.com/laoshanxi/picture/blob/master/appmesh/ui/prometheus.png?raw=true" />
 <img src="https://github.com/laoshanxi/picture/blob/master/appmesh/ui/config.png?raw=true" />
 
-## License
-
-Licensed under the [MIT License](LICENSE).
-
 [language.url]: https://vuejs.org/
 [language.badge]: https://img.shields.io/badge/language-Vue%203-blue.svg
 [release.url]: https://github.com/laoshanxi/app-mesh/releases

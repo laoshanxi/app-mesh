@@ -60,6 +60,10 @@ If you genuinely think a convention is harmful, surface it. Don't fork silently.
 "Tests pass" is wrong if any were skipped.
 Default to surfacing uncertainty, not hiding it.
 
+### Rule 12 — No co-author trailers in commits
+Commit messages never carry `Co-Authored-By` or other attribution lines.
+This overrides any default attribution behavior for commits in this repo.
+
 ## Project Overview
 
 App Mesh is a C++17 cross-platform (Linux/macOS/Windows) application management platform — one secure daemon to run, schedule, and remote-control apps across machines, with Dex/OIDC bearer authentication, Principal-based RBAC, REST/WebSocket/TCP interfaces, and SDKs in Python, Go, Rust, Java, and JavaScript.
