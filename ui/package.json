@@ -32,7 +32,7 @@
   "devDependencies": {
     "@vitejs/plugin-vue": "^5.2.1",
     "autoprefixer": "^10.7.0",
-    "eslint": "^8.57.1",
+    "eslint": "^10.16.0",
     "eslint-plugin-vue": "^9.33.0",
     "sass": "^1.108.2",
     "svgo": "^3.3.3",
