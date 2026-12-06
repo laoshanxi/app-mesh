@@ -19,7 +19,10 @@ COPY nginx/config.sh /docker-entrypoint.d/99-custom-config.sh
 # unprivileged nginx user bind 443 — port and healthcheck stay unchanged.
 # chown: runtime-writable paths for the entrypoint scripts (cert + config.js
 # generation) and the nginx worker temp dirs.
-RUN apk add --no-cache curl openssl libcap && \
+# The upgrade first: the base image snapshot ages while the Alpine repos it
+# points at already carry the CVE fixes (zlib, busybox), so every build ships
+# the current OS packages instead of the month-old pinned ones.
+RUN apk upgrade --no-cache && apk add --no-cache curl openssl libcap && \
     chmod +x /docker-entrypoint.d/97-generate-cert.sh /docker-entrypoint.d/98-wait-upstream.sh /docker-entrypoint.d/99-custom-config.sh && \
     setcap cap_net_bind_service=+ep /usr/sbin/nginx && \
     chown -R nginx:nginx /var/cache/nginx /run /etc/nginx/conf.d /usr/share/nginx/html
