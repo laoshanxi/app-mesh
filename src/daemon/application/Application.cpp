@@ -525,7 +525,7 @@ void Application::FromJson(const std::shared_ptr<Application> &app, const nlohma
 		// forever unscheduled, with nothing in its state to explain why.
 		if (!HAS_JSON_FIELD(jsonObj, JSON_KEY_APP_from_recover) && app->m_endTime <= std::chrono::system_clock::now())
 		{
-			throw std::invalid_argument("end_time is already in the past");
+			throw std::invalid_argument(Utility::stringFormat("end_time has passed (%s)", DateTime::formatLocalTime(app->m_endTime).c_str()));
 		}
 	}
 
@@ -1049,6 +1049,11 @@ std::string Application::startRun(bool onDemand, int timeoutSeconds, const std::
 	}
 	if (!onDemand && !isEnabled())
 		return {};
+
+	// Manual runs may start before start_time (scheduler-only semantics); only expiry blocks them.
+	if (onDemand && std::chrono::system_clock::now() >= m_endTime)
+		throw std::invalid_argument(Utility::stringFormat("end_time has passed; the application may no longer run (end_time: %s)",
+														  DateTime::formatLocalTime(m_endTime).c_str()));
 
 	std::shared_ptr<AppProcess> process;
 	std::shared_ptr<AppProcess> previous;
