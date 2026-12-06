@@ -36,6 +36,9 @@ pub(crate) fn resolve_ssl_verify(ssl_verify: Option<String>) -> Result<SslVerify
 /// Install the ring rustls crypto provider once per process (reqwest is built
 /// with `rustls-no-provider`; without a default, client construction panics).
 /// `Err` from `install_default` means the app already installed one — keep it.
+// ring stays a deliberate choice over the aws-lc-rs provider rustls prefers:
+// a pure-Rust build chain for every SDK consumer.
+#[allow(deprecated)]
 pub(crate) fn ensure_crypto_provider() {
     static INIT: std::sync::Once = std::sync::Once::new();
     INIT.call_once(|| {
@@ -128,6 +131,7 @@ impl rustls::client::danger::ServerCertVerifier for NoVerifier {
     ) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
         Ok(rustls::client::danger::HandshakeSignatureValid::assertion())
     }
+    #[allow(deprecated)] // ring provider, deliberate: see ensure_crypto_provider
     fn supported_verify_schemes(&self) -> Vec<rustls::SignatureScheme> {
         rustls::crypto::ring::default_provider().signature_verification_algorithms.supported_schemes()
     }

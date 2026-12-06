@@ -223,9 +223,16 @@ namespace
 			return false;
 		}
 		file = Utility::decodeHeaderFilePath(message->m_headers.find(HTTP_HEADER_KEY_file_path)->second);
+		if (!FileUploadInfo::isPathLengthValid(file))
+		{
+			message->reply(web::http::status_codes::BadRequest, Utility::text2json("File path or filename is too long"));
+			return false;
+		}
 		if (!Utility::validateFilePath(file, Configuration::instance()->getFileAllowedBaseDir()))
 		{
-			message->reply(web::http::status_codes::Forbidden, Utility::text2json("File path is not allowed"));
+			message->reply(web::http::status_codes::Forbidden,
+						   Utility::text2json(Utility::filePathNotAllowedMessage(
+							   Configuration::instance()->getFileAllowedBaseDir())));
 			return false;
 		}
 		return true;
@@ -839,6 +846,17 @@ void RestHandler::apiAppEnable(const std::shared_ptr<HttpRequest> &message)
 	auto config = Configuration::instance();
 	const auto app = config->getApp(appName);
 	checkAppAccessPermission(message, app, true);
+	// A run instance is a one-shot execution: enable/disable is a registration
+	// concept and would silently do nothing here.
+	if (app->isOneShot())
+	{
+		message->reply(
+			web::http::status_codes::Conflict,
+			Utility::text2json(Utility::stringFormat(
+				"application <%s> is a one-shot run instance; enable/disable only applies to registered applications",
+				appName.c_str())));
+		return;
+	}
 	bool stale = false;
 	{
 		const auto mutation = config->lockAppMutation();
@@ -869,6 +887,17 @@ void RestHandler::apiAppDisable(const std::shared_ptr<HttpRequest> &message)
 	auto config = Configuration::instance();
 	const auto app = config->getApp(appName);
 	checkAppAccessPermission(message, app, true);
+	// A run instance is a one-shot execution: enable/disable is a registration
+	// concept and would silently do nothing here.
+	if (app->isOneShot())
+	{
+		message->reply(
+			web::http::status_codes::Conflict,
+			Utility::text2json(Utility::stringFormat(
+				"application <%s> is a one-shot run instance; enable/disable only applies to registered applications",
+				appName.c_str())));
+		return;
+	}
 	// Termination runs outside the mutation lock; a slow Docker backend
 	// cannot stall other management.
 	if (!config->disableApp(appName, app.get()))
@@ -964,7 +993,15 @@ void RestHandler::apiFileDownload(const std::shared_ptr<HttpRequest> &message)
 
 	if (!Utility::isFileExist(file))
 	{
-		message->reply(web::http::status_codes::NotAcceptable, Utility::text2json("file not found"));
+		message->reply(web::http::status_codes::NotFound, Utility::text2json("file not found"));
+		return;
+	}
+	// isFileExist excludes directories, so they reach the 404 above unless the
+	// non-regular case is answered separately (same contract as the drogon face).
+	boost::system::error_code statEc;
+	if (!fs::is_regular_file(file, statEc))
+	{
+		message->reply(web::http::status_codes::BadRequest, Utility::text2json("Path is not a regular file"));
 		return;
 	}
 
@@ -1004,7 +1041,9 @@ void RestHandler::apiFileDownload(const std::shared_ptr<HttpRequest> &message)
 		if (jailRejected)
 		{
 			LOG_ERR << fname << "Resolved file path is not allowed | FilePath=" << file;
-			message->reply(web::http::status_codes::Forbidden, Utility::text2json("File path is not allowed"));
+			message->reply(web::http::status_codes::Forbidden,
+						   Utility::text2json(Utility::filePathNotAllowedMessage(
+							   Configuration::instance()->getFileAllowedBaseDir())));
 			return;
 		}
 		message->reply(web::http::status_codes::InternalError, Utility::text2json("failed to read file"));
@@ -1047,6 +1086,17 @@ void RestHandler::apiFileUpload(const std::shared_ptr<HttpRequest> &message)
 	if (!requiredFilePath(message, file))
 		return;
 
+	// Reject before any byte lands: an invalid mode must not yield a committed
+	// upload whose permissions were silently skipped.
+	const auto fileMode = message->m_headers.get(HTTP_HEADER_KEY_file_mode);
+	if (!fileMode.empty() && !Utility::parseFilePermission(fileMode))
+	{
+		message->reply(web::http::status_codes::BadRequest,
+					   Utility::text2json("Invalid X-File-Mode: use decimal permission bits 0-511 (493 for 0755); "
+										  "octal text such as 755 is rejected"));
+		return;
+	}
+
 	boost::system::error_code pathEc;
 	// Same leaf rule as the transfer faces: a symlink leaf answers a misleading 409 or silently swaps the link.
 	if (fs::is_symlink(file, pathEc))
@@ -1088,7 +1138,12 @@ void RestHandler::apiFileUpload(const std::shared_ptr<HttpRequest> &message)
 		// the socket arm above is the agent/TCP-SDK streaming path.
 		if (message->m_body->size() > MAX_UPLOAD_SIZE)
 			throw std::invalid_argument("upload exceeds the size limit");
-		const auto tempFile = file + "." + Utility::shortID() + ".part";
+		const auto tempFile = FileUploadInfo::makeTempPath(file);
+		if (!FileUploadInfo::isPathLengthValid(tempFile))
+		{
+			message->reply(web::http::status_codes::BadRequest, Utility::text2json("File path or filename is too long"));
+			return;
+		}
 		FileUploadInfo upload(file, tempFile, message->m_headers, overwrite,
 							  Configuration::instance()->getFileAllowedBaseDir());
 		if (upload.m_rejected)
@@ -1096,7 +1151,9 @@ void RestHandler::apiFileUpload(const std::shared_ptr<HttpRequest> &message)
 			// The fd check saw the resolved temp location leave the jail: a
 			// component was swapped between validation and open.
 			LOG_ERR << fname << "Resolved upload path is not allowed | FilePath=" << file;
-			message->reply(web::http::status_codes::Forbidden, Utility::text2json("File path is not allowed"));
+			message->reply(web::http::status_codes::Forbidden,
+						   Utility::text2json(Utility::filePathNotAllowedMessage(
+							   Configuration::instance()->getFileAllowedBaseDir())));
 			return;
 		}
 		if (!upload.m_file.is_open())
@@ -1146,7 +1203,9 @@ void RestHandler::apiFileDelete(const std::shared_ptr<HttpRequest> &message)
 	case Utility::JailUnlinkStatus::Removed:
 		break;
 	case Utility::JailUnlinkStatus::Rejected:
-		message->reply(web::http::status_codes::Forbidden, Utility::text2json("File path is not allowed"));
+		message->reply(web::http::status_codes::Forbidden,
+					   Utility::text2json(Utility::filePathNotAllowedMessage(
+						   Configuration::instance()->getFileAllowedBaseDir())));
 		return;
 	case Utility::JailUnlinkStatus::NotFound:
 		// Missing leaf or a (never-deletable) directory; a symlink leaf lands in Rejected.
@@ -1310,7 +1369,8 @@ void RestHandler::apiWorkflowCapability(const std::shared_ptr<HttpRequest> &mess
 		workflowId = "__control__";
 		runId = processUuid;
 		ownerPrincipalId = WORKFLOW_CONTROLLER_PRINCIPAL_PREFIX + processUuid;
-		allowedOperations = {PERMISSION_KEY_view_all_app, PERMISSION_KEY_app_subscribe, PERMISSION_KEY_workflow_secret};
+		allowedOperations = {PERMISSION_KEY_view_app,    PERMISSION_KEY_view_all_app, PERMISSION_KEY_app_subscribe,
+							 PERMISSION_KEY_workflow_secret};
 	}
 	else if (audience == InternalCapability::audienceName(InternalCapability::Audience::WorkflowRun))
 	{
@@ -1819,8 +1879,9 @@ std::shared_ptr<Application> RestHandler::parseAndRegRunApp(const std::shared_pt
 			// CASE: new a application and run, client provide command
 			if (!HAS_JSON_FIELD(jsonApp, JSON_KEY_APP_command) && !HAS_JSON_FIELD(jsonApp, JSON_KEY_APP_docker_image))
 			{
-				LOG_WAR << fname << "Missing required command to run application <" << clientProvideAppName << ">";
-				throw std::invalid_argument("Should specify command to run application");
+				// A named run without a definition nor a command targets an application
+				// missing on this node (a typo or a forward to the wrong node).
+				throw NotFoundException(Utility::stringFormat("unknown application <%s>", clientProvideAppName.c_str()));
 			}
 		}
 	}
@@ -1835,6 +1896,9 @@ std::shared_ptr<Application> RestHandler::parseAndRegRunApp(const std::shared_pt
 	}
 
 	int timeout = getHttpQueryValue(*message, HTTP_QUERY_KEY_timeout, DEFAULT_RUN_APP_TIMEOUT_SECONDS, 0, MAX_RUN_APP_TIMEOUT_SECONDS);
+	// An explicitly declared lifecycle pins the run instance's post-exit retention;
+	// the default keeps the daemon's fixed exit grace instead.
+	const bool lifecycleDeclared = message->m_query.count(HTTP_QUERY_KEY_lifecycle) != 0;
 	int lifecycle = getHttpQueryValue(*message, HTTP_QUERY_KEY_lifecycle, DEFAULT_RUN_APP_LIFECYCLE_SECONDS, timeout, MAX_RUN_APP_TIMEOUT_SECONDS);
 	if (lifecycle == 0)
 		throw std::invalid_argument("Zero timeout and lifecycle speficied");
@@ -1851,7 +1915,10 @@ std::shared_ptr<Application> RestHandler::parseAndRegRunApp(const std::shared_pt
 	else
 		LOG_INF << fname << "Run application <" << app->getName() << ">";
 
-	app->scheduleRemoval(lifecycle);
+	// The declared lifecycle arms the removal hold; the undeclared default
+	// (2.5 days) stays unarmed so the exit grace governs as before.
+	if (lifecycleDeclared)
+		app->scheduleRemoval(lifecycle);
 	app->dump();
 	return app;
 }
@@ -1901,6 +1968,10 @@ void RestHandler::apiRunSync(const std::shared_ptr<HttpRequest> &message)
 
 	// Use async reply here
 	auto asyncRequest = std::make_shared<HttpRequestSyncRun>(message, appObj);
+	// If the waiting client drops its connection, stop the one-shot run instead
+	// of leaving it for the full lifecycle (no-op on multiplexed transports,
+	// whose connection id does not map to one HTTP connection).
+	HttpRequestAutoCleanup::holdForDisconnect(asyncRequest);
 	asyncRequest->initTimeout(timeout);
 	try
 	{
@@ -2079,6 +2150,13 @@ void RestHandler::apiAppOutputView(const std::shared_ptr<HttpRequest> &message)
 
 	const auto app = Configuration::instance()->getApp(appName);
 	checkAppAccessPermission(message, app, false);
+	// System app logs are an administrative surface (issuer, ports, internal
+	// topology); reading them takes the manage grant viewer roles lack.
+	if (app->isSystemProtected() && !Configuration::instance()->checkOwnerPermission(
+									   permissionCheck(message, ""), app->getOwnerPrincipalId(), app->getOwnerPermission(),
+									   true))
+		throw AuthorizationException(Utility::stringFormat("Principal is not allowed to read system application <%s> output",
+														   appName.c_str()));
 	auto delayRequest = std::make_shared<HttpRequestOutputView>(message, app);
 	delayRequest->init();
 }
@@ -2088,12 +2166,18 @@ void RestHandler::apiAppOutputStream(const std::shared_ptr<HttpRequest> &message
 	const static char fname[] = "RestHandler::apiAppOutputStream() ";
 
 	const auto principalId = permissionCheck(message, PERMISSION_KEY_view_app_output);
-	(void)principalId;
 	const auto path = (curlpp::unescape(message->m_relative_uri));
 	auto appName = regexSearch(path, REST_PATH_APP_OUTPUT_STREAM);
 
 	const auto app = Configuration::instance()->getApp(appName);
 	checkAppAccessPermission(message, app, false);
+	// Same manage grant as the plain output view: system app logs stay an
+	// administrative surface on the SSE face too.
+	if (app->isSystemProtected() &&
+		!Configuration::instance()->checkOwnerPermission(principalId, app->getOwnerPrincipalId(), app->getOwnerPermission(),
+														 true))
+		throw AuthorizationException(Utility::stringFormat("Principal is not allowed to read system application <%s> output",
+														   appName.c_str()));
 
 	// Only the plain-HTTP lws entry attaches the sink marker; framed transports
 	// (TCP, WebSocket) cannot receive an SSE response.
@@ -2352,7 +2436,9 @@ void RestHandler::apiAppOutputStream(const std::shared_ptr<HttpRequest> &message
 
 void RestHandler::apiAppsView(const std::shared_ptr<HttpRequest> &message)
 {
-	const auto tokenUser = permissionCheck(message, PERMISSION_KEY_view_all_app);
+	// app-view suffices: serializeApplication filters the list by each app's owner share bits, so a plain viewer
+	// sees only owned and shared apps while app-view-all holders (whose grant expands to app-view) see every app.
+	const auto tokenUser = permissionCheck(message, PERMISSION_KEY_view_app);
 	auto response = Configuration::instance()->serializeApplication(true, tokenUser, true);
 	addOwnerDisplayNames(response);
 	message->reply(web::http::status_codes::OK, response);

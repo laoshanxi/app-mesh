@@ -1,4 +1,4 @@
-"""Unit tests for client_http error handling, delete_app, cancel_task, and run_app_sync ceiling."""
+"""Unit tests for client_http error handling, delete_app, cancel_task, and run_app ceiling."""
 
 import unittest
 from unittest import mock
@@ -88,7 +88,7 @@ class TestDeleteAppAndCancelTask(unittest.TestCase):
         self.assertIn("bad gateway", str(ctx.exception))
 
 
-class TestRunAppSyncSinglePageCeiling(unittest.TestCase):
+class TestRunAppSinglePageCeiling(unittest.TestCase):
     def _client(self) -> AppMeshClient:
         return AppMeshClient("https://127.0.0.1:6060", ssl_verify=False, bearer_token="tok")
 
@@ -99,7 +99,7 @@ class TestRunAppSyncSinglePageCeiling(unittest.TestCase):
         resp = _make_response(200, payload, "OK", headers={"X-Exit-Code": "0", "Content-Type": "text/plain; charset=utf-8"})
         with mock.patch.object(client.session, "post", return_value=resp):
             with self.assertRaises(AppMeshRequestError) as ctx:
-                client.run_app_sync("echo hi", max_output_bytes=10)
+                client.run_app("echo hi", max_output_bytes=10)
         self.assertEqual(ctx.exception.status_code, 200)
         self.assertIn("max_output_bytes=10 (12 bytes)", str(ctx.exception))
         self.assertNotIn("600", str(ctx.exception))
@@ -109,7 +109,7 @@ class TestRunAppSyncSinglePageCeiling(unittest.TestCase):
         payload = "中中中中".encode("utf-8")
         resp = _make_response(200, payload, "OK", headers={"X-Exit-Code": "0", "Content-Type": "text/plain; charset=utf-8"})
         with mock.patch.object(client.session, "post", return_value=resp):
-            code, out = client.run_app_sync("echo hi", max_output_bytes=len(payload))
+            code, out = client.run_app("echo hi", max_output_bytes=len(payload))
         self.assertEqual(code, 0)
         self.assertEqual(out, "中中中中")
 

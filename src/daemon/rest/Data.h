@@ -79,9 +79,12 @@ public:
 	std::string request_uri;
 	std::string http_method;
 	std::string client_addr;
+	// Front-end-assigned identity of the carrying HTTP connection (empty when the
+	// transport is multiplexed); lets a close answer the requests pinned to it.
+	std::string connection_id;
 	std::vector<std::uint8_t> body; // raw binary
 	HttpHeaderMap headers;
 	std::map<std::string, std::string> query;
 
-	MSGPACK_DEFINE_MAP(uuid, request_uri, http_method, client_addr, body, headers, query);
+	MSGPACK_DEFINE_MAP(uuid, request_uri, http_method, client_addr, connection_id, body, headers, query);
 };

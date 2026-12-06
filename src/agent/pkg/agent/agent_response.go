@@ -150,8 +150,10 @@ func (r *Response) writeToHTTPResponse(w http.ResponseWriter, req *http.Request)
 	}
 
 	// Only an OK answer carries a file; error replies proxy like any REST reply.
-	// Download and upload share the unified /appmesh/files endpoint.
-	if r.HTTPStatus == http.StatusOK && r.RequestURI == RestPathDownload {
+	// Download and upload share the unified /appmesh/files endpoint; a DELETE
+	// answers plain JSON and must fall through to the proxy branch.
+	if r.HTTPStatus == http.StatusOK && r.RequestURI == RestPathDownload &&
+		(req.Method == http.MethodGet || req.Method == http.MethodPost) {
 		if err := HandleRESTFile(w, req, r); err != nil {
 			// Client mistakes (bad destination path) are not server failures; a
 			// permission denial stays a plain I/O error (500), matching the daemon.

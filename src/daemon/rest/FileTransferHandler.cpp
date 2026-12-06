@@ -53,9 +53,19 @@ void FileTransferHandler::prepareTransfer(std::unique_ptr<Response> &resp, int c
 	{
 		// Defense-in-depth: re-validate using shared validation (RestHandler already validated)
 		const auto fileName = Utility::decode64(resp->headers.find(HTTP_HEADER_KEY_X_Send_File_Socket)->second);
+		if (!FileUploadInfo::isPathLengthValid(fileName))
+		{
+			auto msg = Utility::text2json("File path or filename is too long").dump();
+			resp->http_status = web::http::status_codes::BadRequest;
+			resp->body = std::vector<std::uint8_t>(msg.begin(), msg.end());
+			resp->headers.erase(HTTP_HEADER_KEY_X_Send_File_Socket);
+			LOG_ERR << fname << "File path too long in upload | ClientID=" << clientId << " | FilePath=" << fileName;
+			return;
+		}
 		if (!Utility::validateFilePath(fileName, Configuration::instance()->getFileAllowedBaseDir()))
 		{
-			auto msg = Utility::text2json("File path is not allowed").dump();
+			auto msg = Utility::text2json(
+				Utility::filePathNotAllowedMessage(Configuration::instance()->getFileAllowedBaseDir())).dump();
 			resp->http_status = web::http::status_codes::Forbidden;
 			resp->body = std::vector<std::uint8_t>(msg.begin(), msg.end());
 			LOG_ERR << fname << "Path traversal detected in upload | ClientID=" << clientId << " | FilePath=" << fileName;
@@ -73,9 +83,31 @@ void FileTransferHandler::prepareTransfer(std::unique_ptr<Response> &resp, int c
 			return;
 		}
 
-		// Temp file lives in the destination's own directory (append a unique suffix to the
-		// full path) so the final rename stays on the same filesystem and is atomic.
-		const auto tempName = fileName + "." + Utility::shortID() + ".part";
+		// Temp file lives in the destination's directory so the commit stays on the same filesystem.
+		const auto tempName = FileUploadInfo::makeTempPath(fileName);
+		if (!FileUploadInfo::isPathLengthValid(tempName))
+		{
+			auto msg = Utility::text2json("File path or filename is too long").dump();
+			resp->http_status = web::http::status_codes::BadRequest;
+			resp->body = std::vector<std::uint8_t>(msg.begin(), msg.end());
+			resp->headers.erase(HTTP_HEADER_KEY_X_Send_File_Socket);
+			LOG_ERR << fname << "Temp upload path too long | ClientID=" << clientId << " | FilePath=" << fileName;
+			return;
+		}
+		// Same strict X-File-Mode contract as the REST faces; the REST route
+		// validated it already, this re-checks forwarded envelopes.
+		const auto fileMode = resp->file_upload_request_headers.get(HTTP_HEADER_KEY_file_mode);
+		if (!fileMode.empty() && !Utility::parseFilePermission(fileMode))
+		{
+			auto msg = Utility::text2json("Invalid X-File-Mode: use decimal permission bits 0-511 "
+										  "(493 for 0755); octal text such as 755 is rejected").dump();
+			resp->http_status = web::http::status_codes::BadRequest;
+			resp->body = std::vector<std::uint8_t>(msg.begin(), msg.end());
+			resp->headers.erase(HTTP_HEADER_KEY_X_Send_File_Socket);
+			LOG_ERR << fname << "Invalid X-File-Mode in upload | ClientID=" << clientId;
+			return;
+		}
+
 		const auto overwrite = resp->file_upload_request_headers.count(HTTP_HEADER_KEY_file_overwrite) != 0 &&
 							   resp->file_upload_request_headers.find(HTTP_HEADER_KEY_file_overwrite)->second == "true";
 		auto uploadInfo = std::make_unique<FileUploadInfo>(fileName, tempName, resp->file_upload_request_headers, overwrite,
@@ -84,7 +116,8 @@ void FileTransferHandler::prepareTransfer(std::unique_ptr<Response> &resp, int c
 		{
 			// The fd check saw the resolved temp location leave the jail: a
 			// component was swapped between validation and open.
-			auto msg = Utility::text2json("File path is not allowed").dump();
+			auto msg = Utility::text2json(
+				Utility::filePathNotAllowedMessage(Configuration::instance()->getFileAllowedBaseDir())).dump();
 			resp->http_status = web::http::status_codes::Forbidden;
 			resp->body = std::vector<std::uint8_t>(msg.begin(), msg.end());
 			LOG_ERR << fname << "Path traversal detected in upload | ClientID=" << clientId << " | FilePath=" << fileName;
@@ -112,9 +145,19 @@ void FileTransferHandler::prepareTransfer(std::unique_ptr<Response> &resp, int c
 		resp->headers.count(HTTP_HEADER_KEY_X_Recv_File_Socket))
 	{
 		const auto fileName = Utility::decode64(resp->headers.find(HTTP_HEADER_KEY_X_Recv_File_Socket)->second);
+		if (!FileUploadInfo::isPathLengthValid(fileName))
+		{
+			auto msg = Utility::text2json("File path or filename is too long").dump();
+			resp->http_status = web::http::status_codes::BadRequest;
+			resp->body = std::vector<std::uint8_t>(msg.begin(), msg.end());
+			resp->headers.erase(HTTP_HEADER_KEY_X_Recv_File_Socket);
+			LOG_ERR << fname << "File path too long in download | ClientID=" << clientId << " | FilePath=" << fileName;
+			return;
+		}
 		if (!Utility::validateFilePath(fileName, Configuration::instance()->getFileAllowedBaseDir()))
 		{
-			auto msg = Utility::text2json("File path is not allowed").dump();
+			auto msg = Utility::text2json(
+				Utility::filePathNotAllowedMessage(Configuration::instance()->getFileAllowedBaseDir())).dump();
 			resp->http_status = web::http::status_codes::Forbidden;
 			resp->body = std::vector<std::uint8_t>(msg.begin(), msg.end());
 			LOG_ERR << fname << "Path traversal detected in download | ClientID=" << clientId << " | FilePath=" << fileName;
@@ -131,7 +174,8 @@ void FileTransferHandler::prepareTransfer(std::unique_ptr<Response> &resp, int c
 		{
 			if (jailRejected)
 			{
-				auto msg = Utility::text2json("File path is not allowed").dump();
+				auto msg = Utility::text2json(
+					Utility::filePathNotAllowedMessage(Configuration::instance()->getFileAllowedBaseDir())).dump();
 				resp->http_status = web::http::status_codes::Forbidden;
 				resp->body = std::vector<std::uint8_t>(msg.begin(), msg.end());
 				LOG_ERR << fname << "Path traversal detected in download | ClientID=" << clientId

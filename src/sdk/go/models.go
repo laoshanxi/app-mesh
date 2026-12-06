@@ -85,7 +85,8 @@ type Application struct {
 	DependsOn []string `json:"depends_on,omitempty"`
 	// Enabled is nil-able so an unset value is omitted: the daemon then keeps its
 	// default (a registered application starts enabled), like the other SDKs.
-	Enabled           *bool            `json:"enabled,omitempty"`
+	Enabled *bool `json:"enabled,omitempty"`
+	// StdoutBackupCount is the rotation retention: how many rotated stdout files to keep (see StdoutFileCount).
 	StdoutBackupCount *int             `json:"stdout_backup_count"`
 	Metadata          *json.RawMessage `json:"metadata,omitempty"`
 	// Stdin selects the stdin wiring: empty (default) /dev/null or metadata
@@ -93,8 +94,8 @@ type Application struct {
 	Stdin *string `json:"stdin,omitempty"`
 
 	// Time
-	StartTime     *int64 `json:"start_time"`
-	EndTime       *int64 `json:"end_time"`
+	ValidFrom     *int64 `json:"start_time"`
+	ValidUntil    *int64 `json:"end_time"`
 	LastStartTime *int64 `json:"last_start_time"`
 	LastExitTime  *int64 `json:"last_exit_time"`
 	NextStartTime *int64 `json:"next_start_time"`
@@ -110,8 +111,8 @@ type Application struct {
 
 	// Runtime attributes
 	Pid *int `json:"pid"`
-	// PidUser is the OS user name of the process; distinct from the owning principal.
-	PidUser *string `json:"pid_user"`
+	// ProcessUser is the OS user name of the process; distinct from the owning principal.
+	ProcessUser *string `json:"pid_user"`
 	// ExitCode is the last process exit code (JSON tag "return_code" is wire-fixed).
 	ExitCode *int `json:"return_code"`
 	Health   *int `json:"health"`
@@ -128,7 +129,7 @@ type Application struct {
 	MemoryUsage *int `json:"memory"`
 	// UUID identifies a run-application process.
 	UUID *string `json:"process_uuid,omitempty"` // For run application
-	// StdoutFileCount is the read-only count of rotated output files.
+	// StdoutFileCount is the read-only count of rotated output files; the configured retention is StdoutBackupCount.
 	StdoutFileCount *int `json:"stdout_file_count"`
 
 	LastError *string `json:"last_error"`
@@ -184,11 +185,11 @@ type DailyWindow struct {
 // The numeric fields are pointers so an unset limit is omitted from the JSON:
 // the daemon treats an explicit 0/null as "specified", not as "absent".
 type ResourceLimits struct {
-	MemoryMb        *int `json:"memory_mb,omitempty"`
-	MemoryVirtualMb *int `json:"memory_virt_mb,omitempty"`
-	CpuShares       *int `json:"cpu_shares,omitempty"`
-	// Cpu is the CPU core limit (fractional), mapped to NanoCPUs for containers.
-	Cpu float64 `json:"cpu,omitempty"`
+	MemoryMb      *int `json:"memory_mb,omitempty"`
+	MemoryTotalMB *int `json:"memory_virt_mb,omitempty"`
+	CpuShares     *int `json:"cpu_shares,omitempty"`
+	// CpuCores is the CPU core limit (fractional), mapped to NanoCPUs for containers.
+	CpuCores float64 `json:"cpu,omitempty"`
 }
 
 // AppOutput represents the result of an AppMeshClient.GetAppOutput call.

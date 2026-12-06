@@ -29,8 +29,8 @@ class AppMeshClientWSS(TransportClientMixin, AppMeshClient):
         # Overridden for the WSS transport
         - download_file()
         - upload_file()
-        - add_app()             # subscribe atomically when the app starts
-        - wait_for_async_run()  # subscribe-based output streaming
+        - register_app()        # subscribe atomically when the app starts
+        - wait_for_run()        # subscribe-based output streaming
         - close()
 
         # Event Subscription (TCP/WSS only)

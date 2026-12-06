@@ -224,6 +224,34 @@ class TestFileCommands(unittest.TestCase):
             self.assertIn("X-Target-Host: node-2:6062", _sh_argv(dl["command"]))
             self.assertIn("X-Target-Host: node-2:6062", _sh_argv(ul["command"]))
 
+    def test_target_host_param_overrides_header_and_forwarded_to_curl(self):
+        with mock.patch.dict(os.environ, {"APPMESH_DAEMON_PUBLIC_URL": "https://daemon.example:6060"}), \
+             mock.patch.object(appmesh_server, "get_http_headers", return_value={"x-target-host": "header-node"}):
+            dl = self.download(remote_file="/tmp/a.txt", local_file="a.txt",
+                               target_host="appmesh_slave1", token=self.token)
+            ul = self.upload(local_file="a.txt", remote_file="/tmp/a.txt",
+                             target_host="appmesh_slave1", token=self.token)
+            self.assertIn("X-Target-Host: appmesh_slave1", _sh_argv(dl["command"]))
+            self.assertIn("X-Target-Host: appmesh_slave1", _sh_argv(ul["command"]))
+            self.assertNotIn("X-Target-Host: header-node", _sh_argv(dl["command"]))
+
+    def test_target_host_control_chars_rejected(self):
+        for bad in ("a\x00b", "a\rb", "a\nb"):
+            with self.assertRaises(ToolError):
+                self.download(remote_file="/tmp/ok", target_host=bad, token=self.token)
+            with self.assertRaises(ToolError):
+                self.upload(local_file="/tmp/ok", remote_file="/tmp/ok", target_host=bad, token=self.token)
+
+    def test_curl_commands_work_against_self_signed_certs_and_note_the_share_jail(self):
+        with mock.patch.dict(os.environ, {"APPMESH_DAEMON_PUBLIC_URL": "https://daemon.example:6060"}), \
+             mock.patch.object(appmesh_server, "get_http_headers", return_value={}):
+            dl = self.download(remote_file="/tmp/a.txt", local_file="a.txt", token=self.token)
+            ul = self.upload(local_file="a.txt", remote_file="/tmp/a.txt", token=self.token)
+            self.assertIn("-k", _sh_argv(dl["command"]))
+            self.assertIn("-k", _sh_argv(ul["command"]))
+            self.assertIn("share", dl["note"])
+            self.assertIn("share", ul["note"])
+
 
 class TestErrorHandlingAndForwarding(unittest.TestCase):
     def setUp(self):
@@ -291,6 +319,32 @@ class TestErrorHandlingAndForwarding(unittest.TestCase):
              mock.patch.object(appmesh_server, "get_http_headers", return_value={"x-target-host": "bad\r\nX-Injected: 1"}):
             with self.assertRaises(ValueError):
                 appmesh_server._client(self.token)
+
+    def test_client_target_host_argument_wins_over_header(self):
+        fake_client = SimpleNamespace(forward_to="")
+        with mock.patch.object(appmesh_server, "make_appmesh_client", return_value=fake_client), \
+             mock.patch.object(appmesh_server, "get_http_headers", return_value={"x-target-host": "header-node"}):
+            client = appmesh_server._client(self.token, "appmesh_slave1")
+            self.assertEqual(client.forward_to, "appmesh_slave1")
+
+            client = appmesh_server._client(self.token, "")
+            self.assertEqual(client.forward_to, "header-node")
+
+            client = appmesh_server._client(self.token, "  appmesh_slave1  ")
+            self.assertEqual(client.forward_to, "appmesh_slave1")
+
+    def test_app_tool_threads_target_host_into_client(self):
+        fake_client = mock.Mock()
+        fake_client.get_app.return_value = SimpleNamespace(to_dict=lambda: {"name": "a"})
+        with mock.patch.object(appmesh_server, "_client", return_value=fake_client) as client_factory:
+            fn = _tool_fn(appmesh_server.get_app)
+            self.assertEqual(fn("a", target_host="appmesh_slave1", token=self.token), {"name": "a"})
+            client_factory.assert_called_once_with(self.token, "appmesh_slave1")
+
+            fn = _tool_fn(appmesh_server.list_apps)
+            fake_client.list_apps.return_value = []
+            self.assertEqual(fn(token=self.token), [])
+            client_factory.assert_called_with(self.token, "")
 
     def test_tool_wrapper_converts_expected_errors_and_strips_internal_url(self):
         fn = _tool_fn(appmesh_server.get_app)

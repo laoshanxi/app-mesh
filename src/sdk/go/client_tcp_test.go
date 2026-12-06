@@ -59,7 +59,7 @@ func TestAppmeshTCPOperations(t *testing.T) {
 	require.Greater(t, len(apps), 0, "TCP ListApps should return at least one app")
 	t.Logf("TCP ListApps count: %d", len(apps))
 
-	// 3. RunAppSync - echo command, verify exit code 0
+	// 3. RunApp - echo command, verify exit code 0
 	cmd := "echo hello_tcp"
 	shellMode := true
 	runApp := Application{
@@ -67,11 +67,11 @@ func TestAppmeshTCPOperations(t *testing.T) {
 		Command:   &cmd,
 		ShellMode: &shellMode,
 	}
-	exitCode, output, err := client.RunAppSync(runApp, 10, 15)
-	require.NoError(t, err, "TCP RunAppSync should succeed")
-	require.Equal(t, 0, exitCode, "TCP RunAppSync exit code should be 0")
-	require.Contains(t, output, "hello_tcp", "TCP RunAppSync output should contain echoed text")
-	t.Logf("TCP RunAppSync output: %q, exit: %d", output, exitCode)
+	exitCode, output, err := client.RunApp(runApp, 10, 15)
+	require.NoError(t, err, "TCP RunApp should succeed")
+	require.Equal(t, 0, exitCode, "TCP RunApp exit code should be 0")
+	require.Contains(t, output, "hello_tcp", "TCP RunApp output should contain echoed text")
+	t.Logf("TCP RunApp output: %q, exit: %d", output, exitCode)
 
 	// 4. GetHostResources - verify non-empty
 	res, err := client.GetHostResources()

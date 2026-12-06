@@ -61,6 +61,9 @@ public:
 	/// Engine-injected marker: the base application an on-demand run instance
 	/// was spawned from (generateRunAppName); empty for everything else.
 	const std::string &runBaseApp() const { return m_runBaseApp; }
+	/// App-event fan-out name: a run instance reports its process events under
+	/// the base app, where app_event subscribers (workflow triggers) registered.
+	const std::string &eventAppName() const { return m_runBaseApp.empty() ? m_name : m_runBaseApp; }
 	/// True for cron and interval schedules (point-in-time runs).
 	bool isRecurring() const;
 	bool isEnabled() const;
@@ -112,7 +115,6 @@ public:
 	// Interactive stdin (apps registered with "stdin": "pipe"): injects bytes
 	// into the running process; `closePipe` sends EOF. Returns bytes written.
 	long writeStdin(const std::vector<std::uint8_t> &data, bool closePipe, const std::string &processUuid = "");
-	bool isStdinPipe() const { return m_stdinPipe; }
 
 	// Streaming task RPC: forward a partial payload to the pending task reply channel.
 	void partialTask(const std::string &processKey, const std::string &payload, bool &delivered);
@@ -217,6 +219,8 @@ private:
 	std::string m_description;
 	std::string m_ownerPrincipalId;
 	std::string m_runBaseApp;
+	// Deadline of the armed removal hold; scheduleRemoval never shortens it.
+	std::chrono::steady_clock::time_point m_removeDeadline{};
 	std::string m_executionUser;
 	int m_startupPhase;
 	std::vector<std::string> m_dependsOn;

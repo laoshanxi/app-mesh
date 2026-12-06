@@ -100,6 +100,19 @@ class App:
             """Define the action for a specific exit code."""
             self.exit_code_actions[str(exit_code)] = action.value
 
+        # SDK attribute name -> REST wire field name where the two differ.
+        _WIRE_NAMES = {
+            "default_action": "exit",
+        }
+
+        def _to_wire(self) -> dict:
+            """Serialize attributes under their wire names (``_WIRE_NAMES``)."""
+            output = copy.deepcopy(self.__dict__)
+            for attr, wire in self._WIRE_NAMES.items():
+                if attr in output:
+                    output[wire] = output.pop(attr)
+            return output
+
     class DailyWindow:
         """
         Application availability within a daily time window.
@@ -133,14 +146,28 @@ class App:
             self.cpu_shares = _get_int(data, "cpu_shares")
             """CPU shares, relative weight of CPU usage."""
 
-            self.cpu = _get_number(data, "cpu")
-            """CPU core limit (fractional, e.g. 0.5); containers map it to NanoCPUs."""
+            self.cpu_cores = _get_number(data, "cpu")
+            """CPU core limit (fractional, e.g. 0.5, wire field ``cpu``); containers map it to NanoCPUs."""
 
             self.memory_mb = _get_int(data, "memory_mb")
             """Physical memory limit in MB."""
 
-            self.memory_virt_mb = _get_int(data, "memory_virt_mb")
-            """Total memory plus swap limit in MB; must be at least memory_mb."""
+            self.memory_total_mb = _get_int(data, "memory_virt_mb")
+            """Total memory plus swap limit in MB (wire field ``memory_virt_mb``); must be at least memory_mb."""
+
+        # SDK attribute name -> REST wire field name where the two differ.
+        _WIRE_NAMES = {
+            "cpu_cores": "cpu",
+            "memory_total_mb": "memory_virt_mb",
+        }
+
+        def _to_wire(self) -> dict:
+            """Serialize attributes under their wire names (``_WIRE_NAMES``)."""
+            output = copy.deepcopy(self.__dict__)
+            for attr, wire in self._WIRE_NAMES.items():
+                if attr in output:
+                    output[wire] = output.pop(attr)
+            return output
 
     def __init__(self, data: Optional[dict] = None) -> None:
         """Initialize an App instance with optional configuration data."""
@@ -175,11 +202,11 @@ class App:
         self.docker_network = _get_str(data, "docker_network")
         """container network mode: host, bridge, none or a network name"""
         self.stdout_backup_count = _get_int(data, "stdout_backup_count")
-        """maximum number of stdout log files to retain"""
-        self.start_time = _get_int(data, "start_time")
-        """start date time for app (ISO8601 time format, e.g., '2020-10-11T09:22:05')"""
-        self.end_time = _get_int(data, "end_time")
-        """end date time for app (ISO8601 time format, e.g., '2020-10-11T10:22:05')"""
+        """maximum number of stdout log files to retain; the currently retained count is ``stdout_file_count``"""
+        self.valid_from = _get_int(data, "start_time")
+        """start date time for app (wire field ``start_time``, ISO8601 time format, e.g., '2020-10-11T09:22:05')"""
+        self.valid_until = _get_int(data, "end_time")
+        """end date time for app (wire field ``end_time``, ISO8601 time format, e.g., '2020-10-11T10:22:05')"""
         self.interval = _get_item(data, "interval")
         """start interval for short running app: integer seconds or ISO 8601 duration (e.g., 30, 'P1Y2M3DT4H5M6S', """
         """'P5W'); use ``cron_schedule`` for a cron expression"""
@@ -218,8 +245,8 @@ class App:
         """immutable principal ID that owns the app (assigned by Engine)"""
         self.owner_display_name = _get_str(data, "owner_display_name")
         """response-only owner label for display; never an authorization key"""
-        self.pid_user = _get_str(data, "pid_user")
-        """process OS user name; distinct from the owning principal"""
+        self.process_user = _get_str(data, "pid_user")
+        """process OS user name (wire field ``pid_user``); distinct from the owning principal"""
         self.pstree = _get_str(data, "pstree")
         """process tree"""
         self.container_id = _get_str(data, "container_id")
@@ -231,7 +258,7 @@ class App:
         self.fd_count = _get_int(data, "fd")
         """open file descriptor count of the process tree (wire field ``fd``)"""
         self.stdout_file_count = _get_int(data, "stdout_file_count")
-        """count of rotated stdout log files currently retained"""
+        """count of rotated stdout log files currently retained (retention cap is ``stdout_backup_count``)"""
         self.last_start_time = _get_int(data, "last_start_time")
         """last start time"""
         self.last_exit_time = _get_int(data, "last_exit_time")
@@ -252,7 +279,7 @@ class App:
         self.task_status = _get_str(data, "task_status")
         """task status"""
         self.subscription_id = _get_str(data, "subscription_id")
-        """subscription id returned by the daemon when add_app is called atomically with subscribe_events on a TCP/WSS """
+        """subscription id returned by the daemon when register_app is called atomically with subscribe_events on a TCP/WSS """
         """client; empty for HTTP or when no subscribe_events was supplied"""
 
     @staticmethod
@@ -270,8 +297,8 @@ class App:
 
     def set_valid_time(self, start: Optional[datetime], end: Optional[datetime]) -> None:
         """Define the valid time window for the application."""
-        self.start_time = int(start.timestamp()) if start else None
-        self.end_time = int(end.timestamp()) if end else None
+        self.valid_from = int(start.timestamp()) if start else None
+        self.valid_until = int(end.timestamp()) if end else None
 
     def set_env(self, key: str, value: str, secure: bool = False) -> None:
         """Set an environment variable, marking it secure if specified."""
@@ -301,19 +328,24 @@ class App:
         "login_shell": "session_login",
         "resource_limits": "resource_limit",
         "daily_window": "daily_limitation",
+        "valid_from": "start_time",
+        "valid_until": "end_time",
+        "process_user": "pid_user",
     }
 
     def to_dict(self) -> Dict[str, Any]:
         """Convert the application data into a JSON-compatible dictionary, removing empty items.
-        Attributes are serialized under their wire names (``_WIRE_NAMES``)."""
+        Attributes are serialized under their wire names (``_WIRE_NAMES``); nested objects
+        with ``_to_wire()`` serialize their own fields under their wire names."""
         output = copy.deepcopy(self.__dict__)
         for attr, wire in self._WIRE_NAMES.items():
             if attr in output:
-                value = output.pop(attr)
-                output[wire] = value.__dict__ if hasattr(value, "__dict__") else value
-        behavior = output["behavior"].__dict__
-        behavior["exit"] = behavior.pop("default_action", None)
-        output["behavior"] = behavior
+                output[wire] = output.pop(attr)
+        for attr, value in output.items():
+            if hasattr(value, "_to_wire"):
+                output[attr] = value._to_wire()
+            elif hasattr(value, "__dict__"):
+                output[attr] = value.__dict__
 
         self._clean_empty(output)
         return output

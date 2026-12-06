@@ -20,12 +20,12 @@ import (
 // server-side timeout (terminal reason "timeout").
 var ErrStreamTimeout = errors.New("stream timed out")
 
-// sseEndClosed marks a stream the peer cut without a terminal end frame.
-const sseEndClosed = "closed"
+// streamEndClosed marks a stream the peer cut without a terminal end frame.
+const streamEndClosed = "closed"
 
-// SseEnd is the terminal marker of an SSE stream: every stream emits exactly
+// StreamEnd is the terminal marker of an SSE stream: every stream emits exactly
 // one end frame whose reason says how it ended.
-type SseEnd struct {
+type StreamEnd struct {
 	Reason     string // exit | removed | timeout | eof | final | disconnected | error | closed
 	ExitCode   *int   // output streams: process exit code when Reason is "exit"
 	Position   *int64 // output streams: final stdout byte cursor
@@ -43,12 +43,12 @@ type SseEnd struct {
 type SseStream struct {
 	body     io.ReadCloser
 	scanner  *sseScanner
-	task     bool    // task stream: the "final" frame fills End().Result
-	end      *SseEnd // terminal marker, set when the stream ended
-	err      error   // terminal or fatal error already reported by Next
-	final    string  // task streams: result carried by the "final" frame
-	hasFinal bool    // final was seen
-	onFinish func()  // RunAppStream: best-effort cleanup of the temporary run app
+	task     bool       // task stream: the "final" frame fills End().Result
+	end      *StreamEnd // terminal marker, set when the stream ended
+	err      error      // terminal or fatal error already reported by Next
+	final    string     // task streams: result carried by the "final" frame
+	hasFinal bool       // final was seen
+	onFinish func()     // RunAppStream: best-effort cleanup of the temporary run app
 	closed   bool
 }
 
@@ -72,7 +72,7 @@ func (s *SseStream) Next() (string, error) {
 		}
 		if !ok {
 			// Peer cut the stream without a terminal end frame.
-			s.setEnd(&SseEnd{Reason: sseEndClosed})
+			s.setEnd(&StreamEnd{Reason: streamEndClosed})
 			return "", io.EOF
 		}
 		switch event {
@@ -119,7 +119,7 @@ func (s *SseStream) Next() (string, error) {
 
 // End returns the terminal marker, or nil while the stream is open. It is set
 // once Next reported the end (io.EOF or the terminal error).
-func (s *SseStream) End() *SseEnd {
+func (s *SseStream) End() *StreamEnd {
 	return s.end
 }
 
@@ -134,7 +134,7 @@ func (s *SseStream) Close() error {
 }
 
 // setEnd records the terminal marker and releases the stream resources.
-func (s *SseStream) setEnd(end *SseEnd) {
+func (s *SseStream) setEnd(end *StreamEnd) {
 	s.end = end
 	s.runFinish()
 }
@@ -165,8 +165,8 @@ func (s *SseStream) runFinish() error {
 
 // endFromData builds the terminal marker from an end frame payload; an empty
 // body keeps the zero values (reason "closed").
-func (s *SseStream) endFromData(data string) (*SseEnd, error) {
-	end := &SseEnd{Reason: sseEndClosed}
+func (s *SseStream) endFromData(data string) (*StreamEnd, error) {
+	end := &StreamEnd{Reason: streamEndClosed}
 	if data != "" {
 		var payload struct {
 			Reason     string `json:"reason"`
@@ -200,7 +200,7 @@ func decodeSSEData(data string, payload interface{}) error {
 
 // streamTerminalError maps a terminal end frame to its error: "timeout" wraps
 // ErrStreamTimeout, "error" is a request error; natural reasons return nil.
-func streamTerminalError(end *SseEnd) error {
+func streamTerminalError(end *StreamEnd) error {
 	switch end.Reason {
 	case "timeout":
 		if end.Message == "" {
@@ -216,7 +216,7 @@ func streamTerminalError(end *SseEnd) error {
 			return newAPIError("stream", *end.HttpStatus, message)
 		}
 		return errors.New(message)
-	case "exit", "removed", "eof", "final", "disconnected", sseEndClosed:
+	case "exit", "removed", "eof", "final", "disconnected", streamEndClosed:
 		return nil
 	default:
 		return fmt.Errorf("stream ended with unknown reason: %s", end.Reason)
@@ -361,8 +361,8 @@ func (r *AppMeshClient) RunTaskStreamContext(ctx context.Context, appName string
 }
 
 // RunAppStream runs a one-shot app and streams its stdout as it is produced
-// (RunAppAsync + FollowOutput + DeleteApp) instead of buffering like
-// RunAppSync; the temporary run app is always removed at end or Close.
+// (RunAppNowait + FollowOutput + DeleteApp) instead of buffering like
+// RunApp; the temporary run app is always removed at end or Close.
 func (r *AppMeshClient) RunAppStream(app Application, maxTime int, lifecycle int) (*SseStream, error) {
 	return r.RunAppStreamContext(context.Background(), app, maxTime, lifecycle)
 }
@@ -370,7 +370,7 @@ func (r *AppMeshClient) RunAppStream(app Application, maxTime int, lifecycle int
 // RunAppStreamContext is RunAppStream with a caller-supplied context controlling cancellation.
 func (r *AppMeshClient) RunAppStreamContext(ctx context.Context, app Application, maxTime int,
 	lifecycle int) (*SseStream, error) {
-	run, err := r.runAppAsync(ctx, app, maxTime, lifecycle)
+	run, err := r.runAppNowait(ctx, app, maxTime, lifecycle)
 	if err != nil {
 		return nil, err
 	}

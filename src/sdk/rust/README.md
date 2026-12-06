@@ -35,12 +35,12 @@ neither the framed API's stream routes nor the agent relay of them.
 
 ## Synchronous run output limit
 
-`run_app_sync` / `run_sync` return the complete output of a run. The daemon answers one page
+`run_app` / `run_sync` return the complete output of a run. The daemon answers one page
 (at most 5 MiB) and the client reads any further pages from the run's output endpoint before
 returning, so large outputs are not cut off; the run instance is removed afterwards (best
 effort - the daemon purges it after 600 s anyway).
 
-To bound the result, use `run_app_sync_with_max_output` / `run_sync_with_max_output` with
+To bound the result, use `run_app_with_max_output` / `run_sync_with_max_output` with
 `max_output_bytes: Some(n)`. Once the collected output exceeds `n` the call fails with
 `AppMeshError::OutputLimitExceeded` instead of returning a truncated text, and the run
 instance is kept so the remaining output stays readable for 600 s (`None` means unlimited).

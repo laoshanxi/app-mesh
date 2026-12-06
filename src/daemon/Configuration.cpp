@@ -884,7 +884,7 @@ bool Configuration::removeApp(const std::string &appName, const Application *exp
 		if (app)
 		{
 			// generateRunAppName() indexes a run instance under its base name, not its own.
-			m_appNameIndexMap.unbind(app->runBaseApp().empty() ? appName : app->runBaseApp());
+			m_appNameIndexMap.unbind(app->eventAppName());
 		}
 	}
 	// Side effects run outside the mutation lock: destroy() may block for a
@@ -1132,6 +1132,12 @@ bool Configuration::overrideConfigWithEnv(nlohmann::json &jsonConfig, bool repor
 			auto envKey = env.substr(0, pos);
 			auto envVal = env.substr(pos + 1);
 			auto keys = Utility::splitString(envKey, "_");
+			// Namespaces consumed directly through getenv — auth mode/role, secret
+			// master key — are not config.yaml sections; skip them instead of
+			// warning that a working variable "is ignored".
+			static const std::set<std::string> nonConfigNamespaces = {"AUTH", "SECRET"};
+			if (keys.size() > 1 && nonConfigNamespaces.count(keys[1]))
+				continue;
 			// A created leaf has no declared type to coerce against; take the
 			// shape of the environment value itself (int, bool, else string).
 			const auto envLeafValue = [&envVal]() {

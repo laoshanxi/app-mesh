@@ -63,7 +63,7 @@ One operational rule: a manual run that routes steps to remote nodes forwards th
 
 ## 5. Models and providers
 
-Claude out of the box (Anthropic API, Amazon Bedrock, Google Vertex); switch to DeepSeek, Qwen, GLM, MiniMax, or any OpenAI-compatible model through a gateway — changing models is changing environment variables on the llm-agent application. Cost control: `max_iterations` per turn; a shared application for batch traffic, per-session workers for interactive use. Drop a `SKILL.md` under the workspace and every session can use it.
+Claude out of the box (Anthropic API, Amazon Bedrock, Google Vertex); switch to DeepSeek, Qwen, GLM, MiniMax, or any OpenAI-compatible model through a gateway — changing models is changing environment variables on the llm-agent application. Model names reach the Claude Code CLI as-is: gateway-side suffixes (for example the `[1m]` context beta tag) are logged there as `unrecognized_model` warnings — map them on the gateway instead. Cost control: `max_iterations` per turn; a shared application for batch traffic, per-session workers for interactive use. Drop a `SKILL.md` under the workspace and every session can use it.
 
 The `src/integrations/digital-human` package deploys a team-facing digital human in one command (internal Q&A, task execution, an approval gate for risky operations) — all the scenarios above in one ready-to-run package.
 

@@ -434,6 +434,11 @@ std::set<std::string> AuthorizationStore::permissions(const std::string &princip
 		if (found != m_roles.end())
 			result.insert(found->second.begin(), found->second.end());
 	}
+	// app-view-all is a superset of app-view: expanding it here keeps every
+	// app-view-gated route (the owner-filtered application list) open to
+	// cluster-wide viewers such as monitoring roles.
+	if (result.count(PERMISSION_KEY_view_all_app) != 0)
+		result.insert(PERMISSION_KEY_view_app);
 	return result;
 }
 

@@ -70,7 +70,7 @@ class TestRunStateE2E(unittest.TestCase):
         return f"{NAME_PREFIX}{suffix}_{os.getpid()}"
 
     def _add(self, data: dict) -> App:
-        app = self.client.add_app(App(data))
+        app = self.client.register_app(App(data))
         self._created.add(data["name"])
         return app
 
@@ -176,11 +176,11 @@ class TestRunStateE2E(unittest.TestCase):
 
     # ----- regression smoke: on-demand run path -------------------------
     def test_06_run_sync_and_async_smoke(self):
-        rc, _ = self.client.run_app_sync(App({"command": "echo done", "shell": True}), max_time=10)
+        rc, _ = self.client.run_app(App({"command": "echo done", "shell": True}), max_time=10)
         self.assertEqual(rc, 0, "synchronous run did not return exit code 0")
 
-        run = self.client.run_app_async(App({"command": "sh -c 'sleep 1; exit 0'", "shell": True}), max_time=10)
-        rc = self.client.wait_for_async_run(run, timeout=15)
+        run = self.client.run_app_nowait(App({"command": "sh -c 'sleep 1; exit 0'", "shell": True}), max_time=10)
+        rc = self.client.wait_for_run(run, timeout=15)
         self.assertEqual(rc, 0, "asynchronous run did not return exit code 0")
 
     # ----- step 10: crash-loop backoff throttles restarts ----------------
@@ -308,7 +308,7 @@ class TestRunStateE2E(unittest.TestCase):
         stable_pid = agent_pid()
         time.sleep(4)
         self.assertEqual(agent_pid(), stable_pid, "agent is crash-looping (PSK handshake broken)")
-        rc, _ = self.client.run_app_sync(App({"command": "echo agent_ok", "shell": True}), max_time=10)
+        rc, _ = self.client.run_app(App({"command": "echo agent_ok", "shell": True}), max_time=10)
         self.assertEqual(rc, 0, "REST/agent path not functional after agent restart")
 
 

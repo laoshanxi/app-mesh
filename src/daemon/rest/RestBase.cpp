@@ -122,8 +122,10 @@ namespace
 		// Workflow secret broker: the daemon owns the master key.
 		if (message.m_method == web::http::methods::POST && path == "/appmesh/internal/workflow/secret")
 			return {PERMISSION_KEY_workflow_secret};
+		// The Engine's control capability checks that a derived app name is free before it registers a
+		// workflow pseudo-App (the list route gates on app-view; the controller's owner bypass: checkOwnerPermission).
 		if (message.m_method == web::http::methods::GET && path == "/appmesh/apps")
-			return {PERMISSION_KEY_view_all_app};
+			return {PERMISSION_KEY_view_app};
 		// One run endpoint serves both variants; sync=1 selects the blocking one
 		// and its handler demands the sync key from this set.
 		if (message.m_method == web::http::methods::POST && path == "/appmesh/apps/run")

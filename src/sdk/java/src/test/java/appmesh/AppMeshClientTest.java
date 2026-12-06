@@ -63,7 +63,7 @@ public class AppMeshClientTest {
         client = newLiveClient();
         String name = "java-bearer-client-test";
         try { client.deleteApp(name); } catch (Exception ignored) { }
-        JSONObject added = client.addApp(name, new JSONObject()
+        JSONObject added = client.registerApp(name, new JSONObject()
                 .put("name", name)
                 .put("command", "echo java-bearer-client"));
         assertEquals(name, added.getString("name"));

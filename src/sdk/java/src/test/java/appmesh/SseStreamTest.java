@@ -85,7 +85,7 @@ public class SseStreamTest {
             assertEquals("token1 token2 ", stream.nextChunk());
             assertEquals("token3", stream.nextChunk());
             assertNull(stream.nextChunk(), "stream ended after the end event");
-            SseEnd end = stream.getEnd();
+            StreamEnd end = stream.getEnd();
             assertEquals("exit", end.getReason());
             assertEquals(Integer.valueOf(0), end.getExitCode());
             assertEquals(Long.valueOf(21), end.getPosition());
@@ -127,7 +127,7 @@ public class SseStreamTest {
             assertEquals("to", stream.nextChunk());
             assertEquals("ken", stream.nextChunk());
             assertNull(stream.nextChunk());
-            SseEnd end = stream.getEnd();
+            StreamEnd end = stream.getEnd();
             assertEquals("final", end.getReason());
             assertEquals("{\"answer\": 42}", end.getResult());
         }

@@ -175,7 +175,7 @@ struct SyncRunReply {
 }
 
 /// Send a synchronous run (POST `/appmesh/apps/run` with `sync=1`) and wait for the
-/// exit. Sent raw because `run_app_sync` hands back only the text, not the truncation
+/// exit. Sent raw because `run_app` hands back only the text, not the truncation
 /// headers.
 async fn sync_run(client: &AppMeshClient, app: &Application, lifecycle: i32) -> Result<SyncRunReply, AppMeshError> {
     let resp = client

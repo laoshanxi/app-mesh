@@ -313,19 +313,19 @@ class TransportClientMixin:
             raise AppMeshRequestError(f"SSE request failed: {e}{hint}", resp.status_code) from e
         return resp
 
-    def add_app(self, app: App, subscribe_events: Optional[list] = None, callback: Optional[EventCallback] = None) -> App:
+    def register_app(self, app: App, subscribe_events: Optional[list] = None, callback: Optional[EventCallback] = None) -> App:
         """Register an app, optionally subscribing atomically and wiring a local callback.
 
-        Reuses the base ``add_app`` for the HTTP round-trip + ``subscription_id`` parsing,
+        Reuses the base ``register_app`` for the HTTP round-trip + ``subscription_id`` parsing,
         then registers ``callback`` against the local demuxer keyed by the new subscription.
         """
         # The daemon creates the subscription before starting the app, so START can be
-        # pushed before the add_app response on the same connection. Give the demuxer
+        # pushed before the register_app response on the same connection. Give the demuxer
         # ownership of the read side before sending the request; otherwise the synchronous
         # request path can consume that event frame as if it were the response.
         if subscribe_events:
             self._ensure_demuxer()
-        result_app = super().add_app(app, subscribe_events=subscribe_events)
+        result_app = super().register_app(app, subscribe_events=subscribe_events)
         if callback and result_app.subscription_id:
             self._demuxer.register_event_callback(result_app.subscription_id, callback)
         return result_app
@@ -400,7 +400,7 @@ class TransportClientMixin:
         self._demuxer = MessageDemuxer(transport)
         self._demuxer.start()
 
-    def wait_for_async_run(self, run, stdout_handler: Optional[OutputHandler] = None, timeout: int = 0) -> Optional[int]:
+    def wait_for_run(self, run, stdout_handler: Optional[OutputHandler] = None, timeout: int = 0) -> Optional[int]:
         """Override: use subscribe-based streaming on TCP/WSS instead of polling.
 
         Subscribes to ``STDOUT`` + ``EXIT`` + ``REMOVED``, then does a

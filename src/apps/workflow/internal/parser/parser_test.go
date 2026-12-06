@@ -551,6 +551,77 @@ jobs:
 	}
 }
 
+// A cron syntax error must point at the schedule entry it came from, not bubble
+// up as a bare parser message.
+func TestScheduleCronErrorCarriesLineNumber(t *testing.T) {
+	path := writeTmp(t, `
+name: cronline
+on:
+  schedule:
+    - cron: "99 88 * * *"
+jobs:
+  a:
+    steps:
+      - name: s
+        command: echo
+`)
+	_, err := LoadWorkflow(path)
+	if err == nil {
+		t.Fatal("invalid cron must be rejected")
+	}
+	if !strings.Contains(err.Error(), `line 5:`) || !strings.Contains(err.Error(), `invalid cron "99 88 * * *"`) {
+		t.Errorf("cron error must carry the source line and the expression, got: %v", err)
+	}
+}
+
+// An app_event trigger error must point at the app_event key, same as the cron
+// errors do.
+func TestAppEventErrorCarriesLineNumber(t *testing.T) {
+	path := writeTmp(t, `
+name: badeventline
+on:
+  app_event:
+    app: someapp
+    events: [EXPLODE]
+jobs:
+  a:
+    steps:
+      - name: s
+        command: echo
+`)
+	_, err := LoadWorkflow(path)
+	if err == nil {
+		t.Fatal("unknown app_event must be rejected")
+	}
+	if !strings.Contains(err.Error(), `line 4:`) || !strings.Contains(err.Error(), `is not supported`) {
+		t.Errorf("app_event error must carry the source line, got: %v", err)
+	}
+}
+
+// A schedule entry takes cron only; mixing in interval gets the exclusion hint
+// with the line, not a generic unsupported-field error.
+func TestScheduleIntervalRejectedWithHint(t *testing.T) {
+	path := writeTmp(t, `
+name: cronint
+on:
+  schedule:
+    - cron: "0 2 * * *"
+      interval: 300
+jobs:
+  a:
+    steps:
+      - name: s
+        command: echo
+`)
+	_, err := LoadWorkflow(path)
+	if err == nil {
+		t.Fatal("interval in a schedule entry must be rejected")
+	}
+	if !strings.Contains(err.Error(), "mutually exclusive") || !strings.Contains(err.Error(), "line 6:") {
+		t.Errorf("interval error must name the exclusion and the line, got: %v", err)
+	}
+}
+
 func TestStepEnvKeysRejected(t *testing.T) {
 	path := writeTmp(t, `
 name: env-keys

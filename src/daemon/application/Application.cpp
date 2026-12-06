@@ -357,25 +357,6 @@ void Application::FromJson(const std::shared_ptr<Application> &app, const nlohma
 	app->m_commandLine = Utility::stdStringTrim(GET_JSON_STR_VALUE(jsonObj, JSON_KEY_APP_command));
 	app->m_description = Utility::stdStringTrim(GET_JSON_STR_VALUE(jsonObj, JSON_KEY_APP_description));
 
-	// TODO: consider i18n and legal file name
-	const static auto outputDir = (fs::path(Configuration::instance()->getRuntimeDir()) / "stdout");
-	const auto fileName = Utility::stringFormat("appmesh.%s.out", app->m_name.c_str());
-	app->m_stdoutFile = (outputDir / fileName).string();
-	app->m_stdoutCacheNum = GET_JSON_INT_VALUE(jsonObj, JSON_KEY_APP_stdout_backup_count);
-	if (app->m_stdoutCacheNum < 0)
-	{
-		// Legacy releases persisted negative backup counts: clamp on recovery, reject on registration.
-		if (!HAS_JSON_FIELD(jsonObj, JSON_KEY_APP_from_recover))
-			throw std::invalid_argument("stdout_backup_count must not be negative");
-		LOG_WAR << fname << "Negative stdout_backup_count <" << app->m_stdoutCacheNum << "> for application <" << app->m_name
-				<< ">, clamped to 0";
-		app->m_stdoutCacheNum = 0;
-	}
-	// A containerized app's cold image pull is its own run (starts=2): two slots keep the pull progress readable at stdout[1].
-	if (!GET_JSON_STR_VALUE(jsonObj, JSON_KEY_APP_docker_image).empty() && app->m_stdoutCacheNum < 2)
-		app->m_stdoutCacheNum = 2;
-	app->m_stdoutFileQueue = std::make_shared<LogFileQueue>(app->m_stdoutFile, app->m_stdoutCacheNum);
-
 	if (app->m_commandLine.length() >= MAX_COMMAND_LINE_LENGTH)
 	{
 		throw std::invalid_argument("command line length should less than 2048");
@@ -494,14 +475,9 @@ void Application::FromJson(const std::shared_ptr<Application> &app, const nlohma
 	if (app->m_stdinPipe && !app->m_dockerImage.empty())
 		throw std::invalid_argument("stdin pipe is not supported for container applications");
 
-	if (HAS_JSON_FIELD(jsonObj, JSON_KEY_APP_pid))
-	{
-		app->attach(GET_JSON_INT_VALUE(jsonObj, JSON_KEY_APP_pid));
-	}
-
 	if (app->m_dockerImage.empty() && app->m_commandLine.empty())
 	{
-		throw std::invalid_argument("no command line provide");
+		throw std::invalid_argument("command is required unless docker_image is set");
 	}
 
 	// The epoch fields reject non-integer input with a message naming the field;
@@ -558,7 +534,8 @@ void Application::FromJson(const std::shared_ptr<Application> &app, const nlohma
 		app->m_dailyLimit = DailyLimitation::FromJson(jsonObj.at(JSON_KEY_APP_daily_limitation));
 	}
 
-	if (HAS_JSON_FIELD(jsonObj, JSON_KEY_APP_register_time))
+	// register_time is server-owned: consumed only from recovery, never from REST input.
+	if (HAS_JSON_FIELD(jsonObj, JSON_KEY_APP_from_recover) && HAS_JSON_FIELD(jsonObj, JSON_KEY_APP_register_time))
 	{
 		app->m_regTime = std::chrono::system_clock::from_time_t(GET_JSON_INT64_VALUE(jsonObj, JSON_KEY_APP_register_time));
 	}
@@ -624,6 +601,44 @@ void Application::FromJson(const std::shared_ptr<Application> &app, const nlohma
 		// Long running
 		app->m_scheduleKind = ScheduleKind::Continuous;
 		app->m_timer = std::make_shared<AppTimer>(app->m_startTime, app->m_endTime, app->m_dailyLimit);
+	}
+
+	// Own the stdout files only after every validation passed: a rejected candidate's destructor would sweep the live
+	// output history; the slot floor below also reads the exit policy, so behavior/schedule parsing must run first.
+	app->m_stdoutCacheNum = GET_JSON_INT_VALUE(jsonObj, JSON_KEY_APP_stdout_backup_count);
+	if (app->m_stdoutCacheNum < 0)
+	{
+		// Legacy releases persisted negative backup counts: clamp on recovery, reject on registration.
+		if (!HAS_JSON_FIELD(jsonObj, JSON_KEY_APP_from_recover))
+			throw std::invalid_argument("stdout_backup_count must not be negative");
+		LOG_WAR << fname << "Negative stdout_backup_count <" << app->m_stdoutCacheNum << "> for application <" << app->m_name
+				<< ">, clamped to 0";
+		app->m_stdoutCacheNum = 0;
+	}
+	// A containerized app's cold image pull is its own run (starts=2): two slots keep the pull progress readable at stdout[1].
+	if (!app->m_dockerImage.empty() && app->m_stdoutCacheNum < 2)
+		app->m_stdoutCacheNum = 2;
+	// Any path that starts again after an exit — restart, keepalive, or a recurring schedule — needs one backup slot
+	// so the next spawn's truncating open leaves the previous run readable.
+	const auto restartsOnAnyExit = app->m_exitEvent == AppBehavior::Action::RESTART ||
+								   std::any_of(app->m_exitCodeEvent.begin(), app->m_exitCodeEvent.end(),
+											   [](const std::pair<const int, AppBehavior::Action> &action) {
+												   return action.second == AppBehavior::Action::RESTART ||
+														  action.second == AppBehavior::Action::KEEPALIVE;
+											   });
+	const auto startsAgain = restartsOnAnyExit || app->m_exitEvent == AppBehavior::Action::KEEPALIVE ||
+							 app->m_scheduleKind != ScheduleKind::Continuous;
+	if (startsAgain && app->m_stdoutCacheNum < 1)
+		app->m_stdoutCacheNum = 1;
+	const static auto outputDir = (fs::path(Configuration::instance()->getRuntimeDir()) / "stdout");
+	app->m_stdoutFile = (outputDir / Utility::stringFormat("appmesh.%s.out", app->m_name.c_str())).string();
+	app->m_stdoutFileQueue = std::make_shared<LogFileQueue>(app->m_stdoutFile, app->m_stdoutCacheNum);
+
+	// Attach the recovered pid last: AppProcess::attach() adopts m_stdoutFile, so the
+	// output path above must already be owned.
+	if (HAS_JSON_FIELD(jsonObj, JSON_KEY_APP_pid))
+	{
+		app->attach(GET_JSON_INT_VALUE(jsonObj, JSON_KEY_APP_pid));
 	}
 }
 
@@ -1220,7 +1235,7 @@ void Application::onStartAccepted(const std::string &runId, pid_t pid)
 	// Starting a process establishes liveness, not readiness. Applications with
 	// a custom probe become healthy only after HealthCheckTask observes success.
 	health(m_healthCheckCmd.empty());
-	EventDispatcher::instance()->dispatch(m_name, AppEventType::PROCESS_START,
+	EventDispatcher::instance()->dispatch(eventAppName(), AppEventType::PROCESS_START,
 										  {{"pid", pid}, {JSON_KEY_process_uuid, runId}});
 }
 
@@ -2057,7 +2072,7 @@ void Application::recordProcessExit(int code, bool naturalExit, AppProcess *repo
 	}
 
 	EventDispatcher::instance()->flushStdout(m_name, reporter, stdoutDispatchedBytes);
-	EventDispatcher::instance()->dispatch(m_name, AppEventType::PROCESS_EXIT,
+	EventDispatcher::instance()->dispatch(eventAppName(), AppEventType::PROCESS_EXIT,
 										  {{"exit_code", code}, {"pid", prevPid}, {"last_error", currentRun ? getLastError() : std::move(exitError)}});
 }
 
@@ -2219,6 +2234,13 @@ void Application::scheduleNext(std::chrono::system_clock::time_point startFrom)
 void Application::scheduleRemoval(int timeoutSeconds)
 {
 	const static char fname[] = "Application::scheduleRemoval() ";
+
+	// The removal hold never shortens: the run request's lifecycle stays in
+	// charge and the exit grace / reply retention only extend it.
+	const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(timeoutSeconds);
+	if (deadline <= m_removeDeadline)
+		return;
+	m_removeDeadline = deadline;
 
 	LOG_DBG << fname << "Application <" << getName() << "> will be removed after <" << timeoutSeconds << "> seconds";
 	this->registerTimer(m_timerRemoveId, 1000L * timeoutSeconds, 0, fname, std::bind(&Application::onTimerRemoval, this));

@@ -73,7 +73,7 @@ public class AppMeshClientHealthTest {
 
     @Test
     public void jsonBodyCarriesPlainApplicationJsonContentType() throws IOException {
-        client.addApp("ping", new JSONObject().put("command", "true"));
+        client.registerApp("ping", new JSONObject().put("command", "true"));
         assertEquals("application/json", lastRequestContentType.get());
     }
 

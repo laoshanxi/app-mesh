@@ -14,7 +14,7 @@ import java.util.logging.Logger;
 import org.json.JSONObject;
 
 /**
- * Shared event-driven implementation of {@code waitForAsyncRun} for demux-capable
+ * Shared event-driven implementation of {@code waitForRun} for demux-capable
  * transports (TCP/WSS): subscribes to STDOUT/EXIT/REMOVED events, backfills output
  * emitted before the subscription took effect, deduplicates by byte offset, and
  * waits for the process to finish or the connection to drop.

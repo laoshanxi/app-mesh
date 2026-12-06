@@ -2,8 +2,8 @@ package appmesh
 
 // Live-daemon tests for the sub/pub fixes (guarded by APPMESH_BEARER_TOKEN, like
 // the other integration tests). They verify against a real daemon:
-//   - subscribe-based WaitForAsyncRun streams STDOUT and returns the exit code
-//   - the atomic AddApp(subscribe_events) + RegisterEventCallback flush
+//   - subscribe-based WaitForRun streams STDOUT and returns the exit code
+//   - the atomic RegisterApp(subscribe_events) + RegisterEventCallback flush
 //   - the F1 file-transfer guard: download is rejected while the demuxer owns
 //     the read side, and works again after Unsubscribe
 
@@ -29,13 +29,13 @@ func liveTCPClient(t *testing.T) *AppMeshClientTCP {
 }
 
 // Conformance: S6 + STDOUT streaming over a live TCP transport.
-func TestLiveTCPWaitForAsyncRunStreams(t *testing.T) {
+func TestLiveTCPWaitForRunStreams(t *testing.T) {
 	client := liveTCPClient(t)
 	defer client.CloseConnection()
 
 	name := fmt.Sprintf("live-wait-%d", time.Now().UnixNano()%1e6)
 	shell := true
-	run, err := client.RunAppAsync(Application{
+	run, err := client.RunAppNowait(Application{
 		Name:      name,
 		Command:   strPtr("echo live-stdout-line-1; echo live-stdout-line-2"),
 		ShellMode: &shell,
@@ -43,7 +43,7 @@ func TestLiveTCPWaitForAsyncRunStreams(t *testing.T) {
 	require.NoError(t, err)
 
 	var output strings.Builder
-	code, err := client.WaitForAsyncRun(context.Background(), run, func(chunk string, pos int64) {
+	code, err := client.WaitForRun(context.Background(), run, func(chunk string, pos int64) {
 		output.WriteString(chunk)
 	}, 20*time.Second)
 	require.NoError(t, err)
@@ -56,14 +56,14 @@ func TestLiveTCPWaitForAsyncRunStreams(t *testing.T) {
 // The daemon installs an atomic subscription before the add-app response, so the
 // START event can precede it; the demuxer must deliver it to the callback
 // registered afterwards (pre-registration buffer flush).
-func TestLiveTCPAtomicAddAppDeliversStartEvent(t *testing.T) {
+func TestLiveTCPAtomicRegisterAppDeliversStartEvent(t *testing.T) {
 	client := liveTCPClient(t)
 	defer client.CloseConnection()
 
 	events := make(chan AppEvent, 8)
 	name := fmt.Sprintf("live-atomic-%d", time.Now().UnixNano()%1e6)
 	shell := true
-	added, err := client.AddApp(Application{
+	added, err := client.RegisterApp(Application{
 		Name:      name,
 		Command:   strPtr("echo atomic-start-ok"),
 		ShellMode: &shell,
@@ -109,7 +109,7 @@ func TestLiveTCPFileTransferGuard(t *testing.T) {
 }
 
 // WSS variant of the subscribe-based wait.
-func TestLiveWSSWaitForAsyncRun(t *testing.T) {
+func TestLiveWSSWaitForRun(t *testing.T) {
 	// Skip before dialing so offline runs skip instead of failing on connect.
 	bearer := requireBearerToken(t)
 	client, err := NewWSSClient(Option{InsecureSkipVerify: true})
@@ -118,7 +118,7 @@ func TestLiveWSSWaitForAsyncRun(t *testing.T) {
 	client.SetToken(bearer)
 
 	shell := true
-	run, err := client.RunAppAsync(Application{
+	run, err := client.RunAppNowait(Application{
 		Name:      fmt.Sprintf("live-wss-wait-%d", time.Now().UnixNano()%1e6),
 		Command:   strPtr("echo wss-stdout-line"),
 		ShellMode: &shell,
@@ -126,7 +126,7 @@ func TestLiveWSSWaitForAsyncRun(t *testing.T) {
 	require.NoError(t, err)
 
 	var output strings.Builder
-	code, err := client.WaitForAsyncRun(context.Background(), run, func(chunk string, pos int64) {
+	code, err := client.WaitForRun(context.Background(), run, func(chunk string, pos int64) {
 		output.WriteString(chunk)
 	}, 20*time.Second)
 	require.NoError(t, err)

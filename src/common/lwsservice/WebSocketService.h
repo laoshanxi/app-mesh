@@ -99,6 +99,12 @@ private:
     // chunked frame per callback, then the terminal chunk. Returns the lws
     // callback result.
     int writeSseHttp(struct lws *wsi, HttpSessionData *pss);
+    // Streams the pinned download fd: one chunk per callback, final write when
+    // the fstat length is exhausted. Returns the lws callback result.
+    int writeDownloadHttp(struct lws *wsi, HttpSessionData *pss);
+    // Front-end connection identity in the shared "local->peer" form; keys the worker-side disconnect registries
+    // (output long polls, sync runs). Stable from request build to close, unique among live connections.
+    std::string httpConnectionId(struct lws *wsi) const;
 
     // Threads
     void runIOEventLoop();

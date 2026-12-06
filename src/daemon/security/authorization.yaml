@@ -89,8 +89,10 @@ Authorization:
       - role-set
       - role-view
       - workflow-admin
+    # Read-only access to owned and explicitly shared applications: the list is
+    # owner-filtered by the per-App share bits. Cluster-wide visibility (every
+    # owner's Apps, monitoring) is app-view-all, deliberately not granted here.
     appmesh-viewer:
-      - app-view-all
       - app-view
       - app-output-view
       - config-view

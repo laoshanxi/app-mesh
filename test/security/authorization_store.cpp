@@ -99,6 +99,42 @@ TEST_CASE("API keys are never issued for the system principal", "[security][auth
 	REQUIRE_THROWS_AS(store.issueApiKey(AuthorizationStore::systemPrincipalId()), AuthorizationException);
 }
 
+TEST_CASE("app-view-all resolves as a superset of app-view", "[security][authorization]")
+{
+	ConfigGuard guard;
+	AuthorizationStore store;
+	const auto viewerId = Principal::stableId(ISSUER, "subject-plain-viewer");
+	const auto monitorId = Principal::stableId(ISSUER, "subject-cluster-monitor");
+
+	nlohmann::json root;
+	root["Authorization"]["roles"]["appmesh-admin"] = nlohmann::json::array();
+	root["Authorization"]["roles"]["plain-viewer"] = nlohmann::json::array();
+	root["Authorization"]["roles"]["plain-viewer"].push_back("app-view");
+	root["Authorization"]["roles"]["cluster-monitor"] = nlohmann::json::array();
+	root["Authorization"]["roles"]["cluster-monitor"].push_back("app-view-all");
+	const char *bindings[][2] = {{"subject-plain-viewer", "plain-viewer"}, {"subject-cluster-monitor", "cluster-monitor"}};
+	for (const auto &binding : bindings)
+	{
+		const auto principalId = Principal::stableId(ISSUER, binding[0]);
+		nlohmann::json principal;
+		principal["kind"] = "user";
+		principal["issuer"] = ISSUER;
+		principal["subject"] = binding[0];
+		principal["roles"] = nlohmann::json::array();
+		principal["roles"].push_back(binding[1]);
+		root["Authorization"]["principals"][principalId] = principal;
+	}
+	AuthorizationStoreTestAccess::install(store, root);
+
+	REQUIRE(store.permissions(viewerId).count("app-view") == 1);
+	REQUIRE(store.permissions(viewerId).count("app-view-all") == 0);
+	// The cluster-wide grant keeps the owner-filtered list route available.
+	REQUIRE(store.permissions(monitorId).count("app-view") == 1);
+	REQUIRE(store.permissions(monitorId).count("app-view-all") == 1);
+
+	AuthorizationStoreTestAccess::install(store, policyRoot(Principal::stableId(ISSUER, SUBJECT)));
+}
+
 // The REST run_task gate for the system workflow App admits callers holding the
 // packaged runner role or the workflow-admin permission; pin that both resolve
 // through the same store lookups the gate performs (principal roles + flattened

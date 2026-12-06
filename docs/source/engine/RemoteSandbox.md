@@ -29,7 +29,7 @@ Local machine (Codex or Claude Code)         Remote node (App Mesh)
 Two channels:
 
 - **tar + SDK upload**: File sync. `tar czf` locally → `upload_file()` via SDK API → remote `tar xzf`. No SSH required.
-- **appmesh Python SDK**: Command execution via `run_app_async()` with real-time stdout streaming, app lifecycle management.
+- **appmesh Python SDK**: Command execution via `run_app_nowait()` with real-time stdout streaming, app lifecycle management.
 
 ### Why tar-based sync (not rsync)
 
@@ -92,12 +92,12 @@ Commands:
 1. `tar czf` local git repo root (excludes `.git`, `build`, `node_modules`, `__pycache__`, `.agents`, `.claude`, `.codex`, `*.o`, `*.pyc`, and credential material: `.env`, `.env.*`, `*.pem`, `*.key`, `*.p12`, `*.pfx`)
 2. SHA-256 hash check — skip upload if unchanged since last sync (override with `--force`)
 3. `client.upload_file()` tar to remote `/tmp/`
-4. `client.run_app_sync("mkdir -p $WORKSPACE && tar xzf ... -C $WORKSPACE")` extract
-5. Separate cleanup call: `client.run_app_sync("rm -f ...")` — always runs even if extract fails
+4. `client.run_app("mkdir -p $WORKSPACE && tar xzf ... -C $WORKSPACE")` extract
+5. Separate cleanup call: `client.run_app("rm -f ...")` — always runs even if extract fails
 
 **`do_exec(client, cmd, timeout, working_dir)`**:
 
-1. `client.run_app_async(App({"command": cmd, "shell": True, "working_dir": workspace}))`
+1. `client.run_app_nowait(App({"command": cmd, "shell": True, "working_dir": workspace}))`
 2. `run.wait(stdout_handler=print_output_handler, timeout=timeout)` — real-time stdout streaming
 3. `KeyboardInterrupt` → disable + delete app, exit 130
 
@@ -109,8 +109,8 @@ than `off` rejects such a run, because a sandboxed application cannot set
 
 ### Key Design Decisions
 
-- `run_app_async` (not `run_app_sync`) for all execution — enables real-time stdout streaming
-- `run_app_sync` only for quick infrastructure ops (extract tar, chmod, rm)
+- `run_app_nowait` (not `run_app`) for all execution — enables real-time stdout streaming
+- `run_app` only for quick infrastructure ops (extract tar, chmod, rm)
 - The bearer is supplied through `APPMESH_ACCESS_TOKEN`; the OAuth client performs renewal
 - `ssl_verify=False` by default (self-signed certs common in dev)
 - Exit code propagation: `sys.exit(rc)` so the coding agent sees build failures

@@ -76,6 +76,9 @@ public:
 	web::http::method m_method;
 	std::string m_relative_uri;
 	std::string m_remote_address;
+	// Front-end-assigned identity of the carrying HTTP connection; empty on
+	// multiplexed transports where an id does not map to one connection.
+	std::string m_connection_id;
 	std::shared_ptr<std::vector<std::uint8_t>> m_body; // Shared pointer to avoid copying large data
 	std::map<std::string, std::string> m_query;
 	HttpHeaderMap m_headers;
@@ -120,9 +123,19 @@ public:
 	explicit HttpRequestAutoCleanup(const std::shared_ptr<HttpRequest> &message, const std::shared_ptr<Application> &appObj);
 	virtual ~HttpRequestAutoCleanup();
 
+	/// Answer sync-runs held on a closed connection: the caller is gone, so its
+	/// on-demand run is stopped and removed instead of living out its lifecycle
+	/// with no one reading the result.
+	static void onConnectionClosed(const std::string &connectionId);
+	/// Pin the request to its connection so onConnectionClosed can find it.
+	/// Call once after construction, while the shared_ptr exists.
+	static void holdForDisconnect(const std::shared_ptr<HttpRequestAutoCleanup> &request);
+
 	void setRunRetention(int seconds) override;
 
 private:
+	void abortDisconnectedRun() const;
+
 	std::weak_ptr<Application> m_app;
 	std::atomic<int> m_runRetentionSeconds{0};
 };
@@ -144,8 +157,6 @@ public:
 
 	// Interrupts this request with ExpectationFailed status
 	bool interrupt();
-	void id(int id);
-	int id();
 	/// Non-empty only for a parked SSE stream request: the sink marker that
 	/// lets a disconnect cancel its own task without touching anyone else's.
 	virtual std::string sseStreamId() const { return std::string(); }
@@ -158,7 +169,6 @@ protected:
 
 	mutable std::atomic_long m_timerResponseId;
 	mutable std::atomic<bool> m_httpRequestReplyFlag;
-	mutable std::atomic_int m_id;
 };
 
 // Task request parked on an SSE stream: the final reply maps onto terminal SSE
@@ -204,6 +214,10 @@ public:
 
 	// Timer callback to respond with application output
 	bool onTimerResponse();
+
+	// Answers every view still held on that HTTP connection: a plain HTTP long-poll pins
+	// its connection, so a client that disconnects must not wait out the timer.
+	static void onConnectionClosed(const std::string &connectionId);
 
 private:
 	void unsubscribeRunCompletion();

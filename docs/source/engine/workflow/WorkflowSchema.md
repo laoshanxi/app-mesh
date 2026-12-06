@@ -714,7 +714,7 @@ Jobs can target a specific cluster node via the `node_label` field. Steps in tha
 jobs:
   backup:
     node_label:
-      host: "db-server:6062"      # Direct host specification
+      host: "db-server:6062"      # Direct host: the daemon TCP API port (REST.TcpApiPort, 6062), not the engine listener
     steps:
       - name: dump
         command: "pg_dump -f /backup/db.sql"

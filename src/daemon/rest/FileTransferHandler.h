@@ -122,6 +122,42 @@ struct FileUploadInfo
 		Failed
 	};
 
+	// PATH_MAX for the whole path and NAME_MAX per component: a too-long temp or
+	// destination name would otherwise fail late, inside the open.
+	static bool isPathLengthValid(const std::string &filePath)
+	{
+#if defined(PATH_MAX)
+		constexpr std::size_t maxPathLen = PATH_MAX;
+#else
+		constexpr std::size_t maxPathLen = 4096;
+#endif
+		constexpr std::size_t maxComponentLen = 255;
+		if (filePath.size() >= maxPathLen)
+			return false;
+		std::size_t start = 0;
+		while (start < filePath.size())
+		{
+			auto end = filePath.find('/', start);
+#if defined(_WIN32)
+			const auto bslash = filePath.find('\\', start);
+			if (bslash != std::string::npos && (end == std::string::npos || bslash < end))
+				end = bslash;
+#endif
+			if (end == std::string::npos)
+				end = filePath.size();
+			if (end - start > maxComponentLen)
+				return false;
+			start = end + 1;
+		}
+		return true;
+	}
+
+	// Temp file lives in the destination's directory so the commit stays on the same filesystem.
+	static std::string makeTempPath(const std::string &uploadFilePath)
+	{
+		return (fs::path(uploadFilePath).parent_path() / (".appmesh-upload-" + Utility::uuid() + ".part")).string();
+	}
+
 	// Stream bytes into a temp file in the SAME directory as the destination, then
 	// publish it in one step. The destination only ever appears as a complete file.
 	// overwrite=true publishes by rename, atomically replacing an existing file.

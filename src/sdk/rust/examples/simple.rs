@@ -27,7 +27,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
 
     let _ = client.delete_app("test-app").await;
 
-    let app = client.add_app(&new_app, None).await?;
+    let app = client.register_app(&new_app, None).await?;
     println!("New application added: \n{:#?}", app);
 
     let app_output = client.get_app_output("test-app", 0, 0, 1024, None, Some(1)).await?;
@@ -45,7 +45,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
         .shell(true)
         .command("for i in 1 2 3; do echo \"tick-$i\"; sleep 1; done")
         .build();
-    let run = client.run_app_async(&demo_app, 15, 10).await?;
+    let run = client.run_app_nowait(&demo_app, 15, 10).await?;
     let _ = run.wait(appmesh::print_output_handler(), 30).await;
 
     // Run a command synchronously using the string shortcut

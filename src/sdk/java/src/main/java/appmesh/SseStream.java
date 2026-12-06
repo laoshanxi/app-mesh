@@ -44,13 +44,13 @@ public class SseStream implements Iterator<String>, Closeable {
     private final String dataEvent;
     /** JSON field of the data event carrying the chunk text (output / data). */
     private final String dataField;
-    /** Event carrying the final payload into {@link SseEnd#getResult()} (null for output streams). */
+    /** Event carrying the final payload into {@link StreamEnd#getResult()} (null for output streams). */
     private final String finalEvent;
     private final String finalField;
 
     private String finalResult;
     private String pendingChunk;
-    private SseEnd end;
+    private StreamEnd end;
     private Runnable completionAction;
     private boolean closed;
 
@@ -89,7 +89,7 @@ public class SseStream implements Iterator<String>, Closeable {
     }
 
     /** The terminal marker, or null while the stream is still open. */
-    public SseEnd getEnd() {
+    public StreamEnd getEnd() {
         return end;
     }
 
@@ -150,7 +150,7 @@ public class SseStream implements Iterator<String>, Closeable {
             String line = reader.readLine();
             if (line == null) {
                 // The peer cut the stream without a terminal end event.
-                finish(new SseEnd(REASON_CLOSED, null, null, null, null, finalResult));
+                finish(new StreamEnd(REASON_CLOSED, null, null, null, null, finalResult));
                 return;
             }
             if (line.isEmpty()) {
@@ -198,7 +198,7 @@ public class SseStream implements Iterator<String>, Closeable {
     }
 
     /** Record the terminal marker, run the completion action, then map error reasons to exceptions. */
-    private void finish(SseEnd terminal) throws IOException {
+    private void finish(StreamEnd terminal) throws IOException {
         this.end = terminal;
         runCompletion();
         if (REASON_TIMEOUT.equals(terminal.getReason())) {
@@ -215,8 +215,8 @@ public class SseStream implements Iterator<String>, Closeable {
     }
 
     /** Build the terminal marker from an {@code end} frame payload. */
-    private static SseEnd endFromPayload(JSONObject payload, String result) {
-        return new SseEnd(
+    private static StreamEnd endFromPayload(JSONObject payload, String result) {
+        return new StreamEnd(
                 payload.optString("reason", REASON_CLOSED),
                 payload.isNull("exit_code") ? null : Integer.valueOf(payload.getInt("exit_code")),
                 payload.isNull("position") ? null : Long.valueOf(payload.getLong("position")),

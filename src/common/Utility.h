@@ -13,6 +13,7 @@
 
 #include <ace/OS.h>
 #include <boost/filesystem.hpp>
+#include <boost/optional.hpp>
 #include <nlohmann/json.hpp>
 #include <yaml-cpp/yaml.h>
 
@@ -103,7 +104,6 @@ namespace std
 #define GET_HTTP_HEADER(message, headerName) \
 	message->m_headers.count(headerName) > 0 ? message->m_headers.find(headerName)->second : std::string()
 #define APPMESH_CONFIG_YAML_FILE "config.yaml"
-#define APPMESH_CONSUL_API_CONFIG_FILE "consul.yaml"
 #define APPMESH_OIDC_CONFIG_FILE "oidc.yaml"
 #define APPMESH_AUTHORIZATION_CONFIG_FILE "authorization.yaml"
 #define APPMESH_APPLICATION_DIR "apps"
@@ -125,6 +125,8 @@ namespace std
 #define MIN_TRANSPORT_IO_THREADS 2
 #define MAX_TRANSPORT_IO_THREADS 4
 #define REST_REQUEST_TIMEOUT_SECONDS 60
+// One name for the stdout backup file across the rotation trigger and the stale-backup cleanup.
+#define STDOUT_BAK_POSTFIX ".bak"
 #define STDOUT_FILE_SIZE_CHECK_INTERVAL 30
 #define WEBSOCKET_FILE_OPERATION_TIMEOUT 30
 #define DEFAULT_HEALTH_CHECK_INTERVAL 10
@@ -162,6 +164,12 @@ public:
 	static bool isFileExist(const std::string &path);
 	static bool isPathTraversalSafe(const std::string &baseDir, const std::string &filePath);
 	static bool validateFilePath(const std::string &filePath, const std::string &allowedBaseDir);
+	// 403 body text for a jailed file path: names the allowed base so a rejected
+	// client can self-correct instead of guessing.
+	static std::string filePathNotAllowedMessage(const std::string &allowedBaseDir);
+	// Strict decimal permission bits 0-511; octal-style text ("755", "0755") parses
+	// as 755 and must be rejected, never silently reinterpreted.
+	static boost::optional<int> parseFilePermission(const std::string &mode);
 	// Open-then-verify: opens the file (O_EXCL create for the upload temp name) and
 	// runs the full validateFilePath rules against the fd's RESOLVED location, so a
 	// path component swapped to a symlink between validation and open cannot escape.
@@ -306,7 +314,6 @@ public:
 #define DEFAULT_SSE_STREAM_TIMEOUT_SECONDS int(60 * 60)  // SSE output stream default lifetime
 #define MAX_SSE_STREAM_TIMEOUT_SECONDS int(24 * 60 * 60) // SSE output stream lifetime cap
 #define SSE_HEARTBEAT_MILLISECONDS long(15 * 1000)       // SSE keep-alive cadence; also bounds disconnect detection
-#define CONSUL_SESSION_DEFAULT_TTL 30
 #define APP_STD_OUT_MAX_FILE_SIZE 1024 * 1024 * 100	  // 100M
 #define APP_STD_OUT_VIEW_DEFAULT_SIZE 1024 * 1024 * 5 // 5M
 #define SEPARATE_AGENT_APP_NAME "agent"
@@ -485,6 +492,8 @@ public:
 #define HTTP_HEADER_KEY_X_Input_Close "X-Input-Close"
 
 #define HTTP_QUERY_KEY_stdout_position "stdout_position"
+// Defined only to be rejected at the output endpoint: the wire takes stdout_position.
+#define HTTP_QUERY_KEY_position "position"
 #define HTTP_QUERY_KEY_stdout_index "stdout_index"
 #define HTTP_QUERY_KEY_stdout_maxsize "stdout_maxsize"
 #define HTTP_QUERY_KEY_stdout_timeout "timeout"

@@ -15,6 +15,15 @@ void AppBehavior::behaviorInit(nlohmann::json config)
     m_exitCodeEvent.clear();
     if (!config.is_null())
     {
+        // Nested objects are not covered by the REST-level unknown-field check;
+        // reject unknown behavior keys here so a typo like behavior.cron fails
+        // loudly instead of being silently dropped.
+        for (const auto &item : config.items())
+        {
+            if (item.key() != JSON_KEY_APP_behavior_exit && item.key() != JSON_KEY_APP_behavior_exit_code_actions)
+                throw std::invalid_argument("unknown behavior field(s): " + item.key() +
+                                            "; see the Application schema in the REST API documentation");
+        }
         auto exit = GET_JSON_STR_VALUE(config, JSON_KEY_APP_behavior_exit);
         if (exit.length())
         {
@@ -76,7 +85,8 @@ AppBehavior::Action AppBehavior::str2action(const std::string &action2str)
         return AppBehavior::Action::REMOVE;
     }
     LOG_WAR << fname << "Invalid behavior action <" << action2str << ">";
-    throw std::invalid_argument("invalid action input");
+    throw std::invalid_argument("invalid behavior action <" + action2str +
+                                ">: expected standby, restart, keepalive, or remove");
 }
 
 std::string AppBehavior::action2str(AppBehavior::Action action)

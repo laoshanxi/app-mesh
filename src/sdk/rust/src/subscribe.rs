@@ -46,7 +46,7 @@ struct EventState {
     /// disconnect broadcast are delivered serially in arrival order.
     senders: HashMap<String, mpsc::UnboundedSender<AppEvent>>,
     /// Events that arrive between the server-side subscription and the client
-    /// registering its callback (e.g. atomic add_app(subscribe_events) on a fast
+    /// registering its callback (e.g. atomic register_app(subscribe_events) on a fast
     /// app, whose output is pushed before the response returns). Held per sub_id
     /// and flushed on register_event_callback so no events are lost.
     buffers: HashMap<String, VecDeque<AppEvent>>,
@@ -307,7 +307,7 @@ impl MessageDemuxer {
             let _ = sender.send(event);
         } else if !sub_id.is_empty() {
             // Race: event arrived before its callback registered (e.g. atomic
-            // add_app(subscribe_events) on a fast app). Buffer it (bounded) so
+            // register_app(subscribe_events) on a fast app). Buffer it (bounded) so
             // register_event_callback can flush it instead of dropping it.
             Self::buffer_event(&mut state, &sub_id, event);
         } else {
@@ -516,7 +516,7 @@ mod tests {
         assert!(result.is_err());
     }
 
-    // Conformance: S4 — atomic add_app(subscribe_events) on a fast app: events
+    // Conformance: S4 — atomic register_app(subscribe_events) on a fast app: events
     // pushed before the callback registers are buffered per sub_id and flushed
     // in order by register_event_callback; none lost and later live events keep
     // arriving after the buffered ones; see docs/source/SDKContract.md.

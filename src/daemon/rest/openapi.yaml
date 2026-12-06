@@ -345,6 +345,7 @@ paths:
         "200": { description: Application enabled. }
         "401": { $ref: "#/components/responses/Unauthorized" }
         "403": { $ref: "#/components/responses/Forbidden" }
+        "409": { description: The application is a one-shot run instance. }
 
   /appmesh/apps/{name}/disable:
     parameters:
@@ -356,6 +357,7 @@ paths:
         "200": { description: Application disabled. }
         "401": { $ref: "#/components/responses/Unauthorized" }
         "403": { $ref: "#/components/responses/Forbidden" }
+        "409": { description: The application is a one-shot run instance. }
 
   /appmesh/apps/{name}/output:
     parameters:
@@ -392,8 +394,10 @@ paths:
           description: Read the output of this run instead of the current process.
       responses:
         "200": { description: Output bytes or text; X-Exit-Code carries the process exit code once the run has finished. }
+        "400": { description: Unsupported query parameter (position is not supported; use stdout_position). }
         "401": { $ref: "#/components/responses/Unauthorized" }
         "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { description: The stdout_index or process_uuid names no run output of this application. }
 
   /appmesh/apps/{name}/health:
     parameters:
@@ -435,7 +439,10 @@ paths:
           in: query
           required: false
           schema: { type: integer, minimum: 0 }
-          description: Retention of the run after exit, in seconds. Raised to timeout when smaller.
+          description: >-
+            Retention of the run, in seconds, armed when the request is accepted
+            and never shortened below the 60-second exit grace. Without it the
+            run stays registered for the default exit grace only.
       requestBody:
         required: true
         content:
@@ -449,6 +456,7 @@ paths:
         "400": { $ref: "#/components/responses/BadRequest" }
         "401": { $ref: "#/components/responses/Unauthorized" }
         "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { description: The named application is not registered on this node and the request carries no command. }
 
   /appmesh/apps/{name}/task:
     parameters:

@@ -76,7 +76,7 @@ fn format_row(i: usize, app: &Application) -> Vec<String> {
         format_enabled(app),
         format_health(app),
         app.pid.map(|p| p.to_string()).unwrap_or_else(|| "-".to_string()),
-        app.pid_user.clone().unwrap_or_else(|| "-".to_string()),
+        app.process_user.clone().unwrap_or_else(|| "-".to_string()),
         app.memory_usage.map(human_readable_size).unwrap_or_else(|| "-".to_string()),
         app.cpu_usage.map(|c| format!("{:.0}", c)).unwrap_or_else(|| "-".to_string()),
         app.exit_code.map(|c| c.to_string()).unwrap_or_else(|| "-".to_string()),

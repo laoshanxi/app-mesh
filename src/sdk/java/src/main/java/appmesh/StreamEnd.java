@@ -5,7 +5,7 @@ package appmesh;
  * Every stream emits exactly one; {@code reason} is {@code exit | removed | timeout | eof |
  * final | disconnected | error}, or {@code closed} when the peer cut the stream without one.
  */
-public class SseEnd {
+public class StreamEnd {
     private final String reason;
     private final Integer exitCode;
     private final Long position;
@@ -13,7 +13,7 @@ public class SseEnd {
     private final String message;
     private final String result;
 
-    SseEnd(String reason, Integer exitCode, Long position, Integer httpStatus, String message, String result) {
+    StreamEnd(String reason, Integer exitCode, Long position, Integer httpStatus, String message, String result) {
         this.reason = reason;
         this.exitCode = exitCode;
         this.position = position;
@@ -54,7 +54,7 @@ public class SseEnd {
 
     @Override
     public String toString() {
-        return "SseEnd[reason=" + reason + ", exitCode=" + exitCode + ", position=" + position
+        return "StreamEnd[reason=" + reason + ", exitCode=" + exitCode + ", position=" + position
                 + ", httpStatus=" + httpStatus + ", message=" + message + ", result=" + result + "]";
     }
 }

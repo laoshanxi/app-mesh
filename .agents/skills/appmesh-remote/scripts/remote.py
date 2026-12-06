@@ -32,7 +32,8 @@ WORKSPACE = os.environ.get("APPMESH_WORKSPACE", "")
 SSL_VERIFY_ENV = os.environ.get("APPMESH_SSL_VERIFY", "false")
 SSL_VERIFY = {"true": True, "false": False}.get(SSL_VERIFY_ENV.lower(), SSL_VERIFY_ENV)
 
-DEFAULT_EXCLUDES = [".git", "build", "node_modules", "__pycache__", ".agents", ".claude", ".codex", "*.o", "*.pyc", ".env", ".env.*", "*.pem", "*.key", "*.p12", "*.pfx"]
+DEFAULT_EXCLUDES = [".git", "build", "node_modules", "__pycache__", ".agents", ".claude", ".codex", "*.o", "*.pyc", ".env",
+    ".env.*", "*.pem", "*.key", "*.p12", "*.pfx"]
 EXTRA = os.environ.get("APPMESH_SYNC_EXCLUDE", "")
 if EXTRA:
     DEFAULT_EXCLUDES.extend(e.strip() for e in EXTRA.split(",") if e.strip())
@@ -124,13 +125,13 @@ def do_sync(client, force=False):
         print(f"[sync] Extracting to {WORKSPACE} ...")
         ws_q = shlex.quote(WORKSPACE)
         tar_q = shlex.quote(remote_tar)
-        exit_code, output = client.run_app_sync(
+        exit_code, output = client.run_app(
             f"mkdir -p {ws_q} && tar xzf {tar_q} -C {ws_q}",
             max_time=60,
         )
         # Always clean up remote tar, regardless of extract outcome
         try:
-            client.run_app_sync(f"rm -f {tar_q}", max_time=10)
+            client.run_app(f"rm -f {tar_q}", max_time=10)
         except Exception as e:
             print(f"[warn] remote tar cleanup failed: {e}")
         if exit_code != 0:
@@ -156,7 +157,7 @@ def do_exec(client, cmd, timeout=600, working_dir=None):
     wd = working_dir or WORKSPACE
     if wd:
         app_dict["working_dir"] = wd
-    run = client.run_app_async(
+    run = client.run_app_nowait(
         App(app_dict),
         max_time=timeout,
     )
@@ -207,13 +208,13 @@ def cmd_run_script(args):
 
     client.upload_file(args.script, remote_script)
     rs_q = shlex.quote(remote_script)
-    client.run_app_sync(f"chmod +x {rs_q}", max_time=5)
+    client.run_app(f"chmod +x {rs_q}", max_time=5)
     rc = 1
     try:
         rc = do_exec(client, remote_script, args.timeout)
     finally:
         try:
-            client.run_app_sync(f"rm -f {rs_q}", max_time=5)
+            client.run_app(f"rm -f {rs_q}", max_time=5)
         except Exception as e:
             print(f"[warn] remote script cleanup failed: {e}")
     return rc
@@ -234,7 +235,7 @@ def cmd_deploy(args):
     app.behavior.set_exit_behavior(App.Behavior.Action.KEEPALIVE)
 
     try:
-        registered = client.add_app(app)
+        registered = client.register_app(app)
         print(f"[deploy] Registered '{registered.name}' with keepalive.")
         output = client.get_app_output(registered.name, stdout_maxsize=2048, timeout=2)
         if output.output:

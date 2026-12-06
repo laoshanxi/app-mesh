@@ -1,16 +1,20 @@
 // src/common/lwsservice/WebSocketService.cpp
 #include <algorithm>
+#include <cctype>
 #include <cstring>
 #include <deque>
-#include <fstream>
 #include <memory>
 #include <sstream>
+
+#include <grp.h>
+#include <pwd.h>
 
 #include <libwebsockets.h>
 
 #include "../../daemon/Configuration.h"
 #include "../../daemon/rest/Data.h"
 #include "../../daemon/rest/EventDispatcher.h"
+#include "../../daemon/rest/FileTransferHandler.h"
 #include "../../daemon/rest/HttpRequest.h"
 #include "../../daemon/rest/SseSink.h"
 #include "../../daemon/rest/Worker.h"
@@ -25,12 +29,18 @@ constexpr int LWS_RX_BUFFER_SIZE = 8192;
 // reads must not pin worker memory. Overflow kills the connection.
 constexpr size_t MAX_SSE_PENDING_BYTES = 1024 * 1024;
 
+// Read-write quantum of the fd-backed file download response.
+constexpr size_t DOWNLOAD_CHUNK_SIZE = 32 * 1024;
+
 // Per-HTTP-connection state; lives in opaque_user_data (standard RAII).
 struct HttpSessionData
 {
-    std::unique_ptr<std::ofstream> upload_stream;
-    std::string upload_file_path;
-    HttpHeaderMap upload_attr_headers;
+    std::unique_ptr<FileUploadInfo> upload_info;
+    std::unique_ptr<FdFileStream> download_stream;
+    uint64_t download_remaining = 0;
+    // Front-end identity cached at bind: at close the socket is already torn
+    // down, so the peer address cannot be recovered from the wsi anymore.
+    std::string connection_id;
     std::unique_ptr<Request> http_request;
     std::string http_response_data; // consumed in HTTP_WRITEABLE phase 1
     uint64_t req_id = 0;
@@ -53,11 +63,10 @@ struct HttpSessionData
 
     void cleanup()
     {
-        if (upload_stream && upload_stream->is_open())
-            upload_stream->close();
-        upload_stream.reset();
-        upload_file_path.clear();
-        upload_attr_headers.clear();
+        // An upload that never committed drops its temp file in the FileUploadInfo dtor.
+        upload_info.reset();
+        download_stream.reset();
+        download_remaining = 0;
         http_request.reset();
         http_pending = false;
         headers_sent = false;
@@ -108,6 +117,57 @@ static void attach_sse_stream(struct lws *wsi, HttpSessionData *pss)
     pss->sse_request = true;
     pss->sse_sink = sink;
     sink->startTimers();
+}
+
+// JSON drop-in for lws_return_http_status: the daemon answers errors as
+// {"message": ...} application/json, so clients parse one shape everywhere.
+static int returnHttpJsonMessage(struct lws *wsi, int status, const nlohmann::json &body)
+{
+    const auto bodyDump = body.dump();
+    unsigned char headers[LWS_PRE + 256];
+    unsigned char *p = headers + LWS_PRE;
+    unsigned char *end = headers + sizeof(headers) - 1;
+
+    const std::string contentLength = std::to_string(bodyDump.size());
+    static const char contentType[] = "application/json";
+    if (lws_add_http_header_status(wsi, status, &p, end) ||
+        lws_add_http_header_by_token(wsi, WSI_TOKEN_HTTP_CONTENT_TYPE, (const unsigned char *)contentType,
+                                     (int)sizeof(contentType) - 1, &p, end) ||
+        lws_add_http_header_by_token(wsi, WSI_TOKEN_HTTP_CONTENT_LENGTH, (const unsigned char *)contentLength.c_str(),
+                                     (int)contentLength.length(), &p, end) ||
+        lws_finalize_http_header(wsi, &p, end))
+        return -1;
+
+    const int headerLen = lws_ptr_diff(p, headers + LWS_PRE);
+    if (lws_write(wsi, headers + LWS_PRE, headerLen, LWS_WRITE_HTTP_HEADERS) != headerLen)
+        return -1;
+
+    std::vector<unsigned char> bodyBuf(LWS_PRE + bodyDump.size());
+    if (!bodyDump.empty())
+        std::memcpy(bodyBuf.data() + LWS_PRE, bodyDump.data(), bodyDump.size());
+    if (lws_write(wsi, bodyBuf.data() + LWS_PRE, (int)bodyDump.size(), LWS_WRITE_HTTP_FINAL) < 0)
+        return -1;
+    return lws_http_transaction_completed(wsi);
+}
+
+static int returnHttpJsonError(struct lws *wsi, int status, const std::string &message)
+{
+    return returnHttpJsonMessage(wsi, status, Utility::text2json(message));
+}
+
+// Sanitize filename for the Content-Disposition header (main download face's rule).
+static std::string sanitizeFilename(const std::string &filename)
+{
+    std::string out;
+    out.reserve(filename.size());
+    for (unsigned char c : filename)
+    {
+        if ((std::isalnum(c) || c == '.' || c == '-' || c == '_' || c == ' '))
+            out.push_back(static_cast<char>(c));
+        else
+            out.push_back('_');
+    }
+    return out;
 }
 
 // -------------------------------
@@ -277,6 +337,15 @@ std::shared_ptr<WSSessionInfo> WebSocketService::getSessionInfo(struct lws *wsi)
     return ssnInfo;
 }
 
+std::string WebSocketService::httpConnectionId(struct lws *wsi) const
+{
+    char peer[64] = {};
+    lws_get_peer_simple(wsi, peer, sizeof(peer));
+    std::ostringstream id;
+    id << m_addr.get_host_addr() << ":" << m_addr.get_port_number() << "->" << peer;
+    return id.str();
+}
+
 std::unique_ptr<Request> WebSocketService::buildHttpRequest(struct lws *wsi)
 {
     auto req = std::make_unique<Request>();
@@ -290,6 +359,11 @@ std::unique_ptr<Request> WebSocketService::buildHttpRequest(struct lws *wsi)
     char ip[64] = {};
     lws_get_peer_simple(wsi, ip, sizeof(ip));
     req->client_addr = ip;
+
+    // Lets the close callback answer the long polls / sync runs pinned to this connection; empty on the
+    // multiplexed transports. The identity is cached on the PSS at bind time, so build and close always carry the same one.
+    auto *sessionData = http_pss(wsi);
+    req->connection_id = sessionData ? sessionData->connection_id : httpConnectionId(wsi);
 
     // Extract all HTTP headers
     for (int tok = 0; tok < WSI_TOKEN_COUNT; ++tok)
@@ -654,6 +728,57 @@ int WebSocketService::writeSseHttp(struct lws *wsi, HttpSessionData *pss)
     return 0;
 }
 
+// File download write — IO thread only (HTTP_WRITEABLE callback). Streams the pinned fd in chunks; headers
+// (with content-length) went out at arm time.
+int WebSocketService::writeDownloadHttp(struct lws *wsi, HttpSessionData *pss)
+{
+    const static char fname[] = "WebSocketService::writeDownloadHttp() ";
+
+    if (pss->download_remaining == 0)
+    {
+        // Empty file (or every byte already out): a zero-length final write ends it.
+        unsigned char fin[LWS_PRE + 1] = {0};
+        lws_write(wsi, fin + LWS_PRE, 0, LWS_WRITE_HTTP_FINAL);
+        pss->cleanup();
+        if (lws_http_transaction_completed(wsi))
+            return -1;
+        return 0;
+    }
+
+    unsigned char buf[LWS_PRE + DOWNLOAD_CHUNK_SIZE];
+    const auto want = pss->download_remaining < DOWNLOAD_CHUNK_SIZE ? static_cast<size_t>(pss->download_remaining)
+                                                                    : DOWNLOAD_CHUNK_SIZE;
+    const auto got = pss->download_stream->read(reinterpret_cast<char *>(buf) + LWS_PRE, want);
+    if (got <= 0)
+    {
+        // Headers are already out, so the connection itself is the only error channel.
+        LOG_ERR << fname << "Download read failed mid-transfer; aborting the response";
+        pss->cleanup();
+        return -1;
+    }
+
+    const int payloadLen = static_cast<int>(got);
+    const bool finalChunk = static_cast<uint64_t>(got) == pss->download_remaining;
+    const int n = lws_write(wsi, buf + LWS_PRE, payloadLen, finalChunk ? LWS_WRITE_HTTP_FINAL : LWS_WRITE_HTTP);
+    if (n < 0 || n < payloadLen)
+    {
+        LOG_WAR << fname << "Download write failed: requested=" << payloadLen << " written=" << n << " — closing";
+        pss->cleanup();
+        return -1;
+    }
+    pss->download_remaining -= got;
+
+    if (pss->download_remaining > 0)
+    {
+        lws_callback_on_writable(wsi);
+        return 0;
+    }
+    pss->cleanup();
+    if (lws_http_transaction_completed(wsi))
+        return -1;
+    return 0;
+}
+
 // -------------------------------
 // HTTP callback — IO thread only. PSS lives in opaque_user_data; `user` is unused.
 // -------------------------------
@@ -669,7 +794,9 @@ int WebSocketService::handleHttpCallback(struct lws *wsi, enum lws_callback_reas
     case LWS_CALLBACK_HTTP_BIND_PROTOCOL:
         if (!pss)
         {
-            lws_set_opaque_user_data(wsi, new HttpSessionData());
+            pss = new HttpSessionData();
+            pss->connection_id = httpConnectionId(wsi);
+            lws_set_opaque_user_data(wsi, pss);
             m_http_live.insert(wsi); // mark live for deliverResponse() (see header)
         }
         return 0;
@@ -683,7 +810,7 @@ int WebSocketService::handleHttpCallback(struct lws *wsi, enum lws_callback_reas
         // SSE streams are plain-HTTP-only and never traverse node forwarding:
         // the target node answers, so this node must not proxy the stream.
         if (is_sse_stream_path(ssnInfo->path) && !ssnInfo->ext_target_host.empty())
-            return lws_return_http_status(wsi, HTTP_STATUS_BAD_REQUEST, "Streaming is not supported through node forwarding");
+            return returnHttpJsonError(wsi, HTTP_STATUS_BAD_REQUEST, "Streaming is not supported through node forwarding");
 
         // 1. File download
         if (ssnInfo->method == "GET" && ssnInfo->path == "/appmesh/files/ws" && !ssnInfo->ext_x_file_path.empty())
@@ -714,18 +841,124 @@ int WebSocketService::handleHttpCallback(struct lws *wsi, enum lws_callback_reas
             }
             catch (const AuthorizationException &)
             {
-                return lws_return_http_status(wsi, HTTP_STATUS_FORBIDDEN, "Permission denied");
+                return returnHttpJsonError(wsi, HTTP_STATUS_FORBIDDEN, "Permission denied");
             }
             catch (...)
             {
-                return lws_return_http_status(wsi, HTTP_STATUS_UNAUTHORIZED, "Authentication failed");
+                return returnHttpJsonError(wsi, HTTP_STATUS_UNAUTHORIZED, "Authentication failed");
             }
-            // Validate file path (rejects "..", null bytes, base-dir jail)
-            if (!Utility::validateFilePath(ssnInfo->ext_x_file_path, Configuration::instance()->getFileAllowedBaseDir()))
+            const auto &allowedBaseDir = Configuration::instance()->getFileAllowedBaseDir();
+            // Same prologue as the upload face minus the symlink gate: a jail-internal
+            // symlink leaf is servable here (the pinned fd keeps the escape closed).
+            if (!FileUploadInfo::isPathLengthValid(ssnInfo->ext_x_file_path))
             {
-                return lws_return_http_status(wsi, HTTP_STATUS_FORBIDDEN, "File path is not allowed");
+                return returnHttpJsonError(wsi, HTTP_STATUS_BAD_REQUEST, "File path or filename is too long");
             }
-            return lws_serve_http_file(wsi, ssnInfo->ext_x_file_path.c_str(), "application/octet-stream", nullptr, 0);
+            if (!Utility::validateFilePath(ssnInfo->ext_x_file_path, allowedBaseDir))
+            {
+                return returnHttpJsonError(wsi, HTTP_STATUS_FORBIDDEN, Utility::filePathNotAllowedMessage(allowedBaseDir));
+            }
+            // Same non-regular gate as the REST face; directories are excluded so they keep
+            // reaching the 404 "file not found" in the open-failure branch below.
+            boost::system::error_code statEc;
+            if (!fs::is_regular_file(ssnInfo->ext_x_file_path, statEc) &&
+                !fs::is_directory(ssnInfo->ext_x_file_path, statEc))
+            {
+                return returnHttpJsonError(wsi, HTTP_STATUS_BAD_REQUEST, "Path is not a regular file");
+            }
+            // Open-then-verify: the fd serves exactly the file whose resolved location
+            // passed the jail check, so a post-validation symlink swap cannot exfiltrate.
+            std::string resolvedPath;
+            bool jailRejected = false;
+            const int fd = Utility::openFileWithinJail(ssnInfo->ext_x_file_path, false, allowedBaseDir, resolvedPath,
+                                                       &jailRejected);
+            if (fd < 0)
+            {
+                if (jailRejected)
+                {
+                    return returnHttpJsonError(wsi, HTTP_STATUS_FORBIDDEN,
+                                               Utility::filePathNotAllowedMessage(allowedBaseDir));
+                }
+                if (!Utility::isFileExist(ssnInfo->ext_x_file_path))
+                {
+                    return returnHttpJsonError(wsi, HTTP_STATUS_NOT_FOUND, "file not found");
+                }
+                return returnHttpJsonError(wsi, HTTP_STATUS_INTERNAL_SERVER_ERROR, "Cannot open file for reading");
+            }
+            // The pinned fd knows the exact length, so clients detect a truncated body.
+            struct stat st
+            {
+            };
+            if (::fstat(fd, &st) != 0)
+            {
+                ::close(fd);
+                return returnHttpJsonError(wsi, HTTP_STATUS_INTERNAL_SERVER_ERROR, "Cannot open file for reading");
+            }
+            // POSIX attribute headers, valued from the pinned inode with os::fileStat's
+            // contract: 0777 mode bits, passwd/group names with numeric-id fallback.
+            const auto fileMode = std::to_string(st.st_mode & 0777);
+            auto fileUser = std::to_string(st.st_uid);
+            if (const auto *pw = ::getpwuid(st.st_uid))
+            {
+                fileUser = pw->pw_name;
+            }
+            auto fileGroup = std::to_string(st.st_gid);
+            if (const auto *gr = ::getgrgid(st.st_gid))
+            {
+                fileGroup = gr->gr_name;
+            }
+            // RFC5987: the sanitized ASCII filename= stays as fallback; filename* carries
+            // the real name whenever sanitization changed it.
+            const auto rawFileName = fs::path(ssnInfo->ext_x_file_path).filename().string();
+            const auto fileName = sanitizeFilename(rawFileName);
+            std::string disposition = "attachment; filename=\"" + fileName + "\"";
+            if (fileName != rawFileName)
+            {
+                std::string extValue;
+                for (char c : Utility::encodeURIComponent(rawFileName))
+                {
+                    if (c == '\'' || c == '(' || c == ')' || c == '*')
+                        extValue += Utility::stringFormat("%%%02X", static_cast<unsigned char>(c));
+                    else
+                        extValue += c;
+                }
+                disposition += "; filename*=UTF-8''" + extValue;
+            }
+            unsigned char headers[LWS_PRE + 1100];
+            unsigned char *p = headers + LWS_PRE;
+            unsigned char *end = headers + sizeof(headers) - 1;
+            const std::string contentLength = std::to_string(st.st_size);
+            static const char contentType[] = "application/octet-stream";
+            if (lws_add_http_header_status(wsi, HTTP_STATUS_OK, &p, end) ||
+                lws_add_http_header_by_token(wsi, WSI_TOKEN_HTTP_CONTENT_TYPE, (const unsigned char *)contentType,
+                                             (int)sizeof(contentType) - 1, &p, end) ||
+                lws_add_http_header_by_token(wsi, WSI_TOKEN_HTTP_CONTENT_LENGTH,
+                                             (const unsigned char *)contentLength.c_str(),
+                                             (int)contentLength.length(), &p, end) ||
+                lws_add_http_header_by_name(wsi, (const unsigned char *)HTTP_HEADER_KEY_file_mode ":",
+                                            (const unsigned char *)fileMode.c_str(), (int)fileMode.length(), &p, end) ||
+                lws_add_http_header_by_name(wsi, (const unsigned char *)HTTP_HEADER_KEY_file_user ":",
+                                            (const unsigned char *)fileUser.c_str(), (int)fileUser.length(), &p, end) ||
+                lws_add_http_header_by_name(wsi, (const unsigned char *)HTTP_HEADER_KEY_file_group ":",
+                                            (const unsigned char *)fileGroup.c_str(), (int)fileGroup.length(), &p, end) ||
+                lws_add_http_header_by_name(wsi, (const unsigned char *)"Content-Disposition:",
+                                            (const unsigned char *)disposition.c_str(), (int)disposition.length(), &p,
+                                            end) ||
+                lws_finalize_http_header(wsi, &p, end))
+            {
+                ::close(fd);
+                return -1;
+            }
+            const int headerLen = lws_ptr_diff(p, headers + LWS_PRE);
+            if (lws_write(wsi, headers + LWS_PRE, headerLen, LWS_WRITE_HTTP_HEADERS) != headerLen)
+            {
+                ::close(fd);
+                return -1;
+            }
+            pss->download_stream = std::make_unique<FdFileStream>(fd);
+            pss->download_remaining = static_cast<uint64_t>(st.st_size);
+            lws_callback_on_writable(wsi);
+            return 0;
         }
 
         // 2. File upload setup
@@ -761,16 +994,30 @@ int WebSocketService::handleHttpCallback(struct lws *wsi, enum lws_callback_reas
             }
             catch (const AuthorizationException &)
             {
-                return lws_return_http_status(wsi, HTTP_STATUS_FORBIDDEN, "Permission denied");
+                return returnHttpJsonError(wsi, HTTP_STATUS_FORBIDDEN, "Permission denied");
             }
             catch (...)
             {
-                return lws_return_http_status(wsi, HTTP_STATUS_UNAUTHORIZED, "Authentication failed");
+                return returnHttpJsonError(wsi, HTTP_STATUS_UNAUTHORIZED, "Authentication failed");
             }
-            // Validate file path (rejects "..", null bytes, base-dir jail)
-            if (!Utility::validateFilePath(ssnInfo->ext_x_file_path, Configuration::instance()->getFileAllowedBaseDir()))
+            const auto &allowedBaseDir = Configuration::instance()->getFileAllowedBaseDir();
+            // Same prologue as the REST faces, all before any byte lands: length,
+            // jail, mode, leaf kind, then the 409 precheck.
+            if (!FileUploadInfo::isPathLengthValid(ssnInfo->ext_x_file_path))
             {
-                return lws_return_http_status(wsi, HTTP_STATUS_FORBIDDEN, "File path is not allowed");
+                return returnHttpJsonError(wsi, HTTP_STATUS_BAD_REQUEST, "File path or filename is too long");
+            }
+            if (!Utility::validateFilePath(ssnInfo->ext_x_file_path, allowedBaseDir))
+            {
+                return returnHttpJsonError(wsi, HTTP_STATUS_FORBIDDEN, Utility::filePathNotAllowedMessage(allowedBaseDir));
+            }
+            // Reject before any byte lands: an invalid mode must not yield a committed
+            // upload whose permissions were silently skipped.
+            if (!ssnInfo->ext_x_file_mode.empty() && !Utility::parseFilePermission(ssnInfo->ext_x_file_mode))
+            {
+                return returnHttpJsonError(wsi, HTTP_STATUS_BAD_REQUEST,
+                                           "Invalid X-File-Mode: use decimal permission bits 0-511 (493 for 0755); "
+                                           "octal text such as 755 is rejected");
             }
             // Same destination gates as the canonical REST surface: symlinks and
             // directories never qualify, and an existing file needs the
@@ -778,33 +1025,45 @@ int WebSocketService::handleHttpCallback(struct lws *wsi, enum lws_callback_reas
             boost::system::error_code pathEc;
             if (fs::is_symlink(ssnInfo->ext_x_file_path, pathEc))
             {
-                return lws_return_http_status(wsi, HTTP_STATUS_BAD_REQUEST, "symlinks not allowed");
+                return returnHttpJsonError(wsi, HTTP_STATUS_BAD_REQUEST, "Symlinks not allowed");
             }
             if (fs::is_directory(ssnInfo->ext_x_file_path, pathEc))
             {
-                return lws_return_http_status(wsi, HTTP_STATUS_BAD_REQUEST, "destination is a directory");
+                return returnHttpJsonError(wsi, HTTP_STATUS_BAD_REQUEST, "destination is a directory");
             }
             const auto overwrite = ssnInfo->ext_x_file_overwrite == "true";
             if (!overwrite && Utility::isFileExist(ssnInfo->ext_x_file_path))
             {
-                return lws_return_http_status(wsi, HTTP_STATUS_CONFLICT, "file already exist");
+                return returnHttpJsonError(wsi, HTTP_STATUS_CONFLICT, "file already exist");
             }
             if (pss)
             {
-                pss->upload_stream = std::make_unique<std::ofstream>(ssnInfo->ext_x_file_path, std::ios::binary | std::ios::trunc);
-                if (!pss->upload_stream->is_open())
+                const auto tempPath = FileUploadInfo::makeTempPath(ssnInfo->ext_x_file_path);
+                if (!FileUploadInfo::isPathLengthValid(tempPath))
                 {
-                    pss->cleanup();
-                    return lws_return_http_status(wsi, HTTP_STATUS_INTERNAL_SERVER_ERROR, "Cannot open file");
+                    return returnHttpJsonError(wsi, HTTP_STATUS_BAD_REQUEST, "File path or filename is too long");
                 }
-                // Stash POSIX attributes for application once the body completes
-                pss->upload_file_path = ssnInfo->ext_x_file_path;
+                HttpHeaderMap attrHeaders;
                 if (!ssnInfo->ext_x_file_mode.empty())
-                    pss->upload_attr_headers.emplace(HTTP_HEADER_KEY_file_mode, ssnInfo->ext_x_file_mode);
+                    attrHeaders.emplace(HTTP_HEADER_KEY_file_mode, ssnInfo->ext_x_file_mode);
                 if (!ssnInfo->ext_x_file_user.empty())
-                    pss->upload_attr_headers.emplace(HTTP_HEADER_KEY_file_user, ssnInfo->ext_x_file_user);
+                    attrHeaders.emplace(HTTP_HEADER_KEY_file_user, ssnInfo->ext_x_file_user);
                 if (!ssnInfo->ext_x_file_group.empty())
-                    pss->upload_attr_headers.emplace(HTTP_HEADER_KEY_file_group, ssnInfo->ext_x_file_group);
+                    attrHeaders.emplace(HTTP_HEADER_KEY_file_group, ssnInfo->ext_x_file_group);
+                auto uploadInfo = std::make_unique<FileUploadInfo>(ssnInfo->ext_x_file_path, tempPath, attrHeaders,
+                                                                   overwrite, allowedBaseDir);
+                if (uploadInfo->m_rejected)
+                {
+                    // The fd check saw the resolved temp location leave the jail: a
+                    // component was swapped between validation and open.
+                    return returnHttpJsonError(wsi, HTTP_STATUS_FORBIDDEN,
+                                               Utility::filePathNotAllowedMessage(allowedBaseDir));
+                }
+                if (!uploadInfo->m_file.is_open())
+                {
+                    return returnHttpJsonError(wsi, HTTP_STATUS_INTERNAL_SERVER_ERROR, "failed to create the upload file");
+                }
+                pss->upload_info = std::move(uploadInfo);
                 return 0; // Proceed to LWS_CALLBACK_HTTP_BODY to receive body
             }
         }
@@ -845,14 +1104,16 @@ int WebSocketService::handleHttpCallback(struct lws *wsi, enum lws_callback_reas
 
     case LWS_CALLBACK_HTTP_BODY:
     {
-        if (pss && pss->upload_stream)
+        if (pss && pss->upload_info)
         {
-            // Write chunk to disk (BLOCKING I/O - Careful)
-            pss->upload_stream->write(reinterpret_cast<const char *>(in), static_cast<std::streamsize>(len));
-            if (!pss->upload_stream->good())
+            // Write chunk to the pinned temp fd (BLOCKING I/O - Careful)
+            auto &uploadFile = pss->upload_info->m_file;
+            uploadFile.write(reinterpret_cast<const char *>(in), len);
+            pss->upload_info->m_bytesWritten += len;
+            if (!uploadFile.good())
             {
-                pss->cleanup();
-                return -1; // Abort
+                pss->cleanup(); // drops the temp file; the destination stays untouched
+                return -1;      // Abort
             }
         }
         else if (pss && pss->http_pending && pss->http_request)
@@ -871,17 +1132,37 @@ int WebSocketService::handleHttpCallback(struct lws *wsi, enum lws_callback_reas
 
     case LWS_CALLBACK_HTTP_BODY_COMPLETION:
     {
-        if (pss && pss->upload_stream)
+        if (pss && pss->upload_info)
         {
-            // Apply caller-supplied POSIX attributes after the file commits,
-            // mirroring the uWS and TCP-channel upload paths.
-            const auto uploadedFile = std::move(pss->upload_file_path);
-            const auto attrHeaders = std::move(pss->upload_attr_headers);
+            // Publish in one step (fsync, then rename/link): the destination never shows a partial file. The fd stays open
+            // across commit on POSIX, so caller-supplied POSIX attributes ride the committed inode, not the swappable name.
+            const auto commitResult = pss->upload_info->commit();
+            if (commitResult == FileUploadInfo::CommitResult::Committed)
+                Utility::applyFilePermission(pss->upload_info->m_filePath, pss->upload_info->m_requestHeaders,
+                                             pss->upload_info->fd());
+
+            int status = HTTP_STATUS_OK;
+            nlohmann::json body;
+            if (commitResult == FileUploadInfo::CommitResult::AlreadyExists)
+            {
+                // A concurrent upload won the non-overwrite race after the precheck.
+                status = HTTP_STATUS_CONFLICT;
+                body = Utility::text2json("file already exist");
+            }
+            else if (commitResult == FileUploadInfo::CommitResult::Failed)
+            {
+                status = HTTP_STATUS_INTERNAL_SERVER_ERROR;
+                body = Utility::text2json("failed to write the upload file");
+            }
+            else
+            {
+                body["status"] = "success";
+                body["file"] = fs::path(pss->upload_info->m_filePath).filename().string();
+                body["size"] = pss->upload_info->m_bytesWritten;
+            }
+            const int rc = returnHttpJsonMessage(wsi, status, body);
             pss->cleanup();
-            if (!uploadedFile.empty() && !attrHeaders.empty())
-                Utility::applyFilePermission(uploadedFile, attrHeaders);
-            lws_return_http_status(wsi, HTTP_STATUS_OK, "Upload OK");
-            return lws_http_transaction_completed(wsi);
+            return rc;
         }
 
         // Ensure request is still valid after potential error in HTTP_BODY
@@ -916,6 +1197,8 @@ int WebSocketService::handleHttpCallback(struct lws *wsi, enum lws_callback_reas
             return 0;
         if (pss->sse_request)
             return writeSseHttp(wsi, pss);
+        if (pss->download_stream)
+            return writeDownloadHttp(wsi, pss);
 
         if (!pss->http_pending)
             return 0;
@@ -1036,11 +1319,14 @@ int WebSocketService::handleHttpCallback(struct lws *wsi, enum lws_callback_reas
         // Nulling opaque_user_data makes the second callback a no-op.
         if (pss)
         {
+            // The peer is gone: answer the output-view long polls and sync runs parked on this connection instead of
+            // letting them wait out their timers. Fires with the id cached at bind (see HttpSessionData).
+            HttpRequestOutputView::onConnectionClosed(pss->connection_id);
+            HttpRequestAutoCleanup::onConnectionClosed(pss->connection_id);
             if (pss->sse_sink)
             {
-                // The peer is gone: close() fires the owner's onClosed hook, so
-                // an output follow unsubscribes and a parked stream task stops
-                // treating the caller as present.
+                // The peer is gone: close() fires the owner's onClosed hook, so an output follow unsubscribes
+                // and a parked stream task stops treating the caller as present.
                 try
                 {
                     pss->sse_sink->close();
@@ -1053,13 +1339,6 @@ int WebSocketService::handleHttpCallback(struct lws *wsi, enum lws_callback_reas
             delete pss;
         }
         return 0;
-    }
-
-    case LWS_CALLBACK_HTTP_FILE_COMPLETION:
-    {
-        // Good place to log download success
-        // lwsl_info("File download completed\n");
-        return lws_http_transaction_completed(wsi);
     }
 
     default:

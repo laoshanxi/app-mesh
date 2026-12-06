@@ -46,7 +46,7 @@ public class AppMeshClientWSSTest {
     public void testAppAndLabels() throws IOException {
         String name = "java-wss-bearer-test";
         try { client.deleteApp(name); } catch (Exception ignored) { }
-        JSONObject added = client.addApp(name, new JSONObject()
+        JSONObject added = client.registerApp(name, new JSONObject()
                 .put("name", name)
                 .put("command", "echo java-wss-bearer"));
         assertEquals(name, added.getString("name"));

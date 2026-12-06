@@ -16,6 +16,8 @@ async fn main() {
     // classic Unix tool; Rust ignores SIGPIPE by default and print! would panic.
     #[cfg(unix)]
     unsafe { libc::signal(libc::SIGPIPE, libc::SIG_DFL) };
+    // ring provider, deliberate (pure-Rust build chain): see the SDK's tls_config.
+    #[allow(deprecated)]
     rustls::crypto::ring::default_provider().install_default().ok();
     env_logger::init();
 

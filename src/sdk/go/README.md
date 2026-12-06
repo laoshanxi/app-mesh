@@ -54,10 +54,10 @@ func main() {
 
 ## Run synchronously
 
-`RunAppSync(app, maxTime, lifecycle)` returns `(exitCode, stdout, err)` and `RunAppSyncChecked` additionally reports whether the exit code came from the daemon. The daemon answers one page of at most 5 MiB per request; when the output fills the page the client reads the remaining pages of the run and removes it, so `stdout` is complete on every transport. `RunAppSyncWithContext` and `RunAppSyncCheckedContext` take a `context.Context` and `SyncRunOptions`:
+`RunApp(app, maxTime, lifecycle)` returns `(exitCode, stdout, err)` and `RunAppChecked` additionally reports whether the exit code came from the daemon. The daemon answers one page of at most 5 MiB per request; when the output fills the page the client reads the remaining pages of the run and removes it, so `stdout` is complete on every transport. `RunAppWithContext` and `RunAppCheckedContext` take a `context.Context` and `SyncRunOptions`:
 
 ```go
-exit, out, err := client.RunAppSyncWithContext(ctx, app, 3600, 3660,
+exit, out, err := client.RunAppWithContext(ctx, app, 3600, 3660,
     appmesh.SyncRunOptions{MaxOutputBytes: 64 * 1024 * 1024})
 ```
 

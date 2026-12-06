@@ -36,8 +36,6 @@
 
 namespace
 {
-	constexpr const char *STDOUT_BAK_POSTFIX = ".bak";
-
 	// Create a pipe for child stdout redirection. Returns {readEnd, writeEnd}
 	// or {INVALID, INVALID} on failure. Attempts to size the pipe buffer to 1 MB.
 	std::pair<ACE_HANDLE, ACE_HANDLE> createStdoutPipe()

@@ -114,7 +114,7 @@ class ProtocolTestMixin:
         config.attach_test_bearer(self.client)
         # Self-contained: run instances deregister after their process exits, so
         # leftover apps from earlier tests cannot be relied on.
-        self.client.add_app(App({"command": "sleep 1000", "name": "SDK_LIST_08"}))
+        self.client.register_app(App({"command": "sleep 1000", "name": "SDK_LIST_08"}))
         try:
             apps = self.client.list_apps()
             self.assertGreater(len(apps), 0)
@@ -132,7 +132,7 @@ class ProtocolTestMixin:
     def test_09_app_add_enable_disable_delete(self):
         """Full lifecycle: add -> disable -> enable -> delete."""
         config.attach_test_bearer(self.client)
-        app = self.client.add_app(App({"command": "sleep 1000", "name": "SDK_TEST"}))
+        app = self.client.register_app(App({"command": "sleep 1000", "name": "SDK_TEST"}))
         self.assertTrue(hasattr(app, "name"))
         self.assertIsNone(self.client.disable_app("SDK_TEST"))
         self.assertIsNone(self.client.enable_app("SDK_TEST"))
@@ -146,19 +146,19 @@ class ProtocolTestMixin:
         config.attach_test_bearer(self.client)
         metadata = {"subject": "subject", "message": "msg"}
         app_data = {"command": "whoami", "metadata": json.dumps(metadata)}
-        self.assertEqual(0, self.client.run_app_sync(app=App(app_data), max_time=5, lifecycle=6)[0])
+        self.assertEqual(0, self.client.run_app(app=App(app_data), max_time=5, lifecycle=6)[0])
 
     def test_11_app_run_timeout(self):
         """Long-running command killed by timeout exits non-zero."""
         config.attach_test_bearer(self.client)
-        exit_code = self.client.run_app_sync(App({"command": get_long_running_command(), "shell": True}), max_time=3)[0]
+        exit_code = self.client.run_app(App({"command": get_long_running_command(), "shell": True}), max_time=3)[0]
         self.assertIsNotNone(exit_code)
         self.assertNotEqual(0, exit_code)
 
     def test_12_app_run_async(self):
         """Async run with wait."""
         config.attach_test_bearer(self.client)
-        run = self.client.run_app_async(App({"command": get_long_running_command(), "shell": True}), max_time=4)
+        run = self.client.run_app_nowait(App({"command": get_long_running_command(), "shell": True}), max_time=4)
         run.wait()
 
     # -- Config / Metrics ---------------------------------------------------
@@ -220,7 +220,7 @@ class ProtocolTestMixin:
         # Warm-up: ensures lazy resources (sockets, log files) are already open.
         for i in range(3):
             name = f"SDK_FD_WARM_{i}"
-            self.client.add_app(App({"command": "true", "name": name, "shell": True}))
+            self.client.register_app(App({"command": "true", "name": name, "shell": True}))
             self.client.delete_app(name)
         time.sleep(2)
         baseline = sample_daemon_fd(self.client)
@@ -229,7 +229,7 @@ class ProtocolTestMixin:
         N = 20
         for i in range(N):
             name = f"SDK_FD_LOOP_{i}"
-            self.client.add_app(App({"command": "echo fd_test", "name": name, "shell": True}))
+            self.client.register_app(App({"command": "echo fd_test", "name": name, "shell": True}))
             self.client.delete_app(name)
         time.sleep(5)  # let exit finalization / ~AppProcess run for all of them
 
@@ -251,11 +251,11 @@ class ProtocolTestMixin:
             # Self-dependency is rejected at registration: it could never be satisfied.
             # All transports raise AppMeshRequestError for rejected requests.
             with self.assertRaises(AppMeshRequestError):
-                self.client.add_app(App({"command": "true", "name": app_name, "shell": True, "depends_on": [app_name]}))
+                self.client.register_app(App({"command": "true", "name": app_name, "shell": True, "depends_on": [app_name]}))
 
             # Dependency registered but disabled: the dependent must be held back.
-            self.client.add_app(App({"command": "sleep 120", "name": dep_name, "shell": True, "enabled": 0}))
-            self.client.add_app(App({"command": "sleep 120", "name": app_name, "shell": True, "depends_on": [dep_name]}))
+            self.client.register_app(App({"command": "sleep 120", "name": dep_name, "shell": True, "enabled": 0}))
+            self.client.register_app(App({"command": "sleep 120", "name": app_name, "shell": True, "depends_on": [dep_name]}))
             deadline = time.time() + 3
             while time.time() < deadline:
                 held = self.client.get_app(app_name)
@@ -288,8 +288,8 @@ class ProtocolTestMixin:
         dep_name = "SDK_DEP_19_DEP"
         app_name = "SDK_DEP_19"
         try:
-            self.client.add_app(App({"command": "sleep 120", "name": dep_name, "shell": True}))
-            self.client.add_app(App({"command": "sleep 120", "name": app_name, "shell": True, "depends_on": [dep_name]}))
+            self.client.register_app(App({"command": "sleep 120", "name": dep_name, "shell": True}))
+            self.client.register_app(App({"command": "sleep 120", "name": app_name, "shell": True, "depends_on": [dep_name]}))
             deadline = time.time() + 15
             while time.time() < deadline:
                 if self.client.get_app(app_name).pid is not None:
@@ -334,7 +334,7 @@ class AppOutputMixin:
         config.attach_test_bearer(self.client)
         app_name = "SDK_OUTPUT_30"
         try:
-            self.client.add_app(App({"command": "echo hello_output_test", "name": app_name, "shell": True}))
+            self.client.register_app(App({"command": "echo hello_output_test", "name": app_name, "shell": True}))
             time.sleep(2)
             result = self.client.get_app_output(app_name)
             self.assertIn("hello_output_test", result.output)
@@ -346,7 +346,7 @@ class AppOutputMixin:
         config.attach_test_bearer(self.client)
         app_name = "SDK_OUTPUT_31"
         try:
-            self.client.add_app(App({"command": "seq 1 20", "name": app_name, "shell": True}))
+            self.client.register_app(App({"command": "seq 1 20", "name": app_name, "shell": True}))
             time.sleep(2)
             r1 = self.client.get_app_output(app_name, max_size=32)
             self.assertIsNotNone(r1.output_position)
@@ -362,7 +362,7 @@ class AppOutputMixin:
         config.attach_test_bearer(self.client)
         app_name = "SDK_OUTPUT_32"
         try:
-            self.client.add_app(App({"command": "seq 1 1000", "name": app_name, "shell": True}))
+            self.client.register_app(App({"command": "seq 1 1000", "name": app_name, "shell": True}))
             time.sleep(2)
             small = self.client.get_app_output(app_name, max_size=64)
             large = self.client.get_app_output(app_name, max_size=8192)
@@ -371,9 +371,9 @@ class AppOutputMixin:
             self.client.delete_app(app_name)
 
     def test_33_app_output_exit_code(self):
-        """Synchronous run returns exit_code via run_app_sync."""
+        """Synchronous run returns exit_code via run_app."""
         config.attach_test_bearer(self.client)
-        exit_code, output = self.client.run_app_sync(App({"command": "echo done", "shell": True}), max_time=5)
+        exit_code, output = self.client.run_app(App({"command": "echo done", "shell": True}), max_time=5)
         self.assertIsNotNone(exit_code)
         self.assertEqual(exit_code, 0)
         self.assertIn("done", output)
@@ -383,7 +383,7 @@ class AppOutputMixin:
         config.attach_test_bearer(self.client)
         app_name = "SDK_OUTPUT_34"
         try:
-            self.client.add_app(App({"command": "sleep 1000", "name": app_name}))
+            self.client.register_app(App({"command": "sleep 1000", "name": app_name}))
             time.sleep(1)
             start = time.time()
             self.client.get_app_output(app_name, stdout_position=999999, timeout=2)
@@ -455,7 +455,7 @@ class TaskOperationMixin:
         config.attach_test_bearer(self.client)
         app_name = "SDK_TASK_51"
         try:
-            self.client.add_app(App({"command": "sleep 1000", "name": app_name}))
+            self.client.register_app(App({"command": "sleep 1000", "name": app_name}))
             time.sleep(1)
             result = self.client.cancel_task(app_name)
             self.assertFalse(result)
@@ -498,7 +498,7 @@ class StreamingMixin:
     def test_71_follow_output_replay_and_cursor(self):
         """follow_output streams a run live, then replays from a cursor."""
         config.attach_test_bearer(self.client)
-        run = self.client.run_app_async(App({"command": "echo -n 0123456789", "name": "SDK_STREAM_71"}),
+        run = self.client.run_app_nowait(App({"command": "echo -n 0123456789", "name": "SDK_STREAM_71"}),
                                         max_time=30, lifecycle=120)
         try:
             chunks, end = drain(self.client.follow_output("SDK_STREAM_71", process_uuid=run.process_uuid,
@@ -519,7 +519,7 @@ class StreamingMixin:
     def test_72_follow_output_exit_code(self):
         """A failed run ends the stream with its nonzero exit code."""
         config.attach_test_bearer(self.client)
-        run = self.client.run_app_async(App({"command": "exit 7", "shell": True, "name": "SDK_STREAM_72"}),
+        run = self.client.run_app_nowait(App({"command": "exit 7", "shell": True, "name": "SDK_STREAM_72"}),
                                         max_time=30, lifecycle=120)
         try:
             chunks, end = drain(self.client.follow_output("SDK_STREAM_72", process_uuid=run.process_uuid,
@@ -556,7 +556,7 @@ class StreamingMixin:
         config.attach_test_bearer(self.client)
         app_name = "SDK_STREAM_74"
         try:
-            self.client.add_app(App({"command": "sleep 1000", "name": app_name, "enabled": False}))
+            self.client.register_app(App({"command": "sleep 1000", "name": app_name, "enabled": False}))
             with self.assertRaises(AppMeshRequestError):
                 drain(self.client.run_task_stream(app_name, "print('never')", timeout=10))
         finally:
@@ -567,7 +567,7 @@ class StreamingMixin:
         config.attach_test_bearer(self.client)
         app_name = "SDK_STREAM_75"
         try:
-            self.client.add_app(App({"command": "cat", "name": app_name, "stdin": "pipe", "permission": 0}))
+            self.client.register_app(App({"command": "cat", "name": app_name, "stdin": "pipe", "permission": 0}))
             # The scheduler needs a moment to start the process; a send before
             # that answers 409, so retry briefly.
             for _ in range(20):
@@ -617,7 +617,7 @@ class FileTransferMixin:
             self.assertEqual(403, ctx.exception.status_code)
             self.assertEqual(
                 0,
-                self.client.run_app_sync(
+                self.client.run_app(
                     App({"name": "py-exec", "metadata": f"open(r'{paths['remote_tmp']}', 'w').write('download-test')"})
                 )[0],
             )
@@ -627,7 +627,7 @@ class FileTransferMixin:
         finally:
             if os.path.exists(local):
                 os.remove(local)
-            self.client.run_app_sync(
+            self.client.run_app(
                 App({"name": "py-exec",
                      "metadata": f"import os; [os.remove(r'{paths['remote_tmp']}') if os.path.exists(r'{paths['remote_tmp']}') else None]"})
             )
@@ -644,7 +644,7 @@ class FileTransferMixin:
                 f.write("roundtrip-payload")
             self.assertEqual(
                 0,
-                self.client.run_app_sync(
+                self.client.run_app(
                     App({"name": "py-exec",
                         "metadata": f"import os; [os.remove(r'{remote}') if os.path.exists(r'{remote}') else None]"})
                 )[0],
@@ -667,7 +667,7 @@ class FileTransferMixin:
         try:
             self.assertEqual(
                 0,
-                self.client.run_app_sync(
+                self.client.run_app(
                     App({"name": "py-exec",
                         "metadata": (f"import os; open(r'{remote}', 'w').write('readonly-payload');"
                                      f"os.chmod(r'{remote}', 0o444)")})
@@ -679,7 +679,7 @@ class FileTransferMixin:
         finally:
             if os.path.exists(local):
                 os.remove(local)
-            self.client.run_app_sync(
+            self.client.run_app(
                 App({"name": "py-exec",
                      "metadata": f"import os; [os.remove(r'{remote}') if os.path.exists(r'{remote}') else None]"})
             )
@@ -702,7 +702,7 @@ class SubscribeMixin:
         app_name = "SDK_SUB_60"
         sub_result = None
         try:
-            self.client.add_app(App({"command": "sleep 30", "name": app_name, "enabled": 0}))
+            self.client.register_app(App({"command": "sleep 30", "name": app_name, "enabled": 0}))
             received = []
             barrier = threading.Event()
 
@@ -742,7 +742,7 @@ class SubscribeMixin:
                 elif event.event_type == "EXIT":
                     got_exit.set()
 
-            registered = self.client.add_app(
+            registered = self.client.register_app(
                 App({"command": "sleep 30", "name": app_name, "enabled": 0}),
                 subscribe_events=["START", "EXIT"],
                 callback=on_event,
@@ -775,7 +775,7 @@ class SubscribeMixin:
                 received.append(event)
                 barrier.set()
 
-            self.client.add_app(App({
+            self.client.register_app(App({
                 "command": "python3 -c 'import time; [print(i, flush=True) or time.sleep(0.5) for i in range(10)]'",
                 "name": app_name, "shell": True,
             }))
@@ -805,7 +805,7 @@ class SubscribeMixin:
                 received.append(event)
                 barrier.set()
 
-            self.client.add_app(App({"command": "sleep 30", "name": app_name, "enabled": 0}))
+            self.client.register_app(App({"command": "sleep 30", "name": app_name, "enabled": 0}))
             sub_result = self.client.subscribe(app_name, ["START"], callback=on_event)
             self.client.enable_app(app_name)
             self.assertTrue(barrier.wait(timeout=10), "First event not received")
@@ -840,7 +840,7 @@ class SubscribeMixin:
         app_name = "SDK_SUB_64"
         sub_result = None
         try:
-            self.client.add_app(App({"command": "sleep 1000", "name": app_name}))
+            self.client.register_app(App({"command": "sleep 1000", "name": app_name}))
             sub_result = self.client.subscribe(app_name, ["START", "EXIT"])
             self.assertTrue(sub_result.subscription_id)
             self.assertEqual(sub_result.app_name, app_name)
@@ -875,7 +875,7 @@ class SubscribeMixin:
                 elif event.event_type == "EXIT":
                     got_exit.set()
 
-            self.client.add_app(App({"command": "sleep 30", "name": app_name, "enabled": 0}))
+            self.client.register_app(App({"command": "sleep 30", "name": app_name, "enabled": 0}))
             sub_result = self.client.subscribe(app_name, ["START", "EXIT"], callback=on_event)
             self.client.enable_app(app_name)
             self.assertTrue(got_start.wait(timeout=10), "START not received")
@@ -892,8 +892,8 @@ class SubscribeMixin:
                     pass
             self.client.delete_app(app_name)
 
-    def test_66_add_app_with_subscribe_events(self):
-        """Atomic add_app + subscribe_events, verify events fire.
+    def test_66_register_app_with_subscribe_events(self):
+        """Atomic register_app + subscribe_events, verify events fire.
 
         Conformance: S4 (partial) — see docs/source/interfaces/SDKContract.md.
         """
@@ -908,7 +908,7 @@ class SubscribeMixin:
                 received.append(event)
                 barrier.set()
 
-            app = self.client.add_app(
+            app = self.client.register_app(
                 App({"command": "echo sub_test_66", "name": app_name, "shell": True}),
                 subscribe_events=["START", "STDOUT", "EXIT"],
                 callback=on_event,
@@ -933,7 +933,7 @@ class SubscribeMixin:
                 received.append(event)
                 barrier.set()
 
-            self.client.add_app(App({"command": "sleep 1000", "name": app_name}))
+            self.client.register_app(App({"command": "sleep 1000", "name": app_name}))
             sub_result = self.client.subscribe(app_name, ["REMOVED"], callback=on_event)
             self.client.delete_app(app_name)
             self.assertTrue(barrier.wait(timeout=10), "REMOVED event not received")
@@ -963,7 +963,7 @@ class SubscribeMixin:
                 received.append(event)
                 barrier.set()
 
-            self.client.add_app(App({"command": "sleep 1000", "name": app_name}))
+            self.client.register_app(App({"command": "sleep 1000", "name": app_name}))
             sub_result = self.client.subscribe(app_name, ["STATUS"], callback=on_event)
             self.client.disable_app(app_name)
             self.assertTrue(barrier.wait(timeout=10), "STATUS event not received")
@@ -976,15 +976,15 @@ class SubscribeMixin:
                     pass
             self.client.delete_app(app_name)
 
-    def test_69_wait_for_async_run_streaming(self):
-        """On TCP/WSS, wait_for_async_run is overridden to use subscribe-based streaming.
+    def test_69_wait_for_run_streaming(self):
+        """On TCP/WSS, wait_for_run is overridden to use subscribe-based streaming.
 
         Captures stdout to assert the subscribe/dispatch path actually delivered the
         process output (not just that the run exited with 0).
         """
         config.attach_test_bearer(self.client)
         self._ensure_subscribe_permission()
-        run = self.client.run_app_async(
+        run = self.client.run_app_nowait(
             App({"command": "echo streaming-ok && exit 0", "shell": True}),
             max_time=5,
         )
@@ -1026,8 +1026,8 @@ class SubscribeWildcardMixin:
                     got_both.set()
 
             sub_result = self.client.subscribe("*", ["START"], callback=on_event)
-            self.client.add_app(App({"command": "sleep 30", "name": app1}))
-            self.client.add_app(App({"command": "sleep 30", "name": app2}))
+            self.client.register_app(App({"command": "sleep 30", "name": app1}))
+            self.client.register_app(App({"command": "sleep 30", "name": app2}))
             self.assertTrue(got_both.wait(timeout=10), "Events from both apps not received")
         finally:
             if sub_result:
@@ -1053,7 +1053,7 @@ class SubscribeWildcardMixin:
                 barrier.set()
 
             sub_result = self.client.subscribe("*", ["START"], callback=on_event)
-            self.client.add_app(App({"command": "sleep 30", "name": app_name}))
+            self.client.register_app(App({"command": "sleep 30", "name": app_name}))
             self.assertTrue(barrier.wait(timeout=10))
             count = len(received)
 
@@ -1061,7 +1061,7 @@ class SubscribeWildcardMixin:
             sub_result = None
 
             self.client.delete_app(app_name)
-            self.client.add_app(App({"command": "sleep 30", "name": app_name}))
+            self.client.register_app(App({"command": "sleep 30", "name": app_name}))
             time.sleep(3)
             self.assertEqual(len(received), count, "Events after wildcard unsubscribe")
         finally:
@@ -1092,7 +1092,7 @@ class SubscribeWildcardMixin:
                 exit_events.append(event)
                 got_exit.set()
 
-            self.client.add_app(App({"command": "sleep 30", "name": app_name, "enabled": 0}))
+            self.client.register_app(App({"command": "sleep 30", "name": app_name, "enabled": 0}))
             sub1 = self.client.subscribe(app_name, ["START"], callback=on_start)
             sub2 = self.client.subscribe(app_name, ["EXIT"], callback=on_exit)
             self.client.enable_app(app_name)
@@ -1131,7 +1131,7 @@ class SubscribeWildcardMixin:
                 if len(received) >= 3:
                     got_enough.set()
 
-            self.client.add_app(App({"command": "sleep 30", "name": app_name, "enabled": 0}))
+            self.client.register_app(App({"command": "sleep 30", "name": app_name, "enabled": 0}))
             sub_result = self.client.subscribe(app_name, ["START", "STATUS", "EXIT"], callback=on_event)
 
             self.client.enable_app(app_name)
@@ -1172,7 +1172,7 @@ class StressTestMixin:
         config.attach_test_bearer(self.client)
         app_name = "SDK_STRESS_80"
         for _ in range(20):
-            self.client.add_app(App({"command": "sleep 1", "name": app_name}))
+            self.client.register_app(App({"command": "sleep 1", "name": app_name}))
             self.assertTrue(self.client.delete_app(app_name))
         self.assertFalse(self.client.delete_app(app_name))
 
@@ -1181,7 +1181,7 @@ class StressTestMixin:
         config.attach_test_bearer(self.client)
         app_name = "SDK_STRESS_81"
         try:
-            self.client.add_app(App({"command": "sleep 1000", "name": app_name}))
+            self.client.register_app(App({"command": "sleep 1000", "name": app_name}))
             for _ in range(20):
                 self.client.disable_app(app_name)
                 self.client.enable_app(app_name)
@@ -1229,7 +1229,7 @@ class StressTestMixin:
                 c = self._create_client()
                 config.attach_test_bearer(c)
                 name = f"SDK_STRESS_83_{idx}"
-                c.add_app(App({"command": "sleep 1", "name": name}))
+                c.register_app(App({"command": "sleep 1", "name": name}))
                 barrier.wait()
                 c.delete_app(name)
             except Exception as e:
@@ -1245,10 +1245,10 @@ class StressTestMixin:
             self.client.delete_app(f"SDK_STRESS_83_{i}")
 
     def test_84_stress_rapid_run_sync(self):
-        """10x run_app_sync with trivial command, verify all exit_code=0."""
+        """10x run_app with trivial command, verify all exit_code=0."""
         config.attach_test_bearer(self.client)
         for _ in range(10):
-            exit_code, _ = self.client.run_app_sync(App({"command": "echo ok", "shell": True}), max_time=5)
+            exit_code, _ = self.client.run_app(App({"command": "echo ok", "shell": True}), max_time=5)
             self.assertEqual(0, exit_code)
 
     def test_85_stress_rapid_bearer_attach_clear(self):
@@ -1290,9 +1290,9 @@ class StressTestMixin:
                 config.attach_test_bearer(c)
                 # All workers start the lifecycle storm together
                 barrier.wait()
-                c.add_app(App({"command": "sleep 30", "name": name, "enabled": 0}))
+                c.register_app(App({"command": "sleep 30", "name": name, "enabled": 0}))
                 c.enable_app(name)
-                exit_code, _ = c.run_app_sync(App({"command": "echo ok", "shell": True}), max_time=5)
+                exit_code, _ = c.run_app(App({"command": "echo ok", "shell": True}), max_time=5)
                 if exit_code != 0:
                     errors.append(f"[{idx}] run_sync exit={exit_code}")
                 c.disable_app(name)
@@ -1334,7 +1334,7 @@ class StressTestMixin:
         # Warm-up to settle lazy resources before baseline.
         for i in range(3):
             n = f"SDK_FD_STRESS_WARM_{i}"
-            self.client.add_app(App({"command": "true", "name": n, "shell": True}))
+            self.client.register_app(App({"command": "true", "name": n, "shell": True}))
             self.client.delete_app(n)
         time.sleep(2)
         baseline = sample_daemon_fd(self.client)
@@ -1365,7 +1365,7 @@ class StressTestMixin:
                 config.attach_test_bearer(c)
                 for j in range(CYCLES_PER_WORKER):
                     name = f"SDK_FD_STRESS_{idx}_{j}"
-                    c.add_app(App({"command": "echo fd_stress", "name": name, "shell": True}))
+                    c.register_app(App({"command": "echo fd_stress", "name": name, "shell": True}))
                     delete_with_retry(c, name)
             except Exception as e:
                 errors.append(f"[{idx}] {type(e).__name__}: {e}")
@@ -1415,7 +1415,7 @@ class SubscribeStressMixin:
 
             sub_result = self.client.subscribe("*", ["START", "REMOVED"], callback=on_event)
             for name in app_names:
-                self.client.add_app(App({"command": "sleep 1", "name": name}))
+                self.client.register_app(App({"command": "sleep 1", "name": name}))
                 self.client.delete_app(name)
             self.assertTrue(got_event.wait(timeout=10), "No events during rapid add/delete")
         finally:
@@ -1444,7 +1444,7 @@ class SubscribeStressMixin:
                 received.append(event)
                 got_event.set()
 
-            self.client.add_app(App({"command": "sleep 1000", "name": app_name}))
+            self.client.register_app(App({"command": "sleep 1000", "name": app_name}))
             sub_result = self.client.subscribe(app_name, ["STATUS"], callback=on_event)
             for _ in range(5):
                 self.client.disable_app(app_name)
@@ -1469,7 +1469,7 @@ class SubscribeStressMixin:
             received_per_app = {name: [] for name in app_names}
 
             for idx, name in enumerate(app_names):
-                self.client.add_app(App({"command": "sleep 30", "name": name, "enabled": 0}))
+                self.client.register_app(App({"command": "sleep 30", "name": name, "enabled": 0}))
 
                 def make_cb(app_n, bar):
                     def cb(event):
@@ -1514,13 +1514,13 @@ class SubscribeStressMixin:
                 received.append(event)
                 barrier.set()
 
-            self.client.add_app(App({"command": "sleep 30", "name": app_name}))
+            self.client.register_app(App({"command": "sleep 30", "name": app_name}))
             sub_result = self.client.subscribe("*", ["START", "REMOVED"], callback=on_event)
             self.client.delete_app(app_name)
             time.sleep(2)
 
             barrier.clear()
-            self.client.add_app(App({"command": "sleep 30", "name": app_name}))
+            self.client.register_app(App({"command": "sleep 30", "name": app_name}))
             barrier.wait(timeout=10)
 
             event_types = [e.event_type for e in received]
@@ -1555,7 +1555,7 @@ class SubscribeStressMixin:
                 done.set()  # the assertion is >0; wake on the first event
 
             # Subscribe atomically with registration (before the process spawns).
-            result = self.client.add_app(
+            result = self.client.register_app(
                 App({"command": "for i in $(seq 1 100); do echo line $i; sleep 0.03; done",
                      "name": app_name, "shell": True}),
                 subscribe_events=["STDOUT"], callback=on_event)

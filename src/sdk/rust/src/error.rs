@@ -34,13 +34,13 @@ pub enum AppMeshError {
     Transport(TransportError),
     /// This server process has been superseded by a newer instance (daemon returned HTTP 412)
     ProcessSuperseded(String),
-    /// App was removed before an EXIT event was observed (wait_for_async_run)
+    /// App was removed before an EXIT event was observed (wait_for_run)
     AppRemoved,
-    /// Transport disconnected before an EXIT event was observed (wait_for_async_run)
+    /// Transport disconnected before an EXIT event was observed (wait_for_run)
     TransportDisconnected,
     /// Operation cancelled by the caller (e.g. AppMeshWorker::stop)
     Cancelled,
-    /// Sync-run output grew past `max_output_bytes` (`run_app_sync_with_max_output`).
+    /// Sync-run output grew past `max_output_bytes` (`run_app_with_max_output`).
     /// The run instance is kept, so the remaining output stays readable until the daemon
     /// purges it `retention_seconds` after the run.
     OutputLimitExceeded { max_output_bytes: u64, app_name: String, retention_seconds: u64 },

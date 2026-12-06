@@ -111,7 +111,7 @@ async fn sdk_09_app_lifecycle() {
     let c = authed().await;
     let _ = c.delete_app("RUST_LIFE").await;
     let app = Application::builder("RUST_LIFE").command("sleep 1000").build();
-    let added = c.add_app(&app, None).await.unwrap();
+    let added = c.register_app(&app, None).await.unwrap();
     assert_eq!(added.name.as_deref(), Some("RUST_LIFE"));
     c.disable_app("RUST_LIFE").await.unwrap();
     c.enable_app("RUST_LIFE").await.unwrap();
@@ -136,7 +136,7 @@ async fn sdk_09b_get_nonexistent_app() {
 async fn sdk_10_run_sync() {
     let c = authed().await;
     let app = Application::builder("_sync_").command("echo sync_ok").shell(true).build();
-    let (code, output) = c.run_app_sync(&app, 5, 10).await.unwrap();
+    let (code, output) = c.run_app(&app, 5, 10).await.unwrap();
     assert_eq!(code, Some(0));
     assert!(output.contains("sync_ok"));
 }
@@ -146,7 +146,7 @@ async fn sdk_10_run_sync() {
 async fn sdk_11_run_exit_code() {
     let c = authed().await;
     let app = Application::builder("_exit_").command("exit 42").shell(true).build();
-    let (code, _) = c.run_app_sync(&app, 5, 10).await.unwrap();
+    let (code, _) = c.run_app(&app, 5, 10).await.unwrap();
     assert_eq!(code, Some(42));
 }
 
@@ -155,7 +155,7 @@ async fn sdk_11_run_exit_code() {
 async fn sdk_11b_run_timeout() {
     let c = authed().await;
     let app = Application::builder("_timeout_").command("sleep 60").shell(true).build();
-    let (code, _) = c.run_app_sync(&app, 2, 5).await.unwrap();
+    let (code, _) = c.run_app(&app, 2, 5).await.unwrap();
     // timeout → non-zero exit
     assert_ne!(code, Some(0));
 }
@@ -165,7 +165,7 @@ async fn sdk_11b_run_timeout() {
 async fn sdk_12_run_async() {
     let c = authed().await;
     let app = Application::builder("_async_").command("echo async_ok").shell(true).build();
-    let run = c.run_app_async(&app, 10, 30).await.unwrap();
+    let run = c.run_app_nowait(&app, 10, 30).await.unwrap();
     let code = run.wait(None, 10).await.unwrap();
     assert!(code.is_some());
 }
@@ -207,17 +207,17 @@ async fn sdk_20_file_download() {
         .command("rm -f /opt/appmesh/work/share/rust_dl.txt")
         .shell(true)
         .build();
-    let _ = c.run_app_sync(&clean, 5, 10).await;
+    let _ = c.run_app(&clean, 5, 10).await;
     let seed = Application::builder("_rt_dl_seed_")
         .command("echo rust_file_download > /opt/appmesh/work/share/rust_dl.txt")
         .shell(true)
         .build();
-    c.run_app_sync(&seed, 5, 10).await.unwrap();
+    c.run_app(&seed, 5, 10).await.unwrap();
     c.download_file("/opt/appmesh/work/share/rust_dl.txt", tmp.path().to_str().unwrap(), false)
         .await
         .unwrap();
     assert!(std::fs::metadata(tmp.path()).unwrap().len() > 0);
-    let _ = c.run_app_sync(&clean, 5, 10).await;
+    let _ = c.run_app(&clean, 5, 10).await;
 }
 
 #[tokio::test]
@@ -233,7 +233,7 @@ async fn sdk_21_file_roundtrip() {
         .command("rm -f /opt/appmesh/work/share/rust_rt.txt")
         .shell(true)
         .build();
-    let _ = c.run_app_sync(&rm, 5, 10).await;
+    let _ = c.run_app(&rm, 5, 10).await;
     c.upload_file(src.to_str().unwrap(), "/opt/appmesh/work/share/rust_rt.txt", false)
         .await
         .unwrap();
@@ -261,7 +261,7 @@ async fn sdk_30_app_output() {
     let c = authed().await;
     let _ = c.delete_app("RUST_OUT").await;
     let app = Application::builder("RUST_OUT").command("echo hello_output").shell(true).build();
-    c.add_app(&app, None).await.unwrap();
+    c.register_app(&app, None).await.unwrap();
     tokio::time::sleep(std::time::Duration::from_secs(2)).await;
     let out = c.get_app_output("RUST_OUT", 0, 0, 0, None, None).await.unwrap();
     assert!(out.output.contains("hello_output"));
@@ -274,7 +274,7 @@ async fn sdk_31_app_output_incremental() {
     let c = authed().await;
     let _ = c.delete_app("RUST_INCR").await;
     let app = Application::builder("RUST_INCR").command("seq 1 20").shell(true).build();
-    c.add_app(&app, None).await.unwrap();
+    c.register_app(&app, None).await.unwrap();
     tokio::time::sleep(std::time::Duration::from_secs(2)).await;
     let r1 = c.get_app_output("RUST_INCR", 0, 0, 32, None, None).await.unwrap();
     let pos = r1.output_position.expect("first output read carries a position");
@@ -298,7 +298,7 @@ async fn sdk_40_subscribe_stdout() {
     // only after the subscription is active, or no STDOUT event can ever arrive.
     let mut app = Application::builder("RUST_SUB").command("echo sub_test").shell(true).build();
     app.enabled = Some(false);
-    c.add_app(&app, None).await.unwrap();
+    c.register_app(&app, None).await.unwrap();
 
     let (tx, rx) = tokio::sync::oneshot::channel();
     let tx = std::sync::Arc::new(std::sync::Mutex::new(Some(tx)));
@@ -325,7 +325,7 @@ async fn sdk_41_subscribe_unsubscribe() {
     let c = authed().await;
     let _ = c.delete_app("RUST_UNSUB").await;
     let app = Application::builder("RUST_UNSUB").command("sleep 60").build();
-    c.add_app(&app, None).await.unwrap();
+    c.register_app(&app, None).await.unwrap();
     let sub = c.subscribe("RUST_UNSUB", Some(&["EXIT"]), None).await.unwrap();
     assert!(c.unsubscribe(&sub.subscription_id).await.unwrap());
     c.delete_app("RUST_UNSUB").await.ok();
@@ -540,9 +540,9 @@ async fn sdk_12b_run_async_short_cmd() {
 async fn sdk_12c_run_async_captures_output() {
     let c = authed().await;
     let app = Application::builder("_test_output_").command("echo captured_text_xyz").shell(true).build();
-    // Use run_app_async + wait_for_async_run to test subscribe output delivery
-    let run = c.run_app_async(&app, 5, 30).await.unwrap();
-    let code = c.wait_for_async_run(&run, appmesh::print_output_handler(), 5).await.unwrap();
+    // Use run_app_nowait + wait_for_run to test subscribe output delivery
+    let run = c.run_app_nowait(&app, 5, 30).await.unwrap();
+    let code = c.wait_for_run(&run, appmesh::print_output_handler(), 5).await.unwrap();
     assert_eq!(code, Some(0));
 }
 
@@ -610,9 +610,9 @@ async fn sdk_96_run_and_wait_exit_code() {
 async fn sdk_97_subscribe_receives_exit() {
     let c = authed().await;
     let app = Application::builder("_sub_exit_").command("true").shell(true).build();
-    let run = c.run_app_async(&app, 5, 30).await.unwrap();
+    let run = c.run_app_nowait(&app, 5, 30).await.unwrap();
     let start = std::time::Instant::now();
-    let code = c.wait_for_async_run(&run, None, 5).await.unwrap();
+    let code = c.wait_for_run(&run, None, 5).await.unwrap();
     let elapsed = start.elapsed();
     assert_eq!(code, Some(0));
     assert!(elapsed.as_secs() < 3, "subscribe should catch EXIT fast, took {}s", elapsed.as_secs());

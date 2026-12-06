@@ -174,7 +174,7 @@ func TestMessageDemuxerDisconnectBroadcast(t *testing.T) {
 }
 
 // A dropped message must be logged, not silently discarded: a malformed event
-// frame otherwise makes WaitForAsyncRun hang until timeout with no diagnostics.
+// frame otherwise makes WaitForRun hang until timeout with no diagnostics.
 func TestMessageDemuxerLogsDroppedMalformedMessages(t *testing.T) {
 	logs := make(chan string, 4)
 	SetLogger(func(format string, args ...any) { logs <- fmt.Sprintf(format, args...) })
@@ -214,7 +214,7 @@ func TestMessageDemuxerLogsDroppedMalformedMessages(t *testing.T) {
 	expectLog("dispatchEvent:")
 }
 
-// fakeWaitRequester scripts the request/response half of WaitForAsyncRun while
+// fakeWaitRequester scripts the request/response half of WaitForRun while
 // a real MessageDemuxer (fed through msgCh) delivers server-push events.
 type fakeWaitRequester struct {
 	demuxer *MessageDemuxer
@@ -289,24 +289,24 @@ func pushEvent(t *testing.T, msgCh chan []byte, subID string, eventType string, 
 // Conformance: S6 — a negative exit code (signal kill, e.g. -2 = SIGINT) is
 // returned as the exit code, never conflated with an error sentinel; see
 // docs/source/SDKContract.md.
-func TestWaitForAsyncRunNegativeExitCode(t *testing.T) {
+func TestWaitForRunNegativeExitCode(t *testing.T) {
 	client, msgCh := newWaitHarness()
 
 	// The pre-registration buffer makes this safe even if the event is read
-	// before WaitForAsyncRun registers its callback.
+	// before WaitForRun registers its callback.
 	pushEvent(t, msgCh, "sub-wait", "EXIT", `{"exit_code":-2}`)
 
-	code, err := client.WaitForAsyncRun(context.Background(), &AppRun{AppName: "waitapp", ProcUid: "proc-1"}, nil,
+	code, err := client.WaitForRun(context.Background(), &AppRun{AppName: "waitapp", ProcUid: "proc-1"}, nil,
 		5*time.Second)
 	require.NoError(t, err)
 	require.NotNil(t, code)
 	assert.Equal(t, -2, *code)
 }
 
-// Conformance: S2 — transport disconnect mid-WaitForAsyncRun unblocks the wait
+// Conformance: S2 — transport disconnect mid-WaitForRun unblocks the wait
 // promptly with ErrTransportDisconnected instead of hanging; see
 // docs/source/SDKContract.md.
-func TestWaitForAsyncRunDisconnectUnblocks(t *testing.T) {
+func TestWaitForRunDisconnectUnblocks(t *testing.T) {
 	client, msgCh := newWaitHarness()
 
 	go func() {
@@ -316,7 +316,7 @@ func TestWaitForAsyncRunDisconnectUnblocks(t *testing.T) {
 	}()
 
 	start := time.Now()
-	code, err := client.WaitForAsyncRun(context.Background(), &AppRun{AppName: "waitapp", ProcUid: "proc-1"}, nil,
+	code, err := client.WaitForRun(context.Background(), &AppRun{AppName: "waitapp", ProcUid: "proc-1"}, nil,
 		30*time.Second)
 	require.ErrorIs(t, err, ErrTransportDisconnected)
 	assert.Nil(t, code)
@@ -341,7 +341,7 @@ func TestSubscribeOptionPath(t *testing.T) {
 func TestEventRequestsEnableDemuxerBeforeSend(t *testing.T) {
 	addRequester := &fakeWaitRequester{}
 	addClient := &AppMeshClient{req: addRequester}
-	added, err := addClient.AddApp(Application{Name: "atomic-app"}, "START", "EXIT")
+	added, err := addClient.RegisterApp(Application{Name: "atomic-app"}, "START", "EXIT")
 	require.NoError(t, err)
 	require.NotNil(t, added)
 	assert.Equal(t, []string{"demuxer", "request"}, addRequester.actions)
@@ -365,7 +365,7 @@ func TestSubscribeRequiresEventCapableTransport(t *testing.T) {
 	err = client.Unsubscribe("sub-1")
 	require.ErrorIs(t, err, ErrSubscriptionNotSupported)
 
-	_, err = client.AddApp(Application{Name: "app1"}, "START")
+	_, err = client.RegisterApp(Application{Name: "app1"}, "START")
 	require.ErrorIs(t, err, ErrSubscriptionNotSupported)
 
 	err = client.RegisterEventCallback("sub-1", func(AppEvent) {})
@@ -373,8 +373,8 @@ func TestSubscribeRequiresEventCapableTransport(t *testing.T) {
 
 	assert.Empty(t, fake.sent, "no request may be sent when the transport cannot deliver events")
 
-	// AddApp without subscribe events stays transport-agnostic.
-	_, err = client.AddApp(Application{Name: "app1"})
+	// RegisterApp without subscribe events stays transport-agnostic.
+	_, err = client.RegisterApp(Application{Name: "app1"})
 	require.NoError(t, err)
 	assert.Len(t, fake.sent, 1)
 }
@@ -385,11 +385,11 @@ func TestRegisterEventCallbackValidatesArgs(t *testing.T) {
 	require.Error(t, client.RegisterEventCallback("sub-1", nil))
 }
 
-// Conformance: S4 — atomic AddApp(subscribe_events) on a fast app: events pushed
+// Conformance: S4 — atomic RegisterApp(subscribe_events) on a fast app: events pushed
 // before the callback is attached via RegisterEventCallback are buffered per
 // subID and flushed in arrival order on registration, ahead of later live
 // events; none are lost. See docs/source/SDKContract.md.
-func TestAddAppCallbackFlushesBufferedEvents(t *testing.T) {
+func TestRegisterAppCallbackFlushesBufferedEvents(t *testing.T) {
 	client, msgCh := newWaitHarness()
 	demux := client.req.(subscribableRequester).getDemuxer()
 
@@ -406,7 +406,7 @@ func TestAddAppCallbackFlushesBufferedEvents(t *testing.T) {
 	}
 	demux.dispatchEvent(resp)
 
-	added, err := client.AddApp(Application{Name: "atomic-app"}, "START", "EXIT")
+	added, err := client.RegisterApp(Application{Name: "atomic-app"}, "START", "EXIT")
 	require.NoError(t, err)
 	require.Equal(t, "sub-add", added.SubscriptionID)
 

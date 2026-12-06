@@ -102,7 +102,7 @@ class AppMeshWorker {
    * @param {AppMeshClient} [options.client] - Optional pre-built `AppMeshClient` instance to reuse.
    *   When supplied, `baseURL` and `sslConfig` are ignored and the worker shares the caller's
    *   client (and therefore its caller-owned bearer). Use this when a single process needs both
-   *   client (outbound calls like `AddApp`) and worker (`fetchTask`/`sendTaskResult`) roles.
+   *   client (outbound calls like `RegisterApp`) and worker (`fetchTask`/`sendTaskResult`) roles.
    *
    * @example
    * import fs from 'fs';

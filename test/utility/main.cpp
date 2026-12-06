@@ -130,16 +130,15 @@ TEST_CASE("Utility Test", "[Utility]")
 
 	SECTION("string split function test")
 	{
-		std::string env = "APPMESH_Consul_Url=https://127.0.0.1";
+		std::string env = "APPMESH_REST_CsrfAllowedOrigins=https://127.0.0.1";
 		auto pos = env.find('=');
 		if (Utility::startWith(env, ENV_APPMESH_PREFIX) && (pos != std::string::npos))
 		{
 			LOG_INF << "pos:" << pos;
 			auto envKey = env.substr(0, pos);
-			REQUIRE(envKey == "APPMESH_Consul_Url");
+			REQUIRE(envKey == "APPMESH_REST_CsrfAllowedOrigins");
 			auto envVal = env.substr(pos + 1);
 			REQUIRE(envVal == "https://127.0.0.1");
-			auto keys = Utility::splitString(envKey, "_");
 		}
 		LOG_INF << "stdStringTrim:" << Utility::stdStringTrim(env, "APP");
 		LOG_INF << "stdStringTrim:" << Utility::stdStringTrim(env, "0.1");

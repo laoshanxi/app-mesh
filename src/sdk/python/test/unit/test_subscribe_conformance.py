@@ -17,13 +17,13 @@ class TestSubscribeConformance(TestCase):
     """SDKContract conformance scenarios (docs/source/interfaces/SDKContract.md) — no daemon needed."""
 
     class _FakeWaitClient:
-        """Stubs the REST half of wait_for_async_run; the event injected via
+        """Stubs the REST half of wait_for_run; the event injected via
         ``inject_event`` is fired from the backfill call, after subscribe has
         registered the callback (mirrors an event arriving mid-wait)."""
 
         from appmesh.transport_mixin import TransportClientMixin
 
-        wait_for_async_run = TransportClientMixin.wait_for_async_run
+        wait_for_run = TransportClientMixin.wait_for_run
 
         def __init__(self, inject_event=None):
             self.inject_event = inject_event
@@ -63,12 +63,12 @@ class TestSubscribeConformance(TestCase):
 
         client = self._FakeWaitClient(inject_event=AppEvent(subscription_id="sub-1", event_type="EXIT",
             data={"exit_code": -2}))
-        code = client.wait_for_async_run(self._fake_run(), timeout=5)
+        code = client.wait_for_run(self._fake_run(), timeout=5)
         self.assertEqual(-2, code)
         self.assertTrue(client.deleted, "run app must be deleted after a real observed exit")
 
     def test_s2_disconnect_unblocks_wait(self):
-        """Conformance: S2 — transport disconnect mid-wait_for_async_run raises
+        """Conformance: S2 — transport disconnect mid-wait_for_run raises
         AppMeshConnectionError promptly instead of hanging, and skips cleanup
         requests on the dead transport."""
         from appmesh.exceptions import AppMeshConnectionError
@@ -76,7 +76,7 @@ class TestSubscribeConformance(TestCase):
 
         client = self._FakeWaitClient(inject_event=AppEvent(subscription_id="sub-1", event_type=EVENT_TYPE_DISCONNECTED))
         with self.assertRaises(AppMeshConnectionError):
-            client.wait_for_async_run(self._fake_run(), timeout=30)
+            client.wait_for_run(self._fake_run(), timeout=30)
         self.assertFalse(client.unsubscribed, "must not send unsubscribe on a dead transport")
         self.assertFalse(client.deleted, "must not delete the run app after a disconnect")
 
@@ -122,7 +122,7 @@ class TestSubscribeConformance(TestCase):
             demuxer.stop()
 
     def test_atomic_add_starts_demuxer_before_request(self):
-        """The reader must own the connection before atomic add_app can emit START."""
+        """The reader must own the connection before atomic register_app can emit START."""
         from types import SimpleNamespace
 
         from appmesh.transport_mixin import TransportClientMixin
@@ -134,7 +134,7 @@ class TestSubscribeConformance(TestCase):
                 actions.append(("callback", sub_id, callback))
 
         class FakeBase:
-            def add_app(self, app, subscribe_events=None):
+            def register_app(self, app, subscribe_events=None):
                 actions.append(("request", tuple(subscribe_events or ())))
                 return SimpleNamespace(subscription_id="sub-atomic")
 
@@ -147,7 +147,7 @@ class TestSubscribeConformance(TestCase):
                 self._demuxer = FakeDemuxer()
 
         callback = lambda event: None
-        result = FakeClient().add_app(object(), subscribe_events=["START", "EXIT"], callback=callback)
+        result = FakeClient().register_app(object(), subscribe_events=["START", "EXIT"], callback=callback)
 
         self.assertEqual("sub-atomic", result.subscription_id)
         self.assertEqual(["demuxer", "request", "callback"], [action[0] for action in actions])

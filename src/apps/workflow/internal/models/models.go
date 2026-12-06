@@ -91,8 +91,8 @@ type TriggerAppEvent struct {
 	Condition string   `yaml:"condition,omitempty"`
 }
 
-// ScheduleTrigger is parsed but NOT dispatched by the engine.
-// Cron scheduling should be done externally via App Mesh cron apps (see ADR 0004).
+// ScheduleTrigger is dispatched by the engine's ScheduleDispatcher (revised
+// ADR 0004): each entry fires when its cron expression is due.
 type ScheduleTrigger struct {
 	Cron string `yaml:"cron"`
 }
