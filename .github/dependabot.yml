@@ -35,12 +35,37 @@ updates:
     schedule:
       interval: weekly
 
+  # Web GUI base images; the node builder stays on an LTS major on purpose
+  - package-ecosystem: docker
+    directory: /ui
+    schedule:
+      interval: weekly
+    ignore:
+      - dependency-name: node
+        update-types: ["version-update:semver-major"]
+
   - package-ecosystem: npm
     directory: /src/sdk/javascript
     schedule:
       interval: weekly
     ignore:
       - dependency-name: uuid
+
+  # Web GUI npm dependencies; majors are migrations (vite, vue-router, eslint
+  # flat config, G2 5), not bumps. vue-json-viewer "latest" is the Vue 2 line.
+  - package-ecosystem: npm
+    directory: /ui
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5
+    groups:
+      npm-minor-patch:
+        patterns: ["*"]
+        update-types: ["minor", "patch"]
+    ignore:
+      - dependency-name: vue-json-viewer
+      - dependency-name: "*"
+        update-types: ["version-update:semver-major"]
 
   - package-ecosystem: maven
     directory: /src/sdk/java

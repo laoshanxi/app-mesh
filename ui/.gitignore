@@ -1,0 +1,24 @@
+.DS_Store
+node_modules/
+dist/
+# JS SDK staged from ../app-mesh by `make sdk` (local reference until published)
+third_party/
+release/
+dockerbuild/
+_cacache/
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+tests/**/coverage/
+.vite/
+
+# Editor directories and files
+.idea
+.vscode
+*.suo
+*.ntvs*
+*.njsproj
+*.sln
+
+# local clone of the laoshanxi/picture image repo (screenshots)
+/picture/

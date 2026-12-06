@@ -136,7 +136,7 @@ Agents are just managed Apps: the same RBAC, scheduling, encrypted secrets, heal
 | --------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | CLI       | [`appm` command reference](https://app-mesh.readthedocs.io/en/latest/interfaces/CLI.html)                                                                                           |
 | REST      | [REST APIs](https://app-mesh.readthedocs.io/en/latest/interfaces/RESTAPI.html) · [OpenAPI spec](https://petstore.swagger.io/?url=https://raw.githubusercontent.com/laoshanxi/app-mesh/main/src/daemon/rest/openapi.yaml) |
-| Web GUI   | [app-mesh-ui](https://github.com/laoshanxi/app-mesh-ui)                                                                                                                            |
+| Web GUI   | [`ui/` in this repository](ui)                                                                                                                            |
 | SDKs      | [Python](https://app-mesh.readthedocs.io/en/latest/interfaces/api/appmesh.html#module-appmesh.client_http) · [Golang](src/sdk/go/README.md) · [Rust](src/sdk/rust) · [Java](src/sdk/java/README.md) · [JavaScript](https://www.npmjs.com/package/appmesh) |
 
 ## 🆚 Comparison
@@ -184,7 +184,7 @@ Questions and discussions are welcome on [Gitter](https://gitter.im/app-mesh/com
 [release.badge]: https://img.shields.io/github/v/release/laoshanxi/app-mesh?label=Github%20package
 [docker.url]: https://hub.docker.com/repository/docker/laoshanxi/appmesh
 [docker.badge]: https://img.shields.io/docker/pulls/laoshanxi/appmesh.svg
-[cockpit.url]: https://github.com/laoshanxi/app-mesh-ui
+[cockpit.url]: https://github.com/laoshanxi/app-mesh/tree/main/ui
 [cockpit.badge]: https://img.shields.io/badge/Web%20GUI-app--mesh--ui-blue
 [unittest.url]: https://github.com/catchorg/Catch2
 [unittest.badge]: https://img.shields.io/badge/UnitTest-Catch2-blue?logo=appveyor
