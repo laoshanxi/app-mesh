@@ -573,7 +573,7 @@ void Application::FromJson(const std::shared_ptr<Application> &app, const Json::
 	// silently run unlimited (Docker apps enforce limits through the engine).
 	else if (!fromRecover && app->m_resourceLimit && !LinuxCgroup::isApplicationLimitEnforceable() &&
 			 (app->m_resourceLimit->m_memoryMb > 0 || app->m_resourceLimit->m_memoryVirtSpecified ||
-			  app->m_resourceLimit->m_cpuShares > 0))
+			  app->m_resourceLimit->m_cpuShares > 0 || app->m_resourceLimit->m_cpuCores > 0))
 	{
 		throw std::invalid_argument("resource_limit requires cgroup delegation, which is unavailable on this daemon "
 									"(see the startup log); register the application without memory/cpu limits");
@@ -633,7 +633,8 @@ void Application::FromJson(const std::shared_ptr<Application> &app, const Json::
 		app->m_dailyLimit = DailyLimitation::FromJson(jsonObj[JSON_KEY_APP_daily_limitation]);
 	}
 
-	if (HAS_JSON_FIELD(jsonObj, JSON_KEY_APP_register_time))
+	// register_time is server-owned: consumed only from recovery, never from REST input.
+	if (fromRecover && HAS_JSON_FIELD(jsonObj, JSON_KEY_APP_register_time))
 	{
 		app->m_regTime = std::chrono::system_clock::from_time_t(GET_JSON_INT64_VALUE(jsonObj, JSON_KEY_APP_register_time));
 	}

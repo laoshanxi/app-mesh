@@ -538,6 +538,13 @@ func (h *TaskHandler) handleWorkflowAdd(req Request, callerToken, caller string,
 		callerClient.DeleteApp(appName)
 		return Response{Status: "error", Message: err.Error()}
 	}
+	// Registration arms the App disabled (its command never runs); enabled is what
+	// marks the workflow active versus parked, so commit the enable before publishing.
+	if _, err := callerClient.EnableApp(appName); err != nil {
+		callerClient.DeleteApp(appName)
+		os.RemoveAll(filepath.Dir(yamlPath))
+		return Response{Status: "error", Message: "failed to enable App: " + err.Error()}
+	}
 
 	h.wdir.EnsureWorkflowDir(req.Workflow)
 	h.svc.Registry().Update(req.Workflow, wf, owner)
