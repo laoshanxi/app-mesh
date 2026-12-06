@@ -6,7 +6,7 @@ fn appm() -> Command {
     // The tests deliberately target unreachable endpoints, and every CLI run
     // persists its endpoint into the user's real config. Redirect HOME so the
     // suite never poisons the developer's session state.
-    let home = TempDir::new().expect("create isolated HOME").into_path();
+    let home = TempDir::new().expect("create isolated HOME").keep();
     let mut command = Command::new(env!("CARGO_BIN_EXE_appm"));
     command.env("HOME", &home);
     command.env("XDG_CONFIG_HOME", home.join(".config"));
