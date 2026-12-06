@@ -337,7 +337,7 @@ public:
 			return;
 		auto &requests = it->second;
 		requests.erase(std::remove_if(requests.begin(), requests.end(),
-									  [request](const auto &entry) { return entry.first == request; }),
+									  [request](const std::pair<const HttpRequestAutoCleanup *, std::weak_ptr<HttpRequestAutoCleanup>> &entry) { return entry.first == request; }),
 					   requests.end());
 		if (requests.empty())
 			m_requests.erase(it);
@@ -515,7 +515,8 @@ namespace
 				return;
 			auto &views = it->second;
 			views.erase(
-				std::remove_if(views.begin(), views.end(), [view](const auto &entry) { return entry.first == view; }),
+				std::remove_if(views.begin(), views.end(),
+							   [view](const std::pair<const HttpRequestOutputView *, std::weak_ptr<HttpRequestOutputView>> &entry) { return entry.first == view; }),
 				views.end());
 			if (views.empty())
 				m_views.erase(it);
@@ -576,19 +577,20 @@ void HttpRequestOutputView::init()
 
 	// A non-numeric stdout_index would silently read as index 0 downstream; reject
 	// it so a client typo cannot fetch the current output instead of the asked page.
-	if (auto it = m_query.find(HTTP_QUERY_KEY_stdout_index); it != m_query.end())
+	const auto stdoutIndexIt = m_query.find(HTTP_QUERY_KEY_stdout_index);
+	if (stdoutIndexIt != m_query.end())
 	{
 		std::size_t parsed = 0;
 		long long index = -1;
 		try
 		{
-			index = std::stoll(it->second, &parsed);
+			index = std::stoll(stdoutIndexIt->second, &parsed);
 		}
 		catch (const std::exception &)
 		{
 			parsed = 0;
 		}
-		if (index < 0 || parsed != it->second.size())
+		if (index < 0 || parsed != stdoutIndexIt->second.size())
 			throw std::invalid_argument("stdout_index must be a non-negative integer");
 	}
 
