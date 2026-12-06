@@ -64,6 +64,10 @@ updates:
         update-types: ["minor", "patch"]
     ignore:
       - dependency-name: vue-json-viewer
+      # eslint's own major bumps are already blocked above, but its
+      # ancestor-removal pairings ("removes glob, no longer used after
+      # updating eslint") bypass update-type ignores — hold the orphan too
+      - dependency-name: glob
       - dependency-name: "*"
         update-types: ["version-update:semver-major"]
 
