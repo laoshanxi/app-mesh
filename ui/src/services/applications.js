@@ -1,6 +1,23 @@
 import { getClient } from '@/utils/appmeshClient'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { parseDateFromUtcSeconds, formatEpochSeconds, formatDaySeconds } from '@/utils';
+// A double-click on a toolbar button must not stack a second confirm box over the
+// first; the open box closes and destroys on Confirm and Cancel/ESC alike.
+let appConfirmOpen = false;
+function confirmAppAction(message, onOk) {
+  if (appConfirmOpen) return;
+  appConfirmOpen = true;
+  ElMessageBox.confirm(message, 'Confirm', {
+    confirmButtonText: 'Confirm',
+    cancelButtonText: 'Cancel',
+    type: 'warning'
+  }).then(() => {
+    appConfirmOpen = false;
+    onOk();
+  }).catch(() => {
+    appConfirmOpen = false;
+  });
+}
 export default {
   // Populate the *_TEXT display fields that appDetail/appReg read. The daemon
   // emits epoch seconds (or day seconds for daily_limitation); it never sends *_TEXT.
@@ -138,48 +155,30 @@ export default {
   },
 
   enableApp: function (vueComp) {
-    ElMessageBox.confirm(`Do you want to enable the application <${vueComp.currentRow.name}>?`, 'Confirm', {
-      confirmButtonText: 'Confirm',
-      cancelButtonText: 'Cancel',
-      type: 'warning'
-    }).then(() => {
+    confirmAppAction(`Do you want to enable the application <${vueComp.currentRow.name}>?`, () => {
       getClient().enableApp(vueComp.currentRow.name).then(() => {
         ElMessage.success('Application ' + vueComp.currentRow.name + ' enabled successfully.');
         vueComp.fetchData();
       }, () => {
       });
-    }).catch(() => {
-      // confirm dialog dismissed — keep the application untouched
     });
   },
   disableApp: function (vueComp) {
-    ElMessageBox.confirm(`Do you want to disable the application <${vueComp.currentRow.name}>?`, 'Confirm', {
-      confirmButtonText: 'Confirm',
-      cancelButtonText: 'Cancel',
-      type: 'warning'
-    }).then(() => {
+    confirmAppAction(`Do you want to disable the application <${vueComp.currentRow.name}>?`, () => {
       getClient().disableApp(vueComp.currentRow.name).then(() => {
         ElMessage.success('Application ' + vueComp.currentRow.name + ' disabled successfully.');
         vueComp.fetchData();
       }, () => {
       });
-    }).catch(() => {
-      // confirm dialog dismissed — keep the application untouched
     });
   },
   removeApp: function (vueComp) {
-    ElMessageBox.confirm(`Do you want to remove the application <${vueComp.currentRow.name}>?`, 'Confirm', {
-      confirmButtonText: 'Confirm',
-      cancelButtonText: 'Cancel',
-      type: 'warning'
-    }).then(() => {
+    confirmAppAction(`Do you want to remove the application <${vueComp.currentRow.name}>?`, () => {
       getClient().deleteApp(vueComp.currentRow.name).then(() => {
         ElMessage.success(`Application <${vueComp.currentRow.name}> removed successfully.`);
         vueComp.fetchData();
       }, () => {
       });
-    }).catch(() => {
-      // confirm dialog dismissed — keep the application untouched
     });
   },
 
