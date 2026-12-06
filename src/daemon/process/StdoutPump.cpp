@@ -389,7 +389,7 @@ void StdoutPump::teeToDisk(const char *data, size_t length)
 		(m_diskWritten >= m_diskMaxBytes || length > m_diskMaxBytes - m_diskWritten))
 	{
 		std::error_code ec;
-		fs::copy_file(fs::path(m_stdoutFileName), fs::path(m_stdoutFileName + ".bak"),
+		fs::copy_file(fs::path(m_stdoutFileName), fs::path(m_stdoutFileName + STDOUT_BAK_POSTFIX),
 					  fs::copy_options::overwrite_existing, ec);
 		if (ec)
 			LOG_WAR << fname << "backup failed for app=" << m_appName << " file=<" << m_stdoutFileName

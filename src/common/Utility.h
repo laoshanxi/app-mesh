@@ -97,6 +97,7 @@ namespace fs = std::filesystem;
 #define MIN_TRANSPORT_IO_THREADS 2
 #define MAX_TRANSPORT_IO_THREADS 4
 #define REST_REQUEST_TIMEOUT_SECONDS 60
+#define STDOUT_BAK_POSTFIX ".bak" // one name for both stdout rotation sites (restart slot, pump disk cap)
 #define STDOUT_FILE_SIZE_CHECK_INTERVAL 30
 #define WEBSOCKET_FILE_OPERATION_TIMEOUT 30
 #define DEFAULT_HEALTH_CHECK_INTERVAL 10

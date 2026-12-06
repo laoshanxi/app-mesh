@@ -43,8 +43,6 @@ namespace bp2 = boost::process::v2;
 
 namespace
 {
-	constexpr const char *STDOUT_BAK_POSTFIX = ".bak";
-
 #if !defined(_WIN32)
 	// Create a pipe for child stdout redirection. Returns {readEnd, writeEnd}
 	// or {-1, -1} on failure. Buffer sizing is Linux-only.
