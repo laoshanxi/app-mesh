@@ -1,4 +1,4 @@
-name: Build UI image and publish
+name: "release-image-ui"
 
 on:
   workflow_dispatch:
