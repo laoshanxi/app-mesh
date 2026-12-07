@@ -86,7 +86,7 @@ Query metrics: appmesh_application_process_resident_memory_bytes
 
 <img src="https://raw.githubusercontent.com/laoshanxi/picture/master/wiki/prometheus02.png" />
 
-Stop node exporter to trigger alertmanager, you will get bellow email:
+Stop node exporter to trigger alertmanager, you will get bellow email. First set your real SMTP account in `prom_alertmanager.yml` (`smtp_smarthost`, `smtp_from`, `smtp_auth_username`, `smtp_auth_password`, `to`); the packaged values are placeholders:
 
 ```shell
 docker compose -f docker-compose-all-in-one.yaml stop node_exporter

@@ -367,26 +367,9 @@ payload: '{"action":"session_send","input":${{ toJSON(inputs.question) }}}'
 
 Registration statically validates every `${{ }}` path. An unknown context root, an undeclared `inputs` key, an `env.<key>` that the workflow never declares, or a reference through a step that produces no outputs rejects the workflow at `workflow add`. This validation runs regardless of `strict_expressions`.
 
-`strict_expressions` governs runtime resolution of a valid path whose value is missing, such as a declared input the run did not pass:
+A declared input that the run did not pass resolves to an empty string in both modes; the engine treats a declared input as present, so this case never warns or fails. An output reference to a step that did not succeed fails the step in both modes and names the step and its status.
 
-```yaml
-# strict-demo.yaml
-name: strict-demo
-strict_expressions: true
-on:
-  manual:
-    inputs:
-      name:
-        type: string
-        required: false
-jobs:
-  build:
-    steps:
-      - name: greet
-        command: "echo ${{ inputs.name }}"
-```
-
-Without the flag, the missing value resolves to an empty string and the engine logs a warning. With the flag set, the step fails and shows the unresolved expression.
+`strict_expressions` covers what remains: when a substitution still has no runtime value, the step fails and reports `unresolved expression`. Without the flag, the engine embeds the expression literally and logs a warning.
 
 Strict mode applies to value substitution: `command`, `workdir`, `docker_image`, `message` payload, `env`/`secret_env` values, sub-workflow `with` inputs, and `workflow_call` outputs. Condition (`if`) operands and the concurrency `group` label stay lenient.
 

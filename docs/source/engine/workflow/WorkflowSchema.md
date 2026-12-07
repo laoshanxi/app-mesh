@@ -134,6 +134,7 @@ jobs:
 | `concurrency` | object | no | — | Concurrency control. Omit to allow unlimited parallel runs. |
 | `env` | object | no | — | Global environment variables inherited by all Steps. Keys are variable names, values are strings. Supports `${{ }}` expressions. |
 | `secret_env` | object | no | — | Global encrypted environment variables. Same as App Mesh `secret_env`. Inherited by all Steps. |
+| `strict_expressions` | boolean | no | `false` | Fail a substitution that still has no runtime value with `unresolved expression` instead of embedding it literally. See [Expression validation and strict mode](Workflow.md#expression-validation-and-strict-mode). |
 | `jobs` | object | yes | — | Map of job names to Job definitions. At least one job required. |
 
 ---

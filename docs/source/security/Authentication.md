@@ -532,7 +532,7 @@ Recovery when no valid key remains:
 2. Issue a new key with `POST /appmesh/security/apikeys` using a bearer token.
 3. Set the mode back to `enforce` and reload again.
 
-A principal without any key can also be re-keyed by an administrator who still holds a valid key: the issue endpoint accepts `{"principal": "<id>"}` with the `principal-update` permission.
+A principal without any key can also be re-keyed by an administrator who still holds a valid key: the issue endpoint accepts `{"principal": "<id>"}` with the `principal-set` permission.
 
 ### Identities and clients
 

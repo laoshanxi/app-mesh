@@ -34,7 +34,7 @@ This document specifies the cross-cutting data conventions of the App Mesh inter
 
 - Invalid duration syntax and malformed schedule values are rejected while parsing the application, not at run time.
 - The daemon validates JSON structure at the boundaries where it consumes external documents (Docker API responses, workflow payloads); a parse failure is an error value, not an exception path in the control flow.
-- MCP application views omit empty values.
+- MCP application views omit empty values; empty list-typed fields (such as `docker_ports`) may still appear as `[]`.
 
 ## 5. Related
 

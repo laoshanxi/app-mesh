@@ -7,7 +7,7 @@ Thank you for your interest in contributing to App Mesh! This document provides 
 ### Prerequisites
 
 - Linux (Ubuntu 22.04+ recommended), macOS, or Windows
-- C++17 compatible compiler (GCC 8+, Clang 10+, MSVC 2019+). The build lowers the standard automatically on older GCC, down to C++11 for GCC below 5.
+- C++17 compatible compiler (GCC 8+, Clang 10+, MSVC 2019+); older toolchains fail CMake configuration with an explicit error.
 - CMake 3.21+
 - Git
 

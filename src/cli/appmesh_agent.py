@@ -54,7 +54,7 @@ def build_client_and_monitor_env():
     Two authentication modes:
 
     - APPMESH_BEARER_TOKEN is set: use the token as-is until it expires
-      (15 minutes). Suitable for short jobs only.
+      (30 minutes). Suitable for short jobs only.
     - Otherwise: password grant against the node-local authentication
       service, with automatic re-authentication on expiry or 401. The
       password is read from APPMESH_AGENT_PASSWORD_FILE (default

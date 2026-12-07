@@ -774,7 +774,7 @@ paths:
       summary: Issue a request-signing API key
       description: >-
         Issues a key for the caller, or for the principal named in the body
-        when the caller holds the principal-update permission. The secret is
+        when the caller holds the principal-set permission. The secret is
         returned exactly once in this response (Cache-Control: no-store). Not
         issued for the system principal. Bootstrap note: with
         REST.RequestSignature=enforce every authenticated route, this one
@@ -814,7 +814,7 @@ paths:
       tags: [Authorization]
       summary: Revoke a request-signing API key
       description: >-
-        Revokes the caller's own key, or any key with the principal-update
+        Revokes the caller's own key, or any key with the principal-set
         permission. Revocation is immediate on the issuing node and reaches
         followers with the replication pull interval.
       parameters:

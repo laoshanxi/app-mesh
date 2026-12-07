@@ -10,7 +10,7 @@ Maven Central is the standard channel. No repository or credential setup is need
 <dependency>
     <groupId>io.github.laoshanxi</groupId>
     <artifactId>appmesh</artifactId>
-    <version>3.2.0</version>
+    <version>3.2.1</version>
 </dependency>
 ```
 
@@ -63,7 +63,7 @@ The repository `id` and the server `id` must both be `github`. Maven matches the
 <dependency>
     <groupId>io.github.laoshanxi</groupId>
     <artifactId>appmesh</artifactId>
-    <version>3.2.0</version>
+    <version>3.2.1</version>
 </dependency>
 ```
 
@@ -79,7 +79,7 @@ The jar lands in `target/appmesh-<version>.jar`.
 
 ## Usage
 
-The client verifies the Engine's TLS certificate. On a self-signed deployment point the builder at the Engine's `ca.pem` with `.caCert(Path)`.
+The client verifies the Engine's TLS certificate. On a self-signed deployment point the builder at the Engine's `ca.pem` with `.caCert("</path>/ca.pem")`.
 
 ```java
 import appmesh.AppMeshClient;
