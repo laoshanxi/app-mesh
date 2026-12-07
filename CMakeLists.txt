@@ -239,7 +239,7 @@ set(RUST_TARGET_DIR "${CMAKE_BINARY_DIR}/cargo-target")
 set(RUST_CLI_BINARY "${RUST_TARGET_DIR}/release/appm${CMAKE_EXECUTABLE_SUFFIX}")
 
 add_custom_target(appm
-    COMMAND ${CMAKE_COMMAND} -E env BUILD_TAG=${BUILD_TAG} cargo build --release --target-dir "${RUST_TARGET_DIR}"
+    COMMAND ${CMAKE_COMMAND} -E env BUILD_TAG=${BUILD_TAG} cargo build --release --locked --target-dir "${RUST_TARGET_DIR}"
     WORKING_DIRECTORY "${RUST_CLI_DIR}"
     COMMENT "Building Rust CLI (appm) with BUILD_TAG=${BUILD_TAG}..."
     VERBATIM
@@ -252,7 +252,7 @@ install(PROGRAMS "${RUST_CLI_BINARY}"
 
 if(NOT APPMESH_NO_TESTS)
     add_custom_target(rust_tests
-        COMMAND cargo test --target-dir "${RUST_TARGET_DIR}"
+        COMMAND cargo test --locked --target-dir "${RUST_TARGET_DIR}"
         WORKING_DIRECTORY "${RUST_CLI_DIR}"
         COMMENT "Running Rust CLI tests..."
         VERBATIM
@@ -281,7 +281,7 @@ add_custom_target(pack
     COMMENT "Creating distribution package..."
 
     # 0. Build Rust CLI (appm)
-    COMMAND ${CMAKE_COMMAND} -E env BUILD_TAG=${BUILD_TAG} cargo build --release
+    COMMAND ${CMAKE_COMMAND} -E env BUILD_TAG=${BUILD_TAG} cargo build --release --locked
             --manifest-path "${RUST_CLI_DIR}/Cargo.toml"
             --target-dir "${RUST_TARGET_DIR}"
 
