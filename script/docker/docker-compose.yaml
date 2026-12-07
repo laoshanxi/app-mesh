@@ -86,8 +86,8 @@ services:
       # follower services); no follower mounts the volume itself.
       - appmesh_replication:/opt/appmesh/work/auth/replication
     healthcheck:
-      # Gates follower startup on authentication readiness. The daemon's
-      # prewarm tolerates a short residual gap, and restart: always recovers.
+      # Gates follower startup on authentication readiness. The bootstrap itself
+      # waits for Vault readiness, so restarts converge without crash loops.
       test: ["CMD", "/opt/appmesh/script/appmesh-auth.sh", "service-health"]
       interval: 10s
       timeout: 5s
