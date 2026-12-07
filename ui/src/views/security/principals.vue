@@ -8,7 +8,7 @@
           v-if="$hasPermission('principal-set')" type="success" :disabled="!isSelected || isTombstoned"
           @click="btnClick('update')"
         >
-          <i class="iconfont icon-role" style="margin-right: 4px;" />Edit
+          <svg-icon icon-class="role" class-name="btn-icon" />Edit
         </el-button>
         <el-button v-if="$hasPermission('principal-delete')" type="danger" :icon="Delete" :disabled="!isSelected" @click="delPrincipal()">Delete</el-button>
       </el-button-group>
@@ -367,6 +367,10 @@ export default {
 </script>
 
 <style scoped>
+.btn-icon {
+  margin-right: 4px;
+}
+
 .el-table th.gutter {
   display: table-cell !important;
 }

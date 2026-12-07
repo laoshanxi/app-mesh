@@ -167,7 +167,7 @@
         <span>
           <el-icon><ViewIcon /></el-icon>
           &nbsp;&nbsp;{{ currentRow ? currentRow.name : "Please select one application" }}
-          <i v-if="currentRow && currentRow.docker_image" class="iconfont icon-docker" />
+          <svg-icon v-if="currentRow && currentRow.docker_image" icon-class="Docker" class-name="docker-app-icon" />
         </span>
       </template>
       <div v-loading="isLoadingDetail" class="detail-card">

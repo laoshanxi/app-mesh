@@ -47,12 +47,12 @@
           <el-dropdown-menu class="user-dropdown">
             <router-link v-if="$hasPermission(['principal-list', 'role-view', 'principal-set'])" :to="securityPath">
               <el-dropdown-item>
-                <i class="iconfont icon-lock"></i>Security
+                <el-icon><Lock /></el-icon>Security
               </el-dropdown-item>
             </router-link>
             <el-dropdown-item divided>
               <span style="display:block;" @click="logout">
-                <i class="iconfont icon-log-out"></i>Log Out
+                <el-icon><SwitchButton /></el-icon>Log Out
               </span>
             </el-dropdown-item>
           </el-dropdown-menu>
@@ -66,7 +66,7 @@
 import { mapGetters } from 'vuex'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { markRaw } from 'vue'
-import { Refresh, ArrowDown, User } from '@element-plus/icons-vue'
+import { Refresh, ArrowDown, User, Lock, SwitchButton } from '@element-plus/icons-vue'
 import Breadcrumb from '@/components/Breadcrumb/index.vue'
 import Hamburger from '@/components/Hamburger/index.vue'
 import { getClient } from '@/utils/appmeshClient'
@@ -76,7 +76,9 @@ export default {
     Breadcrumb,
     Hamburger,
     ArrowDown,
-    User
+    User,
+    Lock,
+    SwitchButton
   },
   data() {
     return {

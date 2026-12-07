@@ -16,7 +16,7 @@
           <el-tab-pane>
             <template #label>
               <span>
-                <i class="iconfont icon-Prometheus"></i> Prometheus
+                <svg-icon icon-class="Prometheus" /> Prometheus
               </span>
             </template>
             <pre class="log">{{ content }}</pre>

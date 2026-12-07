@@ -5,7 +5,6 @@ import 'normalize.css/normalize.css'
 import ElementPlus from 'element-plus'
 import 'element-plus/dist/index.css'
 
-import '@/iconfont/iconfont.css'
 import '@/styles/index.scss'
 import App from './App.vue'
 import store from './store'
