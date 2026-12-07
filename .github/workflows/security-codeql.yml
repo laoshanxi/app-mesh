@@ -5,7 +5,8 @@ on:
   push:
     branches: [main]
     # Sources of the analyzer languages only (go/python/javascript/java/rust);
-    # C++ is Coverity's lane, and ui/** stays out of scope for now.
+    # C++ is Coverity's lane, and ui/** stays out of scope for now. Packaged
+    # prose (SDK READMEs) is not analysis input.
     paths: &codeql_paths
       - .github/workflows/security-codeql.yml
       - "**/go.mod"
@@ -13,6 +14,7 @@ on:
       - src/agent/**
       - src/integrations/**
       - src/sdk/**
+      - "!**/*.md"
   pull_request:
     # The branches below must be a subset of the branches above
     branches: [main]

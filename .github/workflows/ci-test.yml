@@ -14,6 +14,8 @@ on:
       - src/sdk/java/**
       - src/sdk/javascript/**
       - src/sdk/python/**
+      # SDK READMEs are package content for the release workflows, not test input.
+      - "!**/*.md"
   workflow_run:
     workflows: ["release-linux"]
     types: [completed]
