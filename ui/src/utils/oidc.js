@@ -103,8 +103,8 @@ async function tokenRequest(form) {
     ));
   } catch (error) {
     // No response: unreachable or timed out; a reply carries the service's own error.
-    if (!error.response) throw new Error("Cannot reach the authentication service: connection failed or timed out");
-    throw new Error(oauthErrorMessage(error));
+    if (!error.response) throw new Error("Cannot reach the authentication service: connection failed or timed out", { cause: error });
+    throw new Error(oauthErrorMessage(error), { cause: error });
   }
   if (!data?.access_token) {
     throw new Error("The authentication service returned no access token");

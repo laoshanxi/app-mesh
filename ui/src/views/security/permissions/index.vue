@@ -69,9 +69,8 @@ export default {
       getClient().listPermissions()
         .then((res) => {
           if (res) {
-            let permission = null;
             for (let i = 0; i < res.length; i++) {
-              permission = res[i]
+              const permission = res[i]
               this.permissions.push({
                 label: permission,
                 key: permission,
@@ -148,7 +147,7 @@ export default {
               type: "warning",
             }
           );
-        } catch (e) {
+        } catch {
           return; // canceled: keep the drawer open with the current selection
         }
       }

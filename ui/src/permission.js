@@ -74,7 +74,7 @@ router.beforeEach(async (to, from, next) => {
       // No cached identity: verify with the server (or go to login).
       await store.dispatch("user/getInfo");
       next({ ...to, replace: true });
-    } catch (error) {
+    } catch {
       await store.dispatch("user/logout");
       next(`/login?redirect=${encodeURIComponent(to.fullPath)}`);
     }
@@ -85,7 +85,7 @@ router.beforeEach(async (to, from, next) => {
   if (!store.getters.validated) {
     try {
       await store.dispatch("user/getInfo");
-    } catch (error) {
+    } catch {
       await store.dispatch("user/logout");
       next(`/login?redirect=${encodeURIComponent(to.fullPath)}`);
       return;

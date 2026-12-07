@@ -126,7 +126,7 @@ export default {
     let history = [];
     try {
       history = JSON.parse(localStorage.getItem("appmesh-forward-history") || "[]");
-    } catch (e) {
+    } catch {
       // corrupted history is dropped
     }
     this.restaurants = this.mergeSuggestions(history);
@@ -230,13 +230,13 @@ export default {
       let history = [];
       try {
         history = JSON.parse(localStorage.getItem("appmesh-forward-history") || "[]");
-      } catch (e) {
+      } catch {
         // corrupted history is dropped
       }
       history = [target, ...history.filter((item) => item !== target)].slice(0, 8);
       try {
         localStorage.setItem("appmesh-forward-history", JSON.stringify(history));
-      } catch (e) {
+      } catch {
         // storage unavailable (private mode): suggestions just stay static
       }
       this.restaurants = this.mergeSuggestions(history);

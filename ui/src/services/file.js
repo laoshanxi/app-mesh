@@ -12,7 +12,7 @@ export default {
     try {
       await getClient().downloadFile(fileName, fileName);
       ElMessage.success('File [' + fileName + '] download success.');
-    } catch (err) {
+    } catch {
       // error handled by client onError
     } finally {
       vueComp.loading = false;

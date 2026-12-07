@@ -152,7 +152,7 @@ function refreshShellContents(vueComp, content, command) {
   if (typeof content === 'string') {
     try {
       content = JSON.parse(content);
-    } catch (e) {
+    } catch {
       // not JSON, keep the raw text
     }
   }

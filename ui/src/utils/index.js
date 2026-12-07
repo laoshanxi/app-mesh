@@ -1,4 +1,9 @@
-import moment from "moment";
+import dayjs from "dayjs";
+import utc from "dayjs/plugin/utc";
+import customParseFormat from "dayjs/plugin/customParseFormat";
+
+dayjs.extend(utc);
+dayjs.extend(customParseFormat);
 
 export function parseTime(time, cFormat) {
   if (arguments.length === 0) {
@@ -81,14 +86,14 @@ export function formatEmpty(value, defaultValue) {
 
 export function parseDateFromUtcSeconds(value) {
   if (value) {
-    return moment.unix(value).toDate();
+    return dayjs.unix(value).toDate();
   }
   return null;
 }
 
 export function formatDate(value) {
   if (value) {
-    let str = moment(parseDateFromUtcSeconds(value)).format("YYYY-MM-DDTHH:mm:ssZ");
+    let str = dayjs(parseDateFromUtcSeconds(value)).format("YYYY-MM-DDTHH:mm:ssZ");
     return str.slice(0, str.length - 3);
   }
   return "";
@@ -96,14 +101,14 @@ export function formatDate(value) {
 
 export function formatToLocal(isoString) {
   if (!isoString) return "";
-  const date = moment(isoString);
+  const date = dayjs(isoString);
   return date.isValid() ? date.format("YYYY-MM-DD HH:mm:ss") : "";
 }
 
 // epoch seconds -> local "YYYY-MM-DD HH:mm:ss" (daemon *_time fields)
 export function formatEpochSeconds(value) {
   if (!value) return "";
-  const date = moment.unix(value);
+  const date = dayjs.unix(value);
   return date.isValid() ? date.format("YYYY-MM-DD HH:mm:ss") : "";
 }
 
@@ -111,7 +116,7 @@ export function formatEpochSeconds(value) {
 export function formatDaySeconds(value) {
   if (value == null || value === "") return "";
   const seconds = ((Number(value) % 86400) + 86400) % 86400;
-  return moment.utc(seconds * 1000).format("HH:mm:ss");
+  return dayjs.utc(seconds * 1000).format("HH:mm:ss");
 }
 
 // inverse of formatDaySeconds: "HH:mm:ss" -> seconds within a day
@@ -124,7 +129,7 @@ export function dayTimeToSeconds(text) {
 // formatDate's display format, but for ISO/RFC3339 input (e.g. workflow timestamps).
 export function formatToLocalIso(isoString) {
   if (!isoString) return "";
-  const date = moment(isoString);
+  const date = dayjs(isoString);
   if (!date.isValid()) return "";
   const str = date.format("YYYY-MM-DDTHH:mm:ssZ");
   return str.slice(0, str.length - 3);
@@ -132,15 +137,15 @@ export function formatToLocalIso(isoString) {
 
 export function formatToLocalDayTime(dayTime) {
   if (!dayTime) return "";
-  const date = moment(dayTime, "HH:mm:ss");
+  const date = dayjs(dayTime, "HH:mm:ss", true);
   return date.isValid() ? date.format("HH:mm:ss") : "";
 }
 
 // local "YYYY-MM-DD HH:mm:ss" -> UTC epoch seconds (app schedule datetimes);
-// moment parses this non-ISO shape deterministically, Date.parse is engine-defined
+// strict format parsing is deterministic, Date.parse is engine-defined
 export function localTimeToSeconds(text) {
   if (!text) return null;
-  const date = moment(text, "YYYY-MM-DD HH:mm:ss");
+  const date = dayjs(text, "YYYY-MM-DD HH:mm:ss", true);
   return date.isValid() ? Math.floor(date.valueOf() / 1000) : null;
 }
 
@@ -149,17 +154,9 @@ export function localTimeToSeconds(text) {
 export function convertUtcTimestampsToLocal(text) {
   if (!text) return text;
   return text.replace(/\[(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})\]/g, (whole, ts) => {
-    const date = moment.utc(ts, "YYYY-MM-DD HH:mm:ss");
+    const date = dayjs.utc(ts, "YYYY-MM-DD HH:mm:ss", true);
     return date.isValid() ? `[${date.local().format("YYYY-MM-DD HH:mm:ss")}]` : whole;
   });
-}
-
-export function formatDayTime(value) {
-  if (value) {
-    let str = moment(value).format("HH:mm:ssZ")
-    return str.slice(0, str.length - 3);
-  }
-  return "";
 }
 
 export function formatMemory(memory) {
