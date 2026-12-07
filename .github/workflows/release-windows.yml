@@ -12,7 +12,8 @@ on:
       - cmake/**
       - "**/go.mod"
       - "**/go.sum"
-      - script/**
+      - script/pack/**
+      - script/ssl/**
       - src/agent/**
       - src/apps/**
       - src/cli/**

@@ -147,8 +147,11 @@ pub async fn logon(cli: &Cli, args: &LogonArgs) -> Result<i32> {
     let engine_endpoint = get_current_endpoint(cli)?;
     // Discovery goes over the HTTPS side channel: the WSS transport presents its
     // bearer only at upgrade time, so it must stay unconnected until a token exists.
+    // It never forwards: a forwarded request requires a bearer, which logon does
+    // not have yet, and the token flow needs the gateway-side configuration that
+    // every cluster node shares.
     let advertised: EngineAuthConfig = serde_json::from_value(
-        engine.get_auth_config_https(cli.forward_to.as_deref()).await.context("Engine OAuth discovery failed")?,
+        engine.get_auth_config_https(None).await.context("Engine OAuth discovery failed")?,
     )
     .context("Engine returned invalid OAuth configuration")?;
     let builtin_password = advertised.flows.iter().any(|flow| flow == "password");

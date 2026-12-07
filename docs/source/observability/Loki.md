@@ -15,7 +15,7 @@ Docker Compose v2 ships as the `docker compose` CLI plugin. Install the `docker-
 sudo apt-get install docker-compose-plugin
 ```
 
-### Start Loki, Grafana, Promtail，AppMesh
+### Start Loki, Grafana, Promtail, and App Mesh
 
 ```
 cd app-mesh/script/docker
@@ -42,8 +42,8 @@ docker compose -f docker-compose-all-in-one.yaml rm -f
 Loki is a log aggregation system, component `loki` run as Server and `promtail` run as log connect and push agent. `promtail` is always run as daemon-set on each log collection node. For appmesh node, bellow logs need to be collected together:
 
 1. Default system log in /var/log
-2. appmesh service log in /opt/appmesh/work/server.log
-3. Managed application output log in /opt/appmesh/work/*.log
+2. App Mesh service log in /opt/appmesh/work/server.log
+3. Managed application stdout in /opt/appmesh/work/runtime/stdout/*.out
 So override promtail configuration (/etc/promtail/config.yml) to combine the 3 log target in one promtail configuration, each node only start one `promtail` docker container.
 
 ### Reference

@@ -7,8 +7,11 @@ on:
     - cron: "17 20 * * 5"
   push:
     branches: ["main"]
-    paths-ignore:
-      - "ui/**"
+    # The score reads repo/workflow configuration and commit activity, not
+    # application source or docs.
+    paths:
+      - ".github/**"
+      - "SECURITY.md"
 
 # Declare default permissions as read only.
 permissions: read-all

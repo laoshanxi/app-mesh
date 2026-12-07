@@ -12,7 +12,10 @@ on:
       - cmake/**
       - "**/go.mod"
       - "**/go.sum"
-      - script/**
+      - script/bootstrap/**
+      - script/pack/**
+      - script/run_python_test_with_debug.sh
+      - script/ssl/**
       - src/agent/**
       - src/apps/**
       - src/cli/**

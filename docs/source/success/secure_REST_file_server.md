@@ -12,7 +12,7 @@ Use below API to manage file:
 | POST   | /appmesh/files         | Header: <br> X-File-Path=/opt/remote/filename <br> Body: <br> file steam | Upload a file to REST server and grant permission     |
 
 - The simple way is use [Python SDK](https://app-mesh.readthedocs.io/en/latest/api/appmesh.html#module-appmesh.client_http)
-- Use appmesh cli is also fine: `appm put -l /opt/appmesh/work/server.log -r /tmp/1.log`
+- Use appmesh cli is also fine: `appm put -l <local-file> -r /data/<remote-file>`
 
 ### Nginx can be used to be file download server
 
@@ -88,7 +88,7 @@ services:
       - no-new-privileges:true
     volumes:
       - ./data/:/data/
-      - /etc/ssl/ca.pem:/opt/appmesh/ssl/ca.pem
+      - ./ca.pem:/opt/appmesh/ssl/ca.pem
       - ./ca-key.pem:/opt/appmesh/ssl/ca-key.pem
       - ./server.pem:/opt/appmesh/ssl/server.pem
       - ./server-key.pem:/opt/appmesh/ssl/server-key.pem
@@ -97,7 +97,9 @@ services:
     ports:
       - "6060:6060"
     environment:
-      - APPMESH_REST_RestListenAddress=appmesh.hostname.com
+      # The file transfer jail defaults to the daemon work directory tree;
+      # widen it to the shared /data so uploads land where nginx serves.
+      - APPMESH_REST_FileAllowedBaseDir=/data
 
   nginx_download_svc:
     image: nginx:stable-alpine
@@ -118,6 +120,14 @@ file mounted into `/opt/appmesh/ssl` is readable by UID 482.
 Supply the TLS state as a complete set. The container requires all six files or
 none of them. With an empty `/opt/appmesh/ssl`, it generates a self-signed set
 on the first start. A partial mount makes the container refuse to start with
-`TLS state is incomplete`.
+`TLS state is incomplete`. The server certificate must cover the names clients
+dial: `127.0.0.1` on the published ports and the container hostname
+`appmesh.hostname.com` for in-network CLI access. Generate the set with
+`script/ssl/generate_ssl_cert.sh` and `APPMESH_SSL_EXTRA_SAN=appmesh.hostname.com`.
+
+File transfers validate the target path against a jail that resolves symlinks.
+Docker Desktop hosts (macOS/Windows) present bind mounts through virtiofs, so
+uploads into `./data` are refused there; use a Linux Docker host for the upload
+flow.
 
 View file server from URL `https://127.0.0.1:8443/`

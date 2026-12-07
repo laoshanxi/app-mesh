@@ -64,7 +64,7 @@ sudo /opt/appmesh/script/setup.sh --auth-mode builtin --auth-role follower \
 
 The sequence below describes `appm -H <gateway> -F <target> …` and the SDK equivalent (`X-Target-Host`).
 
-1. The CLI sends `GET /appmesh/auth/config` with `X-Target-Host: <target>`. Two GET requests can forward without a bearer: `GET /appmesh/auth/config` and `GET /.well-known/oauth-protected-resource`. The gateway rejects every other anonymous forward request.
+1. Login-side discovery stays local: the CLI reads `GET /appmesh/auth/config` on the gateway it dials, without a forward selector. Every forwarded request requires a bearer — the gateway refuses an anonymous forward outright (`Forwarded requests require bearer authentication`), so an unauthenticated caller never obtains an outbound connection to probe (port-scan oracle).
 2. The CLI gets tokens directly from the shared authentication service. Issuer-side discovery is a direct client-to-issuer fetch; it never forwards.
 3. The CLI sends the request with `Authorization: Bearer` and `X-Target-Host: <target>`.
 4. The gateway validates the bearer before it opens an outbound connection. The authenticated principal must hold the `host-forward` permission — the outbound connection is itself a capability, and the grant prevents port-scan probing through open/closed/timeout answers. The Go agent enforces the same grant on its 6060 entry.

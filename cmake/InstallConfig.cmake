@@ -82,12 +82,14 @@ else()
         COMPONENT scripts)
 endif()
 
-# Docker/Prometheus configs
+# Prometheus/monitoring configs; the compose stacks themselves stay in the
+# repository (they drive host-side docker compose, never the packaged runtime).
 if(UNIX)
     install(DIRECTORY "${SRC}/script/docker/"
         DESTINATION "${DST}/script"
         COMPONENT scripts
         FILES_MATCHING PATTERN "*.yml" PATTERN "*.yaml"
+        PATTERN "docker-compose*" EXCLUDE
     )
 endif()
 
