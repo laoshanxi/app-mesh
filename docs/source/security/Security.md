@@ -51,7 +51,7 @@ The Engine caches discovery data and signing keys for a limited time. An unknown
 
 - REST validates the bearer on each protected request.
 - TCP carries the bearer in each request envelope. The Engine validates it for each request.
-- WSS validates the bearer during the WebSocket upgrade. The Engine pins the principal to that connection.
+- WSS accepts the handshake without a bearer and validates it when the first frame arrives. The Engine pins the principal to that connection.
 
 A direct WSS frame does not need to repeat the bearer. A forwarded WSS frame must contain the same bearer. The gateway rejects a frame that resolves to a different principal. The target validates the bearer again.
 
@@ -253,7 +253,7 @@ A request signature is produced with a per-principal API key. Manage keys throug
 | --- | --- |
 | `POST /appmesh/security/apikeys` | Issue a key for the caller. An administrator may pass `{"principal": "<id>"}` and issue for another principal. |
 | `GET /appmesh/security/apikeys` | List the caller's keys. `?all=1` lists every key and needs the `principal-list` permission. |
-| `DELETE /appmesh/security/apikey/<key_id>` | Revoke a key. The owner or the `principal-set` permission may revoke. |
+| `DELETE /appmesh/security/apikeys/{key_id}` | Revoke a key. The owner or the `principal-set` permission may revoke. |
 
 The response of `POST /appmesh/security/apikeys` contains the secret exactly once. Store it at the client. The daemon stores the key in the authorization file with mode `0600` on POSIX and an owner-only ACL on Windows; the secret is encrypted at rest. Cluster replication copies API keys to follower nodes with the rest of the policy — the replication snapshot carries the secrets so followers can verify signatures, so keep the replication listener on TLS. A principal may hold at most 10 keys. A principal that is disabled or deleted stops its keys from verifying; deleting a principal removes its keys.
 

@@ -50,5 +50,5 @@ The port change is breaking. A deployment and its clients must move to the new p
 ## 5. Security baseline
 
 - 6060, 6061, 6065, 6066, 6067 and 6068 bind to `127.0.0.1` by default.
-- Publish only 443, 6060, 6062, 6063 and 6070 externally.
+- Publish only 443, 6060, 6062, 6063 and 6070 externally. The compose stacks also publish 6065, on `127.0.0.1` only, for local testing.
 - When 6061 is enabled, the metrics endpoints require a token, unless `REST.MetricsRequireAuth` is `false`.

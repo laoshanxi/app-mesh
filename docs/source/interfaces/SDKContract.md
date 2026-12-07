@@ -17,12 +17,11 @@ library.
 |---|---|
 | Frame header | 8 bytes: 4-byte magic + 4-byte body length, both big-endian |
 | Magic number | `0x07C707F8` |
-| Max body length | 1 GiB (`1024 * 1024 * 1024`) in the SDKs that bound it |
+| Max body length | 1 GiB (`1024 * 1024 * 1024`) in every SDK |
 
 The 1 GiB value is an SDK-side receive bound (Rust also enforces it on send).
 The daemon accepts a smaller body: it rejects an inbound frame above 256 MiB
-(`256 * 1024 * 1024`) and logs the rejection. The JavaScript SDK does not bound
-the length field.
+(`256 * 1024 * 1024`) and logs the rejection.
 
 The length field excludes the 8-byte header. Bodies are msgpack-encoded
 `Request`/`Response` messages. The header layout and the magic number are part
@@ -152,7 +151,7 @@ The Python and Rust SDKs implement this token-provider contract:
 - `StaticAccessTokenProvider` keeps one caller-supplied token in memory. It does not refresh.
 - `OAuthClient` supports authorization code with PKCE, device authorization, refresh, and best-effort revocation.
 - The Rust `OAuthClient` also supports the built-in password exchange that the CLI uses.
-- `OAuthClient.from_appmesh(..., access_url=...)` selects a separate route to the same authentication service. The Python SDK provides this constructor; Rust configures the route through `OAuthConfig::new(access_url)`.
+- `OAuthClient.from_appmesh(..., access_url=...)` selects a separate route to the same authentication service. The Python SDK provides this constructor; Rust configures the route through `OAuthConfig::new(issuer, access_url, client_id)`.
 - Discovery must publish the configured issuer. Route changes do not change issuer validation.
 - `complete_authorization_callback` validates a single-use state before it exchanges a code.
 - A nonce-bearing request requires a standards-compliant ID-token validator.
@@ -183,10 +182,7 @@ The gateway validates a protected request before it opens a target connection. I
 
 The gateway also requires the `host-forward` permission on the authenticated principal (both the Engine and the Go agent enforce it); without it the forward is rejected with 403. The packaged `appmesh-admin` role carries the permission, viewer/guest roles do not.
 
-The two public discovery requests can forward without a bearer:
-
-- `GET /.well-known/oauth-protected-resource`;
-- `GET /appmesh/auth/config`.
+Every forwarded request needs a valid bearer, including the two public discovery paths (`GET /.well-known/oauth-protected-resource` and `GET /appmesh/auth/config`): they are readable without a bearer only on the local Engine, never through a forward.
 
 Forwarded subscriptions require TCP or WSS. The gateway keeps the subscription route after the first response. It sends all later event frames to the client that created the subscription. It removes the route after unsubscribe or disconnect. HTTP forwarding rejects a subscription request with status 405.
 
@@ -283,7 +279,7 @@ receiving this signal.
 | Python | raises `AppMeshWorkerRejectedError` |
 | Go | returns an error wrapping `ErrWorkerRejected` |
 | Rust | `Err(AppMeshError::RequestFailed { status: 400, .. })` |
-| Java | throws `IllegalStateException` |
+| Java | throws `AppMeshWorkerRejectedException` (a subclass of `IllegalStateException`) |
 | JavaScript | throws `WorkerRejectedError` |
 
 ### Cancellation signaling per SDK
@@ -322,10 +318,10 @@ Twelve actions cover workflow CRUD, run management, and observability:
 | `log` | Observe | Get the flow log for a run |
 | `step_log` | Observe | Get step stdout for a specific job/step |
 
-Request and response are JSON:
+Request and response are JSON. The `"token"` field is mandatory: the daemon relays only the payload body, so the workflow service re-authenticates the caller against the Engine with that access token:
 
 ```json
-{"action": "run", "workflow": "data-pipeline", "inputs": {"environment": "prod"}}
+{"action": "run", "workflow": "data-pipeline", "token": "<access_token>", "inputs": {"environment": "prod"}}
 ```
 
 ```json
@@ -336,7 +332,7 @@ A queued run (concurrency group full) returns `"message": "pending"` instead. `s
 
 Contract properties:
 
-- **Auth:** inherits daemon RBAC — the caller needs permission to call `run_task` on the `workflow` application.
+- **Auth:** inherits daemon RBAC — the caller needs permission to call `run_task` on the `workflow` application, and the payload must carry the caller's access token in `"token"` for the workflow service to verify.
 - **Timeout:** the `run_task` timeout parameter controls how long the client waits.
 - **Idempotent reads:** `runs`, `run_detail`, `log`, `step_log`, `workflow_get`, `workflow_list`, `workflow_inputs`.
 - **Non-idempotent writes:** `run` creates a new run each time; `cancel` is idempotent.

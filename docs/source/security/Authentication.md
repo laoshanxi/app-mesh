@@ -471,10 +471,10 @@ authorization on a headless computer. It uses the password grant only when the
 caller selects it and the Engine advertises the flow.
 
 The CLI never prints tokens: `appm loginfo` shows the principal and the expiry
-only, and it needs a stored session. Use the grant or `automation-token` when
-you need the raw token. With `APPMESH_BEARER_TOKEN` set, the CLI uses the token
-as-is until it expires — no session file, no refresh. A bearer token alone is
-not enough for `appm loginfo`; it exits nonzero without a session file.
+only. Use the grant or `automation-token` when you need the raw token. With
+`APPMESH_BEARER_TOKEN` set, the CLI uses the token as-is until it expires — no
+session file, no refresh. `appm loginfo` then works without a stored session
+and reports the principal and expiry from that token.
 
 ## Using a password from the Python SDK
 

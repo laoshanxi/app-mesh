@@ -4,7 +4,7 @@ This is the workflow user guide: concepts, quick start, and worked examples. The
 
 App Mesh Workflow provides GitHub Actions-style CI/CD pipelines that run directly on App Mesh. Define your pipeline as a YAML file, register it, and trigger runs via CLI or events.
 
-Every example below is **copy-paste runnable** against a local App Mesh daemon — commands use `echo`/`sleep`/`true`/`false` so they work without any extra setup.
+Every example below is **copy-paste runnable** against a local App Mesh daemon — commands use `echo`/`sleep`/`true`/`false` so they work without any extra setup. Two trigger examples reference application-specific Apps (`data-collector`, `llm-agent`): register them, or substitute your own App, before those workflows can fire.
 
 ## Quick Start
 
@@ -154,30 +154,31 @@ appm workflow run multiline-demo -f
 appm workflow rm multiline-demo
 ```
 
-> When passing a step's output into another command via `${{ steps.x.stdout }}`, prefer single-line values — a multi-line stdout substituted into a one-line command will have its later lines executed as separate shell commands. Emit a single line (e.g. `echo "$RESULT"`) for values you intend to interpolate.
+> When passing a step's output into another command via `${{ steps.x.stdout }}`, prefer single-line values — the value travels in one shell variable, so a multi-line stdout is word-split across arguments and breaks parameter integrity rather than running as extra commands. Emit a single line (e.g. `echo "$RESULT"`) for values you intend to interpolate.
 
 ### App Step
 
-Runs an existing registered App. Useful for long-running services or pre-configured tasks.
+Runs an existing registered App. Useful for long-running services or pre-configured tasks. The step completes when the App's process exits, so target a one-shot App: standby Apps such as `py-exec` and `py-task` never exit on their own — they wait for Task RPCs, and the step runs until its timeout.
 
 ```yaml
 # app-step-demo.yaml
 name: app-step-demo
 jobs:
-  use-py-exec:
+  run-once:
     steps:
       - name: exec-once
-        app: "py-exec"       # an existing registered App
+        app: "once-app"      # a registered App that exits after one run
         timeout: 10
 ```
 
 ```bash
-# Make sure the target App exists first (py-exec is shipped with the daemon)
-appm ls | grep py-exec
+# Register a one-shot command App first (plain command Apps exit after one run)
+appm add -a once-app -c "echo hello from the app step"
 
 appm workflow add -f app-step-demo.yaml
 appm workflow run app-step-demo -f
 appm workflow rm app-step-demo
+appm rm -f once-app
 ```
 
 ### Message Step
@@ -348,7 +349,7 @@ Expressions use `${{ }}` syntax for variable substitution:
 | `job.status` | `${{ job.status }}` | Status of the **current** job — useful in `finally` steps |
 | `jobs.<name>.status` | `${{ jobs.test.status }}` | Status of another job (success/failure/skipped) |
 | `jobs.<name>.steps.<step>.stdout` | `${{ jobs.build.steps.compile.stdout }}` | Cross-job step output |
-| `env.<key>` | `${{ env.VERSION }}` | Workflow-level environment variable. Job-level and step-level `env` are not in the expression context, so they resolve to an empty string. |
+| `env.<key>` | `${{ env.VERSION }}` | Workflow-level environment variable. Job-level and step-level `env` are not in the expression context; an `env.<key>` the workflow never declares fails at registration. |
 | `workflow.name` | `${{ workflow.name }}` | Workflow name |
 | `workflow.run_id` | `${{ workflow.run_id }}` | Current run ID |
 | `toJSON(<path>)` | `${{ toJSON(inputs.question) }}` | Render the value as a JSON literal (quoted and escaped). Use it whenever a value is embedded in a JSON document such as a `message` payload. |
@@ -362,26 +363,32 @@ payload: '{"action":"session_send","input":"${{ inputs.question }}"}'
 payload: '{"action":"session_send","input":${{ toJSON(inputs.question) }}}'
 ```
 
-### Strict Expressions
+### Expression validation and strict mode
 
-By default, an expression that cannot be resolved is embedded literally. The engine logs a warning. The command then runs with the raw text.
+Registration statically validates every `${{ }}` path. An unknown context root, an undeclared `inputs` key, an `env.<key>` that the workflow never declares, or a reference through a step that produces no outputs rejects the workflow at `workflow add`. This validation runs regardless of `strict_expressions`.
 
-Set `strict_expressions: true` to fail instead. An unresolved expression fails the step. The step result shows the unresolved expression.
+`strict_expressions` governs runtime resolution of a valid path whose value is missing, such as a declared input the run did not pass:
 
 ```yaml
 # strict-demo.yaml
 name: strict-demo
 strict_expressions: true
+on:
+  manual:
+    inputs:
+      name:
+        type: string
+        required: false
 jobs:
   build:
     steps:
       - name: greet
-        command: "echo ${{ inputz.name }}"   # typo: `inputz` does not exist
+        command: "echo ${{ inputs.name }}"
 ```
 
-With the flag set, the step fails with `unresolved expression ${{ inputz.name }}`. Without the flag, the command runs `echo ${{ inputz.name }}` literally.
+Without the flag, the missing value resolves to an empty string and the engine logs a warning. With the flag set, the step fails and shows the unresolved expression.
 
-Strict mode applies to value substitution: `command`, `workdir`, `docker_image`, `message` payload, `env`/`secret_env` values, sub-workflow `with` inputs, and `workflow_call` outputs. Condition (`if`) operands and the concurrency `group` label stay lenient. A known path with a missing value (for example `inputs.some_unset_key`) resolves to an empty string; it does not fail.
+Strict mode applies to value substitution: `command`, `workdir`, `docker_image`, `message` payload, `env`/`secret_env` values, sub-workflow `with` inputs, and `workflow_call` outputs. Condition (`if`) operands and the concurrency `group` label stay lenient.
 
 ## Error Handling
 
@@ -522,6 +529,8 @@ appm workflow rm inputs-demo
 ```
 
 > Input keys must match `[A-Za-z_][A-Za-z0-9_]*` (env-var-safe).
+
+> Archived step output and `workflow detail` mask input values as `***`. The live `run -f` follow stream keeps plaintext.
 
 ## Concurrency Control
 
@@ -698,7 +707,8 @@ Semantics:
   [llm-agent README](https://github.com/laoshanxi/app-mesh/blob/main/src/apps/llm-agent/README.md#wire-protocol-run_task-payload).
 
 **Alternative — external cron App.** App Mesh's native cron/interval App can still
-drive runs with `appm add -a cron-hello -c "appm workflow run hello-world" -Y "0 2 * * *"`,
+drive runs with `appm add -a cron-hello -c "appm workflow run hello-world" -Y "0 0 2 * * *"`
+(six or seven fields — unlike the engine's five-or-six-field schedule above),
 but note its constraints on a standard install: the command resolves in the daemon's
 environment (use the absolute `appm` path if `/usr/local/bin` is not on the daemon's
 PATH), and the spawned CLI needs a valid session — either an interactive logon under

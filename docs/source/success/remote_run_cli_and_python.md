@@ -41,7 +41,7 @@ PING www.a.shifen.com (14.215.177.39) 56(84) bytes of data.
 64 bytes from 14.215.177.39 (14.215.177.39): icmp_seq=3 ttl=55 time=31.8 ms
 64 bytes from 14.215.177.39 (14.215.177.39): icmp_seq=4 ttl=55 time=31.8 ms
 64 bytes from 14.215.177.39 (14.215.177.39): icmp_seq=5 ttl=55 time=31.7 ms
-9
+124
 ```
 
 ## Run Python script

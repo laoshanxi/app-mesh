@@ -2,9 +2,14 @@ name: "ci-go-mod"
 
 on:
   pull_request:
+    paths: &go_paths
+      - "**/*.go"
+      - "**/go.mod"
+      - "**/go.sum"
   push:
     branches:
       - legacy
+    paths: *go_paths
 
 permissions:
   contents: read
@@ -24,7 +29,7 @@ jobs:
 
       - uses: actions/checkout@v7
 
-      - uses: actions/setup-go@v6
+      - uses: actions/setup-go@v7
         with:
           go-version: "stable"
 

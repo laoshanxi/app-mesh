@@ -12,7 +12,7 @@ This document describes the release pipelines: what each one produces, when it r
 
 | Workflow | Artifacts | Notes |
 | --- | --- | --- |
-| `release-linux` | `.deb` and `.rpm` per Ubuntu platform, plus `.bundle` offline bundles | Builds on `linux/amd64` and `linux/arm64`; installs the deb in a container and smoke-tests the daemon, token minting, and `appm ls`; signs RPMs with GPG; produces SLSA attestations for every package |
+| `release-linux` | `.deb` and `.rpm` per Ubuntu platform, plus cosign signing/attestation `.bundle` files | Builds on `linux/amd64` and `linux/arm64`; installs the deb in a container and smoke-tests the daemon, token minting, and `appm ls`; signs RPMs with GPG; produces SLSA attestations for every package |
 | `release-macos` | macOS package | Build, test, publish, with installer verification |
 | `release-windows` | Windows installer | Build and test |
 | `release-image` | `laoshanxi/appmesh` container image | Builds per-platform images, merges and pushes a multi-arch manifest |

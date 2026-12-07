@@ -59,12 +59,12 @@ while True:
     context.send_task_result(output)    # return the result to the caller
 ```
 
-The Python SDK ships a ready task application (`py-exec`) that evaluates the payload as Python code:
+The Python SDK ships a ready task application (`py-task`) that evaluates the payload as Python code in its worker loop:
 
 ```python
 from appmesh import AppMeshClient
 client = AppMeshClient(bearer_token=token)
-print(client.run_task(app_name="py-exec", data="print(sum(range(100)))"))   # 4950
+print(client.run_task(app_name="py-task", payload="print(sum(range(100)))"))   # 4950
 ```
 
 ### 2.3 Rules

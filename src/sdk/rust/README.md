@@ -9,6 +9,8 @@ cd src/sdk/rust
 cargo run --example simple
 ```
 
+The example verifies the Engine's TLS certificate. On a self-signed deployment point the client builder at the Engine's `ca.pem` with `.ssl_ca_cert("<path>")`.
+
 [example](https://github.com/laoshanxi/app-mesh/tree/main/src/sdk/rust/examples)
 
 ## Testing

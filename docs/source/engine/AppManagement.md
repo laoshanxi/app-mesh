@@ -81,9 +81,9 @@ The server normalizes both endpoints modulo 86,400, so clients may send UTC seco
 | --- | --- | --- |
 | Continuous | neither field | The earliest allowed time; restart only through exit behavior |
 | Interval | `interval` (integer seconds, numeric text, or ISO-8601 duration) | Fixed grid anchored at the configured `start_time`; a late launch does not move the grid, so lateness does not accumulate as drift. A recurring app without `start_time` gets an anchor about one second after registration |
-| Cron | `cron_schedule` (six-field expression with seconds, validated at registration) | The expression's next occurrence |
+| Cron | `cron_schedule` (six-field expression with seconds — an optional seventh year field — validated at registration) | The expression's next occurrence |
 
-A non-positive parsed interval logs a warning and falls back to seven days. An application whose `end_time` is in the past is rejected at registration.
+A non-positive `interval` is rejected at registration. An application whose `end_time` is in the past is rejected at registration. A recovered definition that still carries a non-positive interval keeps the old fallback: it logs a warning and uses the default interval.
 
 For compatibility, the daily window is an adjustment rule: the timer first computes an interval or cron occurrence and then advances it to the next daily opening when necessary. The opening itself can be the launch time even when it is not an exact grid or cron occurrence.
 

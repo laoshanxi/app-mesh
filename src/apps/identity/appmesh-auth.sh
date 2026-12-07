@@ -2070,6 +2070,35 @@ ensure_tls_material() {
     provision_tls_vault 0
 }
 
+# Vault-source bootstraps wait here instead of crash-looping into restart:always; the
+# file source has no network dependency and returns immediately.
+wait_vault_ready() {
+    replication_vault_addr >/dev/null || ssl_vault_addr >/dev/null || return 0
+    local delay=1
+    until vault_credential_ready; do
+        echo "Vault is not ready yet; retrying in ${delay}s" >&2
+        sleep "${delay}"
+        delay=$(( delay < 30 ? delay * 2 : 30 ))
+    done
+}
+
+vault_credential_ready() {
+    local addr token
+    if is_auth_owner && replication_vault_addr >/dev/null; then
+        # Minted last by the Vault bootstrap: a valid owner token implies
+        # the mounts exist; the scoped policy has no sys/mounts read.
+        vault_api GET /v1/auth/token/lookup-self >/dev/null 2>&1 || return 1
+    fi
+    if ssl_vault_addr >/dev/null; then
+        addr=$(ssl_vault_addr)
+        # An unset address is a permanent configuration error that
+        # provision_tls_vault reports; there is nothing to wait for here.
+        [ -n "${addr}" ] || return 0
+        token=$(vault_tls_token "${addr}" 2>/dev/null) || return 1
+        vault_tls_api "${addr}" "${token}" GET /v1/pki/cert/ca >/dev/null 2>&1 || return 1
+    fi
+    return 0
+}
 
 action=${1:-}
 case "${action}" in
@@ -2077,6 +2106,7 @@ case "${action}" in
         # One-shot install-time initialization (setup.sh / docker entrypoint).
         # The `dex` subcommand re-runs both steps idempotently on every start,
         # so this only pre-creates the credentials and runtime configuration.
+        wait_vault_ready
         if is_builtin_auth && is_auth_owner; then
             bootstrap_owner
             prepare_dex_config

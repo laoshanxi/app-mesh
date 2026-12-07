@@ -5,9 +5,22 @@ on:
   push:
     branches: [legacy]
     paths:
-      - "src/**"
-      - "script/**"
+      # The deb packages the C++ core, the Go agent/helpers, and the bundled apps;
+      # SDKs and src/integrations are not part of it. script/docker/ is consumed by no CI step.
       - .github/workflows/release-linux.yml
+      - CMakeLists.txt
+      - cmake/**
+      - "**/go.mod"
+      - "**/go.sum"
+      - script/pack/**
+      - script/sbom/**
+      - script/ssl/**
+      - src/agent/**
+      - src/apps/**
+      - src/cli/**
+      - src/common/**
+      - src/daemon/**
+      - test/**
 
 env:
   REGISTRY: docker.io
@@ -179,7 +192,7 @@ jobs:
           gpg --batch --verify SHA256SUMS.asc SHA256SUMS
 
       - name: Install cosign
-        uses: sigstore/cosign-installer@v3.10.1 # TODO: Renovate will pin to SHA
+        uses: sigstore/cosign-installer@v4.1.4
 
       - name: Cosign keyless sign release artifacts
         run: |
@@ -193,7 +206,7 @@ jobs:
           done
 
       - name: Release Packages
-        uses: softprops/action-gh-release@v3.0.3
+        uses: softprops/action-gh-release@v3.0.5
         with:
           body_path: CHANGELOG.txt
           name: Drogon

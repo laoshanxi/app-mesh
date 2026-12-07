@@ -1,6 +1,6 @@
 # Cluster
 
-This document specifies multi-node operation: node roles, joining, authenticated request forwarding, authorization-data consistency, and the packaged docker-compose cluster. The trust model and the failover sequence live in [Security](../security/Security.md); the deployment procedure lives in [Install](../deploy/Install.md#cluster-authentication-service).
+This document specifies multi-node operation: node roles, joining, authenticated request forwarding, authorization-data consistency, and the packaged compose cluster. The trust model and the failover sequence live in [Security](../security/Security.md); the deployment procedure lives in [Install](../deploy/Install.md#cluster-authentication-service).
 
 ## 1. Topology
 
@@ -64,7 +64,7 @@ sudo /opt/appmesh/script/setup.sh --auth-mode builtin --auth-role follower \
 
 The sequence below describes `appm -H <gateway> -F <target> …` and the SDK equivalent (`X-Target-Host`).
 
-1. The CLI sends `GET /appmesh/auth/config` with `X-Target-Host: <target>`. Two GET requests can forward without a bearer: `GET /appmesh/auth/config` and `GET /.well-known/oauth-protected-resource`. The gateway rejects every other anonymous forward request.
+1. Login-side discovery stays local: the CLI reads `GET /appmesh/auth/config` on the gateway it dials, without a forward selector. Every forwarded request requires a bearer — the gateway refuses an anonymous forward outright (`Forwarded requests require bearer authentication`), so an unauthenticated caller never obtains an outbound connection to probe (port-scan oracle).
 2. The CLI gets tokens directly from the shared authentication service. Issuer-side discovery is a direct client-to-issuer fetch; it never forwards.
 3. The CLI sends the request with `Authorization: Bearer` and `X-Target-Host: <target>`.
 4. The gateway validates the bearer before it opens an outbound connection. The authenticated principal must hold the `host-forward` permission — the outbound connection is itself a capability, and the grant prevents port-scan probing through open/closed/timeout answers. The Go agent enforces the same grant on its 6060 entry.
@@ -121,7 +121,7 @@ Without replication, apply the rule by hand:
 - Copy the file before the follower first serves an authenticated request: the first resolve of an unknown principal auto-provisions a role-less record that shadows a later copy until the follower restarts or an administrator re-applies the binding. A copy that lands first needs no restart. Keep the file mode at `0600` with the runtime user as owner.
 - A follower without a principal entry authenticates a user but grants nothing beyond the configured provisioning policy (`explicit-or-minimal` by default).
 
-## 5. docker-compose cluster
+## 5. Compose cluster
 
 `script/docker/docker-compose.yaml` runs one owner, two followers, one LLM node (`laoshanxi/appmesh:llm`, follower role, llm-agent preinstalled), and one MCP server, with the bundled authentication service.
 
@@ -172,7 +172,7 @@ docker exec appmesh_master sh -c 'printf "%s\n" "$(grep "^password=" /opt/appmes
 ```
 
 - `--auth-allow-http` is necessary: the issuer uses plain HTTP on the protected compose network.
-- The master's server certificate covers `127.0.0.1`, the container address, `appmesh_master`, and `localhost`.
+- The master's server certificate covers `127.0.0.1`, the container address, `localhost`, and the hyphenated alias `appmesh-master` (underscore hostnames stay out of the SAN list).
 - After enrollment, host-side CLI work uses the published WSS port. The issuer hostname does not resolve on the host, so point the CLI at the published Dex route:
 
   ```shell

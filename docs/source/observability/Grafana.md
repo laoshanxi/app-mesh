@@ -21,7 +21,8 @@ After that, you could see simplejson data source plugin from Grafana.
 
 ### Add App Mesh data source to monitor applications
 
-Add simplejson data source with URL `https://appmesh_server:6060/appmesh_grafana`
+Add simplejson data source with URL `https://appmesh_server:6060/appmesh_grafana`.
+The handler answers table queries only; a timeserie query returns not implemented.
 
 ![datasource](https://raw.githubusercontent.com/laoshanxi/picture/master/grafana/02_add_appmesh.png)
 
@@ -46,12 +47,8 @@ Date time string attributes support convert to local ISO date time:
 
 Note: for https without import root CA, please select "Skip TLS Verify"
 
-This plugin also support HTML format for application output
-Use URL `https://appmesh:6060/appmesh/apps/ping/output`, add Query Parameter `html=true`, input `Rows / Root` as `body > pre`, add one column `pre` to shown output by line.
-![infinity_html](https://raw.githubusercontent.com/laoshanxi/picture/master/grafana/06_infinity_html.png)
-
-This plugin also support JSON format for application output
-Use URL `https://appmesh:6060/appmesh/apps/ping/output`, add Query Parameter `json=true`
+Application output is plain text on `GET /appmesh/apps/{name}/output`; read it
+with the Infinity plain-text/HTML format when needed.
 
 ## Related
 

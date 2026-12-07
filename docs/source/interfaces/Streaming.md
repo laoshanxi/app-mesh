@@ -139,14 +139,20 @@ with the output stream. This turns an interactive CLI (a model chat binary,
 an agent REPL) into a conversational resource:
 
 ```python
+import threading
 from appmesh import App, AppMeshClient
 
 client = AppMeshClient(bearer_token=TOKEN)
 client.register_app(App({"name": "chat", "command": "my-model-cli", "stdin": "pipe"}))
+
+def pump():                                  # drain output in the background:
+    for token in client.follow_output("chat", follow=True):
+        print(token, end="")                 # follow=True ends only at process exit
+
+threading.Thread(target=pump, daemon=True).start()
+
 for turn in ["Hello!", "What did I say?"]:
     client.send_input("chat", turn + "\n")
-    for token in client.follow_output("chat"):
-        print(token, end="")
 client.send_input("chat", b"", close=True)   # EOF: the process exits
 ```
 
@@ -180,12 +186,15 @@ for chunk in client.run_app_stream("python3 infer.py --prompt '...'"):
     print(chunk, end="")
 
 # 2) streaming task RPC (LLM agent stream: one partial per assistant message)
-end = None
-for token in client.run_task_stream("llm-agent",
+gen = client.run_task_stream("llm-agent",
         '{"action":"session_send","session_id":"s1","input":"hi"}',
-        timeout=180):
-    print(token, end="")
-# end.result carries the final envelope
+        timeout=180)
+try:
+    while True:
+        print(next(gen), end="")
+except StopIteration as stop:
+    end = stop.value
+# end is the StreamEnd marker; end.result carries the final envelope
 
 # 3) follow an application's output
 for chunk in client.follow_output("inference", follow=True, timeout=600):
@@ -195,10 +204,10 @@ for chunk in client.follow_output("inference", follow=True, timeout=600):
 client.send_input("chat", "Hello!\n")
 ```
 
-TCP and WebSocket clients use a direct HTTPS connection for these methods
+Every SDK ships these SSE methods (`/output/stream` and `/task/stream`).
+TCP and WebSocket clients use a direct HTTPS connection for them
 (the same side-channel shape as file transfers) — a framed transport cannot
-carry a chunked event stream. The other SDKs keep their callback-based
-wait/subscribe APIs for now.
+carry a chunked event stream.
 
 ## Limits and scope
 
@@ -212,8 +221,9 @@ wait/subscribe APIs for now.
 - Request-signature hardening covers the streamed endpoints with the
   empty-body hash exemption, like the streamed file endpoints.
 - Engine and SDK versions are independent. The engine build tag is
-  `Version` in `GET /appmesh/config`, `appmesh_version` in
-  `GET /appmesh/resources` (both need `config-view`), the daemon startup
+  `Version` in `GET /appmesh/config` (needs `config-view`),
+  `appmesh_version` in `GET /appmesh/resources` (needs
+  `host-resource-view`), the daemon startup
   log, and `appmesh --version`; it is not expected to match an SDK version
   (Python 3.0.20 is the first with these generators). Feature support
   follows the endpoints, not the number: an engine that does not serve

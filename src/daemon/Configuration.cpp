@@ -1213,7 +1213,8 @@ bool Configuration::applyEnvConfig(nlohmann::json &jsonValue, std::string envVal
 {
 	const static char fname[] = "Configuration::applyEnvConfig() ";
 
-	if (jsonValue.is_string())
+	// An empty YAML leaf is an unset string: an environment value always carries text.
+	if (jsonValue.is_string() || jsonValue.is_null())
 	{
 		jsonValue = std::move(envValue);
 		return true;

@@ -32,9 +32,9 @@ make workflow_tests    # Workflow engine (unit + E2E)
 make rust_tests        # Rust CLI
 ```
 
-The C++ Catch2 suites live in `test/`, but `add_subdirectory(test)` is disabled
-in `CMakeLists.txt`, so the build registers no CTest case. `make test ARGS="-V"`
-therefore runs nothing.
+The C++ Catch2 suites in `test/` join the default build on non-Windows, so
+`make test ARGS="-V"` runs them. The SDK suites above are separate `make`
+targets, not CTest cases.
 
 ### Option 2: Build by docker image
 
