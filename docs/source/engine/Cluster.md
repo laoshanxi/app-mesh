@@ -1,6 +1,6 @@
 # Cluster
 
-This document specifies multi-node operation: node roles, joining, authenticated request forwarding, authorization-data consistency, and the packaged docker-compose cluster. The trust model and the failover sequence live in [Security](../security/Security.md); the deployment procedure lives in [Install](../deploy/Install.md#cluster-authentication-service).
+This document specifies multi-node operation: node roles, joining, authenticated request forwarding, authorization-data consistency, and the packaged compose cluster. The trust model and the failover sequence live in [Security](../security/Security.md); the deployment procedure lives in [Install](../deploy/Install.md#cluster-authentication-service).
 
 ## 1. Topology
 
@@ -121,7 +121,7 @@ Without replication, apply the rule by hand:
 - Copy the file before the follower first serves an authenticated request: the first resolve of an unknown principal auto-provisions a role-less record that shadows a later copy until the follower restarts or an administrator re-applies the binding. A copy that lands first needs no restart. Keep the file mode at `0600` with the runtime user as owner.
 - A follower without a principal entry authenticates a user but grants nothing beyond the configured provisioning policy (`explicit-or-minimal` by default).
 
-## 5. docker-compose cluster
+## 5. Compose cluster
 
 `script/docker/docker-compose.yaml` runs one owner, two followers, one LLM node (`laoshanxi/appmesh:llm`, follower role, llm-agent preinstalled), and one MCP server, with the bundled authentication service.
 

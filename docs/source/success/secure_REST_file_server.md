@@ -71,7 +71,7 @@ server {
 ```
 
 App Mesh used as a secure file upload server which share storage with Nginx.
-Use `docker-compose up -d` to start appmesh and nginx service.
+Use `docker compose up -d` to start appmesh and nginx service.
 
 `compose.yml`:
 

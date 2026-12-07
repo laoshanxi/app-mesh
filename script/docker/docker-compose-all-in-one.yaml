@@ -7,8 +7,10 @@ networks:
 services:
   appmesh_node:
     hostname: appmesh_node
+    container_name: appmesh_node
     restart: always
     image: laoshanxi/appmesh:latest
+    mem_limit: 4G
     environment:
       - APPMESH_REST_PrometheusExporterListenPort=6061
       # Metrics endpoints require config-view by default; this demo stack scrapes
@@ -28,10 +30,21 @@ services:
       - "6063:6063" # engine WSS/HTTPS listener: CLI (appm speaks WSS) and SDK WSS clients
     networks:
       - frontend
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "1"
 
-  appmesh-ui:
+  appmesh_ui:
+    container_name: appmesh_ui
     restart: always
     image: laoshanxi/appmesh:ui
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "1"
     depends_on:
       - appmesh_node
     # Shares the node's network namespace. The image itself waits for the
@@ -41,16 +54,27 @@ services:
     network_mode: "service:appmesh_node" # make sure in same network with appmesh
 
   loki:
+    hostname: loki
+    container_name: loki
     restart: always
     image: grafana/loki:latest
+    mem_limit: 1G
     ports:
       - "3100:3100"
     networks:
       - backend
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "1"
 
   promtail:
+    hostname: promtail
+    container_name: promtail
     restart: always
     image: grafana/promtail:latest
+    mem_limit: 256M
     volumes:
       - /var/log:/var/log
       - ./promtail.yml:/etc/promtail/config.yml
@@ -61,19 +85,35 @@ services:
       - backend
     depends_on:
       - loki
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "1"
 
   grafana:
+    hostname: grafana
+    container_name: grafana
     restart: always
     image: grafana/grafana:latest
+    mem_limit: 512M
     ports:
       - "3000:3000"
     networks:
       - frontend
       - backend # reach loki for the Loki data source
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "1"
 
   prometheus:
+    hostname: prometheus
+    container_name: prometheus
     restart: always
     image: prom/prometheus:latest
+    mem_limit: 1G
     cap_drop:
       - ALL
     security_opt:
@@ -85,11 +125,18 @@ services:
       - "9090:9090"
     networks:
       - frontend
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "1"
 
   node_exporter: # https://www.cnblogs.com/weifeng1463/p/12828961.html
     hostname: node_exporter
+    container_name: node_exporter
     restart: always
     image: prom/node-exporter:latest
+    mem_limit: 128M
     command: --path.procfs=/host/proc --path.rootfs=/rootfs --path.sysfs=/host/sys --collector.filesystem.ignored-mount-points='^/(sys|proc|dev|host|etc)($$|/)'
     volumes:
       - /proc:/host/proc:ro
@@ -99,17 +146,29 @@ services:
       - "9100:9100"
     networks:
       - frontend
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "1"
 
   alertmanager: # https://www.cnblogs.com/aixing/archive/2004/01/13/13327157.html
     hostname: alertmanager
+    container_name: alertmanager
     restart: always
     image: prom/alertmanager:latest
+    mem_limit: 256M
     volumes:
-      - ./prom_alertmanager.yml:/etc/alertmanager/config.yml
-    command: --config.file=/etc/alertmanager/config.yml
+      - ./prom_alertmanager.yml:/etc/prometheus/config.yml
+    command: --config.file=/etc/prometheus/config.yml
     ports:
       - "9093:9093"
     networks:
       - frontend
     depends_on:
       - prometheus
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "1"

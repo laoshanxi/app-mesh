@@ -7,11 +7,12 @@ Grafana can be used as Prometheus and Loki web portal, with those components, we
 
 ## Deploy all component by docker compose
 
-### install docker-compose
+### Install Docker Compose
+
+Docker Compose v2 ships as the `docker compose` CLI plugin. Install the `docker-compose-plugin` package or Docker Desktop.
 
 ```shell
-sudo curl -L "https://github.com/docker/compose/releases/latest/download/docker-compose-$(uname -s)-$(uname -m)" -o /usr/local/bin/docker-compose
-sudo chmod +x /usr/local/bin/docker-compose
+sudo apt-get install docker-compose-plugin
 ```
 
 ### Clone App Mesh source files
@@ -27,7 +28,7 @@ This output comes from an older stack version. The current stack prints differen
 
 ```shell
 cd app-mesh/script/docker
-$ docker-compose -f docker-compose-all-in-one.yaml up -d
+$ docker compose -f docker-compose-all-in-one.yaml up -d
 Creating script_prometheus_1    ... done
 Creating script_loki_1          ... done
 Creating script_consul_1        ... done
@@ -43,7 +44,7 @@ Creating script_appmesh-ui_1    ... done
 Then you can access App Mesh UI (<https://192.168.3.24/>). Sign in with the user `admin@appmesh.local`. Setup generates the initial password and stores it in a credential file. Read the password from the `appmesh_node` container:
 
 ```shell
-docker-compose -f docker-compose-all-in-one.yaml exec appmesh_node \
+docker compose -f docker-compose-all-in-one.yaml exec appmesh_node \
   sh -c 'grep "^password=" /opt/appmesh/work/auth/secrets/initial-admin-credentials'
 ```
 
@@ -92,7 +93,7 @@ Query metrics: appmesh_application_process_resident_memory_bytes
 Stop node exporter to trigger alertmanager, you will get bellow email:
 
 ```shell
-docker-compose -f docker-compose-all-in-one.yaml stop node_exporter
+docker compose -f docker-compose-all-in-one.yaml stop node_exporter
 ```
 
 <img src="https://raw.githubusercontent.com/laoshanxi/picture/master/wiki/email.png" />
@@ -101,6 +102,6 @@ docker-compose -f docker-compose-all-in-one.yaml stop node_exporter
 
 ```shell
 cd app-mesh/script/docker
-docker-compose -f docker-compose-all-in-one.yaml stop
-docker-compose -f docker-compose-all-in-one.yaml rm -f
+docker compose -f docker-compose-all-in-one.yaml stop
+docker compose -f docker-compose-all-in-one.yaml rm -f
 ```

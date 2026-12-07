@@ -112,6 +112,7 @@ services:
         max-file: "1"
 
   appmesh_ui:
+    container_name: appmesh_ui
     restart: always
     image: laoshanxi/appmesh:ui
     logging:
