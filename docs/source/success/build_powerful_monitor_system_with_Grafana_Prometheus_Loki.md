@@ -29,7 +29,7 @@ cd app-mesh/script/docker
 docker compose -f docker-compose-all-in-one.yaml up -d
 ```
 
-Then you can access App Mesh UI (<https://192.168.3.24/>). Sign in with the user `admin@appmesh.local`. Setup generates the initial password and stores it in a credential file. Read the password from the `appmesh_node` container:
+Then you can access App Mesh UI (<https://localhost/>). Sign in with the user `admin@appmesh.local`. Setup generates the initial password and stores it in a credential file. Read the password from the `appmesh_node` container:
 
 ```shell
 docker compose -f docker-compose-all-in-one.yaml exec appmesh_node \
@@ -52,7 +52,7 @@ Monitor system: Grafana, Prometheus, Node Exporter, promtail, Alert Manager
 
 ## Login Grafana
 
-Open target host <http://192.168.3.24:3000/>
+Open target host <http://localhost:3000/>
 
 <img src="https://raw.githubusercontent.com/laoshanxi/picture/master/wiki/01.png" />
 
@@ -78,7 +78,7 @@ In Grafana Exploere page, you can query all app stdout of App Mesh managed appli
 
 ## Prometheus UI (alertmanager)
 
-Open Prometheus WEB portal at <http://192.168.3.24:9090/>
+Open Prometheus WEB portal at <http://localhost:9090/>
 
 <img src="https://raw.githubusercontent.com/laoshanxi/picture/master/wiki/prometheus01.png" />
 

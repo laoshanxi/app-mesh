@@ -57,7 +57,7 @@ Host your first app with the `appm` CLI — open a shell in the daemon container
 ```shell
 $ docker exec -ti appmesh bash
 
-# Sign in once (non-interactive)
+# Sign in once (non-interactive; add --auth-allow-http when the issuer runs plain HTTP off loopback)
 $ /opt/appmesh/script/appmesh-auth.sh print-initial-password | appm logon -u admin@appmesh.local --password-stdin
 
 # List registered applications
@@ -92,7 +92,7 @@ client = AppMeshClient(bearer_token=os.environ["APPMESH_BEARER_TOKEN"])
 result_from_server = "0"
 for i in range(10):
     task_data = f"print({result_from_server} + {i}, end='')"
-    result_from_server = client.run_task(app_name="py-task", data=task_data)
+    result_from_server = client.run_task(app_name="py-task", payload=task_data)
     print(result_from_server)
 ```
 

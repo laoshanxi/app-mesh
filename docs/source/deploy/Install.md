@@ -47,7 +47,7 @@ The RPM is signed. Use `zypper` instead of `yum` on SUSE.
 ### DEB
 
 ```shell
-sudo -E apt install ./appmesh_3.0.1_gcc_7_glibc_2.27_x86_64.deb
+sudo -E apt install ./appmesh_3.0.1_gcc_11_glibc_2.35_x86_64.deb
 sudo systemctl enable --now appmesh
 ```
 

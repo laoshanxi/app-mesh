@@ -11,7 +11,7 @@ the [output stream](Streaming.md) — no persistent connection required.
 |---|---|---|
 | `START` | Process spawned | `pid`, `process_uuid` |
 | `EXIT` | Process exited | `pid`, `exit_code`, `last_error` |
-| `STDOUT` | Stdout output available | `output`, `position`, `finished` |
+| `STDOUT` | Stdout output available | `output`, `position`, `finished`, `raw_size` |
 | `HEALTH` | Health status changed | `health` (0=healthy, 1=unhealthy), `previous_health` |
 | `STATUS` | App enabled/disabled | `enabled`, `previous_enabled` |
 | `REMOVED` | App deleted | (empty) |

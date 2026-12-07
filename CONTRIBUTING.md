@@ -111,8 +111,8 @@ Write one descriptive paragraph per commit: a complete summary of what changed a
 - **Static Analysis**: `make cppcheck`
 
 The CMake targets `python_tests`, `go_tests`, `workflow_tests`, and `rust_tests`
-run the same suites from a build directory. The C++ Catch2 suites in `test/` are
-not wired into the build, so `make test ARGS="-V"` collects no C++ case.
+run the same suites from a build directory. The C++ Catch2 suites in `test/`
+join the default build, so `make test ARGS="-V"` runs them.
 
 ## License
 

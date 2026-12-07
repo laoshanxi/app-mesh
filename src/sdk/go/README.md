@@ -22,6 +22,8 @@ The repository publishes no Go tags, so `@latest` resolves to the latest commit 
 
 ## Usage
 
+On a self-signed deployment, point `Option.SSLTrustedCA` at the Engine's `ca.pem`; TLS verification fails without it.
+
 ```go
 package main
 

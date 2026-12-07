@@ -76,7 +76,7 @@ appm -H wss://gateway.example.com:6063 -F node-b.example.com logon
 appm -H wss://gateway.example.com:6063 -F node-b.example.com ls
 ```
 
-The gateway forwards authentication discovery to the target. The client then gets a token directly from the shared authentication service. The gateway validates the token before it connects to the target. The target Engine validates the token again.
+Sign-in discovery reads the gateway-side configuration: a forwarded request carries a bearer requirement that the login cannot meet yet, and cluster nodes share one authentication service. The client then gets a token directly from that service. The gateway validates the token before it connects to the target. The target Engine validates the token again.
 
 The CLI uses the WebSocket transport only. SDK clients can also use HTTP and TCP for forwarded commands. A forwarded event subscription requires TCP or WSS.
 
@@ -123,10 +123,12 @@ Commands:
   disable   Disable applications
   restart   Restart applications (disable then enable)
   run       Run a command or application
+  task      Send a task payload to a running application and print its response
   exec      Execute a single remote command
   shell     Interactive remote shell
   get       Download a remote file
   put       Upload a local file
+  rmfile    Remove a remote file
   label     Manage host labels
   log       Set log level
   config    View server configuration
@@ -138,8 +140,10 @@ Commands:
 Options:
   -H, --host-url <HOST_URL>      Server host URL (default: last used, or wss://127.0.0.1:6063; ws:// when the local daemon runs plaintext)
   -F, --forward-to <FORWARD_TO>  Forward request to target host
-  --ca-cert <PATH>               CA bundle trusted for the Engine certificate
-  --no-verify                    Skip Engine TLS certificate verification (insecure; remembered for a remote endpoint)
+      --ca-cert <PATH>           CA bundle (PEM) trusted for the Engine's TLS certificate; applies to any endpoint, including an explicit remote -H, and is remembered at logon
+      --no-verify                Skip Engine TLS certificate verification (insecure; remembered at logon)
+      --api-key <KEY_ID>         API key id for HMAC request signing (env: APPMESH_API_KEY); requires --api-secret
+      --api-secret <SECRET>      API key secret for HMAC request signing (env: APPMESH_API_SECRET); never stored. Use `-` to read one line from stdin and keep the secret out of argv; with `logon --password-stdin` the secret line comes first, the password second
   -v, --verbose                  Enable debug logging
   -h, --help                     Print help
   -V, --version                  Print version

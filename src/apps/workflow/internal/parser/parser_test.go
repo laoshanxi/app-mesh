@@ -221,6 +221,23 @@ jobs:
 	if wf.On != nil && wf.On.WorkflowCall != nil {
 		t.Fatal("an absent workflow_call must stay absent (not callable)")
 	}
+
+	// Unlike the bare manual/workflow_call forms, a bare app_event has no
+	// meaningful default: it must fail loudly instead of registering as a
+	// silent no-trigger.
+	bareAppEvent := writeTmp(t, `
+name: bare-app-event
+on:
+  app_event:
+jobs:
+  j:
+    steps:
+      - name: s
+        command: echo
+`)
+	if _, err = LoadWorkflow(bareAppEvent); err == nil {
+		t.Fatal("a bare app_event must be rejected, not registered without a trigger")
+	}
 }
 
 func TestConcurrency(t *testing.T) {

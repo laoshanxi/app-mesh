@@ -2085,9 +2085,9 @@ wait_vault_ready() {
 vault_credential_ready() {
     local addr token
     if is_auth_owner && replication_vault_addr >/dev/null; then
-        # The owner token is minted last by the Vault bootstrap, so its success
-        # implies the KV and PKI mounts of this layer exist.
-        vault_api GET /v1/sys/mounts >/dev/null 2>&1 || return 1
+        # Minted last by the Vault bootstrap: a valid owner token implies
+        # the mounts exist; the scoped policy has no sys/mounts read.
+        vault_api GET /v1/auth/token/lookup-self >/dev/null 2>&1 || return 1
     fi
     if ssl_vault_addr >/dev/null; then
         addr=$(ssl_vault_addr)

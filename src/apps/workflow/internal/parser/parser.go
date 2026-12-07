@@ -599,5 +599,11 @@ func setBareTrigger(wf *models.Workflow, trigger string, bare bool) {
 		if wf.On.WorkflowCall == nil {
 			wf.On.WorkflowCall = &models.WorkflowCallTrigger{}
 		}
+	case "app_event":
+		// An empty struct trips the app/events validation below: a bare
+		// app_event must fail loudly, not register as a silent no-trigger.
+		if wf.On.AppEvent == nil {
+			wf.On.AppEvent = &models.TriggerAppEvent{}
+		}
 	}
 }

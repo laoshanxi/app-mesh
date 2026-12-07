@@ -185,7 +185,7 @@ The host resource document carries a `sandbox` object: `enabled` (`Sandbox.Enabl
 ## Response headers
 
 - CORS is opt-in: the Engine sends `Access-Control-Allow-Origin` only by echoing a request `Origin` listed in `REST.CorsAllowOrigins`. With the default empty list no CORS headers are sent at all (the UI is a same-origin proxy and needs none).
-- Every REST response carries `Content-Security-Policy: default-src 'none'; frame-ancestors 'none'`. The API serves JSON/files, never active content, so the policy has no functional side effects.
+- Every REST response carries `Content-Security-Policy: default-src 'none'; frame-ancestors 'none'`. The API serves JSON/files, never active content, so the policy has no functional side effects. The `GET /oauth/callback` HTML page is the one exception: it pins an inline-script hash via `script-src`.
 
 ## Out of scope
 

@@ -13,9 +13,11 @@ Usage:
 """
 
 import argparse
+import gzip
 import hashlib
 import os
 import shlex
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -31,6 +33,8 @@ ACCESS_TOKEN = os.environ.get("APPMESH_ACCESS_TOKEN", "").strip()
 WORKSPACE = os.environ.get("APPMESH_WORKSPACE", "")
 SSL_VERIFY_ENV = os.environ.get("APPMESH_SSL_VERIFY", "false")
 SSL_VERIFY = {"true": True, "false": False}.get(SSL_VERIFY_ENV.lower(), SSL_VERIFY_ENV)
+# Uploads are jailed to /opt/appmesh/work; share is the writable staging area on every node.
+REMOTE_STAGE = "/opt/appmesh/work/share"
 
 DEFAULT_EXCLUDES = [".git", "build", "node_modules", "__pycache__", ".agents", ".claude", ".codex", "*.o", "*.pyc", ".env",
     ".env.*", "*.pem", "*.key", "*.p12", "*.pfx"]
@@ -91,19 +95,29 @@ def do_sync(client, force=False):
     for pattern in DEFAULT_EXCLUDES:
         exclude_args.extend(["--exclude", pattern])
 
-    # Create compressed tar of the working tree
+    # Create compressed tar of the working tree; gzip with mtime=0 keeps the
+    # bytes deterministic so the unchanged-tree hash check actually skips.
     tar_file = os.path.join(tempfile.gettempdir(), f"_appmesh_sync_{os.getpid()}.tar.gz")
-    remote_tar = f"/tmp/_appmesh_sync_{uuid.uuid4().hex[:8]}.tar.gz"
+    tar_raw = os.path.join(tempfile.gettempdir(), f"_appmesh_sync_{os.getpid()}.tar")
+    remote_tar = f"{REMOTE_STAGE}/_appmesh_sync_{uuid.uuid4().hex[:8]}.tar.gz"
 
     try:
         print(f"[sync] Packing {local_root} ...")
-        result = subprocess.run(
-            ["tar", "czf", tar_file, *exclude_args, "-C", local_root, "."],
-            capture_output=True,
-        )
+        # Tar to an intermediate file first: handing subprocess the GzipFile
+        # wrapper would bypass compression (its fileno exposes the raw fd).
+        with open(tar_raw, "wb") as out:
+            result = subprocess.run(
+                ["tar", "-c", *exclude_args, "-C", local_root, "."],
+                stdout=out,
+                stderr=subprocess.PIPE,
+            )
         if result.returncode != 0:
             print(f"[error] tar failed: {result.stderr.decode()}")
             sys.exit(1)
+        # filename="" keeps the source path out of the gzip FNAME header;
+        # otherwise the pid-named temp file breaks byte determinism.
+        with open(tar_raw, "rb") as fin, open(tar_file, "wb") as raw, gzip.GzipFile(fileobj=raw, mode="wb", filename="", mtime=0) as gz:
+            shutil.copyfileobj(fin, gz)
 
         # Check if content changed since last sync
         tar_hash = _hash_file(tar_file)
@@ -144,8 +158,9 @@ def do_sync(client, force=False):
 
         print("[sync] Done.")
     finally:
-        if os.path.exists(tar_file):
-            os.unlink(tar_file)
+        for leftover in (tar_file, tar_raw):
+            if os.path.exists(leftover):
+                os.unlink(leftover)
 
 
 def do_exec(client, cmd, timeout=600, working_dir=None):
@@ -204,7 +219,7 @@ def cmd_sync_exec(args):
 
 def cmd_run_script(args):
     client = get_client()
-    remote_script = f"/tmp/appmesh_agent_{uuid.uuid4().hex[:12]}"
+    remote_script = f"{REMOTE_STAGE}/appmesh_agent_{uuid.uuid4().hex[:12]}"
 
     client.upload_file(args.script, remote_script)
     rs_q = shlex.quote(remote_script)
@@ -231,13 +246,12 @@ def cmd_deploy(args):
     app.command = args.cmd
     app.shell = True
     app.working_dir = WORKSPACE
-    app.status = 1
     app.behavior.set_exit_behavior(App.Behavior.Action.KEEPALIVE)
 
     try:
         registered = client.register_app(app)
         print(f"[deploy] Registered '{registered.name}' with keepalive.")
-        output = client.get_app_output(registered.name, stdout_maxsize=2048, timeout=2)
+        output = client.get_app_output(registered.name, max_size=2048, timeout=2)
         if output.output:
             print(f"[deploy] Initial output:\n{output.output}")
         print(f"[deploy] View stdout: python3 {__file__} output {shlex.quote(registered.name)}")
@@ -253,7 +267,7 @@ def cmd_output(args):
         result = client.get_app_output(
             args.app_name,
             stdout_position=0,
-            stdout_maxsize=args.maxsize,
+            max_size=args.maxsize,
             timeout=args.timeout,
         )
         if result.output:

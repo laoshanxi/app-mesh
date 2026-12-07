@@ -172,7 +172,7 @@ docker exec appmesh_master sh -c 'printf "%s\n" "$(grep "^password=" /opt/appmes
 ```
 
 - `--auth-allow-http` is necessary: the issuer uses plain HTTP on the protected compose network.
-- The master's server certificate covers `127.0.0.1`, the container address, `appmesh_master`, and `localhost`.
+- The master's server certificate covers `127.0.0.1`, the container address, `localhost`, and the hyphenated alias `appmesh-master` (underscore hostnames stay out of the SAN list).
 - After enrollment, host-side CLI work uses the published WSS port. The issuer hostname does not resolve on the host, so point the CLI at the published Dex route:
 
   ```shell

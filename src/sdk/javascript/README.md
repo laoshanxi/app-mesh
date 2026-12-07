@@ -27,6 +27,8 @@ const client = new AppMeshClient();
 client.setBearerToken(process.env.APPMESH_BEARER_TOKEN);
 ```
 
+The client verifies the Engine's TLS certificate. On a self-signed deployment pass the CA: `new AppMeshClient("https://127.0.0.1:6060", { ca: fs.readFileSync("ca.pem") })`.
+
 #### Run an app synchronously
 
 ```js
@@ -403,6 +405,8 @@ await server.sendTaskResult(
 ```
 
 ### Client-Server Workflow
+
+The target app must already be running: `runTask` answers `No process running` unless the app's process is up, so register a resident worker app (a standby loop that calls `fetchTask`) rather than a one-shot command.
 
 #### 1. Client Sends Task
 
