@@ -127,7 +127,8 @@ jobs:
             bash /work/src/apps/identity/test_admin_ui.sh
             appm log -L DEBUG || true
 
-            python3 -m pip install --upgrade appmesh pyotp
+            # install from the workspace, not PyPI, so CI tests the code under test
+            python3 -m pip install /work/src/sdk/python pyotp
             if ! bash /work/script/run_python_test_with_debug.sh \
               /work/src/sdk/python/test/integration/test_client.py \
               /work/src/sdk/python/test/test_workflow_engine.py \
@@ -227,8 +228,8 @@ jobs:
             appm log -L DEBUG || true
 
             # test appmesh python sdk FIRST — Python wrapper captures full daemon
-            # diagnostics on crash (backtrace / dmesg / server.log).
-            python3 -m pip install --break-system-packages --upgrade appmesh pyotp
+            # diagnostics on crash; the SDK comes from the workspace, not PyPI.
+            python3 -m pip install --break-system-packages /work/src/sdk/python pyotp
             if ! bash /work/script/run_python_test_with_debug.sh \
               /work/src/sdk/python/test/integration/test_client.py \
               /work/src/sdk/python/test/test_workflow_engine.py \
