@@ -3,8 +3,12 @@ import os
 import setuptools
 
 readme_path = os.path.join(os.path.dirname(os.path.realpath(__file__)), "../../../README.md")
-with io.open(os.path.abspath(readme_path), mode="r", encoding="utf-8") as fh:
-    long_description = fh.read()
+try:
+    with io.open(os.path.abspath(readme_path), mode="r", encoding="utf-8") as fh:
+        long_description = fh.read()
+except OSError:
+    # pip<10 builds run setup.py from a copied tree where the repo-root README is absent.
+    long_description = ""
 
 
 def get_version():
