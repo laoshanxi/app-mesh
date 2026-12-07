@@ -178,7 +178,7 @@ appm add -a once-app -c "echo hello from the app step"
 appm workflow add -f app-step-demo.yaml
 appm workflow run app-step-demo -f
 appm workflow rm app-step-demo
-appm rm -f once-app
+appm rm -f -a once-app
 ```
 
 ### Message Step
@@ -644,7 +644,7 @@ appm workflow rm trigger-on-event
 
 > Events are published under the registered App name. Runs the Engine starts
 > itself (enable, restart, restart-on-exit) match, and an ad-hoc run of the App
-> (`appm run data-collector`, `POST /appmesh/apps/run`) publishes its START/EXIT
+> (`appm run -a data-collector`, `POST /appmesh/apps/run`) publishes its START/EXIT
 > events under that same base name, so they feed the subscription too.
 > Repeated events from one (App, event) source inside a single scan interval
 > (30 s) merge into one run: a burst of runs fires the workflow once, and a

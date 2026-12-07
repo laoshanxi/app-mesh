@@ -166,7 +166,7 @@ event fired after `workflow add` triggers a run; events from before
 registration never do. Registering the trigger requires `workflow-admin`. A
 subscription the engine cannot install is reported in the workflow engine's
 output. Events publish under the registered App name, so runs the Engine starts
-itself (enable, restart, restart-on-exit) and ad-hoc `appm run <app>` instances
+itself (enable, restart, restart-on-exit) and ad-hoc `appm run -a <app>` instances
 (`<app>_<N>`) all match the subscription.
 
 ### `on.schedule` — Cron Trigger (Engine-Dispatched)

@@ -14,7 +14,7 @@ Maven Central is the standard channel. No repository or credential setup is need
 </dependency>
 ```
 
-A version appears on Maven Central after the manual `release-sdk-java` workflow (`workflow_dispatch`) publishes it. The workflow skips a version that is already published.
+A version appears on Maven Central when the `release-sdk-java` workflow publishes it: the workflow runs on push to `main` and through a manual `workflow_dispatch` run. It skips a version that is already published, and the Maven Central step is skipped unless the Central Portal secrets are configured.
 
 ## Install from GitHub Packages
 

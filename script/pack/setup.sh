@@ -895,7 +895,7 @@ install_initd_service() {
 
     [ ! -f "$initd_template" ] && die "Service template not found: $initd_template"
 
-    rm -f "$INITD_SOFTLINK" && ln -sf "$initd_template" "$INITD_SOFTLINK"
+    rm -f "$INITD_SOFTLINK" && mkdir -p "$(dirname "$INITD_SOFTLINK")" && ln -sf "$initd_template" "$INITD_SOFTLINK"
 
     local os_type=$(get_os_type)
     case "$os_type" in

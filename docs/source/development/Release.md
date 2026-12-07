@@ -5,7 +5,7 @@ This document describes the release pipelines: what each one produces, when it r
 ## 1. Version and triggers
 
 - The engine and package workflows pin the version in the `APPMESH_VERSION` environment variable (for example `3.0.1`); a release raises that value in those workflows together. The SDK and UI workflows instead read the version from their package manifests (`setup.py`, `package.json`, `pom.xml`, `Cargo.toml`, `ui/package.json`), so a release bumps those files.
-- Every release workflow runs in two modes: on push to `main` when its source paths change (`src/**`, `script/**`, and the workflow file itself), and manually through `workflow_dispatch`.
+- Every release workflow runs in two modes: on push to `main` when the source paths the workflow declares change (each workflow lists its own subset of `src/**` and `script/**`, plus the workflow file), and manually through `workflow_dispatch`.
 - Package workflows attach their artifacts to the GitHub release tagged with `APPMESH_VERSION`.
 
 ## 2. Pipelines
@@ -20,7 +20,7 @@ This document describes the release pipelines: what each one produces, when it r
 | `release-image-ui` | `laoshanxi/appmesh:ui` container image | Same merge-and-push flow for the UI image; the tag comes from `ui/package.json` |
 | `release-sdk-python` | Python SDK on PyPI | Uploads the `appmesh` package |
 | `release-sdk-js` | JavaScript SDK on npm | OIDC trusted publishing |
-| `release-sdk-java` | Java SDK to GitHub Packages; Maven Central when configured | The Maven Central publish requires the `CENTRAL_TOKEN_USERNAME` and `CENTRAL_TOKEN_PASSWORD` secrets; without them it is skipped |
+| `release-sdk-java` | Java SDK to GitHub Packages; Maven Central when configured | The Maven Central publish requires the `CENTRAL_TOKEN_USERNAME`, `CENTRAL_TOKEN_PASSWORD`, and `GPG_PRIVATE_KEY` secrets; without them it is skipped |
 | `release-sdk-rust` | Rust crate | Build and release |
 
 ## 3. Verification

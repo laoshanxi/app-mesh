@@ -197,9 +197,11 @@ endfunction()
 
 # Linux Implementation
 function(_install_runtime_linux target)
-    # Set RPATH for the target - $ORIGIN allows relocation
+    # Set RPATH for the target - $ORIGIN allows relocation. The extra openssl
+    # entry covers the bundled copies that packaging keeps out of the
+    # ldconfig-registered lib/ directory.
     set_target_properties(${target} PROPERTIES
-        INSTALL_RPATH "\$ORIGIN/../${CMAKE_INSTALL_LIBDIR}"
+        INSTALL_RPATH "\$ORIGIN/../${CMAKE_INSTALL_LIBDIR};\$ORIGIN/../${CMAKE_INSTALL_LIBDIR}/openssl"
         BUILD_WITH_INSTALL_RPATH FALSE
         INSTALL_RPATH_USE_LINK_PATH FALSE
     )

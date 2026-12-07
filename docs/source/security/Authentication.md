@@ -28,7 +28,8 @@ owner/follower design.
 | Manage users on Windows | Static admin/guest only; dynamic users need an external IdP | [Windows user management](#windows-user-management) |
 
 All examples use the packaged helper `appmesh-auth.sh` (`appmesh-auth.ps1` on
-Windows, same actions) and the Linux install root `/opt/appmesh`.
+Windows shares the day-to-day actions; `tls-renew` and the replication-token
+actions are Linux-only) and the Linux install root `/opt/appmesh`.
 
 ## First sign-in
 
@@ -303,7 +304,8 @@ places:
   `"refresh_token"`, so no refresh tokens are issued or usable.
 
 Sessions then end at access-token expiry (30 minutes): the CLI reports
-"session expired, run 'appm logon' again" instead of attempting a refresh.
+"The sign-in session ... expired and cannot be renewed. Run 'appm logon'
+again." instead of attempting a refresh.
 Issuing a token set with `user-token --with-refresh` fails fast in this
 configuration, and a built-in SDK refresh-token provider pointed at this
 issuer gets its grant rejected (`invalid_grant`) and clears its state.
@@ -378,7 +380,9 @@ export APPMESH_BEARER_TOKEN=$(sudo /opt/appmesh/script/appmesh-auth.sh automatio
   [Roles](#roles)). Application registration and `run_task` return `403`.
 - Available only on the built-in authentication **owner** node.
 - Access tokens live 30 minutes, so refresh them periodically. The packaged
-  Prometheus stack re-mints every 5 minutes.
+  Prometheus stack runs with metrics authentication off on its trusted Docker
+  network and needs no token; a deployment with `MetricsRequireAuth=true`
+  supplies and refreshes its own automation token.
 
 ### Token set — access + refresh token (long-running SDK processes)
 

@@ -40,6 +40,23 @@ copy_dex() {
 }
 
 ################################################################################
+# Keep the bundled OpenSSL out of lib/: setup.sh registers lib/ with
+# ldconfig, and on RHEL-family loaders the extra dir outranks /usr/lib64 in
+# the cache, so the bundled copies hijack the distro's /usr/bin/openssl.
+# The daemon reaches them through its own RUNPATH entry instead.
+################################################################################
+segregate_bundled_openssl() {
+    local ssl_dir="${PACKAGE_HOME}/lib/openssl"
+    mkdir -p "$ssl_dir"
+    local lib
+    shopt -s nullglob
+    for lib in "${PACKAGE_HOME}"/lib/libssl.so.* "${PACKAGE_HOME}"/lib/libcrypto.so.*; do
+        mv "$lib" "$ssl_dir/" && info "Segregated $(basename "$lib") into lib/openssl"
+    done
+    shopt -u nullglob
+}
+
+################################################################################
 # macOS Code Signing Function
 ################################################################################
 codesign_macos_binaries() {
@@ -74,6 +91,7 @@ find . -maxdepth 1 -type f \( -name "*.rpm" -o -name "*.deb" -o -name "*.pkg" \)
 if [[ "$OSTYPE" == "linux"* ]]; then
     # Dex is a mandatory content of the Linux and macOS main packages.
     copy_dex
+    segregate_bundled_openssl
 
     # Render nfpm config
     envsubst <"${CMAKE_SOURCE_DIR}/script/pack/nfpm.yaml" >"${CMAKE_BINARY_DIR}/nfpm_config.yaml"

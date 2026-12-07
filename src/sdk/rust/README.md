@@ -2,6 +2,12 @@
 
 Rust SDK for AppMesh - A service mesh platform for application management.
 
+## Install
+
+```shell
+cargo add appmesh
+```
+
 ## Run example
 
 ```bash

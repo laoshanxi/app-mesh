@@ -224,7 +224,7 @@ carry a chunked event stream.
   `Version` in `GET /appmesh/config` (needs `config-view`),
   `appmesh_version` in `GET /appmesh/resources` (needs
   `host-resource-view`), the daemon startup
-  log, and `appmesh --version`; it is not expected to match an SDK version
+  log, and `appm --version`; it is not expected to match an SDK version
   (these generators need the Python SDK 3.0.20 or newer). Feature support
   follows the endpoints, not the number: an engine that does not serve
   these routes answers 404/405.
