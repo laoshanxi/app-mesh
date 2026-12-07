@@ -211,7 +211,7 @@ jobs:
           gpg --batch --verify SHA256SUMS.asc SHA256SUMS
 
       - name: Install cosign
-        uses: sigstore/cosign-installer@v3.10.1
+        uses: sigstore/cosign-installer@v4.1.4
 
       - name: Cosign keyless sign release artifacts
         run: |
