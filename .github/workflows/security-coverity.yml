@@ -4,10 +4,14 @@ on:
   workflow_dispatch:
   push:
     branches: [main]
+    # cov-build compiles the daemon target (C/C++ only) — see the build step below.
     paths:
-      - "src/**"
-      - "!src/sdk/**"
       - .github/workflows/security-coverity.yml
+      - CMakeLists.txt
+      - cmake/**
+      - src/cli/**
+      - src/common/**
+      - src/daemon/**
 
 permissions: # added using https://github.com/step-security/secure-workflows
   contents: read

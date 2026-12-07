@@ -4,13 +4,19 @@ on:
   workflow_dispatch:
   push:
     branches: [main]
-    paths:
-      - "src/**"
+    # Sources of the analyzer languages only (go/python/javascript/java/rust);
+    # C++ is Coverity's lane, and ui/** stays out of scope for now.
+    paths: &codeql_paths
+      - .github/workflows/security-codeql.yml
+      - "**/go.mod"
+      - "**/go.sum"
+      - src/agent/**
+      - src/integrations/**
+      - src/sdk/**
   pull_request:
     # The branches below must be a subset of the branches above
     branches: [main]
-    paths-ignore:
-      - "ui/**"
+    paths: *codeql_paths
   schedule:
     - cron: "21 11 * * 6"
 

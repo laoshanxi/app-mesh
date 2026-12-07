@@ -5,12 +5,21 @@ on:
   push:
     branches: [main]
     paths:
-      - ".github/workflows/release-macos.yml"
-      - "src/**"
-      - "script/**"
-      - "test/**"
-      - "CMakeLists.txt"
-      - "cmake/**"
+      # Same package inputs as release-linux, plus the workspace Go SDK that the
+      # test job exercises against the fresh pkg. test/** compiles under make -j.
+      - .github/workflows/release-macos.yml
+      - CMakeLists.txt
+      - cmake/**
+      - "**/go.mod"
+      - "**/go.sum"
+      - script/**
+      - src/agent/**
+      - src/apps/**
+      - src/cli/**
+      - src/common/**
+      - src/daemon/**
+      - src/sdk/go/**
+      - test/**
 
 # Asset republish overwrites the same release, so a newer push supersedes the
 # in-flight build instead of stacking parallel full rebuilds.
@@ -210,7 +219,7 @@ jobs:
           subject-path: "appmesh_*.pkg"
 
       - name: Install cosign
-        uses: sigstore/cosign-installer@v3.10.1 # TODO: Renovate will pin to SHA
+        uses: sigstore/cosign-installer@v3.10.1
 
       - name: Cosign keyless sign release artifacts
         run: |

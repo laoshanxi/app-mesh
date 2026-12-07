@@ -5,20 +5,20 @@ on:
     - cron: "0 2 * * *"
   workflow_dispatch:
   push:
-    branches:
-      - main
+    branches: [main]
     paths:
+      # Workspace SDK code the containers test directly; C++/script/cli pushes
+      # keep flowing in through the release-linux cascade with a fresh deb.
       - .github/workflows/ci-test.yml
-      - "script/**"
-      - "src/sdk/**"
-      - "src/cli/**"
+      - src/sdk/go/**
+      - src/sdk/java/**
+      - src/sdk/javascript/**
+      - src/sdk/python/**
   workflow_run:
     workflows: ["release-linux"]
     types: [completed]
     branches: [main]
 
-# An SDK push fires this directly and again once release-linux republishes; the
-# later run sees the new deb, so it supersedes the earlier one.
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
@@ -127,7 +127,8 @@ jobs:
             bash /work/src/apps/identity/test_admin_ui.sh
             appm log -L DEBUG || true
 
-            python3 -m pip install --upgrade appmesh pyotp
+            # install from the workspace, not PyPI, so CI tests the code under test
+            python3 -m pip install /work/src/sdk/python pyotp
             if ! bash /work/script/run_python_test_with_debug.sh \
               /work/src/sdk/python/test/integration/test_client.py \
               /work/src/sdk/python/test/test_workflow_engine.py \
@@ -227,8 +228,8 @@ jobs:
             appm log -L DEBUG || true
 
             # test appmesh python sdk FIRST — Python wrapper captures full daemon
-            # diagnostics on crash (backtrace / dmesg / server.log).
-            python3 -m pip install --break-system-packages --upgrade appmesh pyotp
+            # diagnostics on crash; the SDK comes from the workspace, not PyPI.
+            python3 -m pip install --break-system-packages /work/src/sdk/python pyotp
             if ! bash /work/script/run_python_test_with_debug.sh \
               /work/src/sdk/python/test/integration/test_client.py \
               /work/src/sdk/python/test/test_workflow_engine.py \

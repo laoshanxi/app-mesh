@@ -3,9 +3,12 @@ name: "ui-lint-build"
 # Verifies dependency-bump PRs; publishing runs in the docker workflow on main
 on:
   pull_request:
-    paths:
+    paths: &ui_paths
       - "ui/**"
       - .github/workflows/ui-lint-build.yml
+  push:
+    branches: [main]
+    paths: *ui_paths
 
 permissions:
   contents: read

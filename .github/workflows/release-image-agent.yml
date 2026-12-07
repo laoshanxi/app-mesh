@@ -3,17 +3,15 @@ name: "release-image-agent"
 on:
   workflow_dispatch:
   push:
-    branches:
-      - main
+    branches: [main]
     paths:
       - docker/Dockerfile.container_agent
+      - src/cli/appmesh_agent.py
       - .github/workflows/release-image-agent.yml
   workflow_run:
     workflows: ["release-sdk-python"]
-    types:
-      - completed
-    branches:
-      - main
+    types: [completed]
+    branches: [main]
 
 # Same race as release-image (runs delete each other's shared platform tags):
 # serialize in one group. No cancel-in-progress: a skipped same-SHA workflow_run

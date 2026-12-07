@@ -3,20 +3,18 @@ name: "release-image"
 on:
   workflow_dispatch:
   push:
-    branches:
-      - main
+    branches: [main]
+    # script/pack/docker-entrypoint.sh and the bundled src/apps/llm-agent arrive
+    # via the release-linux cascade
     paths:
       - Dockerfile
       - .dockerignore
-      - script/pack/docker-entrypoint.sh
       - src/integrations/mcp-server/**
       - .github/workflows/release-image.yml
   workflow_run:
     workflows: ["release-linux"]
-    types:
-      - completed
-    branches:
-      - main
+    types: [completed]
+    branches: [main]
 
 # Overlapping runs race on the shared platform tags (3.0.1-amd64/-arm64 ...):
 # one run's tag cleanup deletes what another run folds into a manifest, so serialize
@@ -175,7 +173,7 @@ jobs:
           done
 
       - name: Generate Docker Image SBOM
-        uses: anchore/sbom-action@v0.24.3
+        uses: anchore/sbom-action@v0.24.4
         with:
           image: ${{ env.DOCKER_REGISTRY }}/${{ env.DOCKER_IMAGE }}:${{ env.APPMESH_VERSION }}
           format: spdx-json

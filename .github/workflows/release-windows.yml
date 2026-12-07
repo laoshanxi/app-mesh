@@ -5,17 +5,22 @@ on:
   push:
     branches: [main]
     paths:
-      - ".github/workflows/release-windows.yml"
-      - "src/**"
-      - "script/**"
-      - "test/**"
-      - "CMakeLists.txt"
-      - "cmake/**"
-      - "go.mod"
-      - "go.sum"
-      - "LICENSE"
-      - "NOTICE"
-      - "THIRD_PARTY_LICENSES/**"
+      # No test/**: MSVC never builds the ctest suites (see CMakeLists.txt);
+      # LICENSE/NOTICE/THIRD_PARTY_LICENSES are embedded by the NSIS installer.
+      - .github/workflows/release-windows.yml
+      - CMakeLists.txt
+      - cmake/**
+      - "**/go.mod"
+      - "**/go.sum"
+      - script/**
+      - src/agent/**
+      - src/apps/**
+      - src/cli/**
+      - src/common/**
+      - src/daemon/**
+      - LICENSE
+      - NOTICE
+      - THIRD_PARTY_LICENSES/**
 
 # Asset republish overwrites the same release, so a newer push supersedes the
 # in-flight build instead of stacking parallel full rebuilds.
@@ -228,7 +233,7 @@ jobs:
           subject-path: "appmesh_*.exe"
 
       - name: Install cosign
-        uses: sigstore/cosign-installer@v3.10.1 # TODO: Renovate will pin to SHA
+        uses: sigstore/cosign-installer@v3.10.1
 
       - name: Cosign keyless sign release artifacts
         shell: pwsh
