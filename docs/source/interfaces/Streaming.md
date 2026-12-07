@@ -225,6 +225,6 @@ carry a chunked event stream.
   `appmesh_version` in `GET /appmesh/resources` (needs
   `host-resource-view`), the daemon startup
   log, and `appmesh --version`; it is not expected to match an SDK version
-  (Python 3.0.20 is the first with these generators). Feature support
+  (these generators need the Python SDK 3.0.20 or newer). Feature support
   follows the endpoints, not the number: an engine that does not serve
   these routes answers 404/405.

@@ -10,7 +10,7 @@ App Mesh separates authenticated identity from operating-system process identity
   It does not authenticate the Principal or grant App Mesh permissions.
 
 The optional `execution_user` policy belongs to the Principal overlay in
-`authorization.yaml`. It is not stored in the authentication service, an upstream identity provider, or a legacy Engine user record.
+`authorization.yaml`. It is not stored in the authentication service or an upstream identity provider.
 
 ```text
 access token -> (issuer, subject) -> Principal ID -> execution_user -> native child UID/GID
@@ -114,7 +114,7 @@ The [application sandbox](../engine/Sandbox.md) confines a native process to its
 - The sandbox requires a non-root process user. A root daemon must map the Principal to a non-root `execution_user` or set `BaseConfig.DefaultExecUser`. Otherwise the application does not start.
 - The sandbox always sets `no_new_privs`. Setuid binaries and file capabilities gain no privilege inside the sandbox.
 - A root daemon keeps `session_login` in mode `write`; mode `strict` refuses it. A non-root daemon refuses every `session_login` user switch: `sudo` cannot elevate under `no_new_privs`.
-- Each sandboxed application gets a workspace that is owned by the execution user. The sandbox sets `HOME` to that workspace; `HOME` is no longer the home directory of the execution user.
+- Each sandboxed application gets a workspace that is owned by the execution user. The sandbox sets `HOME` to that workspace, not to the execution user's home directory.
 - `health_check_cmd` of a sandboxed application runs as the execution user, not as the daemon user.
 
 ## Security Constraints

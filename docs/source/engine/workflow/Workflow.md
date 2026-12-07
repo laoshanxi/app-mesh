@@ -154,7 +154,7 @@ appm workflow run multiline-demo -f
 appm workflow rm multiline-demo
 ```
 
-> When passing a step's output into another command via `${{ steps.x.stdout }}`, prefer single-line values — the value travels in one shell variable, so a multi-line stdout is word-split across arguments and breaks parameter integrity rather than running as extra commands. Emit a single line (e.g. `echo "$RESULT"`) for values you intend to interpolate.
+> When passing a step's output into another command via `${{ steps.x.stdout }}`, prefer single-line values — the value travels in one shell variable, so a multi-line stdout is word-split across arguments and breaks parameter integrity. Emit a single line (e.g. `echo "$RESULT"`) for values you intend to interpolate.
 
 ### App Step
 

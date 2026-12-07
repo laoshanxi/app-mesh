@@ -142,7 +142,7 @@ On Landlock ABI 1 and 2, `truncate` is controlled by file permissions only. On a
 ```
 
 - `enabled` is `Sandbox.Enable`; `mode` is the node default.
-- `supported` and `abi` describe the kernel. `abi` is `0` when Landlock is not available. Newer kernels report higher ABI versions (the table above stops at 3; recent kernels return `8`).
+- `supported` and `abi` describe the kernel. `abi` is `0` when Landlock is not available. Newer kernels report higher ABI versions; current kernels return `8`.
 
 The application view returns two read-only fields for native applications:
 

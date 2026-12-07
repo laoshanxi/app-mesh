@@ -105,8 +105,8 @@ disable verification, or to select plaintext.
 
 The automatic default uses the App Mesh CA bundle if it is installed, and the
 system CAs if it is absent. A configured CA path that does not exist is a hard
-error. In the Python, Rust, and Go SDKs, an empty CA path is the legacy
-explicit disable form.
+error. In the Python, Rust, and Go SDKs, an empty CA path disables certificate
+verification.
 
 ### CLI endpoint memory
 

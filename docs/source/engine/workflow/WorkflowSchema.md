@@ -129,7 +129,7 @@ jobs:
 | Field | Type | Required | Default | Description |
 |-------|------|----------|---------|-------------|
 | `name` | string | yes | — | Unique workflow identifier. Used as part of the registered App name (`workflow-{name}`). Must match `[a-zA-Z0-9_-]+`. |
-| `permission` | integer | no | 0 | Copied onto the registered `workflow-{name}` App's permission field. Legal values follow App Mesh permissions: `0` or a two-digit value whose first digit is `1`, `2` or `3` (i.e. 0–39). **Not consulted by the engine's workflow actions** — those check owner/admin only. It affects daemon-side App access (e.g. who sees the pseudo-App), same semantics as App Mesh App permission. |
+| `permission` | integer | no | 0 | Copied onto the registered `workflow-{name}` App's permission field. Legal values follow App Mesh permissions: `0` or a two-digit value whose first digit is `1`, `2` or `3` (that is, `0`, `10`–`39`). **Not consulted by the engine's workflow actions** — those check owner/admin only. It affects daemon-side App access (e.g. who sees the pseudo-App), same semantics as App Mesh App permission. |
 | `on` | object | no | — | Trigger configuration. Omit to allow only manual/API triggering. Registering any automatic trigger requires the authenticated Principal to have `workflow-admin`; automatic and recovered runs use a short-lived local Engine capability bounded by the workflow owner's current RBAC. |
 | `concurrency` | object | no | — | Concurrency control. Omit to allow unlimited parallel runs. |
 | `env` | object | no | — | Global environment variables inherited by all Steps. Keys are variable names, values are strings. Supports `${{ }}` expressions. |
