@@ -61,7 +61,7 @@ export APPMESH_WORKSPACE=/home/dev/app-mesh
 
 ## 4. Prerequisites
 
-1. **Local**: `pip install "appmesh>=3.2"` (Python SDK; `run_app_nowait` and the current `get_app_output` signature need 3.2 or newer)
+1. **Local**: `pip install "appmesh>=3.2"` (Python SDK; `run_app_nowait` needs 3.2 or newer)
 2. **Local**: `tar` (macOS/Linux ship with it)
 3. **Remote**: App Mesh daemon running
 4. No SSH access needed. No rsync needed. No appm CLI needed.

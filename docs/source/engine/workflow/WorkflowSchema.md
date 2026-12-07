@@ -129,11 +129,12 @@ jobs:
 | Field | Type | Required | Default | Description |
 |-------|------|----------|---------|-------------|
 | `name` | string | yes | — | Unique workflow identifier. Used as part of the registered App name (`workflow-{name}`). Must match `[a-zA-Z0-9_-]+`. |
-| `permission` | integer | no | 0 | Copied onto the registered `workflow-{name}` App's permission field. Legal values follow App Mesh permissions: `0` or a two-digit value whose first digit is `1`, `2` or `3` (i.e. 0–39). **Not consulted by the engine's workflow actions** — those check owner/admin only. It affects daemon-side App access (e.g. who sees the pseudo-App), same semantics as App Mesh App permission. |
+| `permission` | integer | no | 0 | Copied onto the registered `workflow-{name}` App's permission field. Legal values follow App Mesh permissions: `0` or a two-digit value whose first digit is `1`, `2` or `3` (that is, `0`, `10`–`39`). **Not consulted by the engine's workflow actions** — those check owner/admin only. It affects daemon-side App access (e.g. who sees the pseudo-App), same semantics as App Mesh App permission. |
 | `on` | object | no | — | Trigger configuration. Omit to allow only manual/API triggering. Registering any automatic trigger requires the authenticated Principal to have `workflow-admin`; automatic and recovered runs use a short-lived local Engine capability bounded by the workflow owner's current RBAC. |
 | `concurrency` | object | no | — | Concurrency control. Omit to allow unlimited parallel runs. |
 | `env` | object | no | — | Global environment variables inherited by all Steps. Keys are variable names, values are strings. Supports `${{ }}` expressions. |
 | `secret_env` | object | no | — | Global encrypted environment variables. Same as App Mesh `secret_env`. Inherited by all Steps. |
+| `strict_expressions` | boolean | no | `false` | Fail a substitution that still has no runtime value with `unresolved expression` instead of embedding it literally. See [Expression validation and strict mode](Workflow.md#expression-validation-and-strict-mode). |
 | `jobs` | object | yes | — | Map of job names to Job definitions. At least one job required. |
 
 ---
@@ -165,7 +166,7 @@ event fired after `workflow add` triggers a run; events from before
 registration never do. Registering the trigger requires `workflow-admin`. A
 subscription the engine cannot install is reported in the workflow engine's
 output. Events publish under the registered App name, so runs the Engine starts
-itself (enable, restart, restart-on-exit) and ad-hoc `appm run <app>` instances
+itself (enable, restart, restart-on-exit) and ad-hoc `appm run -a <app>` instances
 (`<app>_<N>`) all match the subscription.
 
 ### `on.schedule` — Cron Trigger (Engine-Dispatched)

@@ -118,9 +118,11 @@ Before startup, make `./data` writable by UID/GID `482:482` and ensure every
 file mounted into `/opt/appmesh/ssl` is readable by UID 482.
 
 Supply the TLS state as a complete set. The container requires all six files or
-none of them. With an empty `/opt/appmesh/ssl`, it generates a self-signed set
-on the first start. A partial mount makes the container refuse to start with
-`TLS state is incomplete`. The server certificate must cover the names clients
+none of them. With an empty `/opt/appmesh/ssl` inside the image (no host mount),
+it generates a self-signed set on the first start; mounting an empty host
+directory over `/opt/appmesh/ssl` hides the generator script and startup fails
+with `TLS generator is unavailable`. A partial mount makes the container refuse
+to start with `TLS state is incomplete`. The server certificate must cover the names clients
 dial: `127.0.0.1` on the published ports and the container hostname
 `appmesh.hostname.com` for in-network CLI access. Generate the set with
 `script/ssl/generate_ssl_cert.sh` and `APPMESH_SSL_EXTRA_SAN=appmesh.hostname.com`.

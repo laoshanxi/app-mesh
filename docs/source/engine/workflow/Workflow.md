@@ -154,7 +154,7 @@ appm workflow run multiline-demo -f
 appm workflow rm multiline-demo
 ```
 
-> When passing a step's output into another command via `${{ steps.x.stdout }}`, prefer single-line values — the value travels in one shell variable, so a multi-line stdout is word-split across arguments and breaks parameter integrity rather than running as extra commands. Emit a single line (e.g. `echo "$RESULT"`) for values you intend to interpolate.
+> When passing a step's output into another command via `${{ steps.x.stdout }}`, prefer single-line values — the value travels in one shell variable, so a multi-line stdout is word-split across arguments and breaks parameter integrity. Emit a single line (e.g. `echo "$RESULT"`) for values you intend to interpolate.
 
 ### App Step
 
@@ -178,7 +178,7 @@ appm add -a once-app -c "echo hello from the app step"
 appm workflow add -f app-step-demo.yaml
 appm workflow run app-step-demo -f
 appm workflow rm app-step-demo
-appm rm -f once-app
+appm rm -f -a once-app
 ```
 
 ### Message Step
@@ -367,26 +367,9 @@ payload: '{"action":"session_send","input":${{ toJSON(inputs.question) }}}'
 
 Registration statically validates every `${{ }}` path. An unknown context root, an undeclared `inputs` key, an `env.<key>` that the workflow never declares, or a reference through a step that produces no outputs rejects the workflow at `workflow add`. This validation runs regardless of `strict_expressions`.
 
-`strict_expressions` governs runtime resolution of a valid path whose value is missing, such as a declared input the run did not pass:
+A declared input that the run did not pass resolves to an empty string in both modes; the engine treats a declared input as present, so this case never warns or fails. An output reference to a step that did not succeed fails the step in both modes and names the step and its status.
 
-```yaml
-# strict-demo.yaml
-name: strict-demo
-strict_expressions: true
-on:
-  manual:
-    inputs:
-      name:
-        type: string
-        required: false
-jobs:
-  build:
-    steps:
-      - name: greet
-        command: "echo ${{ inputs.name }}"
-```
-
-Without the flag, the missing value resolves to an empty string and the engine logs a warning. With the flag set, the step fails and shows the unresolved expression.
+`strict_expressions` covers what remains: when a substitution still has no runtime value, the step fails and reports `unresolved expression`. Without the flag, the engine embeds the expression literally and logs a warning.
 
 Strict mode applies to value substitution: `command`, `workdir`, `docker_image`, `message` payload, `env`/`secret_env` values, sub-workflow `with` inputs, and `workflow_call` outputs. Condition (`if`) operands and the concurrency `group` label stay lenient.
 
@@ -661,7 +644,7 @@ appm workflow rm trigger-on-event
 
 > Events are published under the registered App name. Runs the Engine starts
 > itself (enable, restart, restart-on-exit) match, and an ad-hoc run of the App
-> (`appm run data-collector`, `POST /appmesh/apps/run`) publishes its START/EXIT
+> (`appm run -a data-collector`, `POST /appmesh/apps/run`) publishes its START/EXIT
 > events under that same base name, so they feed the subscription too.
 > Repeated events from one (App, event) source inside a single scan interval
 > (30 s) merge into one run: a burst of runs fires the workflow once, and a

@@ -76,7 +76,7 @@ appm -H wss://gateway.example.com:6063 -F node-b.example.com logon
 appm -H wss://gateway.example.com:6063 -F node-b.example.com ls
 ```
 
-Sign-in discovery reads the gateway-side configuration: a forwarded request carries a bearer requirement that the login cannot meet yet, and cluster nodes share one authentication service. The client then gets a token directly from that service. The gateway validates the token before it connects to the target. The target Engine validates the token again.
+Sign-in discovery reads the gateway-side configuration; a forwarded request requires a bearer that the login does not have yet. The client gets its token directly from the shared authentication service. The gateway validates the token before it connects to the target. The target Engine validates the token again.
 
 The CLI uses the WebSocket transport only. SDK clients can also use HTTP and TCP for forwarded commands. A forwarded event subscription requires TCP or WSS.
 

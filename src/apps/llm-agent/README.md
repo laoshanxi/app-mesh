@@ -41,7 +41,7 @@ package registers nothing itself):
 | App | one shared App — `llm-agent` | one worker App per session — `<app>-sess-<id>` |
 | Started by | llm image: started at boot; other installs: `appm enable -a llm-agent` after registration | admin, per session |
 | Sessions | many | exactly one, pre-assigned |
-| Streaming | yes — `run_task_stream` delivers partials on the same call | yes — same channel; a worker also echoes to its STDOUT for legacy subscribers |
+| Streaming | yes — `run_task_stream` delivers partials on the same call | yes — same channel; a worker also echoes to its STDOUT for STDOUT subscribers |
 | Lifecycle | long-lived (`exit: restart`) | exits on close/idle/max-life → daemon removes it (`exit: remove`) |
 | Config | [`config/llm-agent.yaml`](config/llm-agent.yaml) | [`config/llm-agent-worker.yaml`](config/llm-agent-worker.yaml) |
 
@@ -221,7 +221,7 @@ as a failed step.
 One worker App per session; the client converses turn after turn with
 `run_task_stream`: each turn's assistant messages arrive as partials on the same call, and the
 final envelope (answer, iterations, turn tokens) closes it. The worker's STDOUT echo
-keeps legacy STDOUT-subscribing clients working. See `b_interactive` / `WorkerStream`
+keeps STDOUT-subscribing clients working. See `b_interactive` / `WorkerStream`
 in [`examples/user_scenarios.py`](examples/user_scenarios.py) — and `a_stream`, which
 streams the **shared** App the same way.
 

@@ -23,7 +23,7 @@ Each host runs its own App Mesh with its own built-in authentication, so a Job s
 
 | Option | How | Lifetime |
 | --- | --- | --- |
-| Static bearer | `APPMESH_BEARER_TOKEN` environment variable | 15 minutes — short jobs only |
+| Static bearer | `APPMESH_BEARER_TOKEN` environment variable | 30 minutes — short jobs only |
 | Node-local credentials (recommended) | A `hostPath`-mounted password file; the agent container exchanges it for a token at startup and re-authenticates on expiry; the host-side cleanup monitor re-authenticates the same way | Unattended, any container lifetime |
 
 One-time setup on each node — create a least-privilege role, then a dedicated user bound to it. The agent runs applications through `POST /appmesh/apps/run`, which needs `app-run-async` — not `app-reg`. Without the second argument, `add-user` binds the read-only `appmesh-viewer` role and every run fails with 403:

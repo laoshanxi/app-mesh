@@ -13,9 +13,16 @@
       "description": "Unique workflow identifier."
     },
     "permission": {
-      "type": "integer",
-      "minimum": 0,
-      "description": "Copied to the workflow's App permission; not consulted by workflow authorization (owner/admin only)."
+      "anyOf": [
+        { "const": 0 },
+        { "type": "integer", "minimum": 10, "maximum": 39 }
+      ],
+      "description": "Copied to the workflow's App permission (0 or a two-digit value 10-39); not consulted by workflow authorization (owner/admin only)."
+    },
+    "strict_expressions": {
+      "type": "boolean",
+      "default": false,
+      "description": "Fail a substitution that still has no runtime value with 'unresolved expression' instead of embedding it literally."
     },
     "on": {
       "$ref": "#/$defs/TriggerConfig"
@@ -61,11 +68,11 @@
             "properties": {
               "cron": {
                 "type": "string",
-                "description": "Cron expression. NOTE: Not dispatched by engine — use an external App Mesh cron app."
+                "description": "Cron expression (5-field standard or 6-field with seconds). Dispatched natively by the engine; validated at registration and checked on the scan tick."
               }
             }
           },
-          "description": "Declares intended cron schedule. Not dispatched by engine; use external cron App (see ADR 0004)."
+          "description": "Cron schedules dispatched natively by the engine (requires workflow-admin to register; missed periods while the engine is down are skipped)."
         },
         "manual": {
           "$ref": "#/$defs/ManualTrigger"

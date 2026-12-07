@@ -10,11 +10,11 @@ Maven Central is the standard channel. No repository or credential setup is need
 <dependency>
     <groupId>io.github.laoshanxi</groupId>
     <artifactId>appmesh</artifactId>
-    <version>3.2.0</version>
+    <version>3.2.2</version>
 </dependency>
 ```
 
-A version appears on Maven Central after the manual `release-sdk-java` workflow (`workflow_dispatch`) publishes it. The workflow skips a version that is already published.
+A version appears on Maven Central when the `release-sdk-java` workflow publishes it: the workflow runs on push to `main` and through a manual `workflow_dispatch` run. It skips a version that is already published, and the Maven Central step is skipped unless the Central Portal secrets are configured.
 
 ## Install from GitHub Packages
 
@@ -63,7 +63,7 @@ The repository `id` and the server `id` must both be `github`. Maven matches the
 <dependency>
     <groupId>io.github.laoshanxi</groupId>
     <artifactId>appmesh</artifactId>
-    <version>3.2.0</version>
+    <version>3.2.2</version>
 </dependency>
 ```
 
@@ -79,7 +79,7 @@ The jar lands in `target/appmesh-<version>.jar`.
 
 ## Usage
 
-The client verifies the Engine's TLS certificate. On a self-signed deployment point the builder at the Engine's `ca.pem` with `.caCert(Path)`.
+The client verifies the Engine's TLS certificate. On a self-signed deployment point the builder at the Engine's `ca.pem` with `.caCert("</path>/ca.pem")`.
 
 ```java
 import appmesh.AppMeshClient;
