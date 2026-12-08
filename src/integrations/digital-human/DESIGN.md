@@ -250,4 +250,4 @@ printf '%s' '<密码>' | sudo /opt/appmesh/script/appmesh-auth.sh add-user dh-bo
 6. 预算配额：按用户与团队限制 `max_iterations` 与 token 用量。
 7. 观测：Prometheus/Grafana 看板（用量、失败率）。
 8. 工具面收紧：评估为 llm-agent 增加原生 tools-as-Apps（替代 Bash + skill CLI）。
-9. 非特权执行用户：配置 daemon `DefaultExecUser`（`/opt/appmesh/config/config.yaml`，需 sudo 并重启服务）。当前 root daemon 下全部应用以 root 运行。
+9. 非特权执行用户：配置 daemon `DefaultExecUser`（`/opt/appmesh/work/config/config.yaml`，需 sudo 并重启服务）。当前 root daemon 下全部应用以 root 运行。

@@ -49,22 +49,30 @@ readonly LSB_NOT_RUNNING_RELOAD=7
 # Parse installer KEY=VALUE entries without shell evaluation.
 load_environment() {
     local assignment=""
+    local trimmed=""
     local name=""
     local value=""
 
     [ -r "$ENV_FILE" ] || return $LSB_OK
     while IFS= read -r assignment || [ -n "$assignment" ]; do
-        case "$assignment" in
+        assignment="${assignment%$'\r'}"
+        trimmed="${assignment#"${assignment%%[![:space:]]*}"}"
+        case "$trimmed" in
         "" | \#*) continue ;;
         *=*)
-            name="${assignment%%=*}"
-            value="${assignment#*=}"
+            name="${trimmed%%=*}"
+            value="${trimmed#*=}"
             case "$name" in
             "" | [0-9]* | *[!a-zA-Z0-9_]*)
                 printf 'Invalid environment entry in %s\n' "$ENV_FILE" >&2
                 return $LSB_NOT_CONFIGURED
                 ;;
             esac
+            if [ "${#value}" -ge 2 ]; then
+                case "$value" in
+                \"*\" | \'*\') value="${value:1:${#value}-2}" ;;
+                esac
+            fi
             export "$name=$value"
             ;;
         *)

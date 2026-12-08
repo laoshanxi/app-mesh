@@ -62,18 +62,28 @@ find_install_dir() {
 load_auth_environment() {
     local env_file="${INSTALL_DIR}/appmesh.default"
     local assignment=""
+    local trimmed=""
     local name=""
+    local value=""
     [ -r "$env_file" ] || return 0
     while IFS= read -r assignment || [ -n "$assignment" ]; do
-        case "$assignment" in
+        assignment="${assignment%$'\r'}"
+        trimmed="${assignment#"${assignment%%[![:space:]]*}"}"
+        case "$trimmed" in
         "" | \#*) continue ;;
         *=*)
-            name=${assignment%%=*}
+            name=${trimmed%%=*}
+            value=${trimmed#*=}
+            if [ "${#value}" -ge 2 ]; then
+                case "$value" in
+                \"*\" | \'*\') value="${value:1:${#value}-2}" ;;
+                esac
+            fi
             case "$name" in
             APPMESH_AUTH_MODE | APPMESH_AUTH_ROLE | APPMESH_AUTH_ISSUER | \
                 APPMESH_AUTH_ACCESS_URL | APPMESH_AUTH_BROWSER_ENTRY | APPMESH_AUTH_TLS_VERIFY | \
                 APPMESH_AUTH_CA_PATH)
-                export "$assignment"
+                export "$name=$value"
                 ;;
             esac
             ;;
@@ -149,6 +159,14 @@ stop_initd_service() {
 }
 
 main() {
+    # Skip on RPM upgrades ($1 >= 1) and DEB failed-upgrade; RPM runs new %post before old %preun.
+    case "${1:-}" in
+    [1-9]* | failed-upgrade)
+        info "Skipping pre-uninstallation during package upgrade (${1})"
+        return 0
+        ;;
+    esac
+
     INSTALL_DIR=$(find_install_dir "$@")
     APPM_BIN="${INSTALL_DIR}/bin/appm"
     APPS_DIR="${INSTALL_DIR}/work/apps"

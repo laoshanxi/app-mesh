@@ -1132,10 +1132,9 @@ bool Configuration::overrideConfigWithEnv(nlohmann::json &jsonConfig, bool repor
 			auto envKey = env.substr(0, pos);
 			auto envVal = env.substr(pos + 1);
 			auto keys = Utility::splitString(envKey, "_");
-			// Namespaces consumed directly through getenv — auth mode/role, secret
-			// master key — are not config.yaml sections; skip them instead of
-			// warning that a working variable "is ignored".
-			static const std::set<std::string> nonConfigNamespaces = {"AUTH", "SECRET"};
+			// Namespaces consumed directly through getenv or service units — auth, Vault,
+			// replication, secrets, POSIX/daemon tuning — are not config.yaml sections.
+			static const std::set<std::string> nonConfigNamespaces = {"AUTH", "VAULT", "REPLICATION", "SECRET", "POSIX", "SSL", "DAEMON", "CORE"};
 			if (keys.size() > 1 && nonConfigNamespaces.count(keys[1]))
 				continue;
 			// A created leaf has no declared type to coerce against; take the
