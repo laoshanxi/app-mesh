@@ -133,9 +133,7 @@ elif [[ "$OSTYPE" == "darwin"* ]]; then
     pkgbuild --analyze --root "${PACKAGE_HOME}" "${COMPONENT_PLIST}"
 
     # Patch the plist to allow relocation (BundleIsRelocatable = true)
-    # We also ensure the BundlePostInstallScriptPath is respected
-    plutil -replace BundleIsRelocatable -bool YES "${COMPONENT_PLIST}" 2>/dev/null || \
-    sed -i '' 's/<false\/>/<true\/>/g' "${COMPONENT_PLIST}" # Fallback if plutil fails
+    plutil -replace BundleIsRelocatable -bool YES "${COMPONENT_PLIST}"
 
     # Code sign all binaries and libraries before packaging
     codesign_macos_binaries "${PACKAGE_HOME}"

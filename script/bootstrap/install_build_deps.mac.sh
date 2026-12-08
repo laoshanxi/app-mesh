@@ -16,10 +16,10 @@ TMP_DIR="$(mktemp -d "$(pwd)/appmesh.tmp.XXXXXX")"
 cleanup() {
 	echo "Cleaning up temporary directory..."
 	rm -rf "${TMP_DIR}"
-	go clean -cache -fuzzcache -modcache
 }
 
-# Set up trap for cleanup
+# Set up trap for cleanup. No go cache wipe: CI runners are ephemeral, so it
+# buys nothing there and only destroys local machines' shared Go caches.
 trap cleanup EXIT
 
 # Change to temporary directory

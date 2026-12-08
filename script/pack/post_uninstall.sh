@@ -24,12 +24,28 @@ detect_os() {
     esac
 }
 
+# Same distro detection as setup.sh's get_os_type, so the unregister below
+# mirrors exactly the registration install performed.
+detect_linux_distro() {
+    if [ -f /etc/os-release ]; then
+        # shellcheck source=/dev/null
+        . /etc/os-release
+        printf '%s\n' "${ID:-unknown}"
+    elif [ -f /etc/redhat-release ]; then
+        printf '%s\n' rhel
+    elif [ -f /etc/debian-version ]; then
+        printf '%s\n' debian
+    else
+        printf '%s\n' unknown
+    fi
+}
+
 setup_platform_vars() {
     local os_type
     os_type=$(detect_os)
 
     if [[ "$os_type" == "macos" ]]; then
-        readonly BASH_COMPLETION_DIR="/opt/homebrew/etc/bash_completion.d"
+        readonly BASH_COMPLETION_DIR="$(brew --prefix 2>/dev/null || echo /opt/homebrew)/etc/bash_completion.d"
         readonly LAUNCHD_FILE="/Library/LaunchDaemons/com.laoshanxi.appmesh.plist"
         readonly SERVICE_NAME="com.laoshanxi.appmesh"
         readonly SYSTEMD_FILE=""
@@ -37,11 +53,16 @@ setup_platform_vars() {
         # This hook is embedded in the package and runs from a package-manager
         # temp directory, so the script location cannot reveal the install
         # directory (unlike setup.sh, which lives in <install>/script/).
-        # macOS package hooks receive the install location as their first
-        # argument; keep the default prefix as fallback.
-        readonly PROG_HOME="${1:-/opt/appmesh}"
+        # macOS package hooks receive the install location as $2, with the
+        # target volume in $1; keep the default prefix as fallback.
+        readonly PROG_HOME="${2:-/opt/appmesh}"
     else
-        readonly BASH_COMPLETION_DIR="/usr/share/bash-completion/completions"
+        # Same fallback order as setup.sh, which selected the path at install time.
+        if [[ -d /usr/share/bash-completion/completions ]]; then
+            readonly BASH_COMPLETION_DIR="/usr/share/bash-completion/completions"
+        else
+            readonly BASH_COMPLETION_DIR="/etc/bash_completion.d"
+        fi
         readonly SYSTEMD_FILE="/etc/systemd/system/appmesh.service"
         readonly INITD_FILE="/etc/init.d/appmesh"
         readonly SERVICE_NAME="appmesh"
@@ -73,9 +94,19 @@ cleanup_linux_initd_service() {
 
     if [[ -f "$INITD_FILE" ]]; then
         info "Removing init.d service"
-        if ! service "$SERVICE_NAME" stop 2>/dev/null; then
+        if ! service appmesh stop 2>/dev/null; then
             error "Failed to stop $SERVICE_NAME service"
         fi
+        # Undo the registration setup.sh performed, or the runlevel links
+        # outlive the removed init script.
+        case "$(detect_linux_distro)" in
+        rhel | centos)
+            command -v chkconfig >/dev/null 2>&1 && chkconfig --del appmesh 2>/dev/null || true
+            ;;
+        debian | ubuntu)
+            command -v update-rc.d >/dev/null 2>&1 && update-rc.d -f appmesh remove 2>/dev/null || true
+            ;;
+        esac
         rm -f "$INITD_FILE"
     fi
 }
@@ -176,7 +207,7 @@ cleanup_macos_specific() {
 main() {
     info "Starting post-uninstallation cleanup"
 
-    setup_platform_vars
+    setup_platform_vars "$@"
     cleanup_service
     cleanup_loader_registration
     cleanup_bash_completion
@@ -188,4 +219,4 @@ main() {
 }
 
 # Execute main function
-main
+main "$@"
