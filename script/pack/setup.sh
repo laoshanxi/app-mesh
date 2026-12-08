@@ -364,6 +364,35 @@ refresh_bundled_system_apps() {
     done
 }
 
+strip_env_quotes() {
+    local value="$1"
+    if [ "${#value}" -ge 2 ]; then
+        case "$value" in
+        \"*\" | \'*\') value="${value:1:${#value}-2}" ;;
+        esac
+    fi
+    printf '%s' "$value"
+}
+
+# Persist only service/daemon configuration variables; never capture caller CLI
+# tokens, API secrets, test flags, or one-shot installer switches like APPMESH_FRESH_INSTALL.
+is_persisted_env_var() {
+    case "$1" in
+    APPMESH_AUTH_ALLOW_HTTP) return 1 ;;
+    APPMESH_BaseConfig_* | APPMESH_REST_* | APPMESH_Docker_* | APPMESH_Sandbox_* | APPMESH_Labels_* | \
+        APPMESH_OIDC_* | APPMESH_AuthStack_* | \
+        APPMESH_AUTH_* | APPMESH_VAULT_* | APPMESH_REPLICATION_* | APPMESH_POSIX_* | \
+        APPMESH_SSL_SOURCE | APPMESH_SSL_VAULT_* | \
+        APPMESH_DOCKER_Enable | APPMESH_DOCKER_ORPHAN_SWEEP | APPMESH_DOCKER_IMG_PULL_TIMEOUT | \
+        APPMESH_SECRET_MASTER_KEY_FILE | \
+        APPMESH_DAEMON_EXEC_USER | APPMESH_DAEMON_EXEC_USER_GROUP | \
+        APPMESH_CORE_DUMP)
+        return 0
+        ;;
+    *) return 1 ;;
+    esac
+}
+
 write_env_entry() {
     local target="$1"
     local name="$2"
@@ -373,13 +402,30 @@ write_env_entry() {
     case "$name" in
     "" | [0-9]* | *[!a-zA-Z0-9_]*) die "Invalid environment variable name: $name" ;;
     esac
+    case "$value" in
+    *$'\n'* | *$'\r'*) die "Environment variable $name must not contain newlines" ;;
+    esac
 
     filtered=$(mktemp "${target}.filter.XXXXXX") || die "Failed to create temporary environment file"
     chmod 600 "$filtered"
     if [ -s "$target" ]; then
-        awk -v key="$name" 'substr($0, 1, length(key) + 1) != key "=" { print }' "$target" >"$filtered"
+        # Update in place via ENVIRON so operator comments stay intact and backslashes stay literal.
+        APPMESH_ENV_VAL="$value" awk -v key="$name" '
+            substr($0, 1, length(key) + 1) == key "=" {
+                if (!replaced) {
+                    print key "=" ENVIRON["APPMESH_ENV_VAL"]
+                    replaced = 1
+                }
+                next
+            }
+            { print }
+            END {
+                if (!replaced) print key "=" ENVIRON["APPMESH_ENV_VAL"]
+            }
+        ' "$target" >"$filtered"
+    else
+        printf '%s=%s\n' "$name" "$value" >"$filtered"
     fi
-    printf '%s=%s\n' "$name" "$value" >>"$filtered"
     mv "$filtered" "$target"
 }
 
@@ -398,16 +444,24 @@ remove_env_entry() {
 
 read_env_entry() {
     local name="$1"
-    awk -v key="$name" '
-        substr($0, 1, length(key) + 1) == key "=" {
-            value = substr($0, length(key) + 2)
-            found = 1
+    local value=""
+    value=$(awk -v key="$name" '
+        {
+            sub(/\r$/, "")
+            line = $0
+            sub(/^[ \t]+/, "", line)
+            if (substr(line, 1, length(key) + 1) == key "=") {
+                value = substr(line, length(key) + 2)
+                found = 1
+            }
         }
         END {
             if (found) print value
             else exit 1
         }
-    ' "$ENV_FILE"
+    ' "$ENV_FILE") || return 1
+    strip_env_quotes "$value"
+    printf '\n'
 }
 
 validate_oidc_url() {
@@ -604,7 +658,8 @@ configure_authentication() {
         info "Authentication mode set to builtin. The bundled authentication service is enabled."
         # Without the launcher installed, the authentication App self-bootstraps instead.
         if [ -x "$AUTH_LAUNCHER" ]; then
-            APPMESH_AUTH_MODE="$mode" \
+            APPMESH_HOME="$PROG_HOME" \
+                APPMESH_AUTH_MODE="$mode" \
                 APPMESH_AUTH_ROLE="$role" \
                 APPMESH_AUTH_ISSUER="${issuer:-http://127.0.0.1:6065/auth}" \
                 APPMESH_AUTH_ACCESS_URL="${access_url:-http://127.0.0.1:6065/auth}" \
@@ -623,22 +678,30 @@ setup_env_file() {
 
     local env_tmp=""
     local assignment=""
+    local trimmed=""
     local name=""
     local value=""
     env_tmp=$(mktemp "${ENV_FILE}.XXXXXX") || die "Failed to create temporary environment file"
     chmod 600 "$env_tmp"
 
-    # Preserve service configuration across upgrades.
+    # Preserve service configuration and operator comments across upgrades.
     if [ "${APPMESH_FRESH_INSTALL:-}" != "Y" ] && [ -f "$ENV_FILE" ]; then
         [ -r "$ENV_FILE" ] || die "Existing environment file is not readable: $ENV_FILE"
         while IFS= read -r assignment || [ -n "$assignment" ]; do
-            case "$assignment" in
-            "" | \#*) continue ;;
+            assignment="${assignment%$'\r'}"
+            trimmed="${assignment#"${assignment%%[![:space:]]*}"}"
+            case "$trimmed" in
+            "" | \#*)
+                printf '%s\n' "$assignment" >>"$env_tmp"
+                ;;
             *=*)
-                name="${assignment%%=*}"
-                value="${assignment#*=}"
+                name="${trimmed%%=*}"
+                value=$(strip_env_quotes "${trimmed#*=}")
                 [ "$name" != "APPMESH_SECRET_MASTER_KEY" ] || \
                     die "APPMESH_SECRET_MASTER_KEY is not supported; use the owner-only master-key file"
+                if [ "$name" = "APPMESH_FRESH_INSTALL" ]; then
+                    continue
+                fi
                 write_env_entry "$env_tmp" "$name" "$value"
                 ;;
             *) die "Invalid environment entry in $ENV_FILE" ;;
@@ -646,24 +709,37 @@ setup_env_file() {
         done <"$ENV_FILE"
     fi
 
-    # Locale setup
-    if locale -a 2>/dev/null | grep -iE "^(en_US\.(utf8|UTF-8))$" >/dev/null; then
-        write_env_entry "$env_tmp" "LANG" "en_US.UTF-8"
-        write_env_entry "$env_tmp" "LC_ALL" "en_US.UTF-8"
-        info "Locale set to [en_US.UTF-8]"
-    else
-        error "Failed to set default locale [en_US.UTF-8], not available"
+    # Set default UTF-8 locale only when not already configured by the operator.
+    if ! grep -Eq '^(LANG|LC_ALL)=' "$env_tmp" 2>/dev/null; then
+        local default_locale=""
+        if locale -a 2>/dev/null | grep -iEq '^(en_US\.(utf8|UTF-8))$'; then
+            default_locale="en_US.UTF-8"
+        elif locale -a 2>/dev/null | grep -iEq '^(C\.(utf8|UTF-8))$'; then
+            default_locale="C.UTF-8"
+        fi
+        if [ -n "$default_locale" ]; then
+            write_env_entry "$env_tmp" "LANG" "$default_locale"
+            write_env_entry "$env_tmp" "LC_ALL" "$default_locale"
+            info "Locale set to [$default_locale]"
+        else
+            warn "No UTF-8 locale available; leaving LANG/LC_ALL unset"
+        fi
     fi
 
-    # Current installer values override preserved values.
-    while IFS= read -r assignment || [ -n "$assignment" ]; do
-        name="${assignment%%=*}"
-        value="${assignment#*=}"
-        [ "$name" != "APPMESH_SECRET_MASTER_KEY" ] || \
+    # Current installer values override preserved values (exported names only, immune to multiline values).
+    while IFS= read -r name; do
+        case "$name" in
+        APPMESH_SECRET_MASTER_KEY)
             die "APPMESH_SECRET_MASTER_KEY is not supported; use the owner-only master-key file"
-        info "Applying environment variable: $name"
-        write_env_entry "$env_tmp" "$name" "$value"
-    done < <(printenv | grep '^APPMESH_')
+            ;;
+        APPMESH_*)
+            is_persisted_env_var "$name" || continue
+            value="${!name}"
+            info "Applying environment variable: $name"
+            write_env_entry "$env_tmp" "$name" "$value"
+            ;;
+        esac
+    done < <(compgen -e)
 
     # Default execution user setup
     if [ -n "${APPMESH_BaseConfig_DefaultExecUser:-}" ] && [ "$APPMESH_BaseConfig_DefaultExecUser" != "root" ]; then
@@ -684,6 +760,19 @@ setup_env_file() {
 }
 
 provision_secret_master_key() {
+    local configured_key_file=""
+    configured_key_file=$(read_env_entry APPMESH_SECRET_MASTER_KEY_FILE 2>/dev/null || true)
+    if [ -n "$configured_key_file" ] && [ "$configured_key_file" != "$SECRET_MASTER_KEY_FILE" ]; then
+        [[ "$configured_key_file" = /* ]] || \
+            die "APPMESH_SECRET_MASTER_KEY_FILE must be an absolute path: $configured_key_file"
+        [ -L "$configured_key_file" ] && \
+            die "Refusing symbolic-link SecretProtector master key: $configured_key_file"
+        [ -f "$configured_key_file" ] || \
+            die "Configured SecretProtector master key does not exist: $configured_key_file"
+        info "Using configured SecretProtector master key: $configured_key_file"
+        return 0
+    fi
+
     local secret_dir=""
     local key_tmp=""
 
@@ -837,14 +926,17 @@ install_launchd_service() {
 
     # Render the env file into launchd's native dictionary without eval.
     local assignment=""
+    local trimmed=""
     local name=""
     local value=""
     while IFS= read -r assignment || [ -n "$assignment" ]; do
-        case "$assignment" in
+        assignment="${assignment%$'\r'}"
+        trimmed="${assignment#"${assignment%%[![:space:]]*}"}"
+        case "$trimmed" in
         "" | \#*) continue ;;
         *=*)
-            name="${assignment%%=*}"
-            value="${assignment#*=}"
+            name="${trimmed%%=*}"
+            value=$(strip_env_quotes "${trimmed#*=}")
             case "$name" in
             "" | [0-9]* | *[!a-zA-Z0-9_]*) die "Invalid environment entry in $ENV_FILE" ;;
             esac
@@ -929,7 +1021,13 @@ setup_permissions() {
         -path "${PROG_HOME}/ssl/*" -name "*.pem" -prune -o \
         -type f -exec chmod go-w {} \;
 
+    local cfg=""
     chmod 644 "${PROG_HOME}"/config/config.yaml "${PROG_HOME}"/config/oidc.yaml
+    for cfg in auth-stack.yaml dex.yaml templates/workflow.yaml; do
+        if [ -f "${PROG_HOME}/config/${cfg}" ]; then
+            chmod 644 "${PROG_HOME}/config/${cfg}"
+        fi
+    done
     chmod 600 "${PROG_HOME}"/config/authorization.yaml
     find "${PROG_HOME}/script" -name "*.sh" -exec chmod +x {} \;
 
@@ -949,6 +1047,16 @@ setup_permissions() {
         : > "${PROG_HOME}/appmesh.pid"
         chown "${runtime_owner}" "${PROG_HOME}/appmesh.pid"
         chmod 640 "${PROG_HOME}/appmesh.pid"
+    else
+        # Reclaim daemon-owned state (e.g. after switching back from non-root);
+        # keep work/workspaces and work/share owned by their execution users.
+        local state_dir=""
+        chown "root:${root_group}" "${PROG_HOME}/work" 2>/dev/null || true
+        for state_dir in auth config apps runtime; do
+            if [ -d "${PROG_HOME}/work/${state_dir}" ]; then
+                chown -R "root:${root_group}" "${PROG_HOME}/work/${state_dir}"
+            fi
+        done
     fi
 }
 
@@ -958,7 +1066,7 @@ setup_ssl_certificates() {
         # The Vault PKI bootstrap issued the five daemon-consumed files. There
         # is no ca-key.pem, and local generation must never overwrite them.
         if [ ! -f "${ssl_dir}/server.pem" ] && [ -x "${AUTH_LAUNCHER}" ]; then
-            "${AUTH_LAUNCHER}" bootstrap || die "Vault PKI TLS bootstrap failed"
+            APPMESH_HOME="$PROG_HOME" "${AUTH_LAUNCHER}" bootstrap || die "Vault PKI TLS bootstrap failed"
         fi
         [ -f "${ssl_dir}/server.pem" ] ||
             die "The Vault PKI source is selected but no TLS material was issued; run ${AUTH_LAUNCHER} bootstrap"
@@ -1071,7 +1179,7 @@ main() {
     # Check root privileges
     [[ "$(id -u)" -ne 0 ]] && die "This script must be run as root"
 
-    if [ -f "$ENV_FILE" ]; then
+    if [ "${APPMESH_FRESH_INSTALL:-}" != "Y" ] && [ -f "$ENV_FILE" ]; then
         PREVIOUS_AUTH_MODE=$(read_env_entry APPMESH_AUTH_MODE 2>/dev/null || true)
     fi
 

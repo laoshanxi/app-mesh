@@ -12,6 +12,7 @@ readonly BUILT_IN_PREFIX="/opt/appmesh"
 
 # Default target is the built-in prefix, unless detected otherwise
 declare TARGET_INSTALL_PATH="$BUILT_IN_PREFIX"
+declare NATIVE_RELOCATION=0
 
 log() { echo "[$(date '+%Y-%m-%d %H:%M:%S')] $*"; }
 info() { log "INFO" "$@"; }
@@ -57,6 +58,7 @@ determine_target_path() {
     # The macOS installer passes the destination path as the $2 argument to this script
     if [[ "$os_type" == "macos" ]] && [[ -n "${2:-}" ]]; then
         TARGET_INSTALL_PATH="$2"
+        NATIVE_RELOCATION=1
         info "MacOS Installer requested install to: $TARGET_INSTALL_PATH"
         return
     fi
@@ -65,6 +67,7 @@ determine_target_path() {
     # RPM sets RPM_INSTALL_PREFIX environment variable if --prefix or --relocate is used
     if [[ -n "${RPM_INSTALL_PREFIX:-}" ]]; then
         TARGET_INSTALL_PATH="$RPM_INSTALL_PREFIX"
+        NATIVE_RELOCATION=1
         info "RPM Relocation detected at: $TARGET_INSTALL_PATH"
         return
     fi
@@ -111,26 +114,24 @@ finalize_files() {
     fi
 
     # CASE A: Native Relocation Happened (RPM/MacOS)
-    # The files are ALREADY at $TARGET_INSTALL_PATH because the installer put them there.
-    if [[ -d "$TARGET_INSTALL_PATH/bin" ]]; then
+    # The installer placed files directly at $TARGET_INSTALL_PATH.
+    if [[ "$NATIVE_RELOCATION" -eq 1 ]]; then
+        [[ -d "$TARGET_INSTALL_PATH/bin" ]] || die "Cannot find natively relocated installation files at $TARGET_INSTALL_PATH"
         info "Files found at target. Native relocation successful."
-        # Clean up built-in path if it exists and is different
-        if [[ -d "$built_in_normalized" ]] && [[ "$TARGET_INSTALL_PATH" != "$built_in_normalized" ]]; then
-            info "Cleaning up original path: $built_in_normalized"
-            rm -rf "$built_in_normalized"
-        fi
 
     # CASE B: Manual Relocation Needed (DEB or Custom Move)
-    # The files are at $BUILT_IN_PREFIX, but user wants them at $TARGET_INSTALL_PATH.
+    # Copy newly unpacked payload over target even when upgrading an existing relocated install.
     elif [[ -d "$built_in_normalized/bin" ]]; then
         info "Moving files from $built_in_normalized to $TARGET_INSTALL_PATH"
-        
+
         # Create target directory
         mkdir -p "$TARGET_INSTALL_PATH" || die "Failed to create directory: $TARGET_INSTALL_PATH"
-        
+
         # Include hidden runtime state and support cross-filesystem relocation.
-        cp -R "$built_in_normalized/." "$TARGET_INSTALL_PATH/" || die "Failed to copy files"
+        cp -RPpf "$built_in_normalized/." "$TARGET_INSTALL_PATH/" || die "Failed to copy files"
         rm -rf "$built_in_normalized"
+    elif [[ -d "$TARGET_INSTALL_PATH/bin" ]]; then
+        info "Files already present at target: $TARGET_INSTALL_PATH"
     else
         die "Cannot find installation files at $TARGET_INSTALL_PATH or $built_in_normalized"
     fi

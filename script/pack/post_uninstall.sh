@@ -92,7 +92,7 @@ cleanup_linux_systemd_service() {
 cleanup_linux_initd_service() {
     [[ -z "$INITD_FILE" ]] && return 0
 
-    if [[ -f "$INITD_FILE" ]]; then
+    if [[ -f "$INITD_FILE" || -L "$INITD_FILE" ]]; then
         info "Removing init.d service"
         if ! service appmesh stop 2>/dev/null; then
             error "Failed to stop $SERVICE_NAME service"
@@ -191,10 +191,37 @@ cleanup_macos_specific() {
     fi
 }
 
+cleanup_purge_config() {
+    [[ "${1:-}" == "purge" ]] || return 0
+    local install_dir="/opt/appmesh"
+    if [[ -n "${PROMPT_INSTALL_PATH:-}" && "$PROMPT_INSTALL_PATH" != "1" ]]; then
+        install_dir="$PROMPT_INSTALL_PATH"
+    fi
+    install_dir="${install_dir%/}"
+    if [[ "$(basename "$install_dir")" != "appmesh" && -f "${install_dir}/appmesh/appmesh.default" ]]; then
+        install_dir="${install_dir}/appmesh"
+    fi
+    if [[ -f "${install_dir}/appmesh.default" ]]; then
+        info "Removing environment configuration: ${install_dir}/appmesh.default"
+        rm -f "${install_dir}/appmesh.default"
+    fi
+}
+
 ################################################################################
 # Main Function
 ################################################################################
 main() {
+    # Only clean up on real removal (RPM $1=0, DEB remove/purge, or direct invocation).
+    if [[ "$(detect_os)" == "linux" ]]; then
+        case "${1:-}" in
+        "" | 0 | remove | purge) ;;
+        *)
+            info "Skipping post-uninstallation cleanup for package action: ${1}"
+            return 0
+            ;;
+        esac
+    fi
+
     info "Starting post-uninstallation cleanup"
 
     setup_platform_vars "$@"
@@ -202,6 +229,7 @@ main() {
     cleanup_bash_completion
     # cleanup_temp_files
     cleanup_binary
+    cleanup_purge_config "$@"
     cleanup_macos_specific
 
     info "Post-uninstallation cleanup completed successfully"

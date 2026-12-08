@@ -128,17 +128,21 @@ install_files:
     StrCpy $START_APPMESH "$INSTDIR\bin\appmesh.exe"
     StrCpy $NSSM_PATH "$INSTDIR\bin\nssm.exe"
 
-    ; Generate SSL certs
-    DetailPrint "Starting SSL certificate generation"
-    nsExec::ExecToLog '"$WINDIR\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -ExecutionPolicy Bypass -File "$INSTDIR\ssl\generate_ssl_cert.ps1"'
-    Pop $0
-    DetailPrint "PowerShell exit code: $0"
-    ${If} $0 != 0
-        DetailPrint "ERROR: SSL certificate generation failed"
-        MessageBox MB_ICONSTOP "SSL certificate generation failed"
-        Abort
+    ; Generate SSL certs only when missing so reinstalls preserve existing TLS trust.
+    ${IfNot} ${FileExists} "$INSTDIR\ssl\server.pem"
+        DetailPrint "Starting SSL certificate generation"
+        nsExec::ExecToLog '"$WINDIR\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -ExecutionPolicy Bypass -File "$INSTDIR\ssl\generate_ssl_cert.ps1"'
+        Pop $0
+        DetailPrint "PowerShell exit code: $0"
+        ${If} $0 != 0
+            DetailPrint "ERROR: SSL certificate generation failed"
+            MessageBox MB_ICONSTOP "SSL certificate generation failed"
+            Abort
+        ${Else}
+            DetailPrint "SUCCESS: SSL certificate generation completed"
+        ${EndIf}
     ${Else}
-        DetailPrint "SUCCESS: SSL certificate generation completed"
+        DetailPrint "Preserving existing SSL certificates"
     ${EndIf}
     ; Install service
     !insertmacro ExecNssmChecked '"$NSSM_PATH" install AppMeshService "$START_APPMESH"' "AppMeshService installation"
