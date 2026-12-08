@@ -57,6 +57,33 @@ segregate_bundled_openssl() {
 }
 
 ################################################################################
+# Rewrite every bundled library's RUNPATH to the packaged layout. Builds bake
+# host paths like /usr/local/ssl/lib, and RUNPATH is not transitive: bundled
+# libraries would otherwise resolve their own libssl/libcrypto from the distro
+# instead of the bundled copies in lib/openssl.
+################################################################################
+canonicalize_bundled_rpaths() {
+    if ! command -v patchelf >/dev/null 2>&1; then
+        info "Installing patchelf to rewrite bundled RUNPATHs"
+        if command -v apt-get >/dev/null 2>&1; then
+            apt-get update -qq && apt-get install -y -qq patchelf
+        elif command -v yum >/dev/null 2>&1; then
+            yum install -y -q patchelf
+        fi
+    fi
+    command -v patchelf >/dev/null 2>&1 || die "patchelf is required to rewrite bundled RUNPATHs"
+    local file
+    while IFS= read -r -d '' file; do
+        patchelf --set-rpath '$ORIGIN:$ORIGIN/openssl' "$file" || die "Failed to set RUNPATH on $file"
+    done < <(find "${PACKAGE_HOME}/lib" -maxdepth 1 -type f -name '*.so*' -print0)
+    # The segregated OpenSSL pair resolves each other inside its own directory.
+    while IFS= read -r -d '' file; do
+        patchelf --set-rpath '$ORIGIN' "$file" || die "Failed to set RUNPATH on $file"
+    done < <(find "${PACKAGE_HOME}/lib/openssl" -maxdepth 1 -type f -name '*.so*' -print0)
+    info "Canonicalized bundled RUNPATHs to the packaged layout"
+}
+
+################################################################################
 # macOS Code Signing Function
 ################################################################################
 codesign_macos_binaries() {
@@ -92,6 +119,7 @@ if [[ "$OSTYPE" == "linux"* ]]; then
     # Dex is a mandatory content of the Linux and macOS main packages.
     copy_dex
     segregate_bundled_openssl
+    canonicalize_bundled_rpaths
 
     # Render nfpm config
     envsubst <"${CMAKE_SOURCE_DIR}/script/pack/nfpm.yaml" >"${CMAKE_BINARY_DIR}/nfpm_config.yaml"

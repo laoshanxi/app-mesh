@@ -68,7 +68,7 @@ fi
 if [ "$MODE" = "distro" ]; then
     export DEBIAN_FRONTEND=noninteractive
     apt update
-    apt install -y g++ cmake make ninja-build git wget curl gettext python3-pip
+    apt install -y g++ cmake make ninja-build git wget curl gettext python3-pip patchelf
     # drogon requires libuuid; Boost 1.86+ (Boost.Process V2) and the pinned
     # spdlog are newer than what distros ship, both build from source below.
     apt install -y uuid-dev libssl-dev libjsoncpp-dev libyaml-cpp-dev liburiparser-dev
@@ -80,7 +80,7 @@ elif [ -f "/usr/bin/yum" ]; then
         sed -i -e "s|#baseurl=http://mirror.centos.org|baseurl=http://vault.centos.org|g" /etc/yum.repos.d/CentOS-*
     fi
     yum install -y epel-release
-    yum install -y git make gcc-c++
+    yum install -y git make gcc-c++ patchelf
     yum install -y wget which gettext
     yum install -y python3-pip
     # old EPEL lacks the ninja-build package
@@ -90,7 +90,7 @@ else
     # Debian family
     export DEBIAN_FRONTEND=noninteractive
     apt update
-    apt install -y g++ git make ninja-build
+    apt install -y g++ git make ninja-build patchelf
     apt install -y wget gettext
     apt install -y python3-pip
     apt install -y uuid-dev #for drogon
