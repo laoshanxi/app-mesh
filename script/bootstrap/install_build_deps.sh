@@ -316,17 +316,29 @@ cd uriparser && mkdir build && cd build
 cmake -DCMAKE_BUILD_TYPE=Release -DURIPARSER_BUILD_TESTS=OFF -DURIPARSER_BUILD_DOCS=OFF ..
 make && make install
 
-# clean
-go clean -cache -fuzzcache -modcache
-pip3 cache purge
-if [ -f "/usr/bin/yum" ]; then
-    yum clean all
-else
-    apt-get clean
-fi
-
+# -----------------------------------------------------------------------------
+# Smoke build: prove the environment compiles the agent (artifacts discarded)
+# -----------------------------------------------------------------------------
 cd $SRC_DIR; mkdir -p b; cd b; cmake ..; make agent
-rm -rf ${ROOTDIR}
+
+# -----------------------------------------------------------------------------
+# Run after the smoke build (it repopulates the Go caches). Cache wipes only
+# apply to container builds; a dev machine keeps its shared toolchain caches.
+# -----------------------------------------------------------------------------
+rm -rf ${ROOTDIR} "${SRC_DIR}/b"
+if [ -f /.dockerenv ] || [ -f /run/.containerenv ]; then
+    go clean -cache -fuzzcache -modcache
+    # Pure caches, rebuilt from crates.io on the next build; downloads/ keeps
+    # the installed toolchain dist archives.
+    rm -rf "${HOME}/.cargo/registry" "${HOME}/.cargo/git" "${HOME}/.rustup/downloads"
+    pip3 cache purge
+    if [ -f "/usr/bin/yum" ]; then
+        yum clean all
+    else
+        apt-get clean
+        rm -rf /var/lib/apt/lists/*
+    fi
+fi
 # memory test tool
 # https://docs.microsoft.com/en-us/cpp/linux/linux-asan-configuration?view=msvc-170#install-the-asan-debug-symbols
 #asanversion="0"

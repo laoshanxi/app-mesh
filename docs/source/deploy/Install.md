@@ -249,10 +249,11 @@ Use `apt remove appmesh` on a DEB system. Use `apt purge appmesh` only when you 
 
 ```shell
 sudo launchctl unload -w /Library/LaunchDaemons/com.laoshanxi.appmesh.plist
+sudo rm -rf /opt/appmesh /Library/LaunchDaemons/com.laoshanxi.appmesh.plist /usr/local/bin/appm
 sudo pkgutil --forget com.laoshanxi.appmesh
 ```
 
-Remove `/opt/appmesh` only when you do not need its persisted state.
+Remove `/opt/appmesh` only when you do not need its persisted state. To keep the state, delete only the plist and the symlink.
 
 ### Container
 

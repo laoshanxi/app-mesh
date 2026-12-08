@@ -16,8 +16,29 @@ info() { log "INFO" "$@"; }
 error() { log "ERROR" "$@"; }
 die() { error "$@" && exit 1; }
 
+# Same distro detection as setup.sh's get_os_type, so the unregister below
+# mirrors exactly the registration install performed.
+detect_linux_distro() {
+    if [ -f /etc/os-release ]; then
+        # shellcheck source=/dev/null
+        . /etc/os-release
+        printf '%s\n' "${ID:-unknown}"
+    elif [ -f /etc/redhat-release ]; then
+        printf '%s\n' rhel
+    elif [ -f /etc/debian-version ]; then
+        printf '%s\n' debian
+    else
+        printf '%s\n' unknown
+    fi
+}
+
 setup_platform_vars() {
-    readonly BASH_COMPLETION_DIR="/usr/share/bash-completion/completions"
+    # Same fallback order as setup.sh, which selected the path at install time.
+    if [[ -d /usr/share/bash-completion/completions ]]; then
+        readonly BASH_COMPLETION_DIR="/usr/share/bash-completion/completions"
+    else
+        readonly BASH_COMPLETION_DIR="/etc/bash_completion.d"
+    fi
     readonly SYSTEMD_FILE="/etc/systemd/system/appmesh.service"
     readonly INITD_FILE="/etc/init.d/appmesh"
     readonly SERVICE_NAME="appmesh"
@@ -46,6 +67,16 @@ cleanup_initd_service() {
         if ! service "$SERVICE_NAME" stop 2>/dev/null; then
             error "Failed to stop $SERVICE_NAME service"
         fi
+        # Undo the registration setup.sh performed, or the runlevel links
+        # outlive the removed init script.
+        case "$(detect_linux_distro)" in
+        rhel | centos)
+            command -v chkconfig >/dev/null 2>&1 && chkconfig --del appmesh 2>/dev/null || true
+            ;;
+        debian | ubuntu)
+            command -v update-rc.d >/dev/null 2>&1 && update-rc.d -f appmesh remove 2>/dev/null || true
+            ;;
+        esac
         rm -f "$INITD_FILE"
     fi
 }
