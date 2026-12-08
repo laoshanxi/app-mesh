@@ -40,27 +40,9 @@ copy_dex() {
 }
 
 ################################################################################
-# Keep the bundled OpenSSL out of lib/: setup.sh registers lib/ with
-# ldconfig, and on RHEL-family loaders the extra dir outranks /usr/lib64 in
-# the cache, so the bundled copies hijack the distro's /usr/bin/openssl.
-# The daemon reaches them through its own RUNPATH entry instead.
-################################################################################
-segregate_bundled_openssl() {
-    local ssl_dir="${PACKAGE_HOME}/lib/openssl"
-    mkdir -p "$ssl_dir"
-    local lib
-    shopt -s nullglob
-    for lib in "${PACKAGE_HOME}"/lib/libssl.so.* "${PACKAGE_HOME}"/lib/libcrypto.so.*; do
-        mv "$lib" "$ssl_dir/" && info "Segregated $(basename "$lib") into lib/openssl"
-    done
-    shopt -u nullglob
-}
-
-################################################################################
-# Rewrite every bundled library's RUNPATH to the packaged layout. Builds bake
-# host paths like /usr/local/ssl/lib, and RUNPATH is not transitive: bundled
-# libraries would otherwise resolve their own libssl/libcrypto from the distro
-# instead of the bundled copies in lib/openssl.
+# Rewrite every bundled library's RUNPATH to $ORIGIN. Builds bake host paths
+# like /usr/local/ssl/lib, and RUNPATH is not transitive: without this, each
+# library's own dependencies would resolve from the distro instead of lib/.
 ################################################################################
 canonicalize_bundled_rpaths() {
     if ! command -v patchelf >/dev/null 2>&1; then
@@ -74,13 +56,9 @@ canonicalize_bundled_rpaths() {
     command -v patchelf >/dev/null 2>&1 || die "patchelf is required to rewrite bundled RUNPATHs"
     local file
     while IFS= read -r -d '' file; do
-        patchelf --set-rpath '$ORIGIN:$ORIGIN/openssl' "$file" || die "Failed to set RUNPATH on $file"
-    done < <(find "${PACKAGE_HOME}/lib" -maxdepth 1 -type f -name '*.so*' -print0)
-    # The segregated OpenSSL pair resolves each other inside its own directory.
-    while IFS= read -r -d '' file; do
         patchelf --set-rpath '$ORIGIN' "$file" || die "Failed to set RUNPATH on $file"
-    done < <(find "${PACKAGE_HOME}/lib/openssl" -maxdepth 1 -type f -name '*.so*' -print0)
-    info "Canonicalized bundled RUNPATHs to the packaged layout"
+    done < <(find "${PACKAGE_HOME}/lib" -maxdepth 1 -type f -name '*.so*' -print0)
+    info "Canonicalized bundled RUNPATHs"
 }
 
 ################################################################################
@@ -118,7 +96,6 @@ find . -maxdepth 1 -type f \( -name "*.rpm" -o -name "*.deb" -o -name "*.pkg" \)
 if [[ "$OSTYPE" == "linux"* ]]; then
     # Dex is a mandatory content of the Linux and macOS main packages.
     copy_dex
-    segregate_bundled_openssl
     canonicalize_bundled_rpaths
 
     # Render nfpm config
