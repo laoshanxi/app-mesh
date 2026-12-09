@@ -55,7 +55,7 @@ ShellAppFileGen::ShellAppFileGen(const std::string &name, const std::string &cmd
 				<< "> does not exist, falling back to <" << defaultWorkDir << ">";
 		effectiveWorkingDir = defaultWorkDir;
 	}
-	shellFile << "cd " << (effectiveWorkingDir.empty() ? defaultWorkDir : effectiveWorkingDir) << std::endl;
+	shellFile << "cd \"" << (effectiveWorkingDir.empty() ? defaultWorkDir : effectiveWorkingDir) << "\"" << std::endl;
 	shellFile << cmd << std::endl;
 	shellFile.close();
 

@@ -1403,7 +1403,9 @@ std::shared_ptr<Configuration::JsonRest> Configuration::JsonRest::FromJson(const
 		rest->m_requestSignature = previous->m_requestSignature;
 	}
 	rest->m_restListenPort = GET_JSON_INT_VALUE(jsonValue, JSON_KEY_RestListenPort);
-	rest->m_restListenAddress = GET_JSON_STR_VALUE(jsonValue, JSON_KEY_RestListenAddress);
+	// Absent key keeps the shipped default: an empty bind address cannot resolve.
+	if (HAS_JSON_FIELD(jsonValue, JSON_KEY_RestListenAddress))
+		rest->m_restListenAddress = GET_JSON_STR_VALUE(jsonValue, JSON_KEY_RestListenAddress);
 	rest->m_tcpApiPort = GET_JSON_INT_VALUE(jsonValue, JSON_KEY_TcpApiPort);
 	rest->m_webSocketPort = GET_JSON_INT_VALUE(jsonValue, JSON_KEY_WebSocketPort);
 	SET_JSON_BOOL_VALUE(jsonValue, JSON_KEY_RestEnabled, rest->m_restEnabled);
@@ -1556,12 +1558,15 @@ nlohmann::json Configuration::JsonRest::AsJson() const
 }
 
 Configuration::JsonRest::JsonRest()
-	: m_restEnabled(false), m_corsDisabled(false), m_metricsRequireAuth(true),
+	// Every REST default mirrors the shipped config.yaml: a minimal config that
+	// only tunes ports must still serve, not come up silently listener-less.
+	: m_restEnabled(true), m_corsDisabled(false), m_metricsRequireAuth(true),
 	  m_requestReplayProtection("off"), m_requestSignature("off"),
 	  m_requestReplayWindowSeconds(DEFAULT_REQUEST_REPLAY_WINDOW_SECONDS),
 	  m_workerThreads(DEFAULT_WORKER_THREADS),
 	  m_transportIoThreads(DEFAULT_TRANSPORT_IO_THREADS),
 	  m_restListenPort(DEFAULT_REST_LISTEN_PORT), m_promListenPort(DEFAULT_PROM_LISTEN_PORT),
+	  m_restListenAddress("127.0.0.1"),
 	  m_tcpApiPort(DEFAULT_TCP_REST_LISTEN_PORT), m_webSocketPort(0)
 {
 	m_ssl = std::make_shared<JsonSsl>();

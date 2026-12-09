@@ -258,9 +258,12 @@ void inlineShellScriptCmd(nlohmann::json &createBody)
 				const auto lineEnd = content.find('\n', lineStart);
 				if (lineEnd != std::string::npos && content.compare(lineStart, cdPrefix.length(), cdPrefix) == 0)
 				{
-					const auto dir = content.substr(lineStart + cdPrefix.length(), lineEnd - lineStart - cdPrefix.length());
+					auto dir = content.substr(lineStart + cdPrefix.length(), lineEnd - lineStart - cdPrefix.length());
+					// The generator wraps the path in quotes; unwrap before re-emitting quoted.
+					if (dir.size() >= 2 && dir.front() == '"' && dir.back() == '"')
+						dir = dir.substr(1, dir.size() - 2);
 					content.replace(lineStart, lineEnd - lineStart,
-						cdPrefix + dir + " 2>/dev/null || echo 'App Mesh: working dir <" + dir +
+						cdPrefix + "\"" + dir + "\" 2>/dev/null || echo 'App Mesh: working dir <" + dir +
 							"> not present in this container, using the image default' >&2");
 				}
 			}

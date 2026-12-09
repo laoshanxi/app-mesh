@@ -764,6 +764,17 @@ pub fn load_daemon_config(explicit_home: Option<&Path>) -> (Option<(String, u16)
     (address, tls)
 }
 
+/// The CA the CLI verifies engine TLS with, for error messages: a bare
+/// connection error usually means this config-resolved CA belongs to a
+/// stale install (an old /opt/appmesh outranks a relocated tree).
+pub fn engine_ca_path(explicit_home: Option<&Path>) -> String {
+    load_daemon_config(explicit_home)
+        .1
+        .ca_cert
+        .map(|path| path.display().to_string())
+        .unwrap_or_else(|| "SDK default CA discovery".to_string())
+}
+
 fn detect_appmesh_home(explicit_home: Option<&Path>) -> Option<PathBuf> {
     let env_home = std::env::var(ENV_INSTALL_HOME).ok();
     let exe_path = std::env::current_exe().ok();
