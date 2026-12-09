@@ -88,12 +88,12 @@ services:
       - no-new-privileges:true
     volumes:
       - ./data/:/data/
-      - ./ca.pem:/opt/appmesh/ssl/ca.pem
-      - ./ca-key.pem:/opt/appmesh/ssl/ca-key.pem
-      - ./server.pem:/opt/appmesh/ssl/server.pem
-      - ./server-key.pem:/opt/appmesh/ssl/server-key.pem
-      - ./client.pem:/opt/appmesh/ssl/client.pem
-      - ./client-key.pem:/opt/appmesh/ssl/client-key.pem
+      - ./ca.pem:/opt/appmesh/work/ssl/ca.pem
+      - ./ca-key.pem:/opt/appmesh/work/ssl/ca-key.pem
+      - ./server.pem:/opt/appmesh/work/ssl/server.pem
+      - ./server-key.pem:/opt/appmesh/work/ssl/server-key.pem
+      - ./client.pem:/opt/appmesh/work/ssl/client.pem
+      - ./client-key.pem:/opt/appmesh/work/ssl/client-key.pem
     ports:
       - "6060:6060"
     environment:
@@ -115,11 +115,12 @@ services:
 ```
 
 Before startup, make `./data` writable by UID/GID `482:482` and ensure every
-file mounted into `/opt/appmesh/ssl` is readable by UID 482.
+file mounted into `/opt/appmesh/work/ssl` is readable by UID 482.
 
-Supply the TLS state as a complete set. The container requires all six files or
-none of them. With an empty `/opt/appmesh/ssl` inside the image (no host mount),
-it generates a self-signed set on the first start; mounting an empty host
+Supply the TLS state as a complete set. The image keeps the generator in
+`/opt/appmesh/ssl`, and the daemon generates a self-signed set into
+`/opt/appmesh/work/ssl` on the first start when no host mount supplies one.
+Mounting individual files into `/opt/appmesh/work/ssl` works; mounting a host
 directory over `/opt/appmesh/ssl` hides the generator script and startup fails
 with `TLS generator is unavailable`. A partial mount makes the container refuse
 to start with `TLS state is incomplete`. The server certificate must cover the names clients

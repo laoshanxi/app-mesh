@@ -22,6 +22,12 @@ on:
       - src/daemon/**
       - test/**
 
+# Asset republish overwrites the same release, so a newer push supersedes the
+# in-flight build instead of stacking parallel full rebuilds.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 env:
   REGISTRY: docker.io
   APPMESH_VERSION: "3.0.1"

@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 )
 
@@ -48,8 +49,53 @@ func newClientTLSConfig(sslCAPath, sslClientCert, sslClientCertKey string) (*tls
 
 // caSystemTrust is an internal CA-path sentinel meaning "verify against the
 // system trust store" (tls.Config.RootCAs left nil). Produced when SSLTrustedCA
-// is nil and the default App Mesh CA is absent. Distinct from "" (skip-verify).
+// is nil and no default App Mesh CA exists. Distinct from "" (skip-verify).
 const caSystemTrust = "<system>"
+
+// resolveDefaultCAFile dynamically discovers the default CA path at client construction.
+func resolveDefaultCAFile() string {
+	return resolveDefaultCAFileWith(os.Getenv, runtime.GOOS == "windows", isRegularFileExist)
+}
+
+// isRegularFileExist reports a regular file probe. Unlike IsFileExist, an
+// EACCES/ENOTDIR must fall through to the next candidate and a directory is
+// never a CA bundle.
+func isRegularFileExist(path string) bool {
+	if path == "" {
+		return false
+	}
+	info, err := os.Stat(path)
+	return err == nil && !info.IsDir()
+}
+
+func resolveDefaultCAFileWith(getenv func(string) string, isWindows bool, exists func(string) bool) string {
+	if ca := strings.TrimSpace(getenv("APPMESH_CA")); ca != "" {
+		return ca
+	}
+
+	var candidates []string
+	if workDir := strings.TrimSpace(getenv("APPMESH_WORK_DIR")); workDir != "" {
+		candidates = append(candidates, filepath.Join(workDir, "ssl", "ca.pem"))
+	}
+	if home := strings.TrimSpace(getenv("APPMESH_HOME")); home != "" {
+		candidates = append(candidates,
+			filepath.Join(home, "work", "ssl", "ca.pem"),
+			filepath.Join(home, "ssl", "ca.pem"),
+		)
+	}
+	if isWindows {
+		candidates = append(candidates, "c:/local/appmesh/work/ssl/ca.pem", "c:/local/appmesh/ssl/ca.pem")
+	} else {
+		candidates = append(candidates, "/opt/appmesh/work/ssl/ca.pem", "/opt/appmesh/ssl/ca.pem")
+	}
+
+	for _, p := range candidates {
+		if exists(p) {
+			return p
+		}
+	}
+	return caSystemTrust
+}
 
 // IsFileExist checks if the file at the given path exists.
 func IsFileExist(path string) bool {

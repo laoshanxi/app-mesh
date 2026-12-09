@@ -1,6 +1,6 @@
 name: data-pipeline
 owner: admin
-permission: 200
+permission: 20
 
 on:
   app_event:

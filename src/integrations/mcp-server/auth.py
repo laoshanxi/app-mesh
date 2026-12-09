@@ -16,8 +16,23 @@ def appmesh_url() -> str:
     return absolute_base_url(os.environ.get("APPMESH_URL", "https://127.0.0.1:6060"), "APPMESH_URL")
 
 
+def resolve_tls_path(name: str) -> str:
+    """Resolve a TLS material env path, falling back to the legacy install-tree
+    ``ssl`` directory when the configured path does not exist yet (upgraded
+    installs keep their certificates under ``<APPMESH_HOME>/ssl``)."""
+    path = (os.environ.get(name) or "").strip()
+    if not path or os.path.exists(path):
+        return path
+    home = (os.environ.get("APPMESH_HOME") or "").strip()
+    if home:
+        legacy = os.path.join(home, "ssl", os.path.basename(path))
+        if os.path.exists(legacy):
+            return legacy
+    return path
+
+
 def _ssl_verify():
-    ca = os.environ.get("APPMESH_CA")
+    ca = resolve_tls_path("APPMESH_CA")
     if ca:
         return ca
     return os.environ.get("APPMESH_SSL_VERIFY", "true").lower() not in ("false", "0", "no")

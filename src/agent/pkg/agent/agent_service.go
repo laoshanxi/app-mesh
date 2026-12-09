@@ -558,7 +558,7 @@ func newAuthReverseProxy() (http.Handler, string, error) {
 	proxy := httputil.NewSingleHostReverseProxy(target)
 	var authRoots *x509.CertPool
 	if config.OIDCData.CAPath != "" {
-		authRoots, err = appmesh.LoadCA(config.OIDCData.CAPath)
+		authRoots, err = appmesh.LoadCA(config.ResolveAbsolutePath(config.OIDCData.CAPath))
 		if err != nil {
 			return nil, "", fmt.Errorf("failed to load the authentication-service CA: %w", err)
 		}

@@ -17,20 +17,51 @@ pub enum SslVerify {
 
 /// Resolve the constructor-level CA option to an [`SslVerify`] mode.
 /// `Some(path)` pins a CA file/dir (missing path is a hard error in the transports);
-/// `None` (auto) uses the App Mesh CA bundle if installed, else the system/webpki
-/// store (matches the Python SDK); `Some("")` is the legacy explicit-disable form.
+/// `None` (auto) discovers CA via env/platform defaults or falls back to system/webpki roots;
+/// `Some("")` is the legacy explicit-disable form.
 pub(crate) fn resolve_ssl_verify(ssl_verify: Option<String>) -> Result<SslVerify, crate::error::AppMeshError> {
     match ssl_verify {
         Some(s) if s.is_empty() => Ok(SslVerify::False),
         Some(path) => Ok(SslVerify::Path(path)),
-        None => {
-            if std::path::Path::new(crate::constants::DEFAULT_SSL_CA_CERT_PATH).exists() {
-                Ok(SslVerify::Path(crate::constants::DEFAULT_SSL_CA_CERT_PATH.to_string()))
-            } else {
-                Ok(SslVerify::True)
-            }
+        None => Ok(resolve_default_ssl_verify()),
+    }
+}
+
+/// Dynamically discover the default CA at client construction.
+pub(crate) fn resolve_default_ssl_verify() -> SslVerify {
+    resolve_default_ssl_verify_with(
+        |key| std::env::var(key).ok(),
+        crate::constants::DEFAULT_SSL_CA_CANDIDATES,
+    )
+}
+
+fn resolve_default_ssl_verify_with<F>(env_get: F, platform_defaults: &[&str]) -> SslVerify
+where
+    F: Fn(&str) -> Option<String>,
+{
+    if let Some(ca) = env_get("APPMESH_CA").map(|v| v.trim().to_string()).filter(|v| !v.is_empty()) {
+        return SslVerify::Path(ca);
+    }
+
+    let mut candidates: Vec<std::path::PathBuf> = Vec::new();
+    if let Some(work_dir) = env_get("APPMESH_WORK_DIR").map(|v| v.trim().to_string()).filter(|v| !v.is_empty()) {
+        candidates.push(std::path::PathBuf::from(work_dir).join("ssl").join("ca.pem"));
+    }
+    if let Some(home) = env_get("APPMESH_HOME").map(|v| v.trim().to_string()).filter(|v| !v.is_empty()) {
+        let base = std::path::PathBuf::from(home);
+        candidates.push(base.join("work").join("ssl").join("ca.pem"));
+        candidates.push(base.join("ssl").join("ca.pem"));
+    }
+    for p in platform_defaults {
+        candidates.push(std::path::PathBuf::from(p));
+    }
+
+    for candidate in candidates {
+        if candidate.exists() {
+            return SslVerify::Path(candidate.to_string_lossy().into_owned());
         }
     }
+    SslVerify::True
 }
 
 /// Install the ring rustls crypto provider once per process (reqwest is built
@@ -271,5 +302,94 @@ DE9P7P5rlVu89rAqBsSa4s1150Vyfyk8sg==
     fn auto_never_disables_and_never_errors() {
         // No CA expressed: default bundle if present, else system/webpki roots — verification stays on.
         assert!(matches!(resolve_ssl_verify(None), Ok(SslVerify::Path(_)) | Ok(SslVerify::True)));
+    }
+
+    #[test]
+    fn default_ca_discovery_precedence_and_platforms() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let write_ca = |rel: &str| {
+            let p = root.join(rel);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(&p, b"dummy").unwrap();
+            p
+        };
+
+        let work_ca = write_ca("work/ssl/ca.pem");
+        let home_work_ca = write_ca("home/work/ssl/ca.pem");
+        let home_ca = write_ca("home/ssl/ca.pem");
+        let plat_work = write_ca("plat/work/ssl/ca.pem");
+        let plat_legacy = write_ca("plat/ssl/ca.pem");
+        let plat_defaults = [plat_work.to_str().unwrap(), plat_legacy.to_str().unwrap()];
+
+        // 1. APPMESH_CA wins (trimmed, even if missing — fail-closed at TLS build)
+        let res = resolve_default_ssl_verify_with(
+            |k| match k {
+                "APPMESH_CA" => Some("  /missing/custom-ca.pem \t".into()),
+                "APPMESH_WORK_DIR" => Some(root.join("work").to_string_lossy().into_owned()),
+                _ => None,
+            },
+            &plat_defaults,
+        );
+        assert!(matches!(res, SslVerify::Path(p) if p == "/missing/custom-ca.pem"));
+
+        // 2. Whitespace-only APPMESH_CA falls through to APPMESH_WORK_DIR
+        let res = resolve_default_ssl_verify_with(
+            |k| match k {
+                "APPMESH_CA" => Some("   ".into()),
+                "APPMESH_WORK_DIR" => Some(format!(" {} ", root.join("work").display())),
+                "APPMESH_HOME" => Some(root.join("home").to_string_lossy().into_owned()),
+                _ => None,
+            },
+            &plat_defaults,
+        );
+        assert!(matches!(res, SslVerify::Path(p) if p == work_ca.to_string_lossy()));
+
+        // 3. APPMESH_HOME work/ssl/ca.pem precedes ssl/ca.pem
+        let res = resolve_default_ssl_verify_with(
+            |k| (k == "APPMESH_HOME").then(|| format!(" {} ", root.join("home").display())),
+            &plat_defaults,
+        );
+        assert!(matches!(res, SslVerify::Path(p) if p == home_work_ca.to_string_lossy()));
+
+        std::fs::remove_file(&home_work_ca).unwrap();
+        let res = resolve_default_ssl_verify_with(
+            |k| (k == "APPMESH_HOME").then(|| root.join("home").to_string_lossy().into_owned()),
+            &plat_defaults,
+        );
+        assert!(matches!(res, SslVerify::Path(p) if p == home_ca.to_string_lossy()));
+
+        // 4. Platform defaults ordering
+        let res = resolve_default_ssl_verify_with(|_| None, &plat_defaults);
+        assert!(matches!(res, SslVerify::Path(p) if p == plat_work.to_string_lossy()));
+        std::fs::remove_file(&plat_work).unwrap();
+        let res = resolve_default_ssl_verify_with(|_| None, &plat_defaults);
+        assert!(matches!(res, SslVerify::Path(p) if p == plat_legacy.to_string_lossy()));
+
+        // 5. System trust fallback when none exist
+        std::fs::remove_file(&plat_legacy).unwrap();
+        let res = resolve_default_ssl_verify_with(|_| None, &plat_defaults);
+        assert!(matches!(res, SslVerify::True));
+    }
+
+    #[test]
+    fn real_env_appmesh_ca_is_dynamic_and_fail_closed() {
+        static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let _guard = ENV_LOCK.lock().unwrap();
+
+        let prev_ca = std::env::var_os("APPMESH_CA");
+        let tmp = tempfile::tempdir().unwrap();
+        let missing = tmp.path().join("missing-ca.pem");
+
+        std::env::set_var("APPMESH_CA", format!(" {} ", missing.display()));
+        let resolved = resolve_ssl_verify(None).unwrap();
+        assert!(matches!(&resolved, SslVerify::Path(p) if p == missing.to_str().unwrap()));
+        // Fail-closed: building TLS config with missing APPMESH_CA must error.
+        assert!(build_rustls_client_config(&resolved, None).is_err());
+
+        match prev_ca {
+            Some(v) => std::env::set_var("APPMESH_CA", v),
+            None => std::env::remove_var("APPMESH_CA"),
+        }
     }
 }

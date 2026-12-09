@@ -23,13 +23,8 @@ install(FILES "${LLMAGENT_SRC}/requirements.txt"
     COMPONENT configs
 )
 
-# 2. The Scenario A App definition → apps/ (auto-loaded by the daemon).
-#    The committed yaml's working_dir (/opt/appmesh/lib/llm-agent) is the install
-#    location of the package above for the packaged distribution (nfpm relocates the
-#    build prefix to /opt/appmesh). We deliberately do NOT rewrite it at install time:
-#    during `make pack` CMAKE_INSTALL_PREFIX is a throwaway staging dir, so baking it in
-#    would point working_dir at a path that exists only on the build host. A source
-#    install to a custom prefix adjusts the yaml's working_dir by hand (see its comment).
+# 2. The Scenario A App definition -> apps/ (auto-loaded by the daemon).
+#    Runtime ${APPMESH_HOME}/${APPMESH_WORK_DIR} token expansion keeps the yaml prefix-independent.
 install(FILES "${LLMAGENT_SRC}/config/llm-agent.yaml"
     DESTINATION "apps"
     COMPONENT configs

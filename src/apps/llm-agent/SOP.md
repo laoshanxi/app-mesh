@@ -162,7 +162,7 @@ and `... b_interactive --worker-app llm-agent-sess-S1 --worker-session S1` (isol
 Put a skill under the workspace config dir — it is available to every session:
 
 ```
-/opt/appmesh/lib/llm-agent/llm-agent-workspace/.claude/skills/<name>/SKILL.md
+/opt/appmesh/work/share/llm-agent-workspace/.claude/skills/<name>/SKILL.md
 ```
 
 Works out of the box (default tool set). Verified: a `demogreet` skill answered

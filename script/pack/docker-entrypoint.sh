@@ -6,16 +6,20 @@
 set -eu
 umask 077
 
-readonly PROG_HOME="/opt/appmesh"
+readonly PROG_HOME="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}" 2>/dev/null || echo "${BASH_SOURCE[0]}")")/.." && pwd -P)"
 readonly PROGRAM="${PROG_HOME}/bin/appmesh"
-readonly WORK_DIR="${PROG_HOME}/work"
-readonly WORKFLOW_TEMPLATE="${PROG_HOME}/config/templates/workflow.yaml"
-readonly WORKFLOW_APP="${WORK_DIR}/apps/workflow.yaml"
-# Same directory as the native installer, so the packaged ssl/ paths in
-# config.yaml stay valid for both daemon and CLI.
+readonly WORK_DIR="${APPMESH_WORK_DIR:-${PROG_HOME}/work}"
+export APPMESH_HOME="${PROG_HOME}"
+export APPMESH_WORK_DIR="${WORK_DIR}"
+# Legacy daemon resolves the packaged relative ssl/ paths against PROG_HOME,
+# so certificates must stay there (not work/ssl like the two-root build).
 readonly TLS_DIR="${PROG_HOME}/ssl"
 readonly TLS_GENERATOR="${PROG_HOME}/ssl/generate_ssl_cert.sh"
 readonly AUTH_LAUNCHER="${PROG_HOME}/script/appmesh-auth.sh"
+readonly WORKFLOW_TEMPLATE="${PROG_HOME}/config/templates/workflow.yaml"
+# Legacy daemon loads Apps from getHomeDir()/work only, so the definition
+# must land there even when APPMESH_WORK_DIR points elsewhere.
+readonly WORKFLOW_APP="${PROG_HOME}/work/apps/workflow.yaml"
 
 log() {
     printf '[docker-entrypoint] %s\n' "$*" >&2
@@ -35,7 +39,7 @@ ensure_private_directory() {
 }
 
 publish_default_workflow() {
-    ensure_private_directory "${WORK_DIR}/apps"
+    ensure_private_directory "$(dirname "$WORKFLOW_APP")"
     [ -f "$WORKFLOW_TEMPLATE" ] || die "Workflow template is unavailable: $WORKFLOW_TEMPLATE"
     [ ! -L "$WORKFLOW_APP" ] || die "Refusing symbolic-link Workflow definition: $WORKFLOW_APP"
     if [ -e "$WORKFLOW_APP" ]; then
@@ -44,7 +48,7 @@ publish_default_workflow() {
     fi
 
     local temporary
-    temporary=$(mktemp "${WORK_DIR}/apps/.workflow.XXXXXX") || die "Cannot create Workflow definition"
+    temporary=$(mktemp "$(dirname "$WORKFLOW_APP")/.workflow.XXXXXX") || die "Cannot create Workflow definition"
     install -m 600 "$WORKFLOW_TEMPLATE" "$temporary"
     if ! ln "$temporary" "$WORKFLOW_APP" 2>/dev/null; then
         [ ! -L "$WORKFLOW_APP" ] && [ -f "$WORKFLOW_APP" ] || {
@@ -71,7 +75,7 @@ tls_disabled() {
         [ "${value}" != "true" ]
         return
     fi
-    local config="${PROG_HOME}/work/config/config.yaml"
+    local config="${WORK_DIR}/config/config.yaml"
     [ -f "${config}" ] || config="${PROG_HOME}/config/config.yaml"
     [ -f "${config}" ] || return 1
     if grep -Eq "^[[:space:]]*SSLEnabled:[[:space:]]*[\"']" "${config}"; then
@@ -198,8 +202,8 @@ prepare_start_command() {
         exec "$@"
     fi
 
-    local yaml_file="${PROG_HOME}/work/apps/start_app.yaml"
-    mkdir -p "${PROG_HOME}/work/apps"
+    local yaml_file="${WORK_DIR}/apps/start_app.yaml"
+    mkdir -p "${WORK_DIR}/apps"
     {
         printf '%s\n' "name: start_app"
         printf '%s\n' "owner_principal_id: system:appmesh"

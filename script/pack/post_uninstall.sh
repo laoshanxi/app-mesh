@@ -32,6 +32,32 @@ detect_linux_distro() {
     fi
 }
 
+detect_install_dir() {
+    local install_path=""
+
+    if [[ -z "$install_path" && -n "${RPM_INSTALL_PREFIX:-}" ]]; then
+        install_path="$RPM_INSTALL_PREFIX"
+    fi
+    if [[ -z "$install_path" && -n "$SYSTEMD_FILE" && -f "$SYSTEMD_FILE" ]]; then
+        install_path=$(sed -n 's/^WorkingDirectory=//p' "$SYSTEMD_FILE" | tail -n 1)
+    fi
+    if [[ -z "$install_path" && -n "$INITD_FILE" && -L "$INITD_FILE" ]]; then
+        local initd_target=""
+        initd_target=$(readlink -f "$INITD_FILE" 2>/dev/null || readlink -m "$INITD_FILE" 2>/dev/null || readlink "$INITD_FILE" 2>/dev/null || true)
+        case "$initd_target" in
+        /*) ;;
+        "") ;;
+        *) initd_target="/etc/init.d/${initd_target}" ;;
+        esac
+        if [[ -n "$initd_target" ]]; then
+            install_path=$(cd "$(dirname "$initd_target")/.." 2>/dev/null && pwd -P || dirname "$(dirname "$initd_target")")
+        fi
+    fi
+
+    install_path="${install_path%/}"
+    printf '%s\n' "${install_path:-/opt/appmesh}"
+}
+
 setup_platform_vars() {
     # Same fallback order as setup.sh, which selected the path at install time.
     if [[ -d /usr/share/bash-completion/completions ]]; then
@@ -43,6 +69,8 @@ setup_platform_vars() {
     readonly INITD_FILE="/etc/init.d/appmesh"
     readonly SERVICE_NAME="appmesh"
 
+    # Detect install dir before cleanup_service removes unit/initd files.
+    readonly PROG_HOME="$(detect_install_dir "$@")"
     readonly BASH_COMPLETION_PATH="${BASH_COMPLETION_DIR}/appm"
     readonly APPM_SOFTLINK="/usr/local/bin/appm"
 }
@@ -108,24 +136,29 @@ cleanup_temp_files() {
 
 cleanup_binary() {
     if [[ -L "$APPM_SOFTLINK" ]]; then
-        info "Removing symbolic link to binary"
-        rm -f "$APPM_SOFTLINK"
+        local target=""
+        target=$(readlink -f "$APPM_SOFTLINK" 2>/dev/null || readlink -m "$APPM_SOFTLINK" 2>/dev/null || readlink "$APPM_SOFTLINK" 2>/dev/null || true)
+        case "$target" in
+        /*) ;;
+        "") ;;
+        *) target="$(dirname "$APPM_SOFTLINK")/${target}" ;;
+        esac
+        local prefix="${PROG_HOME%/}/"
+        if [[ "$target" == "${prefix}"* ]]; then
+            info "Removing symbolic link to binary: $APPM_SOFTLINK -> $target"
+            rm -f "$APPM_SOFTLINK"
+        else
+            info "Keeping $APPM_SOFTLINK (points outside ${PROG_HOME}: ${target:-unknown})"
+        fi
     fi
 }
 
 cleanup_purge_config() {
     [[ "${1:-}" == "purge" ]] || return 0
-    local install_dir="/opt/appmesh"
-    if [[ -n "${PROMPT_INSTALL_PATH:-}" && "$PROMPT_INSTALL_PATH" != "1" ]]; then
-        install_dir="$PROMPT_INSTALL_PATH"
-    fi
-    install_dir="${install_dir%/}"
-    if [[ "$(basename "$install_dir")" != "appmesh" && -f "${install_dir}/appmesh/appmesh.default" ]]; then
-        install_dir="${install_dir}/appmesh"
-    fi
-    if [[ -f "${install_dir}/appmesh.default" ]]; then
-        info "Removing environment configuration: ${install_dir}/appmesh.default"
-        rm -f "${install_dir}/appmesh.default"
+    local env_file="${PROG_HOME%/}/appmesh.default"
+    if [[ -f "$env_file" ]]; then
+        info "Removing environment configuration: $env_file"
+        rm -f "$env_file"
     fi
 }
 
@@ -144,7 +177,7 @@ main() {
 
     info "Starting post-uninstallation cleanup"
 
-    setup_platform_vars
+    setup_platform_vars "$@"
     cleanup_service
     cleanup_bash_completion
     # cleanup_temp_files

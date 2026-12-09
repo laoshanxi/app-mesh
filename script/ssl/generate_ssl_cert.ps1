@@ -19,7 +19,7 @@ Set-PSDebug -Trace 0
 $ErrorActionPreference = "Stop"
 $CA_CONFIG = "ca-config.json"
 $CA_CSR = "ca-csr.json"
-$script:UsePureOpenSSL = $false
+$script:UsePureOpenSSL = $true
 # Leaf validity: Apple rejects TLS server certificates over 825 days (-67901);
 # the CA is exempt and outlives the leaves.
 $CERT_VALIDITY_DAYS = 825
@@ -31,6 +31,9 @@ function Set-WorkingDir {
     # Use script-level variables to modify the global variables
     if (-not $WorkingDir -or [string]::IsNullOrWhiteSpace($WorkingDir)) {
         $script:WorkingDir = $PSScriptRoot
+    }
+    if (-not (Test-Path -LiteralPath $script:WorkingDir -PathType Container)) {
+        New-Item -ItemType Directory -Force -Path $script:WorkingDir | Out-Null
     }
     Set-Location -Path $script:WorkingDir
     Write-Log "Working directory set to: $script:WorkingDir"
@@ -65,18 +68,20 @@ function Test-Dependencies {
         exit 1
     }
 
-    # If CFSSL usage is already forced off, skip checks
-    if ($script:UsePureOpenSSL) { return }
-
-    # 2. Check for CFSSL
-    if ((Test-CommandExists "cfssl") -and (Test-CommandExists "cfssljson")) {
-        $script:UsePureOpenSSL = $false
-        Write-Log "Found CFSSL tools. Using CFSSL generation strategy."
+    # 2. Default to pure OpenSSL unless cfssl.exe and cfssljson.exe ship locally.
+    $script:UsePureOpenSSL = $true
+    foreach ($dir in @($PSScriptRoot, $InstallBinDir)) {
+        if ((Test-Path -LiteralPath (Join-Path $dir "cfssl.exe") -PathType Leaf) -and
+            (Test-Path -LiteralPath (Join-Path $dir "cfssljson.exe") -PathType Leaf)) {
+            $script:UsePureOpenSSL = $false
+            if ($dir -eq $PSScriptRoot) {
+                $env:PATH = "$InstallBinDir;$PSScriptRoot;" + $env:PATH
+            }
+            Write-Log "Found local CFSSL tools in $dir. Using CFSSL generation strategy."
+            return
+        }
     }
-    else {
-        $script:UsePureOpenSSL = $true
-        Write-Log "CFSSL tools not found. Falling back to pure OpenSSL generation strategy."
-    }
+    Write-Log "Using pure OpenSSL generation strategy."
 }
 
 function New-CAConfig {

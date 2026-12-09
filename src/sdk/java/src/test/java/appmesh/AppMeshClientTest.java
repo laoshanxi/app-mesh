@@ -11,8 +11,11 @@ import java.io.IOException;
 import java.io.OutputStream;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -25,6 +28,7 @@ import org.json.JSONObject;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
 /** Live HTTP integration coverage for the bearer-only 3.0 client. */
 public class AppMeshClientTest {
@@ -428,5 +432,60 @@ public class AppMeshClientTest {
         } finally {
             endpoint.stop();
         }
+    }
+
+    @Test
+    public void testResolveDefaultCAPrecedenceAndFailClosed(@TempDir Path tempDir) throws IOException {
+        Path envCA = tempDir.resolve("custom/ca.pem");
+        Path workCA = tempDir.resolve("work/ssl/ca.pem");
+        Path homeWorkCA = tempDir.resolve("home/work/ssl/ca.pem");
+        Path homeCA = tempDir.resolve("home/ssl/ca.pem");
+        for (Path p : new Path[]{envCA, workCA, homeWorkCA, homeCA}) {
+            Files.createDirectories(p.getParent());
+            Files.write(p, "dummy-ca".getBytes(StandardCharsets.UTF_8));
+        }
+
+        // 1. APPMESH_CA wins and trims whitespace
+        Map<String, String> env = new HashMap<>();
+        env.put("APPMESH_CA", "  " + envCA + " \t");
+        env.put("APPMESH_WORK_DIR", tempDir.resolve("work").toString());
+        env.put("APPMESH_HOME", tempDir.resolve("home").toString());
+        assertEquals(envCA.toString(), AppMeshClient.resolveDefaultCA(env::get, false));
+
+        // 2. Fail-closed when APPMESH_CA is unreadable/missing
+        env.put("APPMESH_CA", " " + tempDir.resolve("missing.pem") + " ");
+        assertThrows(IllegalArgumentException.class, () -> AppMeshClient.resolveDefaultCA(env::get, false));
+
+        // 3. Whitespace-only APPMESH_CA falls through to APPMESH_WORK_DIR
+        env.put("APPMESH_CA", "   ");
+        env.put("APPMESH_WORK_DIR", " " + tempDir.resolve("work") + " ");
+        assertEquals(workCA.toString(), AppMeshClient.resolveDefaultCA(env::get, false));
+
+        // 4. APPMESH_HOME work/ssl/ca.pem precedes ssl/ca.pem
+        env.remove("APPMESH_WORK_DIR");
+        env.put("APPMESH_HOME", " " + tempDir.resolve("home") + " ");
+        assertEquals(homeWorkCA.toString(), AppMeshClient.resolveDefaultCA(env::get, false));
+        Files.delete(homeWorkCA);
+        assertEquals(homeCA.toString(), AppMeshClient.resolveDefaultCA(env::get, false));
+
+        // 5. Dynamic env change + fallback to null when none exist (unless host has /opt/appmesh)
+        env.clear();
+        String fallback = AppMeshClient.resolveDefaultCA(env::get, true);
+        assertNull(fallback);
+    }
+
+    @Test
+    public void testExplicitCaCertAndDisableSSLVerifyPrecedence(@TempDir Path tempDir) {
+        String missing = tempDir.resolve("nonexistent.pem").toString();
+        assertThrows(IllegalArgumentException.class, () -> new AppMeshClient.Builder()
+                .baseURL("https://127.0.0.1:6060")
+                .caCert(missing)
+                .build());
+
+        client = new AppMeshClient.Builder()
+                .baseURL("https://127.0.0.1:6060")
+                .disableSSLVerify()
+                .build();
+        assertNotNull(client);
     }
 }

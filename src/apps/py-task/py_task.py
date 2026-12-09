@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Python remote code string execution for application py-task"""
 
+import os
 import sys
 import traceback
 from io import StringIO
@@ -63,6 +64,13 @@ def exec_with_output(code: Union[str, bytes], exec_globals: Optional[dict] = Non
     return output_buffer.getvalue()
 
 
+def tcp_address_from_env():
+    """Frame endpoint of the local daemon: the daemon exports its effective
+    TCP port as APPMESH_REST_TcpApiPort, so shifted deployments work as-is."""
+    port = int(os.environ.get("APPMESH_REST_TcpApiPort") or 6062)
+    return ("127.0.0.1", port)
+
+
 def main():
     """Server loop: fetch a payload, execute it, return the output.
 
@@ -70,7 +78,8 @@ def main():
     at most one task: a crashed worker answers "No process running" to every
     application sharing this App until the keepalive restart.
     """
-    context = AppMeshWorkerTCP()
+    context = AppMeshWorkerTCP(tcp_address=tcp_address_from_env(),
+                               ssl_verify=os.environ.get("APPMESH_CA") or None)
     if not hasattr(context, "send_task_partial"):
         sys.exit("py-task requires appmesh SDK >= 3.0.24 with task streaming support "
                  "(send_task_partial); upgrade with: pip3 install -U appmesh")

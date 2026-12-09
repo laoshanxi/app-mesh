@@ -492,3 +492,102 @@ func TestUploadFileOverwriteHeader(t *testing.T) {
 	_, present := fake.sent[0].header["X-File-Overwrite"]
 	assert.False(t, present, "default upload must not send the overwrite header")
 }
+
+func TestResolveDefaultCAFileWith(t *testing.T) {
+	makeEnv := func(m map[string]string) func(string) string {
+		return func(k string) string { return m[k] }
+	}
+	makeExists := func(paths ...string) func(string) bool {
+		set := make(map[string]bool, len(paths))
+		for _, p := range paths {
+			set[p] = true
+		}
+		return func(p string) bool { return set[p] }
+	}
+
+	t.Run("APPMESH_CA wins and trims whitespace without probing", func(t *testing.T) {
+		got := resolveDefaultCAFileWith(
+			makeEnv(map[string]string{
+				"APPMESH_CA":       "  /custom/ca.pem \t",
+				"APPMESH_WORK_DIR": "/work",
+				"APPMESH_HOME":     "/home",
+			}),
+			false,
+			makeExists("/work/ssl/ca.pem"),
+		)
+		assert.Equal(t, "/custom/ca.pem", got)
+	})
+
+	t.Run("whitespace-only APPMESH_CA falls through to APPMESH_WORK_DIR", func(t *testing.T) {
+		workCA := filepath.Join("/work", "ssl", "ca.pem")
+		got := resolveDefaultCAFileWith(
+			makeEnv(map[string]string{
+				"APPMESH_CA":       "   ",
+				"APPMESH_WORK_DIR": " /work ",
+				"APPMESH_HOME":     "/home",
+			}),
+			false,
+			makeExists(workCA, filepath.Join("/home", "work", "ssl", "ca.pem")),
+		)
+		assert.Equal(t, workCA, got)
+	})
+
+	t.Run("APPMESH_HOME work/ssl/ca.pem precedes ssl/ca.pem", func(t *testing.T) {
+		homeWorkCA := filepath.Join("/home", "work", "ssl", "ca.pem")
+		homeLegacyCA := filepath.Join("/home", "ssl", "ca.pem")
+		env := makeEnv(map[string]string{"APPMESH_HOME": " /home "})
+		assert.Equal(t, homeWorkCA, resolveDefaultCAFileWith(env, false, makeExists(homeWorkCA, homeLegacyCA)))
+		assert.Equal(t, homeLegacyCA, resolveDefaultCAFileWith(env, false, makeExists(homeLegacyCA)))
+	})
+
+	t.Run("Unix platform default ordering", func(t *testing.T) {
+		env := makeEnv(nil)
+		assert.Equal(t, "/opt/appmesh/work/ssl/ca.pem",
+			resolveDefaultCAFileWith(env, false, makeExists("/opt/appmesh/work/ssl/ca.pem", "/opt/appmesh/ssl/ca.pem")))
+		assert.Equal(t, "/opt/appmesh/ssl/ca.pem",
+			resolveDefaultCAFileWith(env, false, makeExists("/opt/appmesh/ssl/ca.pem")))
+	})
+
+	t.Run("Windows platform default ordering", func(t *testing.T) {
+		env := makeEnv(nil)
+		assert.Equal(t, "c:/local/appmesh/work/ssl/ca.pem",
+			resolveDefaultCAFileWith(env, true, makeExists("c:/local/appmesh/work/ssl/ca.pem", "c:/local/appmesh/ssl/ca.pem")))
+		assert.Equal(t, "c:/local/appmesh/ssl/ca.pem",
+			resolveDefaultCAFileWith(env, true, makeExists("c:/local/appmesh/ssl/ca.pem")))
+	})
+
+	t.Run("falls back to system trust store when none exist", func(t *testing.T) {
+		got := resolveDefaultCAFileWith(makeEnv(nil), false, makeExists())
+		assert.Equal(t, caSystemTrust, got)
+	})
+}
+
+func TestDefaultCADiscoveryDynamicAndFailClosed(t *testing.T) {
+	missingCA := filepath.Join(t.TempDir(), "does-not-exist.pem")
+	t.Setenv("APPMESH_CA", " "+missingCA+" ")
+	t.Setenv("APPMESH_WORK_DIR", "")
+	t.Setenv("APPMESH_HOME", "")
+
+	// Fail-closed: missing APPMESH_CA must fail client construction.
+	_, err := NewHTTPClient(Option{})
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "CA path not found")
+
+	// Explicit InsecureSkipVerify and SSLTrustedCA override APPMESH_CA.
+	c1, err := NewHTTPClient(Option{InsecureSkipVerify: true})
+	require.NoError(t, err)
+	defer c1.Close()
+	assert.Equal(t, "", c1.sslCAFile)
+
+	empty := ""
+	c2, err := NewHTTPClient(Option{SSLTrustedCA: &empty})
+	require.NoError(t, err)
+	defer c2.Close()
+	assert.Equal(t, "", c2.sslCAFile)
+
+	// Dynamic env change: switching APPMESH_CA to a new path is picked up immediately.
+	otherMissing := filepath.Join(t.TempDir(), "other-missing.pem")
+	t.Setenv("APPMESH_CA", otherMissing)
+	assert.Equal(t, otherMissing, resolveDefaultCAFile())
+}
+

@@ -10,10 +10,7 @@ pub fn get_current_url(cli: &Cli) -> String {
     if let Some(ref url) = cli.host_url {
         return url.clone();
     }
-    if let Some(endpoint) = config::load_last_endpoint() {
-        return format!("{}://{}:{}", if endpoint.plain { "ws" } else { "wss" }, endpoint.host, endpoint.port);
-    }
-    format!("127.0.0.1:{}", config::DEFAULT_WSS_PORT)
+    get_current_endpoint(cli).unwrap_or_else(|_| format!("wss://127.0.0.1:{}", config::DEFAULT_WSS_PORT))
 }
 
 pub fn get_current_endpoint(cli: &Cli) -> Result<String> {
@@ -81,15 +78,15 @@ pub async fn build_client(cli: &Cli) -> Result<Arc<AppMeshClientWSS>> {
 
     apply_request_signer(&client, cli);
 
-    // An explicit -H is remembered only at logon, so a one-off -H cannot hijack the default.
-    if cli.host_url.is_none() {
+    // Explicit -H or --home is remembered only at logon, so one-off flags never hijack the default.
+    if cli.host_url.is_none() && cli.home.is_none() {
         remember_resolved(cli, &host, wss_port, &tls);
     }
     Ok(client)
 }
 
 /// Persist the resolved endpoint and its transport settings. The local Engine
-/// re-reads its own CA, so only a named or previously recorded CA is kept.
+/// re-reads its own CA, so only a named CA or one resolved through `--home` is kept.
 fn remember_resolved(cli: &Cli, host: &str, port: u16, tls: &config::DaemonTlsConfig) {
     // A CA has no effect without verification or on a plaintext endpoint.
     let ca_cert = if !tls.verify_server || tls.plain {
@@ -97,6 +94,10 @@ fn remember_resolved(cli: &Cli, host: &str, port: u16, tls: &config::DaemonTlsCo
     } else {
         match cli.ca_cert {
             Some(ref ca) => Some(ca.clone()),
+            // A --home target re-reads its config on every command, but the
+            // remembered endpoint must carry this home's CA: the next command
+            // without --home resolves a different install tree.
+            None if cli.home.is_some() => tls.ca_cert.clone(),
             None => config::load_last_endpoint()
                 .filter(|endpoint| endpoint.host == host && endpoint.port == port && endpoint.plain == tls.plain)
                 .and_then(|endpoint| endpoint.ca_cert),
@@ -415,26 +416,43 @@ fn build_wss(host: String, port: u16, tls: &config::DaemonTlsConfig) -> Result<A
 }
 
 fn resolve_address_and_tls(cli: &Cli) -> Result<(String, u16, config::DaemonTlsConfig)> {
-    let (daemon_addr, daemon_tls) = config::load_daemon_config();
+    let (daemon_addr, daemon_tls) = config::load_daemon_config(cli.home.as_deref());
     let remembered = config::load_last_endpoint();
     let explicit = cli.host_url.is_some();
 
-    // Endpoint: explicit -H, else the remembered default, else local Engine config, else loopback.
+    // Endpoint: -H, else --home daemon config (a bare --home never falls back
+    // to a remembered remote), else remembered default, else local config, else loopback.
+    let mut default_loopback = false;
     let (host, port, plain) = if let Some(ref url) = cli.host_url {
         let (host, port) = parse_url(url)?;
         (host, port, url_scheme_is_plain(url)?)
+    } else if cli.home.is_some() {
+        if let Some((host, port)) = daemon_addr.clone() {
+            (host, port, daemon_tls.plain)
+        } else {
+            default_loopback = true;
+            ("127.0.0.1".to_string(), config::DEFAULT_WSS_PORT, daemon_tls.plain)
+        }
     } else if let Some(ref endpoint) = remembered {
         (endpoint.host.clone(), endpoint.port, endpoint.plain)
     } else if let Some((host, port)) = daemon_addr.clone() {
         (host, port, daemon_tls.plain)
     } else {
-        ("127.0.0.1".to_string(), config::DEFAULT_WSS_PORT, false)
+        default_loopback = true;
+        ("127.0.0.1".to_string(), config::DEFAULT_WSS_PORT, daemon_tls.plain)
     };
 
-    let local_engine = daemon_addr.as_ref().is_some_and(|address| address == &(host.clone(), port));
+    let local_engine = daemon_addr.as_ref().is_some_and(|(h, p)| h == &host && *p == port);
     let mut tls = if local_engine && (!explicit || plain == daemon_tls.plain) {
         // The local Engine is authoritative for its own listener and certificates.
         daemon_tls
+    } else if default_loopback {
+        // Preserve env SSL mode and local CA fallback when no daemon config was found.
+        config::DaemonTlsConfig {
+            ca_cert: daemon_tls.ca_cert,
+            plain: daemon_tls.plain,
+            ..config::DaemonTlsConfig::default()
+        }
     } else {
         // A remote endpoint uses its recorded settings; never local key material.
         let mut tls = config::DaemonTlsConfig { plain, ..config::DaemonTlsConfig::default() };
@@ -566,5 +584,72 @@ mod tests {
         // An Engine that disabled refresh tokens must not be sent a refresh grant.
         let disabled = serde_json::json!({"refresh_token" : false});
         assert!(!refresh_grant_usable(&disabled, &session));
+    }
+
+    fn parse_cli(args: &[&str]) -> Cli {
+        use clap::Parser;
+        Cli::parse_from(std::iter::once("appm").chain(args.iter().copied()))
+    }
+
+    #[tokio::test]
+    async fn explicit_home_overrides_remembered_without_persisting_and_aligns_url() {
+        let mut env = config::test_env::EnvGuard::lock();
+        let cli_state = tempfile::tempdir().unwrap();
+        let install = tempfile::tempdir().unwrap();
+
+        env.set(config::ENV_CLI_HOME, cli_state.path());
+        env.remove(config::ENV_WORK_DIR);
+        env.remove(config::ENV_BASE_WORK_DIR);
+        env.remove(config::ENV_REST_SSL_ENABLED);
+
+        let remembered = config::RememberedEndpoint {
+            host: "remote.example".into(),
+            port: 6063,
+            plain: false,
+            verify_server: true,
+            ca_cert: None,
+        };
+        config::save_last_endpoint(&remembered);
+
+        std::fs::create_dir_all(install.path().join("config")).unwrap();
+        std::fs::write(
+            install.path().join("config/config.yaml"),
+            "REST:\n  RestListenAddress: 127.0.0.1\n  WebSocketPort: 7063\n  SSL:\n    SSLEnabled: false\n",
+        )
+        .unwrap();
+
+        let cli = parse_cli(&["--home", install.path().to_str().unwrap(), "view"]);
+        let (host, port, tls) = resolve_address_and_tls(&cli).unwrap();
+        assert_eq!((host.as_str(), port, tls.plain), ("127.0.0.1", 7063, true));
+        assert_eq!(get_current_url(&cli), "ws://127.0.0.1:7063");
+        assert_eq!(get_current_url(&cli), get_current_endpoint(&cli).unwrap());
+
+        // One-off --home must not overwrite the remembered default endpoint.
+        let _ = build_client(&cli).await.unwrap();
+        assert_eq!(config::load_last_endpoint(), Some(remembered));
+    }
+
+    #[test]
+    fn default_loopback_fallback_propagates_plain_and_local_ca() {
+        let mut env = config::test_env::EnvGuard::lock();
+        let cli_state = tempfile::tempdir().unwrap();
+        let install = tempfile::tempdir().unwrap();
+
+        env.set(config::ENV_CLI_HOME, cli_state.path());
+        env.set(config::ENV_INSTALL_HOME, install.path());
+        env.remove(config::ENV_WORK_DIR);
+        env.remove(config::ENV_BASE_WORK_DIR);
+        env.set(config::ENV_REST_SSL_ENABLED, "false");
+
+        std::fs::create_dir_all(install.path().join("ssl")).unwrap();
+        let local_ca = install.path().join("ssl/ca.pem");
+        std::fs::write(&local_ca, "-----BEGIN CERTIFICATE-----\n").unwrap();
+
+        let cli = parse_cli(&["view"]);
+        let (host, port, tls) = resolve_address_and_tls(&cli).unwrap();
+        assert_eq!((host.as_str(), port), ("127.0.0.1", config::DEFAULT_WSS_PORT));
+        assert!(tls.plain);
+        assert_eq!(tls.ca_cert, Some(local_ca));
+        assert_eq!(get_current_url(&cli), format!("ws://127.0.0.1:{}", config::DEFAULT_WSS_PORT));
     }
 }

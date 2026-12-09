@@ -471,14 +471,48 @@ function _loadPem(value) {
   return (typeof value === 'string' && !value.includes('-----BEGIN')) ? _fs.readFileSync(value) : value;
 }
 
+// Dynamically discover default CA path (Node.js only; no Node 'path' import to keep browser bundle clean).
+function _resolveDefaultCAFile(fsMod = _fs, env, platform) {
+  const procEnv = env !== undefined
+    ? env
+    : (typeof process !== 'undefined' && process && process.env ? process.env : {});
+  const plat = platform !== undefined
+    ? platform
+    : (typeof process !== 'undefined' && process ? process.platform : '');
+
+  const envCA = typeof procEnv.APPMESH_CA === 'string' ? procEnv.APPMESH_CA.trim() : '';
+  if (envCA) return envCA;
+
+  const joinRel = (base, rel) => base.replace(/[\\/]+$/, '') + '/' + rel;
+  const candidates = [];
+  const workDir = typeof procEnv.APPMESH_WORK_DIR === 'string' ? procEnv.APPMESH_WORK_DIR.trim() : '';
+  if (workDir) candidates.push(joinRel(workDir, 'ssl/ca.pem'));
+  const homeDir = typeof procEnv.APPMESH_HOME === 'string' ? procEnv.APPMESH_HOME.trim() : '';
+  if (homeDir) {
+    candidates.push(joinRel(homeDir, 'work/ssl/ca.pem'));
+    candidates.push(joinRel(homeDir, 'ssl/ca.pem'));
+  }
+  if (plat === 'win32') {
+    candidates.push('c:/local/appmesh/work/ssl/ca.pem', 'c:/local/appmesh/ssl/ca.pem');
+  } else {
+    candidates.push('/opt/appmesh/work/ssl/ca.pem', '/opt/appmesh/ssl/ca.pem');
+  }
+
+  for (const p of candidates) {
+    if (fsMod && fsMod.existsSync(p)) return p;
+  }
+  return null;
+}
+
 // Resolve the sslConfig tri-state into https.Agent TLS options (Node.js only):
-// null/undefined = App Mesh default CA if installed else system CAs; false = explicit
+// null/undefined = auto-discovered CA if installed else system CAs; false = explicit
 // insecure; object = custom ca/cert/key (rejectUnauthorized defaults to true).
 function _resolveSslOptions(sslConfig) {
   if (sslConfig === false) return { rejectUnauthorized: false };
   if (!sslConfig) {
-    return _fs.existsSync(DEFAULT_CA_FILE)
-      ? { ca: _fs.readFileSync(DEFAULT_CA_FILE), rejectUnauthorized: true }
+    const caFile = _resolveDefaultCAFile(_fs);
+    return caFile
+      ? { ca: _fs.readFileSync(caFile), rejectUnauthorized: true }
       : { rejectUnauthorized: true }; // fall back to system trust roots, verification stays on
   }
   const opts = { ...sslConfig };
@@ -2065,6 +2099,6 @@ export {
   DEFAULT_CA_FILE, StaticAccessTokenProvider, RefreshTokenProvider, RequestSigner, CONSTANTS
 };
 // Exported for the TCP client (Node.js only); not part of the browser-facing API
-export { _resolveUid, _resolveGid, _resolveUserName, _resolveGroupName };
+export { _resolveUid, _resolveGid, _resolveUserName, _resolveGroupName, _resolveDefaultCAFile, _resolveSslOptions };
 export default AppMeshClient;
 

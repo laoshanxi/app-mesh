@@ -29,6 +29,13 @@ sys.path.insert(0, os.path.abspath(os.path.join(_HERE, "..", "..")))  # src/sdk/
 from appmesh import AppMeshClient, AppMeshClientTCP, AppMeshClientWSS, App, AppMeshRequestError
 from _support import ssl_shim  # noqa: F401  # APPMESH_TEST_SSL_VERIFY override for self-signed daemons
 from _support import config
+def wss_address():
+    """WSS endpoint of the test daemon, honoring APPMESH_TEST_URL/WSS_PORT."""
+    from urllib.parse import urlsplit
+    u = urlsplit(config.BASE_URL)
+    return (u.hostname or "127.0.0.1", config.WSS_REST_PORT)
+
+
 from _support.client_mixins import (
     ProtocolTestMixin,
     AppOutputMixin,
@@ -52,7 +59,7 @@ class TestHTTP(ProtocolTestMixin, AppOutputMixin, PrincipalManagementMixin, Task
     """Tests using HTTP REST client (AppMeshClient)."""
 
     def setUp(self):
-        self.client = AppMeshClient(base_url=config.BASE_URL or "https://127.0.0.1:6060")
+        self.client = AppMeshClient(base_url=config.BASE_URL)
 
     def tearDown(self):
         # Close the per-test client; otherwise the requests.Session keepalive
@@ -64,7 +71,7 @@ class TestHTTP(ProtocolTestMixin, AppOutputMixin, PrincipalManagementMixin, Task
             pass
 
     def _create_client(self):
-        return AppMeshClient()
+        return AppMeshClient(base_url=config.BASE_URL)
 
     def test_16_config_set(self):
         """HTTP-specific: set config (VerifyServer flag for SSL)."""
@@ -318,7 +325,7 @@ class TestProtocolFixes(TestCase):
 
     def test_wss_large_app_output(self):
         """WSS transport handles non-trivial payload (WS framing)."""
-        client = AppMeshClientWSS()
+        client = AppMeshClientWSS(wss_address=wss_address())
         config.attach_test_bearer(client)
         exit_code, output = client.run_app(App({"command": "seq 1 100", "shell": True}), max_time=5)
         self.assertEqual(0, exit_code)
@@ -326,7 +333,7 @@ class TestProtocolFixes(TestCase):
 
     def test_http_concurrent_requests(self):
         """HTTP handles multiple rapid sequential requests."""
-        client = AppMeshClient()
+        client = AppMeshClient(base_url=config.BASE_URL)
         config.attach_test_bearer(client)
         for _ in range(10):
             apps = client.list_apps()
@@ -342,7 +349,7 @@ class TestProtocolFixes(TestCase):
 
     def test_wss_concurrent_requests(self):
         """WSS handles multiple rapid sequential requests."""
-        client = AppMeshClientWSS()
+        client = AppMeshClientWSS(wss_address=wss_address())
         config.attach_test_bearer(client)
         for _ in range(10):
             apps = client.list_apps()
@@ -366,7 +373,7 @@ class TestProtocolFixes(TestCase):
 
     def test_http_config_ssl_verify_server(self):
         """Verify the new getSslVerifyServer config option."""
-        client = AppMeshClient()
+        client = AppMeshClient(base_url=config.BASE_URL)
         config.attach_test_bearer(client)
         cfg = client.set_config({"REST": {"SSL": {"VerifyServer": False}}})
         self.assertFalse(cfg["REST"]["SSL"]["VerifyServer"])
@@ -407,7 +414,7 @@ class TestUnauthenticatedSurface(TestCase):
     )
 
     def setUp(self):
-        self.client = AppMeshClient(base_url=config.BASE_URL or "https://127.0.0.1:6060")
+        self.client = AppMeshClient(base_url=config.BASE_URL)
         config.attach_test_bearer(self.client)
 
     def tearDown(self):

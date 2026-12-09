@@ -99,6 +99,30 @@ function(_install_runtime_linux target allowed_prefixes)
             message(STATUS \"[install_runtime] Unresolved dependencies (expected): \${_u_deps}\")
         endif()
     ")
+
+    # Rewrite bundled shared libraries to $ORIGIN so direct cmake --install stays relocatable.
+    install(CODE "set(_install_libdir \"${CMAKE_INSTALL_LIBDIR}\")" COMPONENT Runtime)
+    install(CODE [=[
+        set(_lib_dest "$ENV{DESTDIR}${CMAKE_INSTALL_PREFIX}/${_install_libdir}")
+        find_program(_patchelf patchelf)
+        if(_patchelf AND EXISTS "${_lib_dest}")
+            file(GLOB _so_files "${_lib_dest}/*.so*")
+            foreach(_so IN LISTS _so_files)
+                if(IS_SYMLINK "${_so}" OR IS_DIRECTORY "${_so}")
+                    continue()
+                endif()
+                execute_process(
+                    COMMAND "${_patchelf}" --set-rpath "$ORIGIN" "${_so}"
+                    RESULT_VARIABLE _rc
+                    ERROR_VARIABLE _err
+                )
+                if(NOT _rc EQUAL 0)
+                    message(STATUS "[install_runtime] patchelf failed on ${_so}: ${_err}")
+                    message(FATAL_ERROR "[install_runtime] patchelf --set-rpath failed (${_rc}) for ${_so}")
+                endif()
+            endforeach()
+        endif()
+    ]=] COMPONENT Runtime)
 endfunction()
 
 # ==============================================================================

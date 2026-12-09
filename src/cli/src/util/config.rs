@@ -16,7 +16,10 @@ pub const ENV_REST_SSL_ENABLED: &str = "APPMESH_REST_SSL_SSLEnabled";
 pub const ENV_API_SECRET: &str = "APPMESH_API_SECRET";
 pub const ENV_API_KEY: &str = "APPMESH_API_KEY";
 pub const ENV_BEARER_TOKEN: &str = "APPMESH_BEARER_TOKEN";
-pub const ENV_HOME: &str = "APPMESH_HOME";
+pub const ENV_CLI_HOME: &str = "APPMESH_CLI_HOME";
+pub const ENV_INSTALL_HOME: &str = "APPMESH_HOME";
+pub const ENV_WORK_DIR: &str = "APPMESH_WORK_DIR";
+pub const ENV_BASE_WORK_DIR: &str = "APPMESH_BaseConfig_WorkingDirectory";
 pub const ENV_AUTH_ALLOW_HTTP: &str = "APPMESH_AUTH_ALLOW_HTTP";
 pub const ENV_AUTH_ACCESS_URL: &str = "APPMESH_AUTH_ACCESS_URL";
 
@@ -104,11 +107,13 @@ fn session_dir() -> PathBuf {
     resolve_session_dir(state_root().as_deref())
 }
 
-/// The CLI state root override: a non-empty APPMESH_HOME holds the config and
-/// OAuth session directories itself instead of sharing the OS locations, so
-/// parallel operators on one OS account get real session isolation.
+/// Isolated CLI state root; separate from APPMESH_HOME (daemon install dir).
 fn state_root() -> Option<PathBuf> {
-    std::env::var(ENV_HOME).ok().map(|value| value.trim().to_string()).filter(|value| !value.is_empty()).map(PathBuf::from)
+    std::env::var(ENV_CLI_HOME)
+        .ok()
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from)
 }
 
 /// Keep the on-disk layout under the chosen base: the app-named directory with
@@ -598,139 +603,255 @@ fn env_ssl_plain(value: Option<&str>, file_plain: bool) -> bool {
     }
 }
 
-/// Read daemon config.yaml for TLS config and WSS port.
-pub fn load_daemon_config() -> (Option<(String, u16)>, DaemonTlsConfig) {
-    // The env override applies even when no config file is found: the daemon
-    // creates the missing leaf, so it alone can switch the listeners to plain.
-    let ssl_env = std::env::var(ENV_REST_SSL_ENABLED).ok();
-    let appmesh_home = detect_appmesh_home();
-    let config_path = appmesh_home.as_ref().and_then(|home| detect_daemon_config_file(home));
+struct ParsedDaemonConfig {
+    working_dir: Option<String>,
+    rest_address: Option<String>,
+    wss_port: Option<u16>,
+    ca_cert: Option<PathBuf>,
+    client_cert: Option<PathBuf>,
+    client_key: Option<PathBuf>,
+    verify_server: bool,
+    plain: bool,
+}
 
-    let Some(config_path) = config_path else {
-        return (None, DaemonTlsConfig { plain: env_ssl_plain(ssl_env.as_deref(), false), ..DaemonTlsConfig::default() });
-    };
-
-    let Ok(content) = std::fs::read_to_string(&config_path) else {
-        return (None, DaemonTlsConfig::default());
-    };
-
-    let mut in_rest = false;
-    let mut in_ssl = false;
-    let mut rest_address: Option<String> = None;
-    let mut wss_port: Option<u16> = None;
-    let mut verify_server = true;
-    // The daemon's SSLEnabled=false means the local listeners are plaintext.
-    let mut plain = false;
-    let mut ca_cert: Option<PathBuf> = None;
-    let mut client_cert: Option<PathBuf> = None;
-    let mut client_key: Option<PathBuf> = None;
-
-    for raw_line in content.lines() {
-        let line = raw_line.split('#').next().unwrap_or("").trim_end();
-        if line.trim().is_empty() {
-            continue;
+impl Default for ParsedDaemonConfig {
+    fn default() -> Self {
+        Self {
+            working_dir: None,
+            rest_address: None,
+            wss_port: None,
+            ca_cert: None,
+            client_cert: None,
+            client_key: None,
+            verify_server: true,
+            plain: false,
         }
+    }
+}
 
-        let indent = line.chars().take_while(|ch| *ch == ' ').count();
-        let trimmed = line.trim();
-        let Some((key, value)) = trimmed.split_once(':') else {
-            continue;
-        };
-        let key = key.trim();
-        let value = value.trim().trim_matches('"').trim_matches('\'');
+fn yaml_non_empty_str(value: &serde_yaml::Value) -> Option<String> {
+    value.as_str().map(str::trim).filter(|s| !s.is_empty()).map(str::to_string)
+}
 
-        if indent == 0 {
-            in_rest = key == "REST";
-            in_ssl = false;
-            continue;
-        }
-        if !in_rest {
-            continue;
-        }
-        if indent == 2 {
-            in_ssl = key == "SSL" && value.is_empty();
-            match key {
-                "RestListenAddress" => rest_address = Some(value.to_string()),
-                "WebSocketPort" => wss_port = value.parse().ok(),
-                _ => {}
+fn yaml_u16(value: &serde_yaml::Value) -> Option<u16> {
+    value
+        .as_u64()
+        .and_then(|n| u16::try_from(n).ok())
+        .or_else(|| value.as_str().and_then(|s| s.trim().parse().ok()))
+}
+
+fn yaml_bool(value: &serde_yaml::Value) -> Option<bool> {
+    value.as_bool().or_else(|| match value.as_str()?.trim().to_ascii_lowercase().as_str() {
+        "true" => Some(true),
+        "false" => Some(false),
+        _ => None,
+    })
+}
+
+fn parse_daemon_config_file(path: &Path) -> Option<ParsedDaemonConfig> {
+    let content = std::fs::read_to_string(path).ok()?;
+    let root: serde_yaml::Value = serde_yaml::from_str(&content).ok()?;
+    let mut cfg = ParsedDaemonConfig::default();
+
+    if let Some(base) = root.get("BaseConfig") {
+        cfg.working_dir = base.get("WorkingDirectory").and_then(yaml_non_empty_str);
+    }
+    if let Some(rest) = root.get("REST") {
+        cfg.rest_address = rest.get("RestListenAddress").and_then(yaml_non_empty_str);
+        cfg.wss_port = rest.get("WebSocketPort").and_then(yaml_u16);
+        if let Some(ssl) = rest.get("SSL") {
+            cfg.ca_cert = ssl.get("SSLCaPath").and_then(yaml_non_empty_str).map(PathBuf::from);
+            cfg.client_cert = ssl.get("SSLClientCertificateFile").and_then(yaml_non_empty_str).map(PathBuf::from);
+            cfg.client_key = ssl.get("SSLClientCertificateKeyFile").and_then(yaml_non_empty_str).map(PathBuf::from);
+            if let Some(verify) = ssl.get("VerifyServer").and_then(yaml_bool) {
+                cfg.verify_server = verify;
             }
-            continue;
+            if let Some(enabled) = ssl.get("SSLEnabled").and_then(yaml_bool) {
+                cfg.plain = !enabled;
+            }
         }
-        if in_ssl && indent >= 4 {
-            match key {
-                "SSLCaPath" => ca_cert = Some(PathBuf::from(value)),
-                "SSLClientCertificateFile" => client_cert = Some(PathBuf::from(value)),
-                "SSLClientCertificateKeyFile" => client_key = Some(PathBuf::from(value)),
-                "VerifyServer" => verify_server = value.eq_ignore_ascii_case("true"),
-                "SSLEnabled" => plain = value.eq_ignore_ascii_case("false"),
-                _ => {}
+    }
+    Some(cfg)
+}
+
+fn same_file_path(a: &Path, b: &Path) -> bool {
+    match (std::fs::canonicalize(a), std::fs::canonicalize(b)) {
+        (Ok(ca), Ok(cb)) => ca == cb,
+        _ => a == b,
+    }
+}
+
+fn default_install_home() -> PathBuf {
+    #[cfg(unix)]
+    {
+        PathBuf::from("/opt/appmesh")
+    }
+    #[cfg(windows)]
+    {
+        PathBuf::from(r"C:\local\appmesh")
+    }
+}
+
+/// Read daemon config.yaml for TLS config and WSS port.
+pub fn load_daemon_config(explicit_home: Option<&Path>) -> (Option<(String, u16)>, DaemonTlsConfig) {
+    // The env override applies even when no config file is found.
+    let ssl_env = std::env::var(ENV_REST_SSL_ENABLED).ok();
+    let home = detect_appmesh_home(explicit_home).unwrap_or_else(default_install_home);
+    let initial_work_dir = detect_appmesh_work_dir(&home, None);
+
+    let mut work_dir = initial_work_dir.clone();
+    let mut parsed = ParsedDaemonConfig::default();
+
+    if let Some(config_path) = detect_daemon_config_file(&home, &initial_work_dir) {
+        if let Some(initial) = parse_daemon_config_file(&config_path) {
+            parsed = initial;
+            work_dir = detect_appmesh_work_dir(&home, parsed.working_dir.as_deref());
+            if work_dir != initial_work_dir {
+                let work_config = work_dir.join("config").join("config.yaml");
+                if work_config.exists() && !same_file_path(&work_config, &config_path) {
+                    if let Some(reparsed) = parse_daemon_config_file(&work_config) {
+                        parsed = reparsed;
+                    }
+                }
             }
         }
     }
 
-    let address = rest_address.map(|addr| {
-        let host = if addr == "0.0.0.0" { "127.0.0.1".to_string() } else { addr };
-        (host, wss_port.unwrap_or(DEFAULT_WSS_PORT))
-    });
+    // Mirror the daemon's APPMESH_REST_<Key> overrides so a shifted/custom
+    // listener stays reachable even without a config.yaml or RestListenAddress.
+    let env_wss_port = std::env::var("APPMESH_REST_WebSocketPort")
+        .ok()
+        .and_then(|v| v.trim().parse::<u16>().ok())
+        .filter(|p| *p > 0);
+    let wss_port = env_wss_port.or(parsed.wss_port).unwrap_or(DEFAULT_WSS_PORT);
+    let env_rest_addr = std::env::var("APPMESH_REST_RestListenAddress")
+        .ok()
+        .map(|v| v.trim().to_string())
+        .filter(|v| !v.is_empty());
+    let address = env_rest_addr
+        .or(parsed.rest_address)
+        .or_else(|| (env_wss_port.is_some() || parsed.wss_port.is_some()).then(|| "127.0.0.1".to_string()))
+        .map(|addr| {
+            let host = if addr == "0.0.0.0" { "127.0.0.1".to_string() } else { addr };
+            (host, wss_port)
+        });
 
-    let home = appmesh_home.unwrap_or_else(|| {
-        #[cfg(unix)]
-        {
-            PathBuf::from("/opt/appmesh")
+    let ca_cert = match parsed.ca_cert {
+        Some(path) => Some(resolve_readable_path(&home, &work_dir, &path)),
+        None => {
+            let default_ca = resolve_readable_path(&home, &work_dir, Path::new("ssl/ca.pem"));
+            default_ca.exists().then_some(default_ca)
         }
-        #[cfg(windows)]
-        {
-            PathBuf::from(r"C:\local\appmesh")
-        }
-    });
+    };
+    // Client cert/key are mTLS opt-in: an absent file means no client
+    // certificate, never a connection failure.
+    let client_cert = parsed
+        .client_cert
+        .map(|p| resolve_readable_path(&home, &work_dir, &p))
+        .filter(|p| p.exists());
+    let client_key = parsed
+        .client_key
+        .map(|p| resolve_readable_path(&home, &work_dir, &p))
+        .filter(|p| p.exists());
     let tls = DaemonTlsConfig {
-        ca_cert: ca_cert.map(|p| resolve_path(&home, &p)),
-        client_cert: client_cert.map(|p| resolve_path(&home, &p)),
-        client_key: client_key.map(|p| resolve_path(&home, &p)),
-        verify_server,
-        plain: env_ssl_plain(ssl_env.as_deref(), plain),
+        ca_cert,
+        client_cert,
+        client_key,
+        verify_server: parsed.verify_server,
+        plain: env_ssl_plain(ssl_env.as_deref(), parsed.plain),
     };
 
     (address, tls)
 }
 
-fn detect_appmesh_home() -> Option<PathBuf> {
-    if let Ok(home) = std::env::var(ENV_HOME) {
-        let p = PathBuf::from(home);
-        if p.exists() {
-            return Some(p);
-        }
-    }
-    #[cfg(unix)]
-    {
-        let path = PathBuf::from("/opt/appmesh");
-        if path.exists() {
-            return Some(path);
-        }
-    }
-    #[cfg(windows)]
-    {
-        let path = PathBuf::from(r"C:\local\appmesh");
-        if path.exists() {
-            return Some(path);
-        }
-    }
-    let exe = std::env::current_exe().ok()?;
-    exe.parent()?.parent().map(Path::to_path_buf)
+fn detect_appmesh_home(explicit_home: Option<&Path>) -> Option<PathBuf> {
+    let env_home = std::env::var(ENV_INSTALL_HOME).ok();
+    let exe_path = std::env::current_exe().ok();
+    detect_appmesh_home_with(explicit_home, env_home.as_deref(), exe_path.as_deref(), &default_install_home())
 }
 
-fn detect_daemon_config_file(home: &Path) -> Option<PathBuf> {
-    [home.join("work").join("config").join("config.yaml"), home.join("config").join("config.yaml"), home.join("config.yaml")]
+/// Priority: --home > APPMESH_HOME(exists) > exe tree with config layout > OS default(exists) > exe tree.
+fn detect_appmesh_home_with(
+    explicit_home: Option<&Path>,
+    env_home: Option<&str>,
+    exe_path: Option<&Path>,
+    default_home: &Path,
+) -> Option<PathBuf> {
+    if let Some(home) = explicit_home {
+        return Some(home.to_path_buf());
+    }
+    if let Some(home) = env_home.map(str::trim).filter(|s| !s.is_empty()) {
+        let path = PathBuf::from(home);
+        if path.exists() {
+            return Some(path);
+        }
+    }
+    let exe_home = exe_path.and_then(|exe| {
+        let resolved = std::fs::canonicalize(exe).unwrap_or_else(|_| exe.to_path_buf());
+        resolved.parent()?.parent().map(Path::to_path_buf)
+    });
+    if let Some(ref dir) = exe_home {
+        if dir.join("config").join("config.yaml").exists()
+            || dir.join("work").join("config").join("config.yaml").exists()
+        {
+            return Some(dir.clone());
+        }
+    }
+    if default_home.exists() {
+        return Some(default_home.to_path_buf());
+    }
+    exe_home
+}
+
+fn detect_appmesh_work_dir(home: &Path, yaml_work_dir: Option<&str>) -> PathBuf {
+    let env_work = std::env::var(ENV_WORK_DIR).ok();
+    let env_base = std::env::var(ENV_BASE_WORK_DIR).ok();
+    detect_appmesh_work_dir_with(home, env_work.as_deref(), env_base.as_deref(), yaml_work_dir)
+}
+
+fn detect_appmesh_work_dir_with(
+    home: &Path,
+    env_work_dir: Option<&str>,
+    env_base_work_dir: Option<&str>,
+    yaml_work_dir: Option<&str>,
+) -> PathBuf {
+    let chosen = [env_work_dir, env_base_work_dir, yaml_work_dir]
         .into_iter()
-        .find(|p| p.exists())
+        .flatten()
+        .map(str::trim)
+        .find(|s| !s.is_empty());
+    match chosen {
+        Some(raw) => {
+            let path = PathBuf::from(raw);
+            if path.is_absolute() {
+                path
+            } else {
+                home.join(path)
+            }
+        }
+        None => home.join("work"),
+    }
 }
 
-fn resolve_path(home: &Path, path: &Path) -> PathBuf {
+fn detect_daemon_config_file(home: &Path, work_dir: &Path) -> Option<PathBuf> {
+    [
+        work_dir.join("config").join("config.yaml"),
+        home.join("config").join("config.yaml"),
+        home.join("config.yaml"),
+    ]
+    .into_iter()
+    .find(|p| p.exists())
+}
+
+fn resolve_readable_path(home: &Path, work_dir: &Path, path: &Path) -> PathBuf {
     if path.is_absolute() {
-        path.to_path_buf()
-    } else {
-        home.join(path)
+        return path.to_path_buf();
     }
+    let work_path = work_dir.join(path);
+    if work_path.exists() {
+        return work_path;
+    }
+    home.join(path)
 }
 
 fn set_mode(path: &Path, mode: u32) {
@@ -772,7 +893,55 @@ fn set_mode_result(path: &Path, mode: u32) -> Result<()> {
 }
 
 #[cfg(test)]
+pub(crate) mod test_env {
+    use std::ffi::{OsStr, OsString};
+    use std::sync::{Mutex, MutexGuard};
+
+    static ENV_LOCK: Mutex<()> = Mutex::new(());
+
+    /// Serializes env-sensitive tests and restores modified variables on drop.
+    pub(crate) struct EnvGuard {
+        _lock: MutexGuard<'static, ()>,
+        saved: Vec<(&'static str, Option<OsString>)>,
+    }
+
+    impl EnvGuard {
+        pub(crate) fn lock() -> Self {
+            Self { _lock: ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner()), saved: Vec::new() }
+        }
+
+        fn save_once(&mut self, key: &'static str) {
+            if !self.saved.iter().any(|(k, _)| *k == key) {
+                self.saved.push((key, std::env::var_os(key)));
+            }
+        }
+
+        pub(crate) fn set(&mut self, key: &'static str, value: impl AsRef<OsStr>) {
+            self.save_once(key);
+            std::env::set_var(key, value);
+        }
+
+        pub(crate) fn remove(&mut self, key: &'static str) {
+            self.save_once(key);
+            std::env::remove_var(key);
+        }
+    }
+
+    impl Drop for EnvGuard {
+        fn drop(&mut self) {
+            for (key, value) in self.saved.iter().rev() {
+                match value {
+                    Some(v) => std::env::set_var(key, v),
+                    None => std::env::remove_var(key),
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
 mod tests {
+    use super::test_env::EnvGuard;
     use super::*;
 
     fn write_config(path: &Path, json: &str) {
@@ -1002,10 +1171,288 @@ mod tests {
         if let Some(base) = dirs::data_local_dir() {
             assert_eq!(resolve_session_dir(None), base.join(app_dir_name()).join("oauth"));
         }
-        // APPMESH_HOME becomes the state root with the same layout inside it.
-        let home = PathBuf::from("/opt/operator-home");
-        assert_eq!(resolve_config_dir(Some(&home)), home.join(app_dir_name()));
-        assert_eq!(resolve_session_dir(Some(&home)), home.join(app_dir_name()).join("oauth"));
+        // APPMESH_CLI_HOME becomes the state root with the same layout inside it.
+        let cli_home = tempfile::tempdir().expect("create cli state root");
+        assert_eq!(resolve_config_dir(Some(cli_home.path())), cli_home.path().join(app_dir_name()));
+        assert_eq!(resolve_session_dir(Some(cli_home.path())), cli_home.path().join(app_dir_name()).join("oauth"));
+    }
+
+    #[test]
+    fn cli_home_and_install_home_are_independent() {
+        let mut env = EnvGuard::lock();
+        let cli_state = tempfile::tempdir().expect("create cli state dir");
+        let install = tempfile::tempdir().expect("create install dir");
+
+        env.remove(ENV_CLI_HOME);
+        env.set(ENV_INSTALL_HOME, install.path());
+        assert_eq!(state_root(), None, "APPMESH_HOME must never redirect CLI state");
+        assert_eq!(detect_appmesh_home(None), Some(install.path().to_path_buf()));
+
+        env.set(ENV_CLI_HOME, format!("  {}  ", cli_state.path().display()));
+        assert_eq!(state_root(), Some(cli_state.path().to_path_buf()));
+        assert_eq!(config_dir(), cli_state.path().join(app_dir_name()));
+        assert_eq!(session_dir(), cli_state.path().join(app_dir_name()).join("oauth"));
+        assert_eq!(
+            detect_appmesh_home(None),
+            Some(install.path().to_path_buf()),
+            "APPMESH_CLI_HOME must not affect detect_appmesh_home"
+        );
+
+        env.remove(ENV_INSTALL_HOME);
+        assert_ne!(detect_appmesh_home(None).as_deref(), Some(cli_state.path()));
+
+        env.set(ENV_CLI_HOME, "   ");
+        assert_eq!(state_root(), None);
+    }
+
+    #[test]
+    fn detect_appmesh_home_precedence() {
+        let env_dir = tempfile::tempdir().expect("create env dir");
+        let exe_root = tempfile::tempdir().expect("create exe install dir");
+        let os_default = tempfile::tempdir().expect("create fake os default");
+        let missing = os_default.path().join("does-not-exist");
+
+        let exe_bin = exe_root.path().join("bin").join("appm");
+        std::fs::create_dir_all(exe_bin.parent().unwrap()).unwrap();
+        std::fs::write(&exe_bin, b"").unwrap();
+        let exe_cfg = exe_root.path().join("config").join("config.yaml");
+        std::fs::create_dir_all(exe_cfg.parent().unwrap()).unwrap();
+        std::fs::write(&exe_cfg, "REST: {}\n").unwrap();
+        let canonical_exe_root = std::fs::canonicalize(exe_root.path()).unwrap();
+
+        // 1. Explicit --home wins over everything (even when nonexistent).
+        assert_eq!(
+            detect_appmesh_home_with(
+                Some(&missing),
+                Some(env_dir.path().to_str().unwrap()),
+                Some(&exe_bin),
+                os_default.path(),
+            ),
+            Some(missing.clone())
+        );
+
+        // 2. Existing APPMESH_HOME beats exe tree with config layout and OS default.
+        assert_eq!(
+            detect_appmesh_home_with(None, Some(env_dir.path().to_str().unwrap()), Some(&exe_bin), os_default.path()),
+            Some(env_dir.path().to_path_buf())
+        );
+
+        // 3. Exe tree with config/config.yaml beats existing OS default (and skips missing/empty env).
+        assert_eq!(
+            detect_appmesh_home_with(None, Some(missing.to_str().unwrap()), Some(&exe_bin), os_default.path()),
+            Some(canonical_exe_root.clone())
+        );
+        assert_eq!(
+            detect_appmesh_home_with(None, Some("   "), Some(&exe_bin), os_default.path()),
+            Some(canonical_exe_root.clone())
+        );
+
+        // 3b. Exe tree with work/config/config.yaml also beats existing OS default.
+        std::fs::remove_file(&exe_cfg).unwrap();
+        let exe_work_cfg = exe_root.path().join("work").join("config").join("config.yaml");
+        std::fs::create_dir_all(exe_work_cfg.parent().unwrap()).unwrap();
+        std::fs::write(&exe_work_cfg, "REST: {}\n").unwrap();
+        assert_eq!(
+            detect_appmesh_home_with(None, None, Some(&exe_bin), os_default.path()),
+            Some(canonical_exe_root.clone())
+        );
+
+        // 4. Without config layout in exe tree, existing OS default wins.
+        std::fs::remove_file(&exe_work_cfg).unwrap();
+        assert_eq!(
+            detect_appmesh_home_with(None, None, Some(&exe_bin), os_default.path()),
+            Some(os_default.path().to_path_buf())
+        );
+
+        // 5. Final fallback: exe parent-parent when OS default is absent.
+        assert_eq!(detect_appmesh_home_with(None, None, Some(&exe_bin), &missing), Some(canonical_exe_root));
+        // Raw exe path fallback when canonicalize fails.
+        let synthetic_exe = missing.join("install").join("bin").join("appm");
+        assert_eq!(
+            detect_appmesh_home_with(None, None, Some(&synthetic_exe), &missing),
+            Some(missing.join("install"))
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn detect_appmesh_home_canonicalizes_exe_symlink() {
+        let install = tempfile::tempdir().expect("create install dir");
+        let link_dir = tempfile::tempdir().expect("create symlink dir");
+        let os_default = tempfile::tempdir().expect("create fake os default");
+
+        let real_bin = install.path().join("bin").join("appm");
+        std::fs::create_dir_all(real_bin.parent().unwrap()).unwrap();
+        std::fs::write(&real_bin, b"").unwrap();
+        let cfg = install.path().join("config").join("config.yaml");
+        std::fs::create_dir_all(cfg.parent().unwrap()).unwrap();
+        std::fs::write(&cfg, "REST: {}\n").unwrap();
+
+        let link = link_dir.path().join("appm");
+        std::os::unix::fs::symlink(&real_bin, &link).expect("create exe symlink");
+
+        let expected = std::fs::canonicalize(install.path()).unwrap();
+        assert_eq!(detect_appmesh_home_with(None, None, Some(&link), os_default.path()), Some(expected));
+    }
+
+    #[test]
+    fn detect_appmesh_work_dir_precedence_and_relative_resolution() {
+        let home = PathBuf::from("/opt/custom-appmesh");
+        let abs_work = if cfg!(windows) { r"C:\var\appmesh-work" } else { "/var/appmesh-work" };
+        let abs_base = if cfg!(windows) { r"C:\var\base-work" } else { "/var/base-work" };
+
+        assert_eq!(
+            detect_appmesh_work_dir_with(&home, Some(abs_work), Some("base"), Some("yaml")),
+            PathBuf::from(abs_work)
+        );
+        assert_eq!(
+            detect_appmesh_work_dir_with(&home, Some("rel-work"), Some(abs_base), Some("yaml")),
+            home.join("rel-work")
+        );
+        assert_eq!(
+            detect_appmesh_work_dir_with(&home, Some("  "), Some(abs_base), Some("yaml")),
+            PathBuf::from(abs_base)
+        );
+        assert_eq!(
+            detect_appmesh_work_dir_with(&home, None, Some("rel-base"), Some("yaml")),
+            home.join("rel-base")
+        );
+        assert_eq!(detect_appmesh_work_dir_with(&home, None, Some(""), Some("rel-yaml")), home.join("rel-yaml"));
+        assert_eq!(detect_appmesh_work_dir_with(&home, None, None, Some("")), home.join("work"));
+        assert_eq!(detect_appmesh_work_dir_with(&home, None, None, None), home.join("work"));
+
+        let mut env = EnvGuard::lock();
+        env.set(ENV_BASE_WORK_DIR, "env-base");
+        env.set(ENV_WORK_DIR, "env-work");
+        assert_eq!(detect_appmesh_work_dir(&home, Some("yaml")), home.join("env-work"));
+        env.remove(ENV_WORK_DIR);
+        assert_eq!(detect_appmesh_work_dir(&home, Some("yaml")), home.join("env-base"));
+        env.remove(ENV_BASE_WORK_DIR);
+        assert_eq!(detect_appmesh_work_dir(&home, Some("yaml")), home.join("yaml"));
+    }
+
+    #[test]
+    fn detect_daemon_config_file_order() {
+        let dir = tempfile::tempdir().expect("create temp install");
+        let home = dir.path();
+        let work_dir = home.join("custom-work");
+
+        let work_cfg = work_dir.join("config").join("config.yaml");
+        let home_cfg = home.join("config").join("config.yaml");
+        let root_cfg = home.join("config.yaml");
+        std::fs::create_dir_all(work_cfg.parent().unwrap()).unwrap();
+        std::fs::create_dir_all(home_cfg.parent().unwrap()).unwrap();
+        std::fs::write(&work_cfg, "REST: {}\n").unwrap();
+        std::fs::write(&home_cfg, "REST: {}\n").unwrap();
+        std::fs::write(&root_cfg, "REST: {}\n").unwrap();
+
+        assert_eq!(detect_daemon_config_file(home, &work_dir), Some(work_cfg.clone()));
+        std::fs::remove_file(&work_cfg).unwrap();
+        assert_eq!(detect_daemon_config_file(home, &work_dir), Some(home_cfg.clone()));
+        std::fs::remove_file(&home_cfg).unwrap();
+        assert_eq!(detect_daemon_config_file(home, &work_dir), Some(root_cfg.clone()));
+        std::fs::remove_file(&root_cfg).unwrap();
+        assert_eq!(detect_daemon_config_file(home, &work_dir), None);
+    }
+
+    #[test]
+    fn resolve_readable_path_prefers_work_dir_then_home() {
+        let dir = tempfile::tempdir().expect("create temp install");
+        let home = dir.path();
+        let work_dir = home.join("work");
+
+        let abs = home.join("absolute.pem");
+        assert_eq!(resolve_readable_path(home, &work_dir, &abs), abs);
+
+        let rel = Path::new("ssl/ca.pem");
+        let home_ca = home.join(rel);
+        let work_ca = work_dir.join(rel);
+        std::fs::create_dir_all(home_ca.parent().unwrap()).unwrap();
+        std::fs::write(&home_ca, "home-ca").unwrap();
+        assert_eq!(resolve_readable_path(home, &work_dir, rel), home_ca);
+
+        std::fs::create_dir_all(work_ca.parent().unwrap()).unwrap();
+        std::fs::write(&work_ca, "work-ca").unwrap();
+        assert_eq!(resolve_readable_path(home, &work_dir, rel), work_ca);
+    }
+
+    #[test]
+    fn load_daemon_config_resolves_work_dir_and_ssl() {
+        let mut env = EnvGuard::lock();
+        env.remove(ENV_WORK_DIR);
+        env.remove(ENV_BASE_WORK_DIR);
+        env.remove(ENV_REST_SSL_ENABLED);
+
+        let dir = tempfile::tempdir().expect("create custom install");
+        let home = dir.path();
+        let custom_work = home.join("data-work");
+
+        std::fs::create_dir_all(home.join("config")).unwrap();
+        std::fs::create_dir_all(home.join("ssl")).unwrap();
+        std::fs::create_dir_all(custom_work.join("ssl")).unwrap();
+        std::fs::write(home.join("ssl/ca.pem"), "home-ca").unwrap();
+        std::fs::write(custom_work.join("ssl/ca.pem"), "work-ca").unwrap();
+        std::fs::write(home.join("ssl/client.pem"), "client-cert").unwrap();
+        std::fs::write(home.join("ssl/client-key.pem"), "client-key").unwrap();
+
+        std::fs::write(
+            home.join("config/config.yaml"),
+            r#"BaseConfig:
+  WorkingDirectory: data-work
+REST:
+  RestListenAddress: 0.0.0.0
+  WebSocketPort: 6063
+  SSL:
+    SSLEnabled: true
+    SSLCaPath: ssl/ca.pem
+    SSLClientCertificateFile: ssl/client.pem
+    SSLClientCertificateKeyFile: ssl/client-key.pem
+    VerifyServer: false
+"#,
+        )
+        .unwrap();
+
+        let (addr, tls) = load_daemon_config(Some(home));
+        assert_eq!(addr, Some(("127.0.0.1".to_string(), 6063)));
+        assert_eq!(tls.ca_cert, Some(custom_work.join("ssl/ca.pem")));
+        assert_eq!(tls.client_cert, Some(home.join("ssl/client.pem")));
+        assert_eq!(tls.client_key, Some(home.join("ssl/client-key.pem")));
+        assert!(!tls.verify_server);
+        assert!(!tls.plain);
+
+        // When work_dir/config/config.yaml exists, it is re-parsed and overrides home/config/config.yaml.
+        std::fs::create_dir_all(custom_work.join("config")).unwrap();
+        std::fs::write(
+            custom_work.join("config/config.yaml"),
+            r#"REST:
+  RestListenAddress: 127.0.0.1
+  WebSocketPort: 7443
+  SSL:
+    SSLEnabled: false
+    VerifyServer: true
+"#,
+        )
+        .unwrap();
+        let (addr, tls) = load_daemon_config(Some(home));
+        assert_eq!(addr, Some(("127.0.0.1".to_string(), 7443)));
+        assert_eq!(tls.ca_cert, Some(custom_work.join("ssl/ca.pem")));
+        assert!(tls.verify_server);
+        assert!(tls.plain);
+
+        // Env SSL override still takes precedence over config.yaml.
+        env.set(ENV_REST_SSL_ENABLED, "true");
+        let (_, tls) = load_daemon_config(Some(home));
+        assert!(!tls.plain);
+
+        // Even with no config.yaml, local ssl/ca.pem and env SSL override are picked up.
+        let bare = tempfile::tempdir().expect("create bare install");
+        std::fs::create_dir_all(bare.path().join("ssl")).unwrap();
+        std::fs::write(bare.path().join("ssl/ca.pem"), "bare-ca").unwrap();
+        env.set(ENV_REST_SSL_ENABLED, "0");
+        let (addr, tls) = load_daemon_config(Some(bare.path()));
+        assert_eq!(addr, None);
+        assert_eq!(tls.ca_cert, Some(bare.path().join("ssl/ca.pem")));
+        assert!(tls.plain);
     }
 
     fn principal_session(endpoint: &str, principal: &str) -> StoredSession {

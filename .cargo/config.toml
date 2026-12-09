@@ -1,0 +1,4 @@
+# One build cache for every crate in the repo (CLI, passhash, Rust SDK): the
+# multi-GB target tree would otherwise multiply across build directories.
+[build]
+target-dir = "target"

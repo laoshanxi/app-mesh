@@ -176,7 +176,7 @@ docker exec appmesh_master sh -c 'printf "%s\n" "$(grep "^password=" /opt/appmes
 - After enrollment, host-side CLI work uses the published WSS port. The issuer hostname does not resolve on the host, so point the CLI at the published Dex route:
 
   ```shell
-  docker cp appmesh_master:/opt/appmesh/ssl/ca.pem ./master-ca.pem
+  docker cp appmesh_master:/opt/appmesh/work/ssl/ca.pem ./master-ca.pem
   appm -H wss://127.0.0.1:6063 --ca-cert ./master-ca.pem logon \
       --auth-access-url http://127.0.0.1:6065/auth --auth-allow-http
   appm view
@@ -191,15 +191,15 @@ See [TLS and certificates](../security/TLS.md) for the key reference and the cli
 
 Pattern 1 — trust the target CA on the client only:
 
-1. Copy the target CA out: `docker cp appmesh_master:/opt/appmesh/ssl/ca.pem ./master-ca.pem`.
+1. Copy the target CA out: `docker cp appmesh_master:/opt/appmesh/work/ssl/ca.pem ./master-ca.pem`.
 2. Name it on the CLI: `appm -H wss://appmesh_master:6063 --ca-cert ./master-ca.pem logon`.
 3. The CLI remembers the CA with the endpoint; later commands need no `--ca-cert`.
 
 Pattern 2 — share one CA across the cluster:
 
 1. On the owner, run `script/ssl/generate_ssl_cert.sh` once with `APPMESH_SSL_EXTRA_SAN` set to the comma-separated names of every peer (for example `appmesh_slave1,appmesh_slave2`). The server certificate then covers every node name.
-2. Copy the whole `ssl` directory from the owner to every follower.
-3. To add a node later, keep the existing CA and sign fresh leaf certificates: set `APPMESH_SSL_CA_CERT` and `APPMESH_SSL_CA_KEY` to the existing CA files, set `APPMESH_SSL_EXTRA_SAN` to the new node name, and copy the new leaf files and `ca.pem` to the new node. Never distribute `ca-key.pem`.
+2. Copy the whole runtime `ssl` directory (`<WorkDir>/ssl`) from the owner to every follower.
+3. To add a node later, keep the existing CA and sign fresh leaf certificates: set `APPMESH_SSL_CA_CERT` and `APPMESH_SSL_CA_KEY` to the existing CA files, set `APPMESH_SSL_EXTRA_SAN` to the new node name, and copy the new leaf files and `ca.pem` into the new node's `<WorkDir>/ssl`. Never distribute `ca-key.pem`.
 
 Pattern 3 — central issuance (Vault PKI, one trust domain):
 

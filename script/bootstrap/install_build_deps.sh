@@ -319,18 +319,24 @@ make && make install
 # -----------------------------------------------------------------------------
 # Smoke build: prove the environment compiles the agent (artifacts discarded)
 # -----------------------------------------------------------------------------
-cd $SRC_DIR; mkdir -p b; cd b; cmake ..; make agent
+if [ -f /.dockerenv ] || [ -f /run/.containerenv ]; then
+    cd $SRC_DIR; mkdir -p b; cd b; cmake ..; make agent appm passhash
+fi
 
 # -----------------------------------------------------------------------------
 # Run after the smoke build (it repopulates the Go caches). Cache wipes only
 # apply to container builds; a dev machine keeps its shared toolchain caches.
 # -----------------------------------------------------------------------------
+# Leave the smoke-build tree before wiping it: the rm deletes the cwd.
+cd "${SRC_DIR}"
 rm -rf ${ROOTDIR} "${SRC_DIR}/b"
 if [ -f /.dockerenv ] || [ -f /run/.containerenv ]; then
-    go clean -cache -fuzzcache -modcache
+    # Keep the download caches (Go modules, cargo registry/git) so image
+    # builds can run offline; only the compiled Go build cache is wiped.
+    go clean -cache -fuzzcache
     # Pure caches, rebuilt from crates.io on the next build; downloads/ keeps
     # the installed toolchain dist archives.
-    rm -rf "${HOME}/.cargo/registry" "${HOME}/.cargo/git" "${HOME}/.rustup/downloads"
+    # rm -rf "${HOME}/.cargo/registry" "${HOME}/.cargo/git" "${HOME}/.rustup/downloads"
     pip3 cache purge
     if [ -f "/usr/bin/yum" ]; then
         yum clean all

@@ -12,6 +12,7 @@
 package tlsconf
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -36,11 +37,11 @@ const EnvTransport = "APPMESH_ENGINE_TRANSPORT"
 // EnvConfigRoot overrides the daemon installation root probed for the effective config.yaml.
 const EnvConfigRoot = "APPMESH_ENGINE_CONFIG_ROOT"
 
-// EnvWebSocketPort and EnvRestListenPort mirror the daemon's APPMESH_REST_<Key>
-// overrides for the two REST listener ports; the workflow process inherits them
-// from the daemon.
+// EnvWebSocketPort, EnvTcpApiPort and EnvRestListenPort mirror the daemon's
+// APPMESH_REST_<Key> overrides; the workflow process inherits them from the daemon.
 const (
 	EnvWebSocketPort  = "APPMESH_REST_WebSocketPort"
+	EnvTcpApiPort     = "APPMESH_REST_TcpApiPort"
 	EnvRestListenPort = "APPMESH_REST_RestListenPort"
 )
 
@@ -48,6 +49,7 @@ const (
 const (
 	defaultWebSocketPort  = 6063
 	defaultRestListenPort = 6060
+	defaultTcpApiPort     = 6062
 )
 
 // VerifyEnabled reports whether daemon connections must verify the server
@@ -90,6 +92,77 @@ type daemonRESTConfig struct {
 	sslEnabled     bool
 	webSocketPort  int
 	restListenPort int
+	tcpApiPort     int
+}
+
+func isDir(path string) bool {
+	info, err := os.Stat(path)
+	return err == nil && info.IsDir()
+}
+
+func isRegularFile(path string) bool {
+	info, err := os.Stat(path)
+	return err == nil && !info.IsDir()
+}
+
+func resolveInstallRoot() string {
+	exePath, _ := os.Executable()
+	return resolveInstallRootFrom(exePath)
+}
+
+func resolveInstallRootFrom(exePath string) string {
+	if root := strings.TrimSpace(os.Getenv(EnvConfigRoot)); root != "" {
+		return filepath.Clean(root)
+	}
+	if root := strings.TrimSpace(os.Getenv("APPMESH_HOME")); root != "" {
+		return filepath.Clean(root)
+	}
+	if exePath = strings.TrimSpace(exePath); exePath != "" {
+		if resolved, err := filepath.EvalSymlinks(exePath); err == nil {
+			exePath = resolved
+		}
+		dir := filepath.Dir(filepath.Dir(filepath.Clean(exePath)))
+		if isDir(filepath.Join(dir, "config")) || isDir(filepath.Join(dir, "work")) {
+			return dir
+		}
+	}
+	if runtime.GOOS == "windows" {
+		return "c:/local/appmesh"
+	}
+	return "/opt/appmesh"
+}
+
+func resolveWorkDir(root string) string {
+	workDir := strings.TrimSpace(os.Getenv("APPMESH_WORK_DIR"))
+	if workDir == "" {
+		workDir = strings.TrimSpace(os.Getenv("APPMESH_BaseConfig_WorkingDirectory"))
+	}
+	if workDir == "" {
+		return filepath.Join(root, "work")
+	}
+	if !filepath.IsAbs(workDir) {
+		workDir = filepath.Join(root, workDir)
+	}
+	return filepath.Clean(workDir)
+}
+
+// ResolveCA returns the PEM CA path for daemon TLS verification: APPMESH_CA,
+// then <workDir>/ssl/ca.pem, then <root>/ssl/ca.pem, or "" if absent.
+func ResolveCA() string {
+	if ca := strings.TrimSpace(os.Getenv(EnvCA)); ca != "" {
+		return ca
+	}
+	root := resolveInstallRoot()
+	workDir := resolveWorkDir(root)
+	for _, candidate := range []string{
+		filepath.Join(workDir, "ssl", "ca.pem"),
+		filepath.Join(root, "ssl", "ca.pem"),
+	} {
+		if isRegularFile(candidate) {
+			return candidate
+		}
+	}
+	return ""
 }
 
 // readDaemonRESTConfig reads the daemon's effective REST settings from the
@@ -103,22 +176,12 @@ func readDaemonRESTConfig() daemonRESTConfig {
 		sslEnabled:     true,
 		webSocketPort:  defaultWebSocketPort,
 		restListenPort: defaultRestListenPort,
+		tcpApiPort:     defaultTcpApiPort,
 	}
-	root := os.Getenv(EnvConfigRoot)
-	if root == "" {
-		// A custom install exports APPMESH_HOME; the daemon's own config search
-		// starts at that home, so the engine must resolve the same tree.
-		root = os.Getenv("APPMESH_HOME")
-	}
-	if root == "" {
-		if runtime.GOOS == "windows" {
-			root = "c:/local/appmesh"
-		} else {
-			root = "/opt/appmesh"
-		}
-	}
+	root := resolveInstallRoot()
+	workDir := resolveWorkDir(root)
 	for _, candidate := range []string{
-		filepath.Join(root, "work", "config", "config.yaml"),
+		filepath.Join(workDir, "config", "config.yaml"),
 		filepath.Join(root, "config", "config.yaml"),
 	} {
 		data, err := os.ReadFile(candidate)
@@ -129,6 +192,7 @@ func readDaemonRESTConfig() daemonRESTConfig {
 			REST struct {
 				WebSocketPort  *int `yaml:"WebSocketPort"`
 				RestListenPort *int `yaml:"RestListenPort"`
+				TcpApiPort     *int `yaml:"TcpApiPort"`
 				SSL            struct {
 					// Nil (key absent) keeps TLS on, like the daemon's own default.
 					SSLEnabled *bool `yaml:"SSLEnabled"`
@@ -140,7 +204,7 @@ func readDaemonRESTConfig() daemonRESTConfig {
 		}
 		cfg.sslEnabled = raw.REST.SSL.SSLEnabled == nil || *raw.REST.SSL.SSLEnabled
 		// A port key absent from an existing file mirrors the daemon's parsed
-		// zero value: WebSocketPort 0 disables the native listener.
+		// zero value: WebSocketPort/TcpApiPort 0 disables that listener.
 		cfg.webSocketPort = 0
 		if raw.REST.WebSocketPort != nil {
 			cfg.webSocketPort = *raw.REST.WebSocketPort
@@ -149,10 +213,17 @@ func readDaemonRESTConfig() daemonRESTConfig {
 		if raw.REST.RestListenPort != nil {
 			cfg.restListenPort = *raw.REST.RestListenPort
 		}
+		cfg.tcpApiPort = 0
+		if raw.REST.TcpApiPort != nil {
+			cfg.tcpApiPort = *raw.REST.TcpApiPort
+		}
 		break
 	}
 	if v, ok := envInt(EnvWebSocketPort); ok {
 		cfg.webSocketPort = v
+	}
+	if v, ok := envInt(EnvTcpApiPort); ok {
+		cfg.tcpApiPort = v
 	}
 	if v, ok := envInt(EnvRestListenPort); ok {
 		cfg.restListenPort = v
@@ -161,6 +232,17 @@ func readDaemonRESTConfig() daemonRESTConfig {
 		cfg.restListenPort = defaultRestListenPort
 	}
 	return cfg
+}
+
+// DefaultTCPAddress returns the host:port of the daemon frame API the engine
+// dials, resolved the same way the daemon resolves its own TcpApiPort, or ""
+// when the TCP listener is disabled or the port is out of range.
+func DefaultTCPAddress() string {
+	port := readDaemonRESTConfig().tcpApiPort
+	if port < 1000 || port > 65534 {
+		return ""
+	}
+	return fmt.Sprintf("127.0.0.1:%d", port)
 }
 
 func envInt(name string) (int, bool) {
@@ -196,7 +278,7 @@ func Apply(opt *appmesh.Option) {
 		opt.InsecureSkipVerify = true
 		return
 	}
-	if caPath := os.Getenv(EnvCA); caPath != "" {
+	if caPath := ResolveCA(); caPath != "" {
 		opt.SSLTrustedCA = &caPath
 	}
 }

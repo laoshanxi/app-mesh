@@ -3,12 +3,36 @@ set -euo pipefail
 
 umask 077
 
-SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
-APPMESH_ROOT=${APPMESH_HOME:-$(CDPATH= cd -- "${SCRIPT_DIR}/.." && pwd)}
-AUTH_STATE_DIR="${APPMESH_ROOT}/work/auth"
+resolve_script_dir() {
+    local source=${BASH_SOURCE[0]}
+    local resolved
+    if resolved=$(readlink -f "${source}" 2>/dev/null) && [[ -n "${resolved}" ]]; then
+        CDPATH= cd -- "$(dirname -- "${resolved}")" && pwd -P
+        return
+    fi
+    while [[ -L "${source}" ]]; do
+        local dir link
+        dir=$(CDPATH= cd -- "$(dirname -- "${source}")" && pwd -P)
+        link=$(readlink "${source}")
+        if [[ "${link}" == /* ]]; then
+            source=${link}
+        else
+            source="${dir}/${link}"
+        fi
+    done
+    CDPATH= cd -- "$(dirname -- "${source}")" && pwd -P
+}
+
+SCRIPT_DIR=$(resolve_script_dir)
+APPMESH_ROOT=${APPMESH_HOME:-$(CDPATH= cd -- "${SCRIPT_DIR}/.." && pwd -P)}
+APPMESH_WORK_DIR=${APPMESH_WORK_DIR:-${APPMESH_BaseConfig_WorkingDirectory:-${APPMESH_ROOT}/work}}
+if [[ "${APPMESH_WORK_DIR}" != /* ]]; then
+    APPMESH_WORK_DIR="${APPMESH_ROOT}/${APPMESH_WORK_DIR}"
+fi
+AUTH_STATE_DIR="${APPMESH_WORK_DIR}/auth"
 AUTH_SECRET_DIR="${AUTH_STATE_DIR}/secrets"
-AUTH_STACK_CONFIG="${APPMESH_ROOT}/work/config/auth-stack.yaml"
-OIDC_CONFIG="${APPMESH_ROOT}/work/config/oidc.yaml"
+AUTH_STACK_CONFIG="${APPMESH_WORK_DIR}/config/auth-stack.yaml"
+OIDC_CONFIG="${APPMESH_WORK_DIR}/config/oidc.yaml"
 DEX_CONFIG_TEMPLATE="${APPMESH_ROOT}/config/dex.yaml"
 DEX_RUNTIME_CONFIG="${AUTH_STATE_DIR}/dex/dex.yaml"
 DEX_INITIAL_CREDENTIALS="${AUTH_SECRET_DIR}/initial-admin-credentials"
@@ -17,20 +41,22 @@ DEX_GUEST_CREDENTIALS="${AUTH_SECRET_DIR}/initial-viewer-credentials"
 DEX_GUEST_CREDENTIAL_MARKER="${AUTH_SECRET_DIR}/dex-initial-guest-initialized"
 DEX_AUTOMATION_CLIENT_FILE="${AUTH_SECRET_DIR}/automation-client"
 AUTHORIZATION_TEMPLATE="${APPMESH_ROOT}/config/authorization.yaml"
-AUTHORIZATION_RUNTIME="${APPMESH_ROOT}/work/config/authorization.yaml"
+AUTHORIZATION_RUNTIME="${APPMESH_WORK_DIR}/config/authorization.yaml"
 PASSHASH_HELPER="${APPMESH_ROOT}/bin/passhash"
 # Dex administration web UI binary (the fork's examples/example-app), run by
 # the dexuser System App through the admin-ui action below.
 ADMIN_UI_BIN="${APPMESH_ROOT}/bin/dexuser"
-# Mutual-TLS material for the Dex administrative gRPC listener. The launcher
-# enables that listener only when the server certificate, its key, and the
-# client authority all exist.
-AUTH_TLS_DIR="${APPMESH_ROOT}/ssl"
-AUTH_GRPC_TLS_CERT="${AUTH_TLS_DIR}/server.pem"
-AUTH_GRPC_TLS_KEY="${AUTH_TLS_DIR}/server-key.pem"
-AUTH_GRPC_TLS_CLIENT_CA="${AUTH_TLS_DIR}/ca.pem"
-AUTH_GRPC_CLIENT_CERT="${AUTH_TLS_DIR}/client.pem"
-AUTH_GRPC_CLIENT_KEY="${AUTH_TLS_DIR}/client-key.pem"
+# Writable TLS dir for Vault PKI provisioning; reads fall back to install ssl/.
+AUTH_TLS_DIR="${APPMESH_WORK_DIR}/ssl"
+AUTH_TLS_READ_DIR="${AUTH_TLS_DIR}"
+if [[ ! -f "${AUTH_TLS_DIR}/server.pem" && -f "${APPMESH_ROOT}/ssl/server.pem" ]]; then
+    AUTH_TLS_READ_DIR="${APPMESH_ROOT}/ssl"
+fi
+AUTH_GRPC_TLS_CERT="${AUTH_TLS_READ_DIR}/server.pem"
+AUTH_GRPC_TLS_KEY="${AUTH_TLS_READ_DIR}/server-key.pem"
+AUTH_GRPC_TLS_CLIENT_CA="${AUTH_TLS_READ_DIR}/ca.pem"
+AUTH_GRPC_CLIENT_CERT="${AUTH_TLS_READ_DIR}/client.pem"
+AUTH_GRPC_CLIENT_KEY="${AUTH_TLS_READ_DIR}/client-key.pem"
 readonly DEX_INITIAL_ADMIN_EMAIL="admin@appmesh.local"
 readonly DEX_INITIAL_ADMIN_USERNAME="admin"
 # Confidential client_credentials client for CI/unattended automation. Its
@@ -65,7 +91,7 @@ fi
 if [[ ! -f "${OIDC_CONFIG}" ]]; then
     OIDC_CONFIG="${APPMESH_ROOT}/config/oidc.yaml"
 fi
-DAEMON_CONFIG="${APPMESH_ROOT}/work/config/config.yaml"
+DAEMON_CONFIG="${APPMESH_WORK_DIR}/config/config.yaml"
 if [[ ! -f "${DAEMON_CONFIG}" ]]; then
     DAEMON_CONFIG="${APPMESH_ROOT}/config/config.yaml"
 fi
@@ -147,6 +173,22 @@ stat_fmt() {
     esac
 }
 
+# Preserve target ownership; skip redundant chown for non-root installs.
+match_owner() {
+    local owner=$1
+    local target=$2
+    if [[ "$(id -u)" -eq 0 ]]; then
+        chown "${owner}" "${target}"
+        return
+    fi
+    local current_owner
+    current_owner=$(stat_fmt '%u:%g' "${target}") || return 1
+    if [[ "${current_owner}" == "${owner}" ]]; then
+        return 0
+    fi
+    chown "${owner}" "${target}"
+}
+
 hold_system_app() {
     # A packaged System App may remain enabled in an immutable image even when
     # runtime mode is external/follower. Stay healthy and inert instead of
@@ -225,7 +267,7 @@ ensure_automation_client() {
     owner=$(stat_fmt '%u:%g' "${AUTH_SECRET_DIR}") || return 1
     temporary=$(mktemp "${AUTH_SECRET_DIR}/.automation-client.XXXXXX") || return 1
     chmod 600 "${temporary}"
-    chown "${owner}" "${temporary}"
+    match_owner "${owner}" "${temporary}"
     {
         printf 'client_id=%s\n' "${DEX_AUTOMATION_CLIENT_ID}"
         printf 'secret=%s\n' "${secret}"
@@ -602,7 +644,7 @@ publish_initial_credential_marker() {
     owner=$(stat_fmt '%u:%g' "${AUTH_SECRET_DIR}") || return 1
     temporary=$(mktemp "${AUTH_SECRET_DIR}/${temporary_name}.XXXXXX") || return 1
     chmod 600 "${temporary}"
-    chown "${owner}" "${temporary}"
+    match_owner "${owner}" "${temporary}"
     printf '%s\n' initialized >"${temporary}"
     if ! ln "${temporary}" "${marker_file}" 2>/dev/null; then
         [[ ! -L "${marker_file}" && -f "${marker_file}" ]] || {
@@ -649,7 +691,7 @@ write_initial_credentials() {
 
     temporary=$(mktemp "${AUTH_SECRET_DIR}/.dex-initial-credential.XXXXXX") || return 1
     chmod 600 "${temporary}"
-    chown "${owner}" "${temporary}"
+    match_owner "${owner}" "${temporary}"
     {
         printf 'username=%s\n' "${username}"
         printf 'email=%s\n' "${email}"
@@ -777,7 +819,7 @@ forget_initial_password() {
     owner=$(private_file_metadata "${DEX_INITIAL_CREDENTIALS}")
     temporary=$(mktemp "${AUTH_SECRET_DIR}/.dex-initial-admin.XXXXXX") || return 1
     chmod 600 "${temporary}"
-    chown "${owner}" "${temporary}"
+    match_owner "${owner}" "${temporary}"
     {
         printf 'username=%s\n' "${DEX_INITIAL_ADMIN_USERNAME}"
         printf 'email=%s\n' "${DEX_INITIAL_ADMIN_EMAIL}"
@@ -803,7 +845,7 @@ admin_ui() {
     if [[ ! -f "${AUTH_GRPC_TLS_CERT}" || ! -f "${AUTH_GRPC_TLS_KEY}" || \
         ! -f "${AUTH_GRPC_TLS_CLIENT_CA}" || ! -f "${AUTH_GRPC_CLIENT_CERT}" || \
         ! -f "${AUTH_GRPC_CLIENT_KEY}" ]]; then
-        echo "The administration UI is unavailable because the TLS material is incomplete in ${AUTH_TLS_DIR}" >&2
+        echo "The administration UI is unavailable because the TLS material is incomplete in ${AUTH_TLS_READ_DIR}" >&2
         return 1
     fi
     local listen issuer grpc_listen
@@ -1485,7 +1527,7 @@ bootstrap_owner() {
     owner=$(stat_fmt '%u:%g' "${AUTH_STATE_DIR}") || return 1
     temporary=$(mktemp "${AUTH_STATE_DIR}/.bootstrap-ready.XXXXXX") || return 1
     chmod 600 "${temporary}"
-    chown "${owner}" "${temporary}"
+    match_owner "${owner}" "${temporary}"
     printf '%s\n' ready >"${temporary}"
     if ! ln "${temporary}" "${ready_file}" 2>/dev/null; then
         [[ ! -L "${ready_file}" && -f "${ready_file}" ]] || {

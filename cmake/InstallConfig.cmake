@@ -3,7 +3,6 @@
 # =============================================================================
 
 set(SRC ${CMAKE_SOURCE_DIR})
-set(DST ${CMAKE_INSTALL_PREFIX})
 
 # Repo-native authentication configuration is installed on every platform.
 # Prepared third-party Dex executables remain outside the CMake install graph
@@ -15,7 +14,7 @@ install(FILES
     "${SRC}/src/daemon/config.yaml"
     "${SRC}/src/daemon/security/authorization.yaml"
     "${SRC}/src/daemon/security/oidc.yaml"
-    DESTINATION "${DST}/config"
+    DESTINATION config
     COMPONENT configs
 )
 
@@ -24,18 +23,18 @@ install(FILES
 install(FILES
     "${SRC}/LICENSE"
     "${SRC}/NOTICE"
-    DESTINATION "${DST}/share/licenses/appmesh"
+    DESTINATION share/licenses/appmesh
     COMPONENT configs
 )
 install(DIRECTORY "${SRC}/THIRD_PARTY_LICENSES/"
-    DESTINATION "${DST}/share/licenses/third-party"
+    DESTINATION share/licenses/third-party
     COMPONENT configs
 )
 
 if(APPMESH_INSTALL_AUTH_CONFIG)
     install(FILES
         "${SRC}/src/daemon/security/auth-stack.yaml"
-        DESTINATION "${DST}/config"
+        DESTINATION config
         COMPONENT configs
     )
 endif()
@@ -48,7 +47,7 @@ install(FILES
     $<$<BOOL:${UNIX}>:${SRC}/src/cli/bash_completion.sh>
     $<$<BOOL:${UNIX}>:${SRC}/src/cli/container_monitor.py>
     $<$<BOOL:${UNIX}>:${SRC}/src/cli/appmesh_agent.py>
-    DESTINATION "${DST}/script"
+    DESTINATION script
     PERMISSIONS OWNER_EXECUTE OWNER_WRITE OWNER_READ GROUP_READ GROUP_EXECUTE WORLD_READ WORLD_EXECUTE
     COMPONENT scripts
 )
@@ -58,14 +57,14 @@ install(PROGRAMS
     "${SRC}/script/pack/appmesh.systemd.service"
     "${SRC}/script/pack/appmesh.initd.sh"
     "${SRC}/script/pack/setup.sh"
-    DESTINATION "${DST}/script"
+    DESTINATION script
     COMPONENT scripts)
 
 # Prometheus/monitoring configs; the compose stacks themselves stay in the
 # repository (they drive host-side docker compose, never the packaged runtime).
 if(UNIX)
     install(DIRECTORY "${SRC}/script/docker/"
-        DESTINATION "${DST}/script"
+        DESTINATION script
         COMPONENT scripts
         FILES_MATCHING PATTERN "*.yml" PATTERN "*.yaml"
         PATTERN "docker-compose*" EXCLUDE
@@ -74,4 +73,4 @@ endif()
 
 # SSL Scripts (ssl/)
 # PROGRAMS, not FILES: docker-entrypoint.sh requires the executable bit.
-install(PROGRAMS "${SRC}/script/ssl/generate_ssl_cert.sh" DESTINATION "${DST}/ssl" COMPONENT scripts)
+install(PROGRAMS "${SRC}/script/ssl/generate_ssl_cert.sh" DESTINATION ssl COMPONENT scripts)

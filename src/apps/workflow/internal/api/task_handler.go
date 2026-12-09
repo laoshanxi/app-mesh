@@ -133,7 +133,7 @@ func newPrincipalHTTPClient(opts appmesh.Option) (*http.Client, string, error) {
 	tlsConfig := &tls.Config{MinVersion: tls.VersionTLS12, InsecureSkipVerify: !verify}
 	// CA pinning is TLS-only; a leftover APPMESH_CA must not fail a plaintext daemon.
 	if !opts.PlainTransport {
-		if caPath := os.Getenv(tlsconf.EnvCA); caPath != "" {
+		if caPath := tlsconf.ResolveCA(); caPath != "" {
 			pem, err := os.ReadFile(caPath)
 			if err != nil {
 				return nil, "", fmt.Errorf("read App Mesh CA: %w", err)

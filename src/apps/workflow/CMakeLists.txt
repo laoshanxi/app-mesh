@@ -42,6 +42,6 @@ install(PROGRAMS "${WORKFLOW_BIN}"
 
 # Platform installers materialize the runtime definition once.
 install(FILES "${CMAKE_CURRENT_SOURCE_DIR}/config/workflow.yaml"
-    DESTINATION "${CMAKE_INSTALL_PREFIX}/config/templates"
+    DESTINATION "config/templates"
     COMPONENT Runtime
 )

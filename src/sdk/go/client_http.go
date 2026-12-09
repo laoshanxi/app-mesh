@@ -40,7 +40,7 @@ type Option struct {
 	SSLClientCertificateKeyFile string
 
 	// SSLTrustedCA controls server certificate verification:
-	//   - nil: default App Mesh CA (/opt/appmesh/ssl/ca.pem) if present, else the system trust store
+	//   - nil: auto-discover CA (APPMESH_CA, APPMESH_WORK_DIR, APPMESH_HOME, platform defaults), else system trust store
 	//   - File path: custom CA file or directory; a missing/unreadable path is a hard error
 	//   - Empty string (""): disables verification (legacy form of InsecureSkipVerify)
 	// When a CA file/dir is used, system CAs are not included; combine bundles if needed.
@@ -99,17 +99,15 @@ func NewHTTPClient(options Option) (*AppMeshClient, error) {
 func newHTTPClientWithRequester(options Option, r Requester) (*AppMeshClient, error) {
 	clientCertFile := options.SSLClientCertificateFile
 	clientCertKeyFile := options.SSLClientCertificateKeyFile
-	caFile := DefaultCAFile
+	var caFile string
 	if options.InsecureSkipVerify {
 		// Explicit insecure mode: an empty CA path signals skip-verify to the transports.
 		caFile = ""
 	} else if options.SSLTrustedCA != nil {
 		// Legacy form: an explicit empty CA path ("") also disables verification.
 		caFile = *options.SSLTrustedCA
-	} else if !IsFileExist(DefaultCAFile) {
-		// No local App Mesh install: fall back to the system trust store.
-		// An explicitly configured CA path that is missing remains a hard error.
-		caFile = caSystemTrust
+	} else {
+		caFile = resolveDefaultCAFile()
 	}
 
 	baseURL := options.AppMeshURI

@@ -18,7 +18,8 @@ import (
 
 type (
 	BaseConfig struct {
-		LogLevel string `yaml:"LogLevel"`
+		LogLevel         string `yaml:"LogLevel"`
+		WorkingDirectory string `yaml:"WorkingDirectory"`
 	}
 	RESTConfig struct {
 		RESTEnabled                  bool   `yaml:"RestEnabled"`
@@ -137,8 +138,10 @@ const (
 
 // ConfigFileCandidates lists the config locations the loader searches and a watcher stats.
 func ConfigFileCandidates() []string {
-	home := GetAppMeshHomeDir()
-	return []string{filepath.Join(home, WorkDirName, ConfigDirName, "config.yaml"), filepath.Join(home, ConfigDirName, "config.yaml")}
+	return []string{
+		filepath.Join(GetAppMeshWorkDir(), ConfigDirName, "config.yaml"),
+		filepath.Join(GetAppMeshHomeDir(), ConfigDirName, "config.yaml"),
+	}
 }
 
 func resolveSSLPaths(cfg *Configuration) {
@@ -152,6 +155,9 @@ func resolveSSLPaths(cfg *Configuration) {
 // Convert all relative paths to absolute paths
 func ResolveAbsolutePaths() {
 	resolveSSLPaths(&ConfigData)
+	if OIDCData.CAPath != "" {
+		OIDCData.CAPath = ResolveAbsolutePath(OIDCData.CAPath)
+	}
 }
 
 // canonicalYAML parses YAML through a generic map, rewriting keys to the
@@ -179,7 +185,16 @@ func readConfig() error {
 func readConfigInto(target *Configuration) error {
 	path, err := findConfigFile("config", "../../../../daemon")
 	if err != nil {
-		return fmt.Errorf("failed to read config file: %w", err)
+		// Pure-environment deployment: no config file anywhere. Seed the key
+		// set from the defaults so APPMESH_* env overrides still apply.
+		logger.Infof("no config file found; applying environment overrides to defaults")
+		if defaultBytes, marshalErr := yaml.Marshal(target); marshalErr == nil {
+			var defaults map[string]interface{}
+			if yaml.Unmarshal(defaultBytes, &defaults) == nil {
+				return overrideConfigWithEnv(target, defaults)
+			}
+		}
+		return overrideConfigWithEnv(target, map[string]interface{}{})
 	}
 	data, err := os.ReadFile(path)
 	if err != nil {
@@ -198,16 +213,19 @@ func readConfigInto(target *Configuration) error {
 	return overrideConfigWithEnv(target, fileConfig)
 }
 
-// findConfigFile locates name.yaml in the search paths, in order: the dev
-// path (non-production only), <home>/work/config/, then <home>/config.
-// The first existing file wins.
+// findConfigFile locates name.yaml in <WorkDir>/config then <HomeDir>/config,
+// prepending devPath only in local dev when no explicit install/work env is set.
 func findConfigFile(name, devPath string) (string, error) {
 	var paths []string
-	if !IsAgentProdEnv() {
+	if !IsAgentProdEnv() && devPath != "" &&
+		strings.TrimSpace(os.Getenv("APPMESH_HOME")) == "" &&
+		strings.TrimSpace(os.Getenv("APPMESH_WORK_DIR")) == "" {
 		paths = append(paths, devPath)
 	}
-	home := GetAppMeshHomeDir()
-	paths = append(paths, filepath.Join(home, "work/config/"), filepath.Join(home, "config"))
+	paths = append(paths,
+		filepath.Join(GetAppMeshWorkDir(), ConfigDirName),
+		filepath.Join(GetAppMeshHomeDir(), ConfigDirName),
+	)
 	for _, dir := range paths {
 		candidate := filepath.Join(dir, name+".yaml")
 		if info, err := os.Stat(candidate); err == nil && !info.IsDir() {
@@ -461,15 +479,50 @@ func setConfigValue(target interface{}, path []string, value string) error {
 	return nil
 }
 
-// GetAppMeshHomeDir determines the app mesh home directory
-func GetAppMeshHomeDir() string {
-	if IsAgentProdEnv() {
-		return utils.GetParentDir(utils.GetCurrentAbPath())
+func isRegularFile(path string) bool {
+	info, err := os.Stat(path)
+	return err == nil && !info.IsDir()
+}
+
+func resolveAppMeshHomeDir(currentAbPath string, isProd bool) string {
+	if home := strings.TrimSpace(os.Getenv("APPMESH_HOME")); home != "" {
+		return filepath.Clean(home)
+	}
+	if parent := utils.GetParentDir(currentAbPath); parent != "" {
+		if isProd ||
+			isRegularFile(filepath.Join(parent, ConfigDirName, "config.yaml")) ||
+			isRegularFile(filepath.Join(parent, WorkDirName, ConfigDirName, "config.yaml")) {
+			return parent
+		}
 	}
 	if runtime.GOOS == "windows" {
 		return "C:\\local\\appmesh"
 	}
 	return "/opt/appmesh"
+}
+
+// GetAppMeshHomeDir determines the app mesh home directory
+func GetAppMeshHomeDir() string {
+	return resolveAppMeshHomeDir(utils.GetCurrentAbPath(), IsAgentProdEnv())
+}
+
+// GetAppMeshWorkDir resolves the mutable work directory from env, config, or <home>/work.
+func GetAppMeshWorkDir() string {
+	home := GetAppMeshHomeDir()
+	workDir := strings.TrimSpace(os.Getenv("APPMESH_WORK_DIR"))
+	if workDir == "" {
+		workDir = strings.TrimSpace(os.Getenv("APPMESH_BaseConfig_WorkingDirectory"))
+	}
+	if workDir == "" {
+		workDir = strings.TrimSpace(ConfigData.BaseConfig.WorkingDirectory)
+	}
+	if workDir == "" {
+		return filepath.Join(home, WorkDirName)
+	}
+	if !filepath.IsAbs(workDir) {
+		workDir = filepath.Join(home, workDir)
+	}
+	return filepath.Clean(workDir)
 }
 
 // agentBinaryName is the production binary file name of the agent executable.
@@ -483,12 +536,16 @@ func IsAgentProdEnv() bool {
 	return filepath.Base(baseName) == agentBinaryName
 }
 
-func ResolveAbsolutePath(path string) string {
-	// Convert relative paths to absolute paths if necessary
-	if !filepath.IsAbs(path) {
-		absPath := filepath.Join(GetAppMeshHomeDir(), path)
-		logger.Infof("Converting relative path <%s> to absolute path <%s>", path, absPath)
-		return absPath
+func ResolveAbsolutePath(p string) string {
+	if p == "" || filepath.IsAbs(p) {
+		return p
 	}
-	return path
+	workCandidate := filepath.Join(GetAppMeshWorkDir(), p)
+	if isRegularFile(workCandidate) {
+		logger.Infof("Converting relative path <%s> to absolute path <%s>", p, workCandidate)
+		return workCandidate
+	}
+	absPath := filepath.Join(GetAppMeshHomeDir(), p)
+	logger.Infof("Converting relative path <%s> to absolute path <%s>", p, absPath)
+	return absPath
 }

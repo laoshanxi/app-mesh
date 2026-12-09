@@ -175,7 +175,7 @@ Use an external authentication deployment when you need user lifecycle managemen
 
 The `dexuser` administration UI listens on `127.0.0.1:6068`. Its administration pages require a session or an access token from the authentication service. The pages do not check an App Mesh role, so the UI admits every account of the deployment. The loopback binding is therefore the control that keeps other accounts out. This is an accepted risk, and it matches the exposure model of the administrative gRPC API the UI drives:
 
-- The gRPC listener (`127.0.0.1:6067`) is protected only by mutual TLS. A caller who can read `ssl/client.pem` and `ssl/client-key.pem` can invoke the gRPC administration API directly, without the UI.
+- The gRPC listener (`127.0.0.1:6067`) is protected only by mutual TLS. A caller who can read the mTLS client certificate and key (`ssl/client.pem` and `ssl/client-key.pem` under the work directory) can invoke the gRPC administration API directly, without the UI.
 - A local process that can reach the UI and holds an access token of this deployment can reach the same administrative operations. The UI therefore grants no privilege beyond what local access to the node already provides.
 
 Three rules follow from this model:

@@ -93,6 +93,8 @@ class AppMeshClientTCP(TransportClientMixin, AppMeshClient):
             TCP connections require an explicit full-chain CA specification for certificate validation,
             unlike HTTP, which can retrieve intermediate certificates automatically.
         """
+        if plain_transport and ssl_verify is None:
+            ssl_verify = False  # plaintext dials no CA, like the Go/Rust transports
         ssl_verify = AppMeshClient._resolve_ssl_verify(ssl_verify)
         self.tcp_transport = TCPTransport(
             address=tcp_address, ssl_verify=ssl_verify, ssl_client_cert=ssl_client_cert, plain_transport=plain_transport

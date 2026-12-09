@@ -59,7 +59,18 @@ pub const JSON_KEY_LOG_LEVEL: &str = "LogLevel";
 pub const HTTP_USER_AGENT: &str = "appmesh/rust";
 pub const HTTP_USER_AGENT_TCP: &str = "appmesh/rust/tcp";
 pub const HTTP_USER_AGENT_WSS: &str = "appmesh/rust/wss";
+#[allow(dead_code)]
 pub const DEFAULT_SSL_CA_CERT_PATH: &str = "/opt/appmesh/ssl/ca.pem";
+#[cfg(windows)]
+pub(crate) const DEFAULT_SSL_CA_CANDIDATES: &[&str] = &[
+    "c:/local/appmesh/work/ssl/ca.pem",
+    "c:/local/appmesh/ssl/ca.pem",
+];
+#[cfg(not(windows))]
+pub(crate) const DEFAULT_SSL_CA_CANDIDATES: &[&str] = &[
+    "/opt/appmesh/work/ssl/ca.pem",
+    "/opt/appmesh/ssl/ca.pem",
+];
 pub const DEFAULT_HTTP_URL: &str = "https://127.0.0.1:6060";
 pub const DEFAULT_TCP_HOST: &str = "127.0.0.1";
 pub const DEFAULT_TCP_PORT: u16 = 6062;

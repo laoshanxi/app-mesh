@@ -76,6 +76,46 @@ Next steps: `C:\local\appmesh\NEXT_STEPS.txt`.
 
 Use `/S` for a silent installation. Use Add or Remove Programs to uninstall App Mesh. Use `Uninstall.exe /PURGE` only when you also want to remove local CLI session data.
 
+## Deploy to another directory
+
+The default installation uses two directories. The read-only program files live
+in `/opt/appmesh` (`InstallDir`). The writable runtime state lives in
+`/opt/appmesh/work` (`WorkDir`). You can move each root:
+
+- **RPM**: relocate the program files:
+  ```shell
+  sudo rpm -ivh --relocate /opt/appmesh=/srv/appmesh appmesh_*.rpm
+  ```
+- **Windows**: set the directory with `/D=` as the last argument, without quotes:
+  ```powershell
+  appmesh_3.0.1_windows_x64.exe /S /D=D:\appmesh
+  ```
+- **DEB**: DEB packages support no relocation. Extract the package into the
+  target directory instead of installing it, then run `script/setup.sh` there.
+  `apt` cannot upgrade or remove an extracted tree; remove it by hand.
+- **Runtime state**: set `APPMESH_WORK_DIR` or pass `--work-dir` to keep the
+  state outside the program directory. This also runs several instances on one
+  host; see [Ports](Ports.md#1-allocation-rules) for the port-shift rule.
+
+The daemon resolves `WorkDir` in this order: `--work-dir`, `APPMESH_WORK_DIR`,
+`BaseConfig.WorkingDirectory` in `config.yaml` (a change needs a restart), then
+the default `<InstallDir>/work`. It resolves `InstallDir` as `--home`, then the
+executable location when its layout looks like an installation root, then
+`APPMESH_HOME`. The full rules are in
+[WorkDir](WorkDir.md#1-layout-rules).
+
+Without root privileges, run `script/setup.sh --user` to install a user-level
+service:
+
+- Linux writes `~/.config/systemd/user/appmesh.service`; start it with
+  `systemctl --user enable --now appmesh`.
+- macOS writes `~/Library/LaunchAgents/com.laoshanxi.appmesh.plist`; load it
+  with `launchctl load -w`.
+- Setup skips the root ownership changes and the `/usr/local/bin/appm`
+  symlink. When the program directory is not writable, setup writes
+  `appmesh.default` and `NEXT_STEPS.txt` into `APPMESH_WORK_DIR` instead.
+- Setup rejects an `APPMESH_WORK_DIR` of `/` or a system root directory.
+
 ## Verify the installation
 
 ```shell
@@ -211,9 +251,11 @@ The main files are:
 The application file system sandbox is disabled by default. It needs a Linux kernel
 with Landlock (5.13 or later). See [Application sandbox](../engine/Sandbox.md).
 
-Use these environment variables for non-interactive authentication setup:
+Use these environment variables for non-interactive setup and path overrides:
 
 ```text
+APPMESH_HOME
+APPMESH_WORK_DIR
 APPMESH_AUTH_MODE
 APPMESH_AUTH_ROLE
 APPMESH_AUTH_ISSUER
@@ -253,7 +295,13 @@ sudo rm -rf /opt/appmesh /Library/LaunchDaemons/com.laoshanxi.appmesh.plist /usr
 sudo pkgutil --forget com.laoshanxi.appmesh
 ```
 
-Remove `/opt/appmesh` only when you do not need its persisted state. To keep the state, delete only the plist and the symlink.
+Remove `/opt/appmesh` only when you do not need its persisted state; a relocated `APPMESH_WORK_DIR` keeps the state outside it. To keep the state, delete only the plist and the symlink.
+
+A relocated or extracted installation keeps its `WorkDir` after the program
+files are removed. Stop and delete a user-level service with
+`systemctl --user disable --now appmesh` or
+`launchctl unload -w ~/Library/LaunchAgents/com.laoshanxi.appmesh.plist`, then
+delete the unit or the agent file.
 
 ### Container
 

@@ -9,7 +9,14 @@ This document is the single specification for the App Mesh product listening por
 - Port numbers increase as exposure decreases: entry, engine transports, identity, integrations.
 - Each component owns a fixed slot. A gap separates the groups.
 - `0` disables a listener.
-- A parallel sandbox shifts all ports by `+1000` (`60xx` to `70xx`).
+- A parallel deployment shifts all ports by `+1000` (`60xx` to `70xx`). Multiple instances on one host share one `InstallDir`, and each instance gets its own `WorkDir` and its own port set:
+
+  ```shell
+  APPMESH_REST_RestListenPort=7060 APPMESH_REST_TcpApiPort=7062     APPMESH_REST_WebSocketPort=7063     /opt/appmesh/bin/appmesh --work-dir /var/lib/appmesh-a
+  ```
+
+  Point a client at one instance with the shifted port, for example
+  `APPMESH_WORK_DIR=/var/lib/appmesh-a appm -H wss://127.0.0.1:7063 view`.
 
 This specification applies to product listening ports only. Ports used only for local debugging or testing (for example the UI development server `9528` and the IM mock `7070`) are out of scope.
 
@@ -41,7 +48,7 @@ Configuration keys: `REST.RestListenPort` (6060), `REST.TcpApiPort` (6062), `RES
 | CLI `appm` | — | — | 6063 |
 | Go, Python, Rust, Java and JavaScript SDKs | 6060 | 6062 | 6063 |
 
-The SSE side channel of a TCP client always uses 6063. When ports are shifted, all clients must pass the port explicitly.
+The SSE side channel of a TCP client always uses 6063. When ports are shifted, all clients must pass the port explicitly; the bundled workflow engine is the one exception — it resolves the daemon's `TcpApiPort` automatically.
 
 ## 4. Security baseline
 

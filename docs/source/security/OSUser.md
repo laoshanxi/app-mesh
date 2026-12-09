@@ -97,8 +97,8 @@ running as root. Windows does not perform Unix user switching.
 ## Installation and Container Behavior
 
 - Non-root systemd and launchd installs write the selected service user/group into the
-  native service definition and persist install environment in
-  `/opt/appmesh/appmesh.default`.
+  native service definition and persist install environment in `appmesh.default` at the
+  install root, or in the work directory when user mode (`setup.sh --user`) cannot write there.
 - A root systemd install leaves `User=` and `Group=` empty.
 - The Docker entrypoint verifies writable runtime paths, then replaces itself with the
   daemon. Bind-mounted runtime directories must be writable by the selected container UID.

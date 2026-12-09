@@ -26,11 +26,30 @@ $AppMeshRoot = if ($env:APPMESH_HOME) {
 } else {
     [System.IO.Path]::GetFullPath((Join-Path $PSScriptRoot ".."))
 }
-$AuthStateDir = Join-Path $AppMeshRoot "work\auth"
+$rawWorkDir = ""
+if ($env:APPMESH_WORK_DIR -and $env:APPMESH_WORK_DIR.Trim()) {
+    $rawWorkDir = $env:APPMESH_WORK_DIR.Trim()
+} elseif ($env:APPMESH_BaseConfig_WorkingDirectory -and $env:APPMESH_BaseConfig_WorkingDirectory.Trim()) {
+    $rawWorkDir = $env:APPMESH_BaseConfig_WorkingDirectory.Trim()
+}
+$AppMeshWorkDir = if (-not $rawWorkDir) {
+    Join-Path $AppMeshRoot "work"
+} elseif ([System.IO.Path]::IsPathRooted($rawWorkDir)) {
+    [System.IO.Path]::GetFullPath($rawWorkDir)
+} else {
+    [System.IO.Path]::GetFullPath((Join-Path $AppMeshRoot $rawWorkDir))
+}
+$AuthStateDir = Join-Path $AppMeshWorkDir "auth"
 $AuthSecretDir = Join-Path $AuthStateDir "secrets"
-$AuthStackConfig = Join-Path $AppMeshRoot "work\config\auth-stack.yaml"
-$OidcConfig = Join-Path $AppMeshRoot "work\config\oidc.yaml"
-$DaemonConfig = Join-Path $AppMeshRoot "work\config\config.yaml"
+$AuthStackConfig = Join-Path $AppMeshWorkDir "config\auth-stack.yaml"
+if (-not (Test-Path -LiteralPath $AuthStackConfig -PathType Leaf)) {
+    $AuthStackConfig = Join-Path $AppMeshRoot "config\auth-stack.yaml"
+}
+$OidcConfig = Join-Path $AppMeshWorkDir "config\oidc.yaml"
+if (-not (Test-Path -LiteralPath $OidcConfig -PathType Leaf)) {
+    $OidcConfig = Join-Path $AppMeshRoot "config\oidc.yaml"
+}
+$DaemonConfig = Join-Path $AppMeshWorkDir "config\config.yaml"
 if (-not (Test-Path -LiteralPath $DaemonConfig -PathType Leaf)) {
     $DaemonConfig = Join-Path $AppMeshRoot "config\config.yaml"
 }
@@ -43,21 +62,24 @@ $GuestCredentials = Join-Path $AuthSecretDir "initial-viewer-credentials"
 $GuestMarker = Join-Path $AuthSecretDir "dex-initial-guest-initialized"
 $AutomationClientFile = Join-Path $AuthSecretDir "automation-client"
 $AuthorizationTemplate = Join-Path $AppMeshRoot "config\authorization.yaml"
-$AuthorizationRuntime = Join-Path $AppMeshRoot "work\config\authorization.yaml"
+$AuthorizationRuntime = Join-Path $AppMeshWorkDir "config\authorization.yaml"
 $PasshashHelper = Join-Path $AppMeshRoot "bin\passhash.exe"
 $DexExecutable = Join-Path $AppMeshRoot "bin\dex.exe"
 # Dex administration web UI binary (the fork's examples/example-app), run by
 # the dexuser System App through the admin-ui action below.
 $AdminUiExecutable = Join-Path $AppMeshRoot "bin\dexuser.exe"
-# Mutual-TLS material for the Dex administrative gRPC listener. The launcher
-# enables that listener only when the server certificate, its key, and the
-# client authority all exist.
-$AuthTlsDir = Join-Path $AppMeshRoot "ssl"
-$GrpcTlsCert = Join-Path $AuthTlsDir "server.pem"
-$GrpcTlsKey = Join-Path $AuthTlsDir "server-key.pem"
-$GrpcTlsClientCA = Join-Path $AuthTlsDir "ca.pem"
-$GrpcClientCert = Join-Path $AuthTlsDir "client.pem"
-$GrpcClientKey = Join-Path $AuthTlsDir "client-key.pem"
+# Writable SSL lives under $AppMeshWorkDir\ssl; reads fall back to $AppMeshRoot\ssl.
+$AuthTlsDir = Join-Path $AppMeshWorkDir "ssl"
+$AuthTlsReadDir = $AuthTlsDir
+if (-not (Test-Path -LiteralPath (Join-Path $AuthTlsDir "server.pem") -PathType Leaf) -and
+    (Test-Path -LiteralPath (Join-Path $AppMeshRoot "ssl\server.pem") -PathType Leaf)) {
+    $AuthTlsReadDir = Join-Path $AppMeshRoot "ssl"
+}
+$GrpcTlsCert = Join-Path $AuthTlsReadDir "server.pem"
+$GrpcTlsKey = Join-Path $AuthTlsReadDir "server-key.pem"
+$GrpcTlsClientCA = Join-Path $AuthTlsReadDir "ca.pem"
+$GrpcClientCert = Join-Path $AuthTlsReadDir "client.pem"
+$GrpcClientKey = Join-Path $AuthTlsReadDir "client-key.pem"
 
 $AdminEmail = "admin@appmesh.local"
 $AdminUsername = "admin"
@@ -90,7 +112,13 @@ function Assert-PlainFile {
 function Protect-PrivatePath {
     param([string]$Path, [switch]$Directory)
     $grant = if ($Directory) { "(OI)(CI)F" } else { "F" }
-    & icacls.exe $Path /inheritance:r /grant:r "*S-1-5-18:$grant" "*S-1-5-32-544:$grant" | Out-Null
+    $icaclsArgs = @($Path, "/inheritance:r", "/grant:r", "*S-1-5-18:$grant", "*S-1-5-32-544:$grant")
+    $identity = [System.Security.Principal.WindowsIdentity]::GetCurrent()
+    $currentSid = if ($identity -and $identity.User) { $identity.User.Value } else { "" }
+    if ($currentSid -and $currentSid -notin @("S-1-5-18", "S-1-5-32-544")) {
+        $icaclsArgs += "*${currentSid}:$grant"
+    }
+    & icacls.exe @icaclsArgs | Out-Null
     if ($LASTEXITCODE -ne 0) {
         throw "failed to protect authentication state path: $Path"
     }
@@ -694,7 +722,7 @@ function Start-AdminUi {
     Assert-PlainFile $AdminUiExecutable "administration UI executable"
     foreach ($file in @($GrpcTlsCert, $GrpcTlsKey, $GrpcTlsClientCA, $GrpcClientCert, $GrpcClientKey)) {
         if (-not (Test-Path -LiteralPath $file -PathType Leaf)) {
-            throw "The administration UI is unavailable because the TLS material is incomplete in $AuthTlsDir"
+            throw "The administration UI is unavailable because the TLS material is incomplete in $AuthTlsReadDir"
         }
     }
     $listen = if ($env:APPMESH_AUTH_ADMIN_LISTEN) { $env:APPMESH_AUTH_ADMIN_LISTEN } else { "127.0.0.1:6068" }

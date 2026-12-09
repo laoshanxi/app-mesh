@@ -155,7 +155,7 @@ jobs:
             # every signing implementation aligned with the daemon.
             set -e
             cd /work/src/sdk/python && python3 -m unittest discover -s test/unit -q
-            CARGO_TARGET_DIR=/tmp/cargo-target-sdk18 cargo test --manifest-path /work/src/sdk/rust/Cargo.toml -q
+            CARGO_TARGET_DIR=/tmp/cargo-target-ubuntu18 cargo test --manifest-path /work/src/sdk/rust/Cargo.toml -q
             '
 
       - name: test centos:7
@@ -261,5 +261,5 @@ jobs:
             # every signing implementation aligned with the daemon.
             set -e
             cd /work/src/sdk/python && python3 -m unittest discover -s test/unit -q
-            CARGO_TARGET_DIR=/tmp/cargo-target-sdk7 cargo test --manifest-path /work/src/sdk/rust/Cargo.toml -q
+            CARGO_TARGET_DIR=/tmp/cargo-target-centos7 cargo test --manifest-path /work/src/sdk/rust/Cargo.toml -q
             '
