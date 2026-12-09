@@ -164,6 +164,11 @@ public:
 	/// permission check on the base governs the cascade. Returns the removal
 	/// count, or -1 when instances kept re-registering past the resweep bound.
 	int removeRunInstances(const std::string &baseName);
+	/// Removes runtime/stdout files of applications that are no longer registered
+	/// (run instances whose exit-grace window spanned a daemon restart). Call once
+	/// per boot after every application object is restored (recovered definitions
+	/// and the agent app alike), so their files count as owned.
+	void sweepOrphanStdoutFiles();
 	/// Flips the status to DISABLED and persists it under the mutation lock;
 	/// stopping the runs happens outside the lock (a slow Docker backend must
 	/// not stall other application management). Returns false on a stale
@@ -199,6 +204,9 @@ public:
 	int getRequestReplayWindowSeconds() const;
 	std::set<std::string> getCsrfAllowedOrigins() const;
 	std::string getFileAllowedBaseDir() const;
+	/// The file-jail 403 body: when the default work-tree jail refused the path
+	/// it names the exchangeable share/, an explicit base is named as is.
+	std::string filePathNotAllowedMessage() const;
 	std::size_t getWorkerThreads() const;
 	std::size_t getTransportIoThreads() const;
 	const std::string getPosixTimezone() const;

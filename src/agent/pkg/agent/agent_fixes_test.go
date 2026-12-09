@@ -60,6 +60,11 @@ type framedDaemonConfig struct {
 	uploadNoAck          bool
 	uploadHoldAfterEOF   time.Duration
 	principalBody        string
+	// downloadReplyStatus/Body, when set, replace the generic OK answer for
+	// /appmesh/files downloads (e.g. the daemon's uniform 404 for a missing or
+	// non-regular target) without arming any socket transfer.
+	downloadReplyStatus int
+	downloadReplyBody   string
 }
 
 type framedDaemon struct {
@@ -130,6 +135,20 @@ func (d *framedDaemon) serve(conn net.Conn, failFirst bool) {
 			// Idle-close signature: connection dies before any answer.
 			time.Sleep(d.cfg.failFirstWait)
 			return
+		}
+		if req.RequestURI == RestPathDownload && d.cfg.downloadReplyStatus != 0 {
+			resp := appmesh.Response{
+				UUID:        req.UUID,
+				RequestURI:  req.RequestURI,
+				HTTPStatus:  d.cfg.downloadReplyStatus,
+				BodyMsgType: "application/json",
+				Body:        []byte(d.cfg.downloadReplyBody),
+				Headers:     map[string]string{},
+			}
+			if data, err := resp.Serialize(); err == nil {
+				_ = writeTestFrame(conn, data)
+			}
+			continue
 		}
 		body := []byte(`{"status":"ok"}`)
 		if req.RequestURI == "/appmesh/principals/self" && d.cfg.principalBody != "" {
@@ -1044,5 +1063,61 @@ func TestDeleteFileSuccessProxiesPlainJSON(t *testing.T) {
 	}
 	if rec.Code != http.StatusOK || rec.Body.String() != `{"message":"success"}` {
 		t.Fatalf("DELETE success mangled: code=%d body=%q", rec.Code, rec.Body.String())
+	}
+}
+
+// TestDirectoryDownloadAnswers400Not404 pins the openapi download contract on
+// the agent face: a directory must answer 400 "Path is not a regular file"
+// (same as the engine faces), not the daemon's uniform 404 "file not found",
+// while a genuinely missing target keeps the daemon's 404. Classification runs
+// after the daemon's answer, so the permission and file-jail checks stay the
+// gate for any existence disclosure.
+func TestDirectoryDownloadAnswers400Not404(t *testing.T) {
+	root := t.TempDir()
+	subDir := filepath.Join(root, "t5-fdir")
+	if err := os.Mkdir(subDir, 0700); err != nil {
+		t.Fatalf("create directory: %v", err)
+	}
+	missing := filepath.Join(root, "t5-missing.txt")
+
+	d := newFramedDaemon(t, framedDaemonConfig{
+		downloadReplyStatus: http.StatusNotFound,
+		downloadReplyBody:   `{"message":"file not found"}`,
+	})
+	mountLocalDaemon(t, d)
+
+	cases := []struct {
+		name       string
+		filePath   string
+		wantStatus int
+		wantBody   string
+	}{
+		{"directory answers the contract 400", subDir, http.StatusBadRequest, `{"message":"Path is not a regular file"}`},
+		{"missing file keeps the daemon 404", missing, http.StatusNotFound, `{"message":"file not found"}`},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			req := newAgentRequest(t, http.MethodGet, "https://agent"+RestPathDownload, nil,
+				map[string]string{HTTPHeaderKeyFilePath: url.PathEscape(tc.filePath)})
+			rec := httptest.NewRecorder()
+			HandleAppMeshRequest(rec, req)
+
+			if rec.Code != tc.wantStatus {
+				t.Fatalf("status = %d, want %d (body: %s)", rec.Code, tc.wantStatus, rec.Body.String())
+			}
+			if got := strings.TrimSpace(rec.Body.String()); got != tc.wantBody {
+				t.Fatalf("body = %q, want %q", got, tc.wantBody)
+			}
+			if rec.Code == http.StatusBadRequest {
+				if ct := rec.Header().Get("Content-Type"); ct != "application/json" {
+					t.Fatalf("Content-Type = %q, want application/json", ct)
+				}
+				// The upgrade happens on the daemon's answer, never speculatively:
+				// the daemon (permission + jail checks) must have been asked first.
+				if n := d.requestCount(); n != 1 {
+					t.Fatalf("daemon saw %d requests, want the forwarded download precheck", n)
+				}
+			}
+		})
 	}
 }

@@ -231,8 +231,7 @@ namespace
 		if (!Utility::validateFilePath(file, Configuration::instance()->getFileAllowedBaseDir()))
 		{
 			message->reply(web::http::status_codes::Forbidden,
-						   Utility::text2json(Utility::filePathNotAllowedMessage(
-							   Configuration::instance()->getFileAllowedBaseDir())));
+						   Utility::text2json(Configuration::instance()->filePathNotAllowedMessage()));
 			return false;
 		}
 		return true;
@@ -267,6 +266,26 @@ namespace
 	uint64_t nextSseConnectionKey()
 	{
 		return g_nextSseConnectionKey.fetch_add(1);
+	}
+
+	// The principal PATCH body's writable keys. Identity claims (display_name/email)
+	// come from the verified token only, so a body key outside this set is a typo
+	// and must fail loudly instead of silently doing nothing.
+	std::string unknownPrincipalFields(const nlohmann::json &definition)
+	{
+		static const std::set<std::string> keys{"status", "execution_user", "roles", "sandbox",
+												"kind", "issuer", "subject"};
+		std::string unknown;
+		for (const auto &item : definition.items())
+		{
+			const auto &key = item.key();
+			if (keys.count(key) != 0)
+				continue;
+			if (!unknown.empty())
+				unknown += ", ";
+			unknown += key;
+		}
+		return unknown;
 	}
 }
 
@@ -991,17 +1010,17 @@ void RestHandler::apiFileDownload(const std::shared_ptr<HttpRequest> &message)
 	if (!requiredFilePath(message, file))
 		return;
 
+	// Directory (any existing non-regular file) answers 400 first: isFileExist()
+	// excludes directories, so testing it first would drop directories into 404.
+	boost::system::error_code statEc;
+	if (fs::exists(file, statEc) && !fs::is_regular_file(file, statEc))
+	{
+		message->reply(web::http::status_codes::BadRequest, Utility::text2json("Path is not a regular file"));
+		return;
+	}
 	if (!Utility::isFileExist(file))
 	{
 		message->reply(web::http::status_codes::NotFound, Utility::text2json("file not found"));
-		return;
-	}
-	// isFileExist excludes directories, so they reach the 404 above unless the
-	// non-regular case is answered separately (same contract as the drogon face).
-	boost::system::error_code statEc;
-	if (!fs::is_regular_file(file, statEc))
-	{
-		message->reply(web::http::status_codes::BadRequest, Utility::text2json("Path is not a regular file"));
 		return;
 	}
 
@@ -1042,8 +1061,7 @@ void RestHandler::apiFileDownload(const std::shared_ptr<HttpRequest> &message)
 		{
 			LOG_ERR << fname << "Resolved file path is not allowed | FilePath=" << file;
 			message->reply(web::http::status_codes::Forbidden,
-						   Utility::text2json(Utility::filePathNotAllowedMessage(
-							   Configuration::instance()->getFileAllowedBaseDir())));
+						   Utility::text2json(Configuration::instance()->filePathNotAllowedMessage()));
 			return;
 		}
 		message->reply(web::http::status_codes::InternalError, Utility::text2json("failed to read file"));
@@ -1152,8 +1170,7 @@ void RestHandler::apiFileUpload(const std::shared_ptr<HttpRequest> &message)
 			// component was swapped between validation and open.
 			LOG_ERR << fname << "Resolved upload path is not allowed | FilePath=" << file;
 			message->reply(web::http::status_codes::Forbidden,
-						   Utility::text2json(Utility::filePathNotAllowedMessage(
-							   Configuration::instance()->getFileAllowedBaseDir())));
+						   Utility::text2json(Configuration::instance()->filePathNotAllowedMessage()));
 			return;
 		}
 		if (!upload.m_file.is_open())
@@ -1204,8 +1221,7 @@ void RestHandler::apiFileDelete(const std::shared_ptr<HttpRequest> &message)
 		break;
 	case Utility::JailUnlinkStatus::Rejected:
 		message->reply(web::http::status_codes::Forbidden,
-					   Utility::text2json(Utility::filePathNotAllowedMessage(
-						   Configuration::instance()->getFileAllowedBaseDir())));
+					   Utility::text2json(Configuration::instance()->filePathNotAllowedMessage()));
 		return;
 	case Utility::JailUnlinkStatus::NotFound:
 		// Missing leaf or a (never-deletable) directory; a symlink leaf lands in Rejected.
@@ -1653,7 +1669,12 @@ void RestHandler::apiPrincipalUpdate(const std::shared_ptr<HttpRequest> &message
 	permissionCheck(message, PERMISSION_KEY_principal_update);
 	const auto path = curlpp::unescape(message->m_relative_uri);
 	const auto principalId = regexSearch(path, REST_PATH_PRINCIPAL);
-	Security::instance()->updatePrincipal(principalId, message->extractJson());
+	const auto definition = message->extractJson();
+	const auto unknown = unknownPrincipalFields(definition);
+	if (!unknown.empty())
+		throw std::invalid_argument("unknown principal field(s): " + unknown +
+									"; see the PrincipalPolicy schema in the REST API documentation");
+	Security::instance()->updatePrincipal(principalId, definition);
 	message->reply(web::http::status_codes::OK, Security::instance()->principal(principalId)->asJson());
 }
 
@@ -1838,11 +1859,10 @@ std::shared_ptr<Application> RestHandler::parseAndRegRunApp(const std::shared_pt
 			{
 				throw std::invalid_argument(Utility::stringFormat("Should not specify command for an existing application <%s>", clientProvideAppName.c_str()));
 			}
-			// stdin is a wiring mode, not a payload: silently dropping it made
-			// stdin-fed templates look like they ran with empty output.
+			// stdin rewiring rides the same override path as metadata/env; FromJson validates the mode.
 			if (HAS_JSON_FIELD(jsonApp, JSON_KEY_APP_stdin))
 			{
-				throw std::invalid_argument(Utility::stringFormat("Should not specify stdin for an existing application <%s>", clientProvideAppName.c_str()));
+				existApp[JSON_KEY_APP_stdin] = jsonApp[JSON_KEY_APP_stdin];
 			}
 			// for run an existing app, only support re-define metadata and env
 			if (HAS_JSON_FIELD(jsonApp, JSON_KEY_APP_metadata))

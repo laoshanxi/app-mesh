@@ -156,3 +156,37 @@ func TestHandleRESTFileDownloadRequiresArmedTransfer(t *testing.T) {
 		t.Fatalf("download must not serve bytes without an armed transfer, got %q", recorder.Body.String())
 	}
 }
+
+// TestSetDownloadHeadersRFC5987 pins the Content-Disposition contract shared
+// with the engine's drogon face: a quoted ASCII fallback in filename= plus, for
+// a name that is not already ASCII-safe, an RFC 5987 filename* ext-value (UTF-8)
+// carrying the real name. The previous QueryEscape form encoded spaces as '+',
+// which RFC 6266 reads as a literal plus, so "a b.txt" was offered as "a+b.txt".
+func TestSetDownloadHeadersRFC5987(t *testing.T) {
+	cases := []struct {
+		name     string
+		fileName string
+		want     string
+	}{
+		{"plain ascii name", "hello.txt", `attachment; filename="hello.txt"`},
+		{"ascii spaces stay spaces", "a b.txt", `attachment; filename="a b.txt"`},
+		{"non-ascii adds filename star", "上传 文件 测试.txt",
+			`attachment; filename="______ ______ ______.txt"; filename*=UTF-8''%E4%B8%8A%E4%BC%A0%20%E6%96%87%E4%BB%B6%20%E6%B5%8B%E8%AF%95.txt`},
+		{"quotes fold to underscore", `a"b.txt`, `attachment; filename="a_b.txt"; filename*=UTF-8''a%22b.txt`},
+		{"rfc5987 specials escaped", "it's(a)b*c.txt",
+			`attachment; filename="it_s_a_b_c.txt"; filename*=UTF-8''it%27s%28a%29b%2Ac.txt`},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			rec := httptest.NewRecorder()
+			SetDownloadHeaders(rec, tc.fileName)
+			got := rec.Header().Get("Content-Disposition")
+			if got != tc.want {
+				t.Fatalf("Content-Disposition = %q, want %q", got, tc.want)
+			}
+			if strings.Contains(got, "+") {
+				t.Fatalf("Content-Disposition %q must not carry QueryEscape plus signs", got)
+			}
+		})
+	}
+}

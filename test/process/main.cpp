@@ -70,7 +70,7 @@ TEST_CASE("inlineShellScriptCmd inlines the shell-mode script bind", "[docker]")
 		// multi-line content, no re-escaping; the generated header cd is made
 		// tolerant so a generic image without the daemon path still boots
 		REQUIRE(body["Cmd"][2].get<std::string>() ==
-				"#!/bin/bash\nset -e\ncd /tmp 2>/dev/null || echo 'App Mesh: working dir </tmp> not present in this "
+				"#!/bin/bash\nset -e\ncd \"/tmp\" 2>/dev/null || echo 'App Mesh: working dir </tmp> not present in this "
 				"container, using the image default' >&2\necho hi\n");
 		REQUIRE(body["HostConfig"]["Binds"].size() == 1); // only the user bind remains
 		REQUIRE(body["HostConfig"]["Binds"][0].get<std::string>() == "vol:/data");
@@ -91,8 +91,27 @@ TEST_CASE("inlineShellScriptCmd inlines the shell-mode script bind", "[docker]")
 		inlineShellScriptCmd(body);
 
 		REQUIRE(body["Cmd"][2].get<std::string>() ==
-				"#!/bin/bash\nset -e\ncd /opt 2>/dev/null || echo 'App Mesh: working dir </opt> not present in this "
+				"#!/bin/bash\nset -e\ncd \"/opt\" 2>/dev/null || echo 'App Mesh: working dir </opt> not present in this "
 				"container, using the image default' >&2\ncd /tmp\necho hi\n"); // the user's own cd survives
+	}
+
+	SECTION("a quoted generator cd with spaces keeps its quotes through the rewrite")
+	{
+		const std::string spacedScript = "#!/bin/bash\nset -e\ncd \"/tmp/My Dir\"\necho hi\n";
+		{
+			std::ofstream out(scriptPath.c_str(), std::ios::binary);
+			out << spacedScript;
+		}
+		nlohmann::json body;
+		body["Cmd"][0] = "bash";
+		body["Cmd"][1] = scriptPath;
+		body["HostConfig"]["Binds"][0] = scriptPath + ":" + scriptPath + ":ro";
+
+		inlineShellScriptCmd(body);
+
+		REQUIRE(body["Cmd"][2].get<std::string>() ==
+				"#!/bin/bash\nset -e\ncd \"/tmp/My Dir\" 2>/dev/null || echo 'App Mesh: working dir </tmp/My Dir> not "
+				"present in this container, using the image default' >&2\necho hi\n");
 	}
 
 	SECTION("a longer bash argv keeps its shape")
@@ -215,7 +234,8 @@ namespace
 			const auto headerEnd = request.find("\r\n\r\n");
 			const auto headerText = request.substr(0, headerEnd);
 			size_t contentLength = 0;
-			if (const auto lengthKey = headerText.find("Content-Length:"); lengthKey != std::string::npos)
+			const auto lengthKey = headerText.find("Content-Length:");
+			if (lengthKey != std::string::npos)
 				contentLength = std::strtoul(headerText.c_str() + lengthKey + std::strlen("Content-Length:"), nullptr, 10);
 			while (request.size() < headerEnd + 4 + contentLength)
 			{

@@ -426,10 +426,12 @@ paths:
         - name: sync
           in: query
           required: false
-          schema: { type: boolean }
+          schema: { type: string, example: "1" }
           description: >-
-            sync=1 blocks until process exit and returns exit code/output;
-            absent returns process_uuid immediately.
+            Only the literal value "1" arms the blocking mode: the call then
+            blocks until process exit and returns exit code/output. The
+            parameter is a free string, and any other value ("0", "true", "2")
+            is accepted and answers like absent: process_uuid immediately.
         - name: timeout
           in: query
           required: false

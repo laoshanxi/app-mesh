@@ -2,6 +2,7 @@
 """Python remote code string execution for application py-task"""
 
 import os
+import re
 import sys
 import traceback
 from io import StringIO
@@ -9,7 +10,7 @@ from contextlib import redirect_stdout, redirect_stderr
 from typing import Callable, Optional, Union
 
 try:
-    from appmesh import AppMeshWorkerTCP
+    from appmesh import AppMeshClientTCP, AppMeshWorker, AppMeshWorkerTCP
 except ImportError:
     sys.exit("py-task needs the appmesh Python SDK: pip3 install appmesh")
 
@@ -71,6 +72,74 @@ def tcp_address_from_env():
     return ("127.0.0.1", port)
 
 
+def _env_ssl_enabled():
+    """APPMESH_REST_SSL_SSLEnabled override, parsed like the daemon's bool coercion:
+    a numeric value enables when > 0, anything else only when exactly "true"."""
+    value = os.environ.get("APPMESH_REST_SSL_SSLEnabled")
+    if value is None:
+        return None
+    if re.fullmatch(r"[+-]?[0-9]+", value):
+        return int(value) > 0
+    return value == "true"
+
+
+def _file_ssl_enabled(path):
+    """REST.SSL.SSLEnabled of one daemon config.yaml; None when the file is missing.
+    An existing file decides: absent key keeps TLS, a quoted value is invalid = TLS."""
+    try:
+        with open(path, encoding="utf-8") as config_file:
+            lines = config_file.readlines()
+    except OSError:
+        return None
+    rest = ssl = None  # indent widths of the enclosing "REST:" / "SSL:" keys
+    for line in lines:
+        entry = re.match(r"^(\s*)([A-Za-z][\w]*)\s*:(.*)$", line)
+        if not entry:
+            continue
+        indent, key, value = entry.groups()
+        if key == "REST":
+            rest, ssl = len(indent), None
+        elif rest is not None and len(indent) > rest and key == "SSL":
+            ssl = len(indent)
+        elif ssl is not None and len(indent) > ssl and key == "SSLEnabled":
+            scalar = value.split("#", 1)[0].strip()
+            if scalar[:1] in ("\"", "'"):
+                return True
+            return scalar.lower() not in ("false", "no", "off")
+    return True
+
+
+def _transport_plain():
+    """Plaintext frames like the entrypoint/CLI/agent decide it: APPMESH_REST_SSL_SSLEnabled
+    wins, then work/config/config.yaml shadows the install config; unreadable = TLS."""
+    env_enabled = _env_ssl_enabled()
+    if env_enabled is not None:
+        return not env_enabled
+    home = os.environ.get("APPMESH_HOME") or "/opt/appmesh"
+    work = os.environ.get("APPMESH_WORK_DIR") or os.path.join(home, "work")
+    for path in (os.path.join(work, "config", "config.yaml"), os.path.join(home, "config", "config.yaml")):
+        ssl_enabled = _file_ssl_enabled(path)
+        if ssl_enabled is not None:
+            return not ssl_enabled
+    return False
+
+
+def build_worker():
+    """Worker speaking the daemon's frame transport: TLS by default, plain under SSLEnabled=false."""
+    address = tcp_address_from_env()
+    worker, transport = None, "tls"
+    if _transport_plain():
+        try:
+            worker = AppMeshWorker(client=AppMeshClientTCP(tcp_address=address, ssl_verify=False, plain_transport=True))
+            transport = "plain"
+        except TypeError:  # SDK predates plain_transport: keep the TLS dial
+            pass
+    if worker is None:
+        worker = AppMeshWorkerTCP(tcp_address=address, ssl_verify=os.environ.get("APPMESH_CA") or None)
+    print(f"[py-task] daemon frame transport: {transport}", file=sys.stderr, flush=True)
+    return worker
+
+
 def main():
     """Server loop: fetch a payload, execute it, return the output.
 
@@ -78,8 +147,7 @@ def main():
     at most one task: a crashed worker answers "No process running" to every
     application sharing this App until the keepalive restart.
     """
-    context = AppMeshWorkerTCP(tcp_address=tcp_address_from_env(),
-                               ssl_verify=os.environ.get("APPMESH_CA") or None)
+    context = build_worker()
     if not hasattr(context, "send_task_partial"):
         sys.exit("py-task requires appmesh SDK >= 3.0.24 with task streaming support "
                  "(send_task_partial); upgrade with: pip3 install -U appmesh")

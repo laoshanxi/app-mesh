@@ -858,7 +858,7 @@ int WebSocketService::handleHttpCallback(struct lws *wsi, enum lws_callback_reas
             }
             if (!Utility::validateFilePath(ssnInfo->ext_x_file_path, allowedBaseDir))
             {
-                return returnHttpJsonError(wsi, HTTP_STATUS_FORBIDDEN, Utility::filePathNotAllowedMessage(allowedBaseDir));
+                return returnHttpJsonError(wsi, HTTP_STATUS_FORBIDDEN, Configuration::instance()->filePathNotAllowedMessage());
             }
             // Same non-regular gate as the REST face; directories are excluded so they keep
             // reaching the 404 "file not found" in the open-failure branch below.
@@ -879,7 +879,7 @@ int WebSocketService::handleHttpCallback(struct lws *wsi, enum lws_callback_reas
                 if (jailRejected)
                 {
                     return returnHttpJsonError(wsi, HTTP_STATUS_FORBIDDEN,
-                                               Utility::filePathNotAllowedMessage(allowedBaseDir));
+                                               Configuration::instance()->filePathNotAllowedMessage());
                 }
                 if (!Utility::isFileExist(ssnInfo->ext_x_file_path))
                 {
@@ -1013,7 +1013,7 @@ int WebSocketService::handleHttpCallback(struct lws *wsi, enum lws_callback_reas
             }
             if (!Utility::validateFilePath(ssnInfo->ext_x_file_path, allowedBaseDir))
             {
-                return returnHttpJsonError(wsi, HTTP_STATUS_FORBIDDEN, Utility::filePathNotAllowedMessage(allowedBaseDir));
+                return returnHttpJsonError(wsi, HTTP_STATUS_FORBIDDEN, Configuration::instance()->filePathNotAllowedMessage());
             }
             // Reject before any byte lands: an invalid mode must not yield a committed
             // upload whose permissions were silently skipped.
@@ -1061,7 +1061,7 @@ int WebSocketService::handleHttpCallback(struct lws *wsi, enum lws_callback_reas
                     // The fd check saw the resolved temp location leave the jail: a
                     // component was swapped between validation and open.
                     return returnHttpJsonError(wsi, HTTP_STATUS_FORBIDDEN,
-                                               Utility::filePathNotAllowedMessage(allowedBaseDir));
+                                               Configuration::instance()->filePathNotAllowedMessage());
                 }
                 if (!uploadInfo->m_file.is_open())
                 {

@@ -5,7 +5,8 @@
 # The base cluster stays self-contained: per-follower replication tokens are
 # provisioned into files and never leave it. With this layer, the same tokens
 # live in a real HashiCorp Vault (KV v2) instead: the engine lists them on
-# every pull, each follower reads its own entry on every pull, and issuing,
+# every pull, each follower re-reads its own entry on a 15-minute cache
+# cadence (AuthReplicator TOKEN_TTL), and issuing,
 # rotating and revoking become Vault operations recorded in the component's
 # audit log. Nothing else changes — the token source is one environment
 # selector (APPMESH_AUTH_REPLICATION_TOKEN_SOURCE=vault).
@@ -160,13 +161,14 @@ services:
         aliases:
           - appmesh-slave1
     environment:
-      # Each follower reads its own replication token from Vault on every
-      # pull, so a rotation propagates within one pull cycle without a
-      # restart. The AppRole credential (role_id + secret_id, policy: read
-      # its own KV entry and issue TLS leaves) is the single bootstrap
-      # secret, reused for the node's own certificates. It is projected at
-      # the same path the base file carries its bearer token: same mount
-      # target, subpath retargeted below.
+      # Each follower reads its own replication token from Vault through a
+      # 15-minute cache (AuthReplicator TOKEN_TTL), so a rotation propagates
+      # within one cache period without a restart while Vault reads drop to
+      # a fraction of the pull rate. The AppRole credential (role_id +
+      # secret_id, policy: read its own KV entry and issue TLS leaves) is
+      # the single bootstrap secret, reused for the node's own certificates.
+      # It is projected at the same path the base file carries its bearer
+      # token: same mount target, subpath retargeted below.
       - APPMESH_AUTH_REPLICATION_TOKEN_SOURCE=vault
       - APPMESH_AUTH_REPLICATION_TOKEN_VAULT_ADDR=http://appmesh_vault:8200
       - APPMESH_AUTH_REPLICATION_TOKEN_VAULT_TOKEN_FILE=/opt/appmesh/work/auth/replication/appmesh_slave1.token

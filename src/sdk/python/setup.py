@@ -30,7 +30,7 @@ def get_version():
     # the rest and removes the run) and raises on 4xx/5xx with the daemon's reason.
     # 3.0.26 fixes non-dict JSON error parsing, single-page max_output_bytes,
     # ephemeral TCP transfers with active demuxer + upload ACK, and allow_plain_http.
-    return "3.0.26"
+    return "3.0.27"
 
 
 # Dependencies

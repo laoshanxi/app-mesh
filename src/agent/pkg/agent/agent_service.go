@@ -903,6 +903,14 @@ func HandleAppMeshRequest(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// A directory download must answer the openapi 400 ("Path is not a regular
+	// file") instead of the daemon's uniform 404. Classify only on the local
+	// hop: a forwarded target's filesystem is not visible here, so its answer
+	// relays unchanged.
+	if forwardingHost == "" {
+		refineDirectoryDownloadResponse(r, resp)
+	}
+
 	// Reply to client
 	if err := resp.writeToHTTPResponse(w, r); err != nil {
 		// The failure already answered the client; never stream a staged
@@ -1169,6 +1177,34 @@ func HandleDownload(w http.ResponseWriter, r *http.Request, data *Response, requ
 	return nil
 }
 
+// refineDirectoryDownloadResponse upgrades the daemon's uniform 404 ("file not
+// found") for a GET download of an existing directory into the openapi
+// contract answer, 400 "Path is not a regular file", so the agent face matches
+// the engine faces (the daemon's isFileExist precheck excludes directories and
+// short-circuits its own non-regular-file branch). The daemon only reaches its
+// 404 after the permission and file-jail checks, so this local stat classifies
+// an already-authorized path: nothing is opened here (the transfer still
+// streams exclusively from the daemon's verified fd) and no out-of-jail
+// existence is disclosed. A stat miss keeps the daemon's 404; callers skip
+// this for forwarded targets, whose filesystem this host cannot see.
+func refineDirectoryDownloadResponse(req *http.Request, resp *Response) {
+	if resp.HTTPStatus != http.StatusNotFound || req == nil ||
+		req.Method != http.MethodGet || req.URL.Path != RestPathDownload {
+		return
+	}
+	filePath := decodeFilePathHeader(req.Header.Get(HTTPHeaderKeyFilePath))
+	if filePath == "" {
+		return
+	}
+	info, statErr := os.Stat(filePath) // follows symlinks, like the engine's std::filesystem
+	if statErr != nil || !info.IsDir() {
+		return
+	}
+	resp.HTTPStatus = http.StatusBadRequest
+	resp.BodyMsgType = "application/json"
+	resp.Body = []byte(`{"message":"Path is not a regular file"}`)
+}
+
 // HandleUpload processes file upload requests. The client body is staged into
 // the agent's uuid-named temp file and streamed to the daemon's verified fd;
 // the destination path is opened only by the daemon (open-then-verify), never
@@ -1190,13 +1226,63 @@ func HandleUpload(w http.ResponseWriter, r *http.Request, data *Response, reques
 
 // SetDownloadHeaders sets the headers for file download responses
 func SetDownloadHeaders(w http.ResponseWriter, fileName string) {
-	w.Header().Set("Content-Disposition", "attachment; filename="+url.QueryEscape(fileName))
+	w.Header().Set("Content-Disposition", contentDispositionAttachment(fileName))
 	w.Header().Set("Content-Description", "File Transfer")
 	w.Header().Set("Content-Type", "application/octet-stream")
 	w.Header().Set("Content-Transfer-Encoding", "binary")
 	w.Header().Set("Expires", "0")
 	w.Header().Set("Cache-Control", "must-revalidate")
 	w.Header().Set("Pragma", "public")
+}
+
+// contentDispositionAttachment builds the Content-Disposition value the same
+// way as the engine's drogon face (Adaptor.cpp sanitizeFilename): a quoted
+// ASCII fallback in filename= plus, for a name that is not already ASCII-safe,
+// an RFC 5987 filename* ext-value (UTF-8) carrying the real name. The previous
+// url.QueryEscape form turned spaces into '+', which RFC 6266 reads as a
+// literal plus inside the filename= value, so "a b.txt" was saved as "a+b.txt".
+func contentDispositionAttachment(fileName string) string {
+	sanitized := sanitizeFileNameASCII(fileName)
+	disposition := "attachment; filename=\"" + sanitized + "\""
+	if sanitized != fileName {
+		disposition += "; filename*=UTF-8''" + encodeRFC5987ExtValue(fileName)
+	}
+	return disposition
+}
+
+// sanitizeFileNameASCII mirrors the engine's sanitizer: ASCII word characters,
+// '.', '-' and space pass through, everything else (quotes included, so the
+// quoted value can never be broken out of) folds to '_'.
+func sanitizeFileNameASCII(fileName string) string {
+	var b strings.Builder
+	b.Grow(len(fileName))
+	for i := 0; i < len(fileName); i++ {
+		if c := fileName[i]; c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' ||
+			c == '.' || c == '-' || c == '_' || c == ' ' {
+			b.WriteByte(c)
+		} else {
+			b.WriteByte('_')
+		}
+	}
+	return b.String()
+}
+
+// encodeRFC5987ExtValue percent-encodes every byte outside the RFC 5987
+// attr-char set (uppercase hex, like the engine face), so UTF-8 names and
+// spaces (%20) survive intact for clients that read filename*.
+func encodeRFC5987ExtValue(value string) string {
+	const unreserved = "-._!~"
+	var b strings.Builder
+	b.Grow(len(value))
+	for i := 0; i < len(value); i++ {
+		if c := value[i]; c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' ||
+			strings.IndexByte(unreserved, c) >= 0 {
+			b.WriteByte(c)
+		} else {
+			b.WriteString(fmt.Sprintf("%%%02X", c))
+		}
+	}
+	return b.String()
 }
 
 // Upload size and copy-buffer bounds for SaveUploadedFile.
