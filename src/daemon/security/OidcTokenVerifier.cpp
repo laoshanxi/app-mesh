@@ -126,11 +126,17 @@ void OidcTokenVerifier::loadConfig()
 		return value != nullptr && value[0] != '\0' ? value : nullptr;
 	};
 	const char *issuer = environment("APPMESH_AUTH_ISSUER");
+	const char *accessUrl = environment("APPMESH_AUTH_ACCESS_URL");
 	if (issuer != nullptr && issuer[0] != '\0')
 		m_config.issuer = normalizeIssuer(issuer);
-	const char *accessUrl = environment("APPMESH_AUTH_ACCESS_URL");
 	if (accessUrl != nullptr && accessUrl[0] != '\0')
 		m_config.dexAccessUrl = normalizeIssuer(accessUrl);
+	else if (issuer != nullptr && issuer[0] != '\0')
+	{
+		// A pure-env port shift moves the issuer: discovery must dial the same
+		// listener, unless the operator pins an explicit access_url.
+		m_config.dexAccessUrl = m_config.issuer;
+	}
 	m_config.browserEntry = Utility::stdStringTrim(GET_JSON_STR_VALUE(oidc, "browser_entry"));
 	const char *browserEntry = std::getenv("APPMESH_AUTH_BROWSER_ENTRY");
 	if (browserEntry != nullptr && browserEntry[0] != '\0')

@@ -84,7 +84,10 @@ pub async fn run(cli: &Cli, args: &RunArgs) -> Result<i32> {
     }
 
     let timeout = AppMeshClient::parse_duration(&args.timeout).map_err(|e| anyhow::anyhow!("{}", e))?;
-    let lifecycle = AppMeshClient::parse_duration(&args.lifetime).map_err(|e| anyhow::anyhow!("{}", e))?;
+    let lifecycle = match args.lifetime.as_deref() {
+        Some(value) => Some(AppMeshClient::parse_duration(value).map_err(|e| anyhow::anyhow!("{}", e))?),
+        None => None,
+    };
 
     if let Some(ref name) = args.app {
         // `run` copies an existing app; a keepalive task app silently does nothing,
@@ -177,21 +180,23 @@ struct SyncRunReply {
 /// Send a synchronous run (POST `/appmesh/apps/run` with `sync=1`) and wait for the
 /// exit. Sent raw because `run_app` hands back only the text, not the truncation
 /// headers.
-async fn sync_run(client: &AppMeshClient, app: &Application, lifecycle: i32) -> Result<SyncRunReply, AppMeshError> {
+async fn sync_run(client: &AppMeshClient, app: &Application, lifecycle: Option<i32>) -> Result<SyncRunReply, AppMeshError> {
+    let mut query = std::collections::HashMap::from([
+        ("sync".to_string(), "1".to_string()),
+        ("timeout".to_string(), "0".to_string()),
+    ]);
+    // An unset lifecycle stays out of the request, so the daemon removes the run
+    // after its default exit grace instead of arming a declared multi-day hold.
+    if let Some(lifecycle) = lifecycle {
+        query.insert("lifecycle".to_string(), lifecycle.to_string());
+    }
     let resp = client
         .raw_request(
             Method::POST,
             "/appmesh/apps/run",
             Some(&serde_json::to_vec(app)?),
             Some([("Content-Type".to_string(), "application/json".to_string())].into()),
-            Some(
-                [
-                    ("sync".to_string(), "1".to_string()),
-                    ("timeout".to_string(), "0".to_string()),
-                    ("lifecycle".to_string(), lifecycle.to_string()),
-                ]
-                .into(),
-            ),
+            Some(query),
             false,
         )
         .await?;
@@ -369,7 +374,10 @@ pub async fn exec(cli: &Cli, args: &ExecArgs) -> Result<i32> {
     let _ = client.delete_app(&app_name).await;
 
     let timeout = AppMeshClient::parse_duration(&args.timeout).map_err(|e| anyhow::anyhow!("{}", e))?;
-    let lifecycle = AppMeshClient::parse_duration(&args.lifetime).map_err(|e| anyhow::anyhow!("{}", e))?;
+    let lifecycle = match args.lifetime.as_deref() {
+        Some(value) => Some(AppMeshClient::parse_duration(value).map_err(|e| anyhow::anyhow!("{}", e))?),
+        None => None,
+    };
 
     signal::register_cleanup(client.clone(), app_name.clone());
 
@@ -396,7 +404,10 @@ pub async fn shell(cli: &Cli, args: &ShellArgs) -> Result<i32> {
     let _ = client.delete_app(&app_name).await;
 
     let timeout = AppMeshClient::parse_duration(&args.timeout).map_err(|e| anyhow::anyhow!("{}", e))?;
-    let lifecycle = AppMeshClient::parse_duration(&args.lifetime).map_err(|e| anyhow::anyhow!("{}", e))?;
+    let lifecycle = match args.lifetime.as_deref() {
+        Some(value) => Some(AppMeshClient::parse_duration(value).map_err(|e| anyhow::anyhow!("{}", e))?),
+        None => None,
+    };
 
     // The daemon resolves the immutable principal and its execution mapping.
     let url = crate::client::get_current_url(cli);
@@ -411,10 +422,18 @@ pub async fn shell(cli: &Cli, args: &ShellArgs) -> Result<i32> {
     // Execute initial command if provided
     if !args.command.is_empty() {
         let initial_cmd = join_command(&args.command);
-        return_code =
+        return_code = match
             execute_shell_command(&client, &app_name, &initial_cmd, args, timeout, lifecycle, cli.forward_to.is_some())
                 .await
-                .unwrap_or(1);
+        {
+            Ok(code) => code,
+            // The session stays interactive: report the failure like exec does and
+            // drop back to the prompt instead of silently swallowing the error.
+            Err(error) => {
+                eprintln!("{}", crate::extract_error_message(&error));
+                1
+            }
+        };
     }
 
     loop {
@@ -436,10 +455,16 @@ pub async fn shell(cli: &Cli, args: &ShellArgs) -> Result<i32> {
                     _ => {}
                 }
 
-                return_code =
+                return_code = match
                     execute_shell_command(&client, &app_name, cmd, args, timeout, lifecycle, cli.forward_to.is_some())
                         .await
-                        .unwrap_or(1);
+                {
+                    Ok(code) => code,
+                    Err(error) => {
+                        eprintln!("{}", crate::extract_error_message(&error));
+                        1
+                    }
+                };
             }
             Err(rustyline::error::ReadlineError::Interrupted) => continue,
             Err(rustyline::error::ReadlineError::Eof) => {
@@ -459,11 +484,15 @@ pub async fn shell(cli: &Cli, args: &ShellArgs) -> Result<i32> {
 }
 
 /// Run and wait for the exit, within `timeout` seconds.
-async fn wait_for_run(client: &AppMeshClientWSS, app: &Application, timeout: i32, lifecycle: i32) -> Result<(Option<AppRun>, Option<i32>), AppMeshError> {
-    // The daemon drops a `lifecycle` shorter than the runtime bound `timeout`, so the
-    // shorter of the two is the runtime bound sent; the wait keeps the caller's timeout.
+async fn wait_for_run(client: &AppMeshClientWSS, app: &Application, timeout: i32, lifecycle: Option<i32>) -> Result<(Option<AppRun>, Option<i32>), AppMeshError> {
+    // A declared lifecycle shorter than the runtime bound also ends the run, so the
+    // shorter of the two is the bound sent; the wait keeps the caller's timeout. An
+    // unset lifecycle is sent as 0, which the SDK keeps out of the run request so
+    // the daemon removes the run after its default exit grace.
+    let declared = lifecycle.filter(|seconds| *seconds > 0);
+    let runtime_bound = declared.map(|seconds| timeout.min(seconds)).unwrap_or(timeout);
     let result = client
-        .run_and_wait(app, timeout.min(lifecycle), lifecycle, appmesh::print_output_handler(), timeout)
+        .run_and_wait(app, runtime_bound, lifecycle.unwrap_or(0), appmesh::print_output_handler(), timeout)
         .await;
     // A run app removed before its exit is seen (its lifecycle end, or a delete by
     // another client) is reported as a timeout, as the synchronous run is.
@@ -479,7 +508,7 @@ async fn execute_shell_command(
     command: &str,
     args: &ShellArgs,
     timeout: i32,
-    lifecycle: i32,
+    lifecycle: Option<i32>,
     forwarded: bool,
 ) -> Result<i32> {
     let app = build_exec_app(app_name, command, args.session_login, &args.env, forwarded);
@@ -723,10 +752,10 @@ mod tests {
             .unwrap();
         let app = Application::builder("test").command("echo hi").build();
 
-        let err = sync_run(&client, &app, 0).await.err().unwrap();
+        let err = sync_run(&client, &app, Some(216000)).await.err().unwrap();
         assert!(matches!(err, AppMeshError::RequestFailed { status, ref message } if status.as_u16() == 500 && message == "daemon boom"));
 
-        let reply = sync_run(&client, &app, 0).await.unwrap();
+        let reply = sync_run(&client, &app, None).await.unwrap();
         assert_eq!(reply.exit_code, None);
         assert_eq!(reply.body, b"out");
         server.await.unwrap();

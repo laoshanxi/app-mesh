@@ -233,6 +233,10 @@ void SecretProtector::publishKeyFile(const std::string &path, const std::string 
 #if !defined(_WIN32)
 	if (!os::fileChmod(directory.string(), 0700))
 		throw std::runtime_error("failed to secure SecretProtector key directory");
+	// WorkDir.md mandates 0700 on auth/ itself, but only the daemon-owned default
+	// tree is tightened; an operator-provided key path keeps its directory mode.
+	if (path == secretsFilePath(MASTER_KEY_FILE_NAME) && !os::fileChmod(directory.parent_path().string(), 0700))
+		throw std::runtime_error("failed to secure SecretProtector key directory parent");
 #endif
 	const auto temporary = os::createTmpFile(path, encoded + "\n", 0600);
 	if (temporary.empty())

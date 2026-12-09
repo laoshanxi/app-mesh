@@ -17,35 +17,50 @@ class TestSubscribeConformance(TestCase):
     """SDKContract conformance scenarios (docs/source/interfaces/SDKContract.md) — no daemon needed."""
 
     class _FakeWaitClient:
-        """Stubs the REST half of wait_for_run; the event injected via
-        ``inject_event`` is fired from the backfill call, after subscribe has
-        registered the callback (mirrors an event arriving mid-wait)."""
+        """Stubs the REST half of wait_for_run; the events injected via
+        ``inject_events`` are fired from the backfill call, after subscribe has
+        registered the callback (mirrors events arriving mid-wait). The
+        ``probe_exit_code`` is what the pinned-output probe (unattributable EXIT
+        path) observes."""
 
         from appmesh.transport_mixin import TransportClientMixin
 
         wait_for_run = TransportClientMixin.wait_for_run
+        _run_base_candidate = staticmethod(TransportClientMixin._run_base_candidate)
+        _run_event_base = TransportClientMixin._run_event_base
 
-        def __init__(self, inject_event=None):
-            self.inject_event = inject_event
+        def __init__(self, inject_events=None, probe_exit_code=None):
+            self.inject_events = inject_events or []
+            self.probe_exit_code = probe_exit_code
             self.callback = None
             self.unsubscribed = False
+            self.unsubscribe_calls = 0
             self.deleted = False
 
         def subscribe(self, app_name, events=None, callback=None):
             from appmesh.subscribe import SubscriptionResult
 
             self.callback = callback
-            return SubscriptionResult(subscription_id="sub-1", app_name=app_name, events=events or [])
+            return SubscriptionResult(subscription_id="sub-" + app_name, app_name=app_name, events=events or [])
+
+        def get_app(self, app_name):
+            return {"name": app_name}
 
         def get_app_output(self, app_name, stdout_position=0, stdout_index=0, process_uuid="", timeout=0, **kwargs):
             from appmesh.app_output import AppOutput
 
-            if self.callback and self.inject_event is not None:
-                self.callback(self.inject_event)
-            return AppOutput(status_code=200, output="", output_position=None, exit_code=None)
+            # Fire the injected events once (the backfill call); later calls are
+            # probes and must not re-trigger events, mirroring the daemon's output
+            # endpoint.
+            if self.callback and self.inject_events and not getattr(self, "_fired", False):
+                self._fired = True
+                for event in self.inject_events:
+                    self.callback(event)
+            return AppOutput(status_code=200, output="", output_position=None, exit_code=self.probe_exit_code)
 
         def unsubscribe(self, subscription_id):
             self.unsubscribed = True
+            self.unsubscribe_calls += 1
 
         def delete_app(self, app_name):
             self.deleted = True
@@ -56,16 +71,50 @@ class TestSubscribeConformance(TestCase):
 
         return SimpleNamespace(app_name="waitapp", process_uuid="proc-1")
 
+    @staticmethod
+    def _bound_start_then_exit(exit_code):
+        """START (binds pid 4321 to proc-1) followed by the process EXIT carrying that pid."""
+        from appmesh.subscribe import AppEvent
+
+        return [
+            AppEvent(subscription_id="sub-1", event_type="START", data={"pid": 4321, "process_uuid": "proc-1"}),
+            AppEvent(subscription_id="sub-1", event_type="EXIT", data={"exit_code": exit_code, "pid": 4321}),
+        ]
+
     def test_s6_negative_exit_code(self):
         """Conformance: S6 — a negative exit code (signal kill, e.g. -2 = SIGINT) is
         returned as the exit code, never conflated with an error sentinel."""
-        from appmesh.subscribe import AppEvent
-
-        client = self._FakeWaitClient(inject_event=AppEvent(subscription_id="sub-1", event_type="EXIT",
-            data={"exit_code": -2}))
+        client = self._FakeWaitClient(inject_events=self._bound_start_then_exit(-2))
         code = client.wait_for_run(self._fake_run(), timeout=5)
         self.assertEqual(-2, code)
         self.assertTrue(client.deleted, "run app must be deleted after a real observed exit")
+
+    def test_exit_topic_association_sibling_exit_does_not_wake(self):
+        """Topic/association contract: an EXIT on the shared base topic whose pid does
+        not match our binding (a sibling's exit) must NOT wake the wait — the
+        pinned-output probe finds our process still running and the wait keeps going."""
+        from appmesh.subscribe import AppEvent
+
+        client = self._FakeWaitClient(inject_events=[
+            AppEvent(subscription_id="sub-1", event_type="START", data={"pid": 9999, "process_uuid": "sibling-1"}),
+            AppEvent(subscription_id="sub-1", event_type="EXIT", data={"exit_code": 7, "pid": 9999}),
+        ])
+        code = client.wait_for_run(self._fake_run(), timeout=2)
+        self.assertIsNone(code, "a sibling's EXIT must not complete the wait")
+        self.assertFalse(client.deleted, "no exit observed — run app must not be deleted")
+
+    def test_exit_topic_association_unattributed_exit_settled_by_probe(self):
+        """Topic/association contract: an unattributable EXIT (subscribe landed after
+        START, so no pid binding) is settled by the process-uuid-pinned output probe."""
+        from appmesh.subscribe import AppEvent
+
+        client = self._FakeWaitClient(
+            inject_events=[AppEvent(subscription_id="sub-1", event_type="EXIT", data={"exit_code": 3, "pid": 5555})],
+            probe_exit_code=3)
+
+        code = client.wait_for_run(self._fake_run(), timeout=5)
+        self.assertEqual(3, code, "the pinned-output probe must settle our own exit")
+        self.assertTrue(client.deleted, "run app must be deleted after the probe-confirmed exit")
 
     def test_s2_disconnect_unblocks_wait(self):
         """Conformance: S2 — transport disconnect mid-wait_for_run raises
@@ -74,7 +123,7 @@ class TestSubscribeConformance(TestCase):
         from appmesh.exceptions import AppMeshConnectionError
         from appmesh.subscribe import EVENT_TYPE_DISCONNECTED, AppEvent
 
-        client = self._FakeWaitClient(inject_event=AppEvent(subscription_id="sub-1", event_type=EVENT_TYPE_DISCONNECTED))
+        client = self._FakeWaitClient(inject_events=[AppEvent(subscription_id="sub-1", event_type=EVENT_TYPE_DISCONNECTED)])
         with self.assertRaises(AppMeshConnectionError):
             client.wait_for_run(self._fake_run(), timeout=30)
         self.assertFalse(client.unsubscribed, "must not send unsubscribe on a dead transport")

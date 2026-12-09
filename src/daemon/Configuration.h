@@ -176,6 +176,11 @@ public:
 	/// permission check on the base governs the cascade. Returns the removal
 	/// count, or -1 when instances kept re-registering past the resweep bound.
 	int removeRunInstances(const std::string &baseName);
+	/// Removes runtime/stdout files of applications that are no longer registered
+	/// (run instances whose exit-grace window spanned a daemon restart). Call once
+	/// per boot after every application object is restored (recovered definitions
+	/// and the agent app alike), so their files count as owned.
+	void sweepOrphanStdoutFiles();
 	/// Disables an application; false on a stale disable. Status flip and save
 	/// under the mutation lock, termination outside it.
 	bool disableApp(const std::string &appName, const Application *expected = nullptr);

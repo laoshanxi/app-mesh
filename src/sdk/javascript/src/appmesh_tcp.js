@@ -1246,7 +1246,58 @@ class AppMeshClientTCP extends AppMeshClient {
   }
 
   /**
+   * Strip the engine-generated `_<index>` suffix from a run instance name.
+   *
+   * `Configuration::generateRunAppName` appends `_<index>` to the base name; a
+   * base name may itself end in `_<digits>`, so only the last group goes.
+   * @param {string} instanceName - Run instance name (`<base>_<N>`)
+   * @returns {string|null} The candidate base name, or null when there is no
+   *   trailing `_<digits>` group.
+   */
+  _runBaseCandidate (instanceName) {
+    const idx = instanceName.lastIndexOf('_')
+    if (idx <= 0) return null
+    const suffix = instanceName.slice(idx + 1)
+    return /^\d+$/.test(suffix) ? instanceName.slice(0, idx) : null
+  }
+
+  /**
+   * Resolve the topic PROCESS_START/PROCESS_EXIT are published under for this run.
+   *
+   * A run of an existing registration publishes its process events under the base
+   * application's name; an ad-hoc run keeps the instance name. The daemon is asked
+   * instead of trusting the name shape: null when the candidate has no live
+   * registration behind it (or equals the instance name).
+   * @param {string} candidate - Candidate base name
+   * @param {string} instanceName - Run instance name
+   * @returns {Promise<string|null>} The base topic name, or null
+   */
+  async _runEventBase (candidate, instanceName) {
+    if (!candidate || candidate === instanceName) return null
+    try {
+      await this.getApp(candidate)
+      return candidate
+    } catch (_) {
+      return null
+    }
+  }
+
+  /**
    * Wait for an async run to finish over TCP, streaming incremental output.
+   *
+   * Topic contract (docs/source/engine/AppManagement.md, "Lifecycle events"):
+   * PROCESS_START/PROCESS_EXIT of an on-demand run instance are published under
+   * its base application's name, while STDOUT and REMOVED keep the `<base>_N`
+   * instance name. The wait therefore subscribes the instance name plus — when
+   * the run targets a registered application — the base name for START/EXIT.
+   *
+   * EXIT association: the EXIT payload carries `pid` but no process identity, and
+   * the base topic is shared by concurrent sibling runs. START events carry `pid`
+   * + `process_uuid` — the wait binds its own pid from the START matching the
+   * run's procUid and accepts only an EXIT whose pid matches. An unattributable
+   * EXIT never wakes the wait directly: it triggers a getAppOutput probe pinned
+   * to the run's procUid, which reports exitCode only once THIS run finished.
+   *
    * @param {AppRun} run - AppRun object
    * @param {Function} [stdoutHandler] - Stdout handler callback(data, position)
    * @param {number} [timeout=0] - Max wait time in seconds (0 = unlimited)
@@ -1255,7 +1306,7 @@ class AppMeshClientTCP extends AppMeshClient {
    * @throws {TransportDisconnectedError} If the transport disconnected while waiting, or the daemon delivered
    * an unparseable exit code.
    */
-  async waitForRun(run, stdoutHandler, timeout = 0) {
+  async waitForRun (run, stdoutHandler, timeout = 0) {
     if (!run || !run.appName) return null
 
     let exitCode = null
@@ -1263,6 +1314,7 @@ class AppMeshClientTCP extends AppMeshClient {
     let disconnected = false // transport died — skip unsubscribe cleanup (SDKContract cleanup policy)
     let deliveredUntil = 0 // next-byte offset already delivered
     let done = false
+    let boundPid = null // our process pid, bound by a matching START event
     let resolveWait
 
     const waitPromise = new Promise(resolve => { resolveWait = resolve })
@@ -1284,20 +1336,48 @@ class AppMeshClientTCP extends AppMeshClient {
       }
     }
 
+    // Settle an unattributable EXIT against our process-pinned output. Fire-and-
+    // forget so the demuxer keeps dispatching; the pinned procUid makes the answer
+    // ours-only (first-writer-wins via done).
+    const probeOutput = () => {
+      this.getAppOutput(run.appName, 0, 0, 0, run.procUid, 0).then(appOut => {
+        if (appOut.output) deliver(appOut.output, 0)
+        if (appOut.exitCode !== null && exitCode === null) {
+          exitCode = appOut.exitCode
+          done = true
+          resolveWait()
+        }
+      }).catch(_ => { /* probe is best-effort */ })
+    }
+
     const onEvent = (event) => {
       if (event.event_type === 'STDOUT') {
         const pos = parseInt(event.data?.position ?? 0, 10) || 0
         deliver(event.data?.output ?? '', pos)
-      } else if (event.event_type === 'EXIT') {
-        const parsed = parseInt(event.data?.exit_code, 10)
-        if (isNaN(parsed)) {
-          failure = new TransportDisconnectedError(
-            `EXIT event for '${run.appName}' carried an unparseable exit_code: ${event.data?.exit_code}`)
-        } else {
-          exitCode = parsed
+      } else if (event.event_type === 'START') {
+        // START payload: pid + process_uuid — bind our pid for EXIT attribution.
+        if (run.procUid && event.data?.process_uuid === run.procUid) {
+          const pid = parseInt(event.data?.pid, 10)
+          if (!isNaN(pid) && pid > 0) boundPid = pid
         }
-        done = true
-        resolveWait()
+      } else if (event.event_type === 'EXIT') {
+        const eventPid = parseInt(event.data?.pid, 10)
+        if (!isNaN(eventPid) && boundPid !== null && eventPid === boundPid) {
+          const parsed = parseInt(event.data?.exit_code, 10)
+          if (isNaN(parsed)) {
+            failure = new TransportDisconnectedError(
+              `EXIT event for '${run.appName}' carried an unparseable exit_code: ${event.data?.exit_code}`)
+          } else {
+            exitCode = parsed
+          }
+          done = true
+          resolveWait()
+        } else {
+          // Not attributable to this instance (no pid binding yet, or a sibling's
+          // EXIT on the shared base topic): never wake on it directly — confirm
+          // against our pinned output first.
+          probeOutput()
+        }
       } else if (event.event_type === 'REMOVED') {
         if (exitCode === null && failure === null) {
           failure = new AppRemovedError(`app '${run.appName}' was removed before its exit was observed`)
@@ -1314,7 +1394,21 @@ class AppMeshClientTCP extends AppMeshClient {
       }
     }
 
-    const sub = await this.subscribe(run.appName, ['STDOUT', 'EXIT', 'REMOVED'], onEvent)
+    // Instance-name surface; the base-name surface is added below when the run
+    // targets a registered application (best-effort: a failed base subscription is
+    // logged, and a vanished base cascades a REMOVED under the instance name, so
+    // the wait cannot hang silently).
+    const sub = await this.subscribe(run.appName, ['STDOUT', 'START', 'EXIT', 'REMOVED'], onEvent)
+    let baseSubscriptionId = null
+    try {
+      const baseTopic = await this._runEventBase(this._runBaseCandidate(run.appName), run.appName)
+      if (baseTopic) {
+        const baseSub = await this.subscribe(baseTopic, ['START', 'EXIT'], onEvent)
+        baseSubscriptionId = baseSub.subscription_id
+      }
+    } catch (err) {
+      console.warn(`base event subscription for run '${run.appName}' failed: ${err?.message || err}`)
+    }
 
     try {
       // Backfill output emitted before subscribe took effect
@@ -1356,6 +1450,11 @@ class AppMeshClientTCP extends AppMeshClient {
             await this.unsubscribe(sub.subscription_id)
           }
         } catch (_) { /* ignore */ }
+        if (baseSubscriptionId) {
+          try {
+            await this.unsubscribe(baseSubscriptionId)
+          } catch (_) { /* ignore */ }
+        }
       }
 
       // Best-effort delete on a real exit; on REMOVED/disconnect the app is already gone.

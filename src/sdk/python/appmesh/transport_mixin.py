@@ -400,13 +400,55 @@ class TransportClientMixin:
         self._demuxer = MessageDemuxer(transport)
         self._demuxer.start()
 
+    @staticmethod
+    def _run_base_candidate(instance_name: str) -> Optional[str]:
+        """Strip the engine-generated ``_<index>`` suffix from a run instance name.
+
+        ``Configuration::generateRunAppName`` appends ``_<index>`` to the base name;
+        a base name may itself end in ``_<digits>``, so only the last group goes.
+        """
+        idx = instance_name.rfind("_")
+        if idx <= 0:
+            return None
+        suffix = instance_name[idx + 1:]
+        return instance_name[:idx] if suffix.isdigit() else None
+
+    def _run_event_base(self, candidate: str, instance_name: str) -> Optional[str]:
+        """Resolve the topic ``PROCESS_START``/``PROCESS_EXIT`` are published under.
+
+        A run of an existing registration publishes its process events under the base
+        application's name; an ad-hoc run keeps the instance name. The daemon is
+        asked instead of trusting the name shape: ``None`` when the candidate has no
+        live registration behind it (or equals the instance name).
+        """
+        if not candidate or candidate == instance_name:
+            return None
+        try:
+            self.get_app(candidate)
+            return candidate
+        except Exception:
+            return None
+
     def wait_for_run(self, run, stdout_handler: Optional[OutputHandler] = None, timeout: int = 0) -> Optional[int]:
         """Override: use subscribe-based streaming on TCP/WSS instead of polling.
 
-        Subscribes to ``STDOUT`` + ``EXIT`` + ``REMOVED``, then does a
-        one-shot ``get_app_output`` to backfill bytes emitted before the subscribe
-        took effect. Stdout events whose ``position`` is already covered by an
-        earlier delivery are deduped (partial overlap → prefix trimmed).
+        Subscribes the run instance name for ``STDOUT``/``REMOVED`` (plus
+        ``START``/``EXIT``, which an ad-hoc run publishes there) and — when the run
+        targets a registered application — the base application's name for
+        ``START``/``EXIT``: per docs/source/engine/AppManagement.md ("Lifecycle
+        events"), the process events of an on-demand run instance are published
+        under its base application's name while stdout keeps the instance name.
+
+        EXIT association: the payload carries ``pid`` but no process identity, and
+        the base topic is shared by concurrent sibling runs. ``START`` events carry
+        ``pid`` + ``process_uuid`` — the wait binds its own pid from the START that
+        matches the run's ``process_uuid`` and accepts only an EXIT whose ``pid``
+        matches. An unattributable EXIT (a sibling's, or ours when the subscribe
+        landed after START) never wakes the wait directly: it triggers a
+        ``get_app_output`` probe pinned to the run's ``process_uuid``, which reports
+        ``exit_code`` only once THIS run's process finished. A one-shot backfill of
+        the same endpoint covers bytes (and an exit) emitted before the subscribe
+        took effect.
 
         Returns:
             Exit code if the process finished, or ``None`` when ``timeout`` elapsed first.
@@ -430,6 +472,7 @@ class TransportClientMixin:
         delivered_until = 0  # next-byte offset already passed to stdout_handler
         done = threading.Event()
         lock = threading.Lock()
+        bound_pid: Optional[int] = None  # our process pid, bound by a matching START event
 
         def deliver(chunk, pos: int) -> None:
             nonlocal delivered_until
@@ -451,21 +494,63 @@ class TransportClientMixin:
                 except Exception:
                     pass
 
+        def probe_output() -> None:
+            """Settle an unattributable EXIT against our process-pinned output.
+
+            Runs on a worker thread (one per suspicious EXIT) so the demuxer keeps
+            dispatching; the pinned ``process_uuid`` makes the answer ours-only.
+            """
+            nonlocal exit_code
+            try:
+                probe = self.get_app_output(
+                    app_name=run.app_name,
+                    stdout_position=0,
+                    stdout_index=0,
+                    process_uuid=run.process_uuid,
+                    timeout=0,
+                )
+                if probe.output:
+                    deliver(probe.output, 0)
+                if probe.exit_code is not None and exit_code is None:
+                    exit_code = probe.exit_code
+                    done.set()
+            except Exception as exc:
+                logger.warning("pinned output probe failed for %s: %s", run.app_name, exc)
+
         def on_event(event: AppEvent) -> None:
-            nonlocal exit_code, failure, disconnected
+            nonlocal exit_code, failure, disconnected, bound_pid
             if event.event_type == "STDOUT":
                 try:
                     pos = int(event.data.get("position", 0))
                 except (TypeError, ValueError):
                     pos = 0
                 deliver(event.data.get("output", ""), pos)
+            elif event.event_type == "START":
+                # START payload: pid + process_uuid — bind our pid for EXIT attribution.
+                if run.process_uuid and event.data.get("process_uuid") == run.process_uuid:
+                    try:
+                        pid = int(event.data.get("pid", 0))
+                    except (TypeError, ValueError):
+                        pid = 0
+                    if pid > 0:
+                        bound_pid = pid
             elif event.event_type == "EXIT":
                 try:
-                    exit_code = int(event.data.get("exit_code"))
+                    event_pid = int(event.data.get("pid"))
                 except (TypeError, ValueError):
-                    failure = AppMeshConnectionError(f"EXIT event for '{run.app_name}' carried an unparseable exit_code: "
-                        f"{event.data.get('exit_code')!r}")
-                done.set()
+                    event_pid = None
+                if event_pid is not None and bound_pid is not None and event_pid == bound_pid:
+                    try:
+                        exit_code = int(event.data.get("exit_code"))
+                    except (TypeError, ValueError):
+                        failure = AppMeshConnectionError(f"EXIT event for '{run.app_name}' carried an unparseable exit_code: "
+                            f"{event.data.get('exit_code')!r}")
+                    done.set()
+                else:
+                    # Not attributable to this instance (no pid binding yet, or a
+                    # sibling's EXIT on the shared base topic): never wake on it
+                    # directly — confirm against our pinned output first.
+                    threading.Thread(target=probe_output, daemon=True).start()
             elif event.event_type == "REMOVED":
                 if exit_code is None and failure is None:
                     failure = AppMeshAppRemovedError(f"app '{run.app_name}' was removed before its exit was observed")
@@ -476,7 +561,20 @@ class TransportClientMixin:
                     failure = AppMeshConnectionError(f"transport disconnected while waiting for '{run.app_name}' to exit")
                 done.set()
 
-        sub = self.subscribe(run.app_name, ["STDOUT", "EXIT", "REMOVED"], callback=on_event)
+        # Instance-name surface; the base-name surface is added below when the run
+        # targets a registered application (best-effort: a failed base subscription
+        # is logged, and a vanished base cascades a REMOVED under the instance name,
+        # so the wait cannot hang silently).
+        sub = self.subscribe(run.app_name, ["STDOUT", "START", "EXIT", "REMOVED"], callback=on_event)
+        base_subscription_id = None
+        candidate = self._run_base_candidate(run.app_name)
+        base_topic = self._run_event_base(candidate, run.app_name) if candidate else None
+        if base_topic:
+            try:
+                base_sub = self.subscribe(base_topic, ["START", "EXIT"], callback=on_event)
+                base_subscription_id = base_sub.subscription_id
+            except Exception as exc:
+                logger.warning("base event subscription for '%s' failed: %s", base_topic, exc)
 
         try:
             # Backfill bytes emitted before subscribe took effect; also catches
@@ -507,6 +605,11 @@ class TransportClientMixin:
                         self.unsubscribe(sub.subscription_id)
                 except Exception:
                     pass
+                if base_subscription_id:
+                    try:
+                        self.unsubscribe(base_subscription_id)
+                    except Exception:
+                        pass
                 # Best-effort delete on a real exit. On REMOVED/disconnect failures the
                 # daemon already lost track or the app is gone — don't try to delete.
                 if exit_code is not None and failure is None:

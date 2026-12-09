@@ -281,6 +281,12 @@ export default {
       }
     },
   },
+  watch: {
+    // the agent list is per node: a forwarded-target switch must re-query, not wait for Refresh
+    forwarding() {
+      this.fetchData();
+    },
+  },
   mounted() {
     this.fetchData();
   },

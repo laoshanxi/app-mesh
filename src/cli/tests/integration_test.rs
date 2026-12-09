@@ -243,7 +243,8 @@ fn test_help_run_all_flags() {
     ] {
         assert!(s.contains(f), "run missing {}", f);
     }
-    assert!(s.contains("216000")); // default lifetime
+    // No CLI-pinned lifetime default: unset -T leaves run removal to daemon governance.
+    assert!(!s.contains("216000"));
 }
 
 #[test]
@@ -252,7 +253,8 @@ fn test_help_exec_all_flags() {
     for f in ["--shell", "--session-login", "--lifetime", "--timeout", "--retry", "--env"] {
         assert!(s.contains(f), "exec missing {}", f);
     }
-    assert!(s.contains("216000")); // default lifetime
+    // No CLI-pinned lifetime default: unset -T leaves run removal to daemon governance.
+    assert!(!s.contains("216000"));
 }
 
 #[test]
@@ -443,17 +445,18 @@ fn test_help_always_exits_zero() {
 
 #[test]
 fn test_default_run_lifetime() {
-    assert!(stdout_of(&["run", "--help"]).contains("216000"));
+    // The lifecycle is only sent when -T is passed explicitly; no CLI default.
+    assert!(!stdout_of(&["run", "--help"]).contains("216000"));
 }
 
 #[test]
 fn test_default_exec_lifetime() {
-    assert!(stdout_of(&["exec", "--help"]).contains("216000"));
+    assert!(!stdout_of(&["exec", "--help"]).contains("216000"));
 }
 
 #[test]
 fn test_default_shell_lifetime() {
-    assert!(stdout_of(&["shell", "--help"]).contains("216000"));
+    assert!(!stdout_of(&["shell", "--help"]).contains("216000"));
 }
 
 // ═══════════════════════════════════════════════════════════════════════════

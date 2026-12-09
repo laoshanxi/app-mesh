@@ -437,9 +437,10 @@ pub struct RunArgs {
     #[arg(short = 'G', long = "session-login")]
     pub session_login: bool,
 
-    /// Max lifecycle (seconds or ISO 8601)
-    #[arg(short = 'T', long = "lifetime", default_value = "216000")]
-    pub lifetime: String,
+    /// Max lifecycle in seconds (or ISO 8601) keeping the finished run readable;
+    /// unset lets the daemon remove the run after its default exit grace
+    #[arg(short = 'T', long = "lifetime")]
+    pub lifetime: Option<String>,
 
     /// Max wait time (seconds or ISO 8601; >0: poll, <0: wait until exit and print the whole output)
     #[arg(short = 't', long = "timeout", default_value = "172800", allow_hyphen_values = true)]
@@ -469,9 +470,10 @@ pub struct ExecArgs {
     #[arg(short = 'G', long = "session-login")]
     pub session_login: bool,
 
-    /// Max lifecycle (seconds or ISO 8601)
-    #[arg(short = 'T', long = "lifetime", default_value = "216000")]
-    pub lifetime: String,
+    /// Max lifecycle in seconds (or ISO 8601) keeping the finished run readable;
+    /// unset lets the daemon remove the run after its default exit grace
+    #[arg(short = 'T', long = "lifetime")]
+    pub lifetime: Option<String>,
 
     /// Max wait time (seconds or ISO 8601)
     #[arg(short = 't', long = "timeout", default_value = "172800", allow_hyphen_values = true)]
@@ -496,9 +498,10 @@ pub struct ShellArgs {
     #[arg(short = 'G', long = "session-login")]
     pub session_login: bool,
 
-    /// Max lifecycle (seconds or ISO 8601)
-    #[arg(short = 'T', long = "lifetime", default_value = "216000")]
-    pub lifetime: String,
+    /// Max lifecycle in seconds (or ISO 8601) keeping the finished run readable;
+    /// unset lets the daemon remove the run after its default exit grace
+    #[arg(short = 'T', long = "lifetime")]
+    pub lifetime: Option<String>,
 
     /// Max wait time (seconds or ISO 8601)
     #[arg(short = 't', long = "timeout", default_value = "172800")]
