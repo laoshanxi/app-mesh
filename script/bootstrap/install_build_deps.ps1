@@ -473,6 +473,31 @@ function Remove-TempFiles {
     Write-Host "Temporary files cleaned up successfully" -ForegroundColor Green
 }
 
+function Install-DownloadCaches {
+    # Download-only warm-up: fill the Go module cache and the cargo registry
+    # without compiling anything.
+    Push-Location "$SRC_DIR\src\apps\workflow"
+    go mod download
+    Pop-Location
+    foreach ($d in "src\cli", "src\apps\identity\passhash", "src\sdk\rust") {
+        Push-Location "$SRC_DIR\$d"
+        cargo fetch
+        Pop-Location
+    }
+}
+
+function Remove-ToolchainCaches {
+    Write-Host "Cleaning Go and Rust caches..." -ForegroundColor Cyan
+    # The script runs as Administrator while later builds run as a normal
+    # user, so its admin-owned caches help no one and only waste disk.
+    # Keep the download caches for offline builds; only the compiled Go
+    # build cache is wiped.
+    if (Get-Command go -ErrorAction SilentlyContinue) {
+        go clean -cache -fuzzcache
+    }
+    Write-Host "Go and Rust caches cleaned up successfully" -ForegroundColor Green
+}
+
 function Show-Summary {
     Write-Host ""
     Write-Host "=== Build Environment Setup Complete ===" -ForegroundColor Green
@@ -511,8 +536,10 @@ try {
     Install-Dex
 
     Install-Rust
+    Install-DownloadCaches
     Install-NsisPlugin
     Set-EnvironmentVariables
+    Remove-ToolchainCaches
     # Remove-TempFiles
     Show-Summary
 }

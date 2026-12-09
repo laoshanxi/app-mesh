@@ -247,3 +247,48 @@ TEST_CASE("A non-boolean Sandbox.Enable is rejected and changes nothing", "[secu
 	boot["Sandbox"]["Enable"] = 1;
 	REQUIRE_THROWS_AS(Configuration::FromJson(boot), std::invalid_argument);
 }
+
+TEST_CASE("overrideConfigWithEnv ignores HOME, WORK, CA, and CLI namespaces", "[security][config]")
+{
+	struct EnvRestore
+	{
+		std::string name;
+		bool hadPrev = false;
+		std::string prev;
+		explicit EnvRestore(const char *n) : name(n)
+		{
+			if (const char *v = std::getenv(n))
+			{
+				hadPrev = true;
+				prev = v;
+			}
+		}
+		~EnvRestore()
+		{
+			if (hadPrev)
+				::setenv(name.c_str(), prev.c_str(), 1);
+			else
+				::unsetenv(name.c_str());
+		}
+	};
+	EnvRestore gHome("APPMESH_HOME");
+	EnvRestore gWork("APPMESH_WORK_DIR");
+	EnvRestore gCa("APPMESH_CA");
+	EnvRestore gCli("APPMESH_CLI_HOME");
+	::setenv("APPMESH_HOME", "/opt/appmesh", 1);
+	::setenv("APPMESH_WORK_DIR", "/var/lib/appmesh", 1);
+	::setenv("APPMESH_CA", "/var/lib/appmesh/ssl/ca.pem", 1);
+	::setenv("APPMESH_CLI_HOME", "/tmp/appmesh-cli", 1);
+
+	Json::Value root(Json::objectValue);
+	root["BaseConfig"] = Json::Value(Json::objectValue);
+	root["REST"] = Json::Value(Json::objectValue);
+
+	// The return value depends on unrelated ambient APPMESH_* variables, so
+	// assert only that the four path namespaces never become config sections.
+	Configuration::overrideConfigWithEnv(root);
+	REQUIRE_FALSE(root.isMember("HOME"));
+	REQUIRE_FALSE(root.isMember("WORK"));
+	REQUIRE_FALSE(root.isMember("CA"));
+	REQUIRE_FALSE(root.isMember("CLI"));
+}

@@ -241,6 +241,8 @@ void OidcTokenVerifier::loadConfig()
 			throw std::invalid_argument("OIDC allowed_algorithms contains an unsupported algorithm");
 	}
 	m_config.scopes.insert("audience:server:client_id:" + m_config.resourceAudience);
+	if (!m_config.dexCaPath.empty())
+		m_config.dexCaPath = Utility::resolveReadablePath(m_config.dexCaPath);
 	m_dexSslConfig.m_verify_server = m_config.dexTlsVerify;
 	m_dexSslConfig.m_ca_location = m_config.dexCaPath;
 	if (!m_dexSslConfig.m_ca_location.empty() && !Utility::isFileExist(m_dexSslConfig.m_ca_location) &&

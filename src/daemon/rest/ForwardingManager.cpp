@@ -539,18 +539,15 @@ std::shared_ptr<ForwardingConnection> ForwardingManager::getOrCreateConnection(c
 	options.port = port;
 	// One transport mode cluster-wide: a plaintext node forwards plaintext.
 	options.useTLS = forwardConfig->getSslEnabled();
-	options.ca = verifyServer
-					 ? ClientSSLConfig::resolveAbsolutePath(Utility::getHomeDir(), Configuration::instance()->getSSLCaPath())
-					 : std::string();
+	options.ca = verifyServer ? Utility::resolveReadablePath(forwardConfig->getSSLCaPath()) : std::string();
 	options.verifyPeer = verifyServer;
 	options.bearer = bearer;
 	// A peer that requires client certificates cannot be reached without them.
 	const auto clientCert = forwardConfig->getSSLClientCertificateFile();
 	if (!clientCert.empty())
 	{
-		options.clientCert = ClientSSLConfig::resolveAbsolutePath(Utility::getHomeDir(), clientCert);
-		options.clientKey =
-			ClientSSLConfig::resolveAbsolutePath(Utility::getHomeDir(), forwardConfig->getSSLClientCertificateKeyFile());
+		options.clientCert = Utility::resolveReadablePath(clientCert);
+		options.clientKey = Utility::resolveReadablePath(forwardConfig->getSSLClientCertificateKeyFile());
 	}
 	options.timeoutSeconds = FORWARD_CONNECT_TIMEOUT_SECONDS;
 	if (bearer.empty() && pinsPrincipal)

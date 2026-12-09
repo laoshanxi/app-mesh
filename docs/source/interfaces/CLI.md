@@ -96,14 +96,23 @@ For scripts and CI, set the `APPMESH_BEARER_TOKEN` environment variable. The CLI
 
 ### State directory
 
-By default the CLI keeps its configuration in the operating system configuration directory and its OAuth sessions in the operating system data directory. A non-empty `APPMESH_HOME` replaces both as the state root:
+By default the CLI keeps its configuration in the operating system configuration directory and its OAuth sessions in the operating system data directory. A non-empty `APPMESH_CLI_HOME` replaces both as the CLI state root:
 
-- Configuration file: `$APPMESH_HOME/AppMesh/.appmesh.config`
-- OAuth sessions: `$APPMESH_HOME/AppMesh/oauth`
+- Configuration file: `$APPMESH_CLI_HOME/AppMesh/.appmesh.config`
+- OAuth sessions: `$APPMESH_CLI_HOME/AppMesh/oauth`
 
 On Linux the application directory is `appmesh` in lower case.
 
-The override isolates operators that share one operating system account. Sessions in the operating system directories are not visible under an override, so run `appm logon` once for each state root. The state root must be writable by your user. Do not point `APPMESH_HOME` at a root-owned installation tree such as `/opt/appmesh`: a non-root operator cannot create the state directories there, and the command fails.
+The override isolates operators that share one operating system account. Sessions in the operating system directories are not visible under an override, so run `appm logon` once for each state root. The state root must be writable by your user.
+
+### Targeting a local installation
+
+When you connect to a local Engine in a custom directory or multi-instance setup, select the target directories with these options:
+
+- `--home <PATH>` or `APPMESH_HOME` selects the local `InstallDir`.
+- `APPMESH_WORK_DIR` selects the local `WorkDir` (default `<InstallDir>/work`).
+
+`appm` reads `config.yaml` and the default CA certificate from the selected `WorkDir` and `InstallDir`. `APPMESH_CLI_HOME` changes only CLI user state and never changes the target Engine directories.
 
 ## Commands
 
@@ -140,6 +149,7 @@ Commands:
 Options:
   -H, --host-url <HOST_URL>      Server host URL (default: last used, or wss://127.0.0.1:6063; ws:// when the local daemon runs plaintext)
   -F, --forward-to <FORWARD_TO>  Forward request to target host
+      --home <PATH>              Local App Mesh installation directory (env: APPMESH_HOME)
       --ca-cert <PATH>           CA bundle (PEM) trusted for the Engine's TLS certificate; applies to any endpoint, including an explicit remote -H, and is remembered at logon
       --no-verify                Skip Engine TLS certificate verification (insecure; remembered at logon)
       --api-key <KEY_ID>         API key id for HMAC request signing (env: APPMESH_API_KEY); requires --api-secret

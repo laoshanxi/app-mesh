@@ -11,9 +11,11 @@
 #include <iterator>
 #include <list>
 #include <locale>
+#include <mutex>
 #include <random>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <vector>
 #if !defined(_WIN32)
 #include <iconv.h>
@@ -103,15 +105,224 @@ const std::string &Utility::getBinDir()
 	return selfBinDir;
 }
 
+namespace
+{
+	struct PathState
+	{
+		std::mutex mutex;
+		std::string homeDir;
+		std::string workDir;
+		bool initialized = false;
+	};
+
+	// Immortal singleton: avoids static destruction order crashes when global test/process destructors call initPaths().
+	PathState &pathState()
+	{
+		static auto *state = new PathState();
+		return *state;
+	}
+
+	std::string normalizePath(const fs::path &p)
+	{
+		if (p.empty())
+			return "";
+		std::error_code ec;
+		fs::path normalized = fs::weakly_canonical(p, ec);
+		if (ec)
+		{
+			ec.clear();
+			normalized = fs::absolute(p, ec);
+			if (ec)
+				normalized = p;
+			normalized = normalized.lexically_normal();
+		}
+		std::string result = normalized.string();
+		const size_t minLen = std::max<size_t>(1, normalized.root_path().string().size());
+		while (result.size() > minLen && (result.back() == '/' || result.back() == '\\'))
+			result.pop_back();
+		return result;
+	}
+
+	void initPathsLocked(PathState &state, const std::string &homeOverride, const std::string &workDirOverride,
+						 const std::string &configPeekPath = "")
+	{
+		const fs::path exeHome = fs::path(Utility::getBinDir()).parent_path();
+		fs::path homePath;
+		if (!homeOverride.empty())
+		{
+			homePath = homeOverride;
+		}
+		else
+		{
+			std::error_code ec;
+			const fs::path canonicalExeHome = fs::canonical(exeHome, ec);
+			if (!ec && (Utility::isDirExist((canonicalExeHome / APPMESH_WORK_CONFIG_DIR).string()) ||
+						Utility::isDirExist((canonicalExeHome / "script").string())))
+			{
+				homePath = canonicalExeHome;
+			}
+			else if (const auto envHome = Utility::getenvTrimmed("APPMESH_HOME"); !envHome.empty())
+			{
+				homePath = envHome;
+			}
+			else
+			{
+				homePath = exeHome;
+			}
+		}
+		state.homeDir = normalizePath(homePath);
+
+		std::string workCandidate;
+		if (!workDirOverride.empty())
+		{
+			workCandidate = workDirOverride;
+		}
+		else if (const auto envWork = Utility::getenvTrimmed("APPMESH_WORK_DIR"); !envWork.empty())
+		{
+			workCandidate = envWork;
+		}
+		else if (const auto envLegacyWork = Utility::getenvTrimmed("APPMESH_BaseConfig_WorkingDirectory");
+				 !envLegacyWork.empty())
+		{
+			workCandidate = envLegacyWork;
+		}
+		else
+		{
+			// Peek config.yaml before Configuration loads so log/PID/config paths agree on the work tree.
+			// An explicit --config file is the first candidate when provided.
+			const fs::path explicitCfg = configPeekPath;
+			const fs::path workCfg =
+				fs::path(state.homeDir) / APPMESH_WORK_DIR / APPMESH_WORK_CONFIG_DIR / APPMESH_CONFIG_YAML_FILE;
+			const fs::path homeCfg = fs::path(state.homeDir) / APPMESH_WORK_CONFIG_DIR / APPMESH_CONFIG_YAML_FILE;
+			fs::path cfgPath;
+			if (!explicitCfg.empty() && Utility::isFileExist(explicitCfg.string()))
+				cfgPath = explicitCfg;
+			else if (Utility::isFileExist(workCfg.string()))
+				cfgPath = workCfg;
+			else if (Utility::isFileExist(homeCfg.string()))
+				cfgPath = homeCfg;
+			if (!cfgPath.empty())
+			{
+				try
+				{
+					const YAML::Node root = YAML::LoadFile(cfgPath.string());
+					if (root.IsMap())
+					{
+						const YAML::Node base = root[JSON_KEY_BaseConfig];
+						if (base && base.IsMap())
+						{
+							const YAML::Node wd = base[JSON_KEY_WorkingDirectory];
+							if (wd && wd.IsScalar() && !wd.IsNull())
+							{
+								const auto val = Utility::stdStringTrim(wd.as<std::string>());
+								if (!val.empty())
+									workCandidate = val;
+							}
+						}
+					}
+				}
+				catch (...)
+				{
+				}
+			}
+		}
+
+		fs::path workPath = workCandidate.empty() ? (fs::path(state.homeDir) / APPMESH_WORK_DIR) : fs::path(workCandidate);
+		if (workPath.is_relative())
+			workPath = (fs::path(state.homeDir) / workPath).lexically_normal();
+		state.workDir = normalizePath(workPath);
+		state.initialized = true;
+	}
+} // namespace
+
+void Utility::initPaths(const std::string &homeOverride, const std::string &workDirOverride,
+						const std::string &configPeekPath)
+{
+	auto &state = pathState();
+	std::lock_guard guard(state.mutex);
+	initPathsLocked(state, homeOverride, workDirOverride, configPeekPath);
+}
+
 const std::string &Utility::getHomeDir()
 {
-	static const std::string homeDir = fs::path(getBinDir()).parent_path().string();
-	return homeDir;
+	auto &state = pathState();
+	std::lock_guard guard(state.mutex);
+	if (!state.initialized)
+		initPathsLocked(state, "", "");
+	return state.homeDir;
+}
+
+const std::string &Utility::getWorkDir()
+{
+	auto &state = pathState();
+	std::lock_guard guard(state.mutex);
+	if (!state.initialized)
+		initPathsLocked(state, "", "");
+	return state.workDir;
+}
+
+const std::string Utility::getPidFilePath()
+{
+	return (fs::path(getWorkDir()) / APPMESH_RUNTIME_DIR / PID_FILE).string();
+}
+
+std::string Utility::resolveReadablePath(const std::string &filePath)
+{
+	if (filePath.empty())
+		return "";
+	const fs::path p(filePath);
+	if (p.is_absolute())
+		return p.lexically_normal().string();
+	const auto workCandidate = (fs::path(getWorkDir()) / p).lexically_normal().string();
+	if (isFileExist(workCandidate) || isDirExist(workCandidate))
+		return workCandidate;
+	const auto homeCandidate = (fs::path(getHomeDir()) / p).lexically_normal().string();
+	if (isFileExist(homeCandidate) || isDirExist(homeCandidate))
+		return homeCandidate;
+	return workCandidate;
+}
+
+std::string Utility::expandPathTokens(const std::string &input)
+{
+	constexpr std::string_view homeToken = "${APPMESH_HOME}";
+	constexpr std::string_view workToken = "${APPMESH_WORK_DIR}";
+	if (input.find("${") == std::string::npos)
+		return input;
+
+	std::string result;
+	result.reserve(input.size());
+	size_t pos = 0;
+	while (pos < input.size())
+	{
+		const size_t next = input.find("${", pos);
+		if (next == std::string::npos)
+		{
+			result.append(input, pos, std::string::npos);
+			break;
+		}
+		result.append(input, pos, next - pos);
+		if (input.compare(next, homeToken.size(), homeToken.data(), homeToken.size()) == 0)
+		{
+			result.append(getHomeDir());
+			pos = next + homeToken.size();
+		}
+		else if (input.compare(next, workToken.size(), workToken.data(), workToken.size()) == 0)
+		{
+			result.append(getWorkDir());
+			pos = next + workToken.size();
+		}
+		else
+		{
+			result.append("${", 2);
+			pos = next + 2;
+		}
+	}
+	return result;
 }
 
 const std::string Utility::getWorkConfigFilePath(const std::string &configFile)
 {
-	return (fs::path(Utility::getHomeDir()) / APPMESH_WORK_DIR / APPMESH_WORK_CONFIG_DIR / configFile).string();
+	return (fs::path(getWorkDir()) / APPMESH_WORK_CONFIG_DIR / configFile).string();
 }
 
 const std::string Utility::getConfigFilePath(const std::string &configFile, bool write)
@@ -119,11 +330,10 @@ const std::string Utility::getConfigFilePath(const std::string &configFile, bool
 	const std::string workingConfigFile = getWorkConfigFilePath(configFile);
 	if (write || Utility::isFileExist(workingConfigFile))
 	{
-		createDirectory((fs::path(Utility::getHomeDir()) / APPMESH_WORK_DIR / APPMESH_WORK_CONFIG_DIR).string(),
-						fs::perms::owner_all);
+		createDirectory((fs::path(getWorkDir()) / APPMESH_WORK_CONFIG_DIR).string(), fs::perms::owner_all);
 		return workingConfigFile;
 	}
-	return (fs::path(Utility::getHomeDir()) / APPMESH_WORK_CONFIG_DIR / configFile).string();
+	return (fs::path(getHomeDir()) / APPMESH_WORK_CONFIG_DIR / configFile).string();
 }
 
 bool Utility::isDirExist(const std::string &path)
@@ -633,13 +843,14 @@ bool Utility::validateFilePath(const std::string &filePath, const std::string &a
 	// Enforce base-directory jail when configured
 	if (!allowedBaseDir.empty() && !isPathTraversalSafe(allowedBaseDir, filePath))
 		return false;
-	// The daemon's own tree (binaries, TLS keys, bootstrap credentials, registry) is never
-	// transferable, whatever the jail allows; the exchange roots follow the effective jail
-	// (created at startup, so validation stays side-effect free).
-	const auto jailDir = allowedBaseDir.empty() ? (fs::path(getHomeDir()) / APPMESH_WORK_DIR).string() : allowedBaseDir;
-	const auto inExchange = isPathTraversalSafe((fs::path(jailDir) / APPMESH_WORK_SHARE_DIR).string(), filePath) ||
-							isPathTraversalSafe((fs::path(jailDir) / APPMESH_WORKSPACES_DIR).string(), filePath);
-	if (isPathTraversalSafe(getHomeDir(), filePath) && !inExchange)
+	// Neither the install tree nor the work tree is transferable outside the work exchange roots.
+	const auto workDir = Utility::getWorkDir();
+	const auto inWorkExchange =
+		isPathTraversalSafe((fs::path(workDir) / APPMESH_WORK_SHARE_DIR).string(), filePath) ||
+		isPathTraversalSafe((fs::path(workDir) / APPMESH_WORKSPACES_DIR).string(), filePath);
+	if (isPathTraversalSafe(workDir, filePath) && !inWorkExchange)
+		return false;
+	if (isPathTraversalSafe(getHomeDir(), filePath) && !inWorkExchange)
 		return false;
 	// The pseudo-fs check above is lexical; follow symlinks so a link planted
 	// in an allowed tree cannot reach /proc behind a permissive jail.

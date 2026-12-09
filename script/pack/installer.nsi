@@ -1,5 +1,10 @@
 !define APP_NAME "appmesh"
-!define APP_VERSION "3.0.1"
+!ifndef APP_VERSION
+    !define APP_VERSION "3.0.1"
+!endif
+!ifndef PACKAGE_HOME
+    !define PACKAGE_HOME "..\..\build\package_root"
+!endif
 !define COMPANY_NAME "laoshanxi"
 !define INSTALL_DIR "C:\local\${APP_NAME}"
 
@@ -17,6 +22,7 @@ ShowInstDetails show
 Var START_APPMESH
 Var NSSM_PATH
 Var SILENT_MODE
+Var SERVICE_EXISTS
 
 !macro ExecNssmChecked Command Description
     nsExec::ExecToLog '${Command}'
@@ -80,19 +86,43 @@ Function .onInit
 FunctionEnd
 
 Section "Install"
-    ; Stop an existing installation before replacing its binaries.
-    StrCpy $NSSM_PATH "$INSTDIR\bin\nssm.exe"
-    IfFileExists "$NSSM_PATH" 0 install_files
-    nsExec::ExecToLog '"$NSSM_PATH" stop AppMeshService'
-    nsExec::ExecToLog '"$NSSM_PATH" remove AppMeshService confirm'
+    ; Detect an existing service so upgrades update in place and preserve AppEnvironmentExtra.
+    StrCpy $SERVICE_EXISTS 0
+    nsExec::ExecToLog '"$SYSDIR\sc.exe" query AppMeshService'
+    Pop $0
+    ${If} $0 == 0
+        StrCpy $SERVICE_EXISTS 1
+        DetailPrint "Existing AppMeshService found; stopping before replacing binaries"
+        StrCpy $NSSM_PATH "$INSTDIR\bin\nssm.exe"
+        ${If} ${FileExists} "$NSSM_PATH"
+            nsExec::ExecToLog '"$NSSM_PATH" stop AppMeshService'
+            Pop $1
+            ${If} $1 != 0
+                nsExec::ExecToLog '"$SYSDIR\sc.exe" stop AppMeshService'
+                Pop $1
+            ${EndIf}
+        ${Else}
+            nsExec::ExecToLog '"$SYSDIR\sc.exe" stop AppMeshService'
+            Pop $1
+        ${EndIf}
+        ; The daemon must reap its child Apps before files can be replaced;
+        ; overwrite then aborts mid-upgrade, so wait until the binary is free.
+        ; tasklist exits 0 while appmesh.exe is still running.
+        StrCpy $1 0
+        wait_service_stop:
+            Sleep 1000
+            nsExec::Exec 'tasklist /FI "IMAGENAME eq appmesh.exe" /NH'
+            Pop $2
+            IntOp $1 $1 + 1
+        ${If} $2 = 0
+        ${AndIf} $1 < 15
+            Goto wait_service_stop
+        ${EndIf}
+    ${EndIf}
 
-install_files:
     SetOutPath "$INSTDIR"
-    File /r "..\..\build\package_root\*"
-    ; Remove the obsolete packaged definitions before the service starts. Their
-    ; old application names would otherwise start a second authentication
-    ; process and duplicate the bundled applications renamed in this release
-    ; (pyrun.yaml defines the application <pyexec>).
+    File /r "${PACKAGE_HOME}\*"
+    ; Remove obsolete packaged definitions before the service starts.
     Delete "$INSTDIR\apps\auth-dex.yaml"
     Delete "$INSTDIR\apps\auth-service.yaml"
     Delete "$INSTDIR\apps\pytask.yaml"
@@ -101,9 +131,6 @@ install_files:
     Delete "$INSTDIR\work\apps\pytask.yaml"
     Delete "$INSTDIR\work\apps\pyexec.yaml"
 
-    ; Windows ships the same protected bundled authentication service as Linux/macOS.
-    ; setup.ps1 remains available when an operator intentionally selects an
-    ; external issuer instead.
     ; Written before service setup so a later failure cannot drop the steps.
     FileOpen $R0 "$INSTDIR\NEXT_STEPS.txt" w
     !insertmacro NextStep "App Mesh installed to: $INSTDIR"
@@ -128,15 +155,16 @@ install_files:
     StrCpy $START_APPMESH "$INSTDIR\bin\appmesh.exe"
     StrCpy $NSSM_PATH "$INSTDIR\bin\nssm.exe"
 
-    ; Generate SSL certs only when missing so reinstalls preserve existing TLS trust.
-    ${IfNot} ${FileExists} "$INSTDIR\ssl\server.pem"
+    ; Generate SSL certs into work\ssl only when absent so reinstalls preserve existing TLS trust.
+    ${IfNot} ${FileExists} "$INSTDIR\work\ssl\server.pem"
+    ${AndIfNot} ${FileExists} "$INSTDIR\ssl\server.pem"
         DetailPrint "Starting SSL certificate generation"
-        nsExec::ExecToLog '"$WINDIR\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -ExecutionPolicy Bypass -File "$INSTDIR\ssl\generate_ssl_cert.ps1"'
+        nsExec::ExecToLog '"$WINDIR\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -ExecutionPolicy Bypass -File "$INSTDIR\ssl\generate_ssl_cert.ps1" -WorkingDir "$INSTDIR\work\ssl"'
         Pop $0
         DetailPrint "PowerShell exit code: $0"
         ${If} $0 != 0
             DetailPrint "ERROR: SSL certificate generation failed"
-            MessageBox MB_ICONSTOP "SSL certificate generation failed"
+            MessageBox MB_ICONSTOP "SSL certificate generation failed" /SD IDOK
             Abort
         ${Else}
             DetailPrint "SUCCESS: SSL certificate generation completed"
@@ -144,8 +172,13 @@ install_files:
     ${Else}
         DetailPrint "Preserving existing SSL certificates"
     ${EndIf}
-    ; Install service
-    !insertmacro ExecNssmChecked '"$NSSM_PATH" install AppMeshService "$START_APPMESH"' "AppMeshService installation"
+
+    ; Install service only when absent; upgrades update properties in place.
+    ${If} $SERVICE_EXISTS == 0
+        !insertmacro ExecNssmChecked '"$NSSM_PATH" install AppMeshService "$START_APPMESH"' "AppMeshService installation"
+    ${Else}
+        !insertmacro ExecNssmChecked '"$NSSM_PATH" set AppMeshService Application "$START_APPMESH"' "AppMeshService application update"
+    ${EndIf}
     !insertmacro ExecNssmChecked '"$NSSM_PATH" set AppMeshService AppDirectory "$INSTDIR"' "AppMeshService application-directory configuration"
     !insertmacro ExecNssmChecked '"$NSSM_PATH" set AppMeshService Start SERVICE_AUTO_START' "AppMeshService start-mode configuration"
     !insertmacro ExecNssmChecked '"$NSSM_PATH" set AppMeshService Type SERVICE_WIN32_OWN_PROCESS' "AppMeshService type configuration"
@@ -155,6 +188,13 @@ install_files:
     !insertmacro ExecNssmChecked '"$NSSM_PATH" set AppMeshService AppStderr "$INSTDIR\install_stderr.log"' "AppMeshService stderr configuration"
     !insertmacro ExecNssmChecked '"$NSSM_PATH" set AppMeshService AppExit Default Restart' "AppMeshService restart-policy configuration"
     !insertmacro ExecNssmChecked '"$NSSM_PATH" set AppMeshService AppRestartDelay 5000' "AppMeshService restart-delay configuration"
+
+    ; If external auth mode is persisted in AppEnvironmentExtra, keep bundled auth apps disabled in work\apps.
+    nsExec::ExecToLog `"$WINDIR\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command "$$p = (Get-ItemProperty -LiteralPath 'HKLM:\SYSTEM\CurrentControlSet\Services\AppMeshService\Parameters' -Name AppEnvironmentExtra -ErrorAction SilentlyContinue).AppEnvironmentExtra; if ($$p -and (@($$p) -contains 'APPMESH_AUTH_MODE=external')) { $$w = Join-Path '$INSTDIR' 'work\apps'; New-Item -ItemType Directory -Force -Path $$w | Out-Null; foreach ($$f in 'identity.yaml','dexuser.yaml') { $$src = Join-Path '$INSTDIR' ('apps\' + $$f); $$dst = Join-Path $$w $$f; if (-not (Test-Path -LiteralPath $$dst) -and (Test-Path -LiteralPath $$src)) { Copy-Item -LiteralPath $$src -Destination $$dst }; if (Test-Path -LiteralPath $$dst) { $$lines = [System.IO.File]::ReadAllLines($$dst) | ForEach-Object { if ($$_ -match '^enabled\s*:') { 'enabled: 0' } else { $$_ } }; [System.IO.File]::WriteAllLines($$dst, [string[]]$$lines, [System.Text.UTF8Encoding]::new($$false)) } } }"`
+    Pop $0
+    ${If} $0 != 0
+        DetailPrint "WARNING: Failed to reconcile external auth app definitions (exit code $0)"
+    ${EndIf}
 
     WriteUninstaller "$INSTDIR\Uninstall.exe"
 

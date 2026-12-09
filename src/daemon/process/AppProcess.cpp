@@ -916,9 +916,25 @@ pid_t AppProcess::startImpl(std::string cmd, std::string user, std::string workD
 	}
 #endif
 
+	// Application already expanded its working_dir token; only direct callers
+	// (health checks, the agent app) pass an unexpanded path here.
+	if (m_owner.expired())
+		workDir = Utility::expandPathTokens(workDir);
+	const auto defaultWorkDir = Configuration::instance()->getWorkShareDir();
+	if (workDir.empty())
+		workDir = defaultWorkDir;
+	else if (!Utility::isDirExist(workDir))
+	{
+		setStartError(Utility::stringFormat("working_directory <%s> does not exist", workDir.c_str()));
+		LOG_WAR << fname << "working_directory <" << workDir << "> does not exist, using default";
+		workDir = defaultWorkDir;
+	}
+
 	// Tokenize once; validateCommand and the launcher share the same argv.
 	auto argv = Utility::str2argv(cmd);
-	if (validateCommand(argv) != 0)
+	for (auto &arg : argv)
+		arg = Utility::expandPathTokens(arg);
+	if (validateCommand(argv, workDir) != 0)
 		return INVALID_PID;
 
 	prepareEnvironment(envMap);
@@ -961,16 +977,6 @@ pid_t AppProcess::startImpl(std::string cmd, std::string user, std::string workD
 		}
 	}
 #endif
-
-	const auto defaultWorkDir = Configuration::instance()->getWorkShareDir();
-	if (workDir.empty())
-		workDir = defaultWorkDir;
-	else if (!Utility::isDirExist(workDir))
-	{
-		setStartError(Utility::stringFormat("working_directory <%s> does not exist", workDir.c_str()));
-		LOG_WAR << fname << "working_directory <" << workDir << "> does not exist, using default";
-		workDir = defaultWorkDir;
-	}
 
 	if (argv.empty())
 	{
@@ -1134,13 +1140,18 @@ pid_t AppProcess::startImpl(std::string cmd, std::string user, std::string workD
 	std::optional<bp2::process> launched;
 
 #if defined(_WIN32)
+	std::string cmdPath = exe;
+	const bool hasSep = (argv[0].find('/') != std::string::npos || argv[0].find('\\') != std::string::npos);
+	if (hasSep && fs::path(argv[0]).is_relative() && !workDir.empty())
+		cmdPath = (fs::path(workDir) / argv[0]).lexically_normal().string();
+
 	std::vector<std::wstring> argsWide;
 	argsWide.reserve(argv.size() - 1);
 	for (std::size_t i = 1; i < argv.size(); ++i)
 		argsWide.push_back(fs::path(argv[i]).wstring());
 
 	bp2::windows::default_launcher launcher;
-	launched = launcher(ProcessService::instance()->io(), ec, exe, argsWide, bp2::process_start_dir(workDir),
+	launched = launcher(ProcessService::instance()->io(), ec, cmdPath, argsWide, bp2::process_start_dir(workDir),
 						bp2::process_environment(childEnv));
 #else
 	// The daemon forks itself, so the child runs only raw system calls until
@@ -1298,7 +1309,7 @@ void AppProcess::setStartError(const std::string &error)
 	m_lifecycle->startError = error;
 }
 
-int AppProcess::validateCommand(const std::vector<std::string> &argv)
+int AppProcess::validateCommand(const std::vector<std::string> &argv, const std::string &workDir)
 {
 	const static char fname[] = "AppProcess::validateCommand() ";
 
@@ -1307,22 +1318,25 @@ int AppProcess::validateCommand(const std::vector<std::string> &argv)
 		return 0;
 	const auto &cmdRoot = argv[0];
 	const bool checkCmd = (cmdRoot.find('/') != std::string::npos || cmdRoot.find('\\') != std::string::npos);
+	std::string resolvedCmd = cmdRoot;
+	if (checkCmd && fs::path(cmdRoot).is_relative() && !workDir.empty())
+		resolvedCmd = (fs::path(workDir) / cmdRoot).lexically_normal().string();
 
-	if (checkCmd && !Utility::isFileExist(cmdRoot))
+	if (checkCmd && !Utility::isFileExist(resolvedCmd))
 	{
-		LOG_WAR << fname << "command file <" << cmdRoot << "> does not exist";
-		setStartError(Utility::stringFormat("command file <%s> does not exist", cmdRoot.c_str()));
+		LOG_WAR << fname << "command file <" << resolvedCmd << "> does not exist";
+		setStartError(Utility::stringFormat("command file <%s> does not exist", resolvedCmd.c_str()));
 		return INVALID_PID;
 	}
 
 #if !defined(_WIN32)
-	if (checkCmd && ::access(cmdRoot.c_str(), X_OK) != 0)
+	if (checkCmd && ::access(resolvedCmd.c_str(), X_OK) != 0)
 #else
 	if (false) // the CRT has no execute bit; existence was checked above
 #endif
 	{
-		LOG_WAR << fname << "command file <" << cmdRoot << "> does not have execution permission";
-		setStartError(Utility::stringFormat("command file <%s> does not have execution permission", cmdRoot.c_str()));
+		LOG_WAR << fname << "command file <" << resolvedCmd << "> does not have execution permission";
+		setStartError(Utility::stringFormat("command file <%s> does not have execution permission", resolvedCmd.c_str()));
 		return INVALID_PID;
 	}
 
@@ -1331,11 +1345,27 @@ int AppProcess::validateCommand(const std::vector<std::string> &argv)
 
 void AppProcess::prepareEnvironment(std::map<std::string, std::string> &envMap)
 {
+	auto owner = m_owner.lock();
+	// getMergedEnvMap already expanded application env values; expand here only
+	// for direct callers (health checks, the agent app).
+	if (m_owner.expired())
+	{
+		for (auto &[key, value] : envMap)
+		{
+			if (owner && owner->m_secEnvMap.count(key) != 0)
+				continue;
+			value = Utility::expandPathTokens(value);
+		}
+	}
+
+	envMap.emplace("APPMESH_HOME", Utility::getHomeDir());
+	envMap.emplace("APPMESH_WORK_DIR", Utility::getWorkDir());
+
 	envMap[ENV_APPMESH_PROCESS_KEY] = m_key;
 	envMap[ENV_APPMESH_LAUNCH_TIME] = std::to_string(
 		std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count());
 
-	if (auto owner = m_owner.lock())
+	if (owner)
 		envMap[ENV_APPMESH_APPLICATION_NAME] = owner->getName();
 }
 

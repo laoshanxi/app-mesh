@@ -33,14 +33,20 @@ namespace
 			// The daemon creates these at startup.
 			for (const auto *leaf : {"runtime/stdout", "runtime/shell", "share"})
 				fs::create_directories(fs::path(path) / leaf);
+			path = fs::weakly_canonical(path).string();
 		}
 		// Leave a default configuration behind for the tests that follow.
-		~WorkTree() { Configuration::instance(std::make_shared<Configuration>()); }
+		~WorkTree()
+		{
+			Utility::initPaths();
+			Configuration::instance(std::make_shared<Configuration>());
+		}
 	};
 	const WorkTree g_workTree;
 
 	void configure(const std::string &workDir, const std::string &mode, bool enabled = true)
 	{
+		Utility::initPaths("", workDir);
 		Json::Value root;
 		root["BaseConfig"]["WorkingDirectory"] = workDir;
 		root["Sandbox"]["Enable"] = enabled;
@@ -353,6 +359,7 @@ TEST_CASE("A deleted definition takes the workspaces named after it", "[process]
 
 TEST_CASE("A deleted Principal takes its workspace directory", "[process][sandbox]")
 {
+	configure(g_workTree.path, "write");
 	const auto &dir = g_workTree;
 	const auto principal = (fs::path(dir.path) / "workspaces" / Utility::sha256Hex(OWNER).substr(0, 16)).string();
 	const auto neighbour = (fs::path(dir.path) / "workspaces" / "1111111111111111").string();

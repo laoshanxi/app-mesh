@@ -30,10 +30,10 @@
 
         <!-- Standard error output path -->
         <key>StandardErrorPath</key>
-        <string>/var/log/appmesh.err</string>
+        <string>/opt/appmesh/work/appmesh.err</string>
 
         <!-- Standard output path -->
         <key>StandardOutPath</key>
-        <string>/var/log/appmesh.out</string>
+        <string>/opt/appmesh/work/appmesh.out</string>
     </dict>
 </plist>

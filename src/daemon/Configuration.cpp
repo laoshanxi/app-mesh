@@ -2,6 +2,7 @@
 #include <algorithm>
 #include <chrono>
 #include <exception>
+#include <fstream>
 #include <set>
 #include <signal.h>
 #include <thread>
@@ -156,9 +157,41 @@ std::shared_ptr<Configuration> Configuration::FromJson(Json::Value &jsonValue, b
 	return config;
 }
 
-std::string Configuration::readConfiguration()
+namespace
 {
+	// One storage for the --config file: read, save, and initPaths all target it.
+	std::string &explicitConfigPathStorage()
+	{
+		static std::string s_explicitConfigPath;
+		return s_explicitConfigPath;
+	}
+}
+
+std::string Configuration::readConfiguration(const std::string &explicitConfigPath)
+{
+	auto &s_explicitConfigPath = explicitConfigPathStorage();
+	if (!explicitConfigPath.empty())
+		s_explicitConfigPath = explicitConfigPath;
+	if (!s_explicitConfigPath.empty())
+	{
+		if (!Utility::isFileExist(s_explicitConfigPath))
+			throw std::runtime_error("Configuration file does not exist: " + s_explicitConfigPath);
+		std::ifstream file(s_explicitConfigPath, std::ios::in | std::ios::binary);
+		if (!file.is_open())
+			throw std::runtime_error("Cannot read configuration file: " + s_explicitConfigPath);
+		return std::string((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+	}
 	return Utility::readFileCpp(Utility::getConfigFilePath(APPMESH_CONFIG_YAML_FILE));
+}
+
+const std::string &Configuration::getExplicitConfigPath()
+{
+	return explicitConfigPathStorage();
+}
+
+void Configuration::setExplicitConfigPath(const std::string &path)
+{
+	explicitConfigPathStorage() = path;
 }
 
 namespace
@@ -582,11 +615,7 @@ bool Configuration::getDisableExecUser() const
 
 const std::string Configuration::getWorkDir() const
 {
-	std::lock_guard guard(m_hotupdateMutex);
-	if (m_baseConfig->m_defaultWorkDir.length())
-		return m_baseConfig->m_defaultWorkDir;
-	else
-		return (fs::path(Utility::getHomeDir()) / APPMESH_WORK_DIR).string();
+	return Utility::getWorkDir();
 }
 
 const std::string Configuration::getWorkShareDir() const
@@ -985,7 +1014,11 @@ void Configuration::saveConfigToDisk()
 	auto content = this->AsJson();
 	// Atomic replacement also supports readable root-owned files in a writable directory.
 	const auto yamlContent = Utility::jsonToYaml(content);
-	const auto configFilePath = Utility::getConfigFilePath(APPMESH_CONFIG_YAML_FILE, true);
+	// An explicit --config file stays the save target, so REST updates and
+	// SIGHUP reloads round-trip through the same document.
+	const auto configFilePath = getExplicitConfigPath().empty()
+									? Utility::getConfigFilePath(APPMESH_CONFIG_YAML_FILE, true)
+									: getExplicitConfigPath();
 	uint16_t mode = 0600;
 #if !defined(_WIN32)
 	if (Utility::isFileExist(configFilePath))
@@ -1092,7 +1125,20 @@ void Configuration::hotUpdate(Json::Value &jsonValue)
 			if (HAS_JSON_FIELD(baseConfig, JSON_KEY_DisableExecUser))
 				SET_COMPARE(this->m_baseConfig->m_disableExecUser, newConfig->m_baseConfig->m_disableExecUser);
 			if (HAS_JSON_FIELD(baseConfig, JSON_KEY_WorkingDirectory))
-				SET_COMPARE(this->m_baseConfig->m_defaultWorkDir, newConfig->m_baseConfig->m_defaultWorkDir);
+			{
+				const auto requested = GET_JSON_STR_VALUE(baseConfig, JSON_KEY_WorkingDirectory);
+				// Normalize before comparing so relative, trailing-slash and
+				// symlinked spellings of the running work tree stay silent.
+				std::error_code normalizeEc;
+				const auto requestedNormalized = fs::path(requested).is_absolute()
+													 ? fs::path(requested).lexically_normal().string()
+													 : (fs::path(Utility::getHomeDir()) / requested).lexically_normal().string();
+				if (!requested.empty() && requestedNormalized != fs::path(Utility::getWorkDir()).lexically_normal())
+				{
+					LOG_WAR << fname << "BaseConfig.WorkingDirectory change to <" << requested
+							<< "> requires daemon restart; keeping <" << Utility::getWorkDir() << ">";
+				}
+			}
 		}
 
 		// Docker
@@ -1202,7 +1248,8 @@ bool Configuration::overrideConfigWithEnv(Json::Value &jsonConfig, bool reportIg
 			auto keys = Utility::splitString(envKey, "_");
 			// Namespaces consumed directly through getenv or service units — auth, Vault,
 			// replication, secrets, POSIX/daemon tuning — are not config.yaml sections.
-			static const std::set<std::string> nonConfigNamespaces = {"AUTH", "VAULT", "REPLICATION", "SECRET", "POSIX", "SSL", "DAEMON", "CORE"};
+			static const std::set<std::string> nonConfigNamespaces = {
+				"AUTH", "VAULT", "REPLICATION", "SECRET", "POSIX", "SSL", "DAEMON", "CORE", "HOME", "WORK", "CA", "CLI"};
 			if (keys.size() > 1 && nonConfigNamespaces.count(keys[1]))
 				continue;
 			// A created leaf has no declared type to coerce against; take the
@@ -1452,10 +1499,23 @@ const Json::Value Configuration::getAgentAppJson() const
 	const static char fname[] = "Configuration::getAgentAppJson() ";
 
 #if defined(_WIN32)
-	auto cmd = (fs::path(Utility::getBinDir()) / SEPARATE_AGENT_APP_NAME ".exe").string();
+	auto exe = (fs::path(Utility::getBinDir()) / SEPARATE_AGENT_APP_NAME ".exe").string();
 #else
-	auto cmd = (fs::path(Utility::getBinDir()) / SEPARATE_AGENT_APP_NAME).string();
+	auto exe = (fs::path(Utility::getBinDir()) / SEPARATE_AGENT_APP_NAME).string();
 #endif
+	// str2argv / split_winmain split unquoted spaces, so quote-wrap the install path.
+	// POSIX str2argv escapes " and \ inside double quotes; Windows paths cannot
+	// contain a quote and split_winmain keeps backslashes literal, so no escapes there.
+	std::string cmd = "\"";
+	for (const char c : exe)
+	{
+#if !defined(_WIN32)
+		if (c == '"' || c == '\\')
+			cmd.push_back('\\');
+#endif
+		cmd.push_back(c);
+	}
+	cmd.push_back('"');
 
 	LOG_INF << fname << "Agent start command <" << cmd << ">";
 
@@ -1574,14 +1634,17 @@ std::shared_ptr<Configuration::JsonRest> Configuration::JsonRest::FromJson(const
 	return rest;
 }
 
-Configuration::BaseConfig::BaseConfig() : m_scheduleInterval(DEFAULT_SCHEDULE_INTERVAL), m_disableExecUser(false) {}
+Configuration::BaseConfig::BaseConfig()
+	: m_defaultWorkDir(Utility::getWorkDir()), m_scheduleInterval(DEFAULT_SCHEDULE_INTERVAL), m_disableExecUser(false)
+{
+}
 
 std::shared_ptr<Configuration::BaseConfig> Configuration::BaseConfig::FromJson(const Json::Value &jsonValue)
 {
 	auto config = std::make_shared<BaseConfig>();
 	config->m_defaultExecUser = GET_JSON_STR_VALUE(jsonValue, JSON_KEY_DefaultExecUser);
 	config->m_disableExecUser = GET_JSON_BOOL_VALUE(jsonValue, JSON_KEY_DisableExecUser);
-	config->m_defaultWorkDir = GET_JSON_STR_VALUE(jsonValue, JSON_KEY_WorkingDirectory);
+	config->m_defaultWorkDir = Utility::getWorkDir();
 	config->m_scheduleInterval = GET_JSON_INT_VALUE(jsonValue, JSON_KEY_ScheduleIntervalSeconds);
 	config->m_logLevel = GET_JSON_STR_VALUE(jsonValue, JSON_KEY_LogLevel);
 	config->m_posixTimezone = GET_JSON_STR_INT_TEXT(jsonValue, JSON_KEY_PosixTimezone);

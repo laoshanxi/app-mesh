@@ -1,7 +1,20 @@
 //! Remote integration tests — require a running App Mesh daemon.
 //!
 //! Run: cargo test --test remote_test -- --ignored --test-threads=1
-//! Env: APPMESH_TEST_ACCESS_TOKEN (required), APPMESH_HOST, APPMESH_WSS_PORT
+//! Env:
+//! - APPMESH_TEST_ACCESS_TOKEN (required) — bearer for the SDK (authed()) tests
+//! - APPMESH_HOST, APPMESH_WSS_PORT — daemon endpoint override (default 127.0.0.1:6063)
+//! - APPMESH_TEST_CA_CERT — PEM file pinning the daemon's TLS CA via SSLCaPath
+//!   (a relocated/mapped daemon serves a CA no host-installed copy trusts)
+//! - APPMESH_TEST_WORK_SHARE — daemon-side exchangeable share directory
+//!   (default /opt/appmesh/work/share). The packaged default (REST.FileAllowedBaseDir
+//!   unset) jails transfers to the daemon's work tree where only work/share and
+//!   work/workspaces are exchangeable (RESTAPI.md, "File transfer notes"), so
+//!   file-transfer tests exchange through this area instead of /tmp.
+//! - APPMESH_TEST_PASSWORD — built-in admin@appmesh.local password. When set,
+//!   cli_auth() self-heals a missing CLI session with a non-interactive
+//!   `appm logon --password-stdin`, removing the historical "run appm logon
+//!   first" manual precondition; cli_99 uses it to create its own session.
 
 use appmesh::{Application, ClientBuilderWSS};
 use std::sync::Arc;
@@ -14,6 +27,14 @@ fn wss_port() -> u16 {
 }
 fn access_token() -> String {
     std::env::var("APPMESH_TEST_ACCESS_TOKEN").expect("APPMESH_TEST_ACCESS_TOKEN must contain a Dex access token")
+}
+/// Daemon-side exchangeable area for file-transfer tests. With the packaged
+/// default (REST.FileAllowedBaseDir unset) everything outside the daemon's
+/// work/share and work/workspaces trees is refused with 403 ("File path is not
+/// allowed"; RESTAPI.md, "File transfer notes"), so /tmp on the daemon is not
+/// a legal transfer target.
+fn work_share() -> String {
+    std::env::var("APPMESH_TEST_WORK_SHARE").unwrap_or_else(|_| "/opt/appmesh/work/share".to_string())
 }
 
 async fn new_client() -> Arc<appmesh::AppMeshClientWSS> {
@@ -46,9 +67,15 @@ fn test_appmesh_home() -> &'static std::path::Path {
         std::fs::write(
             dir.join("config.yaml"),
             format!(
-                "REST:\n  RestListenAddress: {}\n  WebSocketPort: {}\n  SSL:\n    VerifyServer: false\n",
+                "REST:\n  RestListenAddress: {}\n  WebSocketPort: {}\n  SSL:\n    VerifyServer: false{}",
                 wss_host(),
-                wss_port()
+                wss_port(),
+                // A relocated/mapped test daemon serves a different CA than any
+                // host-installed /opt copy; pin it for these runs.
+                match std::env::var("APPMESH_TEST_CA_CERT") {
+                    Ok(ca) => format!("\n    SSLCaPath: {}", ca),
+                    Err(_) => String::new(),
+                }
             ),
         )
         .unwrap();
@@ -63,11 +90,43 @@ fn appm() -> std::process::Command {
     cmd
 }
 
+/// Non-interactive built-in password logon: `appm logon --username
+/// admin@appmesh.local --password-stdin` with APPMESH_TEST_PASSWORD piped in.
+/// The ambient APPMESH_BEARER_TOKEN is stripped so the CLI does not mistake
+/// the runner's SDK token for an existing sign-in (client.rs treats a non-empty
+/// APPMESH_BEARER_TOKEN as an already-acquired token and skips the session).
+fn password_logon() {
+    let password = std::env::var("APPMESH_TEST_PASSWORD").expect("APPMESH_TEST_PASSWORD must be set for a password logon");
+    let mut child = appm()
+        .args(["logon", "--username", "admin@appmesh.local", "--password-stdin"])
+        .env("APPMESH_BEARER_TOKEN", "")
+        .stdin(std::process::Stdio::piped())
+        .spawn()
+        .expect("spawn appm logon");
+    use std::io::Write as _;
+    child.stdin.as_mut().expect("piped stdin").write_all(format!("{password}\n").as_bytes()).expect("pipe password to appm logon");
+    let out = child.wait_with_output().expect("wait for appm logon");
+    assert!(out.status.success(), "appm logon failed: {}", String::from_utf8_lossy(&out.stderr));
+}
+
 fn cli_auth() {
-    // Interactive OAuth is intentionally not automated with a bearer import. Run
-    // `appm logon` against the test Engine before starting these ignored tests.
+    // Interactive OAuth is intentionally not automated with a bearer import.
+    // A session created by `appm logon` is normally a one-time manual
+    // precondition; with APPMESH_TEST_PASSWORD set the suite self-heals instead:
+    // a failed loginfo means neither a local session nor a usable bearer exists,
+    // so run the non-interactive password logon once before proceeding.
     let out = appm().arg("loginfo").output().unwrap();
-    assert!(out.status.success(), "CLI session missing; run appm logon first: {}", String::from_utf8_lossy(&out.stderr));
+    if out.status.success() {
+        return;
+    }
+    if std::env::var("APPMESH_TEST_PASSWORD").is_ok_and(|p| !p.trim().is_empty()) {
+        password_logon();
+        return;
+    }
+    panic!(
+        "CLI session missing; run appm logon first (or set APPMESH_TEST_PASSWORD for self-heal): {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
 }
 
 // ═══════════════════════════════════════════════════════════════════════════
@@ -206,16 +265,16 @@ async fn sdk_20_file_download() {
     // With FileAllowedBaseDir unset the file API jails transfers to the daemon
     // work tree, and inside it only work/share is exchangeable: seed there, download.
     let clean = Application::builder("_rt_dl_clean_")
-        .command("rm -f /opt/appmesh/work/share/rust_dl.txt")
+        .command(&format!("rm -f {}/rust_dl.txt", work_share()))
         .shell(true)
         .build();
     let _ = c.run_app(&clean, 5, 10).await;
     let seed = Application::builder("_rt_dl_seed_")
-        .command("echo rust_file_download > /opt/appmesh/work/share/rust_dl.txt")
+        .command(&format!("echo rust_file_download > {}/rust_dl.txt", work_share()))
         .shell(true)
         .build();
     c.run_app(&seed, 5, 10).await.unwrap();
-    c.download_file("/opt/appmesh/work/share/rust_dl.txt", tmp.path().to_str().unwrap(), false)
+    c.download_file(&format!("{}/rust_dl.txt", work_share()), tmp.path().to_str().unwrap(), false)
         .await
         .unwrap();
     assert!(std::fs::metadata(tmp.path()).unwrap().len() > 0);
@@ -232,14 +291,14 @@ async fn sdk_21_file_roundtrip() {
     std::fs::write(&src, "rust_file_roundtrip").unwrap();
     // remove any leftover from a previous run — the daemon rejects overwrite
     let rm = Application::builder("_rt_clean_")
-        .command("rm -f /opt/appmesh/work/share/rust_rt.txt")
+        .command(&format!("rm -f {}/rust_rt.txt", work_share()))
         .shell(true)
         .build();
     let _ = c.run_app(&rm, 5, 10).await;
-    c.upload_file(src.to_str().unwrap(), "/opt/appmesh/work/share/rust_rt.txt", false)
+    c.upload_file(src.to_str().unwrap(), &format!("{}/rust_rt.txt", work_share()), false)
         .await
         .unwrap();
-    c.download_file("/opt/appmesh/work/share/rust_rt.txt", dst.to_str().unwrap(), false)
+    c.download_file(&format!("{}/rust_rt.txt", work_share()), dst.to_str().unwrap(), false)
         .await
         .unwrap();
     assert_eq!(std::fs::read_to_string(&dst).unwrap(), "rust_file_roundtrip");
@@ -362,7 +421,9 @@ async fn sdk_92_disable_nonexistent() {
 #[ignore]
 async fn sdk_93_upload_nonexistent_local() {
     let c = authed().await;
-    assert!(c.upload_file("/nonexistent/local.txt", "/tmp/x.txt", false).await.is_err());
+    // The upload fails on the missing local file before the daemon sees the
+    // remote path; keep the remote path inside the exchangeable share anyway.
+    assert!(c.upload_file("/nonexistent/local.txt", &format!("{}/x.txt", work_share()), false).await.is_err());
 }
 
 // ═══════════════════════════════════════════════════════════════════════════
@@ -374,8 +435,21 @@ async fn sdk_93_upload_nonexistent_local() {
 fn cli_99_logon_logoff() {
     // Must run last: logoff clears the shared sign-in session that every other
     // cli_* test needs, and ignored tests execute in name order.
-    cli_auth();
-    let out = appm().args(["logoff"]).output().unwrap();
+    //
+    // The suite runner exports APPMESH_BEARER_TOKEN for the SDK tests; with it
+    // set every CLI command runs bearer-mode (client.rs consumes the env var
+    // instead of a local session), so `logoff` answers "No local sign-in
+    // session exists" and never prints the cleared message. Strip the variable
+    // from the session-flow invocations below so this test exercises the real
+    // logon/logoff path.
+    if std::env::var("APPMESH_TEST_PASSWORD").is_ok_and(|p| !p.trim().is_empty()) {
+        // Create this test's own session non-interactively; bearer stripped.
+        password_logon();
+    } else {
+        // Fall back to the shared session every other cli_* test uses.
+        cli_auth();
+    }
+    let out = appm().args(["logoff"]).env("APPMESH_BEARER_TOKEN", "").output().unwrap();
     assert!(out.status.success());
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(stderr.contains("Local sign-in session cleared"));
@@ -481,10 +555,19 @@ fn cli_64_file_put_get() {
     let src = dir.path().join("up.txt");
     let dst = dir.path().join("down.txt");
     std::fs::write(&src, "cli_file_test").unwrap();
+    // The daemon's transfer jail refuses /tmp with 403; exchange through the
+    // work share instead (see work_share()).
+    let remote = format!("{}/cli_ft.txt", work_share());
     // remove any leftover from a previous run — the daemon rejects overwrite
-    let _ = appm().args(["run", "-c", "rm -f /tmp/cli_ft.txt", "-u", "--timeout=-5"]).output();
-    assert!(appm().args(["put", "-l", src.to_str().unwrap(), "-r", "/tmp/cli_ft.txt"]).output().unwrap().status.success());
-    assert!(appm().args(["get", "-r", "/tmp/cli_ft.txt", "-l", dst.to_str().unwrap()]).output().unwrap().status.success());
+    let _ = appm().args(["run", "-c", &format!("rm -f {remote}"), "-u", "--timeout=-5"]).output();
+    assert!(
+        appm().args(["put", "-l", src.to_str().unwrap(), "-r", &remote]).output().unwrap().status.success(),
+        "put to {remote} failed"
+    );
+    assert!(
+        appm().args(["get", "-r", &remote, "-l", dst.to_str().unwrap()]).output().unwrap().status.success(),
+        "get {remote} failed"
+    );
     assert_eq!(std::fs::read_to_string(&dst).unwrap(), "cli_file_test");
 }
 
@@ -503,10 +586,17 @@ fn cli_66_metric() {
 #[ignore]
 fn cli_81_rm_nonexistent() {
     cli_auth();
-    // rm of nonexistent should fail (SDK returns error)
+    // `appm rm` fail-fasts on unknown names before any confirmation prompt —
+    // a typo must error out, not exit 0 against nothing.
     let out = appm().args(["rm", "-a", "NONEXISTENT_XYZ", "--force"]).output().unwrap();
-    // delete_app returns false but doesn't error — exit 0
-    assert!(out.status.success());
+    assert!(!out.status.success(), "rm of a nonexistent app must fail fast: {}", String::from_utf8_lossy(&out.stdout));
+    // `appm rmfile` of a missing file preserves the daemon's 404 semantics
+    // ("file not found", RESTAPI.md "File transfer notes"); under the packaged
+    // transfer jail the exchangeable probe area is the work share, not /tmp.
+    let remote = format!("{}/cli81_nonexistent.txt", work_share());
+    let out = appm().args(["rmfile", "-r", &remote]).output().unwrap();
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("file not found"), "rmfile 404: {}", String::from_utf8_lossy(&out.stderr));
 }
 
 #[test]

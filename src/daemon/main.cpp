@@ -1,13 +1,19 @@
 // src/daemon/main.cpp
 #include <algorithm>
 #include <atomic>
+#include <cerrno>
 #include <chrono>
 #include <cstdint>
+#include <cstdlib>
+#include <cstring>
 #include <exception>
+#include <fstream>
 #include <iostream>
 #include <list>
+#include <map>
 #include <memory>
 #include <mutex>
+#include <set>
 #include <stdexcept>
 #include <string>
 #include <thread>
@@ -16,10 +22,14 @@
 #include <spdlog/spdlog.h>
 #include <trantor/net/InetAddress.h>
 #if defined(_WIN32)
+#include <boost/asio/io_context.hpp>
+#include <boost/process/v2/environment.hpp>
+#include <boost/process/v2/process.hpp>
 #include <process.h> // for _exit()
 #include <winsock2.h>
 #else
 #include <sys/resource.h>
+#include <sys/wait.h>
 #include <unistd.h> // for _exit()
 #endif
 
@@ -29,6 +39,7 @@
 #include "../common/Utility.h"
 #include "../common/json.h"
 #include "../common/os/chown.h"
+#include "../common/os/filesystem.h"
 #include "../common/os/proc.h"
 #include "../common/os/pstree.h"
 #include "Configuration.h"
@@ -39,6 +50,7 @@
 #include "application/Application.h"
 #include "process/AppProcess.h"
 #include "process/DockerApiProcess.h"
+#include "process/ForkExec.h"
 #include "process/LinuxCgroup.h"
 #include "process/ProcessService.h"
 #include "rest/EventDispatcher.h"
@@ -51,6 +63,117 @@
 #if !defined(NDEBUG) && !defined(_WIN32)
 #include "../common/Valgrind.h"
 #endif
+
+namespace
+{
+	struct DaemonOptions
+	{
+		std::string homeDir;
+		std::string workDir;
+		std::string configPath;
+	};
+
+	void setProcessEnv(const char *name, const std::string &value)
+	{
+#if defined(_WIN32)
+		::_putenv_s(name, value.c_str());
+#else
+		::setenv(name, value.c_str(), 1);
+#endif
+	}
+
+	void printUsage()
+	{
+		std::cout << "Usage: appmesh [options]\n"
+				  << "  --home <dir>       App Mesh install root directory\n"
+				  << "  --work-dir <dir>   App Mesh writable work directory\n"
+				  << "  --config <file>    Path to configuration file\n"
+				  << "  -V, --version      Print build version and exit\n"
+				  << "  -h, --help         Show this help message and exit\n";
+	}
+
+	bool parseCli(int argc, char *argv[], DaemonOptions &opts, bool &shouldExit, int &exitCode)
+	{
+		shouldExit = false;
+		exitCode = 0;
+		for (int i = 1; i < argc; ++i)
+		{
+			const std::string arg = argv[i];
+			if (arg == "-V" || arg == "--version")
+			{
+				std::cout << "Build: " << __MICRO_VAR__(BUILD_TAG) << std::endl;
+				shouldExit = true;
+				return true;
+			}
+			if (arg == "-h" || arg == "--help")
+			{
+				printUsage();
+				shouldExit = true;
+				return true;
+			}
+
+			const auto matchValueOpt = [&](const std::string &flag, std::string &target) -> int
+			{
+				if (arg == flag)
+				{
+					if (i + 1 >= argc || argv[i + 1][0] == '\0')
+					{
+						std::cerr << "Missing value for option: " << flag << std::endl;
+						return -1;
+					}
+					target = argv[++i];
+					return 1;
+				}
+				const std::string prefix = flag + "=";
+				if (Utility::startWith(arg, prefix))
+				{
+					const auto val = arg.substr(prefix.size());
+					if (val.empty())
+					{
+						std::cerr << "Missing value for option: " << flag << std::endl;
+						return -1;
+					}
+					target = val;
+					return 1;
+				}
+				return 0;
+			};
+
+			int matched = matchValueOpt("--home", opts.homeDir);
+			if (matched == 0)
+				matched = matchValueOpt("--work-dir", opts.workDir);
+			if (matched == 0)
+				matched = matchValueOpt("--config", opts.configPath);
+			if (matched < 0)
+			{
+				shouldExit = true;
+				exitCode = 1;
+				return false;
+			}
+			if (matched == 0)
+			{
+				std::cerr << "Unknown option: " << arg << std::endl;
+				shouldExit = true;
+				exitCode = 1;
+				return false;
+			}
+		}
+		// Anchor relative --config/--work-dir before initializeEnvironment() changes cwd;
+		// only config.yaml relative WorkingDirectory values resolve against HomeDir.
+		const auto anchorCwd = [](std::string &path) {
+			if (!path.empty() && fs::path(path).is_relative())
+			{
+				std::error_code ec;
+				const auto abs = fs::absolute(fs::path(path), ec);
+				if (!ec)
+					path = abs.lexically_normal().string();
+			}
+		};
+		anchorCwd(opts.configPath);
+		anchorCwd(opts.workDir);
+		return true;
+	}
+} // namespace
 
 // Global state management
 class AppMeshDaemon
@@ -65,7 +188,7 @@ public:
 	AppMeshDaemon(AppMeshDaemon &&) = delete;
 	AppMeshDaemon &operator=(AppMeshDaemon &&) = delete;
 
-	int run(int argc, char *argv[]);
+	int run(const DaemonOptions &opts);
 
 public:
 	// Initialization methods
@@ -75,6 +198,7 @@ public:
 	void initializeLogging();
 	void logStartupEnvironment();
 	void initializeConfiguration();
+	void provisionTlsMaterial();
 	void initializeSecurity();
 	void initializeDirectories();
 	void setupSignalHandlers();
@@ -106,6 +230,7 @@ private:
 	// trantor and drogon call exit(1) on bind failure, which skips performShutdown().
 	static void verifyListenerAddress(const trantor::InetAddress &addr, const std::string &service);
 
+	std::string m_configPath;
 	std::vector<std::unique_ptr<std::thread>> m_threadPool;
 	std::list<os::Process> m_ptree;
 	bool m_ptreeReady = false;
@@ -124,7 +249,13 @@ int main(int argc, char *argv[])
 	// otherwise run this static initialization inside the signal handler.
 	QuitHandler::instance();
 
-	PRINT_VERSION();
+	DaemonOptions opts;
+	bool shouldExit = false;
+	int exitCode = 0;
+	parseCli(argc, argv, opts, shouldExit, exitCode);
+	if (shouldExit)
+		return exitCode;
+
 #if !defined(NDEBUG) && !defined(_WIN32)
 	VALGRIND_ENTRYPOINT_ONE_TIME(argv); // enable valgrind in debug mode
 #endif
@@ -132,7 +263,7 @@ int main(int argc, char *argv[])
 	try
 	{
 		g_daemon = std::make_unique<AppMeshDaemon>();
-		return g_daemon->run(argc, argv);
+		return g_daemon->run(opts);
 	}
 	catch (const std::exception &e)
 	{
@@ -154,19 +285,34 @@ void AppMeshDaemon::logStartupEnvironment()
 			<< "> APPMESH_AUTH_MODE=<" << (Utility::getenv(AUTH_MODE_ENV)) << ">";
 }
 
-int AppMeshDaemon::run(int argc, char *argv[])
+int AppMeshDaemon::run(const DaemonOptions &opts)
 {
 	const static char fname[] = "AppMeshDaemon::run() ";
 	int result = 0;
 
 	try
 	{
+		m_configPath = opts.configPath;
+		Configuration::setExplicitConfigPath(opts.configPath);
+		Utility::initPaths(opts.homeDir, opts.workDir, opts.configPath);
+		setProcessEnv("APPMESH_HOME", Utility::getHomeDir());
+		setProcessEnv("APPMESH_WORK_DIR", Utility::getWorkDir());
+
 		initializeLogging();
 		LOG_INF << fname << "App Mesh server starting.";
 		logStartupEnvironment();
 		initializeEnvironment();
 		initializeResourceLimits();
 		initializeConfiguration();
+		{
+			// Children resolve ports from these overrides first, so a --config/env
+			// deployment never dials or binds the shipped default ports.
+			auto config = Configuration::instance();
+			setProcessEnv("APPMESH_REST_TcpApiPort", std::to_string(config->getTcpApiPort()));
+			setProcessEnv("APPMESH_REST_WebSocketPort", std::to_string(config->getWebSocketPort()));
+			setProcessEnv("APPMESH_REST_RestListenPort", std::to_string(config->getRestListenPort()));
+		}
+		provisionTlsMaterial();
 		LinuxCgroup::initializeApplicationCgroups();
 		initializeServices();
 		initializeSecurity();
@@ -264,7 +410,7 @@ void AppMeshDaemon::initializeLogging()
 {
 	const static char fname[] = "AppMeshDaemon::initializeLogging() ";
 
-	fs::create_directories(fs::path(Utility::getHomeDir()) / APPMESH_WORK_DIR);
+	fs::create_directories(Utility::getWorkDir());
 	Utility::initLogging("server");
 
 	LOG_INF << fname << "Build: " << __MICRO_VAR__(BUILD_TAG);
@@ -280,7 +426,7 @@ void AppMeshDaemon::initializeConfiguration()
 	const auto hostResources = ResourceCollection::instance()->getHostResource();
 	ResourceCollection::instance()->dump(hostResources);
 
-	auto configJson = Utility::yamlToJson(YAML::Load(Configuration::readConfiguration()));
+	auto configJson = Utility::yamlToJson(YAML::Load(Configuration::readConfiguration(m_configPath)));
 	auto config = Configuration::FromJson(configJson, true);
 	Configuration::instance(config);
 
@@ -428,12 +574,105 @@ void AppMeshDaemon::recoverApplications()
 
 	LOG_INF << fname << "Starting application recovery process";
 
+	const fs::path workAppsDir = fs::path(Utility::getWorkDir()) / APPMESH_APPLICATION_DIR;
+	Utility::createDirectory(workAppsDir.string(), fs::perms::owner_all);
+
+	// Seed bundled app definitions into <Work>/apps once per filename so deletions stay deleted.
+	std::map<std::string, fs::path> candidates;
+	const fs::path homeDir(Utility::getHomeDir());
+	const fs::path homeAppsDir = homeDir / APPMESH_APPLICATION_DIR;
+	std::error_code dirEc;
+	if (fs::exists(homeAppsDir, dirEc) && fs::is_directory(homeAppsDir, dirEc))
+	{
+		for (const auto &entry : fs::directory_iterator(homeAppsDir, dirEc))
+		{
+			std::error_code entryEc;
+			const auto fileName = entry.path().filename().string();
+			if (entry.is_regular_file(entryEc) && Utility::endWith(fileName, ".yaml"))
+				candidates.emplace(fileName, entry.path());
+		}
+	}
+#if defined(_WIN32)
+	const fs::path workflowBin = homeDir / "bin" / "workflow.exe";
+#else
+	const fs::path workflowBin = homeDir / "bin" / "workflow";
+#endif
+	const fs::path workflowTemplate = homeDir / APPMESH_WORK_CONFIG_DIR / "templates" / "workflow.yaml";
+	if (Utility::isFileExist(workflowBin.string()) && Utility::isFileExist(workflowTemplate.string()))
+		candidates.emplace("workflow.yaml", workflowTemplate);
+
+	const fs::path seededMarker = workAppsDir / ".seeded";
+	std::set<std::string> seeded;
+	if (Utility::isFileExist(seededMarker.string()))
+	{
+		std::ifstream in(seededMarker);
+		if (!in.is_open())
+		{
+			// An unreadable marker must not resurrect operator-deleted apps.
+			LOG_WAR << fname << "Cannot read seeded-app marker <" << seededMarker.string() << ">; skipping seeding";
+		}
+		else
+		{
+			std::string line;
+			while (std::getline(in, line))
+			{
+				line = Utility::stdStringTrim(line);
+				if (!line.empty())
+					seeded.insert(std::move(line));
+			}
+		}
+	}
+
+	bool seededChanged = false;
+	for (const auto &[fileName, srcPath] : candidates)
+	{
+		if (seeded.count(fileName) != 0)
+			continue;
+		const fs::path dstPath = workAppsDir / fileName;
+		if (!Utility::isFileExist(dstPath.string()))
+		{
+			std::error_code copyEc;
+			fs::copy_file(srcPath, dstPath, fs::copy_options::none, copyEc);
+			if (copyEc)
+			{
+				LOG_ERR << fname << "Failed to seed application <" << srcPath.string() << "> to <" << dstPath.string()
+						<< ">: " << copyEc.message();
+				continue;
+			}
+#if !defined(_WIN32)
+			os::fileChmod(dstPath.string(), 0600);
+#endif
+			LOG_INF << fname << "Seeded application <" << dstPath.string() << "> from <" << srcPath.string() << ">";
+		}
+		seeded.insert(fileName);
+		seededChanged = true;
+	}
+
+	if (seededChanged)
+	{
+		std::string content;
+		for (const auto &name : seeded)
+			content += name + "\n";
+		const auto tmpFile = os::createTmpFile(seededMarker.string(), content, 0600);
+		if (tmpFile.empty())
+		{
+			LOG_WAR << fname << "Failed to create temporary seed marker beside <" << seededMarker.string() << ">";
+		}
+		else
+		{
+			std::error_code renameEc;
+			fs::rename(tmpFile, seededMarker, renameEc);
+			if (renameEc)
+			{
+				Utility::removeFile(tmpFile);
+				LOG_WAR << fname << "Failed to update seed marker <" << seededMarker.string()
+						<< ">: " << renameEc.message();
+			}
+		}
+	}
+
 	auto config = Configuration::instance();
-	// Persisted definitions first: a registered app must keep winning over its
-	// pre-loaded twin after a restart.
-	config->loadApps(fs::path(Utility::getHomeDir()) / APPMESH_WORK_DIR / APPMESH_APPLICATION_DIR);
-	config->loadApps(fs::path(Utility::getHomeDir()) / APPMESH_APPLICATION_DIR);
-	// Validate the dependency graph once after both directories are loaded.
+	config->loadApps(workAppsDir);
 	config->validateRecoveredDependencies();
 
 	LOG_INF << fname << "Applications recovered";
@@ -477,6 +716,108 @@ void AppMeshDaemon::verifyListenerAddress(const trantor::InetAddress &addr, cons
 	}
 }
 
+// First-run TLS bootstrap, before initializeSecurity() and any managed app:
+// the OIDC verifier, identity gRPC material and inherited APPMESH_CA all need it.
+void AppMeshDaemon::provisionTlsMaterial()
+{
+	const static char fname[] = "AppMeshDaemon::provisionTlsMaterial() ";
+
+	auto config = Configuration::instance();
+	if (!config->getSslEnabled())
+		return;
+
+	const auto sslSource = Utility::strTolower(Utility::getenvTrimmed("APPMESH_SSL_SOURCE"));
+	const auto certRel = config->getSSLCertificateFile();
+	const auto keyRel = config->getSSLCertificateKeyFile();
+	const fs::path workDirPath(Utility::getWorkDir());
+	const fs::path homeDirPath(Utility::getHomeDir());
+#if defined(_WIN32)
+	const fs::path certScript = homeDirPath / "ssl" / "generate_ssl_cert.ps1";
+#else
+	const fs::path certScript = homeDirPath / "ssl" / "generate_ssl_cert.sh";
+#endif
+	// Generate only for the packaged default pair: a custom relative path means
+	// the operator owns those files and a self-signed set would be dead weight.
+	const bool defaultPair = fs::path(certRel).lexically_normal() == "ssl/server.pem" &&
+							 fs::path(keyRel).lexically_normal() == "ssl/server-key.pem";
+	const bool certPresent = defaultPair && (Utility::isFileExist((workDirPath / certRel).string()) ||
+												 Utility::isFileExist((homeDirPath / certRel).string()));
+	const bool keyPresent = defaultPair && (Utility::isFileExist((workDirPath / keyRel).string()) ||
+												Utility::isFileExist((homeDirPath / keyRel).string()));
+	if (defaultPair && (certPresent ^ keyPresent))
+	{
+		LOG_WAR << fname << "Partial TLS material: certificate present=<" << certPresent << "> key present=<"
+				<< keyPresent << "> under <" << workDirPath.string() << "> or <" << homeDirPath.string()
+				<< ">; TLS startup will fail closed until the set is completed";
+		return;
+	}
+	const bool anyCertPresent = certPresent && keyPresent;
+	if ((sslSource.empty() || sslSource == "file") && defaultPair && !anyCertPresent &&
+		Utility::isFileExist(certScript.string()))
+	{
+		const std::string workSslDir = (workDirPath / "ssl").string();
+		Utility::createDirectory(workSslDir, fs::perms::owner_all);
+		LOG_INF << fname << "Auto-provisioning SSL certificates into <" << workSslDir << ">";
+#if defined(_WIN32)
+		namespace bp2 = boost::process::v2;
+		boost::asio::io_context io;
+		const auto powershell = bp2::environment::find_executable("powershell");
+		if (powershell.empty())
+			throw std::runtime_error("powershell not found for SSL certificate auto-provisioning");
+		bp2::process proc(io, powershell,
+						  {"-NoProfile", "-ExecutionPolicy", "Bypass", "-File", certScript.string(), "-WorkingDir",
+						   workSslDir});
+		const int exitCode = proc.wait();
+		if (exitCode != 0)
+			throw std::runtime_error(Utility::stringFormat("SSL certificate generator <%s> failed with exit code %d",
+														   certScript.string().c_str(), exitCode));
+#else
+		ForkExecRequest request;
+		request.executable = "/usr/bin/env";
+		request.argv = {"/usr/bin/env", "bash", certScript.string()};
+		auto env = Utility::getenvs();
+		env["APPMESH_SSL_OUTPUT_DIR"] = workSslDir;
+		request.environment.reserve(env.size());
+		for (const auto &[k, v] : env)
+			request.environment.push_back(k + "=" + v);
+		request.workingDirectory = workSslDir;
+		const auto spawned = forkExec(request);
+		if (spawned.pid <= 0)
+		{
+			throw std::runtime_error(Utility::stringFormat("Failed to launch SSL certificate generator <%s> (%s): %s",
+														   certScript.string().c_str(),
+														   spawned.stage ? spawned.stage : "exec",
+														   std::strerror(spawned.error)));
+		}
+		int status = 0;
+		pid_t waited = -1;
+		while ((waited = ::waitpid(spawned.pid, &status, 0)) < 0 && errno == EINTR)
+		{
+		}
+		if (waited != spawned.pid)
+		{
+			throw std::runtime_error(
+				Utility::stringFormat("Failed to wait for SSL certificate generator: %s", last_error_msg()));
+		}
+		if (!WIFEXITED(status) || WEXITSTATUS(status) != 0)
+		{
+			const int code = WIFEXITED(status) ? WEXITSTATUS(status) : (WIFSIGNALED(status) ? 128 + WTERMSIG(status) : -1);
+			throw std::runtime_error(Utility::stringFormat("SSL certificate generator <%s> failed with exit status %d",
+														   certScript.string().c_str(), code));
+		}
+#endif
+	}
+
+	// Children (identity, workflow, py-task, ...) inherit the effective CA;
+	// an operator-provided APPMESH_CA always wins. CA directories count too.
+	const auto caPath = Utility::resolveReadablePath(config->getSSLCaPath());
+	if (Utility::getenvTrimmed("APPMESH_CA").empty() &&
+		(Utility::isFileExist(caPath) || Utility::isDirExist(caPath)))
+	{
+		setProcessEnv("APPMESH_CA", caPath);
+	}
+}
+
 void AppMeshDaemon::initializeRestService()
 {
 	const static char fname[] = "AppMeshDaemon::initializeRestService() ";
@@ -497,16 +838,12 @@ void AppMeshDaemon::initializeRestService()
 						 "for deployments where TLS terminates at an upstream gateway on a trusted network; keep "
 						 "the listeners bound to a private interface.";
 	}
-	const std::string homeDir = Utility::getHomeDir();
-	const bool verifyClient = sslEnabled && Configuration::instance()->getSslVerifyClient();
-	const auto cert = sslEnabled ? ClientSSLConfig::resolveAbsolutePath(
-									   homeDir, Configuration::instance()->getSSLCertificateFile()) // Server certificate (PEM, include intermediates)
-								 : std::string();
-	const auto key = sslEnabled ? ClientSSLConfig::resolveAbsolutePath(
-										  homeDir, Configuration::instance()->getSSLCertificateKeyFile()) // Private key
-								: std::string();
-	const auto ca = verifyClient ? ClientSSLConfig::resolveAbsolutePath(homeDir, Configuration::instance()->getSSLCaPath())
-								 : std::string(); // CA file or directory
+
+	const bool verifyClient = sslEnabled && config->getSslVerifyClient();
+	const auto cert = sslEnabled ? Utility::resolveReadablePath(config->getSSLCertificateFile()) : std::string();
+	const auto key = sslEnabled ? Utility::resolveReadablePath(config->getSSLCertificateKeyFile()) : std::string();
+	const auto caPath = sslEnabled ? Utility::resolveReadablePath(config->getSSLCaPath()) : std::string();
+	const auto ca = verifyClient ? caPath : std::string();
 
 	// Start REST thread pool
 	startWorkerThreadPool();
@@ -962,7 +1299,7 @@ void AppMeshDaemon::cleanupResources()
 		// file, decides whether a daemon runs.
 		std::error_code ignored;
 		if (Utility::ownsPidFileLock())
-			fs::remove(fs::path(Utility::getHomeDir()) / PID_FILE, ignored);
+			fs::remove(Utility::getPidFilePath(), ignored);
 		LOG_INF << fname << "Resources cleaned up";
 	}
 	catch (const std::exception &ex)

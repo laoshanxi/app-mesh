@@ -147,7 +147,7 @@ private:
 	void finalizeExit() noexcept;
 
 	// Native process and resource helpers
-	int validateCommand(const std::vector<std::string> &argv);
+	int validateCommand(const std::vector<std::string> &argv, const std::string &workDir);
 	void prepareEnvironment(std::map<std::string, std::string> &envMap);
 	long cleanupResources();
 	bool onTimerTerminate();

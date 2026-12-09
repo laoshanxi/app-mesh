@@ -65,11 +65,13 @@ public:
 		bool m_sslEnabled;
 		bool m_sslVerifyServer;
 		bool m_sslVerifyClient;
-		std::string m_certFile;
-		std::string m_certKeyFile;
+		// Packaged defaults so a minimal config.yaml still provisions and
+		// resolves the generated set; empty would silently skip auto-TLS.
+		std::string m_certFile = "ssl/server.pem";
+		std::string m_certKeyFile = "ssl/server-key.pem";
 		std::string m_clientCertFile;
 		std::string m_clientCertKeyFile;
-		std::string m_sslCaPath;
+		std::string m_sslCaPath = "ssl/ca.pem";
 		JsonSsl();
 	};
 
@@ -113,7 +115,10 @@ public:
 
 	static std::shared_ptr<Configuration> instance();
 	static void instance(std::shared_ptr<Configuration> config);
-	static std::string readConfiguration();
+	static std::string readConfiguration(const std::string &explicitConfigPath = "");
+	// The --config file: read, save and initPaths all target it when set.
+	static const std::string &getExplicitConfigPath();
+	static void setExplicitConfigPath(const std::string &path);
 	static void handleSignal();
 	/// Reload the configuration if SIGHUP asked for it; call from the main loop.
 	static void reloadOnSignal();

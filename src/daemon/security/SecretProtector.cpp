@@ -37,7 +37,8 @@ namespace
 
 #if defined(_WIN32)
 	// Reject the key file if its DACL grants access to anyone except the owner,
-	// SYSTEM (S-1-5-18), or Administrators (S-1-5-32-544).
+	// SYSTEM (S-1-5-18), Administrators (S-1-5-32-544), or the owner-scoped
+	// Owner Rights SID (S-1-3-4, what createTmpFile's owner-only DACL grants).
 	bool isExpectedTrusteeSid(const PSID sid, const PSID owner, const char *wellKnown)
 	{
 		if (!sid)
@@ -76,7 +77,8 @@ namespace
 			if (header->AceType != ACCESS_ALLOWED_ACE_TYPE)
 				continue;
 			const auto sid = reinterpret_cast<PSID>(&static_cast<ACCESS_ALLOWED_ACE *>(ace)->SidStart);
-			if (!isExpectedTrusteeSid(sid, owner, "S-1-5-18") && !isExpectedTrusteeSid(sid, owner, "S-1-5-32-544"))
+			if (!isExpectedTrusteeSid(sid, owner, "S-1-5-18") && !isExpectedTrusteeSid(sid, owner, "S-1-5-32-544") &&
+				!isExpectedTrusteeSid(sid, owner, "S-1-3-4"))
 			{
 				::LocalFree(descriptor);
 				throw std::runtime_error("SecretProtector master key ACL grants access to unexpected accounts");
@@ -149,7 +151,7 @@ std::string SecretProtector::masterKeyFile()
 
 std::string SecretProtector::secretsFilePath(const std::string &fileName)
 {
-	return (fs::path(Utility::getHomeDir()) / APPMESH_WORK_DIR / "auth" / "secrets" / fileName).string();
+	return (fs::path(Utility::getWorkDir()) / "auth" / "secrets" / fileName).string();
 }
 
 std::string SecretProtector::workflowSecretContext(const std::string &workflow, const std::string &key)

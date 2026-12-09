@@ -76,9 +76,10 @@ TEST_CASE("Utility Test", "[Utility]")
 	SECTION("file API path gate")
 	{
 		const std::string home = Utility::getHomeDir();
+		const std::string work = Utility::getWorkDir();
 		// The caller owns the exchange directories' creation; validation has no side effects.
-		const std::string scratch = home + "/work/share";
-		const std::string workspaces = home + "/work/workspaces";
+		const std::string scratch = work + "/share";
+		const std::string workspaces = work + "/workspaces";
 		REQUIRE(Utility::createDirectory(scratch));
 		REQUIRE(Utility::createDirectory(workspaces));
 		// The daemon's own tree is refused even when no jail is configured...
@@ -91,9 +92,9 @@ TEST_CASE("Utility Test", "[Utility]")
 		REQUIRE(Utility::validateFilePath(scratch + "/file", ""));
 		REQUIRE(Utility::validateFilePath(workspaces + "/ab12/app1/file", ""));
 		// A non-empty jail derives its own <base>/{share,workspaces} exchange roots.
-		REQUIRE(Utility::validateFilePath(scratch + "/file", home + "/work"));
-		REQUIRE(Utility::validateFilePath(workspaces + "/ab12/file", home + "/work"));
-		REQUIRE_FALSE(Utility::validateFilePath(home + "/work/other/file", home + "/work"));
+		REQUIRE(Utility::validateFilePath(scratch + "/file", work));
+		REQUIRE(Utility::validateFilePath(workspaces + "/ab12/file", work));
+		REQUIRE_FALSE(Utility::validateFilePath(work + "/other/file", work));
 		// The rest of work/ (apps, auth, config, runtime, legacy tmp) is refused.
 		REQUIRE_FALSE(Utility::validateFilePath(home + "/work/apps/app.yaml", ""));
 		REQUIRE_FALSE(Utility::validateFilePath(home + "/work/auth/secrets/x", ""));
@@ -182,9 +183,8 @@ TEST_CASE("Utility Test", "[Utility]")
 TEST_CASE("unlinkFileWithinJail pinned-directory delete", "[Utility][security]")
 {
 	init();
-	const std::string home = Utility::getHomeDir();
-	const std::string scratch = home + "/work/share";
-	const std::string jail = home + "/work"; // mirrors the daemon's unset-FileAllowedBaseDir default
+	const std::string scratch = Utility::getWorkDir() + "/share";
+	const std::string jail = Utility::getWorkDir(); // mirrors the daemon's unset-FileAllowedBaseDir default
 	REQUIRE(Utility::createDirectory(scratch));
 	std::error_code ec;
 
@@ -230,9 +230,8 @@ TEST_CASE("unlinkFileWithinJail pinned-directory delete", "[Utility][security]")
 TEST_CASE("createDirectoriesWithinJail component walk", "[Utility][security]")
 {
 	init();
-	const std::string home = Utility::getHomeDir();
-	const std::string scratch = home + "/work/share";
-	const std::string jail = home + "/work";
+	const std::string scratch = Utility::getWorkDir() + "/share";
+	const std::string jail = Utility::getWorkDir();
 	REQUIRE(Utility::createDirectory(scratch));
 	std::error_code ec;
 
@@ -258,9 +257,8 @@ TEST_CASE("createDirectoriesWithinJail component walk", "[Utility][security]")
 
 TEST_CASE("openFileWithinJail fd verification", "[Utility][security]"){
 	init();
-	const std::string home = Utility::getHomeDir();
-	const std::string scratch = home + "/work/share";
-	const std::string jail = home + "/work"; // mirrors the daemon's unset-FileAllowedBaseDir default
+	const std::string scratch = Utility::getWorkDir() + "/share";
+	const std::string jail = Utility::getWorkDir(); // mirrors the daemon's unset-FileAllowedBaseDir default
 	REQUIRE(Utility::createDirectory(scratch));
 	std::error_code ec;
 
@@ -312,8 +310,8 @@ TEST_CASE("openFileWithinJail fd verification", "[Utility][security]"){
 
 	SECTION("final component swapped to a symlink into the auth tree is rejected")
 	{
-		fs::create_directories(home + "/work/auth", ec);
-		const std::string secret = home + "/work/auth/dex.db";
+		fs::create_directories(Utility::getWorkDir() + "/auth", ec);
+		const std::string secret = Utility::getWorkDir() + "/auth/dex.db";
 		{
 			std::ofstream f(secret, std::ios::binary | std::ios::trunc);
 			f << "SECRETS";
@@ -419,8 +417,8 @@ TEST_CASE("openFileWithinJail fd verification", "[Utility][security]"){
 
 	SECTION("symlink spray against a concurrent downloader never yields the secret")
 	{
-		fs::create_directories(home + "/work/auth", ec);
-		const std::string secret = home + "/work/auth/spray.db";
+		fs::create_directories(Utility::getWorkDir() + "/auth", ec);
+		const std::string secret = Utility::getWorkDir() + "/auth/spray.db";
 		const std::string benign = scratch + "/benign.txt";
 		{
 			std::ofstream f(secret, std::ios::binary | std::ios::trunc);
@@ -1328,4 +1326,133 @@ TEST_CASE("Utility::str2argv command line tokenization", "[Utility]")
 	REQUIRE_THROWS_AS(Utility::str2argv(R"(echo "escaped\")"), std::invalid_argument);
 	REQUIRE_THROWS_AS(Utility::str2argv(R"(echo trailing\)"), std::invalid_argument);
 #endif
+}
+
+TEST_CASE("initPaths, path tokens, resolveReadablePath, and split-tree validateFilePath", "[Utility][paths]")
+{
+	init();
+
+	const fs::path tmpRoot = fs::temp_directory_path() / ("appmesh-paths-test-" + Utility::shortID());
+	struct PathsRestoreGuard
+	{
+		fs::path root;
+		~PathsRestoreGuard()
+		{
+			Utility::initPaths();
+			std::error_code ec;
+			fs::remove_all(root, ec);
+		}
+	} restore{tmpRoot};
+
+	const fs::path customHome = tmpRoot / "home dir";
+	const fs::path customWork = tmpRoot / "work dir";
+	const fs::path externalDir = tmpRoot / "external jail";
+	REQUIRE(fs::create_directories(customHome / "config"));
+	REQUIRE(fs::create_directories(customHome / "ssl"));
+	REQUIRE(fs::create_directories(customWork / "share"));
+	REQUIRE(fs::create_directories(customWork / "workspaces"));
+	REQUIRE(fs::create_directories(customWork / "auth" / "secrets"));
+	REQUIRE(fs::create_directories(customWork / "ssl"));
+	REQUIRE(fs::create_directories(customWork / "runtime"));
+	REQUIRE(fs::create_directories(externalDir));
+
+	Utility::initPaths(customHome.string(), customWork.string());
+	const std::string home = Utility::getHomeDir();
+	const std::string work = Utility::getWorkDir();
+	REQUIRE(home == fs::weakly_canonical(customHome).string());
+	REQUIRE(work == fs::weakly_canonical(customWork).string());
+	REQUIRE(home != work);
+
+	SECTION("getPidFilePath, getWorkConfigFilePath, and getConfigFilePath follow separated Work")
+	{
+		REQUIRE(Utility::getPidFilePath() == (fs::path(work) / APPMESH_RUNTIME_DIR / PID_FILE).string());
+		REQUIRE(Utility::getWorkConfigFilePath(APPMESH_CONFIG_YAML_FILE) ==
+				(fs::path(work) / APPMESH_WORK_CONFIG_DIR / APPMESH_CONFIG_YAML_FILE).string());
+
+		const fs::path homeCfg = fs::path(home) / APPMESH_WORK_CONFIG_DIR / APPMESH_CONFIG_YAML_FILE;
+		{
+			std::ofstream f(homeCfg);
+			f << "BaseConfig: {}\n";
+		}
+		REQUIRE(Utility::getConfigFilePath(APPMESH_CONFIG_YAML_FILE, false) == homeCfg.string());
+
+		const std::string workCfg = Utility::getConfigFilePath(APPMESH_CONFIG_YAML_FILE, true);
+		REQUIRE(workCfg == (fs::path(work) / APPMESH_WORK_CONFIG_DIR / APPMESH_CONFIG_YAML_FILE).string());
+		REQUIRE(Utility::isDirExist((fs::path(work) / APPMESH_WORK_CONFIG_DIR).string()));
+		{
+			std::ofstream f(workCfg);
+			f << "BaseConfig: {}\n";
+		}
+		REQUIRE(Utility::getConfigFilePath(APPMESH_CONFIG_YAML_FILE, false) == workCfg);
+	}
+
+	SECTION("expandPathTokens replaces home/work tokens in a single pass and keeps unknown tokens")
+	{
+		REQUIRE(Utility::expandPathTokens("") == "");
+		REQUIRE(Utility::expandPathTokens("plain value") == "plain value");
+		REQUIRE(Utility::expandPathTokens("${APPMESH_HOME}/bin/agent --work ${APPMESH_WORK_DIR}/share ${OTHER}") ==
+				home + "/bin/agent --work " + work + "/share ${OTHER}");
+		REQUIRE(Utility::expandPathTokens("${APPMESH_HOME}:${APPMESH_HOME}:${APPMESH_WORK_DIR}") ==
+				home + ":" + home + ":" + work);
+
+		// A path containing another token literally must not undergo a second pass.
+		const fs::path literalTokenHome = tmpRoot / "${APPMESH_WORK_DIR}";
+		REQUIRE(fs::create_directories(literalTokenHome));
+		Utility::initPaths(literalTokenHome.string(), customWork.string());
+		REQUIRE(Utility::expandPathTokens("${APPMESH_HOME}/sub") == Utility::getHomeDir() + "/sub");
+	}
+
+	SECTION("resolveReadablePath prefers Work, falls back to Home, defaults missing to Work, passes absolute through")
+	{
+		REQUIRE(Utility::resolveReadablePath("") == "");
+		const std::string absRaw = (fs::path(externalDir) / "sub" / ".." / "file.pem").string();
+		REQUIRE(Utility::resolveReadablePath(absRaw) == fs::path(absRaw).lexically_normal().string());
+
+		REQUIRE(Utility::resolveReadablePath("ssl/missing.pem") ==
+				(fs::path(work) / "ssl" / "missing.pem").lexically_normal().string());
+
+		const fs::path homeOnly = fs::path(home) / "ssl" / "home-only.pem";
+		{
+			std::ofstream f(homeOnly);
+			f << "home";
+		}
+		REQUIRE(Utility::resolveReadablePath("ssl/home-only.pem") == homeOnly.lexically_normal().string());
+
+		const fs::path homeBoth = fs::path(home) / "ssl" / "both.pem";
+		const fs::path workBoth = fs::path(work) / "ssl" / "both.pem";
+		{
+			std::ofstream f(homeBoth);
+			f << "home";
+		}
+		{
+			std::ofstream f(workBoth);
+			f << "work";
+		}
+		REQUIRE(Utility::resolveReadablePath("ssl/both.pem") == workBoth.lexically_normal().string());
+	}
+
+	SECTION("validateFilePath protects separated Work and Home trees while permitting exchange and external jails")
+	{
+		const std::vector<std::string> deniedInWork = {
+			(fs::path(work) / "auth" / "secrets" / "secret-master-key").string(),
+			(fs::path(work) / "config" / "config.yaml").string(),
+			(fs::path(work) / "ssl" / "server-key.pem").string(),
+			(fs::path(work) / "runtime" / "appmesh.pid").string(),
+		};
+		for (const std::string &base : {std::string(""), std::string("/"), work})
+		{
+			for (const auto &target : deniedInWork)
+				REQUIRE_FALSE(Utility::validateFilePath(target, base));
+			REQUIRE(Utility::validateFilePath((fs::path(work) / "share" / "payload.bin").string(), base));
+			REQUIRE(Utility::validateFilePath((fs::path(work) / "workspaces" / "p1" / "app" / "data.txt").string(), base));
+		}
+
+		REQUIRE_FALSE(Utility::validateFilePath((fs::path(home) / "ssl" / "server-key.pem").string(), ""));
+		REQUIRE_FALSE(Utility::validateFilePath((fs::path(home) / "ssl" / "server-key.pem").string(), "/"));
+
+		const std::string extCanon = fs::weakly_canonical(externalDir).string();
+		REQUIRE(Utility::validateFilePath((fs::path(extCanon) / "report.txt").string(), extCanon));
+		REQUIRE(Utility::validateFilePath((fs::path(extCanon) / "report.txt").string(), ""));
+		REQUIRE(Utility::validateFilePath((fs::path(extCanon) / "report.txt").string(), "/"));
+	}
 }

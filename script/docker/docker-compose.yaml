@@ -29,7 +29,7 @@
 # rejects limited app registrations with a clear message instead of running
 # them unlimited; bare-metal/VM nodes (daemon owns the cgroup root) work.
 # Host ports use the daemon defaults:
-#   trust the CA once: docker cp appmesh_master:/opt/appmesh/ssl/ca.pem ./master-ca.pem
+#   trust the CA once: docker cp appmesh_master:/opt/appmesh/work/ssl/ca.pem ./master-ca.pem
 #   REST/SDK clients: https://127.0.0.1:6060
 #   SDK TCP transport (events, workers): 127.0.0.1:6062
 #   CLI and SDK WSS transport: wss://127.0.0.1:6063, e.g.
@@ -80,7 +80,7 @@ services:
       # container re-creation. The followers and the MCP service mount only
       # its ca.pem (a read-only subpath mount) to verify the engine; the
       # private keys stay with the master.
-      - appmesh_tls:/opt/appmesh/ssl
+      - appmesh_tls:/opt/appmesh/work/ssl
       # Replication credentials, written by this owner only. Each follower
       # projects exactly its own token file out of the volume (see the
       # follower services); no follower mounts the volume itself.

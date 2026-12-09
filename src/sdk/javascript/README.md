@@ -158,9 +158,9 @@ import { AppMeshWorker } from "appmesh/worker";
 import fs from "fs";
 
 const sslConfig = {
-  cert: fs.readFileSync("/opt/appmesh/ssl/client.pem"),
-  key: fs.readFileSync("/opt/appmesh/ssl/client-key.pem"),
-  ca: fs.readFileSync("/opt/appmesh/ssl/ca.pem"),
+  cert: fs.readFileSync("/opt/appmesh/work/ssl/client.pem"),
+  key: fs.readFileSync("/opt/appmesh/work/ssl/client-key.pem"),
+  ca: fs.readFileSync("/opt/appmesh/work/ssl/ca.pem"),
   rejectUnauthorized: true,
 };
 

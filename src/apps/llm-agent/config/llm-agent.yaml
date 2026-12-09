@@ -27,12 +27,12 @@ owner_principal_id: system:appmesh
 # or control it (app-manage-all / app-view-all holders still bypass).
 permission: 10
 description: llm-agent — Claude Agent SDK handler (shared, Scenario A)
-working_dir: /opt/appmesh/lib/llm-agent          # packaged-install location; EDIT for a custom prefix
+working_dir: ${APPMESH_HOME}/lib/llm-agent
 command: python3 -m llm_agent --server 127.0.0.1:6062
 behavior:
   exit: restart
 env:
-  LLMAGENT_WORKSPACE_DIR: ./llm-agent-workspace
+  LLMAGENT_WORKSPACE_DIR: ${APPMESH_WORK_DIR}/share/llm-agent-workspace
   # Optional: LLMAGENT_MODEL (e.g. claude-opus-4-8), LLMAGENT_SYSTEM_PROMPT,
   #           LLMAGENT_ALLOWED_TOOLS, LLMAGENT_PERMISSION_MODE, LLMAGENT_MAX_ITERATIONS.
 metadata:

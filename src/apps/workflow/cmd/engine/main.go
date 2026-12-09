@@ -35,6 +35,13 @@ func main() {
 	flag.StringVar(&server, "server", appmesh.DefaultTCPURI, "App Mesh TCP server address (host:port)")
 	flag.StringVar(&clusterNodes, "cluster-nodes", "", "Comma-separated cluster node addresses")
 	flag.Parse()
+	// The shipped default only matches the packaged ports; resolve the daemon's
+	// effective TcpApiPort so shifted/custom deployments need no hand-editing.
+	if server == appmesh.DefaultTCPURI {
+		if addr := tlsconf.DefaultTCPAddress(); addr != "" {
+			server = addr
+		}
+	}
 	// Cross-node triggers need the topology; deployments that never edit the
 	// engine app's command declare their follower set through the daemon's
 	// APPMESH_AUTH_REPLICATION_FOLLOWERS env (space or comma separated), which
@@ -88,7 +95,11 @@ func main() {
 	tcpClient.SetToken(controlCapability.Capability)
 	engineOption.JWTToken = controlCapability.Capability
 
-	workflowDir, err := filepath.Abs(filepath.Join("..", "workflow"))
+	workflowPath := filepath.Join("..", "workflow")
+	if workDir := strings.TrimSpace(os.Getenv("APPMESH_WORK_DIR")); workDir != "" {
+		workflowPath = filepath.Join(workDir, "workflow")
+	}
+	workflowDir, err := filepath.Abs(workflowPath)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "Failed to resolve workflow directory:", err)
 		os.Exit(1)

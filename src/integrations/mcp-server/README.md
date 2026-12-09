@@ -25,7 +25,7 @@ Set these values:
 
 ```shell
 export APPMESH_URL=https://127.0.0.1:6060
-export APPMESH_CA=/opt/appmesh/ssl/ca.pem
+export APPMESH_CA=/opt/appmesh/work/ssl/ca.pem
 export APPMESH_AUTH_ISSUER=https://appmesh.example.com/auth
 export APPMESH_AUTH_ACCESS_URL=http://127.0.0.1:6065/auth
 export APPMESH_AUTH_AUDIENCE=appmesh-api

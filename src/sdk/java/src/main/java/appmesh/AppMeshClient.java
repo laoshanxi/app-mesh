@@ -15,12 +15,16 @@ import java.net.URLEncoder;
 import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
 import java.time.LocalDateTime;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Function;
 import java.util.logging.Level;
 import java.util.logging.Logger;
 
@@ -69,12 +73,6 @@ public class AppMeshClient implements Closeable {
     private static final int DEFAULT_CONNECT_TIMEOUT_MS = 30_000;
     private static final int DEFAULT_READ_TIMEOUT_MS = 300_000;
 
-    // Platform-aware default SSL directory (matches Python SDK)
-    private static final String DEFAULT_SSL_DIR =
-            System.getProperty("os.name", "").toLowerCase().contains("win")
-                    ? "c:/local/appmesh/ssl" : "/opt/appmesh/ssl";
-    private static final String DEFAULT_SSL_CA_CERT = DEFAULT_SSL_DIR + "/ca.pem";
-
     private final String baseURL;
     private final AtomicReference<TokenProvider> tokenProvider = new AtomicReference<>(null);
     private volatile String forwardTo;
@@ -107,17 +105,20 @@ public class AppMeshClient implements Closeable {
             this.requestSigner = builder.requestSignature;
         }
 
-        // Explicit non-empty CA path must be readable; auto-detected defaults fall back to system trust
-        if (builder.caCertExplicitlySet && !builder.disableSSLVerification && builder.caCertFilePath != null
-                && !builder.caCertFilePath.isEmpty() && !new File(builder.caCertFilePath).canRead()) {
-            throw new IllegalArgumentException("CA certificate file not found or unreadable: " + builder.caCertFilePath);
+        String caCertPath = builder.caCertFilePath;
+        if (!builder.caCertExplicitlySet && !builder.disableSSLVerification) {
+            boolean isWindows = System.getProperty("os.name", "").toLowerCase(Locale.ROOT).contains("win");
+            caCertPath = resolveDefaultCA(System::getenv, isWindows);
+        } else if (builder.caCertExplicitlySet && !builder.disableSSLVerification && caCertPath != null
+                && !caCertPath.isEmpty() && !isReadableFile(caCertPath)) {
+            throw new IllegalArgumentException("CA certificate file not found or unreadable: " + caCertPath);
         }
         // Build per-instance SSLContext
         SSLSocketFactory factory = null;
-        if (builder.caCertFilePath != null || builder.clientCertFilePath != null || builder.disableSSLVerification) {
+        if (caCertPath != null || builder.clientCertFilePath != null || builder.disableSSLVerification) {
             try {
                 javax.net.ssl.SSLContext sc = Utils.createSSLContext(
-                        builder.caCertFilePath, builder.clientCertFilePath,
+                        caCertPath, builder.clientCertFilePath,
                         builder.clientCertKeyFilePath, builder.keyPassword,
                         builder.disableSSLVerification);
                 factory = sc.getSocketFactory();
@@ -127,6 +128,52 @@ public class AppMeshClient implements Closeable {
             }
         }
         this.sslSocketFactory = factory;
+    }
+
+    /** A readable regular file; a directory must never masquerade as a CA bundle. */
+    static boolean isReadableFile(String path) {
+        File file = new File(path);
+        return file.isFile() && file.canRead();
+    }
+
+    /** Dynamically resolves the default CA path; throws IllegalArgumentException if APPMESH_CA is unreadable. */
+    static String resolveDefaultCA(Function<String, String> getenv, boolean isWindows) {
+        String envCA = getenv.apply("APPMESH_CA");
+        if (envCA != null) {
+            envCA = envCA.trim();
+            if (!envCA.isEmpty()) {
+                if (!isReadableFile(envCA)) {
+                    throw new IllegalArgumentException("CA certificate file not found or unreadable: " + envCA);
+                }
+                return envCA;
+            }
+        }
+
+        List<File> candidates = new ArrayList<>();
+        String workDir = getenv.apply("APPMESH_WORK_DIR");
+        if (workDir != null && !workDir.trim().isEmpty()) {
+            candidates.add(new File(new File(workDir.trim(), "ssl"), "ca.pem"));
+        }
+        String homeDir = getenv.apply("APPMESH_HOME");
+        if (homeDir != null && !homeDir.trim().isEmpty()) {
+            File home = new File(homeDir.trim());
+            candidates.add(new File(new File(new File(home, "work"), "ssl"), "ca.pem"));
+            candidates.add(new File(new File(home, "ssl"), "ca.pem"));
+        }
+        if (isWindows) {
+            candidates.add(new File("c:/local/appmesh/work/ssl/ca.pem"));
+            candidates.add(new File("c:/local/appmesh/ssl/ca.pem"));
+        } else {
+            candidates.add(new File("/opt/appmesh/work/ssl/ca.pem"));
+            candidates.add(new File("/opt/appmesh/ssl/ca.pem"));
+        }
+
+        for (File f : candidates) {
+            if (f.exists() && f.isFile()) {
+                return f.getPath();
+            }
+        }
+        return null;
     }
 
     /** Applies the shared SSL options (CA, client certificate pair, verify switch) to a builder. */
@@ -161,10 +208,6 @@ public class AppMeshClient implements Closeable {
         private boolean caCertExplicitlySet = false;
 
         public Builder() {
-            // Auto-detect only the trust anchor. Client identities are always opt-in.
-            if (new File(DEFAULT_SSL_DIR).isDirectory()) {
-                this.caCertFilePath = DEFAULT_SSL_CA_CERT;
-            }
         }
 
         /** AppMesh service base URL (default: {@code https://127.0.0.1:6060}). */

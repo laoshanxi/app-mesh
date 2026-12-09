@@ -48,7 +48,7 @@ With the bearer, call the native app through App Mesh REST. The body can include
 remote application command and metadata for stdin:
 
 ```shell
-curl --cacert "$APPMESH_CA" -X POST -H "Authorization: Bearer $APPMESH_BEARER_TOKEN" \
+curl --cacert "${APPMESH_CA:-/opt/appmesh/work/ssl/ca.pem}" -X POST -H "Authorization: Bearer $APPMESH_BEARER_TOKEN" \
 -d '{ "command" : "python3 /usr/share/myapp.py", "metadata": "std input text data" }' \
 "https://appmesh-host:6060/appmesh/apps/run?sync=1&timeout=30"
 ```

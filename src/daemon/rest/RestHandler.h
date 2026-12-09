@@ -32,6 +32,12 @@ public:
 										 long max);
 	static std::string getHttpQueryString(const HttpRequest &message, const std::string &key);
 
+	// POST /appmesh/apps/run picks its variant by the sync VALUE, never by key
+	// presence: only sync=1 blocks until exit. sync=0 must stay asynchronous —
+	// the agent forwards a run with the prompt-reply client exactly when the
+	// value is not "1", and the OpenAPI schema declares the query boolean.
+	static bool isSyncRunRequest(const HttpRequest &message);
+
 	// Static content serving utilities
 	static const std::string &getOpenApiContent();
 	static const std::string &getIndexHtmlContent();

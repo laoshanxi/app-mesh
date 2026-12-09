@@ -52,15 +52,15 @@ function(_install_runtime_apple target allowed_prefixes)
         set(_allowed_prefixes \"${allowed_prefixes}\")
         set(_install_bindir \"${CMAKE_INSTALL_BINDIR}\")
         set(_install_libdir \"${CMAKE_INSTALL_LIBDIR}\")
+        set(_cmake_binary_dir \"${CMAKE_BINARY_DIR}\")
     " COMPONENT Runtime)
 
-    # Collect dependencies, copy libraries, and fix install names
+    # Collect dependencies, copy libraries, fix install names/RPATHs, and ad-hoc sign.
     install(CODE [=[
-        set(_executable_path "${CMAKE_INSTALL_PREFIX}/${_install_bindir}/${_target_file_name}")
-        set(_lib_dest "${CMAKE_INSTALL_PREFIX}/${_install_libdir}")
+        set(_install_root "$ENV{DESTDIR}${CMAKE_INSTALL_PREFIX}")
+        set(_executable_path "${_install_root}/${_install_bindir}/${_target_file_name}")
+        set(_lib_dest "${_install_root}/${_install_libdir}")
 
-        # Initialize list of files that need their dependencies fixed
-        # We start with the main executable
         set(_files_to_fix "${_executable_path}")
 
         message(STATUS "[install_runtime] Processing: ${_executable_path}")
@@ -85,10 +85,10 @@ function(_install_runtime_apple target allowed_prefixes)
                 "^/Library/.*"
         )
 
-        # Track which libraries we've already processed (for deduplication)
+        # Deduplicate copied libs; parallel lists map symlink or realpath basename -> copied name.
         set(_processed_libs "")
-        # Track mapping: resolved_path|library_name
-        set(_lib_mappings "")
+        set(_lookup_keys "")
+        set(_lookup_vals "")
 
         # Filter and copy only libraries matching the whitelist
         foreach(_file IN LISTS _r_deps)
@@ -103,89 +103,189 @@ function(_install_runtime_apple target allowed_prefixes)
             endforeach()
 
             if(_should_copy)
-                # Get the library name as referenced by the binary
                 get_filename_component(_dep_name "${_file}" NAME)
 
-                # Skip if already processed
                 if("${_dep_name}" IN_LIST _processed_libs)
                     continue()
                 endif()
                 list(APPEND _processed_libs "${_dep_name}")
 
-                # Resolve symlink to actual file
                 get_filename_component(_real_file "${_file}" REALPATH)
+                get_filename_component(_real_name "${_real_file}" NAME)
 
                 message(STATUS "[install_runtime] Copying: ${_dep_name} (from ${_real_file})")
 
-                # Copy the library
                 file(INSTALL
                     DESTINATION "${_lib_dest}"
                     TYPE FILE
                     RENAME "${_dep_name}"
                     FILES "${_real_file}"
                 )
+                # Homebrew dylibs are often read-only; make writable before install_name_tool.
+                file(CHMOD "${_lib_dest}/${_dep_name}"
+                    PERMISSIONS
+                        OWNER_READ OWNER_WRITE OWNER_EXECUTE
+                        GROUP_READ GROUP_EXECUTE
+                        WORLD_READ WORLD_EXECUTE
+                )
 
-                # Fix the ID of the library itself
                 execute_process(
                     COMMAND install_name_tool -id "@rpath/${_dep_name}" "${_lib_dest}/${_dep_name}"
                     ERROR_QUIET
                 )
 
-                # Add this new library to the list of files that need to be inspected and fixed
                 list(APPEND _files_to_fix "${_lib_dest}/${_dep_name}")
 
-                # Store mapping: RealPath|LibName
-                list(APPEND _lib_mappings "${_file}|${_dep_name}")
+                if(NOT "${_dep_name}" IN_LIST _lookup_keys)
+                    list(APPEND _lookup_keys "${_dep_name}")
+                    list(APPEND _lookup_vals "${_dep_name}")
+                endif()
+                if(NOT "${_real_name}" IN_LIST _lookup_keys)
+                    list(APPEND _lookup_keys "${_real_name}")
+                    list(APPEND _lookup_vals "${_dep_name}")
+                endif()
             endif()
         endforeach()
 
-        # Loop over BOTH the executable AND all copied libraries to fix their dependencies
-        foreach(_target_file IN LISTS _files_to_fix)
+        set(_rpath_delete_prefixes "/opt/homebrew" "/usr/local")
+        if(_cmake_binary_dir)
+            list(APPEND _rpath_delete_prefixes "${_cmake_binary_dir}")
+        endif()
+        foreach(_prefix IN LISTS _allowed_prefixes)
+            if(_prefix)
+                list(APPEND _rpath_delete_prefixes "${_prefix}")
+            endif()
+        endforeach()
 
-            # specific message for debugging
-            # message(STATUS "[install_runtime] Inspecting dependencies for: ${_target_file}")
-
+        # Strip host RPATHs, rewrite bundled deps to @rpath, and add relocatable RPATHs.
+        foreach(_file_to_fix IN LISTS _files_to_fix)
             execute_process(
-                COMMAND otool -L "${_target_file}"
-                OUTPUT_VARIABLE _otool_out
-                ERROR_VARIABLE _otool_err
+                COMMAND otool -l "${_file_to_fix}"
+                OUTPUT_VARIABLE _otool_l_out
+                ERROR_QUIET
             )
-
-            foreach(_mapping IN LISTS _lib_mappings)
-                string(REPLACE "|" ";" _parts "${_mapping}")
-                list(GET _parts 0 _resolved_path)
-                list(GET _parts 1 _dep_name)
-
-                # Match: whitespace + path ending with libname + space + '('
-                string(REGEX MATCH "[ \t]([^ \t\n\r]+/${_dep_name}) \\(" _match_line "${_otool_out}")
-
-                if(_match_line)
-                    string(REGEX REPLACE "[ \t]([^ \t\n\r]+/${_dep_name}) \\(" "\\1" _change_from "${_match_line}")
-
-                    # Only rewrite if it's not already using @rpath
-                    string(FIND "${_change_from}" "@rpath" _rpath_pos)
-                    if(_rpath_pos EQUAL -1)
-                        message(STATUS "[install_runtime] Fixing ${_target_file}: ${_change_from} -> @rpath/${_dep_name}")
-                        execute_process(
-                            COMMAND install_name_tool -change "${_change_from}" "@rpath/${_dep_name}" "${_target_file}"
-                            ERROR_QUIET
-                        )
+            string(REPLACE ";" "\\;" _otool_l_safe "${_otool_l_out}")
+            string(REPLACE "\n" ";" _otool_l_lines "${_otool_l_safe}")
+            set(_in_rpath FALSE)
+            foreach(_line IN LISTS _otool_l_lines)
+                string(STRIP "${_line}" _trimmed)
+                if(_trimmed STREQUAL "cmd LC_RPATH")
+                    set(_in_rpath TRUE)
+                elseif(_in_rpath)
+                    string(FIND "${_trimmed}" "path " _path_pos)
+                    if(_path_pos EQUAL 0)
+                        string(SUBSTRING "${_trimmed}" 5 -1 _rest)
+                        string(FIND "${_rest}" " (offset " _off_pos REVERSE)
+                        if(_off_pos GREATER_EQUAL 0)
+                            string(SUBSTRING "${_rest}" 0 ${_off_pos} _rpath_dir)
+                        else()
+                            set(_rpath_dir "${_rest}")
+                        endif()
+                        set(_should_delete FALSE)
+                        foreach(_del_prefix IN LISTS _rpath_delete_prefixes)
+                            string(FIND "${_rpath_dir}" "${_del_prefix}" _dpos)
+                            if(_dpos EQUAL 0)
+                                set(_should_delete TRUE)
+                                break()
+                            endif()
+                        endforeach()
+                        if(_should_delete)
+                            message(STATUS "[install_runtime] Deleting RPATH from ${_file_to_fix}: ${_rpath_dir}")
+                            execute_process(
+                                COMMAND install_name_tool -delete_rpath "${_rpath_dir}" "${_file_to_fix}"
+                                ERROR_QUIET
+                            )
+                        endif()
+                        set(_in_rpath FALSE)
+                    else()
+                        string(FIND "${_trimmed}" "cmd " _cmd_pos)
+                        string(FIND "${_trimmed}" "Load command " _lc_pos)
+                        if(_cmd_pos EQUAL 0 OR _lc_pos EQUAL 0)
+                            set(_in_rpath FALSE)
+                        endif()
                     endif()
                 endif()
             endforeach()
 
-            # Ensure every file has the correct RPATH so it can find its neighbors
             execute_process(
-                COMMAND install_name_tool -add_rpath "@loader_path/" "${_target_file}"
+                COMMAND otool -L "${_file_to_fix}"
+                OUTPUT_VARIABLE _otool_out
+                ERROR_QUIET
+            )
+            string(REPLACE ";" "\\;" _otool_safe "${_otool_out}")
+            string(REPLACE "\n" ";" _otool_lines "${_otool_safe}")
+            foreach(_line IN LISTS _otool_lines)
+                string(LENGTH "${_line}" _line_len)
+                if(_line_len EQUAL 0)
+                    continue()
+                endif()
+                string(SUBSTRING "${_line}" 0 1 _lead_char)
+                if(NOT _lead_char STREQUAL "\t" AND NOT _lead_char STREQUAL " ")
+                    continue()
+                endif()
+                string(FIND "${_line}" " (compatibility version " _paren_pos REVERSE)
+                if(_paren_pos LESS 0)
+                    string(FIND "${_line}" " (" _paren_pos REVERSE)
+                endif()
+                if(_paren_pos LESS 0)
+                    continue()
+                endif()
+                string(SUBSTRING "${_line}" 0 ${_paren_pos} _dep_path)
+                string(STRIP "${_dep_path}" _dep_path)
+                if(NOT _dep_path)
+                    continue()
+                endif()
+                string(SUBSTRING "${_dep_path}" 0 1 _first_char)
+                if(_first_char STREQUAL "@")
+                    continue()
+                endif()
+                string(FIND "${_dep_path}" "/usr/lib/" _sys_usr)
+                string(FIND "${_dep_path}" "/System/" _sys_sys)
+                string(FIND "${_dep_path}" "/Library/" _sys_lib)
+                if(_sys_usr EQUAL 0 OR _sys_sys EQUAL 0 OR _sys_lib EQUAL 0)
+                    continue()
+                endif()
+
+                get_filename_component(_cand_name "${_dep_path}" NAME)
+                list(FIND _lookup_keys "${_cand_name}" _lookup_idx)
+                if(_lookup_idx EQUAL -1 AND EXISTS "${_dep_path}")
+                    get_filename_component(_cand_real "${_dep_path}" REALPATH)
+                    get_filename_component(_cand_real_name "${_cand_real}" NAME)
+                    list(FIND _lookup_keys "${_cand_real_name}" _lookup_idx)
+                endif()
+
+                if(NOT _lookup_idx EQUAL -1)
+                    list(GET _lookup_vals ${_lookup_idx} _mapped_name)
+                    message(STATUS "[install_runtime] Fixing ${_file_to_fix}: ${_dep_path} -> @rpath/${_mapped_name}")
+                    execute_process(
+                        COMMAND install_name_tool -change "${_dep_path}" "@rpath/${_mapped_name}" "${_file_to_fix}"
+                        ERROR_QUIET
+                    )
+                endif()
+            endforeach()
+
+            execute_process(
+                COMMAND install_name_tool -add_rpath "@loader_path/" "${_file_to_fix}"
                 ERROR_QUIET
             )
         endforeach()
 
-        # Ensure the main executable also has the loader path to the lib dir
         execute_process(
             COMMAND install_name_tool -add_rpath "@executable_path/../${_install_libdir}" "${_executable_path}"
             ERROR_QUIET
         )
+
+        # Re-sign every modified Mach-O binary and library with an ad-hoc signature.
+        foreach(_file_to_sign IN LISTS _files_to_fix)
+            execute_process(
+                COMMAND codesign --force --sign - "${_file_to_sign}"
+                RESULT_VARIABLE _cs_rc
+                ERROR_VARIABLE _cs_err
+            )
+            if(NOT _cs_rc EQUAL 0)
+                message(FATAL_ERROR "[install_runtime] codesign failed (${_cs_rc}) for ${_file_to_sign}: ${_cs_err}")
+            endif()
+        endforeach()
 
         if(_u_deps)
             message(STATUS "[install_runtime] Unresolved dependencies (expected): ${_u_deps}")
@@ -224,6 +324,30 @@ function(_install_runtime_linux target)
         RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR} COMPONENT Runtime
         LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR} COMPONENT Runtime
     )
+
+    # Rewrite bundled shared libraries to $ORIGIN so direct cmake --install stays relocatable.
+    install(CODE "set(_install_libdir \"${CMAKE_INSTALL_LIBDIR}\")" COMPONENT Runtime)
+    install(CODE [=[
+        set(_lib_dest "$ENV{DESTDIR}${CMAKE_INSTALL_PREFIX}/${_install_libdir}")
+        find_program(_patchelf patchelf)
+        if(_patchelf AND EXISTS "${_lib_dest}")
+            file(GLOB _so_files "${_lib_dest}/*.so*")
+            foreach(_so IN LISTS _so_files)
+                if(IS_SYMLINK "${_so}" OR IS_DIRECTORY "${_so}")
+                    continue()
+                endif()
+                execute_process(
+                    COMMAND "${_patchelf}" --set-rpath "$ORIGIN" "${_so}"
+                    RESULT_VARIABLE _rc
+                    ERROR_VARIABLE _err
+                )
+                if(NOT _rc EQUAL 0)
+                    message(STATUS "[install_runtime] patchelf failed on ${_so}: ${_err}")
+                    message(FATAL_ERROR "[install_runtime] patchelf --set-rpath failed (${_rc}) for ${_so}")
+                endif()
+            endforeach()
+        endif()
+    ]=] COMPONENT Runtime)
 endfunction()
 
 # ==============================================================================

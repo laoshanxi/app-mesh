@@ -754,7 +754,7 @@ Each run writes a `checkpoint.json` file that tracks per-job completion status. 
 2. Jobs marked `success`, `skipped`, or `failure` in the checkpoint are not re-executed.
 3. The run resumes from the first incomplete job.
 
-Checkpoint file location: `/opt/appmesh/work/workflow/{name}/runs/{run-id}/checkpoint.json`
+Checkpoint file location: `<WorkDir>/workflow/{name}/runs/{run-id}/checkpoint.json` (default `<InstallDir>/work/workflow`)
 
 ---
 
@@ -769,7 +769,7 @@ Old run data is automatically cleaned up when a new run starts. The retention li
 Each workflow has a dedicated directory on the server:
 
 ```
-/opt/appmesh/work/workflow/
+<WorkDir>/workflow/              (default <InstallDir>/work/workflow)
 └── {workflow-name}/
     ├── workflow.yaml               # Workflow definition
     ├── runs.json                   # Run history index

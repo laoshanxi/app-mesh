@@ -6,14 +6,17 @@
 set -eu
 umask 077
 
-readonly PROG_HOME="/opt/appmesh"
+readonly PROG_HOME="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}" 2>/dev/null || echo "${BASH_SOURCE[0]}")")/.." && pwd -P)"
 readonly PROGRAM="${PROG_HOME}/bin/appmesh"
-readonly WORK_DIR="${PROG_HOME}/work"
-readonly WORKFLOW_TEMPLATE="${PROG_HOME}/config/templates/workflow.yaml"
-readonly WORKFLOW_APP="${WORK_DIR}/apps/workflow.yaml"
-# Same directory as the native installer, so the packaged ssl/ paths in
-# config.yaml stay valid for both daemon and CLI.
-readonly TLS_DIR="${PROG_HOME}/ssl"
+readonly WORK_DIR="${APPMESH_WORK_DIR:-${PROG_HOME}/work}"
+export APPMESH_HOME="${PROG_HOME}"
+export APPMESH_WORK_DIR="${WORK_DIR}"
+# Prefer WORK_DIR/ssl; fall back to PROG_HOME/ssl only when legacy certs exist there.
+if [ ! -f "${WORK_DIR}/ssl/server.pem" ] && [ -f "${PROG_HOME}/ssl/server.pem" ]; then
+    readonly TLS_DIR="${PROG_HOME}/ssl"
+else
+    readonly TLS_DIR="${WORK_DIR}/ssl"
+fi
 readonly TLS_GENERATOR="${PROG_HOME}/ssl/generate_ssl_cert.sh"
 readonly AUTH_LAUNCHER="${PROG_HOME}/script/appmesh-auth.sh"
 
@@ -34,27 +37,6 @@ ensure_private_directory() {
     chmod 700 "$directory"
 }
 
-publish_default_workflow() {
-    ensure_private_directory "${WORK_DIR}/apps"
-    [ -f "$WORKFLOW_TEMPLATE" ] || die "Workflow template is unavailable: $WORKFLOW_TEMPLATE"
-    [ ! -L "$WORKFLOW_APP" ] || die "Refusing symbolic-link Workflow definition: $WORKFLOW_APP"
-    if [ -e "$WORKFLOW_APP" ]; then
-        [ -f "$WORKFLOW_APP" ] || die "Workflow definition is not a regular file: $WORKFLOW_APP"
-        return
-    fi
-
-    local temporary
-    temporary=$(mktemp "${WORK_DIR}/apps/.workflow.XXXXXX") || die "Cannot create Workflow definition"
-    install -m 600 "$WORKFLOW_TEMPLATE" "$temporary"
-    if ! ln "$temporary" "$WORKFLOW_APP" 2>/dev/null; then
-        [ ! -L "$WORKFLOW_APP" ] && [ -f "$WORKFLOW_APP" ] || {
-            rm -f "$temporary"
-            die "Cannot publish Workflow definition"
-        }
-    fi
-    rm -f "$temporary"
-}
-
 # True when the daemon listens in plaintext. Mirrors the daemon: the
 # APPMESH_REST_SSL_SSLEnabled override wins (numeric > 0 or exactly "true"
 # enables), else work/config/config.yaml shadows config/config.yaml and a bare
@@ -71,7 +53,7 @@ tls_disabled() {
         [ "${value}" != "true" ]
         return
     fi
-    local config="${PROG_HOME}/work/config/config.yaml"
+    local config="${WORK_DIR}/config/config.yaml"
     [ -f "${config}" ] || config="${PROG_HOME}/config/config.yaml"
     [ -f "${config}" ] || return 1
     if grep -Eq "^[[:space:]]*SSLEnabled:[[:space:]]*[\"']" "${config}"; then
@@ -162,7 +144,6 @@ initialize_runtime() {
     fi
     "$AUTH_LAUNCHER" bootstrap || die "Authentication bootstrap failed"
     configure_admin_ui
-    publish_default_workflow
     prepare_tls
 }
 
@@ -198,8 +179,8 @@ prepare_start_command() {
         exec "$@"
     fi
 
-    local yaml_file="${PROG_HOME}/work/apps/start_app.yaml"
-    mkdir -p "${PROG_HOME}/work/apps"
+    local yaml_file="${WORK_DIR}/apps/start_app.yaml"
+    mkdir -p "${WORK_DIR}/apps"
     {
         printf '%s\n' "name: start_app"
         printf '%s\n' "owner_principal_id: system:appmesh"

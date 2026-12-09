@@ -10,6 +10,7 @@ fn appm() -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_appm"));
     command.env("HOME", &home);
     command.env("XDG_CONFIG_HOME", home.join(".config"));
+    command.env_remove("APPMESH_CLI_HOME");
     command
 }
 
@@ -51,7 +52,7 @@ fn test_short_help_flag() {
 #[test]
 fn test_global_flags_in_help() {
     let s = stdout_of(&["--help"]);
-    for flag in ["--host-url", "--forward-to", "--verbose"] {
+    for flag in ["--host-url", "--home", "--forward-to", "--verbose"] {
         assert!(s.contains(flag), "missing global flag: {}", flag);
     }
 }
@@ -771,8 +772,9 @@ fn appm_with_home(home: &Path) -> Command {
     command.env("HOME", home);
     command.env("XDG_CONFIG_HOME", home.join(".config"));
     command.env("XDG_DATA_HOME", home.join(".local/share"));
-    // An ambient token would bypass the stored session entirely.
+    // An ambient token or CLI state root would bypass the isolated HOME.
     command.env_remove("APPMESH_BEARER_TOKEN");
+    command.env_remove("APPMESH_CLI_HOME");
     command
 }
 

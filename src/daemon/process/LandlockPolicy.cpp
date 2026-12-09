@@ -180,6 +180,15 @@ int LandlockPolicy::buildRuleset(SandboxMode mode, const std::string &workdir, c
 		for (const auto *path : STRICT_BASELINE)
 			if (!(granted = grant(path, READ_ACCESS, false)))
 				break;
+		if (granted)
+		{
+			const fs::path homeDir(Utility::getHomeDir());
+			// handledAccess(Strict) excludes FS_EXECUTE by design; matching it
+			// keeps the ruleset consistent with STRICT_BASELINE.
+			for (const auto *sub : {"bin", "lib"})
+				if (!(granted = grant((homeDir / sub).string(), READ_ACCESS, false)))
+					break;
+		}
 	}
 	if (granted)
 	{

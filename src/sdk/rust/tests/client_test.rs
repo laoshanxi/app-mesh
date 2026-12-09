@@ -702,10 +702,15 @@ mod integration {
     use std::sync::Arc;
     use tempfile::NamedTempFile;
 
-    const SERVER_URL: &str = "https://127.0.0.1:6060";
+    /// Server REST endpoint; APPMESH_TEST_URL overrides the default so a
+    /// relocated/multi-instance daemon (shifted ports) can host the runs.
+    fn server_url() -> String {
+        env::var("APPMESH_TEST_URL").unwrap_or_else(|_| "https://127.0.0.1:6060".to_string())
+    }
+
     /// Build a client pointed at the real server with a caller-obtained Dex bearer.
     async fn setup_client() -> Arc<AppMeshClient> {
-        let client = ClientBuilder::new().url(SERVER_URL).danger_accept_invalid_certs(true).build().unwrap();
+        let client = ClientBuilder::new().url(server_url()).danger_accept_invalid_certs(true).build().unwrap();
         client.set_token(&env::var("APPMESH_BEARER_TOKEN").expect("APPMESH_BEARER_TOKEN is required"));
         client
     }
@@ -851,8 +856,11 @@ mod integration {
 
         // Choose a unique remote path to avoid "file already exist" errors. It
         // must sit in the exchangeable work/share area: the daemon jails transfers there.
+        let share_dir =
+            std::env::var("APPMESH_TEST_WORK_SHARE").unwrap_or_else(|_| "/opt/appmesh/work/share".to_string());
         let remote_path = format!(
-            "/opt/appmesh/work/share/appmesh_rust_integ_{}.txt",
+            "{}/appmesh_rust_integ_{}.txt",
+            share_dir,
             std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis()
         );
         let remote_path = remote_path.as_str();

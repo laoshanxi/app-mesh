@@ -235,10 +235,10 @@ jobs:
             done
             [ -n "$ISSUER" ] || { echo "daemon auth config unavailable"; exit 1; }
             APPMESH_URL=https://127.0.0.1:6060 \
-            APPMESH_CA=/opt/appmesh/ssl/ca.pem \
+            APPMESH_CA=/opt/appmesh/work/ssl/ca.pem \
             APPMESH_AUTH_ISSUER="$ISSUER" \
             APPMESH_AUTH_ACCESS_URL="$ISSUER" \
-            APPMESH_AUTH_CA_PATH=/opt/appmesh/ssl/ca.pem \
+            APPMESH_AUTH_CA_PATH=/opt/appmesh/work/ssl/ca.pem \
             APPMESH_MCP_PUBLIC_URL=http://127.0.0.1:6070 \
               python3 /opt/appmesh/integrations/mcp-server/appmesh_server.py &
             METADATA=""

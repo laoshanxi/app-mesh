@@ -50,7 +50,7 @@ from fastmcp.server.dependencies import get_http_headers
 
 from appmesh import App, AppMeshAuthError, AppMeshClient, AppMeshRequestError
 
-from auth import absolute_base_url, appmesh_url, make_appmesh_client, make_auth_provider
+from auth import absolute_base_url, appmesh_url, make_appmesh_client, make_auth_provider, resolve_tls_path
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s - %(name)s - %(levelname)s - %(message)s")
 logger = logging.getLogger("AppMesh-MCP")
@@ -447,8 +447,8 @@ if __name__ == "__main__":
     run_kwargs = {"transport": "http", "host": host, "port": port}
 
     # Optional TLS for the MCP endpoint (recommended for remote clients).
-    cert = os.environ.get("APPMESH_MCP_TLS_CERT")
-    key = os.environ.get("APPMESH_MCP_TLS_KEY")
+    cert = resolve_tls_path("APPMESH_MCP_TLS_CERT")
+    key = resolve_tls_path("APPMESH_MCP_TLS_KEY")
     if cert and key:
         run_kwargs["uvicorn_config"] = {"ssl_certfile": cert, "ssl_keyfile": key}
 

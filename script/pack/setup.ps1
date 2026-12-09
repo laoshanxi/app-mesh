@@ -83,13 +83,12 @@ if ($CaPath) {
 
 # The script ships as <install>\script\setup.ps1.
 $AppMeshHome = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
+$WorkDir = if ($env:APPMESH_WORK_DIR) { $env:APPMESH_WORK_DIR } else { Join-Path $AppMeshHome "work" }
 $PackagedOidc = Join-Path $AppMeshHome "config\oidc.yaml"
-$OverrideDir = Join-Path $AppMeshHome "work\config"
+$OverrideDir = Join-Path $WorkDir "config"
 $OverrideOidc = Join-Path $OverrideDir "oidc.yaml"
-$AuthServiceDefinitions = @(
-    (Join-Path $AppMeshHome "apps\identity.yaml"),
-    (Join-Path $AppMeshHome "apps\dexuser.yaml")
-)
+$WorkAppsDir = Join-Path $WorkDir "apps"
+$AuthAppNames = @("identity.yaml", "dexuser.yaml")
 $NssmExe = Join-Path $AppMeshHome "bin\nssm.exe"
 
 if (-not (Test-Path $PackagedOidc)) {
@@ -123,9 +122,15 @@ function Update-OidcField {
 
 function Set-AuthServiceStatus {
     param([int]$Status)
-    foreach ($definition in $AuthServiceDefinitions) {
+    New-Item -ItemType Directory -Force -Path $WorkAppsDir | Out-Null
+    foreach ($appName in $AuthAppNames) {
+        $packagedDef = Join-Path (Join-Path $AppMeshHome "apps") $appName
+        $definition = Join-Path $WorkAppsDir $appName
         if (-not (Test-Path -LiteralPath $definition -PathType Leaf)) {
-            Write-Fatal "Bundled authentication App definition not found: $definition"
+            if (-not (Test-Path -LiteralPath $packagedDef -PathType Leaf)) {
+                Write-Fatal "Bundled authentication App definition not found: $packagedDef"
+            }
+            Copy-Item -LiteralPath $packagedDef -Destination $definition
         }
         $lines = [System.Collections.Generic.List[string]]::new()
         $lines.AddRange([System.IO.File]::ReadAllLines($definition))

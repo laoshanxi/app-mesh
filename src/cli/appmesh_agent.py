@@ -104,7 +104,7 @@ def create_monitor_app(shadow_app_name, monitor_app_name, monitor_env):
     monitor_app = appmesh.App(
         {
             "name": monitor_app_name,
-            "command": f"python3 /opt/appmesh/script/container_monitor.py {shadow_app_name} {monitor_app_name}",
+            "command": f"python3 ${{APPMESH_HOME}}/script/container_monitor.py {shadow_app_name} {monitor_app_name}",
             "behavior": {"exit": "remove"},
         }
     )

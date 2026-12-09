@@ -11,7 +11,8 @@
 # Usage: run_python_test_with_debug.sh <python-test-script-path>
 # Env knobs:
 #   APPMESH_SERVER_LOG  override path to daemon log (default /opt/appmesh/work/server.log)
-#   APPMESH_PID_FILE    override path to daemon pid file (default /opt/appmesh/appmesh.pid)
+#   APPMESH_PID_FILE    override path to daemon pid file (default: <WorkDir>/runtime/appmesh.pid,
+#                       falling back to the pre-two-root /opt/appmesh/appmesh.pid)
 
 DUMP_ONLY=0
 DUMP_LABEL=""
@@ -32,7 +33,15 @@ else
 fi
 
 SERVER_LOG="${APPMESH_SERVER_LOG:-/opt/appmesh/work/server.log}"
-PID_FILE="${APPMESH_PID_FILE:-/opt/appmesh/appmesh.pid}"
+# The two-root daemon writes <WorkDir>/runtime/appmesh.pid; releases before it
+# wrote <HomeDir>/appmesh.pid. Keep both so suites run against either install.
+PID_FILE="${APPMESH_PID_FILE:-}"
+if [ -z "${PID_FILE}" ]; then
+    for pid_candidate in /opt/appmesh/work/runtime/appmesh.pid /opt/appmesh/appmesh.pid; do
+        [ -r "${pid_candidate}" ] && { PID_FILE="${pid_candidate}"; break; }
+    done
+    PID_FILE="${PID_FILE:-/opt/appmesh/work/runtime/appmesh.pid}"
+fi
 DAEMON_BIN="${APPMESH_DAEMON_BIN:-/opt/appmesh/bin/appmesh}"
 SUSPECT_PATTERNS='500 InternalServerError|412 RuntimeError|404 NotFound|apiFileDownload|/etc/hosts|fileStat|file_download|throw|exception|deadlock|aborted|abort|crash|core dumped|signal|backtrace|terminate called|SIGSEGV|SIGABRT|error:|warning:'
 

@@ -1,17 +1,15 @@
 ---
-command: ../../bin/workflow
+command: ${APPMESH_HOME}/bin/workflow
 name: workflow
 description: Workflow engine using caller bearer delegation and Engine-issued internal run capabilities
 owner_principal_id: system:appmesh
 system: true
 startup_phase: normal
-env:
-  # Verify the daemon REST callback (self-signed cert) during principal lookup.
-  APPMESH_CA: /opt/appmesh/ssl/ca.pem
-  # Daemon frame/REST transport: "plain" when the daemon runs SSL.SSLEnabled=false
-  # (TLS by default). Unset auto-detects from the daemon's config.yaml; the CA
-  # above is ignored in plain mode.
-  # APPMESH_ENGINE_TRANSPORT: plain
+# CA auto-discovers from ${APPMESH_WORK_DIR}/ssl/ca.pem then ${APPMESH_HOME}/ssl/ca.pem;
+# uncomment env below to override APPMESH_CA or APPMESH_ENGINE_TRANSPORT.
+# env:
+#   APPMESH_CA: /path/to/ca.pem
+#   APPMESH_ENGINE_TRANSPORT: plain
 behavior:
   exit: restart
 metadata:

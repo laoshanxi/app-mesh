@@ -12,11 +12,23 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 	"time"
 
 	appmesh "github.com/laoshanxi/app-mesh/src/sdk/go"
 )
+
+// isolateHostInstall pins install/work discovery to a scratch root so host
+// /opt/appmesh (or exported APPMESH_HOME/WORK_DIR) cannot leak into policy
+// tests that assert TLS-verification behavior only.
+func isolateHostInstall(t *testing.T) {
+	t.Helper()
+	t.Setenv(EnvConfigRoot, t.TempDir())
+	t.Setenv("APPMESH_HOME", "")
+	t.Setenv("APPMESH_WORK_DIR", "")
+	t.Setenv("APPMESH_BaseConfig_WorkingDirectory", "")
+}
 
 // TestApplyDefaultsToVerify pins the policy defaults: verification is on
 // unless explicitly opted out, an opt-out wins over a pinned CA, and a
@@ -24,6 +36,7 @@ import (
 // carry real bearers/capabilities, so a policy that silently skipped
 // verification would leak those credentials to a network attacker.
 func TestApplyDefaultsToVerify(t *testing.T) {
+	isolateHostInstall(t)
 	const anyCA = "/opt/appmesh/ssl/ca.pem"
 	cases := []struct {
 		name       string
@@ -216,7 +229,7 @@ func TestTransportPlainResolvesByEnvThenConfig(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			t.Setenv(EnvConfigRoot, t.TempDir()) // no config until one is written
+			isolateHostInstall(t)
 			if tc.envSet {
 				t.Setenv(EnvTransport, tc.env)
 			} else {
@@ -246,6 +259,7 @@ func TestTransportPlainResolvesByEnvThenConfig(t *testing.T) {
 // (a leftover or missing APPMESH_CA must not hard-fail client creation on a
 // plaintext daemon) and the TLS verification fields stay untouched.
 func TestApplyPlainSkipsCA(t *testing.T) {
+	isolateHostInstall(t)
 	t.Setenv(EnvTransport, "plain")
 	t.Setenv(EnvCA, filepath.Join(t.TempDir(), "absent-ca.pem"))
 
@@ -271,6 +285,8 @@ func TestRESTPortUsesAppMeshHomeWhenConfigRootUnset(t *testing.T) {
 		"REST:\n  WebSocketPort: 0\n  RestListenPort: 7070\n")
 	t.Setenv(EnvConfigRoot, "")
 	t.Setenv("APPMESH_HOME", home)
+	t.Setenv("APPMESH_WORK_DIR", "")
+	t.Setenv("APPMESH_BaseConfig_WorkingDirectory", "")
 	t.Setenv(EnvWebSocketPort, "")
 	t.Setenv(EnvRestListenPort, "")
 	if got := RESTPort(); got != 7070 {
@@ -296,7 +312,7 @@ func TestRESTPortResolvesEffectiveConfig(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			t.Setenv(EnvConfigRoot, t.TempDir())
+			isolateHostInstall(t)
 			if tc.config != "" {
 				t.Setenv(EnvConfigRoot, writeDaemonConfig(t, filepath.Join("work", "config", "config.yaml"), tc.config))
 			}
@@ -307,4 +323,277 @@ func TestRESTPortResolvesEffectiveConfig(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestResolveInstallRootFrom pins install-root discovery: config-root env,
+// then APPMESH_HOME, then the <bin>/.. layout carrying config/ or work/, then
+// the OS default.
+func TestResolveInstallRootFrom(t *testing.T) {
+	t.Setenv("APPMESH_WORK_DIR", "")
+	t.Setenv("APPMESH_BaseConfig_WorkingDirectory", "")
+
+	t.Run("config root env wins and is cleaned", func(t *testing.T) {
+		base := t.TempDir()
+		t.Setenv(EnvConfigRoot, base+"/x/../root")
+		t.Setenv("APPMESH_HOME", base+"/ignored")
+		if got := resolveInstallRootFrom(""); got != filepath.Join(base, "root") {
+			t.Fatalf("resolveInstallRootFrom = %q, want %q", got, filepath.Join(base, "root"))
+		}
+	})
+
+	t.Run("APPMESH_HOME when config root unset", func(t *testing.T) {
+		t.Setenv(EnvConfigRoot, "  ")
+		home := t.TempDir()
+		t.Setenv("APPMESH_HOME", " "+home+" ")
+		if got := resolveInstallRootFrom(""); got != home {
+			t.Fatalf("resolveInstallRootFrom = %q, want %q", got, home)
+		}
+	})
+
+	t.Run("install layout with config dir", func(t *testing.T) {
+		t.Setenv(EnvConfigRoot, "")
+		t.Setenv("APPMESH_HOME", "")
+		install := filepath.Join(t.TempDir(), "appmesh-3.0.1")
+		if err := os.MkdirAll(filepath.Join(install, "config"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if got := resolveInstallRootFrom(filepath.Join(install, "bin", "workflow")); got != install {
+			t.Fatalf("resolveInstallRootFrom = %q, want %q", got, install)
+		}
+	})
+
+	t.Run("install layout with work dir", func(t *testing.T) {
+		t.Setenv(EnvConfigRoot, "")
+		t.Setenv("APPMESH_HOME", "")
+		install := filepath.Join(t.TempDir(), "appmesh-3.0.1")
+		if err := os.MkdirAll(filepath.Join(install, "work"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if got := resolveInstallRootFrom(filepath.Join(install, "bin", "workflow")); got != install {
+			t.Fatalf("resolveInstallRootFrom = %q, want %q", got, install)
+		}
+	})
+
+	t.Run("symlinked executable resolves through links", func(t *testing.T) {
+		t.Setenv(EnvConfigRoot, "")
+		t.Setenv("APPMESH_HOME", "")
+		base := t.TempDir()
+		install := filepath.Join(base, "appmesh-3.0.1")
+		if err := os.MkdirAll(filepath.Join(install, "bin"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(filepath.Join(install, "config"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		exe := filepath.Join(install, "bin", "workflow")
+		if err := os.WriteFile(exe, []byte("bin"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		link := filepath.Join(base, "link-workflow")
+		if err := os.Symlink(exe, link); err != nil {
+			t.Fatal(err)
+		}
+		want, err := filepath.EvalSymlinks(install)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := resolveInstallRootFrom(link); got != want {
+			t.Fatalf("resolveInstallRootFrom = %q, want %q", got, want)
+		}
+	})
+
+	t.Run("no markers falls back to OS default", func(t *testing.T) {
+		t.Setenv(EnvConfigRoot, "")
+		t.Setenv("APPMESH_HOME", "")
+		want := "c:/local/appmesh"
+		if runtime.GOOS != "windows" {
+			want = "/opt/appmesh"
+		}
+		if got := resolveInstallRootFrom(filepath.Join(t.TempDir(), "bin", "workflow")); got != want {
+			t.Fatalf("resolveInstallRootFrom = %q, want %q", got, want)
+		}
+	})
+}
+
+// TestResolveWorkDir pins work-dir resolution: APPMESH_WORK_DIR, then
+// APPMESH_BaseConfig_WorkingDirectory, then <root>/work; relative joins root.
+func TestResolveWorkDir(t *testing.T) {
+	root := t.TempDir()
+
+	t.Run("default is root/work", func(t *testing.T) {
+		t.Setenv("APPMESH_WORK_DIR", "")
+		t.Setenv("APPMESH_BaseConfig_WorkingDirectory", "")
+		if got := resolveWorkDir(root); got != filepath.Join(root, "work") {
+			t.Fatalf("resolveWorkDir = %q, want %q", got, filepath.Join(root, "work"))
+		}
+	})
+
+	t.Run("APPMESH_WORK_DIR wins and is cleaned", func(t *testing.T) {
+		t.Setenv("APPMESH_WORK_DIR", root+"/a/../workdir")
+		t.Setenv("APPMESH_BaseConfig_WorkingDirectory", "ignored")
+		if got := resolveWorkDir(root); got != filepath.Join(root, "workdir") {
+			t.Fatalf("resolveWorkDir = %q, want %q", got, filepath.Join(root, "workdir"))
+		}
+	})
+
+	t.Run("relative APPMESH_WORK_DIR joins root", func(t *testing.T) {
+		t.Setenv("APPMESH_WORK_DIR", "relative-work")
+		if got := resolveWorkDir(root); got != filepath.Join(root, "relative-work") {
+			t.Fatalf("resolveWorkDir = %q, want %q", got, filepath.Join(root, "relative-work"))
+		}
+	})
+
+	t.Run("APPMESH_BaseConfig_WorkingDirectory is second", func(t *testing.T) {
+		t.Setenv("APPMESH_WORK_DIR", "  ")
+		t.Setenv("APPMESH_BaseConfig_WorkingDirectory", "base-work")
+		if got := resolveWorkDir(root); got != filepath.Join(root, "base-work") {
+			t.Fatalf("resolveWorkDir = %q, want %q", got, filepath.Join(root, "base-work"))
+		}
+	})
+}
+
+// TestResolveCA pins CA discovery: APPMESH_CA, then <workDir>/ssl/ca.pem,
+// then <root>/ssl/ca.pem; non-files (directories, missing paths) are skipped.
+func TestResolveCA(t *testing.T) {
+	isolateHostInstall(t)
+	root := t.TempDir()
+	t.Setenv(EnvConfigRoot, root)
+	workDir := filepath.Join(root, "work")
+	writeFile := func(path string) {
+		t.Helper()
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte("ca"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	t.Run("APPMESH_CA wins even when absent", func(t *testing.T) {
+		absent := filepath.Join(t.TempDir(), "absent.pem")
+		t.Setenv(EnvCA, absent)
+		if got := ResolveCA(); got != absent {
+			t.Fatalf("ResolveCA = %q, want %q", got, absent)
+		}
+	})
+
+	t.Run("work CA wins over root CA", func(t *testing.T) {
+		t.Setenv(EnvCA, "")
+		writeFile(filepath.Join(workDir, "ssl", "ca.pem"))
+		writeFile(filepath.Join(root, "ssl", "ca.pem"))
+		if got := ResolveCA(); got != filepath.Join(workDir, "ssl", "ca.pem") {
+			t.Fatalf("ResolveCA = %q, want the work-dir CA", got)
+		}
+	})
+
+	t.Run("root CA is the fallback", func(t *testing.T) {
+		if err := os.RemoveAll(filepath.Join(workDir, "ssl")); err != nil {
+			t.Fatal(err)
+		}
+		if got := ResolveCA(); got != filepath.Join(root, "ssl", "ca.pem") {
+			t.Fatalf("ResolveCA = %q, want the root CA", got)
+		}
+	})
+
+	t.Run("directory named ca.pem is rejected", func(t *testing.T) {
+		if err := os.RemoveAll(filepath.Join(root, "ssl")); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(filepath.Join(root, "ssl", "ca.pem"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if got := ResolveCA(); got != "" {
+			t.Fatalf("ResolveCA = %q, want empty for a directory", got)
+		}
+	})
+
+	t.Run("no CA anywhere returns empty", func(t *testing.T) {
+		if err := os.RemoveAll(filepath.Join(root, "ssl")); err != nil {
+			t.Fatal(err)
+		}
+		if got := ResolveCA(); got != "" {
+			t.Fatalf("ResolveCA = %q, want empty", got)
+		}
+	})
+}
+
+// TestApplyCAPrecedence pins Apply's CA selection: explicit APPMESH_CA wins
+// over discovered <workDir>/ssl/ca.pem and <root>/ssl/ca.pem, while verify
+// opt-out and plain mode skip CA pinning.
+func TestApplyCAPrecedence(t *testing.T) {
+	isolateHostInstall(t)
+	root := t.TempDir()
+	t.Setenv(EnvConfigRoot, root)
+	workCA := filepath.Join(root, "work", "ssl", "ca.pem")
+	rootCA := filepath.Join(root, "ssl", "ca.pem")
+	for _, p := range []string{workCA, rootCA} {
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte("ca"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	t.Run("explicit APPMESH_CA wins over discovered CAs", func(t *testing.T) {
+		t.Setenv(EnvTransport, "tls")
+		t.Setenv(EnvVerify, "")
+		explicit := filepath.Join(t.TempDir(), "custom-ca.pem")
+		t.Setenv(EnvCA, explicit)
+		opt := appmesh.Option{}
+		Apply(&opt)
+		if opt.SSLTrustedCA == nil || *opt.SSLTrustedCA != explicit {
+			t.Fatalf("SSLTrustedCA = %v, want %q", opt.SSLTrustedCA, explicit)
+		}
+	})
+
+	t.Run("work CA wins over root CA", func(t *testing.T) {
+		t.Setenv(EnvTransport, "tls")
+		t.Setenv(EnvVerify, "")
+		t.Setenv(EnvCA, "")
+		opt := appmesh.Option{}
+		Apply(&opt)
+		if opt.SSLTrustedCA == nil || *opt.SSLTrustedCA != workCA {
+			t.Fatalf("SSLTrustedCA = %v, want %q", opt.SSLTrustedCA, workCA)
+		}
+		if opt.InsecureSkipVerify {
+			t.Fatal("CA-pinned client must not skip verification")
+		}
+	})
+
+	t.Run("verify opt-out skips discovered CA", func(t *testing.T) {
+		t.Setenv(EnvTransport, "tls")
+		t.Setenv(EnvVerify, "false")
+		t.Setenv(EnvCA, "")
+		opt := appmesh.Option{}
+		Apply(&opt)
+		if !opt.InsecureSkipVerify || opt.SSLTrustedCA != nil {
+			t.Fatalf("opt-out got skip=%v ca=%v, want skip=true ca=nil", opt.InsecureSkipVerify, opt.SSLTrustedCA)
+		}
+	})
+
+	t.Run("plain mode skips discovered CA", func(t *testing.T) {
+		t.Setenv(EnvTransport, "plain")
+		t.Setenv(EnvVerify, "")
+		t.Setenv(EnvCA, "")
+		opt := appmesh.Option{}
+		Apply(&opt)
+		if !opt.PlainTransport || opt.SSLTrustedCA != nil {
+			t.Fatalf("plain got plain=%v ca=%v, want plain=true ca=nil", opt.PlainTransport, opt.SSLTrustedCA)
+		}
+	})
+
+	t.Run("root CA fallback when work CA absent", func(t *testing.T) {
+		if err := os.Remove(workCA); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv(EnvTransport, "tls")
+		t.Setenv(EnvVerify, "")
+		t.Setenv(EnvCA, "")
+		opt := appmesh.Option{}
+		Apply(&opt)
+		if opt.SSLTrustedCA == nil || *opt.SSLTrustedCA != rootCA {
+			t.Fatalf("SSLTrustedCA = %v, want %q", opt.SSLTrustedCA, rootCA)
+		}
+	})
 }

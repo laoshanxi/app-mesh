@@ -2,7 +2,7 @@
 
 ################################################################################
 ## RPM/DEB/PKG Post-installation script
-## Handles: Native Relocation (MacOS/RPM) and Manual Relocation (DEB)
+## Handles native relocation (macOS/RPM) and runs setup.sh
 ################################################################################
 
 set -u # Exit on undefined variables
@@ -71,39 +71,16 @@ determine_target_path() {
         info "RPM Relocation detected at: $TARGET_INSTALL_PATH"
         return
     fi
-
-    # PRIORITY 3: Manual Environment Variable (User Override)
-    # Useful for DEB packages or manual script runs
-    if [[ -n "${PROMPT_INSTALL_PATH:-}" ]] && [[ "$PROMPT_INSTALL_PATH" != "1" ]]; then
-        TARGET_INSTALL_PATH="$PROMPT_INSTALL_PATH"
-        info "Environment variable requested install to: $TARGET_INSTALL_PATH"
-        return
-    fi
-
-    # PRIORITY 4: Interactive Prompt (Only if explicitly enabled)
-    if [[ "${PROMPT_INSTALL_PATH:-}" == "1" ]]; then
-        read -r -p "Enter installation path [${BUILT_IN_PREFIX}]: " USER_INPUT
-        TARGET_INSTALL_PATH="${USER_INPUT:-$BUILT_IN_PREFIX}"
-    fi
 }
 
-# 2. Handle the files (Move if necessary, or just verify)
+# 2. Verify installation files at target path
 finalize_files() {
-    local os_type
-    os_type=$(detect_os)
-
     # Normalize paths (remove trailing slashes)
     TARGET_INSTALL_PATH="${TARGET_INSTALL_PATH%/}"
     local built_in_normalized="${BUILT_IN_PREFIX%/}"
 
     # Resolve to absolute path
     TARGET_INSTALL_PATH=$(get_realpath "$TARGET_INSTALL_PATH")
-
-    # Only append /appmesh if files don't exist at the target and we're doing manual relocation
-    # Native relocation (RPM/MacOS) installs directly to the target path
-    if [[ "$(basename "$TARGET_INSTALL_PATH")" != "appmesh" ]] && [[ ! -d "$TARGET_INSTALL_PATH/bin" ]]; then
-        TARGET_INSTALL_PATH="$TARGET_INSTALL_PATH/appmesh"
-    fi
 
     info "Finalizing installation at: $TARGET_INSTALL_PATH"
 
@@ -113,53 +90,40 @@ finalize_files() {
         return
     fi
 
-    # CASE A: Native Relocation Happened (RPM/MacOS)
-    # The installer placed files directly at $TARGET_INSTALL_PATH.
+    # Native relocation (RPM/macOS) places files directly at TARGET_INSTALL_PATH.
     if [[ "$NATIVE_RELOCATION" -eq 1 ]]; then
         [[ -d "$TARGET_INSTALL_PATH/bin" ]] || die "Cannot find natively relocated installation files at $TARGET_INSTALL_PATH"
         info "Files found at target. Native relocation successful."
-
-    # CASE B: Manual Relocation Needed (DEB or Custom Move)
-    # Copy newly unpacked payload over target even when upgrading an existing relocated install.
-    elif [[ -d "$built_in_normalized/bin" ]]; then
-        info "Moving files from $built_in_normalized to $TARGET_INSTALL_PATH"
-
-        # Create target directory
-        mkdir -p "$TARGET_INSTALL_PATH" || die "Failed to create directory: $TARGET_INSTALL_PATH"
-
-        # Include hidden runtime state and support cross-filesystem relocation.
-        cp -RPpf "$built_in_normalized/." "$TARGET_INSTALL_PATH/" || die "Failed to copy files"
-        rm -rf "$built_in_normalized"
     elif [[ -d "$TARGET_INSTALL_PATH/bin" ]]; then
-        info "Files already present at target: $TARGET_INSTALL_PATH"
+        info "Files found at target: $TARGET_INSTALL_PATH"
     else
-        die "Cannot find installation files at $TARGET_INSTALL_PATH or $built_in_normalized"
+        die "Cannot find installation files at $TARGET_INSTALL_PATH"
     fi
 
-    # Update Service Files with the REAL path
+    # Update service templates with the relocated path
     update_service_paths "$TARGET_INSTALL_PATH"
 }
 
 update_service_paths() {
     local install_path="$1"
+    local escaped_path=""
     local os_type
     os_type=$(detect_os)
 
     info "Updating service configuration paths..."
+    escaped_path=$(printf '%s' "$install_path" | sed -e 's/[\\&|]/\\&/g')
 
     if [[ "$os_type" == "macos" ]]; then
         local plist="$install_path/script/appmesh.launchd.plist"
         if [[ -f "$plist" ]]; then
             info "Patching macOS plist: $plist"
-            # Use | as delimiter to avoid escaping issues with paths
-            sed -i '' "s|/opt/appmesh|$install_path|g" "$plist" || die "Failed to update plist: $plist"
+            sed -i '' "s|/opt/appmesh|$escaped_path|g" "$plist" || die "Failed to update plist: $plist"
         fi
     else
         local service="$install_path/script/appmesh.systemd.service"
         if [[ -f "$service" ]]; then
             info "Patching systemd service: $service"
-            # Use | as delimiter to avoid escaping issues with paths
-            sed -i "s|/opt/appmesh|$install_path|g" "$service" || die "Failed to update service: $service"
+            sed -i "s|/opt/appmesh|$escaped_path|g" "$service" || die "Failed to update service: $service"
         fi
     fi
 }

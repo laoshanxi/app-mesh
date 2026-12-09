@@ -188,10 +188,6 @@ class AppMeshClient:
     _DURATION_TWO_DAYS_ISO = "P2D"
     _DURATION_TWO_DAYS_HALF_ISO = "P2DT12H"
 
-    # Platform-aware App Mesh directory used only for CA discovery. Client
-    # identities are never selected implicitly; mTLS must be configured per caller.
-    _DEFAULT_SSL_DIR = Path("c:/local/appmesh/ssl" if os.name == "nt" else "/opt/appmesh/ssl")
-
     # HTTP headers and constants
     _JSON_KEY_MESSAGE = "message"
     _HTTP_USER_AGENT = "appmesh/python"
@@ -227,14 +223,33 @@ class AppMeshClient:
 
     @classmethod
     def _resolve_ssl_verify(cls, ssl_verify: Union[bool, str, None]) -> Union[bool, str]:
-        """Resolve the ``ssl_verify`` value: ``None`` (auto) selects the App Mesh CA bundle when
-        installed, otherwise the system CAs. Verification is never disabled implicitly; a
-        non-empty CA path that does not exist is a hard error, while the legacy empty-string
-        form means explicit disable (like ``False``).
+        """Resolve ``ssl_verify``: ``None`` auto-discovers CA via env/platform defaults or falls back
+        to system CAs. A configured missing CA path (explicit or ``APPMESH_CA``) is a hard error.
         """
         if ssl_verify is None:
-            ca_path = cls._DEFAULT_SSL_DIR / "ca.pem"
-            return str(ca_path) if ca_path.exists() else True
+            env_ca = os.environ.get("APPMESH_CA", "").strip()
+            if env_ca:
+                if not os.path.exists(env_ca):
+                    raise ValueError(f"APPMESH_CA path '{env_ca}' does not exist")
+                return env_ca
+            # Plain-string probes: os.path keeps the POSIX flavour even when a
+            # test mocks os.name, and foreign-flavour Path() would raise.
+            candidates = []
+            work_dir = os.environ.get("APPMESH_WORK_DIR", "").strip()
+            if work_dir:
+                candidates.append(os.path.join(work_dir, "ssl", "ca.pem"))
+            home_dir = os.environ.get("APPMESH_HOME", "").strip()
+            if home_dir:
+                candidates.append(os.path.join(home_dir, "work", "ssl", "ca.pem"))
+                candidates.append(os.path.join(home_dir, "ssl", "ca.pem"))
+            if os.name == "nt":
+                candidates.extend(["c:/local/appmesh/work/ssl/ca.pem", "c:/local/appmesh/ssl/ca.pem"])
+            else:
+                candidates.extend(["/opt/appmesh/work/ssl/ca.pem", "/opt/appmesh/ssl/ca.pem"])
+            for candidate in candidates:
+                if os.path.exists(candidate):
+                    return candidate
+            return True
         if ssl_verify == "":  # legacy empty-path form: explicit disable
             return False
         if isinstance(ssl_verify, str) and not os.path.exists(ssl_verify):

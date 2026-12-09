@@ -35,9 +35,18 @@ TEAM_RT="$RUNTIME/$TEAM"
 KB_DIR="${KB_DIR:-$PKG/data/kb}"
 [ -d "$KB_DIR" ] || { echo "error: 知识库目录不存在: $KB_DIR" >&2; exit 1; }
 
+APPMESH_HOME="${APPMESH_HOME:-/opt/appmesh}"
+APPMESH_WORK_DIR="${APPMESH_WORK_DIR:-${APPMESH_HOME}/work}"
 APPMESH_URL="${APPMESH_URL:-https://127.0.0.1:6060}"
 APPMESH_WSS="${APPMESH_WSS:-wss://127.0.0.1:6063}"
-APPMESH_CA="${APPMESH_CA:-/opt/appmesh/ssl/ca.pem}"
+if [ -z "${APPMESH_CA:-}" ]; then
+	if [ -f "${APPMESH_WORK_DIR}/ssl/ca.pem" ]; then
+		APPMESH_CA="${APPMESH_WORK_DIR}/ssl/ca.pem"
+	else
+		APPMESH_CA="${APPMESH_HOME}/ssl/ca.pem"
+	fi
+fi
+AUTH_SCRIPT="${DH_AUTH_SCRIPT:-${APPMESH_HOME}/script/appmesh-auth.sh}"
 TOKEN_URL="${DH_TOKEN_URL:-http://127.0.0.1:6065}"
 IM_PORT="${DH_IM_PORT:-7070}"
 # IM 适配器默认只听本机回环；对外暴露必须同时配 DH_IM_TOKEN（适配器端点鉴权）
@@ -47,11 +56,11 @@ TCP_API="${DH_TCP_API:-127.0.0.1:6062}"
 if [ -z "${APPMESH_BEARER_TOKEN:-}" ]; then
 	# 部署引导 token：仅本脚本内的 API 调用使用（root 安装需 sudo 才能铸出）；
 	# 运行时凭据见下方 provider 密码文件，不走这里
-	APPMESH_BEARER_TOKEN="$(bash /opt/appmesh/script/appmesh-auth.sh print-initial-password 2>/dev/null | bash /opt/appmesh/script/appmesh-auth.sh user-token 2>/dev/null || true)"
+	APPMESH_BEARER_TOKEN="$(bash "$AUTH_SCRIPT" print-initial-password 2>/dev/null | bash "$AUTH_SCRIPT" user-token 2>/dev/null || true)"
 	export APPMESH_BEARER_TOKEN
 fi
 if [ -z "${APPMESH_BEARER_TOKEN:-}" ]; then
-	echo "error: 无法取得管理员 token — root 安装时标准流程需要 sudo（见 /opt/appmesh/NEXT_STEPS.txt）。" >&2
+	echo "error: 无法取得管理员 token — root 安装时标准流程需要 sudo（见 ${APPMESH_HOME}/NEXT_STEPS.txt）。" >&2
 	echo "       请先 export APPMESH_BEARER_TOKEN=<有效管理员 token> 再运行本脚本。" >&2
 	exit 1
 fi
@@ -59,7 +68,6 @@ fi
 # ---- P1-3: 专用最小权限 principal（幂等；失败回退管理员密码文件）----
 # 运行时凭据 = SDK PasswordGrantProvider + 600 权限密码文件（每次授予时重读，
 # 密码轮换免重启；铸造/过期前刷新/401 重认证全部由 SDK 处理）。
-AUTH_SCRIPT="${DH_AUTH_SCRIPT:-/opt/appmesh/script/appmesh-auth.sh}"
 mkdir -p "$TEAM_RT"
 BOT_ENV="$TEAM_RT/dh-bot.env"
 if [ ! -f "$BOT_ENV" ]; then

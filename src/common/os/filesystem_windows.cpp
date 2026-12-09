@@ -220,16 +220,30 @@ namespace os
 			}
 			sa.lpSecurityDescriptor = ownerOnly;
 
-			HANDLE hFile = ::CreateFileA(finalPath.string().c_str(), GENERIC_WRITE, 0, &sa, CREATE_ALWAYS,
-										 FILE_ATTRIBUTE_TEMPORARY, NULL);
-			if (ownerOnly)
-				::LocalFree(ownerOnly);
+			// WRITE_DAC is needed below: GetTempFileNameA pre-creates the file with inherited
+			// ACEs and CREATE_ALWAYS keeps an existing DACL, so re-apply the descriptor on the handle.
+			HANDLE hFile = ::CreateFileA(finalPath.string().c_str(), ownerOnly ? (GENERIC_WRITE | WRITE_DAC) : GENERIC_WRITE,
+										 0, &sa, CREATE_ALWAYS, FILE_ATTRIBUTE_TEMPORARY, NULL);
 
 			if (hFile == INVALID_HANDLE_VALUE)
 			{
 				LOG_WAR << fname << "Failed to create file <" << finalPath.string() << "> with error " << ::GetLastError();
+				if (ownerOnly)
+					::LocalFree(ownerOnly);
 				return {};
 			}
+
+			if (ownerOnly && !::SetKernelObjectSecurity(hFile, DACL_SECURITY_INFORMATION, ownerOnly))
+			{
+				LOG_WAR << fname << "Failed to apply the owner-only DACL <" << finalPath.string() << ">, error "
+						<< ::GetLastError();
+				::CloseHandle(hFile);
+				::DeleteFileA(finalPath.string().c_str());
+				::LocalFree(ownerOnly);
+				return {};
+			}
+			if (ownerOnly)
+				::LocalFree(ownerOnly);
 
 			DWORD bytesWritten = 0;
 			if (!content.empty())

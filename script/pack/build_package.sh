@@ -131,21 +131,11 @@ elif [[ "$OSTYPE" == "darwin"* ]]; then
     CLANG_VERSION=$(clang --version | awk -F ' ' '/Apple clang version/ {print $4}' | cut -d '.' -f1)
     export PACKAGE_FILE_NAME="${CMAKE_BINARY_DIR}/${PROJECT_NAME}_${PROJECT_VERSION}_clang_${CLANG_VERSION}_macos_${MACOS_VERSION}_${GOARCH}.pkg"
 
-    # Generate component plist to enable relocation
-    COMPONENT_PLIST="${CMAKE_BINARY_DIR}/component.plist"
-
-    # Analyze the root to create an initial plist
-    pkgbuild --analyze --root "${PACKAGE_HOME}" "${COMPONENT_PLIST}"
-
-    # Patch the plist to allow relocation (BundleIsRelocatable = true)
-    plutil -replace BundleIsRelocatable -bool YES "${COMPONENT_PLIST}"
-
     # Code sign all binaries and libraries before packaging
     codesign_macos_binaries "${PACKAGE_HOME}"
 
-    info "Building Relocatable PKG..."
+    info "Building PKG..."
     pkgbuild --root "${PACKAGE_HOME}" \
-             --component-plist "${COMPONENT_PLIST}" \
              --scripts "${CMAKE_BINARY_DIR}/pkg_scripts" \
              --identifier "com.laoshanxi.appmesh" \
              --version "${PROJECT_VERSION}" \

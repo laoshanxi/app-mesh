@@ -879,6 +879,15 @@ std::string RestHandler::getHttpQueryString(const HttpRequest &message, const st
 	return rt;
 }
 
+bool RestHandler::isSyncRunRequest(const HttpRequest &message)
+{
+	// Key presence is not enough: ?sync=0 explicitly means async. Every face
+	// parses the query into the same map (parseRawQuery / frame serialization),
+	// so a plain value comparison keeps REST, TCP and WebSocket identical.
+	const auto it = message.m_query.find("sync");
+	return it != message.m_query.end() && it->second == "1";
+}
+
 std::string RestHandler::regexSearch(const std::string &value, const char *expr, const char *clientError)
 {
 	const static char fname[] = "RestHandler::regexSearch() ";
@@ -2136,10 +2145,11 @@ std::shared_ptr<Application> RestHandler::parseAndRegRunApp(const std::shared_pt
 	return app;
 }
 
-// ?sync=1 selects the blocking variant; without it the reply returns the process uuid immediately.
+// ?sync=1 selects the blocking variant; any other value (sync=0) or no
+// parameter returns the process uuid immediately.
 void RestHandler::apiRun(const std::shared_ptr<HttpRequest> &message)
 {
-	if (message->m_query.count("sync") != 0)
+	if (isSyncRunRequest(*message))
 		apiRunSync(message);
 	else
 		apiRunAsync(message);

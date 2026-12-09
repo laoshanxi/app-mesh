@@ -26,8 +26,7 @@ ARG APPMESH_ID=482
 ENV APPMESH_BaseConfig_DisableExecUser=true
 # Listen on all container interfaces.
 ENV APPMESH_REST_RestListenAddress=0.0.0.0
-# TLS uses the packaged ssl/ directory like a native install. Install-time
-# certificates are deleted; the entrypoint regenerates them on first boot.
+# Install-time certificates are deleted; the entrypoint generates them in work/ssl on first boot.
 ENV APPMESH_AUTH_MODE=builtin
 COPY --chmod=0755 --from=build_stage /workspace/app-mesh/script/pack/docker-entrypoint.sh /opt/appmesh/script/
 # CACHE_EPOCH busts the install layer: a stage bind-mount's content is not part
@@ -52,12 +51,13 @@ RUN --mount=type=bind,from=build_stage,source=/workspace/app-mesh/build,target=/
 	groupadd -r -g "$APPMESH_ID" appmesh && \
 	useradd -m -r -u "$APPMESH_ID" -g appmesh appmesh && \
 	install -d -m 0700 -o appmesh -g appmesh /opt/appmesh/work && \
-	install -d -m 0700 -o appmesh -g appmesh /opt/appmesh/ssl && \
+	install -d -m 0700 -o appmesh -g appmesh /opt/appmesh/work/ssl && \
+	install -d -m 0755 -o root -g root /opt/appmesh/ssl && \
+	chmod 0755 /opt/appmesh/ssl/generate_ssl_cert.sh && \
 	# Shared with followers (read-only volume) for cluster authorization replication.
 	# work/auth is created here so install never manufactures a root-owned intermediate.
 	install -d -m 0700 -o appmesh -g appmesh /opt/appmesh/work/auth && \
 	install -d -m 0755 -o appmesh -g appmesh /opt/appmesh/work/auth/replication && \
-	install -m 0640 -o appmesh -g appmesh /dev/null /opt/appmesh/appmesh.pid && \
 	chown root:appmesh /opt/appmesh/config/authorization.yaml && \
 	chmod 0640 /opt/appmesh/config/authorization.yaml && \
 	ldd /usr/local/bin/appm && /usr/local/bin/appm -V && /opt/appmesh/bin/appmesh -V
@@ -80,9 +80,6 @@ RUN pip3 install --break-system-packages --no-cache-dir -r /opt/appmesh/lib/llm-
     # This image runs the agent: auto-start the App on boot.
     sed -i 's/^enabled: false$/enabled: true/' /opt/appmesh/apps/llm-agent.yaml && \
     chmod 0644 /opt/appmesh/apps/llm-agent.yaml && \
-    # The App runs as appmesh and builds per-session workspaces here; a missing
-    # or root-owned directory would leave every session without a fixed cwd.
-    install -d -o appmesh -g appmesh -m 0755 /opt/appmesh/lib/llm-agent/llm-agent-workspace && \
     grep -q '^enabled: true$' /opt/appmesh/apps/llm-agent.yaml
 USER ${APPMESH_ID}:${APPMESH_ID}
 

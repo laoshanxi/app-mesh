@@ -11,10 +11,10 @@
 ##########################################################################
 
 set(PASSHASH_SRC_DIR "${CMAKE_CURRENT_SOURCE_DIR}/passhash")
-set(PASSHASH_BIN "${CMAKE_BINARY_DIR}/cargo-target/release/passhash${CMAKE_EXECUTABLE_SUFFIX}")
+set(PASSHASH_BIN "${RUST_TARGET_DIR}/release/passhash${CMAKE_EXECUTABLE_SUFFIX}")
 
 add_custom_target(passhash ALL
-    COMMAND cargo build --release --target-dir "${CMAKE_BINARY_DIR}/cargo-target"
+    COMMAND cargo build --release --target-dir "${RUST_TARGET_DIR}"
     WORKING_DIRECTORY "${PASSHASH_SRC_DIR}"
     COMMENT "Building passhash helper"
     VERBATIM

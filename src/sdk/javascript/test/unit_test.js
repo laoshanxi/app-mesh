@@ -22,7 +22,8 @@ import fs, { writeFileSync, unlinkSync } from 'fs'
 import { tmpdir } from 'os'
 import { join } from 'path'
 import {
-  AppMeshClient, AppMeshError, StaticAccessTokenProvider, RefreshTokenProvider, _resolveUserName, _resolveGroupName
+  AppMeshClient, AppMeshError, StaticAccessTokenProvider, RefreshTokenProvider,
+  _resolveUserName, _resolveGroupName, _resolveDefaultCAFile, _resolveSslOptions
 } from '../src/appmesh.js'
 import { AppMeshClientTCP } from '../src/appmesh_tcp.js'
 import {
@@ -1242,6 +1243,108 @@ await assert('per-request config.timeout overrides the transport default', async
 })
 
 // ---- Summary ----
+// ---- Default CA auto-discovery ----
+
+await assert('_resolveDefaultCAFile precedence, trimming, and platform defaults', () => {
+  const mkFs = (paths) => ({ existsSync: (p) => paths.includes(p) })
+
+  // 1. APPMESH_CA wins and trims whitespace without probing
+  const got1 = _resolveDefaultCAFile(
+    mkFs(['/work/ssl/ca.pem']),
+    { APPMESH_CA: '  /custom/ca.pem \t', APPMESH_WORK_DIR: '/work', APPMESH_HOME: '/home' },
+    'linux'
+  )
+  if (got1 !== '/custom/ca.pem') throw new Error(`expected /custom/ca.pem, got ${got1}`)
+
+  // 2. Whitespace-only APPMESH_CA falls through to APPMESH_WORK_DIR
+  const got2 = _resolveDefaultCAFile(
+    mkFs(['/work/ssl/ca.pem', '/home/work/ssl/ca.pem']),
+    { APPMESH_CA: '   ', APPMESH_WORK_DIR: ' /work/ ', APPMESH_HOME: '/home' },
+    'linux'
+  )
+  if (got2 !== '/work/ssl/ca.pem') throw new Error(`expected /work/ssl/ca.pem, got ${got2}`)
+
+  // 3. APPMESH_HOME work/ssl/ca.pem precedes ssl/ca.pem
+  const got3a = _resolveDefaultCAFile(
+    mkFs(['/home/work/ssl/ca.pem', '/home/ssl/ca.pem']),
+    { APPMESH_HOME: ' /home/ ' },
+    'linux'
+  )
+  if (got3a !== '/home/work/ssl/ca.pem') throw new Error(`expected /home/work/ssl/ca.pem, got ${got3a}`)
+  const got3b = _resolveDefaultCAFile(mkFs(['/home/ssl/ca.pem']), { APPMESH_HOME: '/home' }, 'linux')
+  if (got3b !== '/home/ssl/ca.pem') throw new Error(`expected /home/ssl/ca.pem, got ${got3b}`)
+
+  // 4. Unix vs Windows platform defaults
+  if (_resolveDefaultCAFile(mkFs(['/opt/appmesh/work/ssl/ca.pem', '/opt/appmesh/ssl/ca.pem']), {}, 'linux') !== '/opt/appmesh/work/ssl/ca.pem') {
+    throw new Error('Unix work default must precede legacy default')
+  }
+  if (_resolveDefaultCAFile(mkFs(['/opt/appmesh/ssl/ca.pem']), {}, 'darwin') !== '/opt/appmesh/ssl/ca.pem') {
+    throw new Error('Unix legacy default mismatch')
+  }
+  if (_resolveDefaultCAFile(mkFs(['c:/local/appmesh/work/ssl/ca.pem', 'c:/local/appmesh/ssl/ca.pem']), {}, 'win32') !== 'c:/local/appmesh/work/ssl/ca.pem') {
+    throw new Error('Windows work default must precede legacy default')
+  }
+  if (_resolveDefaultCAFile(mkFs(['c:/local/appmesh/ssl/ca.pem']), {}, 'win32') !== 'c:/local/appmesh/ssl/ca.pem') {
+    throw new Error('Windows legacy default mismatch')
+  }
+
+  // 5. Fallback to null (system trust roots) when none exist
+  if (_resolveDefaultCAFile(mkFs([]), {}, 'linux') !== null) {
+    throw new Error('expected null when no candidate exists')
+  }
+})
+
+await assert('_resolveSslOptions and TCPTransport.connect fail closed on missing APPMESH_CA and honor overrides', async () => {
+  const prevCA = process.env.APPMESH_CA
+  const prevWork = process.env.APPMESH_WORK_DIR
+  const prevHome = process.env.APPMESH_HOME
+  const missingCA = join(tmpdir(), `appmesh-missing-ca-${process.pid}.pem`)
+  try {
+    // Ensure lazy _fs is loaded in appmesh.js
+    const warmup = new AppMeshClient(baseURL)
+    await warmup._ensureHttpsAgent()
+
+    process.env.APPMESH_CA = ` ${missingCA} `
+    delete process.env.APPMESH_WORK_DIR
+    delete process.env.APPMESH_HOME
+
+    // _resolveSslOptions(null) must throw ENOENT
+    let httpErr = null
+    try { _resolveSslOptions(null) } catch (e) { httpErr = e }
+    if (!httpErr || httpErr.code !== 'ENOENT') {
+      throw new Error(`expected ENOENT from _resolveSslOptions(null), got ${httpErr}`)
+    }
+
+    // TCPTransport.connect() must throw ENOENT
+    const tcpClient = new AppMeshClientTCP(null)
+    let tcpErr = null
+    try { await tcpClient.tcpTransport.connect() } catch (e) { tcpErr = e }
+    if (!tcpErr || tcpErr.code !== 'ENOENT') {
+      throw new Error(`expected ENOENT from TCPTransport.connect(), got ${tcpErr}`)
+    }
+
+    // Explicit sslConfig overrides APPMESH_CA
+    if (_resolveSslOptions(false).rejectUnauthorized !== false) {
+      throw new Error('sslConfig=false must override APPMESH_CA')
+    }
+    const inlineOpts = _resolveSslOptions({ ca: '-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----' })
+    if (inlineOpts.rejectUnauthorized !== true) {
+      throw new Error('explicit sslConfig object must override APPMESH_CA')
+    }
+
+    // Dynamic env change is picked up immediately
+    const otherMissing = join(tmpdir(), `appmesh-other-ca-${process.pid}.pem`)
+    process.env.APPMESH_CA = otherMissing
+    if (_resolveDefaultCAFile(fs) !== otherMissing) {
+      throw new Error('dynamic APPMESH_CA update was not picked up')
+    }
+  } finally {
+    if (prevCA === undefined) delete process.env.APPMESH_CA; else process.env.APPMESH_CA = prevCA
+    if (prevWork === undefined) delete process.env.APPMESH_WORK_DIR; else process.env.APPMESH_WORK_DIR = prevWork
+    if (prevHome === undefined) delete process.env.APPMESH_HOME; else process.env.APPMESH_HOME = prevHome
+  }
+})
+
 server.close()
 console.log(`\n=== Results: ${passed} passed, ${failed} failed ===`)
 process.exit(failed > 0 ? 1 : 0)

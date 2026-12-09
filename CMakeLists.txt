@@ -166,6 +166,9 @@ endif()
 # =============================================================================
 # Subdirectories
 # =============================================================================
+# Shared cargo cache for all repo crates (CLI, passhash, Rust SDK; see
+# /.cargo/config.toml). Declared before add_subdirectory(src) so subdirs inherit.
+set(RUST_TARGET_DIR "${CMAKE_SOURCE_DIR}/target")
 add_subdirectory(src)
 add_subdirectory(script/sbom)
 
@@ -235,7 +238,6 @@ endif()
 # Rust CLI (appm). Usage: make appm / make rust_tests
 # =============================================================================
 set(RUST_CLI_DIR "${CMAKE_SOURCE_DIR}/src/cli")
-set(RUST_TARGET_DIR "${CMAKE_BINARY_DIR}/cargo-target")
 set(RUST_CLI_BINARY "${RUST_TARGET_DIR}/release/appm${CMAKE_EXECUTABLE_SUFFIX}")
 
 add_custom_target(appm

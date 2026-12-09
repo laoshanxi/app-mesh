@@ -28,16 +28,11 @@ find_install_dir() {
         requested_path="$2"
     elif [ -n "${RPM_INSTALL_PREFIX:-}" ]; then
         requested_path="$RPM_INSTALL_PREFIX"
-    elif [ -n "${PROMPT_INSTALL_PATH:-}" ] && [ "$PROMPT_INSTALL_PATH" != "1" ]; then
-        requested_path="$PROMPT_INSTALL_PATH"
     fi
     if [ -n "$requested_path" ]; then
         requested_path=${requested_path%/}
         if [ -x "${requested_path}/bin/appm" ]; then
             printf '%s\n' "$requested_path"
-            return
-        elif [ -x "${requested_path}/appmesh/bin/appm" ]; then
-            printf '%s\n' "${requested_path}/appmesh"
             return
         fi
     fi
@@ -90,7 +85,7 @@ load_auth_environment() {
             case "$name" in
             APPMESH_AUTH_MODE | APPMESH_AUTH_ROLE | APPMESH_AUTH_ISSUER | \
                 APPMESH_AUTH_ACCESS_URL | APPMESH_AUTH_BROWSER_ENTRY | APPMESH_AUTH_TLS_VERIFY | \
-                APPMESH_AUTH_CA_PATH)
+                APPMESH_AUTH_CA_PATH | APPMESH_WORK_DIR)
                 export "$name=$value"
                 ;;
             esac
@@ -102,7 +97,7 @@ load_auth_environment() {
 backup_applications() {
     [ -d "$APPS_DIR" ] || return 0
     find "$APPS_DIR" -mindepth 1 -maxdepth 1 -print -quit | grep -q . || return 0
-    BACKUP_DIR=$(mktemp -d "${INSTALL_DIR}/work/.apps_backup.XXXXXX") || {
+    BACKUP_DIR=$(mktemp -d "${WORK_DIR}/.apps_backup.XXXXXX") || {
         error "Cannot back up application definitions; skipping authenticated disable"
         return 1
     }
@@ -132,8 +127,7 @@ disable_applications() {
         error "Authentication launcher is unavailable; continuing with service stop"
         return 0
     }
-    load_auth_environment
-    token=$(APPMESH_HOME="$INSTALL_DIR" "$auth_launcher" automation-token) || {
+    token=$(APPMESH_HOME="$INSTALL_DIR" APPMESH_WORK_DIR="$WORK_DIR" "$auth_launcher" automation-token) || {
         error "Bundled authentication credentials are unavailable. Continuing with service stop."
         return 0
     }
@@ -145,7 +139,7 @@ disable_applications() {
     trap restore_applications EXIT
     trap 'exit 1' HUP INT TERM
     info "Disabling all non-system applications"
-    APPMESH_BEARER_TOKEN="$token" "$APPM_BIN" disable --all || \
+    APPMESH_HOME="$INSTALL_DIR" APPMESH_WORK_DIR="$WORK_DIR" APPMESH_BEARER_TOKEN="$token" "$APPM_BIN" disable --all || \
         error "Failed to disable all applications; continuing with service stop"
     token=""
     restore_applications
@@ -186,8 +180,12 @@ main() {
     fi
 
     INSTALL_DIR=$(find_install_dir "$@")
+    load_auth_environment
+    WORK_DIR="${APPMESH_WORK_DIR:-${INSTALL_DIR}/work}"
+    WORK_DIR="${WORK_DIR%/}"
+    [ -n "$WORK_DIR" ] || WORK_DIR="/"
     APPM_BIN="${INSTALL_DIR}/bin/appm"
-    APPS_DIR="${INSTALL_DIR}/work/apps"
+    APPS_DIR="${WORK_DIR}/apps"
     BACKUP_DIR=""
 
     disable_applications

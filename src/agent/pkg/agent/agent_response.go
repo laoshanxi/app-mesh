@@ -9,7 +9,7 @@ import (
 	"io"
 	"net/http"
 	"os"
-	"path"
+	"path/filepath"
 	"strings"
 	"syscall"
 	"time"
@@ -30,9 +30,15 @@ type ResponseMessage struct {
 	Message string `json:"message"`
 }
 
-// tempDirBase is the root of the agent's transfer staging directory; a var so
-// tests can redirect it to a scratch directory.
-var tempDirBase = config.GetAppMeshHomeDir()
+// tempDirBase overrides the staging root in tests; empty uses GetAppMeshWorkDir.
+var tempDirBase = ""
+
+func transferShareDir() string {
+	if tempDirBase != "" {
+		return filepath.Join(tempDirBase, config.ShareDirName)
+	}
+	return filepath.Join(config.GetAppMeshWorkDir(), config.ShareDirName)
+}
 
 // readResponseFromConn reads and parses a new response from the connection
 func readResponseFromConn(conn *Connection) (*Response, error) {
@@ -74,7 +80,10 @@ func (r *Response) downloadFileFromConn(conn *Connection, encodedPath string) er
 		return fmt.Errorf("decode base64 path: %w", err)
 	}
 
-	r.TempDownloadFilePath = path.Join(tempDirBase, config.WorkDirName, config.ShareDirName, r.UUID)
+	r.TempDownloadFilePath = filepath.Join(transferShareDir(), r.UUID)
+	if err := os.MkdirAll(filepath.Dir(r.TempDownloadFilePath), 0700); err != nil {
+		return fmt.Errorf("prepare temp dir: %w", err)
+	}
 	remoteFile := string(bytes)
 
 	logger.Infof("Downloading remote file <%s> to local file <%s>", remoteFile, r.TempDownloadFilePath)
@@ -95,10 +104,9 @@ func (r *Response) prepareFileUpload(encodedPath string) error {
 		return fmt.Errorf("decode base64 path: %w", err)
 	}
 
-	r.TempUploadFilePath = path.Join(tempDirBase, config.WorkDirName, config.ShareDirName, r.UUID)
-	// The staging temp lives under work/share; create it so a fresh install
-	// (or a cleaned work dir) cannot break the transfer at handoff.
-	if err := os.MkdirAll(path.Dir(r.TempUploadFilePath), 0700); err != nil {
+	r.TempUploadFilePath = filepath.Join(transferShareDir(), r.UUID)
+	// Create staging dir on demand so a fresh or cleaned work dir never breaks handoff.
+	if err := os.MkdirAll(filepath.Dir(r.TempUploadFilePath), 0700); err != nil {
 		return fmt.Errorf("prepare temp dir: %w", err)
 	}
 

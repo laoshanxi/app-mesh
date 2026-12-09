@@ -31,8 +31,11 @@ readonly STOP_TIMEOUT_SECONDS=3                          # Graceful stop timeout
 readonly SLEEP_INTERVAL=0.2                              # Check interval (seconds)
 readonly MAX_ATTEMPTS=$((TIMEOUT_SECONDS * 5))           # 5 attempts per second (1/0.2)
 readonly STOP_MAX_ATTEMPTS=$((STOP_TIMEOUT_SECONDS * 5)) # Same cadence as MAX_ATTEMPTS
-readonly ENV_FILE="$PROG_HOME/appmesh.default"
-readonly PIDFile="${PROG_HOME}/appmesh.pid"
+ENV_FILE="$PROG_HOME/appmesh.default"
+if [ ! -r "$ENV_FILE" ] && [ -n "${APPMESH_WORK_DIR:-}" ] && [ -r "${APPMESH_WORK_DIR}/appmesh.default" ]; then
+    ENV_FILE="${APPMESH_WORK_DIR}/appmesh.default"
+fi
+readonly ENV_FILE
 
 # Exit codes as per LSB standards
 readonly LSB_OK=0
@@ -84,6 +87,11 @@ load_environment() {
 }
 
 load_environment || exit $?
+
+readonly WORK_DIR="${APPMESH_WORK_DIR:-${PROG_HOME}/work}"
+readonly PIDFile="${WORK_DIR}/runtime/appmesh.pid"
+export APPMESH_HOME="${PROG_HOME}"
+export APPMESH_WORK_DIR="${WORK_DIR}"
 
 log() {
     local level="$1"
@@ -171,7 +179,19 @@ start_service() {
     # Enable core dumps. APPMESH_CORE_DUMP=0 opts out.
     [ "${APPMESH_CORE_DUMP:-1}" != "0" ] && ulimit -c unlimited 2>/dev/null || true
 
-    nohup "$PROG" </dev/null >/dev/null 2>&1 &
+    if [ "$(id -u)" = "0" ] && [ -n "${APPMESH_DAEMON_EXEC_USER:-}" ]; then
+        if command -v runuser >/dev/null 2>&1; then
+            local -a runuser_args=(-u "$APPMESH_DAEMON_EXEC_USER")
+            if [ -n "${APPMESH_DAEMON_EXEC_USER_GROUP:-}" ]; then
+                runuser_args+=(-g "$APPMESH_DAEMON_EXEC_USER_GROUP")
+            fi
+            nohup runuser "${runuser_args[@]}" -- "$PROG" </dev/null >/dev/null 2>&1 &
+        else
+            APPMESH_INIT_PROG="$PROG" nohup su -m -s /bin/sh "$APPMESH_DAEMON_EXEC_USER" -c 'exec "$APPMESH_INIT_PROG"' </dev/null >/dev/null 2>&1 &
+        fi
+    else
+        nohup "$PROG" </dev/null >/dev/null 2>&1 &
+    fi
 
     # Wait for process with timeout
     local attempt=0
@@ -244,11 +264,6 @@ service_status() {
         return $LSB_NOT_RUNNING
     fi
 }
-
-if [ "$(id -u)" != "0" ]; then
-    log "error" "This script must be run as root"
-    exit $LSB_NOT_ROOT
-fi
 
 case "${1:-}" in
 start)

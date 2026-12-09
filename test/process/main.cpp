@@ -745,12 +745,19 @@ namespace
 		{
 			for (const auto *leaf : {"runtime/stdin", "runtime/stdout", "runtime/shell", "share"})
 				std::filesystem::create_directories(std::filesystem::path(path) / leaf);
+			path = std::filesystem::weakly_canonical(path).string();
+		}
+		~RunWorkTree()
+		{
+			Utility::initPaths();
+			Configuration::instance(std::make_shared<Configuration>());
 		}
 	};
 	const RunWorkTree g_runWorkTree;
 
 	void configureRunWorkTree()
 	{
+		Utility::initPaths("", g_runWorkTree.path);
 		Json::Value root;
 		root["BaseConfig"]["WorkingDirectory"] = g_runWorkTree.path;
 		Configuration::instance(Configuration::FromJson(root));

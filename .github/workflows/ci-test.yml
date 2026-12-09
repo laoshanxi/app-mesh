@@ -163,7 +163,7 @@ jobs:
             # every signing implementation aligned with the daemon.
             set -e
             cd /work/src/sdk/python && python3 -m unittest discover -s test/unit -q
-            CARGO_TARGET_DIR=/tmp/cargo-target-sdk22 cargo test --manifest-path /work/src/sdk/rust/Cargo.toml -q
+            CARGO_TARGET_DIR=/tmp/cargo-target-ubuntu22 cargo test --manifest-path /work/src/sdk/rust/Cargo.toml -q
             '
 
       - name: test ubuntu:24
@@ -265,7 +265,7 @@ jobs:
             # too old for ESM.
             set -e
             cd /work/src/sdk/python && python3 -m unittest discover -s test/unit -q
-            CARGO_TARGET_DIR=/tmp/cargo-target-sdk24 cargo test --manifest-path /work/src/sdk/rust/Cargo.toml -q
+            CARGO_TARGET_DIR=/tmp/cargo-target-ubuntu24 cargo test --manifest-path /work/src/sdk/rust/Cargo.toml -q
             apt install -y -qq nodejs npm >/dev/null
             cd /work/src/sdk/javascript && npm install --no-audit --no-fund >/dev/null && node test/unit_test.js
             apt install -y -qq maven >/dev/null

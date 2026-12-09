@@ -776,7 +776,9 @@ bool Utility::createPidFile()
 	const static char fname[] = "Utility::createPidFile() ";
 	// https://stackoverflow.com/questions/5339200/how-to-create-a-single-instance-application-in-c-or-c
 	// https://stackoverflow.com/questions/65738650/c-create-a-pid-file-using-system-call
-	const auto pidFile = (fs::path(Utility::getHomeDir()) / PID_FILE).string();
+	const auto runtimeDir = (fs::path(Utility::getWorkDir()) / APPMESH_RUNTIME_DIR).string();
+	Utility::createDirectory(runtimeDir, fs::perms::owner_all | fs::perms::group_exec | fs::perms::others_exec);
+	const auto pidFile = Utility::getPidFilePath();
 
 #if !defined(_WIN32)
 	// No O_TRUNC: the running daemon's PID must survive a failed lock attempt.
@@ -1079,7 +1081,9 @@ void Utility::initLogging(const std::string &name)
 	// Rotating file sink
 	if (!name.empty())
 	{
-		auto logPath = (fs::path(Utility::getHomeDir()) / APPMESH_WORK_DIR / name).string() + ".log";
+		std::error_code ec;
+		fs::create_directories(Utility::getWorkDir(), ec);
+		auto logPath = (fs::path(Utility::getWorkDir()) / name).string() + ".log";
 		constexpr size_t maxFileSize = 50 * 1024 * 1024; // 50MB
 		constexpr size_t maxFiles = 5;
 

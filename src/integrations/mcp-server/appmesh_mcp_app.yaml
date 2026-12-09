@@ -14,14 +14,14 @@
 name: mcp-server
 description: App Mesh MCP Server (Streamable HTTP protected resource)
 command: python3 appmesh_server.py
-working_dir: /opt/appmesh/integrations/mcp-server
+working_dir: ${APPMESH_HOME}/integrations/mcp-server
 shell: false
 permission: 11
 env:
   # App Mesh REST endpoint the MCP server forwards tool calls to.
   APPMESH_URL: https://127.0.0.1:6060
-  # Verify the daemon's TLS cert; set the CA path, or "false" for loopback dev.
-  APPMESH_CA: /opt/appmesh/ssl/ca.pem
+  # APPMESH_CA is inherited from the daemon, which exports the resolved CA
+  # (work ssl first, legacy install ssl as fallback). Override here to pin one.
   # Canonical issuer is security identity; access URL is this process's network route.
   APPMESH_AUTH_ISSUER: https://your-host/auth
   APPMESH_AUTH_ACCESS_URL: http://127.0.0.1:6065/auth
@@ -33,8 +33,8 @@ env:
   # Public base URL advertised in OAuth metadata (what clients connect to).
   APPMESH_MCP_PUBLIC_URL: https://your-host:6070
   # Enable HTTPS for the MCP endpoint (recommended for remote clients).
-  APPMESH_MCP_TLS_CERT: /opt/appmesh/ssl/server.pem
-  APPMESH_MCP_TLS_KEY: /opt/appmesh/ssl/server-key.pem
+  APPMESH_MCP_TLS_CERT: ${APPMESH_WORK_DIR}/ssl/server.pem
+  APPMESH_MCP_TLS_KEY: ${APPMESH_WORK_DIR}/ssl/server-key.pem
 behavior:
   # Keep the long-running MCP server alive.
   exit: keepalive
@@ -42,5 +42,5 @@ behavior:
 # FastMCP serves MCP at /mcp, so the metadata route carries that resource-path
 # suffix (/.well-known/oauth-protected-resource/mcp, RFC 9728 section 3.1);
 # the bare path without the suffix is not registered. Verifies TLS against the
-# App Mesh CA (matches APPMESH_CA above).
-health_check_cmd: curl -sf --cacert /opt/appmesh/ssl/ca.pem https://127.0.0.1:6070/.well-known/oauth-protected-resource/mcp -o /dev/null
+# daemon CA: the inherited APPMESH_CA, then work ssl, then legacy install ssl.
+health_check_cmd: bash -c 'curl -sf --cacert "${APPMESH_CA:-${APPMESH_WORK_DIR:-$APPMESH_HOME/work}/ssl/ca.pem}" https://127.0.0.1:6070/.well-known/oauth-protected-resource/mcp -o /dev/null'

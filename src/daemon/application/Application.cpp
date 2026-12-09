@@ -710,8 +710,9 @@ void Application::FromJson(const std::shared_ptr<Application> &app, const Json::
 	if (!fromRecover && !app->m_workdir.empty() && app->effectiveSandboxMode() == SandboxMode::Off &&
 		GET_JSON_STR_VALUE(jsonObj, JSON_KEY_APP_docker_image).empty())
 	{
+		const auto resolvedWorkDir = Utility::expandPathTokens(app->m_workdir);
 		std::error_code directoryError;
-		const auto isDirectory = fs::is_directory(app->m_workdir, directoryError);
+		const auto isDirectory = fs::is_directory(resolvedWorkDir, directoryError);
 		// A path the daemon cannot inspect may belong to another execution user.
 		const auto knownMissing = !directoryError || directoryError == std::errc::no_such_file_or_directory ||
 								  directoryError == std::errc::not_a_directory;
@@ -1062,7 +1063,6 @@ void Application::save()
 void Application::remove()
 {
 	removeOwnedYamlFile(getYamlPath());
-	removeOwnedYamlFile((fs::path(Utility::getHomeDir()) / APPMESH_APPLICATION_DIR / (getName() + ".yaml")).string());
 }
 
 // The scratch workspace of an anonymous run goes with the run. Earlier data in it
@@ -1170,7 +1170,7 @@ void Application::dump()
 
 std::string Application::getYamlPath()
 {
-	return (fs::path(Utility::getHomeDir()) / APPMESH_WORK_DIR / APPMESH_APPLICATION_DIR / (getName() + ".yaml")).string();
+	return (fs::path(Configuration::instance()->getWorkDir()) / APPMESH_APPLICATION_DIR / (getName() + ".yaml")).string();
 }
 
 void Application::collectMetrics(void *ptree, bool refreshMetrics)
@@ -1601,7 +1601,7 @@ std::string Application::startRun(bool onDemand, int timeoutSeconds, const std::
 	// A sandboxed run works in its own workspace instead of the configured directory.
 	SandboxSpec sandbox;
 	sandbox.mode = effectiveSandboxMode();
-	auto workDir = m_workdir;
+	auto workDir = Utility::expandPathTokens(m_workdir);
 	std::string workspaceError;
 	if (sandbox.mode != SandboxMode::Off)
 	{
@@ -2023,7 +2023,7 @@ SandboxMode Application::effectiveSandboxMode() const
 
 std::string Application::effectiveWorkdir() const
 {
-	return effectiveSandboxMode() == SandboxMode::Off ? m_workdir : sandboxWorkdir();
+	return effectiveSandboxMode() == SandboxMode::Off ? Utility::expandPathTokens(m_workdir) : sandboxWorkdir();
 }
 
 std::string Application::sandboxWorkdir() const
@@ -2841,7 +2841,11 @@ void Application::setUnavailableError()
 
 std::map<std::string, std::string> Application::getMergedEnvMap() const
 {
-	auto envMap = m_envMap;
+	std::map<std::string, std::string> envMap;
+	for (const auto &[key, value] : m_envMap)
+	{
+		envMap[key] = Utility::expandPathTokens(value);
+	}
 	for (const auto &[key, value] : m_secEnvMap)
 	{
 		envMap[key] = value;

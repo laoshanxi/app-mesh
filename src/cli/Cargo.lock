@@ -99,7 +99,7 @@ dependencies = [
 
 [[package]]
 name = "appmesh"
-version = "3.2.2"
+version = "3.2.3"
 dependencies = [
  "async-trait",
  "base64",

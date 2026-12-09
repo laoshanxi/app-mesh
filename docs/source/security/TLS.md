@@ -7,8 +7,9 @@ for a trusted network behind a TLS-terminating gateway.
 
 The `REST.SSL` section of `config.yaml` controls the daemon listeners. The Go
 agent reads the same file and the same environment overrides. A relative
-certificate path resolves against the App Mesh home directory: `/opt/appmesh`
-on Linux and macOS, `C:\local\appmesh` on Windows.
+certificate path resolves under `<WorkDir>` first (for example, `<WorkDir>/ssl/server.pem`).
+If the file does not exist there, App Mesh falls back to `<InstallDir>` (for example,
+`<InstallDir>/ssl/server.pem`).
 
 | Key | Packaged default | Description |
 | --- | --- | --- |
@@ -45,8 +46,9 @@ CA in the Vault PKI engine. A plaintext deployment uses no certificate
 material, and the container entry point skips certificate preparation in that
 mode.
 
-With the file source, the installation creates the set when `ssl/server.pem` is
-absent, and the container entry point stops when the set is incomplete. The
+With the file source, the installation generates certificates into `<WorkDir>/ssl`
+when neither `<WorkDir>/ssl/server.pem` nor `<InstallDir>/ssl/server.pem` exists.
+The container entry point stops when the set is incomplete. The
 generator `script/ssl/generate_ssl_cert.sh` (`.ps1` on Windows) uses ECDSA
 prime256v1, leaves valid for 825 days (the Apple TLS limit), CA valid for 10
 years. The server certificate covers `localhost`, `127.0.0.1`, the host name,
@@ -85,8 +87,8 @@ certificates only at start. A Vault outage fails closed.
 Vault drops DNS names with underscores: use a hyphenated peer name in
 `APPMESH_SSL_EXTRA_SAN` and in the issuer URL. The root certificate must carry
 a subject; the packaged sidecar sets `common_name="AppMesh Root CA"`. Both
-sources write `ca.pem` to the same `ssl` directory, so the client default trust
-does not change with the source.
+sources write `ca.pem` to `<WorkDir>/ssl`, so the client default trust does not
+change with the source.
 
 ## Client settings
 
@@ -103,10 +105,19 @@ disable verification, or to select plaintext.
 | Java SDK | Default; `Builder.disableSSLVerify()` | `Builder.caCert(path)` | `Builder.clientCert(cert, key)` | Framed transports are TLS-only; a REST base URL can use `http://` |
 | JavaScript SDK | `sslConfig.rejectUnauthorized`; `sslConfig: false` disables | `sslConfig.ca` | `sslConfig.cert`, `sslConfig.key` | Framed transports are TLS-only; a REST base URL can use `http://` |
 
-The automatic default uses the App Mesh CA bundle if it is installed, and the
-system CAs if it is absent. A configured CA path that does not exist is a hard
-error. In the Python, Rust, and Go SDKs, an empty CA path disables certificate
-verification.
+When no explicit CA path is passed, the five SDKs discover the default CA bundle in this order:
+
+1. `APPMESH_CA` environment variable.
+2. `$APPMESH_WORK_DIR/ssl/ca.pem`.
+3. `<InstallDir>/work/ssl/ca.pem`, then `<InstallDir>/ssl/ca.pem` (from `--home` or `APPMESH_HOME`).
+4. Platform defaults: `/opt/appmesh/work/ssl/ca.pem`, then `/opt/appmesh/ssl/ca.pem` on Linux and macOS (`C:\local\appmesh\work\ssl\ca.pem`, then `C:\local\appmesh\ssl\ca.pem` on Windows).
+5. The operating system trust store when none of those files exist.
+
+A configured CA path that does not exist is a hard error. In the Python, Rust, and Go SDKs, an empty CA path disables certificate verification.
+
+The CLI does not read `APPMESH_CA`; for a local Engine it resolves the CA from its
+`config.yaml` and, when that is absent, checks `<WorkDir>/ssl/ca.pem` and then
+`<InstallDir>/ssl/ca.pem`.
 
 ### CLI endpoint memory
 
@@ -114,9 +125,10 @@ The CLI records the endpoint it last reached with the transport settings that
 reached it: TLS or plaintext, the CA path, and whether the server certificate
 is verified. A later command reuses those settings.
 
-- The local Engine address comes from its `config.yaml`, which stays
-  authoritative on every command. `--no-verify` or `--ca-cert` applies to that
-  command only.
+- The local Engine address comes from its `config.yaml`; the
+  `APPMESH_REST_WebSocketPort` and `APPMESH_REST_RestListenAddress`
+  environment variables override it the same way they override the daemon.
+  `--no-verify` or `--ca-cert` applies to that command only.
 - A remote endpoint never inherits the local Engine's verification setting or
   client key material.
 - `--ca-cert` is stored as an absolute path. A relative path works for the

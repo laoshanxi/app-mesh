@@ -16,6 +16,10 @@ pub struct Cli {
     #[arg(short = 'H', long = "host-url", global = true)]
     pub host_url: Option<String>,
 
+    /// Local App Mesh installation directory (env: APPMESH_HOME; separate from APPMESH_CLI_HOME)
+    #[arg(long = "home", global = true, value_name = "PATH")]
+    pub home: Option<PathBuf>,
+
     /// Forward request to target host
     #[arg(short = 'F', long = "forward-to", global = true)]
     pub forward_to: Option<String>,

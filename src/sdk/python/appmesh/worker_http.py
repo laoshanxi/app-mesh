@@ -43,6 +43,7 @@ class AppMeshWorker:
     """
 
     _RETRY_DELAY_SECONDS = 0.1
+    _RETRY_DELAY_MAX_SECONDS = 5.0
 
     def __init__(
         self,
@@ -150,7 +151,12 @@ class AppMeshWorker:
             if max_retries is not None and failed_attempts > max_retries:
                 raise AppMeshError(f"fetch_task failed after {failed_attempts} attempts (max_retries={max_retries})")
 
-            remaining = self._RETRY_DELAY_SECONDS - (time.monotonic() - attempt_start)
+            # Progressive backoff: the first retries stay fast for transient
+            # blips, a sustained outage (wrong port, daemon down) idles instead
+            # of burning CPU at ten attempts per second.
+            delay = min(self._RETRY_DELAY_SECONDS * (2 ** min(failed_attempts - 1, 6)),
+                        self._RETRY_DELAY_MAX_SECONDS)
+            remaining = delay - (time.monotonic() - attempt_start)
             if remaining > 0:
                 if stop_event is not None:
                     if stop_event.wait(remaining):

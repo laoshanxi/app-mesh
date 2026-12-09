@@ -4,12 +4,14 @@ on:
   workflow_dispatch:
   push:
     branches: [main]
+    # src/cli/appmesh_agent.py arrives via the release-linux cascade: the test
+    # installs the freshly republished 3.0.1 daemon, which only exists after
+    # that build, so an immediate push run would race it with a stale daemon.
     paths:
       - docker/Dockerfile.container_agent
-      - src/cli/appmesh_agent.py
       - .github/workflows/release-image-agent.yml
   workflow_run:
-    workflows: ["release-sdk-python"]
+    workflows: ["release-linux"]
     types: [completed]
     branches: [main]
 
@@ -31,8 +33,9 @@ permissions: # added using https://github.com/step-security/secure-workflows
 jobs:
   build:
     name: Build Platform Image
-    # The image installs the SDK from PyPI, so a failed publish must not
-    # rebuild it against the previous release.
+    # The image installs the SDK from PyPI and the test installs the daemon
+    # deb republished by release-linux, so a failed producer must not trigger
+    # a rebuild against stale inputs.
     if: ${{ github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success' }}
     timeout-minutes: 120
     strategy:

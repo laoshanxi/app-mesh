@@ -11,6 +11,7 @@ export HOMEBREW_NO_AUTO_UPDATE=1
 
 
 # Define key directories
+REPO_DIR="$(pwd)"
 TMP_DIR="$(mktemp -d "$(pwd)/appmesh.tmp.XXXXXX")"
 
 cleanup() {
@@ -18,8 +19,7 @@ cleanup() {
 	rm -rf "${TMP_DIR}"
 }
 
-# Set up trap for cleanup. No go cache wipe: CI runners are ephemeral, so it
-# buys nothing there and only destroys local machines' shared Go caches.
+# Set up trap for temporary directory removal.
 trap cleanup EXIT
 
 # Change to temporary directory
@@ -169,5 +169,15 @@ git clone -b cpp_master --depth 1 https://github.com/msgpack/msgpack-c.git
 cd msgpack-c
 cmake .
 sudo cmake --build . --target install
+
+# Warm the dependency download caches only; nothing is compiled here.
+(cd "${REPO_DIR}/src/apps/workflow" && go mod download)
+for d in src/cli src/apps/identity/passhash src/sdk/rust; do
+    (cd "${REPO_DIR}/$d" && cargo fetch)
+done
+
+# Keep the Go module download cache for offline builds; only the compiled
+# build cache is wiped (the go binaries themselves went to /usr/local/bin).
+go clean -cache -fuzzcache
 
 echo "Build completed successfully!"

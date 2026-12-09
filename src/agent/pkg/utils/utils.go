@@ -5,43 +5,88 @@ import (
 	"fmt"
 	"net/http"
 	"os"
-	"path"
 	"path/filepath"
 	"runtime"
 	"strings"
 )
 
 func GetCurrentAbPath() string {
-	dir := getCurrentAbPathByExecutable()
-	if strings.Contains(dir, getTmpDir()) {
-		return getCurrentAbPathByCaller()
-	}
-	return dir
-}
-
-func getTmpDir() string {
-	dir := os.Getenv("TEMP")
-	if dir == "" {
-		dir = os.Getenv("TMP")
-	}
-	res, _ := filepath.EvalSymlinks(dir)
-	return res
-}
-
-func getCurrentAbPathByExecutable() string {
 	exePath, err := os.Executable()
 	if err != nil {
 		GetLogger().Fatal(err)
 	}
-	res, _ := filepath.EvalSymlinks(filepath.Dir(exePath))
-	return res
+	return resolveAbPath(exePath, os.TempDir())
+}
+
+func resolveAbPath(exePath, tmpDir string) string {
+	if resolved, err := filepath.EvalSymlinks(exePath); err == nil {
+		exePath = resolved
+	}
+	if isGoTempBinary(exePath, tmpDir) {
+		return getCurrentAbPathByCaller()
+	}
+	return filepath.Dir(filepath.Clean(exePath))
+}
+
+func isGoTempBinary(exePath, tmpDir string) bool {
+	trimmedTmp := strings.TrimSpace(tmpDir)
+	if trimmedTmp == "" {
+		return false
+	}
+	cleanTmp := filepath.Clean(trimmedTmp)
+	if cleanTmp == "" || cleanTmp == "." {
+		return false
+	}
+	resolvedTmp := cleanTmp
+	if r, err := filepath.EvalSymlinks(cleanTmp); err == nil {
+		resolvedTmp = filepath.Clean(r)
+	}
+	if resolvedTmp == "" || resolvedTmp == "." {
+		return false
+	}
+
+	candidates := []string{filepath.Clean(exePath)}
+	if resolvedExe, err := filepath.EvalSymlinks(exePath); err == nil {
+		if cleaned := filepath.Clean(resolvedExe); cleaned != candidates[0] {
+			candidates = append(candidates, cleaned)
+		}
+	}
+	// A deployed *.test binary must keep its install dir, so the suffix counts
+	// only inside the temp tree; go-build covers the default `go test` location.
+	base := strings.ToLower(filepath.Base(exePath))
+	testSuffix := strings.HasSuffix(base, ".test") || strings.HasSuffix(base, ".test.exe")
+	prefixes := []string{filepath.Join(resolvedTmp, "go-build")}
+	if cleanPrefix := filepath.Join(cleanTmp, "go-build"); cleanPrefix != prefixes[0] {
+		prefixes = append(prefixes, cleanPrefix)
+	}
+	if testSuffix {
+		prefixes = append(prefixes, resolvedTmp)
+		if cleanTmp != resolvedTmp {
+			prefixes = append(prefixes, cleanTmp)
+		}
+	}
+	for _, candidate := range candidates {
+		for _, prefix := range prefixes {
+			if hasPathPrefix(candidate, prefix) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func hasPathPrefix(path, prefix string) bool {
+	if runtime.GOOS == "windows" {
+		return strings.HasPrefix(strings.ToLower(path), strings.ToLower(prefix))
+	}
+	return strings.HasPrefix(path, prefix)
 }
 
 func getCurrentAbPathByCaller() string {
 	var abPath string
 	_, filename, _, ok := runtime.Caller(0)
 	if ok {
-		abPath = path.Dir(filename)
+		abPath = filepath.Dir(filename)
 	}
 	return abPath
 }

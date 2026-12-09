@@ -25,10 +25,12 @@ def get_test_paths():
             "remote_tmp": r"C:\local\appmesh\work\share\2.log",
             "system_file": r"C:\Windows\System32\drivers\etc\hosts",
         }
-    # Sandboxes with a non-standard daemon home override the scratch location;
+    # Sandboxes with a non-standard daemon home override the scratch location
+    # (the work/share DIRECTORY; the file name is appended here);
     # the default matches the standard install (file jail covers the work tree).
+    share_dir = os.environ.get("APPMESH_TEST_WORK_SHARE", "/opt/appmesh/work/share")
     return {
-        "remote_tmp": os.environ.get("APPMESH_TEST_WORK_SHARE", "/opt/appmesh/work/share/2.log"),
+        "remote_tmp": os.path.join(share_dir, "2.log"),
         "system_file": "/etc/hosts",
     }
 
@@ -181,7 +183,7 @@ class ProtocolTestMixin:
     def test_13b_metrics_require_auth_switch(self):
         """REST.MetricsRequireAuth=false is the trusted-scraper escape hatch."""
         config.attach_test_bearer(self.client)
-        entry = config.BASE_URL or "https://127.0.0.1:6060"
+        entry = config.BASE_URL
         self.assertTrue(self.client.get_config()["REST"]["MetricsRequireAuth"])
         self.client.set_config({"REST": {"MetricsRequireAuth": False}})
         try:

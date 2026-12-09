@@ -153,7 +153,7 @@ for chunk in client.run_task_stream("llm-agent", json.dumps({...})):
 | `LLMAGENT_ALLOWED_TOOLS` | all | comma list to restrict the built-in tool set |
 | `LLMAGENT_PERMISSION_MODE` | `bypassPermissions` | SDK permission mode |
 | `LLMAGENT_MAX_RETRIES` | `2` | CLI API retries per turn (`CLAUDE_CODE_MAX_RETRIES`); the low default surfaces a bad key or gateway in seconds instead of the CLI's ~10-retry backoff |
-| `LLMAGENT_WORKSPACE_DIR` | `./llm-agent-workspace` | parent of per-session workdirs (the SDK's cwd) |
+| `LLMAGENT_WORKSPACE_DIR` | `./llm-agent-workspace` (shipped yaml sets `${APPMESH_WORK_DIR}/share/llm-agent-workspace`) | parent of per-session workdirs (the SDK's cwd) |
 | `LLMAGENT_MAX_ITERATIONS` | `0` (no ceiling) | per-turn SDK `max_turns` ceiling; a request may only tighten it |
 | `LLMAGENT_SESSION_TTL_HOURS` | `168` | shared App: idle session-workdir reap (the runtime dirs `.claude` / `.llmagent` inside the workspace are never reaped) |
 | `LLMAGENT_SESSION_IDLE_MINUTES` | `30` | worker: idle reap |
@@ -166,8 +166,9 @@ for chunk in client.run_task_stream("llm-agent", json.dumps({...})):
 Packaged by [`CMakeLists.txt`](CMakeLists.txt): the `llm_agent` package installs to
 `<prefix>/lib/llm-agent` and `config/llm-agent.yaml` to `<prefix>/apps/`. The pre-loaded
 definition carries **no model credential** and stays stopped (`enabled: false`) — the llm
-image alone overrides it to started. Register a key before the first turn. A source
-install to a custom prefix must also edit the yaml's `working_dir`.
+image alone overrides it to started. Register a key before the first turn. The yaml's
+`working_dir` and workspace use `${APPMESH_HOME}`/`${APPMESH_WORK_DIR}` tokens, so a
+source install to a custom prefix needs no manual path edit.
 
 ```bash
 # register with a key (replaces the keyless pre-loaded definition). -D submits the full
@@ -286,7 +287,7 @@ appm add -D @/opt/appmesh/apps/llm-agent.yaml --force \
 appm add -D @/opt/appmesh/apps/llm-agent.yaml --force \
   -e CLAUDE_CODE_USE_VERTEX=1 \
   -e ANTHROPIC_VERTEX_PROJECT_ID=<gcp-project> -e CLOUD_ML_REGION=us-east5 \
-  -e GOOGLE_APPLICATION_CREDENTIALS=/opt/appmesh/work/llm-agent-workspace/sa.json \
+  -e GOOGLE_APPLICATION_CREDENTIALS=/opt/appmesh/work/share/llm-agent-workspace/sa.json \
   -e LLMAGENT_MODEL=claude-opus-4-8
 
 # DeepSeek (native Anthropic endpoint)

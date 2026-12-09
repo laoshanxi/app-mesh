@@ -129,7 +129,15 @@ public:
 	// OS related
 	static const std::string getExecutablePath();
 	static const std::string &getBinDir();
+	// Startup-only configuration: call initPaths() once before worker threads
+	// start; the references below are stable only while no initPaths() re-runs.
+	static void initPaths(const std::string &homeOverride = "", const std::string &workDirOverride = "",
+						  const std::string &configPeekPath = "");
 	static const std::string &getHomeDir();
+	static const std::string &getWorkDir();
+	static const std::string getPidFilePath();
+	static std::string resolveReadablePath(const std::string &filePath);
+	static std::string expandPathTokens(const std::string &input);
 	static const std::string getWorkConfigFilePath(const std::string &configFile);
 	static const std::string getConfigFilePath(const std::string &configFile, bool write = false);
 	static bool isDirExist(const std::string &path);

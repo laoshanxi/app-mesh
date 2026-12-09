@@ -1,6 +1,9 @@
 """Unit tests for client_http error handling, delete_app, cancel_task, and run_app ceiling."""
 
+import os
+import tempfile
 import unittest
+from pathlib import Path
 from unittest import mock
 
 import requests
@@ -112,6 +115,88 @@ class TestRunAppSinglePageCeiling(unittest.TestCase):
             code, out = client.run_app("echo hi", max_output_bytes=len(payload))
         self.assertEqual(code, 0)
         self.assertEqual(out, "中中中中")
+
+
+class TestDefaultCADiscovery(unittest.TestCase):
+    def _write_ca(self, base: Path, rel: str) -> Path:
+        p = base / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text("dummy-ca", encoding="utf-8")
+        return p
+
+    def test_precedence_and_trimming(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            env_ca = self._write_ca(root, "custom/ca.pem")
+            work_ca = self._write_ca(root, "work/ssl/ca.pem")
+            home_work_ca = self._write_ca(root, "home/work/ssl/ca.pem")
+            home_ca = self._write_ca(root, "home/ssl/ca.pem")
+
+            with mock.patch.dict(os.environ, {
+                "APPMESH_CA": f"  {env_ca} \t",
+                "APPMESH_WORK_DIR": str(root / "work"),
+                "APPMESH_HOME": str(root / "home"),
+            }, clear=True):
+                self.assertEqual(AppMeshClient._resolve_ssl_verify(None), str(env_ca))
+
+            # Whitespace-only APPMESH_CA falls through to APPMESH_WORK_DIR
+            with mock.patch.dict(os.environ, {
+                "APPMESH_CA": "   ",
+                "APPMESH_WORK_DIR": f" {root / 'work'} ",
+                "APPMESH_HOME": str(root / "home"),
+            }, clear=True):
+                self.assertEqual(AppMeshClient._resolve_ssl_verify(None), str(work_ca))
+
+            # APPMESH_HOME work/ssl/ca.pem precedes ssl/ca.pem
+            with mock.patch.dict(os.environ, {"APPMESH_HOME": f" {root / 'home'} "}, clear=True):
+                self.assertEqual(AppMeshClient._resolve_ssl_verify(None), str(home_work_ca))
+                home_work_ca.unlink()
+                self.assertEqual(AppMeshClient._resolve_ssl_verify(None), str(home_ca))
+
+    def test_appmesh_ca_fail_closed(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            missing = str(Path(tmp) / "missing.pem")
+            with mock.patch.dict(os.environ, {"APPMESH_CA": f" {missing} "}, clear=True):
+                with self.assertRaises(ValueError):
+                    AppMeshClient._resolve_ssl_verify(None)
+
+    def test_platform_candidates_and_system_fallback(self):
+        # String probes via os.path keep this test POSIX-safe even when os.name
+        # is mocked to "nt" (a foreign-flavour Path() would raise).
+        with mock.patch.dict(os.environ, {}, clear=True):
+            # Unix ordering
+            with mock.patch("appmesh.client_http.os.name", "posix"):
+                with mock.patch("appmesh.client_http.os.path.exists",
+                                side_effect=lambda p: p == "/opt/appmesh/work/ssl/ca.pem"):
+                    self.assertEqual(AppMeshClient._resolve_ssl_verify(None), "/opt/appmesh/work/ssl/ca.pem")
+                with mock.patch("appmesh.client_http.os.path.exists",
+                                side_effect=lambda p: p == "/opt/appmesh/ssl/ca.pem"):
+                    self.assertEqual(AppMeshClient._resolve_ssl_verify(None), "/opt/appmesh/ssl/ca.pem")
+                with mock.patch("appmesh.client_http.os.path.exists", return_value=False):
+                    self.assertIs(AppMeshClient._resolve_ssl_verify(None), True)
+
+            # Windows ordering
+            with mock.patch("appmesh.client_http.os.name", "nt"):
+                with mock.patch("appmesh.client_http.os.path.exists",
+                                side_effect=lambda p: p == "c:/local/appmesh/work/ssl/ca.pem"):
+                    self.assertEqual(AppMeshClient._resolve_ssl_verify(None), "c:/local/appmesh/work/ssl/ca.pem")
+                with mock.patch("appmesh.client_http.os.path.exists",
+                                side_effect=lambda p: p == "c:/local/appmesh/ssl/ca.pem"):
+                    self.assertEqual(AppMeshClient._resolve_ssl_verify(None), "c:/local/appmesh/ssl/ca.pem")
+
+    def test_dynamic_env_and_explicit_override(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            ca1 = self._write_ca(root, "ca1.pem")
+            ca2 = self._write_ca(root, "ca2.pem")
+            with mock.patch.dict(os.environ, {"APPMESH_CA": str(ca1)}, clear=True):
+                self.assertEqual(AppMeshClient._resolve_ssl_verify(None), str(ca1))
+                os.environ["APPMESH_CA"] = str(ca2)
+                self.assertEqual(AppMeshClient._resolve_ssl_verify(None), str(ca2))
+                # Explicit overrides take precedence over APPMESH_CA
+                self.assertIs(AppMeshClient._resolve_ssl_verify(False), False)
+                self.assertIs(AppMeshClient._resolve_ssl_verify(True), True)
+                self.assertEqual(AppMeshClient._resolve_ssl_verify(str(ca1)), str(ca1))
 
 
 if __name__ == "__main__":

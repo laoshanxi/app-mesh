@@ -24,17 +24,17 @@ fi
 readonly BASH_COMPLETION_PATH="$BASH_COMPLETION_DIR/appm"
 readonly APPM_SOFTLINK=/usr/local/bin/appm
 readonly INITD_SOFTLINK=/etc/init.d/appmesh
-readonly SYSTEMD_FILE=/etc/systemd/system/appmesh.service
-readonly LAUNCHD_FILE=/Library/LaunchDaemons/com.laoshanxi.appmesh.plist
-readonly ENV_FILE="$PROG_HOME/appmesh.default"
-readonly SECRET_MASTER_KEY_FILE="${PROG_HOME}/work/auth/secrets/secret-master-key"
-readonly WORKFLOW_TEMPLATE="${PROG_HOME}/config/templates/workflow.yaml"
-readonly WORKFLOW_APP="${PROG_HOME}/work/apps/workflow.yaml"
-readonly WORKFLOW_INIT_MARKER="${PROG_HOME}/work/.workflow_initialized"
-readonly WORKFLOW_BASELINE="${PROG_HOME}/work/.workflow_builtin_template.yaml"
-readonly WORKFLOW_DISABLED_APP="${WORKFLOW_APP}.builtin-disabled"
 readonly AUTH_LAUNCHER="${PROG_HOME}/script/appmesh-auth.sh"
 readonly AUTH_APP_NAMES=(identity dexuser)
+
+# Resolved in init_paths() after argument parsing.
+USER_MODE=0
+SYSTEMD_FILE=""
+LAUNCHD_FILE=""
+WORK_DIR=""
+ENV_FILE=""
+NEXT_STEPS_FILE=""
+SECRET_MASTER_KEY_FILE=""
 
 AUTH_ACCESS_URL_EXPLICIT=0
 AUTH_ISSUER_EXPLICIT=0
@@ -74,9 +74,10 @@ die() { error "$@" && exit 1; }
 
 usage() {
     cat <<'EOF'
-Usage: setup.sh [authentication options]
+Usage: setup.sh [options]
 
-Authentication options (Linux/macOS):
+Options (Linux/macOS):
+  --user                        Install a user-level service without root privileges
   --auth-mode builtin|external  Select the bundled or external authentication service
   --auth-role standalone|owner|follower
                                 Cluster role of the bundled authentication service.
@@ -93,10 +94,10 @@ Authentication options (Linux/macOS):
 
 The equivalent non-interactive environment variables are APPMESH_AUTH_MODE,
 APPMESH_AUTH_ROLE, APPMESH_AUTH_ISSUER, APPMESH_AUTH_ACCESS_URL,
-APPMESH_AUTH_BROWSER_ENTRY, APPMESH_AUTH_TLS_VERIFY, and APPMESH_AUTH_CA_PATH.
-They also select the settings during package installation, which runs this
-script with the administrator environment. This interface never accepts user
-or client passwords.
+APPMESH_AUTH_BROWSER_ENTRY, APPMESH_AUTH_TLS_VERIFY, APPMESH_AUTH_CA_PATH, and
+APPMESH_WORK_DIR. They also select the settings during package installation,
+which runs this script with the administrator environment. This interface never
+accepts user or client passwords.
 EOF
 }
 
@@ -109,6 +110,10 @@ require_option_value() {
 parse_arguments() {
     while [ "$#" -gt 0 ]; do
         case "$1" in
+        --user)
+            USER_MODE=1
+            shift
+            ;;
         --auth-mode)
             require_option_value "$1" "${2:-}"
             export APPMESH_AUTH_MODE="$2"
@@ -195,7 +200,14 @@ detect_init_system() {
     case "$(uname)" in
     "Darwin") echo "launchd" ;;
     "Linux")
-        if command -v systemctl >/dev/null 2>&1 && systemctl list-units >/dev/null 2>&1; then
+        if [ "$USER_MODE" -eq 1 ]; then
+            if command -v systemctl >/dev/null 2>&1 &&
+                { systemctl --user list-units >/dev/null 2>&1 || [ -d /run/systemd/system ]; }; then
+                echo "systemd"
+            else
+                echo "init"
+            fi
+        elif command -v systemctl >/dev/null 2>&1 && systemctl list-units >/dev/null 2>&1; then
             echo "systemd"
         else
             echo "init"
@@ -205,9 +217,52 @@ detect_init_system() {
     esac
 }
 
+init_paths() {
+    if [ "$USER_MODE" -eq 1 ]; then
+        SYSTEMD_FILE="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/appmesh.service"
+        LAUNCHD_FILE="${HOME}/Library/LaunchAgents/com.laoshanxi.appmesh.plist"
+    else
+        SYSTEMD_FILE="/etc/systemd/system/appmesh.service"
+        LAUNCHD_FILE="/Library/LaunchDaemons/com.laoshanxi.appmesh.plist"
+    fi
+
+    ENV_FILE="${PROG_HOME}/appmesh.default"
+    NEXT_STEPS_FILE="${PROG_HOME}/NEXT_STEPS.txt"
+
+    # Restore persisted APPMESH_WORK_DIR on non-fresh reruns when env is unset.
+    # User mode relocates the env file into the work tree, so probe both.
+    local persisted_work_dir=""
+    if [ -z "${APPMESH_WORK_DIR:-}" ] && [ "${APPMESH_FRESH_INSTALL:-}" != "Y" ]; then
+        if [ -r "$ENV_FILE" ]; then
+            persisted_work_dir=$(read_env_entry APPMESH_WORK_DIR 2>/dev/null || true)
+        fi
+        if [ -z "$persisted_work_dir" ] && [ -r "${PROG_HOME}/work/appmesh.default" ]; then
+            persisted_work_dir=$(ENV_FILE="${PROG_HOME}/work/appmesh.default" read_env_entry APPMESH_WORK_DIR 2>/dev/null || true)
+        fi
+    fi
+    WORK_DIR="${APPMESH_WORK_DIR:-${persisted_work_dir:-${PROG_HOME}/work}}"
+    WORK_DIR="${WORK_DIR%/}"
+    # A root or top-level work directory turns the fresh-install clean into a filesystem wipe.
+    case "$WORK_DIR" in
+    "" | "/") die "APPMESH_WORK_DIR must name a dedicated directory, got: '${WORK_DIR}'" ;;
+    /usr | /etc | /var | /opt | /home | "$HOME") die "APPMESH_WORK_DIR must not be a system root: '$WORK_DIR'" ;;
+    esac
+
+    if [ "$USER_MODE" -eq 1 ] && [ ! -w "$PROG_HOME" ]; then
+        ENV_FILE="${WORK_DIR}/appmesh.default"
+        NEXT_STEPS_FILE="${WORK_DIR}/NEXT_STEPS.txt"
+    fi
+
+    SECRET_MASTER_KEY_FILE="${WORK_DIR}/auth/secrets/secret-master-key"
+}
+
 ################################################################################
 # Path and Environment Setup Functions
 ################################################################################
+
+escape_sed_replacement() {
+    printf '%s' "$1" | sed -e 's/[\\&|]/\\&/g'
+}
 
 update_appmesh_paths() {
     local appmesh_dir="$PROG_HOME"
@@ -215,55 +270,59 @@ update_appmesh_paths() {
 
     [ ! -f "$input_file_path" ] && die "Input file '$input_file_path' does not exist."
 
-    # Normalize paths for consistency
-    appmesh_dir=$(realpath "$appmesh_dir")
-    input_file_path=$(realpath "$input_file_path")
+    local escaped_appmesh_dir
+    escaped_appmesh_dir=$(escape_sed_replacement "$appmesh_dir")
+    local temp_file
+    temp_file=$(mktemp)
 
-    # Ensure appmesh_dir ends with "/appmesh"
-    [[ ! "$appmesh_dir" =~ /appmesh$ ]] && die "App Mesh dir must end with '/appmesh'. Current value: '$appmesh_dir'."
-
-    # Escape special characters in the appmesh directory for use in sed
-    local escaped_appmesh_dir=$(echo "$appmesh_dir" | sed 's/\//\\\//g')
-    local temp_file=$(mktemp)
-
-    # Replace paths matching the pattern ending with 'appmesh/'
-    sed -e "s|/[[:alnum:]/]*appmesh/|$escaped_appmesh_dir/|g" "$input_file_path" >"$temp_file"
+    # Replace literal /opt/appmesh prefix in the copied service file.
+    sed -e "s|/opt/appmesh|${escaped_appmesh_dir}|g" "$input_file_path" >"$temp_file"
 
     if ! cmp -s "$input_file_path" "$temp_file"; then
         mv "$temp_file" "$input_file_path"
-        info "File '$input_file_path' updated successfully with the new directory: '$appmesh_dir'."
+        info "File '$input_file_path' updated successfully with directory: '$appmesh_dir'."
     else
-        rm "$temp_file"
+        rm -f "$temp_file"
     fi
     return 0
 }
 
 clean_environment() {
-    mkdir -p "${PROG_HOME}/work"
+    mkdir -p "${WORK_DIR}"
 
     # Stop existing service
     info "Stopping existing service if running..."
-    if [ -f "$SYSTEMD_FILE" ]; then
-        systemctl stop appmesh 2>/dev/null || true
-        # Older installed units used KillMode=process. Explicitly terminate all
-        # remaining cgroup members before changing auth mode or package files.
-        systemctl kill --kill-whom=all --signal=TERM appmesh 2>/dev/null || true
-        sleep 2
-        systemctl kill --kill-whom=all --signal=KILL appmesh 2>/dev/null || true
-    elif [ -f "$INITD_SOFTLINK" ]; then
-        service appmesh stop 2>/dev/null || true
-        sleep 2
-    elif [ -f "$LAUNCHD_FILE" ]; then
-        launchctl unload -w "$LAUNCHD_FILE" 2>/dev/null || true
-        sleep 2
+    if [ "$USER_MODE" -eq 1 ]; then
+        if [ "$(uname)" = "Darwin" ]; then
+            if [ -f "$LAUNCHD_FILE" ]; then
+                launchctl unload -w "$LAUNCHD_FILE" 2>/dev/null || true
+                sleep 2
+            fi
+        elif [ -f "$SYSTEMD_FILE" ]; then
+            systemctl --user stop appmesh 2>/dev/null || true
+            systemctl --user kill --kill-whom=all --signal=TERM appmesh 2>/dev/null || true
+            sleep 2
+            systemctl --user kill --kill-whom=all --signal=KILL appmesh 2>/dev/null || true
+        fi
+    else
+        if [ -f "$SYSTEMD_FILE" ]; then
+            systemctl stop appmesh 2>/dev/null || true
+            # Older installed units used KillMode=process; terminate remaining cgroup members.
+            systemctl kill --kill-whom=all --signal=TERM appmesh 2>/dev/null || true
+            sleep 2
+            systemctl kill --kill-whom=all --signal=KILL appmesh 2>/dev/null || true
+        elif [ -f "$INITD_SOFTLINK" ]; then
+            service appmesh stop 2>/dev/null || true
+            sleep 2
+        elif [ -f "$LAUNCHD_FILE" ]; then
+            launchctl unload -w "$LAUNCHD_FILE" 2>/dev/null || true
+            sleep 2
+        fi
     fi
 
-    # Clean work directory for fresh install. Authentication state (signing
-    # keys, credentials, refresh-token store) is preserved so installed
-    # clients keep their sessions across reinstalls; remove work/auth
-    # manually when a pristine identity is required.
+    # Clean work directory for fresh install while preserving authentication state.
     if [ "${APPMESH_FRESH_INSTALL:-}" = "Y" ]; then
-        find "${PROG_HOME}/work" -mindepth 1 -maxdepth 1 ! -name auth -exec rm -rf {} +
+        find "${WORK_DIR}" -mindepth 1 -maxdepth 1 ! -name auth -exec rm -rf {} +
         info "Work directory cleaned for fresh installation (authentication state preserved)"
     fi
 }
@@ -271,6 +330,9 @@ clean_environment() {
 remove_obsolete_auth_app_definition() {
     local obsolete_file="${PROG_HOME}/apps/auth-dex.yaml"
 
+    if [ "$USER_MODE" -eq 1 ] && [ ! -w "${PROG_HOME}/apps" ]; then
+        return 0
+    fi
     [ -e "$obsolete_file" ] || [ -L "$obsolete_file" ] || return 0
     [ ! -L "$obsolete_file" ] || die "Refusing symbolic-link application definition: $obsolete_file"
     [ -f "$obsolete_file" ] || die "Obsolete application definition is not a regular file: $obsolete_file"
@@ -285,11 +347,7 @@ remove_obsolete_auth_app_definition() {
     info "Removed an obsolete bundled authentication application definition"
 }
 
-# Bundled System Apps renamed in one release keep their state across an upgrade:
-# the definition in apps/ and the persisted copy in work/apps/ move to the new
-# name. When both names exist, the old copy is removed only after it is
-# validated as the bundled definition. Each entry is <file>:<app>:<new> because
-# the 3.0.0 file <pyrun.yaml> already defined the application <pyexec>.
+# Migrate renamed bundled app definitions in apps/ and WORK_DIR/apps/.
 migrate_renamed_bundled_apps() {
     local triple
     local old_name
@@ -303,7 +361,10 @@ migrate_renamed_bundled_apps() {
         old_name="${triple#*:}"
         old_name="${old_name%%:*}"
         new_name="${triple##*:}"
-        for dir in "${PROG_HOME}/apps" "${PROG_HOME}/work/apps"; do
+        for dir in "${PROG_HOME}/apps" "${WORK_DIR}/apps"; do
+            if [ "$dir" = "${PROG_HOME}/apps" ] && [ "$USER_MODE" -eq 1 ] && [ ! -w "$dir" ]; then
+                continue
+            fi
             old_file="${dir}/${triple%%:*}.yaml"
             new_file="${dir}/${new_name}.yaml"
             [ -e "$old_file" ] || continue
@@ -332,7 +393,7 @@ migrate_renamed_bundled_apps() {
 # Prints template roles that the persisted authorization lacks, space separated.
 missing_template_roles() {
     local template="${PROG_HOME}/config/authorization.yaml"
-    local runtime="${PROG_HOME}/work/config/authorization.yaml"
+    local runtime="${WORK_DIR}/config/authorization.yaml"
     [ -f "$template" ] && [ -f "$runtime" ] || return 0
     comm -23         <(awk '/^  roles:/{r=1;next} /^  [A-Za-z]/{r=0} r&&/^    [A-Za-z0-9_-]+:/{print $1}' "$template" | sort)         <(awk '/^  roles:/{r=1;next} /^  [A-Za-z]/{r=0} r&&/^    [A-Za-z0-9_-]+:/{print $1}' "$runtime" | sort) |
         tr -d ':' | tr '\n' ' '
@@ -342,13 +403,13 @@ missing_template_roles() {
 # authorization lacks; an upgraded install otherwise misses new permissions until a 403.
 missing_template_permissions() {
     local template="${PROG_HOME}/config/authorization.yaml"
-    local runtime="${PROG_HOME}/work/config/authorization.yaml"
+    local runtime="${WORK_DIR}/config/authorization.yaml"
     [ -f "$template" ] && [ -f "$runtime" ] || return 0
     local extract='/^  roles:/{r=1;next} /^  [A-Za-z]/{r=0} r&&/^    [A-Za-z0-9_-]+:/{role=substr($1,1,length($1)-1);next} r&&/^      - /{print role"."substr($2,1,length($2))}'
     comm -23 <(awk "$extract" "$template" | sort) <(awk "$extract" "$runtime" | sort) | tr '\n' ' '
 }
 
-# A persisted copy in work/apps shadows the bundled definition at daemon
+# A persisted copy in WORK_DIR/apps shadows the bundled definition at daemon
 # startup; refresh system apps so an upgraded definition is not ignored.
 refresh_bundled_system_apps() {
     local bundled
@@ -356,7 +417,7 @@ refresh_bundled_system_apps() {
     for bundled in "${PROG_HOME}"/apps/*.yaml; do
         [ -f "$bundled" ] || continue
         grep -qE '^system:[[:space:]]*true[[:space:]]*$' "$bundled" || continue
-        persisted="${PROG_HOME}/work/apps/$(basename "$bundled")"
+        persisted="${WORK_DIR}/apps/$(basename "$bundled")"
         if [ -f "$persisted" ] && ! cmp -s "$bundled" "$persisted"; then
             cp -- "$bundled" "$persisted"
             info "Refreshed the bundled system application definition: $(basename "$bundled")"
@@ -384,7 +445,7 @@ is_persisted_env_var() {
         APPMESH_AUTH_* | APPMESH_VAULT_* | APPMESH_REPLICATION_* | APPMESH_POSIX_* | \
         APPMESH_SSL_SOURCE | APPMESH_SSL_VAULT_* | \
         APPMESH_DOCKER_Enable | APPMESH_DOCKER_ORPHAN_SWEEP | APPMESH_DOCKER_IMG_PULL_TIMEOUT | \
-        APPMESH_SECRET_MASTER_KEY_FILE | \
+        APPMESH_SECRET_MASTER_KEY_FILE | APPMESH_WORK_DIR | \
         APPMESH_DAEMON_EXEC_USER | APPMESH_DAEMON_EXEC_USER_GROUP | \
         APPMESH_CORE_DUMP)
         return 0
@@ -508,11 +569,27 @@ verify_auth_entry_reachable() {
 set_auth_app_status() {
     local status="$1"
     local app_name=""
+    local bundled_file=""
     local app_file=""
     local app_tmp=""
+    local use_work_apps=0
+
+    if [ "$USER_MODE" -eq 1 ] && [ ! -w "${PROG_HOME}" ]; then
+        use_work_apps=1
+        mkdir -p "${WORK_DIR}/apps"
+    fi
 
     for app_name in "${AUTH_APP_NAMES[@]}"; do
-        app_file="${PROG_HOME}/apps/${app_name}.yaml"
+        bundled_file="${PROG_HOME}/apps/${app_name}.yaml"
+        if [ "$use_work_apps" -eq 1 ]; then
+            app_file="${WORK_DIR}/apps/${app_name}.yaml"
+            if [ ! -f "$app_file" ]; then
+                [ -f "$bundled_file" ] || die "Bundled authentication App definition not found: $bundled_file"
+                cp -- "$bundled_file" "$app_file"
+            fi
+        else
+            app_file="$bundled_file"
+        fi
         [ -f "$app_file" ] || die "Bundled authentication App definition not found: $app_file"
         grep -q '^enabled:' "$app_file" || die "Bundled authentication App has no enabled field: $app_file"
         app_tmp=$(mktemp "${app_file}.XXXXXX") || die "Failed to create temporary App definition"
@@ -659,6 +736,7 @@ configure_authentication() {
         # Without the launcher installed, the authentication App self-bootstraps instead.
         if [ -x "$AUTH_LAUNCHER" ]; then
             APPMESH_HOME="$PROG_HOME" \
+                APPMESH_WORK_DIR="$WORK_DIR" \
                 APPMESH_AUTH_MODE="$mode" \
                 APPMESH_AUTH_ROLE="$role" \
                 APPMESH_AUTH_ISSUER="${issuer:-http://127.0.0.1:6065/auth}" \
@@ -807,57 +885,9 @@ provision_secret_master_key() {
         fi
         rm -f "$key_tmp"
     fi
-    write_env_entry "$ENV_FILE" APPMESH_SECRET_MASTER_KEY_FILE "$SECRET_MASTER_KEY_FILE"
+    # Let the daemon resolve the default key path from WorkDir; drop any default entry.
+    remove_env_entry "$ENV_FILE" APPMESH_SECRET_MASTER_KEY_FILE
     chmod 600 "$ENV_FILE"
-}
-
-prepare_workflow_app() {
-    # The launcher only execs the workflow binary; authentication mode does not affect
-    # registration because Workflow is no longer an OAuth service client.
-    # Platforms without the Linux launcher must not auto-register this App.
-    if [ ! -x "$AUTH_LAUNCHER" ]; then
-        info "Bundled authentication runtime is not installed; skipping the default workflow App"
-        return
-    fi
-
-    [ -f "$WORKFLOW_TEMPLATE" ] || die "Workflow App template not found: $WORKFLOW_TEMPLATE"
-
-    # Runtime definitions are operator state. Only initialize a missing one.
-    if [ -f "$WORKFLOW_APP" ]; then
-        info "Preserving existing workflow App definition at $WORKFLOW_APP"
-        if cmp -s "$WORKFLOW_APP" "$WORKFLOW_TEMPLATE"; then
-            cp "$WORKFLOW_TEMPLATE" "$WORKFLOW_BASELINE"
-            chmod 600 "$WORKFLOW_BASELINE"
-        fi
-        touch "$WORKFLOW_INIT_MARKER"
-        chmod 600 "$WORKFLOW_INIT_MARKER"
-        return
-    fi
-    if [ -f "$WORKFLOW_DISABLED_APP" ]; then
-        # Migrate state left by installers that disabled Workflow together with
-        # local authentication service. The current template is mode-independent.
-        mv -f "$WORKFLOW_DISABLED_APP" "$WORKFLOW_APP"
-        cp "$WORKFLOW_TEMPLATE" "$WORKFLOW_APP"
-        chmod 600 "$WORKFLOW_APP"
-        cp "$WORKFLOW_TEMPLATE" "$WORKFLOW_BASELINE"
-        chmod 600 "$WORKFLOW_BASELINE"
-        touch "$WORKFLOW_INIT_MARKER"
-        chmod 600 "$WORKFLOW_INIT_MARKER"
-        info "Restored the mode-independent bundled workflow App at $WORKFLOW_APP"
-        return
-    fi
-    if [ -f "$WORKFLOW_INIT_MARKER" ]; then
-        info "Preserving intentionally absent workflow App definition"
-        return
-    fi
-    mkdir -p "$(dirname "$WORKFLOW_APP")"
-    cp "$WORKFLOW_TEMPLATE" "$WORKFLOW_APP"
-    chmod 600 "$WORKFLOW_APP"
-    cp "$WORKFLOW_TEMPLATE" "$WORKFLOW_BASELINE"
-    chmod 600 "$WORKFLOW_BASELINE"
-    touch "$WORKFLOW_INIT_MARKER"
-    chmod 600 "$WORKFLOW_INIT_MARKER"
-    info "Installed default workflow App definition at $WORKFLOW_APP"
 }
 
 ################################################################################
@@ -865,13 +895,18 @@ prepare_workflow_app() {
 ################################################################################
 
 setup_service() {
-    local init_system=$(detect_init_system)
+    local init_system
+    init_system=$(detect_init_system)
 
     case "$init_system" in
     "systemd") install_systemd_service ;;
     "launchd") install_launchd_service ;;
     *) install_initd_service ;;
     esac
+
+    if [ "$USER_MODE" -eq 1 ]; then
+        return 0
+    fi
 
     # Install bash completion
     if [ -d "$BASH_COMPLETION_DIR" ]; then
@@ -884,7 +919,6 @@ setup_service() {
     # Create appm symlink
     rm -f "$APPM_SOFTLINK" && ln -sf "${PROG_HOME}/bin/appm" "$APPM_SOFTLINK"
     info "Symlink for appm created at $APPM_SOFTLINK"
-
 }
 
 install_systemd_service() {
@@ -896,21 +930,38 @@ install_systemd_service() {
         return 1
     }
 
-    update_appmesh_paths "${PROG_HOME}/script/appmesh.systemd.service"
+    mkdir -p "$(dirname "$SYSTEMD_FILE")"
     rm -f "$SYSTEMD_FILE" && cp "$service_template" "$SYSTEMD_FILE"
+    update_appmesh_paths "$SYSTEMD_FILE"
 
-    if [ -n "${APPMESH_DAEMON_EXEC_USER:-}" ]; then
-        sed -i "s/^User=.*/User=${APPMESH_DAEMON_EXEC_USER}/" "$SYSTEMD_FILE"
-        info "Service user set to: ${APPMESH_DAEMON_EXEC_USER}"
+    if [ "$USER_MODE" -eq 1 ]; then
+        local escaped_env_file
+        escaped_env_file=$(escape_sed_replacement "$ENV_FILE")
+        # User units cannot set User=/Group= and activate under default.target.
+        sed -i \
+            -e '/^User=/d' \
+            -e '/^Group=/d' \
+            -e 's/^WantedBy=.*/WantedBy=default.target/' \
+            -e "s|^EnvironmentFile=.*|EnvironmentFile=-${escaped_env_file}|" \
+            "$SYSTEMD_FILE"
+        chmod 644 "$SYSTEMD_FILE"
+        rm -f "${SYSTEMD_FILE}.bak"
+        systemctl --user daemon-reload || warn "systemctl --user daemon-reload failed; run it when a user systemd session is active"
+    else
+        if [ -n "${APPMESH_DAEMON_EXEC_USER:-}" ]; then
+            sed -i "s/^User=.*/User=${APPMESH_DAEMON_EXEC_USER}/" "$SYSTEMD_FILE"
+            info "Service user set to: ${APPMESH_DAEMON_EXEC_USER}"
+        fi
+
+        if [ -n "${APPMESH_DAEMON_EXEC_USER_GROUP:-}" ]; then
+            sed -i "s/^Group=.*/Group=${APPMESH_DAEMON_EXEC_USER_GROUP}/" "$SYSTEMD_FILE"
+            info "Service group set to: ${APPMESH_DAEMON_EXEC_USER_GROUP}"
+        fi
+
+        chmod 644 "$SYSTEMD_FILE"
+        rm -f "${SYSTEMD_FILE}.bak"
+        systemctl daemon-reload
     fi
-
-    if [ -n "${APPMESH_DAEMON_EXEC_USER_GROUP:-}" ]; then
-        sed -i "s/^Group=.*/Group=${APPMESH_DAEMON_EXEC_USER_GROUP}/" "$SYSTEMD_FILE"
-        info "Service group set to: ${APPMESH_DAEMON_EXEC_USER_GROUP}"
-    fi
-
-    rm -f "${SYSTEMD_FILE}.bak"
-    systemctl daemon-reload
 }
 
 install_launchd_service() {
@@ -919,10 +970,21 @@ install_launchd_service() {
 
     [ ! -f "$service_template" ] && die "Service template not found: $service_template"
 
-    update_appmesh_paths "${PROG_HOME}/script/appmesh.launchd.plist"
-
-    # Keep the LaunchDaemon definition root-owned.
+    mkdir -p "$(dirname "$LAUNCHD_FILE")"
     rm -f "$LAUNCHD_FILE" && cp "$service_template" "$LAUNCHD_FILE"
+    update_appmesh_paths "$LAUNCHD_FILE"
+
+    # Point stdout/stderr logs at the resolved work directory.
+    if plutil -extract StandardOutPath raw "$LAUNCHD_FILE" >/dev/null 2>&1; then
+        plutil -replace StandardOutPath -string "${WORK_DIR}/appmesh.out" "$LAUNCHD_FILE"
+    else
+        plutil -insert StandardOutPath -string "${WORK_DIR}/appmesh.out" "$LAUNCHD_FILE"
+    fi
+    if plutil -extract StandardErrorPath raw "$LAUNCHD_FILE" >/dev/null 2>&1; then
+        plutil -replace StandardErrorPath -string "${WORK_DIR}/appmesh.err" "$LAUNCHD_FILE"
+    else
+        plutil -insert StandardErrorPath -string "${WORK_DIR}/appmesh.err" "$LAUNCHD_FILE"
+    fi
 
     # Render the env file into launchd's native dictionary without eval.
     local assignment=""
@@ -950,38 +1012,41 @@ install_launchd_service() {
         esac
     done <"$ENV_FILE"
 
-    if [ -n "${APPMESH_DAEMON_EXEC_USER:-}" ]; then
-        if plutil -extract UserName raw "$LAUNCHD_FILE" >/dev/null 2>&1; then
-            plutil -replace UserName -string "$APPMESH_DAEMON_EXEC_USER" "$LAUNCHD_FILE"
-        else
-            plutil -insert UserName -string "$APPMESH_DAEMON_EXEC_USER" "$LAUNCHD_FILE"
+    if [ "$USER_MODE" -eq 0 ]; then
+        if [ -n "${APPMESH_DAEMON_EXEC_USER:-}" ]; then
+            if plutil -extract UserName raw "$LAUNCHD_FILE" >/dev/null 2>&1; then
+                plutil -replace UserName -string "$APPMESH_DAEMON_EXEC_USER" "$LAUNCHD_FILE"
+            else
+                plutil -insert UserName -string "$APPMESH_DAEMON_EXEC_USER" "$LAUNCHD_FILE"
+            fi
+            info "Service user set to: ${APPMESH_DAEMON_EXEC_USER}"
         fi
-        info "Service user set to: ${APPMESH_DAEMON_EXEC_USER}"
+
+        if [ -n "${APPMESH_DAEMON_EXEC_USER_GROUP:-}" ]; then
+            if plutil -extract GroupName raw "$LAUNCHD_FILE" >/dev/null 2>&1; then
+                plutil -replace GroupName -string "$APPMESH_DAEMON_EXEC_USER_GROUP" "$LAUNCHD_FILE"
+            else
+                plutil -insert GroupName -string "$APPMESH_DAEMON_EXEC_USER_GROUP" "$LAUNCHD_FILE"
+            fi
+            info "Service group set to: ${APPMESH_DAEMON_EXEC_USER_GROUP}"
+        fi
+
+        chown root:wheel "$LAUNCHD_FILE"
     fi
 
-    if [ -n "${APPMESH_DAEMON_EXEC_USER_GROUP:-}" ]; then
-        if plutil -extract GroupName raw "$LAUNCHD_FILE" >/dev/null 2>&1; then
-            plutil -replace GroupName -string "$APPMESH_DAEMON_EXEC_USER_GROUP" "$LAUNCHD_FILE"
-        else
-            plutil -insert GroupName -string "$APPMESH_DAEMON_EXEC_USER_GROUP" "$LAUNCHD_FILE"
-        fi
-        info "Service group set to: ${APPMESH_DAEMON_EXEC_USER_GROUP}"
-    fi
-
-    chown root:wheel "$LAUNCHD_FILE"
     chmod 600 "$LAUNCHD_FILE"
-
     rm -f "${LAUNCHD_FILE}.bak"
 
-    # Remove macOS quarantine attributes
-    for binary in appmesh appm agent; do
-        xattr -d com.apple.quarantine "${PROG_HOME}/bin/${binary}" 2>/dev/null || true
-    done
-
-    # launchctl load -w "$LAUNCHD_FILE"
+    # Remove macOS quarantine attributes recursively from binaries, libraries, and SSL tools.
+    xattr -dr com.apple.quarantine "${PROG_HOME}/bin" "${PROG_HOME}/lib" "${PROG_HOME}/ssl" 2>/dev/null || true
 }
 
 install_initd_service() {
+    if [ "$USER_MODE" -eq 1 ]; then
+        info "User mode without systemd: manage the daemon with ${PROG_HOME}/script/appmesh.initd.sh"
+        return 0
+    fi
+
     info "Installing init.d service"
     local initd_template="${PROG_HOME}/script/appmesh.initd.sh"
 
@@ -989,7 +1054,8 @@ install_initd_service() {
 
     rm -f "$INITD_SOFTLINK" && mkdir -p "$(dirname "$INITD_SOFTLINK")" && ln -sf "$initd_template" "$INITD_SOFTLINK"
 
-    local os_type=$(get_os_type)
+    local os_type
+    os_type=$(get_os_type)
     case "$os_type" in
     "rhel" | "centos")
         command -v chkconfig >/dev/null 2>&1 && chkconfig --add appmesh
@@ -1005,20 +1071,34 @@ install_initd_service() {
 ################################################################################
 
 setup_permissions() {
+    if [ "$USER_MODE" -eq 1 ]; then
+        mkdir -p "${WORK_DIR}"
+        return 0
+    fi
+
     info "Setting up permissions"
     local root_group=""
     root_group=$(id -gn 0)
 
-    # Package payload remains an administrator-controlled trust boundary. This
-    # also repairs ownership left by older installers that delegated the whole
-    # installation tree to the daemon account.
-    find "${PROG_HOME}" -path "${PROG_HOME}/work" -prune -o -type d -exec chown "root:${root_group}" {} \;
-    find "${PROG_HOME}" -path "${PROG_HOME}/work" -prune -o \
-        -path "${PROG_HOME}/ssl/*" -name "*.pem" -prune -o \
+    local real_home=""
+    local real_work=""
+    real_home=$(cd "${PROG_HOME}" && pwd -P)
+    mkdir -p "${WORK_DIR}"
+    real_work=$(cd "${WORK_DIR}" && pwd -P)
+
+    local -a prune_args=()
+    case "$real_work" in
+    "${real_home}"/*) prune_args=(-path "${real_work}" -prune -o) ;;
+    esac
+
+    # Keep package payload root-owned while leaving WORK_DIR for runtime ownership.
+    find "${real_home}" ${prune_args[@]+"${prune_args[@]}"} -type d -exec chown "root:${root_group}" {} \;
+    find "${real_home}" ${prune_args[@]+"${prune_args[@]}"} \
+        -path "${real_home}/ssl/*" -name "*.pem" -prune -o \
         -type f -exec chown "root:${root_group}" {} \;
-    find "${PROG_HOME}" -path "${PROG_HOME}/work" -prune -o -type d -exec chmod go-w {} \;
-    find "${PROG_HOME}" -path "${PROG_HOME}/work" -prune -o \
-        -path "${PROG_HOME}/ssl/*" -name "*.pem" -prune -o \
+    find "${real_home}" ${prune_args[@]+"${prune_args[@]}"} -type d -exec chmod go-w {} \;
+    find "${real_home}" ${prune_args[@]+"${prune_args[@]}"} \
+        -path "${real_home}/ssl/*" -name "*.pem" -prune -o \
         -type f -exec chmod go-w {} \;
 
     local cfg=""
@@ -1038,92 +1118,116 @@ setup_permissions() {
         daemon_group=${daemon_group:-$(id -gn "${APPMESH_DAEMON_EXEC_USER}")}
         local runtime_owner="${APPMESH_DAEMON_EXEC_USER}:${daemon_group}"
 
-        # Only mutable runtime state and the PID file belong to the daemon.
-        # Sensitive packaged policy stays root-owned and group-readable.
-        install -d -m 750 -o "${APPMESH_DAEMON_EXEC_USER}" -g "${daemon_group}" "${PROG_HOME}/work"
-        chown -R "${runtime_owner}" "${PROG_HOME}/work"
+        # Only mutable runtime state belongs to the daemon; sensitive policy stays root-owned.
+        install -d -m 750 -o "${APPMESH_DAEMON_EXEC_USER}" -g "${daemon_group}" "${WORK_DIR}"
+        chown -R "${runtime_owner}" "${WORK_DIR}"
         chown "root:${daemon_group}" "${PROG_HOME}/config/authorization.yaml"
         chmod 640 "${PROG_HOME}/config/authorization.yaml"
-        : > "${PROG_HOME}/appmesh.pid"
-        chown "${runtime_owner}" "${PROG_HOME}/appmesh.pid"
-        chmod 640 "${PROG_HOME}/appmesh.pid"
     else
-        # Reclaim daemon-owned state (e.g. after switching back from non-root);
-        # keep work/workspaces and work/share owned by their execution users.
+        # Reclaim daemon-owned state on switch back to root; keep user workspaces and share.
         local state_dir=""
-        chown "root:${root_group}" "${PROG_HOME}/work" 2>/dev/null || true
-        for state_dir in auth config apps runtime; do
-            if [ -d "${PROG_HOME}/work/${state_dir}" ]; then
-                chown -R "root:${root_group}" "${PROG_HOME}/work/${state_dir}"
+        chown "root:${root_group}" "${WORK_DIR}" 2>/dev/null || true
+        for state_dir in auth config apps runtime ssl; do
+            if [ -d "${WORK_DIR}/${state_dir}" ]; then
+                chown -R "root:${root_group}" "${WORK_DIR}/${state_dir}"
             fi
         done
     fi
 }
 
 setup_ssl_certificates() {
-    local ssl_dir="${PROG_HOME}/ssl"
+    local ssl_dir="${WORK_DIR}/ssl"
+    local legacy_ssl_dir="${PROG_HOME}/ssl"
+    local generator="${PROG_HOME}/ssl/generate_ssl_cert.sh"
+
     if [ "${APPMESH_SSL_SOURCE:-file}" = "vault" ]; then
-        # The Vault PKI bootstrap issued the five daemon-consumed files. There
-        # is no ca-key.pem, and local generation must never overwrite them.
-        if [ ! -f "${ssl_dir}/server.pem" ] && [ -x "${AUTH_LAUNCHER}" ]; then
-            APPMESH_HOME="$PROG_HOME" "${AUTH_LAUNCHER}" bootstrap || die "Vault PKI TLS bootstrap failed"
+        # The Vault PKI bootstrap issued the five daemon-consumed files.
+        if [ ! -f "${ssl_dir}/server.pem" ] && [ ! -f "${legacy_ssl_dir}/server.pem" ] && [ -x "${AUTH_LAUNCHER}" ]; then
+            APPMESH_HOME="$PROG_HOME" APPMESH_WORK_DIR="$WORK_DIR" "${AUTH_LAUNCHER}" bootstrap ||
+                die "Vault PKI TLS bootstrap failed"
         fi
-        [ -f "${ssl_dir}/server.pem" ] ||
+        [ -f "${ssl_dir}/server.pem" ] || [ -f "${legacy_ssl_dir}/server.pem" ] ||
             die "The Vault PKI source is selected but no TLS material was issued; run ${AUTH_LAUNCHER} bootstrap"
         return
     fi
-    if [ "${APPMESH_FRESH_INSTALL:-}" = "Y" ] || [ ! -f "${ssl_dir}/server.pem" ]; then
-        info "Generating SSL certificates"
-        if [ -f "${ssl_dir}/generate_ssl_cert.sh" ]; then
-            (cd "$ssl_dir" && bash generate_ssl_cert.sh)
-            # Preserve the historical generated-file defaults. Existing
-            # operator-provided TLS ownership and modes are never rewritten.
-            find "$ssl_dir" -type f -name "*.pem" -exec chmod 644 {} \;
+
+    if [ "${APPMESH_FRESH_INSTALL:-}" = "Y" ] || { [ ! -f "${ssl_dir}/server.pem" ] && [ ! -f "${legacy_ssl_dir}/server.pem" ]; }; then
+        info "Generating SSL certificates in ${ssl_dir}"
+        if [ -f "$generator" ]; then
+            mkdir -p "$ssl_dir"
+            APPMESH_SSL_OUTPUT_DIR="$ssl_dir" bash "$generator"
+            chmod 600 "${ssl_dir}/ca-key.pem" "${ssl_dir}/server-key.pem" "${ssl_dir}/client-key.pem" 2>/dev/null || true
+            chmod 644 "${ssl_dir}/ca.pem" "${ssl_dir}/server.pem" "${ssl_dir}/client.pem" 2>/dev/null || true
         else
-            die "SSL certificate generation script not found"
+            die "SSL certificate generation script not found: $generator"
         fi
+    else
+        info "Preserving existing SSL certificates"
     fi
 }
 
-# User-facing introduction. Plain echo on purpose: this block is an
-# introduction, not a log entry, so it carries no timestamp prefix. Each
-# platform prints only its own service commands. tee also copies the text to
-# NEXT_STEPS.txt without a timestamp prefix: macOS package installs swallow
-# postinstall stdout, and the file keeps the steps readable there.
+# User-facing introduction written to stdout and NEXT_STEPS_FILE without timestamps.
 print_startup_instructions() {
     local init_system
     init_system=$(detect_init_system)
+    local sudo_prefix=""
+    local appm_cmd="appm"
+    local auth_env=""
+
+    if [ "$USER_MODE" -eq 0 ]; then
+        sudo_prefix="sudo "
+    else
+        appm_cmd="${PROG_HOME}/bin/appm"
+    fi
+    if [ "$WORK_DIR" != "${PROG_HOME}/work" ]; then
+        auth_env="APPMESH_WORK_DIR=${WORK_DIR} "
+    fi
 
     {
         echo
         echo "App Mesh installed to: $PROG_HOME"
+        echo "Work directory: $WORK_DIR"
         echo
         echo "Next steps:"
         echo "1. Start the service"
-        case "$init_system" in
-        "systemd")
-            echo "  sudo systemctl enable --now appmesh"
-            ;;
-        "launchd")
-            echo "  sudo launchctl load -w $LAUNCHD_FILE"
-            ;;
-        *)
-            echo "  sudo service appmesh start"
-            ;;
-        esac
+        if [ "$USER_MODE" -eq 1 ]; then
+            case "$init_system" in
+            "systemd")
+                echo "  systemctl --user enable --now appmesh"
+                ;;
+            "launchd")
+                echo "  launchctl load -w $LAUNCHD_FILE"
+                ;;
+            *)
+                echo "  ${auth_env}${PROG_HOME}/script/appmesh.initd.sh start"
+                ;;
+            esac
+        else
+            case "$init_system" in
+            "systemd")
+                echo "  sudo systemctl enable --now appmesh"
+                ;;
+            "launchd")
+                echo "  sudo launchctl load -w $LAUNCHD_FILE"
+                ;;
+            *)
+                echo "  sudo service appmesh start"
+                ;;
+            esac
+        fi
         echo "2. Sign in"
         if [ "$(read_env_entry APPMESH_AUTH_MODE 2>/dev/null || true)" = "builtin" ]; then
-            if grep -q '^password=' "${PROG_HOME}/work/auth/secrets/initial-admin-credentials" 2>/dev/null; then
-                echo "  sudo ${PROG_HOME}/script/appmesh-auth.sh print-initial-password"
-                echo "  Optional: echo 'your-password' | sudo ${PROG_HOME}/script/appmesh-auth.sh set-initial-password, then restart appmesh"
+            if grep -q '^password=' "${WORK_DIR}/auth/secrets/initial-admin-credentials" 2>/dev/null; then
+                echo "  ${sudo_prefix}${auth_env}${PROG_HOME}/script/appmesh-auth.sh print-initial-password"
+                echo "  Optional: echo 'your-password' | ${sudo_prefix}${auth_env}${PROG_HOME}/script/appmesh-auth.sh set-initial-password, then restart appmesh"
             else
                 echo "  The initial password was removed on this host. Set a new one:"
-                echo "  sudo ${PROG_HOME}/script/appmesh-auth.sh rotate-initial-password, then restart appmesh"
-                echo "  or: echo 'your-password' | sudo ${PROG_HOME}/script/appmesh-auth.sh set-initial-password, then restart appmesh"
+                echo "  ${sudo_prefix}${auth_env}${PROG_HOME}/script/appmesh-auth.sh rotate-initial-password, then restart appmesh"
+                echo "  or: echo 'your-password' | ${sudo_prefix}${auth_env}${PROG_HOME}/script/appmesh-auth.sh set-initial-password, then restart appmesh"
             fi
-            echo "  appm logon --username admin@appmesh.local"
+            echo "  ${auth_env}${appm_cmd} logon --username admin@appmesh.local"
         else
-            echo "  appm logon --browser"
+            echo "  ${auth_env}${appm_cmd} logon --browser"
         fi
         # py-task is enabled by default.
         if ! python3 -c 'import appmesh' >/dev/null 2>&1; then
@@ -1151,9 +1255,21 @@ print_startup_instructions() {
             echo "  add via the role API; definitions: ${PROG_HOME}/config/authorization.yaml"
         fi
         echo
-        echo "Logs: ${PROG_HOME}/work/server.log"
+        echo "Logs: ${WORK_DIR}/server.log"
         echo "Docs: https://app-mesh.readthedocs.io"
-        if command -v rpm >/dev/null 2>&1 && rpm -q appmesh >/dev/null 2>&1; then
+        if [ "$USER_MODE" -eq 1 ]; then
+            case "$init_system" in
+            "systemd")
+                echo "Uninstall: systemctl --user disable --now appmesh; rm -f $SYSTEMD_FILE"
+                ;;
+            "launchd")
+                echo "Uninstall: launchctl unload -w $LAUNCHD_FILE; rm -f $LAUNCHD_FILE"
+                ;;
+            *)
+                echo "Uninstall: ${auth_env}${PROG_HOME}/script/appmesh.initd.sh stop"
+                ;;
+            esac
+        elif command -v rpm >/dev/null 2>&1 && rpm -q appmesh >/dev/null 2>&1; then
             echo "Uninstall: sudo yum remove appmesh"
         elif command -v dpkg >/dev/null 2>&1 && dpkg -s appmesh >/dev/null 2>&1; then
             echo "Uninstall: sudo apt remove appmesh"
@@ -1166,8 +1282,8 @@ print_startup_instructions() {
             echo "Uninstall: sudo service appmesh stop; sudo rm -rf $PROG_HOME"
         fi
         echo
-    } | tee "$PROG_HOME/NEXT_STEPS.txt" || warn "Failed to write $PROG_HOME/NEXT_STEPS.txt"
-    chmod 644 "$PROG_HOME/NEXT_STEPS.txt" 2>/dev/null || true
+    } | tee "$NEXT_STEPS_FILE" || warn "Failed to write $NEXT_STEPS_FILE"
+    chmod 644 "$NEXT_STEPS_FILE" 2>/dev/null || true
 }
 
 ################################################################################
@@ -1176,8 +1292,11 @@ print_startup_instructions() {
 main() {
     parse_arguments "$@"
 
-    # Check root privileges
-    [[ "$(id -u)" -ne 0 ]] && die "This script must be run as root"
+    if [ "$USER_MODE" -eq 0 ] && [[ "$(id -u)" -ne 0 ]]; then
+        die "This script must be run as root (or pass --user for a user-level service)"
+    fi
+
+    init_paths
 
     if [ "${APPMESH_FRESH_INSTALL:-}" != "Y" ] && [ -f "$ENV_FILE" ]; then
         PREVIOUS_AUTH_MODE=$(read_env_entry APPMESH_AUTH_MODE 2>/dev/null || true)
@@ -1194,9 +1313,8 @@ main() {
     provision_secret_master_key
     configure_authentication
     setup_service
-    prepare_workflow_app
-    setup_permissions
     setup_ssl_certificates
+    setup_permissions
 
     # Print instructions
     print_startup_instructions

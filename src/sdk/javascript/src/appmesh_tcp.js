@@ -8,8 +8,8 @@ import { once } from 'events'
 import { v1 as uuidv1 } from 'uuid'
 import msgpack from 'msgpack-lite'
 import AppMeshClient, {
-  AppMeshError, AppMeshRequestError, AppRemovedError, TransportDisconnectedError, DEFAULT_CA_FILE, CONSTANTS,
-  _resolveUid, _resolveGid, _resolveUserName, _resolveGroupName,
+  AppMeshError, AppMeshRequestError, AppRemovedError, TransportDisconnectedError, CONSTANTS,
+  _resolveUid, _resolveGid, _resolveUserName, _resolveGroupName, _resolveDefaultCAFile,
 } from './appmesh.js'
 import { canonicalQuery } from './request_signature.js'
 
@@ -104,9 +104,12 @@ class TCPTransport {
           ? this.sslConfig.key
           : fs.readFileSync(this.sslConfig.key)
       }
-    } else if (fs.existsSync(DEFAULT_CA_FILE)) {
-      // Auto default: prefer the App Mesh default CA; absent → system CAs, verification stays on
-      options.ca = fs.readFileSync(DEFAULT_CA_FILE)
+    } else {
+      // Auto default: discover App Mesh CA; absent -> system CAs, verification stays on
+      const caFile = _resolveDefaultCAFile(fs)
+      if (caFile) {
+        options.ca = fs.readFileSync(caFile)
+      }
     }
 
     this.socket = tls.connect(options)
