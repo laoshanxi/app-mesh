@@ -15,6 +15,15 @@ This document is the single specification for the App Mesh product listening por
   APPMESH_REST_RestListenPort=7060 APPMESH_REST_TcpApiPort=7062     APPMESH_REST_WebSocketPort=7063     /opt/appmesh/bin/appmesh --work-dir /var/lib/appmesh-a
   ```
 
+  A shifted identity stack moves with the engine: set the issuer env set alongside, or
+  discovery dials the shipped 6065 (another stack's identity) and issuer checks fail.
+
+  ```shell
+  APPMESH_AUTH_ISSUER=http://127.0.0.1:7065/auth   APPMESH_AUTH_ACCESS_URL=http://127.0.0.1:7065/auth
+  APPMESH_AUTH_LISTEN=127.0.0.1:7065               APPMESH_AUTH_TELEMETRY_LISTEN=127.0.0.1:7066
+  APPMESH_AUTH_GRPC_LISTEN=127.0.0.1:7067          APPMESH_AUTH_ADMIN_LISTEN=127.0.0.1:7068
+  ```
+
   Point a client at one instance with the shifted port, for example
   `APPMESH_WORK_DIR=/var/lib/appmesh-a appm -H wss://127.0.0.1:7063 view`.
 

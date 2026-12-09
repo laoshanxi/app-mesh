@@ -151,7 +151,13 @@ pub async fn logon(cli: &Cli, args: &LogonArgs) -> Result<i32> {
     // not have yet, and the token flow needs the gateway-side configuration that
     // every cluster node shares.
     let advertised: EngineAuthConfig = serde_json::from_value(
-        engine.get_auth_config_https(None).await.context("Engine OAuth discovery failed")?,
+        engine
+            .get_auth_config_https(None)
+            .await
+            .context(format!(
+                "Engine OAuth discovery failed (TLS CA: {})",
+                config::engine_ca_path(cli.home.as_deref())
+            ))?,
     )
     .context("Engine returned invalid OAuth configuration")?;
     let builtin_password = advertised.flows.iter().any(|flow| flow == "password");

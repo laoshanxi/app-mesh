@@ -2058,6 +2058,13 @@ std::shared_ptr<Application> RestHandler::parseAndRegRunApp(const std::shared_pt
 				throw std::invalid_argument(Utility::stringFormat(
 					"Should not specify command for an existing application <%s>", clientProvideAppName.c_str()));
 			}
+			// stdin is a wiring mode, not a payload: silently dropping it made
+			// stdin-fed templates look like they ran with empty output.
+			if (HAS_JSON_FIELD(jsonApp, JSON_KEY_APP_stdin))
+			{
+				throw std::invalid_argument(Utility::stringFormat(
+					"Should not specify stdin for an existing application <%s>", clientProvideAppName.c_str()));
+			}
 			// for run an existing app, only support re-define metadata and env
 			if (HAS_JSON_FIELD(jsonApp, JSON_KEY_APP_metadata))
 			{
