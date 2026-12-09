@@ -25,7 +25,7 @@ anyhow = "1"
 sha2 = "0.10"
 url = "2"
 uuid = { version = "1", features = ["v4", "fast-rng"] }
-jiff = "0.2"
+jiff = "1.1"
 tempfile = "3"
 rustls = { version = "0.23", default-features = false, features = ["ring", "logging", "std", "tls12"] }
 zeroize = "1"
