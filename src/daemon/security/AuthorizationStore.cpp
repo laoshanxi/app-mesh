@@ -70,6 +70,32 @@ namespace
 		return permissions;
 	}
 
+	// The PATCH body's writable keys. Identity claims (display_name/email/
+	// connector_id) come from the verified token only, so a body key outside
+	// this set is a typo and must fail loudly instead of silently doing nothing.
+	const std::set<std::string> &principalPolicyKeys()
+	{
+		static const std::set<std::string> keys{"status", "execution_user", "roles", "sandbox",
+												"kind", "issuer", "subject"};
+		return keys;
+	}
+
+	// Unknown keys of the principal definition, comma-joined; empty when all are known.
+	std::string unknownPrincipalFields(const Json::Value &definition)
+	{
+		const auto &known = principalPolicyKeys();
+		std::string unknown;
+		for (const auto &key : definition.getMemberNames())
+		{
+			if (known.count(key) != 0)
+				continue;
+			if (!unknown.empty())
+				unknown += ", ";
+			unknown += key;
+		}
+		return unknown;
+	}
+
 	bool validRoleName(const std::string &role)
 	{
 		return !role.empty() && role.size() <= 128 &&
@@ -637,6 +663,9 @@ void AuthorizationStore::updatePrincipal(const std::string &principalId, const J
 	const static char fname[] = "AuthorizationStore::updatePrincipal() ";
 	if (!definition.isObject())
 		throw std::invalid_argument("principal definition must be an object");
+	if (const auto unknown = unknownPrincipalFields(definition); !unknown.empty())
+		throw std::invalid_argument("unknown principal field(s): " + unknown +
+									"; see the PrincipalPolicy schema in the REST API documentation");
 	if (definition.isMember("status") && definition["status"].isString() && definition["status"].asString() == "tombstoned")
 	{
 		throw AuthorizationException("use the Principal DELETE operation to create a tombstone after ownership checks");

@@ -19,6 +19,22 @@ import (
 	appmesh "github.com/laoshanxi/app-mesh/src/sdk/go"
 )
 
+// unsetEnv removes an environment variable for the test, restoring it after.
+// Unlike t.Setenv(key, "") this makes LookupEnv report the variable as absent,
+// which the daemon's env-override semantics distinguish from an empty value.
+func unsetEnv(t *testing.T, key string) {
+	t.Helper()
+	saved, had := os.LookupEnv(key)
+	if err := os.Unsetenv(key); err != nil {
+		t.Fatal(err)
+	}
+	if had {
+		t.Cleanup(func() { _ = os.Setenv(key, saved) })
+		return
+	}
+	t.Cleanup(func() { _ = os.Unsetenv(key) })
+}
+
 // isolateHostInstall pins install/work discovery to a scratch root so host
 // /opt/appmesh (or exported APPMESH_HOME/WORK_DIR) cannot leak into policy
 // tests that assert TLS-verification behavior only.
@@ -28,6 +44,7 @@ func isolateHostInstall(t *testing.T) {
 	t.Setenv("APPMESH_HOME", "")
 	t.Setenv("APPMESH_WORK_DIR", "")
 	t.Setenv("APPMESH_BaseConfig_WorkingDirectory", "")
+	unsetEnv(t, EnvSSLEnabled)
 }
 
 // TestApplyDefaultsToVerify pins the policy defaults: verification is on
@@ -596,4 +613,99 @@ func TestApplyCAPrecedence(t *testing.T) {
 			t.Fatalf("SSLTrustedCA = %v, want %q", opt.SSLTrustedCA, rootCA)
 		}
 	})
+}
+
+// TestEnvSSLEnabledOverridesConfigFile pins the env-override deployment: the
+// daemon coerces APPMESH_REST_SSL_SSLEnabled onto its REST.SSL.SSLEnabled leaf
+// after loading config.yaml (Configuration::applyEnvConfig on the bool leaf),
+// so an env-only plain deployment — file absent or still TLS — must dial
+// plaintext frames. Before this input existed the engine kept TLS-dialing the
+// plaintext frame port and crash-looped on the daemon's "invalid frame header"
+// answers (fix5 report, env-override scenario). APPMESH_ENGINE_TRANSPORT still
+// wins outright; this decides only when it is unset.
+func TestEnvSSLEnabledOverridesConfigFile(t *testing.T) {
+	cases := []struct {
+		name      string
+		sslEnv    string
+		workCfg   string
+		wantPlain bool
+	}{
+		{"env 0 with no config file dials plain", "0", "", true},
+		{"env false with no config file dials plain", "false", "", true},
+		{"env false overrides TLS config file", "false", sslConfig(true), true},
+		{"env true overrides plain config file", "true", sslConfig(false), false},
+		{"numeric 1 enables TLS", "1", "", false},
+		{"numeric +1 enables TLS", "+1", "", false},
+		{"numeric -1 disables TLS", "-1", "", true},
+		{"numeric 0 disables TLS", "0", sslConfig(true), true},
+		{"garbage value disables like the daemon coercion", "yes", sslConfig(true), true},
+		{"only the exact literal true enables", "TRUE", "", true},
+		{"huge numeric stays TLS via the sign", "99999999999999999999", "", false},
+		{"set-empty disables like the daemon coercion", "", sslConfig(true), true},
+		{"env unset keeps the config file decision", "", sslConfig(true), false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			isolateHostInstall(t)
+			// isolateHostInstall unsets the variable; a row that names an env
+			// value re-sets it present, distinguishing "" (present-empty, the
+			// daemon coerces it to disabled) from absent (file decides).
+			if tc.name != "env unset keeps the config file decision" {
+				t.Setenv(EnvSSLEnabled, tc.sslEnv)
+			}
+			if tc.workCfg != "" {
+				t.Setenv(EnvConfigRoot, writeDaemonConfig(t, filepath.Join("work", "config", "config.yaml"), tc.workCfg))
+			}
+
+			if got := TransportPlain(); got != tc.wantPlain {
+				t.Fatalf("TransportPlain() = %v, want %v (sslEnv=%q)", got, tc.wantPlain, tc.sslEnv)
+			}
+		})
+	}
+}
+
+// TestEnvSSLEnabledParsing pins the envSSLEnabled coercion tuples against the
+// daemon's Configuration::applyEnvConfig bool semantics: Utility::isNumber
+// values ("[+-]?[0-9]+") decide by > 0 (sign alone beyond int range), any other
+// value only the exact "true" enables; presence — even empty — applies the
+// override, absence does not.
+func TestEnvSSLEnabledParsing(t *testing.T) {
+	cases := []struct {
+		name           string
+		value          string
+		wantEnabled    bool
+		wantOverridden bool
+	}{
+		{"absent leaves the decision to the config", "", false, false},
+		{"present-empty coerces to disabled", "", false, true},
+		{"one is enabled", "1", true, true},
+		{"plus-signed one is enabled", "+1", true, true},
+		{"zero is disabled", "0", false, true},
+		{"minus zero is disabled", "-0", false, true},
+		{"leading zeros are numeric", "007", true, true},
+		{"minus one is disabled", "-1", false, true},
+		{"negative overflow is disabled", "-99999999999999999999", false, true},
+		{"positive overflow is enabled", "99999999999999999999", true, true},
+		{"decimal point is not numeric: disabled", "1.5", false, true},
+		{"padded value is not numeric: disabled", " 1", false, true},
+		{"bare sign is not numeric: disabled", "+", false, true},
+		{"literal true is enabled", "true", true, true},
+		{"capitalized true is disabled", "True", false, true},
+		{"literal false is disabled", "false", false, true},
+		{"garbage is disabled", "yes", false, true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.name == "absent leaves the decision to the config" {
+				unsetEnv(t, EnvSSLEnabled)
+			} else {
+				t.Setenv(EnvSSLEnabled, tc.value)
+			}
+			enabled, overridden := envSSLEnabled()
+			if enabled != tc.wantEnabled || overridden != tc.wantOverridden {
+				t.Fatalf("envSSLEnabled() = (%v, %v), want (%v, %v) for %q",
+					enabled, overridden, tc.wantEnabled, tc.wantOverridden, tc.value)
+			}
+		})
+	}
 }

@@ -807,6 +807,14 @@ namespace
 
 std::string Utility::filePathNotAllowedMessage(const std::string &allowedBaseDir)
 {
+	// The default work-tree jail still only exchanges share/ and workspaces/;
+	// naming the bare work dir sent clients retrying paths that keep refusing.
+	if (allowedBaseDir == getWorkDir())
+	{
+		const auto workDir = fs::path(getWorkDir());
+		return "File path is not allowed; only <" + (workDir / APPMESH_WORK_SHARE_DIR).string() + "> and <" +
+			   (workDir / APPMESH_WORKSPACES_DIR).string() + "> are exchangeable under the default file jail";
+	}
 	return "File path is not allowed; the allowed base directory is <" + allowedBaseDir + ">";
 }
 

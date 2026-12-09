@@ -333,6 +333,9 @@ int AppMeshDaemon::run(const DaemonOptions &opts)
 		// APPMESH_DOCKER_ORPHAN_SWEEP=delete).
 		DockerApiProcess::sweepOrphanContainers();
 #endif
+		// Registered apps include the agent re-added above: run-instance stdout
+		// orphaned by a restart inside the exit-grace window is reclaimed here.
+		Configuration::instance()->sweepOrphanStdoutFiles();
 		runMainLoop();
 	}
 	catch (const std::exception &e)

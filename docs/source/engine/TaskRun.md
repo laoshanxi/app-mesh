@@ -24,7 +24,7 @@ A blocking run (`sync=1`) returns at most 5 MiB of output in one response. When 
 | `X-Output-Position` | The position that follows the returned output |
 | `X-App-Name` | The run's application name |
 
-Read the rest with `GET /appmesh/apps/{X-App-Name}/output?stdout_position={X-Output-Position}` and repeat until a response is shorter than 5 MiB. A multi-page run stays registered for 10 minutes after the reply; delete it or let retention remove it. A run whose output fits one page is removed when the reply is sent. The endpoint takes `stdout_position` (never `position`, which answers 400), and an unknown `stdout_index` or `process_uuid` answers 404.
+Read the rest with `GET /appmesh/apps/{X-App-Name}/output?stdout_position={X-Output-Position}` and repeat until a response is shorter than 5 MiB. A multi-page run stays registered for 10 minutes after the reply; delete it or let retention remove it. A run whose output fits one page is not removed with the reply either: the 60-second exit grace starts when the process exits and the reply never shortens the removal hold, so the run stays listed for up to a minute after the reply before it disappears. The endpoint takes `stdout_position` (never `position`, which answers 400), and an unknown `stdout_index` or `process_uuid` answers 404.
 
 ### 1.2 Client disconnect
 

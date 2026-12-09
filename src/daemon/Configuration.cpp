@@ -1494,6 +1494,59 @@ int Configuration::removeRunInstances(const std::string &baseName)
 	return gaveUp ? -1 : removed;
 }
 
+void Configuration::sweepOrphanStdoutFiles()
+{
+	const static char fname[] = "Configuration::sweepOrphanStdoutFiles() ";
+	const auto stdoutDir = (fs::path(getRuntimeDir()) / "stdout").string();
+	std::error_code dirError;
+	if (!fs::is_directory(stdoutDir, dirError))
+		return;
+	// Run-instance definitions never persist, so a restart inside the exit-grace
+	// window leaves their stdout files unowned. Everything the API can still name
+	// (recovered definitions, the agent app) must already be registered here, and
+	// the mutation lock closes the registration-vs-sweep window.
+	const auto mutationLock = lockAppMutation();
+	std::set<std::string> ownedBaseFiles;
+	for (const auto &app : getApps())
+		if (app)
+			ownedBaseFiles.insert(
+				(fs::path(stdoutDir) / Utility::stringFormat("appmesh.%s.out", app->getName().c_str())).string());
+	for (const auto &entry : fs::directory_iterator(stdoutDir, dirError))
+	{
+		if (dirError || !entry.is_regular_file(dirError))
+			continue;
+		const auto file = entry.path().string();
+		if (!Utility::startWith(entry.path().filename().string(), "appmesh."))
+			continue;
+		// Strip the rotation suffixes (.bak, .<n>) before matching the owner's base name.
+		auto stem = entry.path().filename().string();
+		for (bool stripped = true; stripped;)
+		{
+			stripped = false;
+			if (Utility::endWith(stem, STDOUT_BAK_POSTFIX))
+			{
+				stem.resize(stem.size() - strlen(STDOUT_BAK_POSTFIX));
+				stripped = true;
+			}
+			else
+			{
+				const auto pos = stem.rfind('.');
+				if (pos != std::string::npos && pos + 1 < stem.size() &&
+					std::all_of(stem.begin() + pos + 1, stem.end(),
+								[](unsigned char c) { return std::isdigit(c); }))
+				{
+					stem.resize(pos);
+					stripped = true;
+				}
+			}
+		}
+		if (ownedBaseFiles.count((fs::path(stdoutDir) / stem).string()) != 0)
+			continue;
+		Utility::removeFile(file);
+		LOG_INF << fname << "Removed orphan stdout file <" << file << "> of an application that is no longer registered";
+	}
+}
+
 const Json::Value Configuration::getAgentAppJson() const
 {
 	const static char fname[] = "Configuration::getAgentAppJson() ";

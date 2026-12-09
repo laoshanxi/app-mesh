@@ -1065,17 +1065,17 @@ void RestHandler::apiFileDownload(const std::shared_ptr<HttpRequest> &message)
 		return;
 	const auto &file = *filePath;
 
+	// Directory (any existing non-regular file) answers 400 first: isFileExist()
+	// excludes directories, so testing it first would drop directories into 404.
+	std::error_code statEc;
+	if (std::filesystem::exists(file, statEc) && !std::filesystem::is_regular_file(file, statEc))
+	{
+		message->reply(web::http::status_codes::BadRequest, Utility::text2json("Path is not a regular file"));
+		return;
+	}
 	if (!Utility::isFileExist(file))
 	{
 		message->reply(web::http::status_codes::NotFound, Utility::text2json("file not found"));
-		return;
-	}
-	// isFileExist excludes directories, so they reach the 404 above unless the
-	// non-regular case is answered separately (same contract as the drogon face).
-	std::error_code statEc;
-	if (!std::filesystem::is_regular_file(file, statEc))
-	{
-		message->reply(web::http::status_codes::BadRequest, Utility::text2json("Path is not a regular file"));
 		return;
 	}
 
@@ -2058,14 +2058,12 @@ std::shared_ptr<Application> RestHandler::parseAndRegRunApp(const std::shared_pt
 				throw std::invalid_argument(Utility::stringFormat(
 					"Should not specify command for an existing application <%s>", clientProvideAppName.c_str()));
 			}
-			// stdin is a wiring mode, not a payload: silently dropping it made
-			// stdin-fed templates look like they ran with empty output.
+			// stdin rewiring rides the same override path as metadata/env; FromJson validates the mode.
 			if (HAS_JSON_FIELD(jsonApp, JSON_KEY_APP_stdin))
 			{
-				throw std::invalid_argument(Utility::stringFormat(
-					"Should not specify stdin for an existing application <%s>", clientProvideAppName.c_str()));
+				existApp[JSON_KEY_APP_stdin] = jsonApp[JSON_KEY_APP_stdin];
 			}
-			// for run an existing app, only support re-define metadata and env
+			// for run an existing app, only support re-define stdin, metadata and env
 			if (HAS_JSON_FIELD(jsonApp, JSON_KEY_APP_metadata))
 			{
 				existApp[JSON_KEY_APP_metadata] = jsonApp[JSON_KEY_APP_metadata];

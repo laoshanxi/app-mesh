@@ -213,30 +213,51 @@ await assertAsync('MessageDemuxer disconnect broadcast unblocks waiters', async 
   if (received.subscription_id !== 'sub-s2') throw new Error('wrong subscription_id on disconnect event')
 })
 
-// Scripted client for the wait_for_run path (no network): injectEvent fires from
-// the backfill call, after subscribe registered the callback (event arriving mid-wait).
+// Scripted client for the wait_for_run path (no network): injectEvents fire from
+// the backfill call, after subscribe registered the callback (events arriving
+// mid-wait). probeExitCode is what the pinned-output probe (unattributable EXIT
+// path) observes. The topic helpers are borrowed from the prototype because
+// waitForRun is exercised unbound.
 function makeStubWaitClient () {
   const stub = {
-    injectEvent: null,
+    injectEvents: [],
+    probeExitCode: null,
     deleted: false,
     unsubscribed: false,
+    unsubscribeCalls: 0,
     _cb: null,
-    async subscribe (name, events, cb) { stub._cb = cb; return { subscription_id: 'sub-1' } },
+    async subscribe (name, events, cb) { stub._cb = cb; return { subscription_id: 'sub-' + name } },
     async getAppOutput () {
-      if (stub._cb && stub.injectEvent) stub._cb(stub.injectEvent)
-      return { output: '', exitCode: null }
+      // Fire the injected events once (the backfill call); later calls are probes
+      // and must not re-trigger events, mirroring the daemon's output endpoint.
+      if (stub._cb && !stub._fired) {
+        stub._fired = true
+        for (const e of stub.injectEvents) stub._cb(e)
+      }
+      return { output: '', exitCode: stub.probeExitCode }
     },
-    async unsubscribe () { stub.unsubscribed = true },
+    async getApp (name) { return { name } },
+    async unsubscribe () { stub.unsubscribed = true; stub.unsubscribeCalls++ },
     async deleteApp () { stub.deleted = true }
   }
+  stub._runBaseCandidate = AppMeshClientTCP.prototype._runBaseCandidate
+  stub._runEventBase = AppMeshClientTCP.prototype._runEventBase
   return stub
+}
+
+// START (binds pid 4321 to proc-1) followed by the process EXIT carrying that pid.
+function boundStartThenExit (exitCode) {
+  return [
+    { event_type: 'START', data: { pid: 4321, process_uuid: 'proc-1' } },
+    { event_type: 'EXIT', data: { exit_code: exitCode, pid: 4321 } }
+  ]
 }
 
 // Conformance S6 (SDKContract.md): a negative exit code (signal kill, e.g. -2 = SIGINT)
 // is returned as-is, never conflated with an error sentinel.
 await assertAsync('wait_for_run returns negative exit code as-is', async () => {
   const stub = makeStubWaitClient()
-  stub.injectEvent = { event_type: 'EXIT', data: { exit_code: -2 } }
+  stub.injectEvents = boundStartThenExit(-2)
   const code = await AppMeshClientTCP.prototype.waitForRun.call(
     stub, { appName: 'waitapp', procUid: 'proc-1' }, null, 5)
   if (code !== -2) throw new Error(`expected exit code -2, got ${code}`)
@@ -244,12 +265,39 @@ await assertAsync('wait_for_run returns negative exit code as-is', async () => {
   if (!stub.deleted) throw new Error('run app must be deleted after a real observed exit')
 })
 
+// Topic/association contract: an EXIT on the shared base topic whose pid does not
+// match our binding (a sibling's exit) must NOT wake the wait — the pinned-output
+// probe finds our process still running and the wait keeps going.
+await assertAsync('wait_for_run ignores a sibling EXIT and keeps waiting', async () => {
+  const stub = makeStubWaitClient()
+  stub.injectEvents = [
+    { event_type: 'START', data: { pid: 9999, process_uuid: 'sibling-1' } },
+    { event_type: 'EXIT', data: { exit_code: 7, pid: 9999 } }
+  ]
+  const code = await AppMeshClientTCP.prototype.waitForRun.call(
+    stub, { appName: 'waitapp', procUid: 'proc-1' }, null, 2)
+  if (code !== null) throw new Error(`a sibling's EXIT must not complete the wait, got ${code}`)
+  if (stub.deleted) throw new Error('no exit observed — run app must not be deleted')
+})
+
+// Topic/association contract: an unattributable EXIT (subscribe landed after START,
+// so no pid binding) is settled by the process-uuid-pinned output probe.
+await assertAsync('wait_for_run settles an unattributable EXIT via the pinned-output probe', async () => {
+  const stub = makeStubWaitClient()
+  stub.injectEvents = [{ event_type: 'EXIT', data: { exit_code: 3, pid: 5555 } }]
+  stub.probeExitCode = 3
+  const code = await AppMeshClientTCP.prototype.waitForRun.call(
+    stub, { appName: 'waitapp', procUid: 'proc-1' }, null, 5)
+  if (code !== 3) throw new Error(`expected the probe-confirmed exit code 3, got ${code}`)
+  if (!stub.deleted) throw new Error('run app must be deleted after the probe-confirmed exit')
+})
+
 // Conformance S2 (SDKContract.md): transport disconnect mid-wait throws
 // TransportDisconnectedError promptly instead of hanging, and skips cleanup
 // requests on the dead transport (SDKContract cleanup policy).
 await assertAsync('wait_for_run disconnect unblocks with typed error', async () => {
   const stub = makeStubWaitClient()
-  stub.injectEvent = { event_type: EVENT_TYPE_DISCONNECTED }
+  stub.injectEvents = [{ event_type: EVENT_TYPE_DISCONNECTED }]
   let thrown = null
   try {
     await AppMeshClientTCP.prototype.waitForRun.call(

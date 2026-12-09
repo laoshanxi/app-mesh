@@ -4,17 +4,19 @@
 //
 // Transport: the daemon's frame port speaks TLS by default, plaintext frames
 // under SSL.SSLEnabled=false. APPMESH_ENGINE_TRANSPORT overrides; otherwise the
-// daemon's effective config.yaml decides, and anything unreadable defaults to
-// TLS. All engine clients must resolve their Option through Apply — never
-// hardcode a transport or InsecureSkipVerify. TLS verification mirrors the
-// daemon's OIDC semantics: on by default, an optional CA pins the anchor, and
-// only an explicit opt-out disables it.
+// daemon's effective configuration decides — the config.yaml as overridden by
+// the APPMESH_REST_<Key> env variables the daemon itself applies — and anything
+// unreadable defaults to TLS. All engine clients must resolve their Option
+// through Apply — never hardcode a transport or InsecureSkipVerify. TLS
+// verification mirrors the daemon's OIDC semantics: on by default, an optional
+// CA pins the anchor, and only an explicit opt-out disables it.
 package tlsconf
 
 import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strconv"
 	"strings"
@@ -44,6 +46,12 @@ const (
 	EnvTcpApiPort     = "APPMESH_REST_TcpApiPort"
 	EnvRestListenPort = "APPMESH_REST_RestListenPort"
 )
+
+// EnvSSLEnabled mirrors the daemon's APPMESH_REST_SSL_SSLEnabled override of
+// the REST.SSL.SSLEnabled config leaf: an env-only deployment disables daemon
+// TLS through it, so the workflow must honor it as well or keep dialing the
+// plaintext frame port with TLS.
+const EnvSSLEnabled = "APPMESH_REST_SSL_SSLEnabled"
 
 // Default REST listener ports from the shipped daemon config.yaml.
 const (
@@ -167,8 +175,9 @@ func ResolveCA() string {
 
 // readDaemonRESTConfig reads the daemon's effective REST settings from the
 // first existing config file in its own search order, then applies the
-// APPMESH_REST_<Key> overrides both processes honor. A missing file keeps the
-// shipped defaults (TLS on, 6060/6063); a broken file fails closed to TLS but
+// APPMESH_REST_<Key> overrides both processes honor — the port keys and the
+// SSL.SSLEnabled toggle. A missing file keeps the shipped defaults (TLS on,
+// 6060/6063) minus the env overrides; a broken file fails closed to TLS but
 // keeps the port defaults. Like the daemon, an out-of-range RestListenPort
 // falls back to its default.
 func readDaemonRESTConfig() daemonRESTConfig {
@@ -231,6 +240,16 @@ func readDaemonRESTConfig() daemonRESTConfig {
 	if cfg.restListenPort < 1000 || cfg.restListenPort > 65534 {
 		cfg.restListenPort = defaultRestListenPort
 	}
+	// The daemon overrides the parsed REST.SSL.SSLEnabled leaf from
+	// APPMESH_REST_SSL_SSLEnabled (Configuration::applyEnvConfig on the bool
+	// leaf) after loading its file; an env-only deployment keeps the config
+	// file untouched, so this side must read the same effective value or it
+	// keeps dialing a plaintext frame port with TLS (crash-loop on invalid
+	// frame headers). A broken file returns above: the daemon refuses to start
+	// then, and the answer stays fail-closed TLS.
+	if enabled, overridden := envSSLEnabled(); overridden {
+		cfg.sslEnabled = enabled
+	}
 	return cfg
 }
 
@@ -260,6 +279,34 @@ func envInt(name string) (int, bool) {
 // daemonSSLEnabled reports whether the daemon's effective config enables TLS.
 func daemonSSLEnabled() bool {
 	return readDaemonRESTConfig().sslEnabled
+}
+
+// daemonNumberPattern matches Utility::isNumber: an optional sign followed by
+// at least one ASCII digit.
+var daemonNumberPattern = regexp.MustCompile(`^[+-]?[0-9]+$`)
+
+// envSSLEnabled parses APPMESH_REST_SSL_SSLEnabled with the daemon's bool
+// coercion (Configuration::applyEnvConfig on the SSLEnabled bool leaf, the same
+// chain py_task.py follows): a numeric value enables when > 0, any other value
+// enables only when exactly "true". overridden is true whenever the daemon
+// would apply the override — i.e. whenever the variable is present, including
+// an empty or unparsable value, which coerces to disabled — so a garbage value
+// keeps both sides in (safe) disagreement with the config file, never in
+// opposite transports.
+func envSSLEnabled() (enabled, overridden bool) {
+	value, set := os.LookupEnv(EnvSSLEnabled)
+	if !set {
+		return false, false
+	}
+	if daemonNumberPattern.MatchString(value) {
+		if n, err := strconv.Atoi(value); err == nil {
+			return n > 0, true
+		}
+		// Beyond int range the sign alone decides "> 0", like the daemon's
+		// std::stoi comparison on an isNumber value.
+		return !strings.HasPrefix(value, "-"), true
+	}
+	return value == "true", true
 }
 
 // Apply sets the transport and verification fields of opt from the

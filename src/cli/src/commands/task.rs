@@ -20,7 +20,8 @@ pub async fn task(cli: &Cli, args: &TaskArgs) -> Result<i32> {
         .await
         .with_context(|| format!("Task for '{}' failed", args.app))?;
     if !response.is_empty() {
-        println!("{}", response);
+        // The response already ends with its own newline; a plain println doubles it.
+        println!("{}", response.trim_end_matches('\n'));
     }
     Ok(0)
 }

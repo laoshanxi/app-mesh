@@ -1,6 +1,6 @@
 # bash/zsh completion for appmesh CLI (appm) -*- shell-script -*-
 
-_appm_global_flags="-H --host-url -F --forward-to -v --verbose -h --help -V --version"
+_appm_global_flags="-H --host-url --home -F --forward-to --ca-cert --no-verify --api-key --api-secret -v --verbose -h --help -V --version"
 
 _appm() {
     local cur prev words cword
@@ -18,7 +18,7 @@ _appm() {
         cword=$COMP_CWORD
     fi
 
-    local commands="logon logoff logout loginfo ls list view add reg rm remove unreg enable disable restart run exec shell get put label log config resource metric workflow wf"
+    local commands="logon logoff logout loginfo ls list view add reg rm remove unreg enable disable restart run task exec shell get put rmfile label log config resource metric workflow wf"
     local workflow_commands="add get list ls rm remove run runs logs output cancel rerun detail inputs help"
 
     local flags_logon="-u --username --password --password-stdin --device --browser --auth-access-url --auth-allow-http --login-timeout"
@@ -30,11 +30,13 @@ _appm() {
     local flags_enable="--app --all"
     local flags_disable="--app --all"
     local flags_restart="--app --all"
-    local flags_run="--app --cmd --description --working-dir --metadata --env --shell --session-login --lifetime --timeout"
+    local flags_run="--app --cmd --description --working-dir --docker-image --docker-port --docker-volume --docker-network --metadata --env --shell --session-login --lifetime --timeout"
     local flags_exec="--shell --session-login --lifetime --timeout --retry --env"
     local flags_shell="--session-login --lifetime --timeout --retry --env"
     local flags_get="--remote --local --apply-permissions"
     local flags_put="--remote --local --apply-permissions"
+    local flags_rmfile="--remote"
+    local flags_task="--timeout"
     local flags_label="--view --add --delete --label"
     local flags_log="--level"
 
@@ -85,10 +87,12 @@ _appm() {
             disable)                    cmd_flags="${flags_disable}" ;;
             restart)                    cmd_flags="${flags_restart}" ;;
             run)                        cmd_flags="${flags_run}" ;;
+            task)                       cmd_flags="${flags_task}" ;;
             exec)                       cmd_flags="${flags_exec}" ;;
             shell)                      cmd_flags="${flags_shell}" ;;
             get)                        cmd_flags="${flags_get}" ;;
             put)                        cmd_flags="${flags_put}" ;;
+            rmfile)                     cmd_flags="${flags_rmfile}" ;;
             label)                      cmd_flags="${flags_label}" ;;
             log)                        cmd_flags="${flags_log}" ;;
             workflow|wf)

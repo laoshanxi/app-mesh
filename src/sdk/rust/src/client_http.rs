@@ -1161,11 +1161,16 @@ impl AppMeshClient {
     ) -> Result<(Option<i32>, String)> {
         // The blocking variant of the merged run route: `sync=1` makes the
         // daemon answer only once the process exited.
-        let query = hmap! {
+        let mut query = hmap! {
             HTTP_QUERY_KEY_SYNC => "1",
             HTTP_QUERY_KEY_TIMEOUT => max_time,
-            HTTP_QUERY_KEY_LIFECYCLE => lifecycle,
         };
+        // A lifecycle value <= 0 means "none declared": the key stays out of the
+        // request so the daemon's exit grace governs the run instance instead of
+        // an armed removal hold (the daemon treats a present key as declared).
+        if lifecycle > 0 {
+            query.insert(HTTP_QUERY_KEY_LIFECYCLE.to_string(), lifecycle.to_string());
+        }
         let body_bytes = serde_json::to_vec(app)?;
 
         let resp = self
@@ -1303,10 +1308,14 @@ impl AppMeshClient {
     /// The handle captures the current forwarding target so later polling can keep talking to the
     /// same cluster node.
     pub async fn run_app_nowait(self: &Arc<Self>, app: &Application, max_time: i32, lifecycle: i32) -> Result<AppRun> {
-        let query = hmap! {
+        let mut query = hmap! {
             HTTP_QUERY_KEY_TIMEOUT => max_time,
-            HTTP_QUERY_KEY_LIFECYCLE => lifecycle,
         };
+        // Same declared-lifecycle rule as the sync run: <= 0 keeps the key out of
+        // the request so the daemon's default exit grace governs the run instance.
+        if lifecycle > 0 {
+            query.insert(HTTP_QUERY_KEY_LIFECYCLE.to_string(), lifecycle.to_string());
+        }
         let body_bytes = serde_json::to_vec(app)?;
 
         let resp = self

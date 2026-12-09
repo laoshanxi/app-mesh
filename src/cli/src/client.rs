@@ -88,6 +88,12 @@ pub async fn build_client(cli: &Cli) -> Result<Arc<AppMeshClientWSS>> {
 /// Persist the resolved endpoint and its transport settings. The local Engine
 /// re-reads its own CA, so only a named CA or one resolved through `--home` is kept.
 fn remember_resolved(cli: &Cli, host: &str, port: u16, tls: &config::DaemonTlsConfig) {
+    // A verification downgrade inferred from the local daemon config is never
+    // persisted: only an explicit --no-verify may record verify=false, so a bare
+    // command cannot overwrite the sign-in's remembered verification and CA.
+    if !tls.verify_server && !cli.no_verify {
+        return;
+    }
     // A CA has no effect without verification or on a plaintext endpoint.
     let ca_cert = if !tls.verify_server || tls.plain {
         None
@@ -444,8 +450,18 @@ fn resolve_address_and_tls(cli: &Cli) -> Result<(String, u16, config::DaemonTlsC
 
     let local_engine = daemon_addr.as_ref().is_some_and(|(h, p)| h == &host && *p == port);
     let mut tls = if local_engine && (!explicit || plain == daemon_tls.plain) {
-        // The local Engine is authoritative for its own listener and certificates.
-        daemon_tls
+        // The local Engine is authoritative for its own listener and certificates, but the
+        // verification remembered at sign-in for this endpoint outranks the local default.
+        let mut tls = daemon_tls;
+        if let Some(endpoint) = remembered.filter(|e| e.host == host && e.port == port && e.plain == plain) {
+            tls.verify_server = endpoint.verify_server;
+            if !endpoint.verify_server {
+                tls.ca_cert = None;
+            } else if let Some(ref ca) = endpoint.ca_cert {
+                tls.ca_cert = Some(ca.clone());
+            }
+        }
+        tls
     } else if default_loopback {
         // Preserve env SSL mode and local CA fallback when no daemon config was found.
         config::DaemonTlsConfig {
@@ -651,5 +667,80 @@ mod tests {
         assert!(tls.plain);
         assert_eq!(tls.ca_cert, Some(local_ca));
         assert_eq!(get_current_url(&cli), format!("ws://127.0.0.1:{}", config::DEFAULT_WSS_PORT));
+    }
+
+    fn write_downgrading_install_config(install: &tempfile::TempDir) {
+        // The packaged default: verification off in the local daemon config, with a
+        // listener whose address:port can coincide with a remote published endpoint.
+        std::fs::create_dir_all(install.path().join("config")).unwrap();
+        std::fs::write(
+            install.path().join("config/config.yaml"),
+            "REST:\n  RestListenAddress: 127.0.0.1\n  WebSocketPort: 6063\n  SSL:\n    SSLEnabled: true\n    VerifyServer: false\n",
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn remembered_sign_in_verification_outranks_local_config_downgrade() {
+        let mut env = config::test_env::EnvGuard::lock();
+        let cli_state = tempfile::tempdir().unwrap();
+        let install = tempfile::tempdir().unwrap();
+        let ca = cli_state.path().join("master-ca.pem");
+        std::fs::write(&ca, "-----BEGIN CERTIFICATE-----\n").unwrap();
+
+        env.set(config::ENV_CLI_HOME, cli_state.path());
+        env.set(config::ENV_INSTALL_HOME, install.path());
+        env.remove(config::ENV_WORK_DIR);
+        env.remove(config::ENV_BASE_WORK_DIR);
+        env.remove(config::ENV_REST_SSL_ENABLED);
+        write_downgrading_install_config(&install);
+
+        // The sign-in remembered verification and a CA for this endpoint.
+        let sign_in = config::RememberedEndpoint {
+            host: "127.0.0.1".into(),
+            port: 6063,
+            plain: false,
+            verify_server: true,
+            ca_cert: Some(ca.clone()),
+        };
+        config::save_last_endpoint(&sign_in);
+
+        let cli = parse_cli(&["view"]);
+        let (_, _, tls) = resolve_address_and_tls(&cli).unwrap();
+        assert!(tls.verify_server, "the sign-in choice outranks the local VerifyServer:false");
+        assert_eq!(tls.ca_cert, Some(ca.clone()));
+
+        // Re-resolving the endpoint never overwrites the sign-in state with the
+        // local config's implicit downgrade.
+        remember_resolved(&cli, "127.0.0.1", 6063, &tls);
+        assert_eq!(config::load_last_endpoint(), Some(sign_in));
+    }
+
+    #[test]
+    fn implicit_config_downgrade_is_never_persisted_without_no_verify() {
+        let mut env = config::test_env::EnvGuard::lock();
+        let cli_state = tempfile::tempdir().unwrap();
+        let install = tempfile::tempdir().unwrap();
+
+        env.set(config::ENV_CLI_HOME, cli_state.path());
+        env.set(config::ENV_INSTALL_HOME, install.path());
+        env.remove(config::ENV_WORK_DIR);
+        env.remove(config::ENV_BASE_WORK_DIR);
+        env.remove(config::ENV_REST_SSL_ENABLED);
+        write_downgrading_install_config(&install);
+
+        let cli = parse_cli(&["view"]);
+        let (host, port, tls) = resolve_address_and_tls(&cli).unwrap();
+        assert!(!tls.verify_server, "the local config default applies with nothing remembered");
+        remember_resolved(&cli, &host, port, &tls);
+        assert_eq!(config::load_last_endpoint(), None, "an inferred downgrade must not be persisted");
+
+        // Only the explicit --no-verify may record verify=false.
+        let explicit = parse_cli(&["--no-verify", "view"]);
+        let (_, _, tls) = resolve_address_and_tls(&explicit).unwrap();
+        remember_resolved(&explicit, "127.0.0.1", 6063, &tls);
+        let remembered = config::load_last_endpoint().unwrap();
+        assert!(!remembered.verify_server);
+        assert_eq!(remembered.ca_cert, None);
     }
 }
