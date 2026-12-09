@@ -3,8 +3,6 @@ set -e
 
 if command -v cargo >/dev/null 2>&1; then
     rustup update stable
-    # Dist archives are pure cache once the toolchain is in place.
-    # rm -rf "${HOME}/.rustup/downloads"
     echo "Rust already installed: $(rustc --version)"
     exit 0
 fi
@@ -34,6 +32,4 @@ export PATH="$HOME/.cargo/bin:$PATH"
 ln -sf "$HOME/.cargo/bin/rustc" /usr/local/bin/rustc
 ln -sf "$HOME/.cargo/bin/cargo" /usr/local/bin/cargo
 ln -sf "$HOME/.cargo/bin/rustup" /usr/local/bin/rustup
-# Dist archives are pure cache once the toolchain is in place.
-# rm -rf "${HOME}/.rustup/downloads"
 echo "Rust installed: $(rustc --version)"

@@ -317,26 +317,21 @@ cmake -DCMAKE_BUILD_TYPE=Release -DURIPARSER_BUILD_TESTS=OFF -DURIPARSER_BUILD_D
 make && make install
 
 # -----------------------------------------------------------------------------
-# Smoke build: prove the environment compiles the agent (artifacts discarded)
+# Warm the dependency download caches only; nothing is compiled here.
 # -----------------------------------------------------------------------------
-if [ -f /.dockerenv ] || [ -f /run/.containerenv ]; then
-    cd $SRC_DIR; mkdir -p b; cd b; cmake ..; make agent appm passhash
-fi
+(cd "$SRC_DIR/src/apps/workflow" && go mod download)
+for d in src/cli src/apps/identity/passhash src/sdk/rust; do
+    (cd "$SRC_DIR/$d" && cargo fetch)
+done
 
 # -----------------------------------------------------------------------------
-# Run after the smoke build (it repopulates the Go caches). Cache wipes only
-# apply to container builds; a dev machine keeps its shared toolchain caches.
+# Keep the download caches (Go modules, cargo registry/git) for offline
+# builds; only the compiled Go build cache is wiped (too large).
 # -----------------------------------------------------------------------------
-# Leave the smoke-build tree before wiping it: the rm deletes the cwd.
 cd "${SRC_DIR}"
-rm -rf ${ROOTDIR} "${SRC_DIR}/b"
+rm -rf ${ROOTDIR}
+go clean -cache -fuzzcache
 if [ -f /.dockerenv ] || [ -f /run/.containerenv ]; then
-    # Keep the download caches (Go modules, cargo registry/git) so image
-    # builds can run offline; only the compiled Go build cache is wiped.
-    go clean -cache -fuzzcache
-    # Pure caches, rebuilt from crates.io on the next build; downloads/ keeps
-    # the installed toolchain dist archives.
-    # rm -rf "${HOME}/.cargo/registry" "${HOME}/.cargo/git" "${HOME}/.rustup/downloads"
     pip3 cache purge
     if [ -f "/usr/bin/yum" ]; then
         yum clean all
