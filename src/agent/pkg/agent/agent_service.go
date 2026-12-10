@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"mime/multipart"
 	"net"
 	"net/http"
 	"net/http/httputil"
@@ -1295,7 +1296,7 @@ const (
 
 // SaveUploadedFile saves an uploaded file directly to the specified path without creating temp files.
 // It supports both multipart/form-data and direct body uploads.
-func SaveUploadedFile(w http.ResponseWriter, r *http.Request, filePath string) error {
+func SaveUploadedFile(w http.ResponseWriter, r *http.Request, filePath string) (err error) {
 	if filePath == "" {
 		return errors.New("file path cannot be empty")
 	}
@@ -1305,7 +1306,13 @@ func SaveUploadedFile(w http.ResponseWriter, r *http.Request, filePath string) e
 	if err != nil {
 		return fmt.Errorf("failed to create destination file: %w", err)
 	}
-	defer dst.Close()
+	// The staged file exists from here on; a rejected or interrupted upload
+	// must not leave it behind. Close before Remove so Windows releases the handle.
+	defer func() {
+		if closeErr := dst.Close(); err != nil || closeErr != nil {
+			os.Remove(filePath)
+		}
+	}()
 
 	// Limit the size of the incoming request body
 	r.Body = http.MaxBytesReader(w, r.Body, maxUploadFileSize)
@@ -1314,18 +1321,17 @@ func SaveUploadedFile(w http.ResponseWriter, r *http.Request, filePath string) e
 
 	if strings.HasPrefix(strings.ToLower(r.Header.Get("Content-Type")), "multipart/form-data") {
 		// Handle multipart upload without creating a temp file
-		mr, err := r.MultipartReader()
-		if err != nil {
+		var mr *multipart.Reader
+		if mr, err = r.MultipartReader(); err != nil {
 			return fmt.Errorf("failed to create multipart reader: %w", err)
 		}
 
 		// Find the file part
+		var part *multipart.Part
 		for {
-			part, err := mr.NextPart()
-			if err == io.EOF {
+			if part, err = mr.NextPart(); err == io.EOF {
 				return errors.New("file part not found in multipart form")
-			}
-			if err != nil {
+			} else if err != nil {
 				return fmt.Errorf("failed to read multipart form: %w", err)
 			}
 
@@ -1343,10 +1349,7 @@ func SaveUploadedFile(w http.ResponseWriter, r *http.Request, filePath string) e
 
 	// Use io.CopyBuffer for efficient streaming with a fixed-size buffer
 	buf := make([]byte, uploadCopyBufferSize)
-	if _, err := io.CopyBuffer(dst, src, buf); err != nil {
-		// In case of error, attempt to remove the partially written file
-		dst.Close()
-		os.Remove(filePath)
+	if _, err = io.CopyBuffer(dst, src, buf); err != nil {
 		return fmt.Errorf("failed to copy file data: %w", err)
 	}
 
