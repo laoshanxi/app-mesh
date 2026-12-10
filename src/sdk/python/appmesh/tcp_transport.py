@@ -3,9 +3,11 @@
 __all__ = ["TCPTransport"]
 
 import logging
+import select
 import socket
 import ssl
 import struct
+import threading
 from pathlib import Path
 from typing import Optional, Union, Tuple
 
@@ -23,6 +25,7 @@ class TCPTransport:
     TCP_MESSAGE_HEADER_LENGTH = 8
     TCP_MESSAGE_MAGIC = 0x07C707F8  # Magic number
     TCP_MAX_BLOCK_SIZE = 1024 * 1024 * 1024  # 1 GB
+    TCP_RECV_CHUNK_SIZE = 64 * 1024  # per non-blocking read
 
     def __init__(
         self,
@@ -55,6 +58,10 @@ class TCPTransport:
         self.ssl_verify = ssl_verify
         self.ssl_client_cert = ssl_client_cert
         self._socket: Optional[Union[ssl.SSLSocket, socket.socket]] = None
+        # OpenSSL SSL objects are not thread-safe: the demuxer reader shares this
+        # socket with request writers, so every SSL call runs under this lock.
+        self._io_lock = threading.Lock()
+        self._recv_buffer = bytearray()
 
     def __enter__(self):
         """Context manager entry."""
@@ -88,6 +95,8 @@ class TCPTransport:
             if self._plain_transport:
                 sock.connect(self.address)
                 sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+                sock.setblocking(False)
+                self._recv_buffer.clear()
                 self._socket = sock
                 return
             context = self._create_ssl_context()
@@ -96,6 +105,9 @@ class TCPTransport:
             ssl_socket.connect(self.address)
             # Disable Nagle's algorithm
             ssl_socket.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+            # Non-blocking I/O keeps the lock from spanning a peer wait.
+            ssl_socket.setblocking(False)
+            self._recv_buffer.clear()
             self._socket = ssl_socket
         except (socket.error, ssl.SSLError) as e:
             sock.close()
@@ -175,20 +187,37 @@ class TCPTransport:
             data: Message data to send. ``b""`` (empty bytes) is the canonical EOF
                 signal; an empty list or ``None`` is also accepted for compatibility.
         """
-        if not self._socket:
+        sock = self._socket
+        if not sock:
             raise AppMeshConnectionError("Cannot send message: not connected")
 
         try:
             length = len(data) if data else 0
             # Pack the header into 8 bytes using big-endian format
             header = struct.pack("!II", self.TCP_MESSAGE_MAGIC, length)
-            self._socket.sendall(header)
-
-            if length > 0:
-                self._socket.sendall(data)
+            with self._io_lock:
+                # close() may have run between the check above and lock acquisition.
+                if self._socket is not sock:
+                    raise AppMeshConnectionError("Cannot send message: not connected")
+                self._send_all(sock, header)
+                if length > 0:
+                    self._send_all(sock, data)
         except (socket.error, ssl.SSLError) as e:
             self.close()
             raise AppMeshConnectionError(f"Error sending message: {e}") from e
+
+    def _send_all(self, sock: Union[ssl.SSLSocket, socket.socket], data) -> None:
+        """Send all bytes on a non-blocking socket (caller holds the I/O lock)."""
+        view = memoryview(data)
+        while view:
+            try:
+                sent = sock.send(view)
+            except (ssl.SSLWantWriteError, ssl.SSLWantReadError):
+                select.select([sock], [sock], [], 0.5)
+                continue
+            if sent <= 0:
+                raise ConnectionResetError("send returned 0")
+            view = view[sent:]
 
     def receive_message(self) -> bytes:
         """
@@ -198,63 +227,66 @@ class TCPTransport:
             Message data, or ``b""`` for a zero-length EOF frame (earlier releases
             returned ``None``; both are falsy).
         """
-        if not self._socket:
+        sock = self._socket
+        if not sock:
             raise AppMeshConnectionError("Cannot receive message: not connected")
 
         try:
-            # Unpack the data (big-endian format)
-            magic, length = struct.unpack("!II", self._recvall(self.TCP_MESSAGE_HEADER_LENGTH))
-
-            if magic != self.TCP_MESSAGE_MAGIC:
-                raise ValueError(f"Invalid magic number: 0x{magic:X}")
-
-            if length > self.TCP_MAX_BLOCK_SIZE:
-                raise ValueError(f"Message size {length} exceeds maximum {self.TCP_MAX_BLOCK_SIZE}")
-
-            return self._recvall(length) if length > 0 else b""
+            while True:
+                frame = self._pop_frame()
+                if frame is not None:
+                    return frame
+                # Wait outside the lock: an idle reader must not stall writers.
+                if not self._wait_readable(sock):
+                    raise AppMeshConnectionError("Cannot receive message: not connected")
+                with self._io_lock:
+                    if self._socket is not sock:
+                        raise AppMeshConnectionError("Cannot receive message: not connected")
+                    try:
+                        chunk = sock.recv(self.TCP_RECV_CHUNK_SIZE)
+                    except ssl.SSLWantReadError:
+                        continue
+                    except ssl.SSLWantWriteError:
+                        # TLS post-handshake exchange needs a write first.
+                        select.select([sock], [sock], [], 0.5)
+                        continue
+                    if not chunk:
+                        raise EOFError("Connection closed by peer")
+                    self._recv_buffer.extend(chunk)
 
         except (socket.error, ssl.SSLError, EOFError, ValueError) as e:
             self.close()
             raise AppMeshConnectionError(f"Error receiving message: {e}") from e
 
-    def _recvall(self, length: int) -> bytes:
+    def _pop_frame(self) -> Optional[bytes]:
+        """Return one complete frame from the receive buffer, or None when incomplete."""
+        if len(self._recv_buffer) < self.TCP_MESSAGE_HEADER_LENGTH:
+            return None
+        magic, length = struct.unpack("!II", self._recv_buffer[:self.TCP_MESSAGE_HEADER_LENGTH])
+        if magic != self.TCP_MESSAGE_MAGIC:
+            raise ValueError(f"Invalid magic number: 0x{magic:X}")
+        if length > self.TCP_MAX_BLOCK_SIZE:
+            raise ValueError(f"Message size {length} exceeds maximum {self.TCP_MAX_BLOCK_SIZE}")
+        total = self.TCP_MESSAGE_HEADER_LENGTH + length
+        if len(self._recv_buffer) < total:
+            return None
+        frame = bytes(self._recv_buffer[self.TCP_MESSAGE_HEADER_LENGTH:total])
+        del self._recv_buffer[:total]
+        return frame
+
+    def _wait_readable(self, sock: Union[ssl.SSLSocket, socket.socket]) -> bool:
+        """Block until data is readable; False when the connection was closed.
+
+        Polls at most every 0.5s to notice a concurrent close().
         """
-        Receive exactly `length` bytes from socket.
-        https://stackoverflow.com/questions/64466530/using-a-custom-socket-recvall-function-works-only-if-thread-is-put-to-sleep
-
-        Args:
-            length: Number of bytes to receive.
-
-        Returns:
-            Received data.
-
-        Raises:
-            EOFError: If connection closes before receiving all data.
-            ValueError: If length is not positive.
-        """
-        if length <= 0:
-            raise ValueError(f"Invalid length: {length}")
-
-        # Pre-allocate buffer
-        buffer = bytearray(length)
-        view = memoryview(buffer)
-        bytes_received = 0
-
-        while bytes_received < length:
+        while self._socket is sock:
             try:
-                # Receive directly into buffer
-                remaining = length - bytes_received
-                chunk_size = self._socket.recv_into(view, remaining)
-
-                if chunk_size == 0:
-                    raise EOFError("Connection closed by peer")
-
-                view = view[chunk_size:]  # advance memoryview
-                bytes_received += chunk_size
-
-            except InterruptedError:
-                continue
-            except socket.timeout as e:
-                raise socket.timeout(f"Socket timed out after receiving {bytes_received}/{length} bytes") from e
-
-        return bytes(buffer)
+                # SSL can hold decrypted bytes that select() cannot see.
+                if isinstance(sock, ssl.SSLSocket) and sock.pending():
+                    return True
+                readable, _, _ = select.select([sock], [], [], 0.5)
+            except (OSError, ValueError):
+                return False
+            if readable:
+                return True
+        return False

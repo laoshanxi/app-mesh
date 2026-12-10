@@ -467,11 +467,50 @@ func (r *AppMeshClient) RegisterEventCallback(subscriptionID string, callback Ev
 	return fmt.Errorf("register event callback: event demuxer unavailable")
 }
 
+// registeredRunBase resolves the topic a registered-application run publishes
+// its START/EXIT events under: the base name behind the instance's
+// engine-generated _<index> suffix, when a live registration answers. Empty for
+// an ad-hoc run, whose instance name is the topic itself.
+func registeredRunBase(client *AppMeshClient, instanceName string) string {
+	idx := strings.LastIndex(instanceName, "_")
+	if idx <= 0 || !allDigits(instanceName[idx+1:]) {
+		return ""
+	}
+	candidate := instanceName[:idx]
+	if _, err := client.GetApp(candidate); err != nil {
+		return ""
+	}
+	return candidate
+}
+
+func allDigits(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] < '0' || s[i] > '9' {
+			return false
+		}
+	}
+	return true
+}
+
 // WaitForRun waits for an asynchronous application run to complete using
-// subscribe-based streaming instead of polling. It subscribes to STDOUT, EXIT,
-// and REMOVED events, then backfills any output emitted before the subscription
-// took effect. Stdout is deduplicated by byte position to handle overlap between
+// subscribe-based streaming instead of polling. It subscribes the run instance
+// name for STDOUT/REMOVED (plus START/EXIT, which an ad-hoc run publishes
+// there) and — when the run targets a registered application — the base
+// application's name for START/EXIT: the process events of an on-demand run
+// instance are published under the base name while stdout keeps the instance
+// name. It then backfills any output emitted before the subscription took
+// effect. Stdout is deduplicated by byte position to handle overlap between
 // the backfill and live events.
+//
+// EXIT association: the base topic is shared by concurrent sibling runs, so the
+// wait binds its own pid from the START that matches the run's ProcUid and
+// accepts only a base-topic EXIT whose pid matches; an EXIT on the instance
+// topic is ours by definition. An unattributable EXIT never wakes the wait
+// directly; it triggers a ProcUid-pinned output probe that reports an exit
+// code only once this run's process finished.
 //
 // Return values:
 //   - (&code, nil):                  process exited normally (code may be negative for signal kills)
@@ -493,7 +532,8 @@ func (r *AppMeshClient) WaitForRun(ctx context.Context, run *AppRun, stdoutHandl
 		waitErr        error      // first non-EXIT termination reason
 		disconnected   bool       // transport-dead flag (set even if waitErr is already populated)
 		deliveredUntil int64      // next-byte offset already delivered to handler
-		mu             sync.Mutex // guards all of the above
+		boundPID       int        // our process pid, bound by a matching START event
+		mu             sync.Mutex // guards all of the above except boundPID (demuxer-goroutine only)
 		done           = make(chan struct{})
 		doneOnce       sync.Once
 	)
@@ -543,6 +583,23 @@ func (r *AppMeshClient) WaitForRun(ctx context.Context, run *AppRun, stdoutHandl
 		}
 	}
 
+	probeOutput := func() {
+		// Settle an unattributable EXIT against our ProcUid-pinned output; runs
+		// off the demuxer goroutine so event dispatch keeps flowing.
+		ao := r.GetAppOutput(run.AppName, 0, 0, 0, run.ProcUid, 0)
+		if ao.HTTPBody != "" {
+			deliver(ao.HTTPBody, 0)
+		}
+		if ao.ExitCode != nil {
+			mu.Lock()
+			if exitCode == nil && waitErr == nil {
+				exitCode = ao.ExitCode
+			}
+			mu.Unlock()
+			signalDone()
+		}
+	}
+
 	onEvent := func(event AppEvent) {
 		switch event.EventType {
 		case "STDOUT":
@@ -556,15 +613,38 @@ func (r *AppMeshClient) WaitForRun(ctx context.Context, run *AppRun, stdoutHandl
 			}
 			deliver(data.Output, data.Position)
 
+		case "START":
+			// START carries pid + process_uuid: bind our pid for EXIT attribution.
+			var data struct {
+				PID         int    `json:"pid"`
+				ProcessUUID string `json:"process_uuid"`
+			}
+			if json.Unmarshal(event.Data, &data) == nil && run.ProcUid != "" &&
+				data.ProcessUUID == run.ProcUid && data.PID > 0 {
+				boundPID = data.PID
+			}
+
 		case "EXIT":
 			var data struct {
+				PID      int  `json:"pid"`
 				ExitCode *int `json:"exit_code"`
 			}
-			if err := json.Unmarshal(event.Data, &data); err == nil && data.ExitCode != nil {
-				setExit(*data.ExitCode)
-			} else {
-				setErr(fmt.Errorf("EXIT event missing exit_code"))
+			_ = json.Unmarshal(event.Data, &data)
+			// An EXIT on the instance topic is unambiguously ours (the daemon
+			// publishes registered-run exits on the shared base topic only);
+			// a base-topic EXIT needs the pid bound by a matching START.
+			if event.AppName != run.AppName && !(data.PID > 0 && data.PID == boundPID) {
+				// Not attributable: no pid binding yet, or a sibling's EXIT on
+				// the base topic — confirm against our pinned output first
+				// instead of waking on it directly.
+				go probeOutput()
+				return
 			}
+			if data.ExitCode == nil {
+				setErr(fmt.Errorf("EXIT event for %s carried no exit_code", event.AppName))
+				return
+			}
+			setExit(*data.ExitCode)
 
 		case "REMOVED":
 			setErr(ErrAppRemoved)
@@ -593,11 +673,26 @@ func (r *AppMeshClient) WaitForRun(ctx context.Context, run *AppRun, stdoutHandl
 
 	sub, err := r.Subscribe(SubscribeOption{
 		AppName: run.AppName,
-		Events:  []string{"STDOUT", "EXIT", "REMOVED"},
+		Events:  []string{"STDOUT", "START", "EXIT", "REMOVED"},
 	}, onEvent)
 	if err != nil {
 		logf("WaitForRun: subscribe failed for %s: %v", run.AppName, err)
 		return nil, fmt.Errorf("subscribe: %w", err)
+	}
+
+	// The process events of a registered-application run publish under the base
+	// name (stdout keeps the instance name), so subscribe that topic too;
+	// best-effort: a vanished registration cascades REMOVED on the instance name.
+	baseSubscriptionID := ""
+	if baseTopic := registeredRunBase(r, run.AppName); baseTopic != "" {
+		if baseSub, baseErr := r.Subscribe(SubscribeOption{
+			AppName: baseTopic,
+			Events:  []string{"START", "EXIT"},
+		}, onEvent); baseErr != nil {
+			logf("WaitForRun: base event subscription for %s failed: %v", baseTopic, baseErr)
+		} else {
+			baseSubscriptionID = baseSub.SubscriptionID
+		}
 	}
 
 	defer func() {
@@ -612,6 +707,9 @@ func (r *AppMeshClient) WaitForRun(ctx context.Context, run *AppRun, stdoutHandl
 		}
 		if sub.SubscriptionID != "" {
 			_ = r.Unsubscribe(sub.SubscriptionID)
+		}
+		if baseSubscriptionID != "" {
+			_ = r.Unsubscribe(baseSubscriptionID)
 		}
 		// Best-effort delete of the temporary run app on a real exit (as in
 		// WaitContext); skipped on REMOVED/timeout (app gone or possibly still running).
