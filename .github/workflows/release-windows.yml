@@ -67,6 +67,15 @@ jobs:
         shell: pwsh
         run: .\script\pack\build_package.ps1
 
+      # The installer must carry one OpenSSL. A PATH-found system openssl.exe
+      # loads against the linked libcrypto and dies before printing anything.
+      - name: Verify packaged OpenSSL
+        shell: pwsh
+        run: |
+          $openssl = Join-Path (Get-Location) "build/package_root/bin/openssl.exe"
+          & $openssl version
+          if ($LASTEXITCODE -ne 0) { throw "packaged openssl.exe failed to run (exit $LASTEXITCODE)" }
+
       - name: Upload packages
         uses: actions/upload-artifact@v7
         with:

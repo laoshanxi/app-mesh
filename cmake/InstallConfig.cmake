@@ -95,15 +95,30 @@ endif()
 # SSL Scripts and Binaries (ssl/)
 if(WIN32)
     install(FILES "${SRC}/script/ssl/generate_ssl_cert.ps1" DESTINATION ssl COMPONENT scripts)
-    # openssl.exe and runtime DLLs (or copy cfssl is also fine)
-    find_program(OPENSSL_EXECUTABLE NAMES openssl REQUIRED)
-    get_filename_component(OPENSSL_BIN_DIR "${OPENSSL_EXECUTABLE}" DIRECTORY)
-    install(PROGRAMS "${OPENSSL_BIN_DIR}/openssl.exe" DESTINATION bin COMPONENT runtime)
+    # Package the OpenSSL the daemon links, not whatever `openssl` is first on
+    # PATH: the runtime dependency pass installs the linked libcrypto/libssl
+    # into bin, so an unrelated openssl.exe would fail to load against them.
+    # Dependencies.cmake runs after this file, hence the early find_package.
+    find_package(OpenSSL REQUIRED)
+    get_filename_component(OPENSSL_PREFIX "${OPENSSL_INCLUDE_DIR}" DIRECTORY)
+    set(OPENSSL_EXECUTABLE "")
+    foreach(_dir "${OPENSSL_PREFIX}/bin" "${OPENSSL_PREFIX}/tools/openssl")
+        if(EXISTS "${_dir}/openssl.exe")
+            set(OPENSSL_EXECUTABLE "${_dir}/openssl.exe")
+            break()
+        endif()
+    endforeach()
+    if(NOT OPENSSL_EXECUTABLE)
+        message(FATAL_ERROR "openssl.exe not found under ${OPENSSL_PREFIX}; install the vcpkg openssl[tools] feature")
+    endif()
+    install(PROGRAMS "${OPENSSL_EXECUTABLE}" DESTINATION bin COMPONENT runtime)
     file(GLOB OPENSSL_RUNTIME_DLLS
-        "${OPENSSL_BIN_DIR}/libssl*.dll"
-        "${OPENSSL_BIN_DIR}/libcrypto*.dll"
+        "${OPENSSL_PREFIX}/bin/libssl*.dll"
+        "${OPENSSL_PREFIX}/bin/libcrypto*.dll"
     )
-    install(FILES ${OPENSSL_RUNTIME_DLLS} DESTINATION bin COMPONENT runtime)
+    if(OPENSSL_RUNTIME_DLLS)
+        install(FILES ${OPENSSL_RUNTIME_DLLS} DESTINATION bin COMPONENT runtime)
+    endif()
 else()
     # PROGRAMS, not FILES: docker-entrypoint.sh requires the executable bit.
     install(PROGRAMS "${SRC}/script/ssl/generate_ssl_cert.sh" DESTINATION ssl COMPONENT scripts)

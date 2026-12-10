@@ -156,7 +156,9 @@ function Install-Vcpkg {
 
 function Install-VcpkgPackages {
     $packages = @(
-        'openssl:x64-windows',
+        # tools: the package ships this openssl.exe; without the feature the
+        # port builds no-apps and there is nothing consistent to package.
+        'openssl[tools]:x64-windows',
         'boost-atomic:x64-windows',
         'boost-algorithm:x64-windows',
         'boost-iostreams:x64-windows',
