@@ -5,10 +5,9 @@ Pins the contracts of docs/source/engine/Sandbox.md: the node-level
 ``sandbox.mode`` override, workspace semantics, ``no_new_privs`` and real
 Landlock enforcement in ``strict`` / ``write`` / ``off`` modes.
 
-Enforcement tests need a Linux test host, a daemon whose kernel supports
-Landlock (probed live via GET /appmesh/resources), and a non-root application
-user; everywhere else they skip cleanly. The config/principal/view contract
-tests run on all platforms.
+Enforcement tests need a daemon whose kernel supports Landlock (probed live via
+GET /appmesh/resources) and a non-root application user; everywhere else they
+skip cleanly. The config/principal/view contract tests run on all platforms.
 
 Usage:
     python3 src/sdk/python/test/integration/test_sandbox.py
@@ -29,6 +28,11 @@ sys.path.insert(0, os.path.abspath(os.path.join(_HERE, "..", "..")))  # src/sdk/
 from appmesh import App, AppMeshClient, AppMeshRequestError
 from _support import config
 from _support import ssl_shim  # noqa: F401  # APPMESH_TEST_SSL_VERIFY override for self-signed daemons
+from _support import app_cleanup
+
+# End the module at the app list it started with; one-shot run apps otherwise leak.
+setUpModule = app_cleanup.setUpModule
+tearDownModule = app_cleanup.tearDownModule
 
 # Daemon-side scratch area (the only node-wide exchange area); work root derived from it.
 WORK_SHARE = os.environ.get("APPMESH_TEST_WORK_SHARE", "/opt/appmesh/work/share")
@@ -245,7 +249,6 @@ class TestSandboxPrincipalContract(SandboxTestBase):
             self._patch_principal_sandbox(original or "")
 
 
-@unittest.skipUnless(sys.platform == "linux", "Landlock enforcement is Linux-only")
 class TestSandboxEnforcement(SandboxTestBase):
     """Real Landlock behavior; needs a Landlock-capable daemon kernel."""
 
@@ -260,6 +263,14 @@ class TestSandboxEnforcement(SandboxTestBase):
         exit_code, output = self._daemon_run("id -u")
         if exit_code == 0 and output.strip().splitlines()[-1] == "0":
             self.skipTest("daemon runs applications as root; sandbox enforcement needs a non-root execution_user")
+
+    def _daemon_no_new_privs(self):
+        """The daemon's own NoNewPrivs, the baseline every child inherits; None if unreadable."""
+        daemon_pid = self.client.get_host_resources().get("pid")
+        exit_code, output = self._daemon_run("grep -E '^NoNewPrivs' /proc/{}/status".format(daemon_pid))
+        if exit_code != 0:
+            return None
+        return output.strip().rsplit(":", 1)[-1].strip()
 
     def _read_target_code(self, name):
         # Pre-created unsandboxed so a strict-mode refusal is EACCES, not ENOENT.
@@ -337,7 +348,12 @@ class TestSandboxEnforcement(SandboxTestBase):
             self.assertEqual("ok", probe["tmp_write"], "an unsandboxed app writes /tmp")
             self.assertEqual("ok", probe["outside_write"])
             self.assertEqual("ok", probe["read_outside"])
-            self.assertEqual(["0"], probe["nonewprivs"], "no_new_privs is set only by the sandbox")
+            # no_new_privs is inherited: a hardened daemon (e.g. a container with
+            # no-new-privileges) already carries it, so compare with the daemon
+            # instead of assuming every unsandboxed child starts at zero.
+            daemon_nnp = self._daemon_no_new_privs()
+            if daemon_nnp is not None:
+                self.assertEqual([daemon_nnp], probe["nonewprivs"], "off mode must not change no_new_privs")
             self.assertEqual(WORK_SHARE, probe["cwd"], "an unsandboxed app defaults to the share directory")
         finally:
             self._restore_sandbox_state(original)

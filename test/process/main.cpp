@@ -766,11 +766,6 @@ namespace
 				std::filesystem::create_directories(std::filesystem::path(path) / leaf);
 			path = std::filesystem::weakly_canonical(path).string();
 		}
-		~RunWorkTree()
-		{
-			Utility::initPaths();
-			Configuration::instance(std::make_shared<Configuration>());
-		}
 	};
 	const RunWorkTree g_runWorkTree;
 

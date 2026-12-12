@@ -521,29 +521,28 @@ public class AppMeshClient implements Closeable {
         if (status != HttpURLConnection.HTTP_OK) {
             String error = Utils.readErrorResponse(connection);
             connection.disconnect();
-            throw new IOException(streamErrorMessage(status, error));
+            throw new AppMeshHttpException("stream request", method, status, error, streamForwardingHint(status));
         }
         return connection;
     }
 
-    /** Name the forwarding cause of a failed stream: 400 = the engine listener refuses
-     * X-Target-Host on stream routes; 404/405 = the target names a port without them. */
-    private String streamErrorMessage(int status, String error) {
-        String detail = "stream request failed with status " + status + ": " + error;
+    /** Forwarding hint for a failed stream, or null when none applies: 400 = the engine
+     * listener refuses X-Target-Host on stream routes; 404/405 = the target names a port without them. */
+    private String streamForwardingHint(int status) {
         String target = this.forwardTo;
         if (target == null || target.isEmpty()) {
-            return detail;
+            return null;
         }
         if (status == HttpURLConnection.HTTP_BAD_REQUEST) {
-            return detail + "; streaming through node forwarding (forwardTo=" + target
+            return "streaming through node forwarding (forwardTo=" + target
                     + ") needs the agent REST listener (default port 6060) as the base URL: "
                     + sseRequestBaseURL() + " does not relay forwarded streams";
         }
         if (status == HttpURLConnection.HTTP_NOT_FOUND || status == 405 /* HTTP_METHOD_NOT_ALLOWED, Java 20+ */) {
-            return detail + "; the forward target '" + target + "' names a listener without stream routes:"
+            return "the forward target '" + target + "' names a listener without stream routes:"
                     + " use a bare host (the target's agent resolves its REST port) or the target's agent REST port 6060";
         }
-        return detail;
+        return null;
     }
 
     /** Open one direct HTTPS SSE connection attempt with the given bearer token (null for none). */
@@ -906,7 +905,8 @@ public class AppMeshClient implements Closeable {
         HttpURLConnection conn = request("POST", "/appmesh/apps/run", appJson, null, query);
         int status = conn.getResponseCode();
         if (status < HttpURLConnection.HTTP_OK || status >= HttpURLConnection.HTTP_MULT_CHOICE) {
-            throw new IOException("Sync run failed with status " + status + ": " + Utils.readErrorResponse(conn));
+            throw new AppMeshHttpException("Sync run", conn.getRequestMethod(), status,
+                    Utils.readErrorResponse(conn));
         }
         String exitCodeHeader = conn.getHeaderField(X_EXIT_CODE_HEADER);
         Integer exitCode = null;
@@ -963,8 +963,8 @@ public class AppMeshClient implements Closeable {
                 HttpURLConnection pageConn = request("GET", "/appmesh/apps/" + encodeURIComponent(runName) + "/output",
                         null, null, query);
                 if (pageConn.getResponseCode() != HttpURLConnection.HTTP_OK) {
-                    throw new IOException("Reading sync run '" + runName + "' output failed with status "
-                            + pageConn.getResponseCode() + ": " + Utils.readErrorResponse(pageConn));
+                    throw new AppMeshHttpException("Reading sync run '" + runName + "' output",
+                            pageConn.getRequestMethod(), pageConn.getResponseCode(), Utils.readErrorResponse(pageConn));
                 }
                 byte[] page = Utils.readResponseBytes(pageConn);
                 output.write(page, 0, page.length);
@@ -1051,8 +1051,8 @@ public class AppMeshClient implements Closeable {
         query.put("lifecycle", String.valueOf(lifecycleSeconds));
         HttpURLConnection conn = request("POST", "/appmesh/apps/run", appJson, null, query);
         if (conn.getResponseCode() != HttpURLConnection.HTTP_OK) {
-            String responseBody = Utils.readErrorResponse(conn);
-            throw new IOException("Async run failed: HTTP " + conn.getResponseCode() + " - " + responseBody);
+            throw new AppMeshHttpException("Async run", conn.getRequestMethod(), conn.getResponseCode(),
+                    Utils.readErrorResponse(conn));
         }
         JSONObject jsonResponse = new JSONObject(Utils.readResponse(conn));
         return new AppRun(this, jsonResponse.getString("name"), jsonResponse.getString("process_uuid"));
@@ -1113,7 +1113,8 @@ public class AppMeshClient implements Closeable {
                 query);
 
         if (conn.getResponseCode() != HttpURLConnection.HTTP_OK) {
-            throw new IOException("Task failed: " + Utils.readResponseSafe(conn));
+            throw new AppMeshHttpException("runTask", conn.getRequestMethod(), conn.getResponseCode(),
+                    Utils.readErrorResponse(conn));
         }
         return Utils.readResponse(conn);
     }
@@ -1254,8 +1255,8 @@ public class AppMeshClient implements Closeable {
         HttpURLConnection conn = request("POST", "/appmesh/apps/" + encodeURIComponent(appName) + "/input", data,
                 headers, params);
         if (conn.getResponseCode() != HttpURLConnection.HTTP_OK) {
-            throw new IOException("sendInput failed with status " + conn.getResponseCode() + ": "
-                    + Utils.readResponseSafe(conn));
+            throw new AppMeshHttpException("sendInput", conn.getRequestMethod(), conn.getResponseCode(),
+                    Utils.readErrorResponse(conn));
         }
         return new JSONObject(Utils.readResponse(conn)).optLong("bytes_written", 0);
     }
@@ -1287,7 +1288,8 @@ public class AppMeshClient implements Closeable {
             throw new IOException("File download is not supported by this server surface (legacy reply without content)");
         }
         if (conn.getResponseCode() != HttpURLConnection.HTTP_OK) {
-            throw new IOException(Utils.readResponseSafe(conn));
+            throw new AppMeshHttpException("downloadFile", conn.getRequestMethod(), conn.getResponseCode(),
+                    Utils.readErrorResponse(conn));
         }
         try (InputStream inputStream = conn.getInputStream();
                 OutputStream outputStream = new FileOutputStream(localFile)) {
@@ -1421,7 +1423,7 @@ public class AppMeshClient implements Closeable {
         String responseBody = Utils.readErrorResponse(connection);
         connection.disconnect();
         LOGGER.severe("HTTP error code: " + responseCode);
-        throw new IOException("HTTP error code: " + responseCode + ", Response: " + responseBody);
+        throw new AppMeshHttpException("uploadFile", connection.getRequestMethod(), responseCode, responseBody);
     }
 
     /**
@@ -1486,7 +1488,8 @@ public class AppMeshClient implements Closeable {
         int status = conn.getResponseCode();
         if (status == HttpURLConnection.HTTP_NO_CONTENT || status == HttpURLConnection.HTTP_OK) return true;
         if (status == HttpURLConnection.HTTP_NOT_FOUND) return false;
-        throw new IOException("deletePrincipal failed with status " + status + ": " + Utils.readErrorResponse(conn));
+        throw new AppMeshHttpException("deletePrincipal", conn.getRequestMethod(), status,
+                Utils.readErrorResponse(conn));
     }
 
     // -------- Permissions & Roles --------
@@ -1549,11 +1552,11 @@ public class AppMeshClient implements Closeable {
     protected void ensureDemuxer() throws IOException {
     }
 
-    /** Ensure the response is HTTP 200, otherwise throw an IOException carrying status and error body. */
+    /** Ensure the response is HTTP 200, otherwise throw an exception carrying status and error body. */
     private boolean ensureOk(String action, HttpURLConnection conn) throws IOException {
         int status = conn.getResponseCode();
         if (status != HttpURLConnection.HTTP_OK) {
-            throw new IOException(action + " failed with status " + status + ": " + Utils.readErrorResponse(conn));
+            throw new AppMeshHttpException(action, conn.getRequestMethod(), status, Utils.readErrorResponse(conn));
         }
         return true;
     }
@@ -1567,7 +1570,7 @@ public class AppMeshClient implements Closeable {
         if (status == HttpURLConnection.HTTP_NOT_FOUND) {
             return false;
         }
-        throw new IOException(action + " failed with status " + status + ": " + Utils.readErrorResponse(conn));
+        throw new AppMeshHttpException(action, conn.getRequestMethod(), status, Utils.readErrorResponse(conn));
     }
 
     private Map<String, String> commonHeaders() {
@@ -1678,8 +1681,8 @@ public class AppMeshClient implements Closeable {
         connection.disconnect();
         connection = openRequest(method, path, body, headers, params, newToken);
         if (connection.getResponseCode() == HttpURLConnection.HTTP_UNAUTHORIZED) {
-            throw new IOException("TokenProvider failed to replace a rejected access token: HTTP 401 - "
-                    + Utils.readErrorResponse(connection));
+            throw new AppMeshHttpException("Token refresh", method, HttpURLConnection.HTTP_UNAUTHORIZED,
+                    Utils.readErrorResponse(connection), "TokenProvider failed to replace a rejected access token");
         }
         return connection;
     }

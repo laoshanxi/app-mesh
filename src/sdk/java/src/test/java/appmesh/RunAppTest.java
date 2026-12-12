@@ -320,7 +320,7 @@ public class RunAppTest {
         HttpURLConnection conn = client.request("POST", "/appmesh/apps/run", new JSONObject(), null, syncQuery);
         assertEquals(404, conn.getResponseCode());
         IOException httpErr = assertThrows(IOException.class, () -> Utils.readResponse(conn));
-        assertEquals(IOException.class, httpErr.getClass());
+        assertEquals(AppMeshHttpException.class, httpErr.getClass());
         assertTrue(httpErr.getMessage().contains("404"), httpErr.getMessage());
         assertTrue(httpErr.getMessage().contains("missing-resource"), httpErr.getMessage());
 

@@ -296,16 +296,21 @@ def _curl_form_file(local_file: str) -> str:
 
 # Double-quoted intentionally so the user's shell expands $APPMESH_TOKEN.
 _CURL_AUTH_HEADER = '-H "Authorization: Bearer $APPMESH_TOKEN"'
+_FILE_PATH_NOTE = ("Pass an absolute path inside the daemon file jail, for example "
+                   "/opt/appmesh/work/share/example.txt. A relative path such as share/example.txt is "
+                   "not accepted (HTTP 403): the daemon requires an absolute path under its exchange "
+                   "roots /opt/appmesh/work/share or /opt/appmesh/work/workspaces (or under a configured "
+                   "FileAllowedBaseDir).")
+
 _CURL_TOKEN_NOTE = ("Set APPMESH_TOKEN to an access token for the App Mesh API before running. -k is included "
                     "because the daemon normally presents a self-signed or private-CA certificate; use --cacert "
-                    "instead if the client trusts the daemon CA. The daemon only serves files inside its allowed "
-                    "base directory (default the daemon work directory; exchange files under share/, "
-                    "e.g. /opt/appmesh/work/share).")
+                    "instead if the client trusts the daemon CA.")
 
 
 @_tool(description="Return a ready-to-run curl command that downloads a file DIRECTLY from the App Mesh daemon "
                       "to the client machine. The MCP server never reads the file — bytes stream daemon->client, "
-                      "never entering MCP memory or the LLM context. Works for any size. " + _TARGET_HOST_DOC)
+                      "never entering MCP memory or the LLM context. Works for any size. " + _FILE_PATH_NOTE + " " +
+                      _TARGET_HOST_DOC)
 def file_download_command(remote_file: str, local_file: str = "", target_host: str = "",
                           token: AccessToken = CurrentAccessToken()) -> dict:
     _validate_path(remote_file, "remote_file")
@@ -324,12 +329,13 @@ def file_download_command(remote_file: str, local_file: str = "", target_host: s
         parts.append(f"-H {shlex.quote(f'X-Target-Host: {forward}')}")
     parts.append(shlex.quote(url))
     parts.append(f"-o {shlex.quote(dst)}")
-    return {"command": " ".join(parts), "remote_file": remote_file, "local_file": dst, "note": _CURL_TOKEN_NOTE}
+    return {"command": " ".join(parts), "remote_file": remote_file, "local_file": dst,
+            "note": _CURL_TOKEN_NOTE + " " + _FILE_PATH_NOTE}
 
 
 @_tool(description="Return a ready-to-run curl command that uploads a local file DIRECTLY to the App Mesh daemon. "
                       "The MCP server never reads the file — bytes stream client->daemon, never entering MCP memory. "
-                      "Works for any size. " + _TARGET_HOST_DOC)
+                      "Works for any size. " + _FILE_PATH_NOTE + " " + _TARGET_HOST_DOC)
 def file_upload_command(local_file: str, remote_file: str, target_host: str = "",
                         token: AccessToken = CurrentAccessToken()) -> dict:
     _validate_path(local_file, "local_file")
@@ -346,7 +352,8 @@ def file_upload_command(local_file: str, remote_file: str, target_host: str = ""
         parts.append(f"-H {shlex.quote(f'X-Target-Host: {forward}')}")
     parts.append(f"-F {shlex.quote(_curl_form_file(src))}")
     parts.append(shlex.quote(url))
-    return {"command": " ".join(parts), "local_file": src, "remote_file": remote_file, "note": _CURL_TOKEN_NOTE}
+    return {"command": " ".join(parts), "local_file": src, "remote_file": remote_file,
+            "note": _CURL_TOKEN_NOTE + " " + _FILE_PATH_NOTE}
 
 
 # --------------------------------------------------------------------------- #

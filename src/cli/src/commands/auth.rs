@@ -156,7 +156,7 @@ pub async fn logon(cli: &Cli, args: &LogonArgs) -> Result<i32> {
             .await
             .context(format!(
                 "Engine OAuth discovery failed (TLS CA: {})",
-                config::engine_ca_path(cli.home.as_deref())
+                config::engine_ca_path(cli.home.as_deref(), cli.ca_cert.as_deref())
             ))?,
     )
     .context("Engine returned invalid OAuth configuration")?;
@@ -261,6 +261,15 @@ fn should_enroll_first_admin(enrollment: &FirstAdminEnrollment, principal: &serd
             .is_some_and(|expected| principal.get("subject").and_then(serde_json::Value::as_str) == Some(expected))
 }
 
+/// After a successful revocation request: the issuer revokes the refresh-token
+/// family, but the access token is a stateless JWT that stays valid until its
+/// expiry, so the sign-off must not claim it was revoked.
+const REVOKED_NOTICE: &str = "The refresh token was revoked. The current access token remains valid until expiry.";
+
+fn logoff_message(engine_endpoint: &str, revocation: &str) -> String {
+    format!("Local sign-in session cleared for <{}>. {}", engine_endpoint, revocation)
+}
+
 pub async fn logoff(cli: &Cli, args: &LogoffArgs) -> Result<i32> {
     let engine_endpoint = get_current_endpoint(cli)?;
     let Some(session) = config::load_session(&engine_endpoint)? else {
@@ -275,7 +284,7 @@ pub async fn logoff(cli: &Cli, args: &LogoffArgs) -> Result<i32> {
             Ok(oauth) => {
                 oauth.restore(session.tokens.clone())?;
                 match oauth.revoke().await {
-                    Ok(true) => revocation_message = "Tokens were revoked.".into(),
+                    Ok(true) => revocation_message = REVOKED_NOTICE.into(),
                     Ok(false) => {
                         revocation_message = "The authentication service does not support revocation. The access token \
 								remains valid until expiry."
@@ -298,7 +307,7 @@ pub async fn logoff(cli: &Cli, args: &LogoffArgs) -> Result<i32> {
     }
 
     config::delete_session(&session)?;
-    eprintln!("Local sign-in session cleared for <{}>. {}", engine_endpoint, revocation_message);
+    eprintln!("{}", logoff_message(&engine_endpoint, &revocation_message));
     Ok(if revocation_failed { 1 } else { 0 })
 }
 
@@ -514,8 +523,9 @@ async fn respond(stream: &mut TcpStream, status: &str, body: &str) -> Result<()>
 #[cfg(test)]
 mod tests {
     use super::{
-        builtin_email, format_token_expiry, login_scopes, select_login_method, should_enroll_first_admin, CallbackHead,
-        EngineAuthConfig, FirstAdminEnrollment, HeadProgress, LoginMethod, CALLBACK_HEAD_LIMIT,
+        builtin_email, format_token_expiry, login_scopes, logoff_message, select_login_method, should_enroll_first_admin,
+        CallbackHead, EngineAuthConfig, FirstAdminEnrollment, HeadProgress, LoginMethod, CALLBACK_HEAD_LIMIT,
+        REVOKED_NOTICE,
     };
 
     fn flows(entries: &[&str]) -> Vec<String> {
@@ -552,6 +562,21 @@ mod tests {
     fn login_method_rejects_unknown_flows() {
         assert_eq!(select_login_method(&[], true), None);
         assert_eq!(select_login_method(&flows(&["client_credentials"]), false), None);
+    }
+
+    #[test]
+    fn logoff_message_names_what_revocation_actually_ended() {
+        // The local session always goes away; only the refresh-token family is
+        // revoked, so the line must not claim the live access token was too.
+        let message = logoff_message("wss://engine:6063", REVOKED_NOTICE);
+        assert!(message.contains("Local sign-in session cleared for <wss://engine:6063>"));
+        assert!(message.contains("refresh token was revoked"), "must name the revoked grant: {}", message);
+        assert!(
+            message.contains("access token remains valid until expiry"),
+            "must state the access token lifetime: {}",
+            message
+        );
+        assert!(!message.contains("Tokens were revoked"), "the access token is not revoked: {}", message);
     }
 
     #[test]

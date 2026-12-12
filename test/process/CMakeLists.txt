@@ -4,7 +4,7 @@
 ##########################################################################
 project(test_process)
 
-add_executable(${PROJECT_NAME} main.cpp sandbox.cpp run_sync_routing.cpp)
+add_executable(${PROJECT_NAME} main.cpp sandbox.cpp run_sync_routing.cpp request_body.cpp)
 
 # DockerApiProcess reads Configuration and the owning Application's proof/one-shot
 # state; Configuration is compiled only into the daemon executable, so pull the

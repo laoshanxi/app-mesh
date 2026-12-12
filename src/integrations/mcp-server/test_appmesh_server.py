@@ -242,15 +242,18 @@ class TestFileCommands(unittest.TestCase):
             with self.assertRaises(ToolError):
                 self.upload(local_file="/tmp/ok", remote_file="/tmp/ok", target_host=bad, token=self.token)
 
-    def test_curl_commands_work_against_self_signed_certs_and_note_the_share_jail(self):
+    def test_curl_commands_work_against_self_signed_certs_and_require_absolute_paths(self):
         with mock.patch.dict(os.environ, {"APPMESH_DAEMON_PUBLIC_URL": "https://daemon.example:6060"}), \
              mock.patch.object(appmesh_server, "get_http_headers", return_value={}):
             dl = self.download(remote_file="/tmp/a.txt", local_file="a.txt", token=self.token)
             ul = self.upload(local_file="a.txt", remote_file="/tmp/a.txt", token=self.token)
             self.assertIn("-k", _sh_argv(dl["command"]))
             self.assertIn("-k", _sh_argv(ul["command"]))
-            self.assertIn("share", dl["note"])
-            self.assertIn("share", ul["note"])
+            for note in (dl["note"], ul["note"]):
+                self.assertIn("/opt/appmesh/work/share", note)
+                self.assertIn("absolute", note)
+                self.assertIn("share/example.txt", note)
+                self.assertIn("403", note)
 
 
 class TestErrorHandlingAndForwarding(unittest.TestCase):

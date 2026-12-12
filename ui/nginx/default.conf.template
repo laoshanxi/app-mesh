@@ -25,6 +25,30 @@ map $cors_origin $cors_max_age {
     ''      '';
 }
 
+# Cache policy for the static UI. The entry page is always revalidated, so an
+# image upgrade cannot leave a browser on a stale index.html that references
+# removed chunks. try_files and the index module both end in an internal
+# redirect to /index.html, so the final $uri selects the policy. Content-hashed
+# build assets live under /static/ and never change for a given name.
+# Applied at server level (not by a location add_header) so the security header
+# set above is not dropped by add_header inheritance.
+map $uri $ui_cache_control {
+    default                        '';
+    ~^/static/                     'public, max-age=31536000, immutable';
+    ~^/(index\.html)?$             'no-cache';
+}
+
+gzip                    on;
+gzip_vary               on;
+gzip_comp_level         5;
+gzip_min_length         1024;
+# text/html is compressed by default and must not be listed again.
+gzip_types              text/plain text/css text/javascript application/javascript
+                        application/json application/manifest+json application/xml
+                        application/x-yaml text/xml text/yaml image/svg+xml;
+# Compress proxied responses too (e.g. /openapi.yaml from the API upstream).
+gzip_proxied            any;
+
 server {
     listen                         443 ssl;
     server_name                    localhost;
@@ -55,6 +79,8 @@ server {
     # guard, served same-origin via /auth/ — a daemon template change only
     # drops that guard); inline styles and data:/blob: images for Element Plus.
     add_header Content-Security-Policy      "default-src 'self'; script-src 'self' 'sha256-8L66wXkInDnVEdLxlrsFPaRkqIpBKhVd5kdLxX6AvFk='; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'self'" always;
+    # Empty for paths without a policy, so only the static UI carries it.
+    add_header Cache-Control              $ui_cache_control always;
 
     # File upload limit control
     client_max_body_size          100m;
@@ -85,6 +111,11 @@ server {
     location = /auth/token {
         limit_req zone=auth_token burst=5 nodelay;
         limit_req_status 429;
+        # One value per security header: nginx emits its own at server level.
+        proxy_hide_header X-Frame-Options;
+        proxy_hide_header X-Content-Type-Options;
+        proxy_hide_header Strict-Transport-Security;
+        proxy_hide_header Content-Security-Policy;
         proxy_pass ${APP_MESH_AUTH_URL};
         proxy_redirect ~^(https?://[^/]+)(/auth/.*)$ $2;
     }
@@ -98,6 +129,12 @@ server {
     # browser cannot reach); rewrite any such absolute /auth URL back to this
     # origin so flows like /auth/device complete behind the proxy.
     location /auth/ {
+        # Keep the nginx CSP (it carries the Dex login-page inline script hash);
+        # hide the upstream copies so each header is sent exactly once.
+        proxy_hide_header X-Frame-Options;
+        proxy_hide_header X-Content-Type-Options;
+        proxy_hide_header Strict-Transport-Security;
+        proxy_hide_header Content-Security-Policy;
         proxy_pass ${APP_MESH_AUTH_URL};
         proxy_redirect ~^(https?://[^/]+)(/auth/.*)$ $2;
     }
@@ -115,7 +152,11 @@ server {
     }
 
     location /dexuser/ {
+        # One value per security header: nginx emits its own at server level.
         proxy_hide_header X-Frame-Options;
+        proxy_hide_header X-Content-Type-Options;
+        proxy_hide_header Strict-Transport-Security;
+        proxy_hide_header Content-Security-Policy;
         proxy_set_header Host $http_host;
         proxy_set_header X-Forwarded-Host $http_host;
         proxy_set_header X-Forwarded-Proto $scheme;
@@ -159,6 +200,8 @@ server {
         # Hide server-side security headers (nginx manages these at server level)
         proxy_hide_header X-Content-Type-Options;
         proxy_hide_header Strict-Transport-Security;
+        proxy_hide_header X-Frame-Options;
+        proxy_hide_header Content-Security-Policy;
 
         # Security headers (must repeat here — nginx add_header inheritance
         # is broken when a location block defines its own add_header)
@@ -250,6 +293,23 @@ server {
         }
     }
 
+    # The UI root page and Swagger UI link the spec at this origin. The API
+    # upstream serves it as application/x-yaml; proxy it instead of letting the
+    # SPA fallback answer with HTML and a misleading 200.
+    location = /openapi.yaml {
+        # One value per security header: nginx emits its own at server level.
+        proxy_hide_header X-Content-Type-Options;
+        proxy_hide_header Strict-Transport-Security;
+        proxy_hide_header X-Frame-Options;
+        proxy_hide_header Content-Security-Policy;
+        proxy_set_header Host $http_host;
+        proxy_set_header X-Forwarded-Host $http_host;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_ssl_verify ${PROXY_SSL_VERIFY};
+        proxy_ssl_server_name on;
+        proxy_pass ${APP_MESH_API_URL}/openapi.yaml;
+    }
+
     # OAuth redirect target (appmesh-web client): the SPA itself completes the
     # authorization-code exchange from the query string after index.html loads.
     location = /oauth/callback {
@@ -258,10 +318,11 @@ server {
     }
 
     # The SPA entry must revalidate, so a UI image upgrade cannot leave browsers
-    # on a stale index.html referencing chunks that no longer exist.
+    # on a stale index.html referencing chunks that no longer exist. The
+    # server-level $ui_cache_control map sets this after the index module
+    # redirects to /index.html.
     location = / {
         root   /usr/share/nginx/html;
-        add_header Cache-Control "no-cache";
     }
 
     # Web
@@ -287,6 +348,11 @@ server {
     # CSRF check, and this unauthenticated location must not become a bypass
     # to forge it. Requests are access-logged like every other proxy target.
     location = /health {
+        # One value per security header: nginx emits its own at server level.
+        proxy_hide_header X-Frame-Options;
+        proxy_hide_header X-Content-Type-Options;
+        proxy_hide_header Strict-Transport-Security;
+        proxy_hide_header Content-Security-Policy;
         proxy_set_header Host $host;
         proxy_set_header X-Forwarded-Host $host;
         proxy_set_header X-Forwarded-Proto https;

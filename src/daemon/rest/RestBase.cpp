@@ -64,9 +64,7 @@ namespace
 		auto config = Configuration::instance();
 		if (message->m_method == web::http::methods::POST && message->m_relative_uri == REST_PATH_APP_RUN)
 		{
-			const auto definition = message->extractJson();
-			if (!definition.isObject())
-				throw std::invalid_argument("workflow application run request must be an object");
+			const auto definition = message->extractJsonObject();
 			const auto suppliedName = Utility::stdStringTrim(GET_JSON_STR_VALUE(definition, JSON_KEY_APP_name));
 			if (suppliedName.empty())
 				throw AuthorizationException("workflow capability may create only explicitly named temporary applications");

@@ -334,6 +334,7 @@ paths:
         "200": { description: Application deleted. }
         "401": { $ref: "#/components/responses/Unauthorized" }
         "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
 
   /appmesh/apps/{name}/enable:
     parameters:

@@ -48,7 +48,7 @@ docker run -d --restart=always --name=appmesh-ui --net=host \
 
 `APP_MESH_API_URL` must be an `https://` URL. The container refuses to start with any other scheme; there is no plain-HTTP fallback.
 
-When the UI is published on a non-443 port (e.g. `-p 8443:443`) or the plain HTTP → HTTPS bounce must land on a public hostname, set `UI_PUBLIC_HOST` (`hostname[:port]`; an IP is also valid; escape regex metacharacters, e.g. `ui\.example\.com`). Hosts outside this whitelist still fall back to `$host` in the 497 bounce — that fallback is by design.
+When the UI is published on a non-443 port (e.g. `-p 8443:443`) or the plain HTTP → HTTPS bounce must land on a public hostname, set `UI_PUBLIC_HOST` (`hostname[:port]`; an IP is also valid; escape regex metacharacters, e.g. `ui\.example\.com`). Hosts outside this whitelist bounce to the server's configured name (default `localhost`), never to the client-supplied `Host`; set `UI_PUBLIC_HOST` for every hostname or IP you publish.
 
 ### TLS Certificate
 

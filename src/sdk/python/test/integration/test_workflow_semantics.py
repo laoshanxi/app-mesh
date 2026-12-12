@@ -38,6 +38,11 @@ sys.path.insert(0, os.path.abspath(os.path.join(_HERE, "..", "..")))  # src/sdk/
 from appmesh import App, AppMeshClientWSS
 from _support import config
 from _support import ssl_shim  # noqa: F401  APPMESH_TEST_SSL_VERIFY override for self-signed daemons
+from _support import app_cleanup
+
+# End the module at the app list it started with; one-shot run apps otherwise leak.
+setUpModule = app_cleanup.setUpModule
+tearDownModule = app_cleanup.tearDownModule
 
 WF_APP = "workflow"            # engine App name (default install)
 PREFIX = "IT_WF_"              # every workflow/source-app name in this module

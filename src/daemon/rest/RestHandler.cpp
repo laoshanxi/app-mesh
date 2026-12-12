@@ -1009,7 +1009,7 @@ void RestHandler::apiAppDelete(const std::shared_ptr<HttpRequest> &message)
 	if (!app)
 	{
 		permissionCheck(message, PERMISSION_KEY_app_delete);
-		message->reply(web::http::status_codes::NotFound);
+		throw NotFoundException("No such application");
 	}
 	else
 	{
@@ -1376,11 +1376,9 @@ void RestHandler::apiBasicConfigSet(const std::shared_ptr<HttpRequest> &message)
 	const static char fname[] = "RestHandler::apiBasicConfigSet() ";
 	const auto tokenUser = permissionCheck(message, PERMISSION_KEY_config_set);
 
-	auto json = message->extractJson();
+	auto json = message->extractJsonObject();
 	// Reject keys the configuration view does not carry, at any depth; typos were
 	// silently dropped. Labels stay free-form; read-only keys (Version) are accepted.
-	if (!json.isObject())
-		throw std::invalid_argument("configuration body must be a JSON object");
 	{
 		const auto current = Configuration::instance()->AsJson();
 		std::string unknown;
@@ -1433,9 +1431,7 @@ void RestHandler::apiWorkflowCapability(const std::shared_ptr<HttpRequest> &mess
 	if (processUuid.empty())
 		throw std::domain_error("workflow process proof is invalid or superseded");
 
-	const auto request = message->extractJson();
-	if (!request.isObject())
-		throw std::invalid_argument("workflow capability request must be an object");
+	const auto request = message->extractJsonObject();
 	const auto audience = GET_JSON_STR_VALUE(request, "audience");
 	const auto ttlSeconds = request.isMember("expires_in") ? request["expires_in"].asInt64() : 300;
 	if (ttlSeconds < 60 || ttlSeconds > 300)
@@ -1627,9 +1623,7 @@ void RestHandler::apiWorkflowSecret(const std::shared_ptr<HttpRequest> &message)
 	if (!Utility::startWith(principalId, WORKFLOW_CONTROLLER_PRINCIPAL_PREFIX))
 		throw AuthorizationException("workflow secret broker is available only to the managed Workflow controller");
 
-	const auto request = message->extractJson();
-	if (!request.isObject())
-		throw std::invalid_argument("workflow secret request must be an object");
+	const auto request = message->extractJsonObject();
 	const auto op = GET_JSON_STR_VALUE(request, "op");
 	if (op != "protect" && op != "unprotect")
 		throw std::invalid_argument("workflow secret op must be protect or unprotect");
@@ -1734,7 +1728,7 @@ void RestHandler::apiPrincipalUpdate(const std::shared_ptr<HttpRequest> &message
 	permissionCheck(message, PERMISSION_KEY_principal_update);
 	const auto path = Utility::decodeURIComponent(message->m_relative_uri);
 	const auto principalId = regexSearch(path, REST_PATH_PRINCIPAL);
-	const auto definition = message->extractJson();
+	const auto definition = message->extractJsonObject();
 	if (const auto unknown = unknownPrincipalFields(definition); !unknown.empty())
 		throw std::invalid_argument("unknown principal field(s): " + unknown +
 									"; see the PrincipalPolicy schema in the REST API documentation");
@@ -2036,7 +2030,7 @@ std::shared_ptr<Application> RestHandler::parseAndRegRunApp(const std::shared_pt
 	const static char fname[] = "RestHandler::parseAndRegRunApp() ";
 
 	const auto callerPrincipalId = permissionCheck(message, "");
-	auto jsonApp = message->extractJson();
+	auto jsonApp = message->extractJsonObject();
 	// The body timeout is a run-only knob, not an Application field: peel it off before
 	// the unknown-field check; an explicit query timeout below still takes precedence.
 	int bodyTimeout = DEFAULT_RUN_APP_TIMEOUT_SECONDS;
@@ -2467,9 +2461,7 @@ void RestHandler::apiAgentContainerEvent(const std::shared_ptr<HttpRequest> &mes
 	if (agentProcess->currentProcessUuidForProof(message->m_uuid, message->m_headers.get(HMAC_HTTP_HEADER)).empty())
 		throw std::domain_error("agent process proof is invalid or superseded");
 
-	const auto event = message->extractJson();
-	if (!event.isObject())
-		throw std::invalid_argument("container event must be an object");
+	const auto event = message->extractJsonObject();
 	const auto type = GET_JSON_STR_VALUE(event, "type");
 	if (type != "die" && type != "sync")
 		throw std::invalid_argument("unknown container event type <" + type + ">");
@@ -2497,11 +2489,7 @@ void RestHandler::apiAppAdd(const std::shared_ptr<HttpRequest> &message)
 	const static char fname[] = "RestHandler::apiAppAdd() ";
 
 	const auto tokenUser = permissionCheck(message, PERMISSION_KEY_app_reg);
-	auto jsonApp = message->extractJson();
-	if (jsonApp.isNull())
-	{
-		throw std::invalid_argument("Empty json input");
-	}
+	auto jsonApp = message->extractJsonObject();
 	if (const auto unknown = unknownApplicationFields(jsonApp); !unknown.empty())
 	{
 		throw std::invalid_argument("unknown application field(s): " + unknown +

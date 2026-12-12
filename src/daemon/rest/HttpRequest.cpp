@@ -3,6 +3,7 @@
 #include <cstdio>
 #include <cstring>
 #include <map>
+#include <stdexcept>
 #include <string>
 
 #if defined(_WIN32)
@@ -74,9 +75,35 @@ void HttpRequest::notifyReply(int status) const
 
 Json::Value HttpRequest::extractJson() const
 {
-	// A malformed body is a client fault: JSON::parse throws std::invalid_argument
-	// so RestBase::handleRest maps it to 400 instead of a 500.
-	return JSON::parse(std::string(m_body->begin(), m_body->end()));
+	const static char fname[] = "HttpRequest::extractJson() ";
+	// A malformed body is a client fault: throw std::invalid_argument so
+	// RestBase::handleRest maps it to 400. jsoncpp's error text is an
+	// implementation detail and stays in the server log.
+	try
+	{
+		return JSON::parse(std::string(m_body->begin(), m_body->end()));
+	}
+	catch (const std::invalid_argument &e)
+	{
+		// JSON::parse reports malformed input this way; anything else stays a
+		// server fault and keeps its 500 mapping.
+		LOG_DBG << fname << "Invalid request body: " << e.what();
+		throw std::invalid_argument("request body is not valid JSON");
+	}
+}
+
+Json::Value HttpRequest::extractJsonObject() const
+{
+	const static char fname[] = "HttpRequest::extractJsonObject() ";
+	auto body = extractJson();
+	// Handlers read member names; answer non-object roots consistently instead
+	// of leaking the getMemberNames() type error.
+	if (!body.isObject())
+	{
+		LOG_DBG << fname << "Request body type <" << body.type() << "> is not an object";
+		throw std::invalid_argument("request body must be a JSON object");
+	}
+	return body;
 }
 
 bool HttpRequest::reply(web::http::status_code status) const { return reply(m_relative_uri, m_uuid, {}, {}, status, ""); }

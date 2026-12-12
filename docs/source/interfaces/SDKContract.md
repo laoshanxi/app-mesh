@@ -166,7 +166,7 @@ Rust validates authorization-flow ID tokens with discovered RS256 signing keys. 
 
 TCP and WSS send the same bearer as HTTP. WSS also sends it during the HTTP upgrade. The Engine pins the authenticated principal to the connection. Reconnect after a token refresh.
 
-Go, Java, JavaScript, and C++ are bearer-only clients. They provide an in-memory token setter and clearer. Use a standards-based OAuth library when an application needs interactive sign-in or token refresh.
+Go, Java, and JavaScript provide an in-memory token setter and clearer, and they also provide a `RefreshTokenProvider` for the OAuth 2.0 refresh-token grant: it refreshes proactively near expiry and once after a 401. Use a standards-based OAuth library for interactive sign-in and the initial token set.
 
 ## Request signatures
 

@@ -49,6 +49,12 @@ from _support.client_mixins import (
     SubscribeStressMixin,
 )
 
+from _support import app_cleanup
+
+# End the module at the app list it started with; one-shot run apps otherwise leak.
+setUpModule = app_cleanup.setUpModule
+tearDownModule = app_cleanup.tearDownModule
+
 _WSS_REST_PORT = config.WSS_REST_PORT
 _TCP_PORT = config.TCP_PORT
 

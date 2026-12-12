@@ -28,6 +28,11 @@ from appmesh import AppMeshClient
 from appmesh.request_signature import signed_headers
 from _support import ssl_shim  # noqa: F401  # APPMESH_TEST_SSL_VERIFY override for self-signed daemons
 from _support import config
+from _support import app_cleanup
+
+# End the module at the app list it started with; one-shot run apps otherwise leak.
+setUpModule = app_cleanup.setUpModule
+tearDownModule = app_cleanup.tearDownModule
 
 BASE_URL = config.BASE_URL
 # Resolved after ssl_shim import: honors APPMESH_TEST_SSL_VERIFY (CA path).
@@ -328,13 +333,14 @@ class TestBearerValidityContrast(AuthSurfaceTestBase):
 class TestPackagedGuestPrincipal(AuthSurfaceTestBase):
     """The packaged guest identity is seeded once per deployment, bound to the
     configured issuer (925680f9): the principals list shows exactly one
-    guest@appmesh.local and never the factory-default-issuer binding the old
-    authorization template shipped (it can never authenticate here).
+    guest@appmesh.local, and with an issuer other than the packaged default it
+    never shows the factory-default-issuer binding the old authorization
+    template shipped (that one can never authenticate).
     """
 
     # Issuer the packaged authorization template historically hardcoded for the
     # guest binding (src/apps/identity/appmesh-auth.sh DEX_FACTORY_DEFAULT_ISSUER).
-    FACTORY_DEFAULT_ISSUER = "http://127.0.0.1:6062/auth"
+    FACTORY_DEFAULT_ISSUER = "http://127.0.0.1:6065/auth"
     GUEST_EMAIL = "guest@appmesh.local"
 
     def _principal_id(self, issuer, subject):
@@ -353,12 +359,15 @@ class TestPackagedGuestPrincipal(AuthSurfaceTestBase):
         self.assertEqual("guest", entry.get("display_name"))
         self.assertEqual("active", entry["status"])
         self.assertIn("appmesh-viewer", entry["roles"], entry)
-        # The stable id derives from the configured issuer + packaged subject,
-        # not from the factory-default issuer.
+        # The stable id derives from the configured issuer + packaged subject.
         self.assertEqual(principal_id, entry["principal_id"])
         self.assertEqual(self._principal_id(issuer, entry["subject"]), principal_id)
-        retired = self._principal_id(self.FACTORY_DEFAULT_ISSUER, entry["subject"])
-        self.assertNotIn(retired, principals, "factory-default-issuer guest binding must be retired")
+        # A factory-default-issuer binding is retired only when it differs from
+        # the configured issuer; with the packaged default configured (CI) it is
+        # the active binding. Mirrors the guard in appmesh-auth.sh.
+        if issuer != self.FACTORY_DEFAULT_ISSUER:
+            retired = self._principal_id(self.FACTORY_DEFAULT_ISSUER, entry["subject"])
+            self.assertNotIn(retired, principals, "factory-default-issuer guest binding must be retired")
 
 
 if __name__ == "__main__":

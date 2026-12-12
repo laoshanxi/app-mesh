@@ -35,12 +35,6 @@ namespace
 				fs::create_directories(fs::path(path) / leaf);
 			path = fs::weakly_canonical(path).string();
 		}
-		// Leave a default configuration behind for the tests that follow.
-		~WorkTree()
-		{
-			Utility::initPaths();
-			Configuration::instance(std::make_shared<Configuration>());
-		}
 	};
 	const WorkTree g_workTree;
 

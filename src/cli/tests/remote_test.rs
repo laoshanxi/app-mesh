@@ -15,6 +15,16 @@
 //!   cli_auth() self-heals a missing CLI session with a non-interactive
 //!   `appm logon --password-stdin`, removing the historical "run appm logon
 //!   first" manual precondition; cli_99 uses it to create its own session.
+//!   A live compose run also needs the Dex issuer override for the password
+//!   grant: APPMESH_AUTH_ACCESS_URL (e.g. http://127.0.0.1:<dex-port>/auth)
+//!   and APPMESH_AUTH_ALLOW_HTTP=1 for the plaintext issuer. Set them in the
+//!   runner environment, or set APPMESH_TEST_AUTH_ACCESS_URL /
+//!   APPMESH_TEST_AUTH_ALLOW_HTTP and appm() forwards them to every CLI child
+//!   as APPMESH_AUTH_ACCESS_URL / APPMESH_AUTH_ALLOW_HTTP.
+//!
+//! Every appm() child runs with APPMESH_CLI_HOME and APPMESH_HOME pointing at
+//! a fresh per-run temp directory, so the suite never reads or writes the
+//! user's real CLI state (config, sessions) and repeated runs start clean.
 
 use appmesh::{Application, ClientBuilderWSS};
 use std::sync::Arc;
@@ -54,6 +64,41 @@ async fn authed() -> Arc<appmesh::AppMeshClientWSS> {
     c
 }
 
+/// Fixed app names the SDK run tests register. A run interrupted after
+/// registration leaves the definition behind, and the next run's create then
+/// fails with 400/409. Delete them before each creating test; unknown names
+/// are ignored, so this is safe to repeat.
+const FIXTURE_APPS: &[&str] = &[
+    "_sync_",
+    "_exit_",
+    "_timeout_",
+    "_async_",
+    "_rt_dl_seed_",
+    "_rt_dl_clean_",
+    "_rt_clean_",
+    "_test_short_",
+    "_test_output_",
+    "_rw_short_",
+    "_rw_exit_",
+    "_sub_exit_",
+];
+
+async fn cleanup_fixtures(c: &Arc<appmesh::AppMeshClientWSS>) {
+    for name in FIXTURE_APPS {
+        let _ = c.delete_app(name).await;
+    }
+}
+
+/// Unique per test process, so repeated runs never share CLI state or a
+/// daemon-home config file left by an interrupted run.
+fn run_id() -> &'static str {
+    static ID: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    ID.get_or_init(|| {
+        let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
+        format!("{}-{}", std::process::id(), nanos)
+    })
+}
+
 /// APPMESH_HOME with a config.yaml disabling server cert verification —
 /// the test daemon uses a self-signed cert (CLI equivalent of the SDK's
 /// danger_accept_invalid_certs above). The address keys are required: the CLI
@@ -62,7 +107,7 @@ async fn authed() -> Arc<appmesh::AppMeshClientWSS> {
 fn test_appmesh_home() -> &'static std::path::Path {
     static HOME: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
     HOME.get_or_init(|| {
-        let dir = std::env::temp_dir().join("appmesh-cli-remote-test");
+        let dir = std::env::temp_dir().join(format!("appmesh-cli-remote-test-{}-home", run_id()));
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(
             dir.join("config.yaml"),
@@ -83,9 +128,33 @@ fn test_appmesh_home() -> &'static std::path::Path {
     })
 }
 
+/// Isolated CLI state root: the CLI writes its config and OAuth sessions below
+/// this directory instead of the user's real config/data directories.
+fn test_cli_home() -> &'static std::path::Path {
+    static HOME: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
+    HOME.get_or_init(|| {
+        let dir = std::env::temp_dir().join(format!("appmesh-cli-remote-test-{}-cli", run_id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    })
+}
+
 fn appm() -> std::process::Command {
     let mut cmd = std::process::Command::new(env!("CARGO_BIN_EXE_appm"));
     cmd.env("APPMESH_HOME", test_appmesh_home());
+    cmd.env("APPMESH_CLI_HOME", test_cli_home());
+    // Belt-and-braces: no child path may fall back to a home-derived state dir.
+    cmd.env("HOME", test_cli_home());
+    // Test-scoped auth overrides win over the runner's own values so a caller
+    // can point the CLI at a different issuer without touching the runner env.
+    for (test_key, cli_key) in [
+        ("APPMESH_TEST_AUTH_ACCESS_URL", "APPMESH_AUTH_ACCESS_URL"),
+        ("APPMESH_TEST_AUTH_ALLOW_HTTP", "APPMESH_AUTH_ALLOW_HTTP"),
+    ] {
+        if let Ok(value) = std::env::var(test_key) {
+            cmd.env(cli_key, value);
+        }
+    }
     cmd.args(["-H", &format!("{}:{}", wss_host(), wss_port())]);
     cmd
 }
@@ -196,6 +265,7 @@ async fn sdk_09b_get_nonexistent_app() {
 #[ignore]
 async fn sdk_10_run_sync() {
     let c = authed().await;
+    cleanup_fixtures(&c).await;
     let app = Application::builder("_sync_").command("echo sync_ok").shell(true).build();
     let (code, output) = c.run_app(&app, 5, 10).await.unwrap();
     assert_eq!(code, Some(0));
@@ -206,6 +276,7 @@ async fn sdk_10_run_sync() {
 #[ignore]
 async fn sdk_11_run_exit_code() {
     let c = authed().await;
+    cleanup_fixtures(&c).await;
     let app = Application::builder("_exit_").command("exit 42").shell(true).build();
     let (code, _) = c.run_app(&app, 5, 10).await.unwrap();
     assert_eq!(code, Some(42));
@@ -215,6 +286,7 @@ async fn sdk_11_run_exit_code() {
 #[ignore]
 async fn sdk_11b_run_timeout() {
     let c = authed().await;
+    cleanup_fixtures(&c).await;
     let app = Application::builder("_timeout_").command("sleep 60").shell(true).build();
     let (code, _) = c.run_app(&app, 2, 5).await.unwrap();
     // timeout → non-zero exit
@@ -225,6 +297,7 @@ async fn sdk_11b_run_timeout() {
 #[ignore]
 async fn sdk_12_run_async() {
     let c = authed().await;
+    cleanup_fixtures(&c).await;
     let app = Application::builder("_async_").command("echo async_ok").shell(true).build();
     let run = c.run_app_nowait(&app, 10, 30).await.unwrap();
     let code = run.wait(None, 10).await.unwrap();
@@ -261,6 +334,7 @@ async fn sdk_14_log_level() {
 #[ignore]
 async fn sdk_20_file_download() {
     let c = authed().await;
+    cleanup_fixtures(&c).await;
     let tmp = tempfile::NamedTempFile::new().unwrap();
     // With FileAllowedBaseDir unset the file API jails transfers to the daemon
     // work tree, and inside it only work/share is exchangeable: seed there, download.
@@ -285,6 +359,7 @@ async fn sdk_20_file_download() {
 #[ignore]
 async fn sdk_21_file_roundtrip() {
     let c = authed().await;
+    cleanup_fixtures(&c).await;
     let dir = tempfile::tempdir().unwrap();
     let src = dir.path().join("up.txt");
     let dst = dir.path().join("down.txt");
@@ -619,6 +694,7 @@ fn cli_83_log_invalid_level() {
 #[ignore]
 async fn sdk_12b_run_async_short_cmd() {
     let c = authed().await;
+    cleanup_fixtures(&c).await;
     let app = Application::builder("_test_short_").command("echo fast_done").shell(true).build();
     let start = std::time::Instant::now();
     let (_run, code) = c.run_and_wait(&app, 5, 30, appmesh::print_output_handler(), 5).await.unwrap();
@@ -631,6 +707,7 @@ async fn sdk_12b_run_async_short_cmd() {
 #[ignore]
 async fn sdk_12c_run_async_captures_output() {
     let c = authed().await;
+    cleanup_fixtures(&c).await;
     let app = Application::builder("_test_output_").command("echo captured_text_xyz").shell(true).build();
     // Use run_app_nowait + wait_for_run to test subscribe output delivery
     let run = c.run_app_nowait(&app, 5, 30).await.unwrap();
@@ -680,6 +757,7 @@ fn cli_92_run_no_name_no_leak() {
 #[ignore]
 async fn sdk_95_run_and_wait_short_output() {
     let c = authed().await;
+    cleanup_fixtures(&c).await;
     let app = Application::builder("_rw_short_").command("echo rw_output_test").shell(true).build();
     let start = std::time::Instant::now();
     let (_run, code) = c.run_and_wait(&app, 10, 30, appmesh::print_output_handler(), 10).await.unwrap();
@@ -692,6 +770,7 @@ async fn sdk_95_run_and_wait_short_output() {
 #[ignore]
 async fn sdk_96_run_and_wait_exit_code() {
     let c = authed().await;
+    cleanup_fixtures(&c).await;
     let app = Application::builder("_rw_exit_").command("exit 7").shell(true).build();
     let (_run, code) = c.run_and_wait(&app, 10, 30, None, 10).await.unwrap();
     assert_eq!(code, Some(7));
@@ -701,6 +780,7 @@ async fn sdk_96_run_and_wait_exit_code() {
 #[ignore]
 async fn sdk_97_subscribe_receives_exit() {
     let c = authed().await;
+    cleanup_fixtures(&c).await;
     let app = Application::builder("_sub_exit_").command("true").shell(true).build();
     let run = c.run_app_nowait(&app, 5, 30).await.unwrap();
     let start = std::time::Instant::now();

@@ -88,9 +88,13 @@ File tools return a `curl` command. The MCP server does not read file bytes. The
 
 Set `APPMESH_TOKEN` to an App Mesh access token before you run a returned command. The command
 includes `-k` because the Engine normally presents a self-signed or private-CA certificate; replace
-it with `--cacert` when the client machine trusts the Engine CA. The Engine only serves files inside
-its allowed base directory (by default the daemon work directory; put exchange files under `share/`,
-for example `/opt/appmesh/work/share`).
+it with `--cacert` when the client machine trusts the Engine CA.
+
+Pass an absolute path to the file tools, for example `/opt/appmesh/work/share/example.txt`. A
+relative path such as `share/example.txt` is not accepted and the Engine replies with HTTP 403. By
+default the Engine serves files only under `/opt/appmesh/work/share` or
+`/opt/appmesh/work/workspaces` (a configured `FileAllowedBaseDir` replaces the default jail). These
+paths are on the daemon host, not on the MCP client.
 
 ## Tasks
 

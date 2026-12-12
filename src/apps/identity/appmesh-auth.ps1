@@ -329,6 +329,120 @@ function ConvertTo-YamlSingleQuotedScalar {
     return "'" + $Value.Replace("'", "''") + "'"
 }
 
+function ConvertFrom-YamlScalar {
+    param([string]$Value)
+    $trimmed = $Value.Trim()
+    if ($trimmed.Length -ge 2 -and
+        (($trimmed.StartsWith("'") -and $trimmed.EndsWith("'")) -or
+         ($trimmed.StartsWith('"') -and $trimmed.EndsWith('"')))) {
+        return $trimmed.Substring(1, $trimmed.Length - 2)
+    }
+    return $trimmed
+}
+
+# Repair one guest Principal in place. A JIT record or an older policy can carry
+# the right ID with blank display_name/email; the packaged invariant must be
+# restored without duplicating the entry or touching unrelated fields.
+function Repair-GuestPrincipal {
+    param(
+        [System.Collections.Generic.List[string]]$Lines,
+        [string]$GuestId,
+        [string]$Issuer,
+        [string]$IssuerYaml
+    )
+    $guestIndex = $Lines.IndexOf("    ${GuestId}:")
+    if ($guestIndex -lt 0) { return }
+    $end = $guestIndex + 1
+    while ($end -lt $Lines.Count -and ($Lines[$end] -match '^ {6}' -or $Lines[$end] -eq '')) { $end++ }
+
+    $seen = @{}
+    $roles = [System.Collections.Generic.List[string]]::new()
+    $extras = [System.Collections.Generic.List[string]]::new()
+    $inRoles = $false
+    $kindOk = $false
+    $issuerOk = $false
+    $subjectOk = $false
+    $displayOk = $false
+    $emailOk = $false
+    $statusOk = $false
+    $execOk = $false
+    $roleOk = $false
+
+    for ($i = $guestIndex + 1; $i -lt $end; $i++) {
+        $line = $Lines[$i]
+        if ($line -eq '') { continue }
+        if ($line -match '^ {6}#') { $extras.Add($line); continue }
+        $fieldText = $line.Substring(6)
+        if ($inRoles -and $fieldText -match '^\s*-\s*(.+?)\s*$') {
+            $roleName = ConvertFrom-YamlScalar $Matches[1]
+            if ($roleName) {
+                if ($roleName -eq 'appmesh-viewer') { $roleOk = $true }
+                if (-not ($roles -contains $roleName)) { [void]$roles.Add($roleName) }
+            }
+            continue
+        }
+        if ($fieldText -notmatch '^([^:]+):\s*(.*)$') { $extras.Add($line); continue }
+        $key = $Matches[1].Trim()
+        $value = $Matches[2]
+        if ($seen.ContainsKey($key)) { $seen[$key]++ } else { $seen[$key] = 1 }
+        switch ($key) {
+            'kind' { $kindOk = ((ConvertFrom-YamlScalar $value) -eq 'user'); $inRoles = $false }
+            'issuer' { $issuerOk = ((ConvertFrom-YamlScalar $value) -eq $Issuer); $inRoles = $false }
+            'subject' { $subjectOk = ((ConvertFrom-YamlScalar $value) -eq $GuestSubject); $inRoles = $false }
+            'display_name' { $displayOk = ((ConvertFrom-YamlScalar $value) -eq $GuestUsername); $inRoles = $false }
+            'email' { $emailOk = ((ConvertFrom-YamlScalar $value) -eq $GuestEmail); $inRoles = $false }
+            'status' { $statusOk = ((ConvertFrom-YamlScalar $value) -eq 'active'); $inRoles = $false }
+            'execution_user' { $execOk = ((ConvertFrom-YamlScalar $value) -eq ''); $inRoles = $false }
+            'roles' {
+                $trimmed = $value.Trim()
+                if ($trimmed.StartsWith('[') -and $trimmed.EndsWith(']')) {
+                    $inner = $trimmed.Substring(1, $trimmed.Length - 2)
+                    foreach ($part in $inner.Split(',')) {
+                        $roleName = ConvertFrom-YamlScalar $part
+                        if ($roleName) {
+                            if ($roleName -eq 'appmesh-viewer') { $roleOk = $true }
+                            if (-not ($roles -contains $roleName)) { [void]$roles.Add($roleName) }
+                        }
+                    }
+                    $inRoles = $false
+                } else {
+                    $inRoles = $true
+                }
+            }
+            default { $extras.Add($line); $inRoles = $false }
+        }
+    }
+
+    $complete = $kindOk -and $issuerOk -and $subjectOk -and $displayOk -and
+        $emailOk -and $statusOk -and $execOk -and $roleOk
+    foreach ($key in $seen.Keys) {
+        if ($seen[$key] -gt 1) { $complete = $false }
+    }
+    if ($complete) { return }
+
+    if (-not ($roles -contains 'appmesh-viewer')) { [void]$roles.Add('appmesh-viewer') }
+    $guestNameYaml = ConvertTo-YamlSingleQuotedScalar $GuestUsername
+    $guestEmailYaml = ConvertTo-YamlSingleQuotedScalar $GuestEmail
+    $replacement = [System.Collections.Generic.List[string]]::new()
+    $replacement.Add("      kind: user")
+    $replacement.Add("      issuer: $IssuerYaml")
+    $replacement.Add("      subject: $GuestSubject")
+    $replacement.Add("      display_name: $guestNameYaml")
+    $replacement.Add("      email: $guestEmailYaml")
+    $replacement.Add("      status: active")
+    $replacement.Add("      execution_user: `"`"")
+    if ($roles.Count -eq 0) {
+        $replacement.Add("      roles: []")
+    } else {
+        $replacement.Add("      roles:")
+        foreach ($roleName in $roles) { $replacement.Add("        - $roleName") }
+    }
+    foreach ($extra in $extras) { $replacement.Add($extra) }
+
+    $Lines.RemoveRange($guestIndex + 1, $end - $guestIndex - 1)
+    $Lines.InsertRange($guestIndex + 1, $replacement)
+}
+
 function Seed-BuiltinPrincipals {
     Assert-PlainFile $AuthorizationTemplate "authorization template"
     $issuer = Get-AuthEnvironmentOrYaml "APPMESH_AUTH_ISSUER" $OidcConfig "issuer" "http://127.0.0.1:6065/auth"
@@ -377,6 +491,8 @@ function Seed-BuiltinPrincipals {
             "      roles: [appmesh-viewer]", ""
         )
         $lines.InsertRange($index + 1, $block)
+    } else {
+        Repair-GuestPrincipal -Lines $lines -GuestId $guestId -Issuer $issuer -IssuerYaml $issuerYaml
     }
     Write-PrivateText $AuthorizationRuntime (($lines -join "`n") + "`n")
 }
@@ -729,11 +845,16 @@ function Start-AdminUi {
     $issuer = Get-AuthEnvironmentOrYaml "APPMESH_AUTH_ISSUER" $OidcConfig "issuer" "http://127.0.0.1:6065/auth"
     $grpcListen = if ($env:APPMESH_AUTH_GRPC_LISTEN) { $env:APPMESH_AUTH_GRPC_LISTEN } else { "127.0.0.1:6067" }
     # dexuser authentication contract: the runtime issuer it must validate
-    # sessions against, the same value rendered into dex.yaml above. Audience
+    # sessions against, the same value rendered into dex.yaml above, and the
+    # engine it asks for the bearer's permissions. A valid token alone does not
+    # admit a session; the engine must report principal-set. Audience
     # (appmesh-api) and session TTL keep dexuser defaults unless the operator
     # sets APP_MESH_DEXUSER_AUDIENCE / APP_MESH_DEXUSER_SESSION_TTL himself.
+    # The auth-stack CA also signs the engine's TLS certificate. Override
+    # APP_MESH_DEXUSER_ENGINE_URL when the engine listener is not 6063.
     $env:APP_MESH_DEXUSER_ISSUER = $issuer
-    & $AdminUiExecutable --listen "http://$listen" --issuer $issuer --grpc-addr $grpcListen --grpc-ca $GrpcTlsClientCA --grpc-client-cert $GrpcClientCert --grpc-client-key $GrpcClientKey
+    if (-not $env:APP_MESH_DEXUSER_ENGINE_URL) { $env:APP_MESH_DEXUSER_ENGINE_URL = "https://127.0.0.1:6063" }
+    & $AdminUiExecutable --listen "http://$listen" --issuer $issuer --issuer-root-ca $GrpcTlsClientCA --grpc-addr $grpcListen --grpc-ca $GrpcTlsClientCA --grpc-client-cert $GrpcClientCert --grpc-client-key $GrpcClientKey
     exit $LASTEXITCODE
 }
 

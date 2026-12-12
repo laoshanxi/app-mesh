@@ -168,9 +168,9 @@ It does not manage App Mesh authorization records. Set those through
 `add-user` or the REST API.
 
 The UI listens on loopback only (`http://127.0.0.1:6068`). Its administration
-pages require a session, which the web UI's **Security > Users** page opens for
-the signed-in user (the `principal-set` permission is required). Without the web
-UI, manage users with `add-user` and `delete-user`.
+pages require a session or a bearer token that holds the `principal-set`
+permission; the web UI's **Security > Users** page opens that session. Without
+the web UI, manage users with `add-user` and `delete-user`.
 
 Key facts:
 
@@ -185,8 +185,8 @@ Key facts:
   `example-app` OAuth client; only the administration pages are supported.
 - `APPMESH_AUTH_ADMIN_LISTEN` changes the UI listener; the underlying gRPC API
   listens on `127.0.0.1:6067` (`APPMESH_AUTH_GRPC_LISTEN`). Keep both on
-  loopback: the UI admits every account of the deployment (see
-  [Security](Security.md#administration-interfaces)).
+  loopback: the UI admits every principal that holds `principal-set`, and the
+  automation client (see [Security](Security.md#administration-interfaces)).
 
 ### Disabling the administration UI
 

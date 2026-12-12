@@ -305,13 +305,15 @@ seed_builtin_principals() {
         return 1
     }
 
-    local issuer issuer_yaml automation_id guest_id guest_name_yaml guest_email_yaml source temporary
-    local retired_id="" stripped=""
+    local issuer issuer_yaml automation_id guest_id guest_name guest_name_yaml guest_email guest_email_yaml
+    local source temporary retired_id="" stripped=""
     local add_automation=1 add_guest=1 add_role=1
     issuer=${APPMESH_AUTH_ISSUER:-$(oidc_value issuer http://127.0.0.1:6065/auth)}
     issuer_yaml=$(yaml_quote "${issuer}") || return 1
-    guest_name_yaml=$(yaml_quote "${DEX_INITIAL_GUEST_USERNAME}") || return 1
-    guest_email_yaml=$(yaml_quote "${DEX_INITIAL_GUEST_EMAIL}") || return 1
+    guest_name=${DEX_INITIAL_GUEST_USERNAME}
+    guest_email=${DEX_INITIAL_GUEST_EMAIL}
+    guest_name_yaml=$(yaml_quote "${guest_name}") || return 1
+    guest_email_yaml=$(yaml_quote "${guest_email}") || return 1
     automation_id=$(stable_principal_id "${issuer}" "${DEX_AUTOMATION_SUBJECT}") || {
         echo "failed to derive the automation Principal ID" >&2
         return 1
@@ -339,10 +341,6 @@ seed_builtin_principals() {
     if [[ "${issuer}" != "${DEX_FACTORY_DEFAULT_ISSUER}" ]]; then
         retired_id=$(stable_principal_id "${DEX_FACTORY_DEFAULT_ISSUER}" "${DEX_INITIAL_GUEST_SUBJECT}") || return 1
         grep -Fqx "    ${retired_id}:" "${source}" || retired_id=""
-    fi
-    if [[ "${source}" == "${AUTHORIZATION_RUNTIME}" &&
-        ${add_automation} -eq 0 && ${add_guest} -eq 0 && ${add_role} -eq 0 && -z "${retired_id}" ]]; then
-        return 0
     fi
 
     if [[ -n "${retired_id}" ]]; then
@@ -378,18 +376,155 @@ seed_builtin_principals() {
         -v add_role="${add_role}" \
         -v automation_id="${automation_id}" \
         -v guest_id="${guest_id}" \
-        -v issuer="${issuer_yaml}" \
+        -v issuer="${issuer}" \
+        -v issuer_yaml="${issuer_yaml}" \
         -v automation_subject="${DEX_AUTOMATION_SUBJECT}" \
         -v guest_subject="${DEX_INITIAL_GUEST_SUBJECT}" \
-        -v guest_name="${guest_name_yaml}" \
-        -v guest_email="${guest_email_yaml}" \
+        -v guest_name="${guest_name}" \
+        -v guest_name_yaml="${guest_name_yaml}" \
+        -v guest_email="${guest_email}" \
+        -v guest_email_yaml="${guest_email_yaml}" \
         -v role="${DEX_AUTOMATION_ROLE}" '
+            function strip_quotes(value,   trimmed) {
+                trimmed = value
+                sub(/^[ \t]+/, "", trimmed)
+                sub(/[ \t]+$/, "", trimmed)
+                if (trimmed ~ /^'\''.*'\''$/)
+                    return substr(trimmed, 2, length(trimmed) - 2)
+                if (trimmed ~ /^".*"$/)
+                    return substr(trimmed, 2, length(trimmed) - 2)
+                return trimmed
+            }
+            function remember_role(value,   name, i) {
+                name = strip_quotes(value)
+                if (name == "")
+                    return
+                for (i = 0; i < role_count; i++)
+                    if (roles[i] == name)
+                        return
+                roles[role_count++] = name
+                if (name == "appmesh-viewer")
+                    guest_role_ok = 1
+            }
+            function flush_guest(   i) {
+                guest_complete = (guest_kind_ok && guest_issuer_ok && guest_subject_ok &&
+                                  guest_display_ok && guest_email_ok && guest_status_ok &&
+                                  guest_exec_ok && guest_role_ok)
+                if ((("kind" in seen) && seen["kind"] > 1) ||
+                    (("issuer" in seen) && seen["issuer"] > 1) ||
+                    (("subject" in seen) && seen["subject"] > 1) ||
+                    (("display_name" in seen) && seen["display_name"] > 1) ||
+                    (("email" in seen) && seen["email"] > 1) ||
+                    (("status" in seen) && seen["status"] > 1) ||
+                    (("execution_user" in seen) && seen["execution_user"] > 1) ||
+                    (("roles" in seen) && seen["roles"] > 1))
+                    guest_complete = 0
+                # The packaged guest always holds the viewer role.
+                if (!guest_role_ok)
+                    roles[role_count++] = "appmesh-viewer"
+                print guest_header
+                if (guest_complete) {
+                    for (i = 0; i < block_count; i++)
+                        print block[i]
+                } else {
+                    print "      kind: user"
+                    print "      issuer: " issuer_yaml
+                    print "      subject: " guest_subject
+                    print "      display_name: " guest_name_yaml
+                    print "      email: " guest_email_yaml
+                    print "      status: active"
+                    print "      execution_user: \"\""
+                    if (role_count == 0) {
+                        print "      roles: []"
+                    } else {
+                        print "      roles:"
+                        for (i = 0; i < role_count; i++)
+                            print "        - " roles[i]
+                    }
+                    for (i = 0; i < extra_count; i++)
+                        print extras[i]
+                }
+                in_guest = 0
+            }
+            in_guest == 0 && $0 == "    " guest_id ":" {
+                in_guest = 1
+                guest_header = $0
+                block_count = 0
+                extra_count = 0
+                role_count = 0
+                guest_kind_ok = guest_issuer_ok = guest_subject_ok = 0
+                guest_display_ok = guest_email_ok = guest_status_ok = guest_exec_ok = 0
+                guest_role_ok = guest_complete = 0
+                in_roles = 0
+                delete seen
+                next
+            }
+            in_guest == 1 && ($0 ~ /^      / || $0 == "") {
+                block[block_count++] = $0
+                if ($0 == "")
+                    next
+                field = $0
+                sub(/^      /, "", field)
+                if (field ~ /^#/) {
+                    extras[extra_count++] = $0
+                    next
+                }
+                if (in_roles && field ~ /^[ \t]*-[ \t]*/) {
+                    role_value = field
+                    sub(/^[ \t]*-[ \t]*/, "", role_value)
+                    remember_role(role_value)
+                    next
+                }
+                if (field !~ /^[^:]+:/) {
+                    extras[extra_count++] = $0
+                    next
+                }
+                key = field
+                sub(/:.*/, "", key)
+                value = field
+                sub(/^[^:]*:[ \t]*/, "", value)
+                seen[key] = (key in seen) ? seen[key] + 1 : 1
+                if (key == "kind") {
+                    guest_kind_ok = (strip_quotes(value) == "user"); in_roles = 0
+                } else if (key == "issuer") {
+                    guest_issuer_ok = (strip_quotes(value) == issuer); in_roles = 0
+                } else if (key == "subject") {
+                    guest_subject_ok = (strip_quotes(value) == guest_subject); in_roles = 0
+                } else if (key == "display_name") {
+                    guest_display_ok = (strip_quotes(value) == guest_name); in_roles = 0
+                } else if (key == "email") {
+                    guest_email_ok = (strip_quotes(value) == guest_email); in_roles = 0
+                } else if (key == "status") {
+                    guest_status_ok = (strip_quotes(value) == "active"); in_roles = 0
+                } else if (key == "execution_user") {
+                    guest_exec_ok = (strip_quotes(value) == ""); in_roles = 0
+                } else if (key == "roles") {
+                    if (value ~ /^\[/) {
+                        inline = value
+                        sub(/^\[/, "", inline)
+                        sub(/\][ \t]*$/, "", inline)
+                        count = split(inline, parts, ",")
+                        for (i = 1; i <= count; i++)
+                            remember_role(parts[i])
+                        in_roles = 0
+                    } else {
+                        in_roles = 1
+                    }
+                } else {
+                    extras[extra_count++] = $0
+                    in_roles = 0
+                }
+                next
+            }
+            in_guest == 1 {
+                flush_guest()
+            }
             $0 == "  principals:" && (add_automation == 1 || add_guest == 1) {
                 print
                 if (add_automation == 1) {
                     print "    " automation_id ":"
                     print "      kind: service"
-                    print "      issuer: " issuer
+                    print "      issuer: " issuer_yaml
                     print "      subject: " automation_subject
                     print "      status: active"
                     print "      execution_user: \"\""
@@ -399,10 +534,10 @@ seed_builtin_principals() {
                 if (add_guest == 1) {
                     print "    " guest_id ":"
                     print "      kind: user"
-                    print "      issuer: " issuer
+                    print "      issuer: " issuer_yaml
                     print "      subject: " guest_subject
-                    print "      display_name: " guest_name
-                    print "      email: " guest_email
+                    print "      display_name: " guest_name_yaml
+                    print "      email: " guest_email_yaml
                     print "      status: active"
                     print "      execution_user: \"\""
                     print "      roles: [appmesh-viewer]"
@@ -422,6 +557,8 @@ seed_builtin_principals() {
             }
             { print }
             END {
+                if (in_guest == 1)
+                    flush_guest()
                 if ((add_automation == 1 && automation_added != 1) ||
                     (add_guest == 1 && guest_added != 1) ||
                     (add_role == 1 && role_added != 1))
@@ -432,10 +569,15 @@ seed_builtin_principals() {
         echo "authorization policy has no mergeable principals/roles sections; preserving it unchanged" >&2
         return 1
     fi
+    # Leave an already-complete policy untouched (the Engine rewrites it often).
+    if [[ "${source}" == "${AUTHORIZATION_RUNTIME}" ]] && cmp -s "${temporary}" "${source}"; then
+        rm -f "${temporary}" "${stripped}"
+        return 0
+    fi
     mv "${temporary}" "${AUTHORIZATION_RUNTIME}"
     chmod 600 "${AUTHORIZATION_RUNTIME}"
     rm -f "${stripped}"
-    echo "Seeded missing built-in authorization bindings for issuer ${issuer}" >&2
+    echo "Seeded or repaired built-in authorization bindings for issuer ${issuer}" >&2
 }
 
 # Deployments without refresh tokens drop the refresh_token grant from the
@@ -853,13 +995,19 @@ admin_ui() {
     issuer=${APPMESH_AUTH_ISSUER:-$(oidc_value issuer http://127.0.0.1:6065/auth)}
     grpc_listen=${APPMESH_AUTH_GRPC_LISTEN:-127.0.0.1:6067}
     # dexuser authentication contract: the runtime issuer it must validate
-    # sessions against, the same value rendered into dex.yaml above. Audience
+    # sessions against, the same value rendered into dex.yaml above, and the
+    # engine it asks for the bearer's permissions. A valid token alone does not
+    # admit a session; the engine must report principal-set. Audience
     # (appmesh-api) and session TTL keep dexuser defaults unless the operator
     # exports APP_MESH_DEXUSER_AUDIENCE / APP_MESH_DEXUSER_SESSION_TTL himself.
+    # The auth-stack CA also signs the engine's TLS certificate. Override
+    # APP_MESH_DEXUSER_ENGINE_URL when the engine listener is not 6063.
     export APP_MESH_DEXUSER_ISSUER="${issuer}"
+    export APP_MESH_DEXUSER_ENGINE_URL="${APP_MESH_DEXUSER_ENGINE_URL:-https://127.0.0.1:6063}"
     exec "${ADMIN_UI_BIN}" \
         --listen "http://${listen}" \
         --issuer "${issuer}" \
+        --issuer-root-ca "${AUTH_GRPC_TLS_CLIENT_CA}" \
         --grpc-addr "${grpc_listen}" \
         --grpc-ca "${AUTH_GRPC_TLS_CLIENT_CA}" \
         --grpc-client-cert "${AUTH_GRPC_CLIENT_CERT}" \
@@ -2141,6 +2289,11 @@ vault_credential_ready() {
     fi
     return 0
 }
+
+# Sourced by tests to exercise individual helpers; only a direct run dispatches.
+if [[ "${BASH_SOURCE[0]}" != "$0" ]]; then
+    return 0
+fi
 
 action=${1:-}
 case "${action}" in

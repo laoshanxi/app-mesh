@@ -422,14 +422,13 @@ public class Utils {
         return new String(readResponseBytes(conn), StandardCharsets.UTF_8);
     }
 
-    /** Read the response body as raw bytes; throws IOException carrying the error body on >= 400. */
+    /** Read the response body as raw bytes; throws AppMeshHttpException carrying status and error body on >= 400. */
     static byte[] readResponseBytes(HttpURLConnection conn) throws IOException {
         int code = conn.getResponseCode();
         if (code >= 400) {
-            String errorBody = readErrorResponse(conn);
-            throw new IOException(errorBody.isEmpty()
-                    ? "HTTP error " + code
-                    : "HTTP error " + code + ": " + errorBody);
+            String path = conn.getURL() == null ? "" : conn.getURL().getPath();
+            String action = conn.getRequestMethod() + (path.isEmpty() ? "" : " " + path);
+            throw new AppMeshHttpException(action, conn.getRequestMethod(), code, readErrorResponse(conn));
         }
         try (InputStream inputStream = conn.getInputStream()) {
             return readAllBytes(inputStream);

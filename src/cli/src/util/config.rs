@@ -766,8 +766,12 @@ pub fn load_daemon_config(explicit_home: Option<&Path>) -> (Option<(String, u16)
 
 /// The CA the CLI verifies engine TLS with, for error messages: a bare
 /// connection error usually means this config-resolved CA belongs to a
-/// stale install (an old /opt/appmesh outranks a relocated tree).
-pub fn engine_ca_path(explicit_home: Option<&Path>) -> String {
+/// stale install (an old /opt/appmesh outranks a relocated tree). An explicit
+/// --ca-cert outranks the daemon config, so the message must name that path.
+pub fn engine_ca_path(explicit_home: Option<&Path>, cli_ca_cert: Option<&Path>) -> String {
+    if let Some(path) = cli_ca_cert {
+        return path.display().to_string();
+    }
     load_daemon_config(explicit_home)
         .1
         .ca_cert
@@ -1464,6 +1468,26 @@ REST:
         assert_eq!(addr, None);
         assert_eq!(tls.ca_cert, Some(bare.path().join("ssl/ca.pem")));
         assert!(tls.plain);
+    }
+
+    #[test]
+    fn engine_ca_path_prefers_explicit_cli_ca() {
+        let mut env = EnvGuard::lock();
+        env.remove(ENV_WORK_DIR);
+        env.remove(ENV_BASE_WORK_DIR);
+        env.remove(ENV_REST_SSL_ENABLED);
+
+        let dir = tempfile::tempdir().expect("create install dir");
+        let home = dir.path();
+        std::fs::create_dir_all(home.join("ssl")).unwrap();
+        let daemon_ca = home.join("ssl/ca.pem");
+        std::fs::write(&daemon_ca, "daemon-ca").unwrap();
+        let cli_ca = home.join("explicit-ca.pem");
+
+        // The CA that verified the connection is the path the diagnostic names.
+        assert_eq!(engine_ca_path(Some(home), Some(&cli_ca)), cli_ca.display().to_string());
+        // Without the flag, the daemon-resolved CA remains the reported default.
+        assert_eq!(engine_ca_path(Some(home), None), daemon_ca.display().to_string());
     }
 
     fn principal_session(endpoint: &str, principal: &str) -> StoredSession {
