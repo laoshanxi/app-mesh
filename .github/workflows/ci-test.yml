@@ -4,18 +4,8 @@ on:
   schedule:
     - cron: "0 2 * * *"
   workflow_dispatch:
-  push:
-    branches: [main]
-    paths:
-      # Workspace SDK code the containers test directly; C++/script/cli pushes
-      # keep flowing in through the release-linux cascade with a fresh deb.
-      - .github/workflows/ci-test.yml
-      - src/sdk/go/**
-      - src/sdk/java/**
-      - src/sdk/javascript/**
-      - src/sdk/python/**
-      # SDK READMEs are package content for the release workflows, not test input.
-      - "!**/*.md"
+  # One run per commit, after release-linux republishes the deb asset. A push
+  # trigger would test the previous asset and be cancelled by this run anyway.
   workflow_run:
     workflows: ["release-linux"]
     types: [completed]
