@@ -1,27 +1,25 @@
 # App Mesh Java SDK
 
-Java client for App Mesh. Group and artifact ID: `io.github.laoshanxi:appmesh`.
+Group and artifact ID: `io.github.laoshanxi:appmesh`.
 
 ## Install from Maven Central
 
-Maven Central is the standard channel. No repository or credential setup is needed.
+No repository or credential setup is needed.
 
 ```xml
 <dependency>
     <groupId>io.github.laoshanxi</groupId>
     <artifactId>appmesh</artifactId>
-    <version>3.2.4</version>
+    <version>3.2.5</version>
 </dependency>
 ```
 
-A version appears on Maven Central when the `release-sdk-java` workflow publishes it: the workflow runs on push to `main` and through a manual `workflow_dispatch` run. It skips a version that is already published, and the Maven Central step is skipped unless the Central Portal secrets are configured.
-
 ## Install from GitHub Packages
 
-GitHub Packages is the pre-release and private channel. It is a private Maven registry, so Maven must send a GitHub token, and this install path needs setup.
+GitHub Packages is the private channel; Maven must send a GitHub token.
 
 1. Create a classic personal access token with the `read:packages` scope.
-2. Put this block in `~/.m2/settings.xml`. Replace the username and token placeholders with your GitHub login and the token:
+2. Put this block in `~/.m2/settings.xml`:
 
 ```xml
 <settings>
@@ -55,7 +53,7 @@ GitHub Packages is the pre-release and private channel. It is a private Maven re
 </settings>
 ```
 
-The repository `id` and the server `id` must both be `github`. Maven matches the credentials to the repository through this ID.
+The repository `id` and the server `id` must both be `github`.
 
 3. Add the dependency to your `pom.xml`:
 
@@ -63,7 +61,7 @@ The repository `id` and the server `id` must both be `github`. Maven matches the
 <dependency>
     <groupId>io.github.laoshanxi</groupId>
     <artifactId>appmesh</artifactId>
-    <version>3.2.4</version>
+    <version>3.2.5</version>
 </dependency>
 ```
 
@@ -74,8 +72,6 @@ git clone https://github.com/laoshanxi/app-mesh.git
 cd app-mesh/src/sdk/java
 mvn package
 ```
-
-The jar lands in `target/appmesh-<version>.jar`.
 
 ## Usage
 

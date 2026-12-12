@@ -977,8 +977,9 @@ forget_initial_password() {
 # Serve the Dex administration web UI (bin/dexuser, built from the fork's
 # examples/example-app). It talks to the Dex administrative gRPC API over
 # mutual TLS, so it requires the same TLS material that gates the gRPC listener
-# in render_dex_config. The UI admits any session or access token of the
-# authentication service without a role check, so it listens on loopback only.
+# in render_dex_config. A session or bearer is admitted only when the Engine
+# reports principal-set; the packaged automation client is exempt. It listens
+# on loopback only.
 admin_ui() {
     [[ ! -L "${ADMIN_UI_BIN}" && -f "${ADMIN_UI_BIN}" && -x "${ADMIN_UI_BIN}" ]] || {
         echo "The administration UI is unavailable: ${ADMIN_UI_BIN}" >&2

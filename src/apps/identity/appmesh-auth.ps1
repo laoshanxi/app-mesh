@@ -824,8 +824,9 @@ function Forget-InitialPassword {
 # Serve the Dex administration web UI (bin\dexuser.exe, built from the fork's
 # examples/example-app). It talks to the Dex administrative gRPC API over
 # mutual TLS, so it requires the same TLS material that gates the gRPC listener
-# in Render-DexConfig. The UI admits any session or access token of the
-# authentication service without a role check, so it listens on loopback only.
+# in Render-DexConfig. A session or bearer is admitted only when the Engine
+# reports principal-set; the packaged automation client is exempt. It listens
+# on loopback only.
 # The container entrypoint and the service environment file disable the UI with
 # APPMESH_AUTH_ADMIN_UI=off; the dexuser App then stays up but serves nothing,
 # like the identity App in external mode.
