@@ -14,7 +14,7 @@
   },
   "dependencies": {
     "@element-plus/icons-vue": "^2.3.1",
-    "appmesh": "^3.3.0",
+    "appmesh": "^3.3.2",
     "axios": "^1.22.0",
     "dayjs": "^1.11.23",
     "element-plus": "^2.14.9",
