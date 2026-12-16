@@ -46,7 +46,6 @@ namespace
 			PERMISSION_KEY_app_manage_all,
 			PERMISSION_KEY_run_app_async,
 			PERMISSION_KEY_run_app_sync,
-			PERMISSION_KEY_run_app_async_output,
 			PERMISSION_KEY_run_task,
 			PERMISSION_KEY_file_download,
 			PERMISSION_KEY_file_upload,
@@ -65,9 +64,16 @@ namespace
 			PERMISSION_KEY_role_view,
 			PERMISSION_KEY_permission_list,
 			PERMISSION_KEY_app_subscribe,
-			"workflow-admin",
+			PERMISSION_KEY_workflow_admin,
 		};
 		return permissions;
+	}
+
+	void validateRolePermissions(const std::set<std::string> &permissions)
+	{
+		for (const auto &permission : permissions)
+			if (knownPermissions().count(permission) == 0)
+				throw std::invalid_argument("unknown permission identifier: " + permission);
 	}
 
 	bool validRoleName(const std::string &role)
@@ -310,7 +316,11 @@ AuthorizationStore::PolicyData AuthorizationStore::parsePolicy(const Json::Value
 		if (!authorization["roles"].isObject())
 			throw std::invalid_argument("Authorization.roles must be an object");
 		for (const auto &role : authorization["roles"].getMemberNames())
-			data.roles[role] = readStringSet(authorization["roles"][role], "role permissions");
+		{
+			auto permissions = readStringSet(authorization["roles"][role], "role permissions");
+			validateRolePermissions(permissions);
+			data.roles[role] = std::move(permissions);
+		}
 	}
 	if (data.roles.count(data.firstAdminRole) == 0)
 		throw std::invalid_argument("first_admin_role is not defined in Authorization.roles");
@@ -590,11 +600,7 @@ std::set<std::string> AuthorizationStore::permissions(const std::string &princip
 
 std::set<std::string> AuthorizationStore::allPermissions() const
 {
-	std::lock_guard guard(m_mutex);
-	std::set<std::string> result;
-	for (const auto &role : m_roles)
-		result.insert(role.second.begin(), role.second.end());
-	return result;
+	return knownPermissions();
 }
 
 bool AuthorizationStore::builtinAuthentication() const
@@ -797,11 +803,7 @@ void AuthorizationStore::updateRole(const std::string &role, const Json::Value &
 	if (!validRoleName(role))
 		throw std::invalid_argument("role name must be 1-128 characters using only letters, digits, '_' or '-'");
 	const auto parsed = readStringSet(permissions, "role permissions");
-	for (const auto &permission : parsed)
-	{
-		if (knownPermissions().count(permission) == 0)
-			throw std::invalid_argument("unknown permission identifier: " + permission);
-	}
+	validateRolePermissions(parsed);
 	std::lock_guard guard(m_mutex);
 	requireWritablePolicyLocked();
 	mergeDiskPolicyLocked();
@@ -1006,7 +1008,9 @@ void AuthorizationStore::mergeDiskPolicyLocked()
 			{
 				if (m_roles.count(role) == 0)
 				{
-					m_roles[role] = readStringSet(authorization["roles"][role], "role permissions");
+					auto permissions = readStringSet(authorization["roles"][role], "role permissions");
+					validateRolePermissions(permissions);
+					m_roles[role] = std::move(permissions);
 					LOG_INF << fname << "adopted on-disk role <" << role << ">";
 				}
 			}

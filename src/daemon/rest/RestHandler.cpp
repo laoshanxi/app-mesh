@@ -279,7 +279,6 @@ namespace
 
 	// Packaged workflow roles (authorization.yaml) admitted by the run_task gate.
 	constexpr auto WORKFLOW_RUNNER_ROLE = "appmesh-workflow-runner";
-	constexpr auto PERMISSION_workflow_admin = "workflow-admin";
 
 	// Whether the caller holds a workflow role: the packaged runner role or the
 	// workflow-admin permission. Store lookups throw for an unprovisioned
@@ -291,7 +290,7 @@ namespace
 			if (const auto principal = Security::instance()->principal(principalId);
 				principal && principal->roles().count(WORKFLOW_RUNNER_ROLE) != 0)
 				return true;
-			return Security::instance()->permissions(principalId).count(PERMISSION_workflow_admin) != 0;
+			return Security::instance()->permissions(principalId).count(PERMISSION_KEY_workflow_admin) != 0;
 		}
 		catch (const std::exception &)
 		{

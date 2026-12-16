@@ -14,6 +14,11 @@ target_sources(${PROJECT_NAME} PRIVATE ../../src/daemon/Configuration.cpp ../../
 
 add_catch_test(${PROJECT_NAME})
 
+# Locate packaged policy files (authorization.yaml) from the source tree in tests.
+target_compile_definitions(${PROJECT_NAME} PRIVATE
+  APPMESH_SOURCE_ROOT="${CMAKE_CURRENT_SOURCE_DIR}/../../"
+)
+
 ##########################################################################
 # Link
 ##########################################################################

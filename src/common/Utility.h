@@ -541,7 +541,6 @@ public:
 #define PERMISSION_KEY_app_manage_all "app-manage-all"
 #define PERMISSION_KEY_run_app_async "app-run-async"
 #define PERMISSION_KEY_run_app_sync "app-run-sync"
-#define PERMISSION_KEY_run_app_async_output "app-run-async-output"
 #define PERMISSION_KEY_run_task "app-run-task"
 #define PERMISSION_KEY_file_download "file-download"
 #define PERMISSION_KEY_file_upload "file-upload"
@@ -560,6 +559,7 @@ public:
 #define PERMISSION_KEY_role_view "role-view"
 #define PERMISSION_KEY_permission_list "permission-list"
 #define PERMISSION_KEY_app_subscribe "app-subscribe"
+#define PERMISSION_KEY_workflow_admin "workflow-admin"
 // Internal Workflow-controller operation; not a role permission.
 #define PERMISSION_KEY_workflow_secret "workflow-secret"
 

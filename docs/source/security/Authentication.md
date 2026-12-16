@@ -582,7 +582,7 @@ processes must re-authenticate after the access token expires.
 | `appmesh-workflow-runner` | `app-delete`, `app-output-view`, `app-reg`, `app-run-async`, `app-run-task`, `app-subscribe`, `app-view`, `host-forward`, `label-view`; bound to workflow step applications |
 | `appmesh-viewer` | `app-view`, `app-output-view`, `config-view`, `host-resource-view`, `label-view`, `role-view` |
 
-The full permission list lives in `src/daemon/security/authorization.yaml`.
+`GET /appmesh/permissions` returns the full permission list. The packaged role assignments are in `src/daemon/security/authorization.yaml`.
 
 `app-view` lists and reads the applications the share bits allow: those owned by the caller and those shared with other users. `app-view-all` sees every application regardless of ownership and implies `app-view`; grant it to monitoring or maintenance identities that need cluster-wide visibility.
 

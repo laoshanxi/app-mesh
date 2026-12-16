@@ -532,3 +532,56 @@ TEST_CASE("A principal sandbox mode overrides the node default and replicates", 
 		REQUIRE(follower.get(principalId)->sandboxMode() == "write");
 	}
 }
+
+// The permission catalog is a fixed definition, not whatever roles happen to
+// exist; otherwise a catalog entry no role grants would vanish from the list
+// endpoint and could not be granted again through the role editor.
+TEST_CASE("the permission catalog is independent of role grants", "[security][authorization]")
+{
+	ConfigGuard guard;
+	AuthorizationStore store;
+	const auto adminId = Principal::stableId(ISSUER, "subject-packaged-admin");
+
+	Json::Value empty = policyRoot(adminId);
+	empty["Authorization"]["principals"][adminId]["subject"] = "subject-packaged-admin";
+	empty["Authorization"]["principals"][adminId]["roles"] = Json::Value(Json::arrayValue);
+	store.applyReplicatedPolicy(empty);
+	REQUIRE(store.allPermissions().size() == 29);
+
+	// The packaged policy uses only known identifiers and the admin role grants
+	// the complete catalog; Authentication.md states the same 29-permission count.
+	Json::Value policy = Utility::yamlToJson(
+		YAML::LoadFile(std::string(APPMESH_SOURCE_ROOT) + "src/daemon/security/authorization.yaml"));
+	Json::Value admin;
+	admin["kind"] = "user";
+	admin["issuer"] = ISSUER;
+	admin["subject"] = "subject-packaged-admin";
+	admin["roles"] = Json::Value(Json::arrayValue);
+	admin["roles"].append("appmesh-admin");
+	policy["Authorization"]["principals"][adminId] = admin;
+	store.applyReplicatedPolicy(policy);
+	const auto catalog = store.allPermissions();
+	REQUIRE(catalog.size() == 29);
+	REQUIRE(catalog.count("app-run-async-output") == 0);
+	REQUIRE(catalog.count("workflow-secret") == 0);
+	REQUIRE(store.permissions(adminId) == catalog);
+
+	store.applyReplicatedPolicy(policyRoot(Principal::stableId(ISSUER, SUBJECT)));
+}
+
+// An unknown permission identifier grants nothing and must fail at every entry
+// point, including policy load and replication, so typos cannot spread.
+TEST_CASE("unknown permission identifiers are rejected", "[security][authorization]")
+{
+	ConfigGuard guard;
+	AuthorizationStore store;
+	const auto principalId = Principal::stableId(ISSUER, SUBJECT);
+
+	Json::Value root = policyRoot(principalId);
+	root["Authorization"]["roles"]["appmesh-admin"].append("app-typo");
+	REQUIRE_THROWS_AS(store.applyReplicatedPolicy(root), std::invalid_argument);
+
+	Json::Value permissions(Json::arrayValue);
+	permissions.append("app-typo");
+	REQUIRE_THROWS_AS(store.updateRole("custom-role", permissions), std::invalid_argument);
+}
