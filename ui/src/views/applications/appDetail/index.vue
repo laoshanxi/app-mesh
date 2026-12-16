@@ -11,7 +11,7 @@
               <el-tag size="small" effect="light" :type="it.bool ? 'success' : 'info'">{{ it.bool ? "Yes" : "No" }}</el-tag>
             </template>
             <el-tooltip v-else-if="it.offIcon" content="Disabled" placement="top">
-              <el-icon style="color: #909399; font-size: 18px; vertical-align: middle"><TurnOff /></el-icon>
+              <el-icon role="img" aria-label="Disabled" style="color: #909399; font-size: 18px; vertical-align: middle"><TurnOff /></el-icon>
             </el-tooltip>
             <span v-else :class="{ mono: it.mono, empty: isEmpty(it.v) }">{{ display(it.v) }}</span>
           </span>
@@ -250,7 +250,7 @@ export default {
 .k {
   flex: 0 0 auto;
   width: 150px;
-  color: #909399;
+  color: #606266;
   white-space: nowrap;
 }
 
@@ -266,7 +266,7 @@ export default {
   }
 
   &.empty {
-    color: #c0c4cc;
+    color: #606266;
   }
 }
 

@@ -1,14 +1,17 @@
 <template>
   <div class="app-container">
-    <div class="page-title">Run Shell</div>
+    <h1 class="page-title">Run Shell</h1>
     <el-card class="shell-card">
       <template #header>
         <div class="toolbar">
           <el-switch v-model="isSync" active-text="Sync" inactive-text="Async" />
           <span class="t-label">Timeout</span>
-          <el-input-number v-model="timeout" :min="5" :max="60" :step="5" controls-position="right" class="t-num" />
+          <el-input-number
+            v-model="timeout" :min="5" :max="60" :step="5" controls-position="right" class="t-num"
+            aria-label="Timeout"
+          />
           <span class="spacer" />
-          <el-button @click="clearScreen">
+          <el-button aria-label="Clear screen" title="Clear screen" @click="clearScreen">
             <el-icon><Delete /></el-icon>
           </el-button>
         </div>
@@ -19,8 +22,8 @@
 
           <el-input
             v-if="connected === 2" ref="input" v-model="input" :disabled="inputDisabled" class="shell-input"
-            placeholder="Please enter a command" @keyup.enter="runShell()" @keyup.up="upCommand"
-            @keyup.down="downCommand"
+            aria-label="Shell command" placeholder="Please enter a command" @keydown="onInputKeydown"
+            @keyup.up="upCommand" @keyup.down="downCommand"
           >
             <template #prepend>
               <pre># </pre>
@@ -29,7 +32,10 @@
         </div>
         <div class="shell-content">
           <div v-for="(line, lineIndex) in shellContents" :key="lineIndex" class="shell-line">
-            <pre v-if="line.type == 'file'" class="file" @click="download(line)">{{ line.content }}</pre>
+            <button
+              v-if="line.type == 'file'" type="button" class="file" title="Download file"
+              @click="download(line)" v-text="line.content"
+            ></button>
             <json-viewer
               v-else-if="line.type == 'json'" boxed theme="my-awesome-json-theme" :value="line.content"
               style="line-height: 18px"
@@ -147,6 +153,12 @@ export default {
     connectHost() {
       shellService.connectHost(this);
     },
+    onInputKeydown(e) {
+      if (e.key !== "Enter") return;
+      e.preventDefault();
+      if (e.isComposing || e.keyCode === 229) return;
+      this.runShell();
+    },
     runShell() {
       // Empty input: just echo a fresh prompt, no backend call (like a real shell).
       if (this.input.trim().length === 0) {
@@ -215,6 +227,10 @@ export default {
   padding: 0 !important;
 }
 
+.shell-input .el-input__wrapper:focus-within {
+  box-shadow: 0 0 0 1px var(--console-accent) inset !important;
+}
+
 /* The prepend's <pre> keeps a default 1em margin that drops the prompt below
    the echoed lines it is meant to line up with. */
 .shell-input .el-input-group__prepend pre {
@@ -267,7 +283,7 @@ export default {
 }
 
 .t-label {
-  color: #909399;
+  color: #606266;
 }
 
 /* One monospace face and one line rhythm for the whole console, so the prompt,
@@ -315,8 +331,23 @@ export default {
 }
 
 .shell-line>.file {
+  display: block;
+  width: 100%;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: none;
   color: var(--console-accent);
+  font: inherit;
+  text-align: left;
+  white-space: pre-wrap;
+  word-break: break-word;
   cursor: pointer;
+}
+
+.shell-line>.file:focus-visible {
+  outline: 2px solid var(--console-accent);
+  outline-offset: 2px;
 }
 </style>
 <style lang="scss">

@@ -46,6 +46,7 @@ label {
 html {
   height: 100%;
   box-sizing: border-box;
+  color-scheme: light;
 }
 
 #app {
@@ -58,11 +59,6 @@ html {
   box-sizing: inherit;
 }
 
-a:focus,
-a:active {
-  outline: none;
-}
-
 a,
 a:focus,
 a:hover {
@@ -71,8 +67,31 @@ a:hover {
   text-decoration: none;
 }
 
-div:focus {
-  outline: none;
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+.skip-link {
+  position: absolute;
+  left: -9999px;
+  top: 0;
+  z-index: 10000;
+  padding: 8px 12px;
+  background: #fff;
+  color: #303133;
+  border: 1px solid #409eff;
+
+  &:focus {
+    left: 8px;
+  }
 }
 
 .clearfix {

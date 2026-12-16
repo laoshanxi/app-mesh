@@ -1,13 +1,13 @@
 <template>
   <div class="app-container">
-    <div class="page-title">
+    <h1 class="page-title">
       Agents
       <el-tooltip
         v-if="forwarding" content="Agent apps are registered per node — this list shows the apps on the forwarded node. Turn off 'Forward to host' to switch." placement="right"
       >
         <el-tag size="small" type="warning" effect="plain" class="node-tag">node: {{ forwarding }}</el-tag>
       </el-tooltip>
-    </div>
+    </h1>
     <el-row>
       <el-button-group>
         <el-button v-if="$hasPermission('app-reg')" type="primary" :icon="Plus" @click="openRegister">Register Agent</el-button>
@@ -26,7 +26,13 @@
       >
         <el-table-column label="Name" min-width="220">
           <template #default="scope">
-            <el-link v-if="$hasPermission('app-output-view')" underline="always" @click="showOutput(scope.row)">{{ scope.row.name }}</el-link>
+            <el-link
+              v-if="$hasPermission('app-output-view')" underline="always" role="button" tabindex="0"
+              @click="showOutput(scope.row)" @keydown.enter.prevent="showOutput(scope.row)"
+              @keyup.space.prevent="showOutput(scope.row)"
+            >
+              {{ scope.row.name }}
+            </el-link>
             <span v-else>{{ scope.row.name }}</span>
           </template>
         </el-table-column>
@@ -46,16 +52,24 @@
               Enabled
             </el-tag>
             <el-tooltip v-else content="Disabled" placement="top">
-              <el-icon style="color: #909399; font-size: 18px; vertical-align: middle"><TurnOff /></el-icon>
+              <el-icon role="img" aria-label="Disabled" style="color: #909399; font-size: 18px; vertical-align: middle"><TurnOff /></el-icon>
             </el-tooltip>
           </template>
         </el-table-column>
         <el-table-column label="Health" min-width="90">
           <template #default="scope">
-            <el-icon v-if="scope.row.health === 0" style="color: #85ce61; font-size: 18px; vertical-align: middle">
+            <el-icon
+              v-if="scope.row.health === 0" role="img" aria-label="Healthy"
+              style="color: #85ce61; font-size: 18px; vertical-align: middle"
+            >
               <SuccessFilled />
             </el-icon>
-            <el-icon v-else style="color: #f56c6c; font-size: 18px; vertical-align: middle"><WarningFilled /></el-icon>
+            <el-icon
+              v-else role="img" aria-label="Unhealthy"
+              style="color: #f56c6c; font-size: 18px; vertical-align: middle"
+            >
+              <WarningFilled />
+            </el-icon>
           </template>
         </el-table-column>
         <el-table-column label="Memory" min-width="90">
@@ -171,7 +185,7 @@
         <el-form-item label="Command">
           <div style="width: 100%">
             <el-input v-model="form.command" placeholder="python3 -m llm_agent --server 127.0.0.1:6062" />
-            <div style="color: #909399; font-size: 12px; line-height: 1.5; margin-top: 4px">
+            <div style="color: #606266; font-size: 12px; line-height: 1.5; margin-top: 4px">
               Optional. Leave empty to use the default command. Enter a custom interpreter path
               (e.g. a venv Python 3.10+) when the system python3 is older than required.
             </div>
@@ -181,14 +195,17 @@
         <!-- Advanced: non-secret extra env -->
         <el-form-item label="Advanced env">
           <div style="width: 100%">
-            <div style="color: #909399; font-size: 12px; line-height: 1.5; margin-bottom: 6px">
+            <div style="color: #606266; font-size: 12px; line-height: 1.5; margin-bottom: 6px">
               Non-secret config only. Secret-looking names (key / token / secret) are dropped on save —
               put credentials in the fields above so they're encrypted.
             </div>
             <div v-for="(e, i) in form.extraEnv" :key="i" style="display: flex; gap: 8px; margin-bottom: 6px">
-              <el-input v-model="e.name" placeholder="NAME" style="flex: 1" />
-              <el-input v-model="e.value" placeholder="value (non-secret)" style="flex: 2" />
-              <el-button :icon="Delete" @click="form.extraEnv.splice(i, 1)" />
+              <el-input v-model="e.name" aria-label="Environment variable name" placeholder="NAME" style="flex: 1" />
+              <el-input
+                v-model="e.value" aria-label="Environment variable value" placeholder="value (non-secret)"
+                style="flex: 2"
+              />
+              <el-button :icon="Delete" aria-label="Remove environment variable" @click="form.extraEnv.splice(i, 1)" />
             </div>
             <el-button size="small" :icon="Plus" @click="form.extraEnv.push({ name: '', value: '' })">
               Add env var

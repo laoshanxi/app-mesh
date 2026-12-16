@@ -2,7 +2,7 @@
   <div class="run-detail">
     <!-- runs history (standalone mode only) -->
     <template v-if="!runId">
-      <div class="page-title">Runs &mdash; {{ workflow }}</div>
+      <h1 class="page-title">Runs &mdash; {{ workflow }}</h1>
       <el-row>
         <el-button-group>
           <el-button type="primary" :icon="Refresh" @click="fetchRuns">
@@ -21,7 +21,10 @@
         >
           <el-table-column label="Run ID" min-width="220">
             <template #default="scope">
-              <el-link underline="always" @click="openRun(scope.row)">
+              <el-link
+                underline="always" role="button" tabindex="0" @click="openRun(scope.row)"
+                @keydown.enter.prevent="openRun(scope.row)" @keyup.space.prevent="openRun(scope.row)"
+              >
                 {{ scope.row.run_id }}
               </el-link>
             </template>
@@ -98,7 +101,11 @@
             >
               <el-table-column label="Step" min-width="180">
                 <template #default="scope">
-                  <el-link underline="always" @click.stop="openStepLog(job.name, scope.row.name)">
+                  <el-link
+                    underline="always" role="button" tabindex="0" @click.stop="openStepLog(job.name, scope.row.name)"
+                    @keydown.enter.prevent="openStepLog(job.name, scope.row.name)"
+                    @keyup.space.prevent="openStepLog(job.name, scope.row.name)"
+                  >
                     {{ scope.row.name }}
                   </el-link>
                   <el-tooltip
@@ -129,7 +136,9 @@
       <!-- flow log (fills remaining height) -->
       <div class="run-log">
         <div class="section-title"><span>Flow Log</span></div>
-        <textarea ref="flowBox" v-model="flowLog" readonly class="log-box" placeholder="No flow log."></textarea>
+        <textarea
+          ref="flowBox" v-model="flowLog" readonly class="log-box" aria-label="Flow log" placeholder="No flow log."
+        ></textarea>
       </div>
     </div>
 
@@ -140,7 +149,10 @@
         <el-tag v-if="stepLogTimer" type="warning" effect="plain" size="small" style="margin-left: 8px">● live</el-tag>
       </template>
       <div v-loading="stepLogLoading" class="detail-card">
-        <textarea ref="stepBox" :value="stepLogDisplay" readonly class="log-box log-box--tall" placeholder="No stdout for this step."></textarea>
+        <textarea
+          ref="stepBox" :value="stepLogDisplay" readonly class="log-box log-box--tall" aria-label="Step stdout"
+          placeholder="No stdout for this step."
+        ></textarea>
       </div>
     </el-drawer>
   </div>
@@ -606,7 +618,7 @@ export default {
 }
 
 .job-head .job-node {
-  color: #909399;
+  color: #606266;
   font-size: 12px;
 }
 
@@ -643,6 +655,11 @@ export default {
   line-height: 1.5;
   resize: none;
   outline: none;
+}
+
+.log-box:focus-visible {
+  outline: 2px solid #409eff;
+  outline-offset: 1px;
 }
 
 .log-box--tall {

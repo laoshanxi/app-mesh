@@ -1,8 +1,8 @@
 <template>
   <el-breadcrumb class="app-breadcrumb" separator="/">
     <el-breadcrumb-item v-for="(item,index) in levelList" :key="item.path">
-      <span v-if="item.redirect==='noRedirect'||index==levelList.length-1" class="no-redirect">{{ item.meta.title }}</span>
-      <a v-else @click.prevent="handleLink(item)">{{ item.meta.title }}</a>
+      <span v-if="item.redirect==='noRedirect'||index==levelList.length-1" class="no-redirect" aria-current="page">{{ item.meta.title }}</span>
+      <a v-else :href="linkHref(item)" @click.prevent="handleLink(item)">{{ item.meta.title }}</a>
     </el-breadcrumb-item>
   </el-breadcrumb>
 </template>
@@ -49,13 +49,14 @@ export default {
       const toPath = compile(path)
       return toPath(params)
     },
+    targetRoute(item) {
+      return item.redirect || this.pathCompile(item.path)
+    },
+    linkHref(item) {
+      return this.$router.resolve(this.targetRoute(item)).href
+    },
     handleLink(item) {
-      const { redirect, path } = item
-      if (redirect) {
-        this.$router.push(redirect)
-        return
-      }
-      this.$router.push(this.pathCompile(path))
+      this.$router.push(this.targetRoute(item))
     }
   }
 }
@@ -69,7 +70,7 @@ export default {
   margin-left: 8px;
 
   .no-redirect {
-    color: #97a8be;
+    color: #606266;
     cursor: text;
   }
 }

@@ -1,6 +1,6 @@
 <template>
   <div class="app-container">
-    <div class="page-title">Host</div>
+    <h1 class="page-title">Host</h1>
     <el-tabs type="border-card">
       <el-tab-pane>
         <template #label>
@@ -24,7 +24,9 @@
 
         <el-row>
           <el-col :span="1" style="text-align: right; padding-top: 20px;">
-            <el-icon style="cursor: pointer;" :title="button" @click="expandJson()"><component :is="btnIcon" /></el-icon>
+            <button type="button" class="json-toggle" :aria-label="button" :title="button" @click="expandJson()">
+              <el-icon><component :is="btnIcon" /></el-icon>
+            </button>
           </el-col>
           <el-col :span="23">
             <el-row v-show="showExpand">
@@ -96,6 +98,18 @@ export default {
 <style scoped>
 .line {
   text-align: center;
+}
+
+.json-toggle {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  cursor: pointer;
 }
 
 /* Pixel-free fill: cascade flex from app-main; the tab card grows, content scrolls. */

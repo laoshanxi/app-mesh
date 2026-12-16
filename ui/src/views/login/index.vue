@@ -1,20 +1,21 @@
 <template>
   <div class="login-container">
     <el-form
-      ref="loginForm" :model="loginForm" :rules="loginRules" class="login-form" auto-complete="on"
-      label-position="left"
+      ref="loginForm" :model="loginForm" :rules="loginRules" class="login-form"
+      label-position="left" @submit.prevent="handleLogin()"
     >
       <div class="title-container">
-        <h3 class="title">{{ loginForm.appName }} Login</h3>
+        <h1 class="title">{{ loginForm.appName }} Login</h1>
       </div>
 
       <el-form-item v-if="passwordFlow" prop="UserName">
-        <span class="svg-container">
+        <label for="login-username" class="visually-hidden">User name or email</label>
+        <span class="svg-container" aria-hidden="true">
           <svg-icon icon-class="user" />
         </span>
         <el-input
-          ref="UserName" v-model="loginForm.UserName" placeholder="User name or email" name="UserName"
-          type="text" tabindex="1" auto-complete="on"
+          id="login-username" ref="UserName" v-model="loginForm.UserName" placeholder="User name or email"
+          name="username" type="text" autocomplete="username" spellcheck="false" required
         />
       </el-form-item>
 
@@ -31,21 +32,24 @@
       </el-alert>
 
       <el-form-item v-if="passwordFlow" prop="Password">
-        <span class="svg-container">
+        <label for="login-password" class="visually-hidden">Password</label>
+        <span class="svg-container" aria-hidden="true">
           <svg-icon icon-class="password" />
         </span>
         <el-input
-          :key="passwordType" ref="Password" v-model="loginForm.Password" :type="passwordType"
-          placeholder="Password" name="Password" tabindex="2" auto-complete="on" @keyup.enter="handleLogin()"
+          id="login-password" :key="passwordType" ref="Password" v-model="loginForm.Password"
+          :type="passwordType" placeholder="Password" name="password" autocomplete="current-password" required
         />
-        <span class="show-pwd" @click="showPwd">
+        <button
+          type="button" class="show-pwd"
+          :aria-label="passwordType === 'Password' ? 'Show password' : 'Hide password'" @click="showPwd"
+        >
           <svg-icon :icon-class="passwordType === 'Password' ? 'eye' : 'eye-open'" />
-        </span>
+        </button>
       </el-form-item>
 
       <el-button
-        v-if="passwordFlow" :loading="loading" type="primary" tabindex="3" class="login-btn"
-        @click.prevent="handleLogin()"
+        v-if="passwordFlow" native-type="submit" :loading="loading" type="primary" class="login-btn"
       >
         Sign in
       </el-button>
@@ -53,7 +57,7 @@
       <div v-if="passwordFlow" class="login-divider">or</div>
 
       <el-button
-        :loading="loading" :type="passwordFlow ? 'default' : 'primary'" tabindex="4"
+        native-type="button" :loading="loading" :type="passwordFlow ? 'default' : 'primary'"
         class="login-btn" :class="{ 'login-btn-ghost': passwordFlow }" @click.prevent="providerLogin()"
       >
         Sign in with SSO
@@ -146,6 +150,7 @@ export default {
 
     /** Password-grant login; forwarding is cleared so auth happens on the local node. */
     async handleLogin() {
+      if (this.loading) return;
       this.loading = true;
       const originalForwarding = this.$store.getters.forwarding;
       try {
@@ -245,6 +250,11 @@ $cursor: #fff;
     border-radius: 5px;
     color: #454545;
 
+    &:focus-within {
+      border-color: #79bbff;
+      box-shadow: 0 0 0 1px #79bbff;
+    }
+
     .el-form-item__content {
       display: flex;
       align-items: center;
@@ -286,7 +296,7 @@ $cursor: #fff;
 
 <style lang="scss" scoped>
 $bg: #2d3a4b;
-$dark_gray: #889aa4;
+$dark_gray: #b0bec5;
 $light_gray: #eee;
 
 .login-container {
@@ -378,10 +388,18 @@ $light_gray: #eee;
     position: absolute;
     right: 10px;
     top: 7px;
+    padding: 0;
+    border: 0;
+    background: transparent;
     font-size: 16px;
     color: $dark_gray;
     cursor: pointer;
     user-select: none;
+
+    &:focus-visible {
+      outline: 2px solid #fff;
+      outline-offset: 2px;
+    }
   }
 }
 </style>

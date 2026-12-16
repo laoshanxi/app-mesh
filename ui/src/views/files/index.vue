@@ -1,6 +1,6 @@
 <template>
   <div class="app-container">
-    <div class="page-title">File Management</div>
+    <h1 class="page-title">File Management</h1>
     <el-row>
       <el-col :span="24">
         <el-tabs type="border-card">

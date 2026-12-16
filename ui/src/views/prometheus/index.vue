@@ -1,6 +1,6 @@
 <template>
   <div v-loading="loading" class="app-container">
-    <div class="page-title">Prometheus</div>
+    <h1 class="page-title">Prometheus</h1>
     <el-alert
       v-if="error && !loading" type="error" :closable="false" show-icon class="metrics-error"
       title="Failed to load metrics"
@@ -19,7 +19,7 @@
                 <svg-icon icon-class="Prometheus" /> Prometheus
               </span>
             </template>
-            <pre class="log">{{ content }}</pre>
+            <pre class="log" role="region" aria-label="Prometheus metrics" tabindex="0">{{ content }}</pre>
           </el-tab-pane>
         </el-tabs>
       </el-col>

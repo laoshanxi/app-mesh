@@ -46,3 +46,20 @@
 .breadcrumb-leave-active {
   position: absolute;
 }
+
+@media (prefers-reduced-motion: reduce) {
+  .fade-transform-enter,
+  .fade-transform-leave-to,
+  .breadcrumb-enter,
+  .breadcrumb-leave-active {
+    transform: none;
+  }
+
+  .fade-transform-leave-active,
+  .fade-transform-enter-active,
+  .breadcrumb-enter-active,
+  .breadcrumb-leave-active,
+  .breadcrumb-move {
+    transition: none;
+  }
+}

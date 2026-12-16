@@ -1,13 +1,13 @@
 <template>
   <div class="app-container">
-    <div class="page-title">
+    <h1 class="page-title">
       Workflows
       <el-tooltip
         v-if="forwarding" content="Workflows are stored per node — this list shows the registry on the forwarded node. Turn off 'Forward to host' to switch." placement="right"
       >
         <el-tag size="small" type="warning" effect="plain" class="node-tag">node: {{ forwarding }}</el-tag>
       </el-tooltip>
-    </div>
+    </h1>
     <el-row>
       <el-button-group>
         <el-button type="primary" :icon="Plus" @click="btnClick('add')">
@@ -26,7 +26,11 @@
       >
         <el-table-column label="Name" width="240" show-overflow-tooltip>
           <template #default="scope">
-            <el-link underline="always" @click="openViewYaml(scope.row)">
+            <el-link
+              underline="always" role="button" tabindex="0"
+              @click="openViewYaml(scope.row)" @keydown.enter.prevent="openViewYaml(scope.row)"
+              @keyup.space.prevent="openViewYaml(scope.row)"
+            >
               {{ scope.row.name }}
             </el-link>
           </template>
@@ -48,7 +52,8 @@
           <template #default="scope">
             <el-link
               v-if="scope.row.last_run_at" underline="always" title="Monitor latest run"
-              @click="openMonitor(scope.row)"
+              role="button" tabindex="0" @click="openMonitor(scope.row)"
+              @keydown.enter.prevent="openMonitor(scope.row)" @keyup.space.prevent="openMonitor(scope.row)"
             >
               {{ formatToLocalIso(scope.row.last_run_at) }}
             </el-link>
@@ -80,7 +85,7 @@
     <!-- Add workflow (YAML editor) -->
     <el-drawer v-model="isShowAdd" size="50%">
       <template #header><span>Add Workflow</span></template>
-      <textarea v-model="addContent" class="yaml-box" placeholder="Paste workflow YAML here"></textarea>
+      <textarea v-model="addContent" class="yaml-box" aria-label="Workflow YAML" placeholder="Paste workflow YAML here"></textarea>
       <template #footer>
         <el-button @click="loadAgentExample">
           Load LLM Agent example
@@ -100,7 +105,7 @@
         <span><el-icon><Document /></el-icon>&nbsp;&nbsp;{{ yamlName }}</span>
       </template>
       <div v-loading="yamlLoading" class="yaml-wrap">
-        <textarea v-model="yamlContent" class="yaml-box" :readonly="yamlLoading"></textarea>
+        <textarea v-model="yamlContent" class="yaml-box" aria-label="Workflow YAML" :readonly="yamlLoading"></textarea>
       </div>
       <template #footer>
         <el-button @click="isShowYaml = false">
@@ -151,7 +156,10 @@
         <el-table v-loading="runsLoading" :data="runs" border style="width: 100%">
           <el-table-column label="Run ID" min-width="150">
             <template #default="scope">
-              <el-link underline="always" @click="openRunDetail(scope.row)">
+              <el-link
+                underline="always" role="button" tabindex="0" @click="openRunDetail(scope.row)"
+                @keydown.enter.prevent="openRunDetail(scope.row)" @keyup.space.prevent="openRunDetail(scope.row)"
+              >
                 {{ scope.row.run_id }}
               </el-link>
             </template>
@@ -324,7 +332,7 @@ export default {
           return Number.isFinite(n) && v ? n : (Date.parse(v) || 0);
         };
         const active = list.find(r => r.status === "running" || r.status === "pending");
-        const newest = list.slice().sort((a, b) => ts(b.started_at) - ts(a.started_at))[0];
+        const newest = list.toSorted((a, b) => ts(b.started_at) - ts(a.started_at))[0];
         const pick = active || newest;
         this.monitorRunId = pick ? pick.run_id : "";
         this.monitorLoading = false;
@@ -582,7 +590,7 @@ export default {
 }
 
 .input-desc {
-  color: #909399;
+  color: #606266;
   font-size: 12px;
   line-height: 1.4;
 }
@@ -619,5 +627,10 @@ export default {
 
 .yaml-box:focus {
   border-color: #409eff;
+}
+
+.yaml-box:focus-visible {
+  outline: 2px solid #409eff;
+  outline-offset: 1px;
 }
 </style>

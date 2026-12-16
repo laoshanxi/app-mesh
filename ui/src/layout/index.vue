@@ -1,5 +1,6 @@
 <template>
   <div :class="classObj" class="app-wrapper">
+    <a class="skip-link" href="#main-content">Skip to main content</a>
     <div v-if="device === 'mobile' && sidebar.opened" class="drawer-bg" @click="handleClickOutside" />
     <sidebar class="sidebar-container" />
     <div class="main-container">
@@ -83,6 +84,12 @@ export default {
   z-index: 9;
   width: calc(100% - #{$sideBarWidth});
   transition: width 0.28s;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .fixed-header {
+    transition: none;
+  }
 }
 
 .hideSidebar .fixed-header {

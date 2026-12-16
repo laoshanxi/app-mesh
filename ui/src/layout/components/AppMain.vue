@@ -1,7 +1,7 @@
 <template>
-  <section class="app-main">
+  <main id="main-content" tabindex="-1" class="app-main">
     <router-view :key="key" />
-  </section>
+  </main>
 </template>
 
 <script>

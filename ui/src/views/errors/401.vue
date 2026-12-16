@@ -1,7 +1,7 @@
 <template>
   <div class="error-page">
     <div class="error-code">401</div>
-    <div class="error-title">Access denied</div>
+    <h1 class="error-title">Access denied</h1>
     <div class="error-desc">
       You don't have permission to view this page. Contact your administrator if
       you believe this is a mistake.
@@ -68,7 +68,7 @@ export default {
   max-width: 420px;
   margin: 8px 0 24px;
   font-size: 14px;
-  color: #909399;
+  color: #606266;
 }
 
 .error-actions {

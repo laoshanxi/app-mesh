@@ -1,6 +1,6 @@
 <template>
   <div class="log-wrap">
-    <pre class="log">{{ loginfo ? loginfo : 'No log' }}</pre>
+    <pre class="log" role="region" aria-label="Application log" tabindex="0">{{ loginfo ? loginfo : 'No log' }}</pre>
     <el-pagination
       v-if="app" v-model:current-page="curPage" v-model:page-size="pageSize" background class="log-pager"
       layout="prev, pager, next" :total="app.stdout_file_count || 0" @update:current-page="getAppLogByName"

@@ -1,7 +1,7 @@
 <template>
   <div class="error-page">
     <div class="error-code">404</div>
-    <div class="error-title">Page not found</div>
+    <h1 class="error-title">Page not found</h1>
     <div class="error-desc">
       The page you are looking for doesn't exist or has been moved.
     </div>
@@ -42,6 +42,6 @@ export default {
 .error-desc {
   margin: 8px 0 24px;
   font-size: 14px;
-  color: #909399;
+  color: #606266;
 }
 </style>

@@ -1,15 +1,21 @@
 <template>
   <div class="app-container">
-    <div class="page-title">Run App</div>
+    <h1 class="page-title">Run App</h1>
     <el-card class="console-card">
       <template #header>
         <div class="toolbar">
-          <el-select v-model="selectedApp" filterable placeholder="Select app" :loading="appsLoading" class="app-select">
+          <el-select
+            v-model="selectedApp" filterable placeholder="Select app" :loading="appsLoading"
+            class="app-select" aria-label="Select app"
+          >
             <el-option v-for="a in apps" :key="a.name" :label="a.name" :value="a.name" />
           </el-select>
           <el-switch v-model="isSync" active-text="Sync" inactive-text="Async" />
-          <span class="t-label">Timeout</span>
-          <el-input-number v-model="timeout" :min="5" :max="300" :step="5" controls-position="right" class="t-num" />
+          <span class="t-label" aria-hidden="true">Timeout</span>
+          <el-input-number
+            v-model="timeout" :min="5" :max="300" :step="5" controls-position="right" class="t-num"
+            aria-label="Timeout"
+          />
           <span class="spacer" />
           <el-button v-if="$hasPermission(['app-run-sync', 'app-run-async'])" type="primary" :loading="running" :disabled="!selectedApp" @click="run">Run</el-button>
           <el-button :disabled="!output" @click="output = ''">Clear</el-button>
@@ -93,7 +99,7 @@ export default {
 }
 
 .t-label {
-  color: #909399;
+  color: #606266;
 }
 
 .spacer {

@@ -1,6 +1,6 @@
 <template>
   <div class="app-container">
-    <div class="page-title">Principals</div>
+    <h1 class="page-title">Principals</h1>
     <el-row>
       <el-button-group>
         <el-button v-if="$hasPermission('principal-set')" type="primary" :icon="Plus" @click="btnClick('new')">New</el-button>

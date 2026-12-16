@@ -73,7 +73,7 @@
       >
         <el-table-column label="Device" prop="device">
           <template #default="scope">
-            <el-icon v-if="formatPercent(scope.row.usage)" style="color: firebrick; font-size: 16px; vertical-align: middle"><WarningFilled /></el-icon>
+            <el-icon v-if="formatPercent(scope.row.usage)" role="img" aria-label="High usage" style="color: firebrick; font-size: 16px; vertical-align: middle"><WarningFilled /></el-icon>
             {{ formatEmpty(scope.row.device) }}
           </template>
         </el-table-column>
@@ -200,7 +200,7 @@ export default {
 .k {
   flex: 0 0 auto;
   width: 150px;
-  color: #909399;
+  color: #606266;
   white-space: nowrap;
 }
 
@@ -227,7 +227,7 @@ export default {
   flex: 0 0 auto;
   width: 60px;
   font-size: 13px;
-  color: #909399;
+  color: #606266;
 }
 
 .meter-bar {
@@ -237,6 +237,6 @@ export default {
 .meter-note {
   flex: 1 1 auto;
   font-size: 12px;
-  color: #909399;
+  color: #606266;
 }
 </style>

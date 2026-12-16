@@ -288,6 +288,14 @@
   }
 }
 
+@media (prefers-reduced-motion: reduce) {
+  #app .main-container,
+  #app .sidebar-container,
+  #app .mobile .sidebar-container {
+    transition: none;
+  }
+}
+
 // when menu collapsed
 .el-menu--vertical {
   &>.el-menu {
@@ -306,20 +314,28 @@
 
   // the scroll bar appears when the subMenu is too long
   >.el-menu--popup {
+    --scrollbar-thumb: #6b7c93;
+    --scrollbar-track: #d3dce6;
     max-height: 100vh;
     overflow-y: auto;
+    scrollbar-color: var(--scrollbar-thumb) var(--scrollbar-track);
+    scrollbar-width: thin;
 
-    &::-webkit-scrollbar-track-piece {
-      background: #d3dce6;
-    }
+    @supports not (scrollbar-color: auto) {
+      scrollbar-width: auto;
 
-    &::-webkit-scrollbar {
-      width: 6px;
-    }
+      &::-webkit-scrollbar-track-piece {
+        background: var(--scrollbar-track);
+      }
 
-    &::-webkit-scrollbar-thumb {
-      background: #99a9bf;
-      border-radius: 20px;
+      &::-webkit-scrollbar {
+        width: 6px;
+      }
+
+      &::-webkit-scrollbar-thumb {
+        background: var(--scrollbar-thumb);
+        border-radius: 20px;
+      }
     }
   }
 }

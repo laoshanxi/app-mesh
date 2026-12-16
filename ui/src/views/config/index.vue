@@ -1,6 +1,6 @@
 <template>
   <div v-loading="loading" class="app-container">
-    <div class="page-title">Configuration</div>
+    <h1 class="page-title">Configuration</h1>
     <el-row>
       <el-col :span="24">
         <el-tabs ref="tabs" v-model="activeTab" type="border-card">
@@ -259,7 +259,7 @@
                   <template #default="scope">
                     <el-input
                       v-if="scope.row.isEdit" v-model="scope.row.key" size="small"
-                      placeholder="Please enter key"
+                      :aria-label="'Label key ' + (scope.$index + 1)" placeholder="Please enter key"
                     ></el-input>
                     <span v-else>{{ scope.row.key }}</span>
                   </template>
@@ -269,7 +269,7 @@
                   <template #default="scope">
                     <el-input
                       v-if="scope.row.isEdit" v-model="scope.row.value" size="small"
-                      placeholder="Please enter value"
+                      :aria-label="'Label value ' + (scope.$index + 1)" placeholder="Please enter value"
                     ></el-input>
                     <span v-else>{{ scope.row.value }}</span>
                   </template>

@@ -1,6 +1,6 @@
 <template>
   <div class="app-container dexuser-container">
-    <div class="page-title">Users</div>
+    <h1 class="page-title">Users</h1>
     <el-alert
       v-if="available === false" type="warning" :closable="false" show-icon
       title="The bundled user administration UI (dexuser) is not reachable"

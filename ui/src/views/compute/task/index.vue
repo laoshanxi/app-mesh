@@ -1,15 +1,21 @@
 <template>
   <div class="app-container">
-    <div class="page-title">Run Task</div>
+    <h1 class="page-title">Run Task</h1>
     <el-card class="console-card">
       <template #header>
         <div class="toolbar">
-          <el-select v-model="selectedApp" filterable placeholder="Task-capable app" :loading="appsLoading" class="app-select">
+          <el-select
+            v-model="selectedApp" filterable placeholder="Task-capable app" :loading="appsLoading"
+            class="app-select" aria-label="Task-capable app"
+          >
             <el-option v-for="a in apps" :key="a.name" :label="a.name" :value="a.name" />
           </el-select>
           <el-tag v-if="taskStatus" :type="taskStatus === 'idle' ? 'success' : 'warning'">{{ taskStatus }}</el-tag>
-          <span class="t-label">Timeout</span>
-          <el-input-number v-model="timeout" :min="1" :max="3600" :step="10" controls-position="right" class="t-num" />
+          <span class="t-label" aria-hidden="true">Timeout</span>
+          <el-input-number
+            v-model="timeout" :min="1" :max="3600" :step="10" controls-position="right" class="t-num"
+            aria-label="Timeout"
+          />
           <span class="spacer" />
           <el-button v-if="$hasPermission('app-run-task')" type="primary" :loading="sending" :disabled="!selectedApp" @click="send">Send Task</el-button>
           <el-button v-if="$hasPermission('app-run-task')" :disabled="!selectedApp" @click="cancel">Cancel</el-button>
@@ -18,11 +24,12 @@
       <div class="console-body">
         <div class="pane">
           <div class="pane-title">Payload</div>
-          <textarea v-model="payload" class="dark-area" placeholder="e.g. print(1+2)"></textarea>
+          <textarea v-model="payload" class="dark-area" aria-label="Task payload" placeholder="e.g. print(1+2)"></textarea>
           <div v-if="history.length" class="history">
             <el-tag
-              v-for="(h, i) in history" :key="i" size="small" style="margin: 0 6px 6px 0; cursor: pointer"
-              @click="payload = h"
+              v-for="(h, i) in history" :key="i" size="small" role="button" tabindex="0"
+              style="margin: 0 6px 6px 0; cursor: pointer"
+              @click="payload = h" @keydown.enter.prevent="payload = h" @keyup.space.prevent="payload = h"
             >
               {{ h }}
             </el-tag>
@@ -124,7 +131,7 @@ export default {
 }
 
 .t-label {
-  color: #909399;
+  color: #606266;
 }
 
 .spacer {
@@ -152,7 +159,7 @@ export default {
 }
 
 .pane-title {
-  color: #909399;
+  color: #606266;
   margin-bottom: 6px;
 }
 
@@ -174,6 +181,11 @@ export default {
   white-space: pre-wrap;
   word-break: break-word;
   overflow: auto;
+}
+
+.dark-area:focus-visible {
+  outline: 2px solid #409eff;
+  outline-offset: 1px;
 }
 
 .history {

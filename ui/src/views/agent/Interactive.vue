@@ -5,7 +5,7 @@
       <div class="sessions-head">
         <el-select
           v-model="template" filterable size="small" placeholder="Agent" :loading="agentsLoading"
-          class="tpl-select"
+          class="tpl-select" aria-label="Agent"
         >
           <el-option v-for="a in agents" :key="a.name" :label="a.name" :value="a.name" />
         </el-select>
@@ -21,15 +21,21 @@
         <div
           v-for="s in sessions" :key="s.sid" class="session-item"
           :class="{ active: s.sid === activeSid, ended: s.ended }"
-          @click="activeSid = s.sid"
         >
-          <div class="s-title">
-            <el-tag size="small" :type="s.ended ? 'info' : 'success'">
-              {{ s.ended ? "ended" : "active" }}
-            </el-tag>
-            <span class="s-name">{{ s.template }}</span>
-          </div>
-          <el-icon class="s-close" title="End chat" @click.stop="closeSession(s)"><Close /></el-icon>
+          <button
+            type="button" class="session-select" :aria-pressed="String(s.sid === activeSid)"
+            @click="activeSid = s.sid"
+          >
+            <span class="s-title">
+              <el-tag size="small" :type="s.ended ? 'info' : 'success'">
+                {{ s.ended ? "ended" : "active" }}
+              </el-tag>
+              <span class="s-name">{{ s.template }}</span>
+            </span>
+          </button>
+          <button type="button" class="s-close" title="End chat" aria-label="End chat" @click.stop="closeSession(s)">
+            <el-icon><Close /></el-icon>
+          </button>
         </div>
       </div>
     </div>
@@ -42,7 +48,7 @@
           <el-tag v-if="active.ended" size="small" type="info">ended</el-tag>
           <span class="spacer" />
         </div>
-        <div ref="scroller" class="messages">
+        <div ref="scroller" class="messages" role="log" aria-live="polite" aria-label="Conversation">
           <div v-for="(m, i) in active.messages" :key="i" class="msg" :class="m.role">
             <div class="bubble">
               <pre>{{ m.content }}<span v-if="m.streaming" class="caret">▋</span></pre>
@@ -69,7 +75,7 @@
 
     <!-- Credential prompt: secrets aren't cloned — each session re-enters its provider credential -->
     <el-dialog v-model="keyVisible" :title="`Enter your ${credLabel}`" width="460px" align-center>
-      <p style="color: #909399; margin-top: 0">
+      <p style="color: #606266; margin-top: 0">
         Live chats run in a dedicated per-session worker that never inherits the
         agent's stored secret, so re-enter your {{ credLabel }} for this conversation.
         It's stored encrypted and used only here (Quick answer uses the stored one).
@@ -79,7 +85,7 @@
       </p>
       <el-input
         v-model="pendingKey" type="password" show-password autocomplete="new-password"
-        :placeholder="credLabel"
+        :aria-label="credLabel" :placeholder="credLabel"
       />
       <template #footer>
         <el-button @click="keyVisible = false">Cancel</el-button>
@@ -285,7 +291,7 @@ export default {
 }
 
 .empty-side {
-  color: #c0c4cc;
+  color: #606266;
   font-size: 13px;
   text-align: center;
   margin-top: 20px;
@@ -294,9 +300,28 @@ export default {
 .session-item {
   display: flex;
   align-items: center;
-  padding: 8px 10px;
-  cursor: pointer;
+  padding: 4px 6px 4px 10px;
   border-bottom: 1px solid #f0f0f0;
+}
+
+.session-select {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  padding: 4px 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.session-select:focus-visible,
+.s-close:focus-visible {
+  outline: 2px solid #409eff;
+  outline-offset: 2px;
 }
 
 .session-item.active {
@@ -323,7 +348,16 @@ export default {
 }
 
 .s-close {
-  color: #c0c4cc;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: #606266;
+  cursor: pointer;
 }
 
 .s-close:hover {
@@ -363,7 +397,7 @@ export default {
 }
 
 .empty {
-  color: #909399;
+  color: #606266;
   text-align: center;
   margin-top: 60px;
 }
@@ -405,7 +439,9 @@ export default {
 }
 
 .caret {
-  animation: blink 1s steps(2, start) infinite;
+  @media (prefers-reduced-motion: no-preference) {
+    animation: blink 1s steps(2, start) infinite;
+  }
 }
 
 @keyframes blink {
@@ -440,5 +476,10 @@ export default {
 
 .input-area:focus {
   border-color: #409eff;
+}
+
+.input-area:focus-visible {
+  outline: 2px solid #409eff;
+  outline-offset: 1px;
 }
 </style>

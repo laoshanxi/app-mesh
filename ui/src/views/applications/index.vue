@@ -1,6 +1,6 @@
 <template>
   <div class="app-container">
-    <div class="page-title">Applications</div>
+    <h1 class="page-title">Applications</h1>
     <el-row>
       <el-button-group>
         <el-button v-if="$hasPermission('app-reg')" type="primary" :icon="Plus" @click="btnClick('register')">
@@ -37,25 +37,30 @@
         <el-table-column label="Name" min-width="230" :show-overflow-tooltip="false">
           <template #default="scope">
             <el-icon
-              v-if="scope.row.health === 0"
+              v-if="scope.row.health === 0" role="img" aria-label="Healthy"
               style="color: #85ce61; font-size: 18px; vertical-align: middle"
             >
               <SuccessFilled />
             </el-icon>
             <el-icon
               v-else-if="isIdleStandby(scope.row)"
-              title="standby (last run exited 0)"
+              title="standby (last run exited 0)" role="img" aria-label="Standby"
               style="color: #909399; font-size: 18px; vertical-align: middle"
             >
               <Clock />
             </el-icon>
-            <el-icon v-else style="color: #f56c6c; font-size: 18px; vertical-align: middle"><WarningFilled /></el-icon>
+            <el-icon
+              v-else role="img" aria-label="Unhealthy"
+              style="color: #f56c6c; font-size: 18px; vertical-align: middle"
+            >
+              <WarningFilled />
+            </el-icon>
 
             <el-link
               underline="always"
-              :title="scope.row.desc"
+              :title="scope.row.desc" role="button" tabindex="0"
               style="display: inline; white-space: normal; word-break: break-all; vertical-align: middle"
-              @click="showDetail()"
+              @click="showDetail()" @keydown.enter.prevent="showDetail()" @keyup.space.prevent="showDetail()"
             >
               {{ scope.row.name }}
             </el-link>
@@ -72,7 +77,7 @@
         <el-table-column class-name="status-col" label="Enabled" min-width="90">
           <template #default="scope">
             <el-icon
-              v-if="scope.row.enabled"
+              v-if="scope.row.enabled" role="img" aria-label="Enabled"
               style="color: #85ce61; font-size: 18px; vertical-align: middle"
             >
               <SuccessFilled />
@@ -130,7 +135,10 @@
           <template #default="scope">
             <span v-if="scope.row.last_start_time">
               <template v-if="$hasPermission('app-output-view')">
-                <el-link underline="always" title="Show log" @click="showLog(scope.row)">
+                <el-link
+                  underline="always" title="Show log" role="button" tabindex="0" @click="showLog(scope.row)"
+                  @keydown.enter.prevent="showLog(scope.row)" @keyup.space.prevent="showLog(scope.row)"
+                >
                   <el-icon><Document /></el-icon>
                   <el-icon style="margin-right: 5px"><Clock /></el-icon>
                   {{ formatDate(scope.row.last_start_time) }}

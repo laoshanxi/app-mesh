@@ -95,7 +95,7 @@
             <el-select v-model="rule.action" style="width:140px">
               <el-option v-for="item in Behaviors" :key="item.value" :label="item.label" :value="item.value"></el-option>
             </el-select>
-            <el-button :icon="Delete" @click.prevent="removeExitCodeAction(rule)"></el-button>
+            <el-button :icon="Delete" aria-label="Remove exit code action" @click.prevent="removeExitCodeAction(rule)"></el-button>
           </div>
           <el-button size="small" @click="addExitCodeAction()">Add exit code action</el-button>
           <span class="hint">per exit code; a signal-terminated run reports the signal number</span>
@@ -150,7 +150,10 @@
           :label="'Docker port ' + index"
         >
           <el-input v-model="registerForm.docker_ports[index]" placeholder="[hostIp:]hostPort:containerPort[/protocol]"></el-input>
-          <el-button :icon="Delete" @click.prevent="removeDockerPort(index)"></el-button>
+          <el-button
+            :icon="Delete" :aria-label="'Remove Docker port ' + index"
+            @click.prevent="removeDockerPort(index)"
+          ></el-button>
         </el-form-item>
         <el-form-item label="Docker ports">
           <el-button @click="addDockerPort()">Add port</el-button>
@@ -160,7 +163,10 @@
           :label="'Docker volume ' + index"
         >
           <el-input v-model="registerForm.docker_volumes[index]" placeholder="/host:/container[:ro]"></el-input>
-          <el-button :icon="Delete" @click.prevent="removeDockerVolume(index)"></el-button>
+          <el-button
+            :icon="Delete" :aria-label="'Remove Docker volume ' + index"
+            @click.prevent="removeDockerVolume(index)"
+          ></el-button>
         </el-form-item>
         <el-form-item label="Docker volumes">
           <el-button @click="addDockerVolume()">Add volume</el-button>
@@ -179,17 +185,32 @@
             trigger: 'blur'
           }"
         >
-          <el-input ref="envs" v-model="env.name" style="width:200px"></el-input>=
-          <el-input v-model="env.value" style="width:200px"></el-input>
-          <el-button :icon="Delete" @click.prevent="removeEnvReg(env)"></el-button>
+          <el-input
+            ref="envs" v-model="env.name" :aria-label="'Environment variable name ' + index" style="width:200px"
+          ></el-input>=
+          <el-input
+            v-model="env.value" :aria-label="'Environment variable value ' + index" style="width:200px"
+          ></el-input>
+          <el-button
+            :icon="Delete" :aria-label="'Remove environment variable ' + index" @click.prevent="removeEnvReg(env)"
+          ></el-button>
         </el-form-item>
 
         <el-form-item
           v-for="(env, index) in registerForm.secretEnvs" :key="env.key" :label="'Secret env ' + index"
         >
-          <el-input ref="secretEnvs" v-model="env.name" style="width:200px"></el-input>=
-          <el-input v-model="env.value" type="password" show-password style="width:200px"></el-input>
-          <el-button :icon="Delete" @click.prevent="removeSecretEnvReg(env)"></el-button>
+          <el-input
+            ref="secretEnvs" v-model="env.name" :aria-label="'Secret environment variable name ' + index"
+            style="width:200px"
+          ></el-input>=
+          <el-input
+            v-model="env.value" type="password" show-password
+            :aria-label="'Secret environment variable value ' + index" style="width:200px"
+          ></el-input>
+          <el-button
+            :icon="Delete" :aria-label="'Remove secret environment variable ' + index"
+            @click.prevent="removeSecretEnvReg(env)"
+          ></el-button>
         </el-form-item>
         <el-alert
           v-if="registerForm.secretEnvs.length" class="secret-note" type="info" :closable="false"
@@ -588,7 +609,7 @@ export default {
 
 .hint {
   margin-left: 10px;
-  color: #909399;
+  color: #606266;
   font-size: 12px;
 }
 

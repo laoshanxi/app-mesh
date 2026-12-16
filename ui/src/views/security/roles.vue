@@ -1,6 +1,6 @@
 <template>
   <div class="app-container">
-    <div class="page-title">Roles</div>
+    <h1 class="page-title">Roles</h1>
     <el-row>
       <el-button-group>
         <el-button v-if="$hasPermission('role-set')" type="primary" :icon="Plus" @click="btnClick('new')">New</el-button>

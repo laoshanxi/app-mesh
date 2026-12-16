@@ -1,5 +1,5 @@
 <template>
-  <div :class="{ 'has-logo': showLogo }">
+  <nav :class="{ 'has-logo': showLogo }" aria-label="Main navigation">
     <logo v-if="showLogo" :collapse="isCollapse" />
     <el-scrollbar wrap-class="scrollbar-wrapper">
       <el-menu
@@ -13,7 +13,7 @@
         />
       </el-menu>
     </el-scrollbar>
-  </div>
+  </nav>
 </template>
 
 <script>

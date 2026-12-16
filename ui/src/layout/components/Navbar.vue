@@ -1,12 +1,12 @@
 <template>
-  <div class="navbar">
+  <header class="navbar">
     <hamburger :is-active="sidebar.opened" class="hamburger-container" @toggle-click="toggleSideBar" />
 
     <breadcrumb class="breadcrumb-container" />
 
     <div class="right-menu">
       <el-button
-        :icon="Refresh" text :loading="loading" title="Refresh"
+        :icon="Refresh" text :loading="loading" title="Refresh" aria-label="Refresh"
         @click="refresh()"
       />
 
@@ -50,16 +50,14 @@
                 <el-icon><Lock /></el-icon>Security
               </el-dropdown-item>
             </router-link>
-            <el-dropdown-item divided>
-              <span style="display:block;" @click="logout">
-                <el-icon><SwitchButton /></el-icon>Log Out
-              </span>
+            <el-dropdown-item divided @click="logout">
+              <el-icon><SwitchButton /></el-icon>Log Out
             </el-dropdown-item>
           </el-dropdown-menu>
         </template>
       </el-dropdown>
     </div>
-  </div>
+  </header>
 </template>
 
 <script>
@@ -360,10 +358,6 @@ export default {
     height: 50px;
     display: flex;
     align-items: center;
-
-    &:focus {
-      outline: none;
-    }
 
     .right-menu-item {
       display: inline-block;

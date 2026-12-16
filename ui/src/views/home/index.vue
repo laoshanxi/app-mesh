@@ -1,8 +1,8 @@
 <template>
   <div class="home-container">
-    <div class="page-title">Home</div>
+    <h1 class="page-title">Home</h1>
     <div class="welcome-section">
-      <img src="@/icons/svg/logo.svg" class="home-logo" />
+      <img src="@/icons/svg/logo.svg" class="home-logo" alt="" width="80" height="80" />
       <p class="home-subtitle">Cloud-native application management platform</p>
     </div>
 
@@ -131,7 +131,7 @@ export default {
 
 .home-subtitle {
   font-size: 13px;
-  color: #909399;
+  color: #606266;
   margin: 0;
 }
 
@@ -163,7 +163,7 @@ export default {
 .footer-info {
   text-align: center;
   margin-top: 30px;
-  color: #909399;
+  color: #606266;
   font-size: 14px;
 }
 </style>

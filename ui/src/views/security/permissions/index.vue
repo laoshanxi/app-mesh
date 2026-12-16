@@ -3,7 +3,7 @@
     <el-card shadow="never" class="register-card">
       <el-form ref="permissionFormDom" :model="permissionForm" :rules="permissionRules" label-width="160px">
         <el-form-item label="Role">
-          <label v-if="propForm.name != null && propForm.name.length > 0">{{ propForm.name }}</label>
+          <span v-if="propForm.name != null && propForm.name.length > 0">{{ propForm.name }}</span>
           <el-input v-if="propForm.name == null || propForm.name.length === 0" v-model="permissionForm.name"></el-input>
         </el-form-item>
         <el-form-item label="Permissions" prop="permissions">

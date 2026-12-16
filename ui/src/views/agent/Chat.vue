@@ -1,6 +1,6 @@
 <template>
   <div class="agent-chat">
-    <div class="page-title">Chat</div>
+    <h1 class="page-title">Chat</h1>
     <div class="mode-bar">
       <el-radio-group v-model="mode" size="small">
         <el-radio-button value="batch">Quick answer</el-radio-button>
@@ -15,7 +15,7 @@
         <div class="toolbar">
           <el-select
             v-model="selectedAgent" filterable placeholder="Select agent" :loading="agentsLoading"
-            class="agent-select" @change="onAgentChange"
+            class="agent-select" aria-label="Select agent" @change="onAgentChange"
           >
             <el-option v-for="a in agents" :key="a.name" :label="a.name" :value="a.name" />
           </el-select>
@@ -25,7 +25,7 @@
       </template>
 
       <div class="chat-body">
-        <div ref="scroller" class="messages">
+        <div ref="scroller" class="messages" role="log" aria-live="polite" aria-label="Conversation">
           <div v-if="!messages.length" class="empty">
             <template v-if="!agentsLoading && !agents.length">
               No agents available yet — ask an admin to set one up in <b>Agents</b>.
@@ -238,7 +238,7 @@ export default {
 }
 
 .empty {
-  color: #909399;
+  color: #606266;
   text-align: center;
   margin-top: 40px;
 }
@@ -282,7 +282,7 @@ export default {
 .bubble .meta {
   margin-top: 4px;
   font-size: 12px;
-  color: #7a808f;
+  color: #606266;
 }
 
 .composer {
@@ -311,5 +311,10 @@ export default {
 
 .input-area:focus {
   border-color: #409eff;
+}
+
+.input-area:focus-visible {
+  outline: 2px solid #409eff;
+  outline-offset: 1px;
 }
 </style>
