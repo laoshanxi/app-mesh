@@ -27,7 +27,6 @@ Welcome to App Mesh's documentation!
    engine/Files.md
    engine/Cluster.md
    engine/LLM.md
-   engine/RemoteSandbox.md
    engine/workflow/Workflow.md
    engine/workflow/WorkflowSchema.md
 

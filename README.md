@@ -29,7 +29,7 @@ Submit work to any node. Get the result back.
 - **Task message** — reuses a warm app that is already running, no startup cost
 - **Parallel and control** — fan out work across nodes; run sync or async, stream output, set timeouts
 - **Workflow** — chain many work items into a DAG pipeline and run it natively
-- **AI** — send task messages to a hosted LLM agent, or give coding agents a sandbox node to build and run
+- **AI** — send task messages to a hosted LLM agent
 
 Think serverless, on your own machines.
 
@@ -126,9 +126,8 @@ appm workflow runs pipeline               # view history
 Agents are just managed Apps: the same RBAC, scheduling, encrypted secrets, health checks, and cluster forwarding as any other process — no sidecar, no privileged pod. Host the bundled [llm-agent runtime](src/apps/llm-agent) (Claude via Anthropic API, Bedrock, or Vertex; DeepSeek, Qwen, GLM, MiniMax, or any OpenAI-compatible model behind a gateway), drive it interactively or from a workflow `message` step, and reach the whole platform from AI clients.
 
 - [AI and LLM scenarios](https://app-mesh.readthedocs.io/en/latest/engine/LLM.html) — interactive chat, scheduled agent jobs, multi-model pipelines
-- [Remote sandbox for AI coding assistants](https://app-mesh.readthedocs.io/en/latest/engine/RemoteSandbox.html) — an isolated build-and-run node instead of your local shell
 - [MCP server](src/integrations/mcp-server) — manage App Mesh from Claude Code, Codex, and other MCP clients (Streamable HTTP, OAuth 2.1)
-- [Remote-execution skill](.agents/skills/appmesh-remote) for coding agents, [MCP bridge](src/integrations/mcp-bridge), and [MQTT bridge](src/integrations/mqtt)
+- [MCP bridge](src/integrations/mcp-bridge) and [MQTT bridge](src/integrations/mqtt)
 
 ## 🧰 Interfaces & SDKs
 
