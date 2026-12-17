@@ -61,9 +61,20 @@ sha256sum -c --ignore-missing SHA256SUMS
 
 ## macOS installation
 
+Open the downloaded `appmesh_*_macos_*.pkg` in the Finder and follow the Installer wizard. Or run these commands in a terminal:
+
 ```shell
-sudo installer -pkg appmesh_3.0.1_clang_17_macos_15_arm64.pkg -target /
+cd ~/Downloads
+pkg="$(ls -t appmesh_*_macos_*.pkg | head -n 1)"
+xattr -d com.apple.quarantine "$pkg" 2>/dev/null || true
+sudo installer -pkg "$pkg" -target /
 sudo launchctl load -w /Library/LaunchDaemons/com.laoshanxi.appmesh.plist
+```
+
+Sign in as the administrator:
+
+```shell
+sudo /opt/appmesh/script/appmesh-auth.sh print-initial-password | appm logon -u admin@appmesh.local --password-stdin
 ```
 
 Next steps: `/opt/appmesh/NEXT_STEPS.txt`.

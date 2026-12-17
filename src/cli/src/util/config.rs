@@ -743,16 +743,16 @@ pub fn load_daemon_config(explicit_home: Option<&Path>) -> (Option<(String, u16)
             default_ca.exists().then_some(default_ca)
         }
     };
-    // Client cert/key are mTLS opt-in: an absent file means no client
-    // certificate, never a connection failure.
+    // Client cert/key are mTLS opt-in: a missing or unreadable file means no client
+    // certificate, never a connection failure (root-only daemon keys stay out of a user CLI).
     let client_cert = parsed
         .client_cert
         .map(|p| resolve_readable_path(&home, &work_dir, &p))
-        .filter(|p| p.exists());
+        .filter(|p| is_readable_file(p));
     let client_key = parsed
         .client_key
         .map(|p| resolve_readable_path(&home, &work_dir, &p))
-        .filter(|p| p.exists());
+        .filter(|p| is_readable_file(p));
     let tls = DaemonTlsConfig {
         ca_cert,
         client_cert,
@@ -867,6 +867,10 @@ fn resolve_readable_path(home: &Path, work_dir: &Path, path: &Path) -> PathBuf {
         return work_path;
     }
     home.join(path)
+}
+
+fn is_readable_file(path: &Path) -> bool {
+    std::fs::File::open(path).map(|file| file.metadata().map(|meta| meta.is_file()).unwrap_or(false)).unwrap_or(false)
 }
 
 fn set_mode(path: &Path, mode: u32) {
@@ -1468,6 +1472,46 @@ REST:
         assert_eq!(addr, None);
         assert_eq!(tls.ca_cert, Some(bare.path().join("ssl/ca.pem")));
         assert!(tls.plain);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn load_daemon_config_skips_unreadable_client_key() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let mut env = EnvGuard::lock();
+        env.remove(ENV_WORK_DIR);
+        env.remove(ENV_BASE_WORK_DIR);
+        env.remove(ENV_REST_SSL_ENABLED);
+
+        // A packaged daemon keeps client-key.pem root-only; a user CLI must not
+        // treat the unreadable file as a configured mTLS pair and fail to build.
+        let dir = tempfile::tempdir().expect("create install");
+        let home = dir.path();
+        std::fs::create_dir_all(home.join("config")).unwrap();
+        std::fs::create_dir_all(home.join("ssl")).unwrap();
+        std::fs::write(home.join("ssl/client.pem"), "client-cert").unwrap();
+        let key = home.join("ssl/client-key.pem");
+        std::fs::write(&key, "client-key").unwrap();
+        std::fs::set_permissions(&key, std::fs::Permissions::from_mode(0o000)).unwrap();
+        // Root ignores permission bits; containers run the suite as root.
+        if std::fs::File::open(&key).is_ok() {
+            return;
+        }
+        std::fs::write(
+            home.join("config/config.yaml"),
+            r#"REST:
+  SSL:
+    SSLEnabled: true
+    SSLClientCertificateFile: ssl/client.pem
+    SSLClientCertificateKeyFile: ssl/client-key.pem
+"#,
+        )
+        .unwrap();
+
+        let (_, tls) = load_daemon_config(Some(home));
+        assert_eq!(tls.client_cert, Some(home.join("ssl/client.pem")));
+        assert_eq!(tls.client_key, None);
     }
 
     #[test]

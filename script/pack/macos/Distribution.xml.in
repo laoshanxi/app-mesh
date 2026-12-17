@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<installer-gui-script minSpecVersion="2">
+    <title>App Mesh</title>
+    <organization>com.laoshanxi</organization>
+    <domains enable_anywhere="false" enable_currentUserHome="false" enable_localSystem="true"/>
+    <options customize="never" require-scripts="false"/>
+    <welcome file="welcome.html"/>
+    <readme file="readme.html"/>
+    <conclusion file="conclusion.html"/>
+    <choices-outline>
+        <line choice="default">
+            <line choice="com.laoshanxi.appmesh"/>
+        </line>
+    </choices-outline>
+    <choice id="default"/>
+    <choice id="com.laoshanxi.appmesh" visible="false">
+        <pkg-ref id="com.laoshanxi.appmesh"/>
+    </choice>
+    <pkg-ref id="com.laoshanxi.appmesh" version="@APP_VERSION@">appmesh-component.pkg</pkg-ref>
+</installer-gui-script>

@@ -135,12 +135,25 @@ elif [[ "$OSTYPE" == "darwin"* ]]; then
     codesign_macos_binaries "${PACKAGE_HOME}"
 
     info "Building PKG..."
+    pkg_work_dir="$(mktemp -d "${TMPDIR:-/tmp}/appmesh-pkg.XXXXXX")"
+    trap 'rm -rf "${pkg_work_dir}"' EXIT
+
     pkgbuild --root "${PACKAGE_HOME}" \
              --scripts "${CMAKE_BINARY_DIR}/pkg_scripts" \
              --identifier "com.laoshanxi.appmesh" \
              --version "${PROJECT_VERSION}" \
              --install-location "${INSTALL_LOCATION}" \
-             "${PACKAGE_FILE_NAME}"
+             "${pkg_work_dir}/appmesh-component.pkg"
+
+    # Render the distribution so the Installer wizard shows the welcome/readme/conclusion pages.
+    sed "s/@APP_VERSION@/${PROJECT_VERSION}/g" \
+        "${CMAKE_SOURCE_DIR}/script/pack/macos/Distribution.xml.in" \
+        >"${pkg_work_dir}/Distribution.xml"
+
+    productbuild --distribution "${pkg_work_dir}/Distribution.xml" \
+                 --resources "${CMAKE_SOURCE_DIR}/script/pack/macos" \
+                 --package-path "${pkg_work_dir}" \
+                 "${PACKAGE_FILE_NAME}"
 else
     die "Unsupported platform: $OSTYPE"
 fi
