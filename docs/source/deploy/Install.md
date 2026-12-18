@@ -124,8 +124,15 @@ service:
   with `launchctl load -w`.
 - Setup skips the root ownership changes and the `/usr/local/bin/appm`
   symlink. When the program directory is not writable, setup writes
-  `appmesh.default` and `NEXT_STEPS.txt` into `APPMESH_WORK_DIR` instead.
+  `appmesh.default` and `NEXT_STEPS.txt` into `APPMESH_WORK_DIR` instead. If
+  `APPMESH_WORK_DIR` is not set, setup uses
+  `${XDG_DATA_HOME:-$HOME/.local/share}/appmesh/work` and persists it in
+  `appmesh.default`.
 - Setup rejects an `APPMESH_WORK_DIR` of `/` or a system root directory.
+- To run a system installation as the installing user, pass
+  `APPMESH_DAEMON_EXEC_USER="$(id -un)"` and `APPMESH_DAEMON_EXEC_USER_GROUP="$(id -gn)"`
+  to the package command, or rerun `setup.sh` with these values after a macOS
+  package installation. See [OS execution user](../security/OSUser.md).
 
 ## Verify the installation
 

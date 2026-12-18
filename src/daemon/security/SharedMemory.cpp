@@ -19,6 +19,7 @@
 #include "../../common/Utility.h"
 #include "../../common/os/chown.h"
 #include "../../common/os/proc.h"
+#include "../../common/os/user.h"
 
 namespace bip = boost::interprocess;
 
@@ -220,6 +221,18 @@ bool SharedMemory::changeOwner(const std::string &user)
 	{
 		LOG_WAR << fname << "Shared memory is not created yet";
 		return false;
+	}
+	const auto ids = os::getUidByName(user);
+	if (!ids)
+	{
+		LOG_WAR << fname << "Failed to resolve user <" << user << "> for shared memory ownership";
+		return false;
+	}
+	// Same user: the child inherits the owner-only segment.
+	if (ids->first == static_cast<unsigned int>(os::getUid()))
+	{
+		LOG_DBG << fname << "Shared memory owner matches target user <" << user << ">";
+		return true;
 	}
 	if (!os::chown(m_shmPath, user))
 	{

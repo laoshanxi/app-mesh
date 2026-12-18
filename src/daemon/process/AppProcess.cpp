@@ -975,6 +975,12 @@ pid_t AppProcess::startImpl(std::string cmd, std::string user, std::string workD
 				Utility::stringFormat("exec_user <%s> resolved to root (uid=0), which is not permitted", user.c_str()));
 			return INVALID_PID;
 		}
+		// Same user: keep the daemon identity and skip setgid/setuid.
+		if (uid == static_cast<unsigned int>(os::getUid()))
+		{
+			uid = 0;
+			gid = 0;
+		}
 	}
 #endif
 

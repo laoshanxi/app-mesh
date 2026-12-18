@@ -2149,8 +2149,10 @@ const std::string Application::getExecUser() const
 #if defined(_WIN32)
 	return "";
 #else
-	std::string executeUser = m_executionUser;
-	if (executeUser.empty() && !Configuration::instance()->getDisableExecUser())
+	const bool switchingDisabled = Configuration::instance()->getDisableExecUser();
+	std::string executeUser = switchingDisabled ? std::string() : m_executionUser;
+	// System Apps keep the daemon identity unless they select a user.
+	if (executeUser.empty() && !switchingDisabled && m_kind != Kind::System)
 	{
 		executeUser = Configuration::instance()->getDefaultExecUser();
 	}

@@ -6,6 +6,7 @@
 #include "../../src/daemon/process/AppProcess.h"
 #include "../../src/daemon/process/ForkExec.h"
 #include "../../src/daemon/process/LandlockPolicy.h"
+#include "../../src/common/os/user.h"
 #include <catch.hpp>
 
 #include <chrono>
@@ -507,3 +508,49 @@ TEST_CASE("forkExec confines a sandboxed child to its workspace and share", "[pr
 	REQUIRE(std::string(result.stage) == "landlock");
 }
 #endif
+
+// Disabled switching ignores stored per-App users.
+TEST_CASE("Execution user switching keeps the daemon identity when disabled", "[process][user]")
+{
+	const auto &dir = g_workTree;
+	configure(dir.path, "off");
+	const auto currentUser = os::getUsernameByUid();
+	REQUIRE_FALSE(currentUser.empty());
+
+	auto runOutput = [&](const Json::Value &definition)
+	{
+		auto app = define(definition);
+		app->setUnPersistable();
+		REQUIRE_FALSE(app->runAsync(0).empty());
+		long position = 0;
+		auto output = std::get<0>(app->getOutput(position, 1 << 20, "", 0, 20));
+		app->destroy();
+		return output;
+	};
+
+	SECTION("DisableExecUser ignores explicit and default users")
+	{
+		Json::Value root;
+		root["BaseConfig"]["WorkingDirectory"] = dir.path;
+		root["BaseConfig"]["DisableExecUser"] = true;
+		root["BaseConfig"]["DefaultExecUser"] = "nobody";
+		Configuration::instance(Configuration::FromJson(root));
+		const auto output = runOutput(object({"command", "id -un"}, {"execution_user", "nobody"}));
+		REQUIRE(output.find(currentUser) != std::string::npos);
+	}
+
+	if (::geteuid() != 0)
+	{
+		SECTION("a non-root daemon ignores a stored explicit user")
+		{
+			Json::Value root;
+			root["BaseConfig"]["WorkingDirectory"] = dir.path;
+			root["BaseConfig"]["DisableExecUser"] = false;
+			root["BaseConfig"]["DefaultExecUser"] = "nobody";
+			Configuration::instance(Configuration::FromJson(root));
+			const auto output = runOutput(object({"command", "id -un"}, {"execution_user", "nobody"}));
+			REQUIRE(output.find(currentUser) != std::string::npos);
+		}
+	}
+	configure(dir.path, "off");
+}
