@@ -133,6 +133,7 @@ Commands:
   restart   Restart applications (disable then enable)
   run       Run a command or application
   task      Send a task payload to a running application and print its response
+  chat      Chat interactively with an llm-agent worker template
   exec      Execute a single remote command
   shell     Interactive remote shell
   get       Download a remote file
@@ -160,6 +161,22 @@ Options:
 ```
 
 Aliases are available for `ls` or `list`, `reg`, `remove` or `unreg`, `logout`, and `wf`. Within workflows, `ls` is an alias of `list` and `remove` is an alias of `rm`.
+
+## Chat
+
+Use `appm chat` to hold a multi-turn conversation with an llm-agent worker. The command
+starts one worker run instance from a worker template App for the session and closes it
+when you exit:
+
+```bash
+appm chat -a llm-agent-worker-template
+appm chat -a llm-agent-worker-template "Reply with exactly: OK"
+appm chat -a llm-agent-worker-template --max-hours 2 -e LLMAGENT_WORKSPACE_DIR=/srv/chat
+```
+
+The chat role needs `app-run-async`, `app-run-task`, and `app-view`. The session id and
+`LLMAGENT_SESSION_MAX_HOURS` are set by the command. The template, isolation rules, and
+lifecycle are described in [Multi-tenant LLM chat from the CLI](../success/llm_agent_chat_cli.md).
 
 ## Workflows
 

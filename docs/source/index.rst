@@ -107,3 +107,4 @@ Welcome to App Mesh's documentation!
    success/promote_native_app_to_microservice_app.md
    success/secure_REST_file_server.md
    success/python_parallel_run.md
+   success/llm_agent_chat_cli.md

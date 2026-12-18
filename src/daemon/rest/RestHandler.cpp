@@ -2068,6 +2068,8 @@ std::shared_ptr<Application> RestHandler::parseAndRegRunApp(const std::shared_pt
 			// require app read permission
 			checkAppAccessPermission(message, fromApp, false);
 			auto existApp = fromApp->AsJson(false);
+			// Client env keys win at spawn, including over inherited secret_env keys.
+			std::set<std::string> clientEnvKeys;
 			// CASE: copy existing application and run
 			if (HAS_JSON_FIELD(jsonApp, JSON_KEY_APP_command))
 			{
@@ -2086,7 +2088,19 @@ std::shared_ptr<Application> RestHandler::parseAndRegRunApp(const std::shared_pt
 			}
 			if (HAS_JSON_FIELD(jsonApp, JSON_KEY_APP_env))
 			{
-				existApp[JSON_KEY_APP_env] = jsonApp[JSON_KEY_APP_env];
+				// Overlay client env on the template env; client keys win.
+				Json::Value mergedEnv = Json::Value(Json::objectValue);
+				if (HAS_JSON_FIELD(existApp, JSON_KEY_APP_env))
+				{
+					mergedEnv = existApp[JSON_KEY_APP_env];
+				}
+				const auto &clientEnv = jsonApp[JSON_KEY_APP_env];
+				for (const auto &envName : clientEnv.getMemberNames())
+				{
+					mergedEnv[envName] = clientEnv[envName];
+					clientEnvKeys.insert(envName);
+				}
+				existApp[JSON_KEY_APP_env] = std::move(mergedEnv);
 			}
 			if (HAS_JSON_FIELD(jsonApp, JSON_KEY_APP_secret_env))
 			{
@@ -2100,6 +2114,8 @@ std::shared_ptr<Application> RestHandler::parseAndRegRunApp(const std::shared_pt
 				const auto &secretEnvs = existApp[JSON_KEY_APP_secret_env];
 				for (const auto &envName : secretEnvs.getMemberNames())
 				{
+					if (clientEnvKeys.count(envName) != 0)
+						continue;
 					const std::string context = fromApp->getName() + '\0' + envName;
 					decrypted[envName] = SecretProtector::instance().unprotect(secretEnvs[envName].asString(), context);
 				}
@@ -2148,6 +2164,8 @@ std::shared_ptr<Application> RestHandler::parseAndRegRunApp(const std::shared_pt
 
 	jsonApp[JSON_KEY_APP_enabled] = (static_cast<int>(STATUS::NOTAVAILABLE));
 	jsonApp[JSON_KEY_APP_owner_principal_id] = callerPrincipalId;
+	// Run instances are caller-owned and ephemeral; never inherit or accept share bits.
+	jsonApp[JSON_KEY_APP_permission] = 11;
 	jsonApp.removeMember(JSON_KEY_APP_execution_user);
 	const auto &executionUser = Security::instance()->principal(callerPrincipalId)->executionUser();
 	if (!executionUser.empty())

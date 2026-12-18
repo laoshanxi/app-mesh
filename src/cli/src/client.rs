@@ -401,7 +401,13 @@ fn build_wss(host: String, port: u16, tls: &config::DaemonTlsConfig) -> Result<A
     if tls.plain {
         let transport_host =
             if host.contains(':') && !host.starts_with('[') { format!("[{}]", host) } else { host };
-        return ClientBuilderWSS::new().address(&transport_host, port).plain_transport(true).build().context("Failed to build WSS client");
+        // The REST/SSE side channel shares the daemon's WSS listener port.
+        return ClientBuilderWSS::new()
+            .address(&transport_host, port)
+            .rest_port(port)
+            .plain_transport(true)
+            .build()
+            .context("Failed to build WSS client");
     }
     // Only skip verification when the daemon config explicitly disables it. With
     // no CA configured, leave ssl_ca_cert unset so the SDK's auto default applies
@@ -409,7 +415,9 @@ fn build_wss(host: String, port: u16, tls: &config::DaemonTlsConfig) -> Result<A
     let skip_verify = !tls.verify_server;
 
     let transport_host = if host.contains(':') && !host.starts_with('[') { format!("[{}]", host) } else { host };
-    let mut builder = ClientBuilderWSS::new().address(&transport_host, port).danger_accept_invalid_certs(skip_verify);
+    // The REST/SSE side channel shares the daemon's WSS listener port.
+    let mut builder =
+        ClientBuilderWSS::new().address(&transport_host, port).rest_port(port).danger_accept_invalid_certs(skip_verify);
 
     if let Some(ref ca) = tls.ca_cert {
         builder = builder.ssl_ca_cert(ca.to_string_lossy().to_string());

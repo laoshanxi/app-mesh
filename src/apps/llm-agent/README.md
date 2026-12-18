@@ -158,6 +158,7 @@ for chunk in client.run_task_stream("llm-agent", json.dumps({...})):
 | `LLMAGENT_SESSION_TTL_HOURS` | `168` | shared App: idle session-workdir reap (the runtime dirs `.claude` / `.llmagent` inside the workspace are never reaped) |
 | `LLMAGENT_SESSION_IDLE_MINUTES` | `30` | worker: idle reap |
 | `LLMAGENT_SESSION_MAX_HOURS` | `8` | worker: max lifetime |
+| `LLMAGENT_SESSION_ID` | — | worker: session id when `--session-id` is empty (`--session-id` wins; ignored in shared mode). Lets an on-demand run instance of a shared worker-template App set its session id, since it can override env but not `command` |
 | `LLMAGENT_LOG_FILE` | worker: `<workspace>/.llmagent/worker-<app>.log`, shared: stderr | where the agent's own logs go. A session worker must not log onto its STDOUT — that stream IS the answer a client subscribes to (the daemon binds an App's stderr and stdout to one merged stream, so a STDERR subscription is not an alternative) |
 | `ANTHROPIC_API_KEY` | — | Anthropic API key — set as a **secured** env var, never in the App definition. Other backends use different env (see [Models & providers](#models--providers)) |
 
@@ -193,8 +194,11 @@ docker build --target llm_agent -t laoshanxi/appmesh:llm .
 Published images use the same split: `laoshanxi/appmesh:latest` is the base runtime,
 and `laoshanxi/appmesh:llm` includes the llm-agent App and optional requirements.
 
-Provision a Scenario B worker (edit `name` / `working_dir` / `--session-id`; `permission: 11`
-scopes it to the owner):
+Provision a Scenario B worker (edit `name` / `working_dir` / `--session-id` — or drop
+`--session-id` and set `LLMAGENT_SESSION_ID` in env, e.g. for an on-demand run instance
+of a shared worker template). `permission: 11` scopes a single-owner worker to its owner;
+a worker template that other users must run from chat needs read share bits (for example
+`permission: 22`), while each run instance is always owner-private (`11`):
 
 ```bash
 appm add -D @config/llm-agent-worker.yaml -z ANTHROPIC_API_KEY=<key>
@@ -354,5 +358,5 @@ encrypted). It writes exactly the env / secured-env described here.
 llm_agent/   types · claude_sdk (the SDK engine) · session (workdir utils) · handler · __main__
 config/      llm-agent.yaml (A) · llm-agent-worker.yaml (B)
 examples/    user_scenarios.py
-tests/       test_handler · test_session   —  python3 -m unittest discover -s tests
+tests/       test_handler · test_session · test_main   —  python3 -m unittest discover -s tests
 ```

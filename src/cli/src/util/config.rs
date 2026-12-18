@@ -167,6 +167,10 @@ pub fn shell_history_path() -> PathBuf {
     config_dir().join(".appmesh.shell.history")
 }
 
+pub fn chat_history_path() -> PathBuf {
+    config_dir().join(".appmesh.chat.history")
+}
+
 fn session_file(session: &StoredSession) -> PathBuf {
     session_file_at(&session_dir(), session)
 }
