@@ -423,6 +423,12 @@ paths:
         X-Output-Position (where the rest starts), X-App-Name (the run) and
         X-Exit-Code (the process exit code); the run stays registered for
         10 minutes so the rest can be read from the output endpoint.
+        A run instance is an owner-private ephemeral OneShot application:
+        permission is always 11, and any permission in the request body is
+        ignored. When the request names an existing application, a
+        client-provided env merges over the template env; a client key
+        replaces the template env or inherited secret_env key with the same
+        name.
       parameters:
         - name: sync
           in: query
@@ -1490,7 +1496,9 @@ components:
     RunRequest:
       description: >-
         Application body of the run endpoint, plus the run-only timeout knob
-        that body accepts.
+        that body accepts. The run instance is owner-private (permission 11);
+        a provided env merges over the env of a named existing application
+        and replaces an inherited secret_env key with the same name.
       allOf:
         - $ref: "#/components/schemas/Application"
         - type: object

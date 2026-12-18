@@ -86,22 +86,27 @@ def remove(workspace: str, sid: str, history_root: str = "") -> None:
     effort: the CLI encodes the cwd path as its directory name)."""
     d = workdir(workspace, sid)
     if d:
+        # Resolve before deleting d: the canonical name must not depend on the
+        # workdir still existing.
+        names = {project_dir_name(d), project_dir_name(os.path.realpath(d))}
         shutil.rmtree(d, ignore_errors=True)
         if history_root:
-            _remove_history(history_root, d)
+            _remove_history(history_root, names)
 
 
-def _remove_history(history_root: str, cwd: str) -> None:
+def _remove_history(history_root: str, names) -> None:
     """The Claude Code CLI stores a session's transcript under
     <CLAUDE_CONFIG_DIR>/projects/<encoded-cwd>/ (see project_dir_name).
     Best effort: if the encoding ever differs, the transcript stays and the operator
-    clears projects/ manually."""
-    p = os.path.join(history_root, project_dir_name(cwd))
-    try:
-        if os.path.isdir(p):
-            shutil.rmtree(p, ignore_errors=True)
-    except OSError:
-        pass
+    clears projects/ manually. The CLI canonicalizes cwd (e.g. /tmp -> /private/tmp),
+    so both the literal and resolved encodings are checked."""
+    for name in names:
+        p = os.path.join(history_root, name)
+        try:
+            if os.path.isdir(p):
+                shutil.rmtree(p, ignore_errors=True)
+        except OSError:
+            pass
 
 
 def reap_workdirs(workspace: str, ttl_seconds: float) -> int:

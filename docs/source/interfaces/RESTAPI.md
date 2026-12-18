@@ -58,7 +58,7 @@ the override. See [Application sandbox](../engine/Sandbox.md).
 
 ### Application field notes
 
-- `permission` — share bits `<other><group>` (1 deny, 2 read, 3 write; `0` = everyone full access). When the field is omitted the application is registered **owner-only** (`11`); pass `0` explicitly to open it to every principal.
+- `permission` — share bits `<other><group>` (1 deny, 2 read, 3 write; `0` = everyone full access). When the field is omitted the application is registered **owner-only** (`11`); pass `0` explicitly to open it to every principal. On-demand run instances are always **owner-only** (`11`).
 - `stdout_backup_count` — output files kept per application across restarts (default `0`: each start replaces the previous run's output). An application that starts again after an exit — `restart`, `keepalive`, or a recurring schedule — keeps at least one earlier output. Ignored (with a warning) for Docker applications: their output is fetched from the container, not rotated files.
 - `daily_limitation.daily_start` / `daily_end` — seconds since UTC midnight (integers).
 - `sandbox_mode` / `sandbox_workdir` — read-only runtime fields of native applications: the file system sandbox of the current or next run (`off`, `write`, `strict`) and its private workspace. A definition that sets `working_dir` is rejected with `400` while the sandbox mode of its owner is not `off`.
@@ -131,7 +131,7 @@ through node forwarding (`X-Target-Host`). See
 for the event contract, the stdin pipe mode, and the SDK generator APIs.
 
 The built-in LLM agent is driven through these task routes: `POST .../task` with
-a `session_send` / `session_close` JSON payload, `POST .../task/stream` for its
+a `session_send` / `session_close` / `session_clear` JSON payload, `POST .../task/stream` for its
 live partials. The payload and the reply envelope are documented in the
 [llm-agent README](https://github.com/laoshanxi/app-mesh/blob/main/src/apps/llm-agent/README.md#wire-protocol-run_task-payload).
 

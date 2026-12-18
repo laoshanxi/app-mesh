@@ -87,6 +87,9 @@ pub enum Commands {
     /// Send a task payload to a running application and print its response
     Task(TaskArgs),
 
+    /// Chat interactively with an llm-agent worker template
+    Chat(ChatArgs),
+
     /// Execute a single remote command
     Exec(ExecArgs),
 
@@ -458,6 +461,29 @@ pub struct TaskArgs {
     /// Seconds to wait for the application's response
     #[arg(short = 't', long = "timeout", default_value_t = 300)]
     pub timeout: i32,
+}
+
+#[derive(Parser)]
+pub struct ChatArgs {
+    /// llm-agent worker template Application to start each session from
+    #[arg(short = 'a', long = "app", required = true)]
+    pub app: String,
+
+    /// Seconds to wait for each turn's response (1-259200)
+    #[arg(short = 't', long = "timeout", default_value_t = 300)]
+    pub timeout: i32,
+
+    /// Maximum lifetime of the session worker and run instance, in hours (1-71; a short cleanup grace is added)
+    #[arg(long = "max-hours", default_value_t = 8)]
+    pub max_hours: u32,
+
+    /// Extra environment variables for the session worker (repeatable: -e K=V)
+    #[arg(short = 'e', long = "env")]
+    pub env: Vec<String>,
+
+    /// Send one message and exit instead of starting an interactive session
+    #[arg(trailing_var_arg = true)]
+    pub message: Vec<String>,
 }
 
 #[derive(Parser)]

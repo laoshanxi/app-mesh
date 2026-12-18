@@ -25,7 +25,7 @@ fn test_help_lists_core_commands() {
     let s = String::from_utf8_lossy(&out.stdout);
     for cmd in [
         "logon", "logoff", "loginfo", "add", "rm", "view", "enable", "disable", "restart", "run", "exec", "shell", "get",
-        "put", "label", "log", "config", "resource", "metric", "workflow",
+        "put", "label", "log", "config", "resource", "metric", "workflow", "chat",
     ] {
         assert!(s.contains(cmd), "missing command: {}", cmd);
     }
@@ -266,6 +266,14 @@ fn test_help_shell_all_flags() {
 }
 
 #[test]
+fn test_help_chat_all_flags() {
+    let s = stdout_of(&["chat", "--help"]);
+    for f in ["--app", "--timeout", "--max-hours", "--env"] {
+        assert!(s.contains(f), "chat missing {}", f);
+    }
+}
+
+#[test]
 fn test_help_get_all_flags() {
     let s = stdout_of(&["get", "--help"]);
     for f in ["--remote", "--local", "--apply-permissions"] {
@@ -330,6 +338,36 @@ fn test_put_requires_local() {
 #[test]
 fn test_log_requires_level() {
     assert_err_contains(&["log"], "--level");
+}
+#[test]
+fn test_chat_requires_app() {
+    assert_err_contains(&["chat"], "--app");
+}
+
+#[test]
+fn test_chat_rejects_malformed_env_before_connecting() {
+    assert_err_contains(&["chat", "-a", "worker", "-e", "NO_EQUALS"], "Invalid environment variable format");
+}
+
+#[test]
+fn test_chat_rejects_session_id_override() {
+    assert_err_contains(&["chat", "-a", "worker", "-e", "LLMAGENT_SESSION_ID=other"], "LLMAGENT_SESSION_ID");
+}
+
+#[test]
+fn test_chat_rejects_max_hours_out_of_range() {
+    assert_err_contains(&["chat", "-a", "worker", "--max-hours", "0"], "--max-hours");
+    assert_err_contains(&["chat", "-a", "worker", "--max-hours", "72"], "--max-hours");
+}
+
+#[test]
+fn test_chat_rejects_max_hours_env_override() {
+    assert_err_contains(&["chat", "-a", "worker", "-e", "LLMAGENT_SESSION_MAX_HOURS=1"], "LLMAGENT_SESSION_MAX_HOURS");
+}
+
+#[test]
+fn test_chat_rejects_non_positive_timeout() {
+    assert_err_contains(&["chat", "-a", "worker", "-t", "0"], "--timeout");
 }
 #[test]
 fn test_exec_requires_command() {
@@ -432,7 +470,7 @@ fn test_rm_short_f_error_exits_nonzero() {
 fn test_help_always_exits_zero() {
     for cmd in [
         "logon", "logoff", "loginfo", "add", "rm", "view", "enable", "disable", "restart", "run", "exec", "shell", "get",
-        "put", "label", "log", "config", "resource", "metric", "workflow",
+        "put", "label", "log", "config", "resource", "metric", "workflow", "chat",
     ] {
         let out = appm().args([cmd, "--help"]).output().unwrap();
         assert!(out.status.success(), "{} --help should exit 0", cmd);

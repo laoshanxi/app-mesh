@@ -1,5 +1,6 @@
 """Session utils — a session is just a workdir under the workspace. No network."""
 import os
+import sys
 import tempfile
 import time
 import unittest
@@ -43,6 +44,22 @@ class SessionUtilsTest(unittest.TestCase):
         self.assertFalse(os.path.exists(os.path.join(hist, encoded)))
         # a missing/unknown encoding variant must not raise
         session.remove(self.ws, "s2", history_root=hist)
+
+    @unittest.skipIf(sys.platform == "win32", "symlink creation needs extra privileges on Windows")
+    def test_remove_drops_transcript_under_canonicalized_cwd(self):
+        # macOS /tmp is a symlink: the CLI encodes the resolved cwd (/private/tmp/...)
+        # in projects/, not the path the worker was configured with.
+        real = os.path.join(self.ws, "real")
+        link = os.path.join(self.ws, "link")
+        os.makedirs(real)
+        os.symlink(real, link)
+        cwd = session.workdir(link, "s3")
+        os.makedirs(cwd)
+        hist = os.path.join(self.ws, "projects")
+        canonical = session.project_dir_name(os.path.realpath(cwd))
+        os.makedirs(os.path.join(hist, canonical))
+        session.remove(link, "s3", history_root=hist)
+        self.assertFalse(os.path.exists(os.path.join(hist, canonical)))
 
     def test_remove_folds_underscore_like_the_cli(self):
         # a session id keeping "_" (allowed by _safe) must still have its transcript

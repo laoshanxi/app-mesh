@@ -1,5 +1,5 @@
-"""Task RPC handler: dispatches session_send / session_close, delegating each turn to
-the Claude Agent SDK. Two roles — the shared App (many sessions, one stable cwd each) and a
+"""Task RPC handler: dispatches session_send / session_close / session_clear and delegates
+each turn to the Claude Agent SDK. Two roles — the shared App (many sessions, one stable cwd each) and a
 per-session worker (one session, exits on close/reap); token streaming rides task-RPC partials
 (``run_task_stream``) in both roles.
 
@@ -70,6 +70,8 @@ class Handler:
             return self._send(req, partial)
         if action == "session_close":
             return self._close(req)
+        if action == "session_clear":
+            return self._clear(req)
         return _err(f"unknown action: {action}")
 
     def _send(self, req, partial=None) -> dict:
@@ -124,6 +126,15 @@ class Handler:
         session.remove(self.workspace, sid, history_root=self.history_root)
         if self.worker_session_id:
             self.cleanup_and_exit_after_ack()
+        return _ok()
+
+    def _clear(self, req) -> dict:
+        sid = req.get("session_id", "")
+        if not sid:
+            return _err("session_id required")
+        if self.worker_session_id and sid != self.worker_session_id:
+            return _err("this worker serves a different session")
+        session.remove(self.workspace, sid, history_root=self.history_root)
         return _ok()
 
     def _effective_max_iterations(self, req) -> int:

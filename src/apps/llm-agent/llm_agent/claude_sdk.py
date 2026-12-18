@@ -46,7 +46,8 @@ def _options(cwd: str, continue_conversation: bool, max_iterations: int):
     from claude_agent_sdk import ClaudeAgentOptions
     mode = os.environ.get("LLMAGENT_PERMISSION_MODE") or "bypassPermissions"
     _allow_root_skip_permissions(mode)
-    kw = {"permission_mode": mode, "stderr": _cli_stderr_line}
+    # include_partial_messages streams StreamEvent text deltas instead of only complete messages.
+    kw = {"permission_mode": mode, "stderr": _cli_stderr_line, "include_partial_messages": True}
     # The CLI retries API errors ~10 times with backoff; an unattended worker must
     # surface a bad key/gateway fast instead of stalling minutes per turn.
     kw["env"] = {"CLAUDE_CODE_MAX_RETRIES": os.environ.get("LLMAGENT_MAX_RETRIES", "2")}
@@ -83,21 +84,39 @@ def _allow_root_skip_permissions(mode: str) -> None:
         log.warning("running as root with bypassPermissions: set IS_SANDBOX=1 so the CLI accepts --dangerously-skip-permissions (prefer a non-root exec user)")
 
 
+def _push(stream: StreamFn, chunk: str) -> None:
+    if not stream or not chunk:
+        return
+    # A dead stream sink (e.g. broken pipe) must not abort an otherwise-good turn.
+    try:
+        stream(chunk)
+    except Exception:
+        log.warning("stream callback failed; continuing without streaming", exc_info=True)
+
+
 async def _run(prompt: str, options, stream: StreamFn) -> Result:
-    from claude_agent_sdk import query, AssistantMessage, TextBlock, ResultMessage
+    from claude_agent_sdk import query, AssistantMessage, TextBlock, ResultMessage, StreamEvent
     text, res = [], Result()
+    delta_streamed = set()
     async for msg in query(prompt=prompt, options=options):
-        if isinstance(msg, AssistantMessage):
+        if isinstance(msg, StreamEvent):
+            event = msg.event or {}
+            delta = event.get("delta") or {}
+            if event.get("type") == "content_block_delta" and delta.get("type") == "text_delta":
+                chunk = delta.get("text") or ""
+                if chunk:
+                    delta_streamed.add(msg.parent_tool_use_id)
+                    _push(stream, chunk)
+        elif isinstance(msg, AssistantMessage):
             res.iterations += 1
+            key = msg.parent_tool_use_id
+            already_streamed = key in delta_streamed
+            delta_streamed.discard(key)
             for block in msg.content:
                 if isinstance(block, TextBlock) and block.text:
                     text.append(block.text)
-                    if stream:
-                        # A dead stream sink (e.g. broken pipe) must not abort an otherwise-good turn.
-                        try:
-                            stream(block.text)
-                        except Exception:
-                            log.warning("stream callback failed; continuing without streaming", exc_info=True)
+                    if not already_streamed:
+                        _push(stream, block.text)
         elif isinstance(msg, ResultMessage):
             usage = getattr(msg, "usage", None) or {}
             res.turn_tokens = int(usage.get("input_tokens") or 0) + int(usage.get("output_tokens") or 0)

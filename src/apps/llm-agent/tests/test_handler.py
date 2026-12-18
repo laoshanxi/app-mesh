@@ -89,6 +89,26 @@ class HandlerTest(unittest.TestCase):
         h.dispatch(json.dumps({"action": "session_close", "session_id": "s1"}))
         self.assertFalse(os.path.isdir(session.workdir(ws, "s1")))
 
+    def test_clear_resets_context_but_keeps_the_worker(self):
+        # Clearing starts a fresh conversation in the same process: the SDK history
+        # (workdir + marker) goes away, the worker does not exit, and the next turn is fresh.
+        h, eng, ws = _handler(worker_session_id="W")
+        _send(h, session_id="W", input="one")
+        r = h.dispatch(json.dumps({"action": "session_clear", "session_id": "W"}))
+        self.assertEqual(r["status"], "ok")
+        self.assertFalse(h.exit_requested)
+        self.assertFalse(os.path.isdir(session.workdir(ws, "W")))
+        _send(h, session_id="W", input="two")
+        self.assertFalse(eng.calls[1]["continue"])
+
+    def test_worker_clear_rejects_other_session(self):
+        h, _, ws = _handler(worker_session_id="W")
+        other = session.workdir(ws, "other")
+        os.makedirs(other)
+        r = h.dispatch(json.dumps({"action": "session_clear", "session_id": "other"}))
+        self.assertEqual(r["status"], "error")
+        self.assertTrue(os.path.isdir(other))
+
     def test_malformed_max_iterations_does_not_crash(self):
         h, eng, _ = _handler()
         r = _send(h, session_id="s1", input="hi", max_iterations="not-a-number")
