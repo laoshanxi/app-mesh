@@ -15,6 +15,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"go.uber.org/atomic"
 )
 
 // AppMeshClient interacts with App Mesh REST APIs.
@@ -23,6 +25,7 @@ type AppMeshClient struct {
 	sslClientCert    string // Client SSL certificate file.
 	sslClientCertKey string // Client SSL certificate key file.
 	sslCAFile        string // Trusted CA file/dir.
+	namespace        atomic.String
 }
 
 // Option for NewHttpClient
@@ -33,6 +36,10 @@ type Option struct {
 	// TCP/WSS dial the agent REST listener (AgentPort) for a forwarded stream; an
 	// AppMeshURI on the engine's own listener fails with a 400.
 	ForwardTo string
+
+	// Namespace is sent as X-AppMesh-Namespace on every request; empty leaves
+	// the header off (the server defaults to "default").
+	Namespace string
 
 	// Path to the client certificate file (PEM format), leave empty to disable client authentication.
 	SSLClientCertificateFile string
@@ -153,6 +160,7 @@ func newHTTPClientWithRequester(options Option, r Requester) (*AppMeshClient, er
 		sslClientCertKey: clientCertKeyFile,
 		sslCAFile:        caFile,
 	}
+	c.SetNamespace(options.Namespace)
 
 	if options.TokenProvider != nil {
 		// An explicitly configured provider wins over a static JWTToken.
@@ -162,6 +170,37 @@ func newHTTPClientWithRequester(options Option, r Requester) (*AppMeshClient, er
 	}
 
 	return c, nil
+}
+
+// SetNamespace sets the default namespace sent as X-AppMesh-Namespace on
+// subsequent requests. An empty value leaves the header off.
+func (r *AppMeshClient) SetNamespace(namespace string) {
+	r.namespace.Store(namespace)
+}
+
+// Namespace returns the namespace sent on requests, or an empty string.
+func (r *AppMeshClient) Namespace() string {
+	return r.namespace.Load()
+}
+
+// withNamespace returns headers with X-AppMesh-Namespace attached when a
+// namespace is configured and the caller did not set the header explicitly.
+func (r *AppMeshClient) withNamespace(headers map[string]string) map[string]string {
+	namespace := r.namespace.Load()
+	if namespace == "" {
+		return headers
+	}
+	for key := range headers {
+		if strings.EqualFold(key, headerNamespace) {
+			return headers
+		}
+	}
+	out := make(map[string]string, len(headers)+1)
+	for key, value := range headers {
+		out[key] = value
+	}
+	out[headerNamespace] = namespace
+	return out
 }
 
 // SetTokenProvider attaches a provider that supplies and refreshes access
@@ -285,7 +324,7 @@ func (r *AppMeshClient) ListApps() ([]Application, error) {
 // ListAppsContext is ListApps bounded by ctx. Prefer it on a single-threaded control
 // loop: over TCP a dropped reply otherwise blocks until the connection breaks.
 func (r *AppMeshClient) ListAppsContext(ctx context.Context) ([]Application, error) {
-	code, raw, _, err := r.req.SendContext(ctx, http.MethodGet, "/appmesh/apps", nil, nil, nil)
+	code, raw, _, err := r.req.SendContext(ctx, http.MethodGet, "/appmesh/apps", nil, r.withNamespace(nil), nil)
 	if err != nil {
 		return nil, fmt.Errorf("view all apps request failed: %w", err)
 	}
@@ -373,7 +412,7 @@ func (r *AppMeshClient) getAppOutput(ctx context.Context, appName string, stdout
 	q.Set("timeout", strconv.Itoa(timeout))
 
 	code, body, hdr, err := r.req.SendContext(ctx, http.MethodGet, fmt.Sprintf("/appmesh/apps/%s/output", appName), q,
-		extraHeaders, nil)
+		r.withNamespace(extraHeaders), nil)
 	if err == nil && code != http.StatusOK {
 		err = newAPIError("get app output", code, string(body))
 	}
@@ -448,7 +487,7 @@ func (r *AppMeshClient) deleteApp(ctx context.Context, appName string, extraHead
 	}
 
 	code, _, _, err := r.req.SendContext(ctx, http.MethodDelete, fmt.Sprintf("/appmesh/apps/%s", appName), nil,
-		extraHeaders, nil)
+		r.withNamespace(extraHeaders), nil)
 	if err != nil {
 		return false, fmt.Errorf("remove app request failed: %w", err)
 	}
@@ -526,8 +565,8 @@ func (r *AppMeshClient) RunTaskContext(ctx context.Context, appName string, payl
 	}
 	q := url.Values{}
 	q.Set("timeout", strconv.Itoa(timeout))
-	code, raw, _, err := r.req.SendContext(ctx, http.MethodPost, fmt.Sprintf("/appmesh/apps/%s/task", appName), q, nil,
-		bytes.NewBufferString(payload))
+	code, raw, _, err := r.req.SendContext(ctx, http.MethodPost, fmt.Sprintf("/appmesh/apps/%s/task", appName), q,
+		r.withNamespace(nil), bytes.NewBufferString(payload))
 	if err != nil {
 		return "", fmt.Errorf("run task request failed: %w", err)
 	}
@@ -547,7 +586,7 @@ func (r *AppMeshClient) CancelTask(appName string) (bool, error) {
 		return false, fmt.Errorf("application name is required")
 	}
 
-	code, raw, err := r.delete(fmt.Sprintf("/appmesh/apps/%s/task", appName))
+	code, raw, err := r.delete(fmt.Sprintf("/appmesh/apps/%s/task", appName), nil)
 	if err != nil {
 		return false, fmt.Errorf("cancel task request failed: %w", err)
 	}
@@ -582,7 +621,7 @@ func (r *AppMeshClient) runAppNowait(ctx context.Context, app Application, maxTi
 	q.Set("timeout", fmt.Sprintf("%d", maxTime))
 	q.Set("lifecycle", fmt.Sprintf("%d", lifecycle))
 	code, raw, _, err := r.req.SendContext(ctx, http.MethodPost, "/appmesh/apps/run", q,
-		withJSONContentType(nil, appJson), bytes.NewBuffer(appJson))
+		withJSONContentType(r.withNamespace(nil), appJson), bytes.NewBuffer(appJson))
 	if err != nil {
 		return nil, fmt.Errorf("run app async request failed: %w", err)
 	}
@@ -765,7 +804,7 @@ func (r *AppMeshClient) readTruncatedRunOutput(ctx context.Context, first []byte
 		q := url.Values{}
 		q.Set("stdout_position", strconv.FormatInt(position, 10))
 		pageCode, page, _, err := r.req.SendContext(ctx, http.MethodGet, fmt.Sprintf("/appmesh/apps/%s/output", runName), q,
-			nil, nil)
+			r.withNamespace(nil), nil)
 		if err == nil && pageCode != http.StatusOK {
 			err = newAPIError("get app output", pageCode, string(page))
 		}
@@ -842,7 +881,7 @@ func (r *AppMeshClient) UploadFile(localFile, remoteFile string, applyFileAttrib
 		}
 	}
 
-	code, raw, respHdr, err := r.req.Send(http.MethodPost, "/appmesh/files", nil, headers, f)
+	code, raw, respHdr, err := r.req.Send(http.MethodPost, "/appmesh/files", nil, r.withNamespace(headers), f)
 	if err != nil {
 		return fmt.Errorf("upload file request failed: %w", err)
 	}
@@ -1033,7 +1072,8 @@ func (r *AppMeshClient) DeletePrincipal(principalID string) (bool, error) {
 	if strings.TrimSpace(principalID) == "" {
 		return false, fmt.Errorf("principal ID is required")
 	}
-	code, raw, _, err := r.req.Send(http.MethodDelete, "/appmesh/principals/"+url.PathEscape(principalID), nil, nil, nil)
+	code, raw, _, err := r.req.Send(http.MethodDelete, "/appmesh/principals/"+url.PathEscape(principalID), nil,
+		r.withNamespace(nil), nil)
 	if err != nil {
 		return false, fmt.Errorf("delete principal request failed: %w", err)
 	}
@@ -1118,7 +1158,7 @@ func (r *AppMeshClient) DeleteRole(roleName string) (bool, error) {
 		return false, fmt.Errorf("role name is required")
 	}
 
-	code, _, err := r.delete(fmt.Sprintf("/appmesh/roles/%s", roleName))
+	code, _, err := r.delete(fmt.Sprintf("/appmesh/roles/%s", roleName), nil)
 	if err != nil {
 		return false, fmt.Errorf("delete role request failed: %w", err)
 	}
@@ -1152,7 +1192,7 @@ func (r *AppMeshClient) DeleteLabel(labelName string) (bool, error) {
 		return false, fmt.Errorf("label name is required")
 	}
 
-	code, raw, err := r.delete(fmt.Sprintf("/appmesh/labels/%s", url.PathEscape(labelName)))
+	code, raw, err := r.delete(fmt.Sprintf("/appmesh/labels/%s", url.PathEscape(labelName)), nil)
 	if err != nil {
 		return false, fmt.Errorf("delete label request failed: %w", err)
 	}
@@ -1178,7 +1218,7 @@ func (r *AppMeshClient) updateForwardTo(host string) {
 }
 
 func (r *AppMeshClient) get(path string, params url.Values, headers map[string]string) (int, []byte, http.Header, error) {
-	return r.req.Send(http.MethodGet, path, params, headers, nil)
+	return r.req.Send(http.MethodGet, path, params, r.withNamespace(headers), nil)
 }
 
 // streamingRequester is implemented by transports that can stream a response body (HTTP).
@@ -1192,9 +1232,9 @@ type streamingRequester interface {
 func (r *AppMeshClient) getStream(path string, params url.Values, headers map[string]string) (int, io.ReadCloser,
 	http.Header, error) {
 	if s, ok := r.req.(streamingRequester); ok {
-		return s.getStream(path, params, headers)
+		return s.getStream(path, params, r.withNamespace(headers))
 	}
-	code, raw, hdr, err := r.req.Send(http.MethodGet, path, params, headers, nil)
+	code, raw, hdr, err := r.req.Send(http.MethodGet, path, params, r.withNamespace(headers), nil)
 	if err != nil {
 		return code, nil, hdr, err
 	}
@@ -1217,23 +1257,26 @@ func withJSONContentType(headers map[string]string, body []byte) map[string]stri
 }
 
 func (r *AppMeshClient) put(path string, params url.Values, headers map[string]string, body []byte) (int, []byte, error) {
-	code, raw, _, err := r.req.Send(http.MethodPut, path, params, withJSONContentType(headers, body), bytes.NewBuffer(body))
+	code, raw, _, err := r.req.Send(http.MethodPut, path, params,
+		withJSONContentType(r.withNamespace(headers), body), bytes.NewBuffer(body))
 	return code, raw, err
 }
 
 func (r *AppMeshClient) post(path string, params url.Values, headers map[string]string, body []byte) (int, []byte,
 	http.Header, error) {
-	return r.req.Send(http.MethodPost, path, params, withJSONContentType(headers, body), bytes.NewBuffer(body))
+	return r.req.Send(http.MethodPost, path, params,
+		withJSONContentType(r.withNamespace(headers), body), bytes.NewBuffer(body))
 }
 
 // patch issues a PATCH request (http.MethodPatch), e.g. the principal overlay
 // update; the body is sent as JSON when non-empty.
 func (r *AppMeshClient) patch(path string, params url.Values, headers map[string]string, body []byte) (int, []byte,
 	http.Header, error) {
-	return r.req.Send(http.MethodPatch, path, params, withJSONContentType(headers, body), bytes.NewBuffer(body))
+	return r.req.Send(http.MethodPatch, path, params,
+		withJSONContentType(r.withNamespace(headers), body), bytes.NewBuffer(body))
 }
 
-func (r *AppMeshClient) delete(path string) (int, []byte, error) {
-	code, raw, _, err := r.req.Send(http.MethodDelete, path, nil, nil, nil)
+func (r *AppMeshClient) delete(path string, params url.Values) (int, []byte, error) {
+	code, raw, _, err := r.req.Send(http.MethodDelete, path, params, r.withNamespace(nil), nil)
 	return code, raw, err
 }

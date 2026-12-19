@@ -461,14 +461,7 @@ mod tests {
         let signature = ws.get(HTTP_HEADER_KEY_X_SIGNATURE).expect("signature");
         // Signs exactly as the stripped route with the empty-body hash — even
         // though a body was supplied.
-        let expected = signer.sign(&canonical_string(
-            "GET",
-            "/appmesh/files",
-            "",
-            EMPTY_SHA256,
-            &timestamp,
-            &nonce,
-        ));
+        let expected = signer.sign(&canonical_string("GET", "/appmesh/files", "", EMPTY_SHA256, &timestamp, &nonce));
         assert_eq!(signature, &expected);
     }
 
@@ -540,14 +533,8 @@ mod tests {
 
         // The signature verifies against the canonical string rebuilt from the
         // same signed material.
-        let canonical = canonical_string(
-            "PUT",
-            "/appmesh/apps/example",
-            &canonical_query(&query),
-            &sha256_hex(body),
-            timestamp,
-            nonce,
-        );
+        let canonical =
+            canonical_string("PUT", "/appmesh/apps/example", &canonical_query(&query), &sha256_hex(body), timestamp, nonce);
         assert!(signer.verify(&canonical, signature));
 
         // Two calls never reuse a nonce (replay protection).
@@ -575,14 +562,8 @@ mod tests {
         let signature = message.headers.get(HTTP_HEADER_KEY_X_SIGNATURE).unwrap().clone();
         let timestamp = message.headers.get(HTTP_HEADER_KEY_X_TIMESTAMP).unwrap().clone();
 
-        let canonical = canonical_string(
-            "PUT",
-            "/appmesh/apps/example",
-            "a=1",
-            &sha256_hex(&message.body),
-            &timestamp,
-            &message.uuid,
-        );
+        let canonical =
+            canonical_string("PUT", "/appmesh/apps/example", "a=1", &sha256_hex(&message.body), &timestamp, &message.uuid);
         assert!(signer.verify(&canonical, &signature));
     }
 

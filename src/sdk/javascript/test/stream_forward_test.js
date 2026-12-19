@@ -144,6 +144,29 @@ const tests = [
     if (client._agentChannelClient) throw new Error('the agent listener was built for a local stream')
   }],
 
+  ['TCP client: streams carry the active namespace on the side channel', async () => {
+    const client = new AppMeshClientTCP(false, ['gateway.local', 6062])
+    client.setBearerToken('token')
+    const restChannel = client._ensureRestChannel()
+    client.setNamespace('team-a')
+    const seen = recordRequests(restChannel, SSE_TASK)
+    await drainTaskStream(client)
+    if (header(seen[0], 'X-AppMesh-Namespace') !== 'team-a') {
+      throw new Error(`stream request namespace is ${JSON.stringify(header(seen[0], 'X-AppMesh-Namespace'))}`)
+    }
+
+    const forwarded = new AppMeshClientTCP(false, ['gateway.local', 6062])
+    forwarded.setBearerToken('token')
+    forwarded.forwardingHost = 'appmesh_slave1'
+    const agentChannel = forwarded._ensureAgentChannel()
+    forwarded.setNamespace('team-b')
+    const agentSeen = recordRequests(agentChannel, SSE_OUTPUT)
+    await drainFollowOutput(forwarded)
+    if (header(agentSeen[0], 'X-AppMesh-Namespace') !== 'team-b') {
+      throw new Error(`forwarded stream namespace is ${JSON.stringify(header(agentSeen[0], 'X-AppMesh-Namespace'))}`)
+    }
+  }],
+
   ['TCP client: agentPort is configurable', async () => {
     const client = new AppMeshClientTCP(false, { host: 'gateway.local', port: 6062, agentPort: 7060 })
     client.setBearerToken('token')

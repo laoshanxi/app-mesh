@@ -1,5 +1,7 @@
 #include "SecurityOidc.h"
 #include "SecretProtector.h"
+#include "ReplicationSnapshot.h"
+#include "TenancyStore.h"
 
 void SecurityOidc::initialize()
 {
@@ -86,6 +88,12 @@ bool SecurityOidc::apiKeySecret(const std::string &keyId, std::string &principal
 	return m_authorization.apiKeySecret(keyId, principalId, secret);
 }
 
-Json::Value SecurityOidc::replicationPolicySnapshot() const { return m_authorization.replicationSnapshotJson(); }
+Json::Value SecurityOidc::replicationPolicySnapshot() const
+{
+	return ReplicationSnapshot::capture(m_authorization, TenancyStore::instance());
+}
 
-bool SecurityOidc::applyReplicatedPolicy(const Json::Value &policy) { return m_authorization.applyReplicatedPolicy(policy); }
+bool SecurityOidc::applyReplicatedPolicy(const Json::Value &policy)
+{
+	return ReplicationSnapshot::apply(m_authorization, TenancyStore::instance(), policy);
+}

@@ -157,6 +157,24 @@ Json::Value JSON::parse(const std::string &text, std::string *error)
 	return root;
 }
 
+// Optional string field: absent or null yields empty; a non-string field throws
+std::string JSON::optionalString(const Json::Value &obj, const char *field)
+{
+	if (!obj.isMember(field) || obj[field].isNull())
+		return {};
+	if (!obj[field].isString())
+		throw std::invalid_argument(std::string(field) + " must be a string");
+	return obj[field].asString();
+}
+
+// Reject members outside `allowed`, naming `context` in the error text
+void JSON::rejectUnknownFields(const Json::Value &obj, const std::set<std::string> &allowed, const char *context)
+{
+	for (const auto &key : obj.getMemberNames())
+		if (allowed.count(key) == 0)
+			throw std::invalid_argument(std::string("unknown ") + context + " field: " + key);
+}
+
 // RFC 7386 merge-patch: null deletes a member, objects merge recursively
 void JSON::mergePatch(Json::Value &target, const Json::Value &patch)
 {

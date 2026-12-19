@@ -12,8 +12,8 @@ use std::sync::{Arc, Mutex};
 use uuid::Uuid;
 
 use crate::client_http::{
-    build_sse_side_channel, encode_file_path, encode_path_segment, open_sse_side_channel, task_body_bytes,
-    AppMeshClient, RunStream, SseKind, SseStream,
+    build_sse_side_channel, encode_file_path, encode_path_segment, open_sse_side_channel, task_body_bytes, AppMeshClient,
+    RunStream, SseKind, SseStream,
 };
 use crate::constants::*;
 use crate::error::AppMeshError;
@@ -334,8 +334,7 @@ impl AppMeshClientTCP {
         let tcp_address = tcp_address.unwrap_or_else(|| (DEFAULT_TCP_HOST.to_string(), DEFAULT_TCP_PORT));
         let client_cert = ssl_client_cert.clone().map(|(cert, key)| ClientCert::Pair(cert, key));
 
-        let tcp_transport =
-            Arc::new(Mutex::new(TCPTransport::new(tcp_address.clone(), verify.clone(), client_cert, plain)));
+        let tcp_transport = Arc::new(Mutex::new(TCPTransport::new(tcp_address.clone(), verify.clone(), client_cert, plain)));
         let tcp_requester = TCPRequester::with_shared_transport(Arc::clone(&tcp_transport));
         let url = format!("tcp://{}:{}", tcp_address.0, tcp_address.1);
         let client = AppMeshClient::with_requester(Box::new(tcp_requester), url);
@@ -545,12 +544,7 @@ impl AppMeshClientTCP {
     ///   `Ok(None)`       -- caller-side timeout
     ///   `Err(AppMeshError::AppRemoved)`            -- REMOVED before EXIT observed
     ///   `Err(AppMeshError::TransportDisconnected)` -- demuxer disconnected (transport failure)
-    pub async fn wait_for_run(
-        &self,
-        run: &AppRun,
-        stdout_handler: OutputHandler,
-        timeout: i32,
-    ) -> Result<Option<i32>> {
+    pub async fn wait_for_run(&self, run: &AppRun, stdout_handler: OutputHandler, timeout: i32) -> Result<Option<i32>> {
         self.client.wait_for_run(run, stdout_handler, timeout).await
     }
 
@@ -578,9 +572,7 @@ impl AppMeshClientTCP {
     ) -> Result<SseStream> {
         let path = format!("/appmesh/apps/{}/output/stream", encode_path_segment(app_name));
         let query = AppMeshClient::output_stream_query(stdout_position, process_uuid, follow, timeout);
-        let resp = self
-            .open_stream(Method::GET, &path, Some(&query), None)
-            .await?;
+        let resp = self.open_stream(Method::GET, &path, Some(&query), None).await?;
         Ok(SseStream::new(SseKind::Output, resp))
     }
 
@@ -592,6 +584,7 @@ impl AppMeshClientTCP {
         query: Option<&HashMap<String, String>>,
         body: Option<&[u8]>,
     ) -> Result<reqwest::Response> {
+        let namespace = self.client.get_namespace();
         open_sse_side_channel(
             &self.rest_client,
             &self.rest_base_url,
@@ -600,6 +593,7 @@ impl AppMeshClientTCP {
             &self.sse_token().await?,
             self.client.req.request_signer().as_ref(),
             HTTP_USER_AGENT_TCP,
+            namespace.as_deref(),
             method,
             path,
             query,

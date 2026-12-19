@@ -285,7 +285,7 @@ func (r *AppMeshClient) openSseStream(ctx context.Context, op string, method str
 	if !ok {
 		return nil, fmt.Errorf("%s is not supported by this transport", op)
 	}
-	code, respBody, _, err := sseReq.sseRequest(ctx, method, apiPath, queries, nil, body)
+	code, respBody, _, err := sseReq.sseRequest(ctx, method, apiPath, queries, r.withNamespace(nil), body)
 	if err != nil {
 		return nil, err
 	}
@@ -415,7 +415,7 @@ func (r *AppMeshClient) SendInputContext(ctx context.Context, appName string, da
 		queries.Set("process_uuid", processUuid)
 	}
 	code, raw, _, err := r.req.SendContext(ctx, http.MethodPost, fmt.Sprintf("/appmesh/apps/%s/input", appName),
-		queries, headers, bytes.NewReader(data))
+		queries, r.withNamespace(headers), bytes.NewReader(data))
 	if err != nil {
 		return 0, fmt.Errorf("send input request failed: %w", err)
 	}

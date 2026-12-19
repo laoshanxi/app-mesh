@@ -46,6 +46,7 @@
 #include <boost/algorithm/string.hpp>
 #include <json/json.h>
 #include "os/chown.h"
+#include "os/filesystem.h"
 #include "os/linux.h"
 
 #include "Utility.h"
@@ -426,6 +427,20 @@ void Utility::removeFile(const std::string &path)
 			LOG_WAR << fname << "Failed to remove file <" << path << "> with error: " << ec.message();
 		else
 			LOG_DBG << fname << "file <" << path << "> removed";
+	}
+}
+
+void Utility::writeFileAtomic(const std::string &path, const std::string &content, uint16_t mode, const std::string &what)
+{
+	const auto tmp = os::createTmpFile(path, content, mode);
+	if (tmp.empty())
+		throw std::runtime_error("could not create temporary " + what);
+	std::error_code renameError;
+	fs::rename(tmp, path, renameError);
+	if (renameError)
+	{
+		removeFile(tmp);
+		throw std::runtime_error("failed to replace " + what + ": " + renameError.message());
 	}
 }
 

@@ -4,14 +4,17 @@
 set(SRC_LIST
   AuthReplicator.cpp
   AuthReplicationTokens.cpp
+  AuthorizationEngine.cpp
   AuthorizationStore.cpp
   HMACVerifier.cpp
   InternalCapability.cpp
   OidcTokenVerifier.cpp
   Principal.cpp
   ReplayGuard.cpp
+  ReplicationSnapshot.cpp
   RequestHardening.cpp
   RequestSignature.cpp
+  TenancyStore.cpp
   SecretProtector.cpp
   Security.cpp
   SecurityOidc.cpp

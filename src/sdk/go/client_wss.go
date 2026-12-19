@@ -148,6 +148,9 @@ func (c *AppMeshClientWSS) DownloadFileContext(ctx context.Context, remoteFile, 
 	req = req.WithContext(ctx)
 	req.Header.Set(headerAuthorization, auth)
 	req.Header.Set(headerFilePath, escapeRemoteFilePath(remoteFile))
+	if namespace := c.Namespace(); namespace != "" {
+		req.Header.Set(headerNamespace, namespace)
+	}
 	if target := c.forwardTarget(); target != "" {
 		req.Header.Set(headerTargetHost, target)
 	}
@@ -261,6 +264,9 @@ func (c *AppMeshClientWSS) UploadFileContext(ctx context.Context, localFile, rem
 	req = req.WithContext(ctx)
 	req.Header.Set(headerAuthorization, auth)
 	req.Header.Set("Content-Type", "application/octet-stream")
+	if namespace := c.Namespace(); namespace != "" {
+		req.Header.Set(headerNamespace, namespace)
+	}
 	// The daemon's data-channel handler applies the POSIX attributes it reads
 	// from this request, so the control-precheck headers (X-File-Path,
 	// X-File-Overwrite, X-File-Mode/User/Group) must ride here too.

@@ -84,7 +84,8 @@ func (r *WorkerHTTPContext) FetchTaskContext(ctx context.Context) (string, error
 
 	for {
 		attemptStart := time.Now()
-		status, body, _, err := r.client.req.SendContext(ctx, http.MethodGet, path, nil, headers, nil)
+		status, body, _, err := r.client.req.SendContext(ctx, http.MethodGet, path, nil,
+			r.client.withNamespace(headers), nil)
 		if err != nil {
 			if ctx.Err() != nil {
 				return "", fmt.Errorf("fetch_task canceled: %w", ctx.Err())

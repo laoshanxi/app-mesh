@@ -81,12 +81,7 @@ pub(crate) enum ReceivePoll {
 }
 
 impl TCPTransport {
-    pub fn new(
-        address: (String, u16),
-        ssl_verify: SslVerify,
-        ssl_client_cert: Option<ClientCert>,
-        plain: bool,
-    ) -> Self {
+    pub fn new(address: (String, u16), ssl_verify: SslVerify, ssl_client_cert: Option<ClientCert>, plain: bool) -> Self {
         crate::tls_config::ensure_crypto_provider();
         Self { address, ssl_verify, ssl_client_cert, plain, socket: None, receive_buffer: Vec::new() }
     }

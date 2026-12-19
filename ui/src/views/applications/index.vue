@@ -1,26 +1,31 @@
 <template>
   <div class="app-container">
-    <h1 class="page-title">Applications</h1>
+    <h1 class="page-title">
+      Applications
+      <el-tag size="small" type="warning" effect="plain" class="namespace-tag">
+        namespace: {{ activeNamespace }}
+      </el-tag>
+    </h1>
     <el-row>
       <el-button-group>
-        <el-button v-if="$hasPermission('app-reg')" type="primary" :icon="Plus" @click="btnClick('register')">
+        <el-button v-if="canApp('app-reg', 'edit')" type="primary" :icon="Plus" @click="btnClick('register')">
           Add
         </el-button>
-        <el-button v-if="$hasPermission('app-reg')" type="success" :icon="Edit" :disabled="!isSelected" @click="btnClick('update')">
+        <el-button v-if="canApp('app-reg', 'edit')" type="success" :icon="Edit" :disabled="!isSelected" @click="btnClick('update')">
           Edit
         </el-button>
-        <el-button v-if="$hasPermission('app-delete')" type="danger" :icon="Delete" :disabled="!isSelected" @click="btnClick('delete')">
+        <el-button v-if="canApp('app-delete', 'delete')" type="danger" :icon="Delete" :disabled="!isSelected" @click="btnClick('delete')">
           Delete
         </el-button>
       </el-button-group>
 
       <el-button-group>
         <!-- daemon enable = start/restart now: block only an enabled app with a live process -->
-        <el-button v-if="$hasPermission('app-control')" type="success" :icon="Open" :disabled="!isSelected || !!(isEnabled && currentRow && currentRow.pid)" @click="btnClick('enable')">
+        <el-button v-if="canApp('app-control', 'control')" type="success" :icon="Open" :disabled="!isSelected || !!(isEnabled && currentRow && currentRow.pid)" @click="btnClick('enable')">
           Enable
         </el-button>
         <el-button
-          v-if="$hasPermission('app-control')"
+          v-if="canApp('app-control', 'control')"
           type="warning" :icon="TurnOff" :disabled="!isSelected || !isEnabled"
           @click="btnClick('disable')"
         >
@@ -134,7 +139,7 @@
         <el-table-column prop="last_start_time" label="Last Start Time" min-width="210">
           <template #default="scope">
             <span v-if="scope.row.last_start_time">
-              <template v-if="$hasPermission('app-output-view')">
+              <template v-if="canApp('app-output-view', 'output')">
                 <el-link
                   underline="always" title="Show log" role="button" tabindex="0" @click="showLog(scope.row)"
                   @keydown.enter.prevent="showLog(scope.row)" @keyup.space.prevent="showLog(scope.row)"
@@ -210,6 +215,7 @@ import AppDetail from "./appDetail/index.vue";
 import AppLog from "./appLog/index.vue";
 import AppReg from "./appReg/index.vue";
 import ListEmpty from "@/components/ListEmpty/index.vue";
+import { hasAppPermission } from "@/utils/namespacePermissions";
 
 export default {
   components: {
@@ -241,10 +247,34 @@ export default {
       drawerTitle: "Add Application"
     };
   },
+  computed: {
+    activeNamespace() {
+      return this.$store.getters.activeNamespace || "default";
+    },
+    effectiveActions() {
+      return this.$store.getters.effectiveActions || [];
+    },
+    legacyPermissions() {
+      return this.$store.getters.user?.permissions || [];
+    },
+  },
+  watch: {
+    activeNamespace() {
+      this.loadEffectiveActions();
+      this.fetchData();
+    },
+  },
   created() {
+    this.loadEffectiveActions();
     this.fetchData();
   },
   methods: {
+    canApp(legacyPermission, action) {
+      return hasAppPermission(this.legacyPermissions, this.effectiveActions, legacyPermission, action);
+    },
+    loadEffectiveActions() {
+      this.$store.dispatch("tenancy/fetchEffectiveActions", this.activeNamespace).catch(() => {});
+    },
     formatEmpty,
     formatMemory,
     formatCpu,
@@ -332,6 +362,11 @@ export default {
 <style lang="scss" scoped>
 .el-row {
   margin-bottom: 8px;
+}
+
+.namespace-tag {
+  margin-left: 8px;
+  vertical-align: middle;
 }
 
 /* Flex-fill: page fills app-main; the table row fills the rest. No pixel heights. */

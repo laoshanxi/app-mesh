@@ -47,7 +47,7 @@ func (r *AppMeshClient) RequestWorkflowCapabilityContext(ctx context.Context,
 		HeaderProcessProof: "1",
 	}
 	status, raw, _, err := r.req.SendContext(ctx, http.MethodPost,
-		"/appmesh/internal/workflow/capability", nil, headers, bytes.NewReader(body))
+		"/appmesh/internal/workflow/capability", nil, r.withNamespace(headers), bytes.NewReader(body))
 	if err != nil {
 		return WorkflowCapability{}, fmt.Errorf("request workflow capability: %w", err)
 	}
@@ -73,7 +73,7 @@ func (r *AppMeshClient) RequestWorkflowCapabilityContext(ctx context.Context,
 func (r *AppMeshClient) CleanupWorkflowOrphansContext(ctx context.Context) (int, error) {
 	status, raw, _, err := r.req.SendContext(ctx, http.MethodPost,
 		"/appmesh/internal/workflow/cleanup-orphans", nil,
-		map[string]string{HeaderProcessProof: "1"}, nil)
+		r.withNamespace(map[string]string{HeaderProcessProof: "1"}), nil)
 	if err != nil {
 		return 0, fmt.Errorf("cleanup workflow orphans: %w", err)
 	}
@@ -124,8 +124,8 @@ func (r *AppMeshClient) workflowSecretsContext(ctx context.Context, op, workflow
 		return nil, fmt.Errorf("marshal workflow secret request: %w", err)
 	}
 	status, raw, _, err := r.req.SendContext(ctx, http.MethodPost,
-		"/appmesh/internal/workflow/secret", nil, map[string]string{"Content-Type": "application/json"},
-		bytes.NewReader(body))
+		"/appmesh/internal/workflow/secret", nil,
+		r.withNamespace(map[string]string{"Content-Type": "application/json"}), bytes.NewReader(body))
 	if err != nil {
 		return nil, fmt.Errorf("workflow secret %s: %w", op, err)
 	}
@@ -155,7 +155,7 @@ func (r *AppMeshClient) workflowSecretsContext(ctx context.Context, op, workflow
 // over loopback TCP and is intentionally narrower than ListAppsContext.
 func (r *AppMeshClient) ListWorkflowRegistryContext(ctx context.Context) ([]Application, error) {
 	status, raw, _, err := r.req.SendContext(ctx, http.MethodGet,
-		"/appmesh/internal/workflow/registry", nil, nil, nil)
+		"/appmesh/internal/workflow/registry", nil, r.withNamespace(nil), nil)
 	if err != nil {
 		return nil, fmt.Errorf("list workflow registry: %w", err)
 	}

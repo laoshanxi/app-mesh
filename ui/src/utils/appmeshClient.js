@@ -2,13 +2,24 @@ import { AppMeshClient } from "appmesh";
 import { ElMessage, ElMessageBox } from "element-plus";
 import { HttpStatus } from "./constants";
 import { REQUEST_TIMEOUT_MS, getAccessToken, hasSession, refreshSession, ensureFreshToken } from "./oidc";
+import { namespaceScopedOptions } from "./namespaceScope";
 import store from "@/store";
 import router from "@/router";
+
+// The installed npm SDK has no namespace option; scope its legacy app requests
+// by attaching the active namespace header here without touching the package.
+function scopedOptions(path, options) {
+  return namespaceScopedOptions(path, options, store.getters?.activeNamespace);
+}
 
 /** Vue-specific AppMeshClient with UI integration. */
 export class VueAppMeshClient extends AppMeshClient {
   constructor(options = {}) {
     super(options.baseURL, options.sslConfig);
+  }
+
+  async _sseRequest(method, path, options = {}) {
+    return super._sseRequest(method, path, scopedOptions(path, options));
   }
 
   /**
@@ -23,7 +34,8 @@ export class VueAppMeshClient extends AppMeshClient {
       if (token) this.setBearerToken(token);
     }
 
-    const send = () => super._request(method, path, body, options);
+    const requestOptions = scopedOptions(path, options);
+    const send = () => super._request(method, path, body, requestOptions);
 
     try {
       return await send();

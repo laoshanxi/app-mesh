@@ -231,11 +231,7 @@ async fn wait_until_ready(client: &AppMeshClientWSS, run_name: &str) -> Result<A
                 }
             }
             Err(error) if is_access_denied(&error) => {
-                bail!(
-                    "Cannot read chat worker '{}': {} (the chat role needs the app-view permission)",
-                    run_name,
-                    error
-                );
+                bail!("Cannot read chat worker '{}': {} (the chat role needs the app-view permission)", run_name, error);
             }
             Err(error) => last_error = Some(error.to_string()),
         }
@@ -505,7 +501,8 @@ mod tests {
     #[test]
     fn status_shows_session_identity_and_limits() {
         let model = "deepseek-flash[1m]".to_string();
-        let info = SessionInfo { app: "template", run_name: "template_1", session_id: "sid", model, timeout: 300, max_hours: 8 };
+        let info =
+            SessionInfo { app: "template", run_name: "template_1", session_id: "sid", model, timeout: 300, max_hours: 8 };
         let status = format_status(&info);
         for expected in ["sid", "template_1", "template", "deepseek-flash[1m]", "300s", "8h"] {
             assert!(status.contains(expected), "status missing {}", expected);

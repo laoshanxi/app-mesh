@@ -57,6 +57,7 @@ public class AppMeshClient implements Closeable {
     static final String X_INPUT_CLOSE_HEADER = "X-Input-Close";
     static final String X_SEND_FILE_SOCKET_HEADER = "X-Send-File-Socket";
     static final String X_RECV_FILE_SOCKET_HEADER = "X-Recv-File-Socket";
+    static final String X_NAMESPACE_HEADER = "X-AppMesh-Namespace";
     private static final String HTTP_USER_AGENT_HEADER_NAME = "User-Agent";
     private static final String HTTP_USER_AGENT = "appmesh/java";
     private static final String CONTENT_TYPE_HEADER = "Content-Type";
@@ -76,6 +77,7 @@ public class AppMeshClient implements Closeable {
     private final String baseURL;
     private final AtomicReference<TokenProvider> tokenProvider = new AtomicReference<>(null);
     private volatile String forwardTo;
+    private volatile String namespace;
     // Opt-in HMAC request signer (REST.RequestSignature hardening); null when disabled.
     private volatile RequestSigner requestSigner;
 
@@ -95,6 +97,7 @@ public class AppMeshClient implements Closeable {
         this.connectTimeoutMs = builder.connectTimeoutMs;
         this.readTimeoutMs = builder.readTimeoutMs;
         this.disableHostnameVerification = builder.disableSSLVerification;
+        setNamespace(builder.namespace);
 
         if (builder.tokenProvider != null) {
             this.tokenProvider.set(builder.tokenProvider);
@@ -199,6 +202,7 @@ public class AppMeshClient implements Closeable {
         private String clientCertKeyFilePath;
         private char[] keyPassword;
         private String jwtToken;
+        private String namespace;
         private TokenProvider tokenProvider;
         private RequestSigner requestSignature;
         private boolean disableSSLVerification = false;
@@ -264,6 +268,15 @@ public class AppMeshClient implements Closeable {
          */
         public Builder tokenProvider(TokenProvider tokenProvider) {
             this.tokenProvider = tokenProvider;
+            return this;
+        }
+
+        /**
+         * Default namespace sent as {@code X-AppMesh-Namespace} on requests.
+         * Null or empty leaves the header off (server default {@code default}).
+         */
+        public Builder namespace(String namespace) {
+            this.namespace = namespace;
             return this;
         }
 
@@ -377,6 +390,14 @@ public class AppMeshClient implements Closeable {
      */
     public void setForwardTo(String host) {
         this.forwardTo = host;
+    }
+
+    /**
+     * Set the default namespace sent as {@code X-AppMesh-Namespace} on subsequent requests.
+     * Null or empty removes the header.
+     */
+    public void setNamespace(String namespace) {
+        this.namespace = namespace == null || namespace.isEmpty() ? null : namespace;
     }
 
     @Override
@@ -1535,6 +1556,230 @@ public class AppMeshClient implements Closeable {
         return ensureOkOrNotFound("deleteRole", conn);
     }
 
+    // -------- Namespaces and policy --------
+
+    private String namespacePath(String namespace, String... segments) {
+        if (namespace == null || namespace.trim().isEmpty()) {
+            throw new IllegalArgumentException("namespace is required");
+        }
+        StringBuilder path = new StringBuilder("/appmesh/namespaces/").append(encodeURIComponent(namespace));
+        for (String segment : segments) {
+            if (segment == null || segment.trim().isEmpty()) {
+                throw new IllegalArgumentException("resource name is required");
+            }
+            path.append('/').append(encodeURIComponent(segment));
+        }
+        return path.toString();
+    }
+
+    private JSONObject readJsonObject(String action, HttpURLConnection conn) throws IOException {
+        int status = conn.getResponseCode();
+        if (status < HttpURLConnection.HTTP_OK || status >= HttpURLConnection.HTTP_MULT_CHOICE) {
+            throw new AppMeshHttpException(action, conn.getRequestMethod(), status, Utils.readErrorResponse(conn));
+        }
+        String body = Utils.readResponse(conn);
+        return body == null || body.trim().isEmpty() ? new JSONObject() : new JSONObject(body);
+    }
+
+    private JSONArray readJsonArray(String action, HttpURLConnection conn) throws IOException {
+        int status = conn.getResponseCode();
+        if (status < HttpURLConnection.HTTP_OK || status >= HttpURLConnection.HTTP_MULT_CHOICE) {
+            throw new AppMeshHttpException(action, conn.getRequestMethod(), status, Utils.readErrorResponse(conn));
+        }
+        String body = Utils.readResponse(conn);
+        return body == null || body.trim().isEmpty() ? new JSONArray() : new JSONArray(body);
+    }
+
+    private boolean deleteTenantResource(String action, String path) throws IOException {
+        return deleteTenantResource(action, path, null);
+    }
+
+    private boolean deleteTenantResource(String action, String path, Map<String, String> params)
+            throws IOException {
+        HttpURLConnection conn = request("DELETE", path, null, null, params);
+        int status = conn.getResponseCode();
+        if (status >= HttpURLConnection.HTTP_OK && status < HttpURLConnection.HTTP_MULT_CHOICE) {
+            return true;
+        }
+        if (status == HttpURLConnection.HTTP_NOT_FOUND) {
+            return false;
+        }
+        throw new AppMeshHttpException(action, conn.getRequestMethod(), status, Utils.readErrorResponse(conn));
+    }
+
+    /** List namespaces. */
+    public JSONArray listNamespaces() throws IOException {
+        HttpURLConnection conn = request("GET", "/appmesh/namespaces", null, null, null);
+        return readJsonArray("listNamespaces", conn);
+    }
+
+    /** Create a namespace; metadata supplies optional description/labels. */
+    public JSONObject createNamespace(String namespace, JSONObject metadata) throws IOException {
+        if (namespace == null || namespace.trim().isEmpty()) {
+            throw new IllegalArgumentException("namespace is required");
+        }
+        JSONObject body = new JSONObject();
+        if (metadata != null) {
+            for (String key : metadata.keySet()) {
+                body.put(key, metadata.get(key));
+            }
+        }
+        Object provided = body.opt("name");
+        if (provided != null && !JSONObject.NULL.equals(provided)
+                && (!(provided instanceof String) || !namespace.equals(provided))) {
+            throw new IllegalArgumentException("metadata.name must match namespace");
+        }
+        body.put("name", namespace);
+        HttpURLConnection conn = request("POST", "/appmesh/namespaces", body, null, null);
+        return readJsonObject("createNamespace", conn);
+    }
+
+    /** Create a namespace without extra metadata. */
+    public JSONObject createNamespace(String namespace) throws IOException {
+        return createNamespace(namespace, null);
+    }
+
+    /** Get one namespace. */
+    public JSONObject getNamespace(String namespace) throws IOException {
+        HttpURLConnection conn = request("GET", namespacePath(namespace), null, null, null);
+        return readJsonObject("getNamespace", conn);
+    }
+
+    /** Delete a namespace. Returns false when it does not exist. */
+    public boolean deleteNamespace(String namespace) throws IOException {
+        return deleteNamespace(namespace, false);
+    }
+
+    /** Delete a namespace; force also deletes its applications and bindings. Returns false when it does not exist. */
+    public boolean deleteNamespace(String namespace, boolean force) throws IOException {
+        Map<String, String> params = null;
+        if (force) {
+            params = new HashMap<>();
+            params.put("force", "true");
+        }
+        return deleteTenantResource("deleteNamespace", namespacePath(namespace), params);
+    }
+
+    /** List roles in a namespace. */
+    public JSONArray listNamespaceRoles(String namespace) throws IOException {
+        HttpURLConnection conn = request("GET", namespacePath(namespace, "roles"), null, null, null);
+        return readJsonArray("listNamespaceRoles", conn);
+    }
+
+    /** Get one namespace role. */
+    public JSONObject getNamespaceRole(String namespace, String roleName) throws IOException {
+        HttpURLConnection conn = request("GET", namespacePath(namespace, "roles", roleName), null, null, null);
+        return readJsonObject("getNamespaceRole", conn);
+    }
+
+    /** Create or update a namespace role. */
+    public JSONObject putNamespaceRole(String namespace, String roleName, JSONObject role) throws IOException {
+        HttpURLConnection conn =
+                request("PUT", namespacePath(namespace, "roles", roleName), role, null, null);
+        return readJsonObject("putNamespaceRole", conn);
+    }
+
+    /** Delete a namespace role. Returns false when it does not exist. */
+    public boolean deleteNamespaceRole(String namespace, String roleName) throws IOException {
+        return deleteTenantResource("deleteNamespaceRole", namespacePath(namespace, "roles", roleName));
+    }
+
+    /** List bindings in a namespace. */
+    public JSONArray listNamespaceBindings(String namespace) throws IOException {
+        HttpURLConnection conn = request("GET", namespacePath(namespace, "bindings"), null, null, null);
+        return readJsonArray("listBindings", conn);
+    }
+
+    /** Get one namespace binding. */
+    public JSONObject getNamespaceBinding(String namespace, String bindingId) throws IOException {
+        HttpURLConnection conn = request("GET", namespacePath(namespace, "bindings", bindingId), null, null, null);
+        return readJsonObject("getNamespaceBinding", conn);
+    }
+
+    /** Create or update a namespace binding. */
+    public JSONObject putNamespaceBinding(String namespace, String bindingId, JSONObject binding) throws IOException {
+        HttpURLConnection conn =
+                request("PUT", namespacePath(namespace, "bindings", bindingId), binding, null, null);
+        return readJsonObject("putNamespaceBinding", conn);
+    }
+
+    /** Delete a namespace binding. Returns false when it does not exist. */
+    public boolean deleteNamespaceBinding(String namespace, String bindingId) throws IOException {
+        return deleteTenantResource("deleteNamespaceBinding", namespacePath(namespace, "bindings", bindingId));
+    }
+
+    /** Explain effective permissions for a subject in a namespace. */
+    public JSONObject effectiveNamespaceBindings(String namespace, String subject) throws IOException {
+        return effectiveNamespaceBindings(namespace, subject, null);
+    }
+
+    /** Explain effective permissions for a subject, optionally narrowed to a resource. */
+    public JSONObject effectiveNamespaceBindings(String namespace, String subject, String resource) throws IOException {
+        Map<String, String> params = new HashMap<>();
+        params.put("subject", subject);
+        if (resource != null && !resource.trim().isEmpty()) {
+            params.put("resource", resource);
+        }
+        HttpURLConnection conn =
+                request("GET", namespacePath(namespace, "bindings", "effective"), null, null, params);
+        return readJsonObject("effectiveNamespaceBindings", conn);
+    }
+
+    /** List security groups. */
+    public JSONArray listGroups() throws IOException {
+        HttpURLConnection conn = request("GET", "/appmesh/security/groups", null, null, null);
+        return readJsonArray("listGroups", conn);
+    }
+
+    /** Get one security group. */
+    public JSONObject getGroup(String groupName) throws IOException {
+        if (groupName == null || groupName.trim().isEmpty()) {
+            throw new IllegalArgumentException("group name is required");
+        }
+        HttpURLConnection conn =
+                request("GET", "/appmesh/security/groups/" + encodeURIComponent(groupName), null, null, null);
+        return readJsonObject("getGroup", conn);
+    }
+
+    /** Create or update a security group (body carries members). */
+    public JSONObject putGroup(String groupName, JSONObject group) throws IOException {
+        if (groupName == null || groupName.trim().isEmpty()) {
+            throw new IllegalArgumentException("group name is required");
+        }
+        HttpURLConnection conn =
+                request("PUT", "/appmesh/security/groups/" + encodeURIComponent(groupName), group, null, null);
+        return readJsonObject("putGroup", conn);
+    }
+
+    /** Delete a security group. Returns false when it does not exist. */
+    public boolean deleteGroup(String groupName) throws IOException {
+        if (groupName == null || groupName.trim().isEmpty()) {
+            throw new IllegalArgumentException("group name is required");
+        }
+        return deleteTenantResource("deleteGroup",
+                "/appmesh/security/groups/" + encodeURIComponent(groupName));
+    }
+
+    /** Export the current policy document set. */
+    public JSONObject exportPolicy() throws IOException {
+        HttpURLConnection conn = request("GET", "/appmesh/security/policy", null, null, null);
+        return readJsonObject("exportPolicy", conn);
+    }
+
+    /** Apply declarative policy documents, optionally as a dry run. */
+    public JSONObject applyPolicy(JSONArray documents, boolean dryRun) throws IOException {
+        JSONObject body = new JSONObject()
+                .put("documents", documents == null ? new JSONArray() : documents)
+                .put("dry_run", dryRun);
+        HttpURLConnection conn = request("POST", "/appmesh/security/policy/apply", body, null, null);
+        return readJsonObject("applyPolicy", conn);
+    }
+
+    /** Apply declarative policy documents. */
+    public JSONObject applyPolicy(JSONArray documents) throws IOException {
+        return applyPolicy(documents, false);
+    }
+
     // -------- Internal Helpers --------
 
     /**
@@ -1587,7 +1832,17 @@ public class AppMeshClient implements Closeable {
         if (this.forwardTo != null && !this.forwardTo.isEmpty()) {
             headers.put(X_TARGET_HOST_HEADER, this.forwardTo);
         }
+        if (this.namespace != null && !this.namespace.isEmpty()) {
+            headers.put(X_NAMESPACE_HEADER, this.namespace);
+        }
         return headers;
+    }
+
+    static void mergeRequestHeaders(Map<String, String> target, Map<String, String> overrides) {
+        for (Map.Entry<String, String> entry : overrides.entrySet()) {
+            target.keySet().removeIf(key -> key.equalsIgnoreCase(entry.getKey()));
+            target.put(entry.getKey(), entry.getValue());
+        }
     }
 
     /**
@@ -1786,14 +2041,21 @@ public class AppMeshClient implements Closeable {
         }
         StringBuilder queryBuilder = new StringBuilder();
         for (Map.Entry<String, ?> e : params.entrySet()) {
+            if (e.getValue() == null) {
+                continue;
+            }
+            String value = String.valueOf(e.getValue());
             try {
                 queryBuilder.append(URLEncoder.encode(e.getKey(), StandardCharsets.UTF_8.name()))
                         .append('=')
-                        .append(URLEncoder.encode(String.valueOf(e.getValue()), StandardCharsets.UTF_8.name()))
+                        .append(URLEncoder.encode(value, StandardCharsets.UTF_8.name()))
                         .append('&');
             } catch (UnsupportedEncodingException ex) {
                 throw new RuntimeException("Error encoding URL parameters", ex);
             }
+        }
+        if (queryBuilder.length() == 0) {
+            return null;
         }
         queryBuilder.setLength(queryBuilder.length() - 1);
         return queryBuilder.toString();

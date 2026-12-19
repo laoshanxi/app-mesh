@@ -499,7 +499,10 @@ impl ApplicationBuilder {
 
     /// Set the default exit behavior.
     pub fn exit_behavior(mut self, action: ExitAction) -> Self {
-        self.app.behavior.get_or_insert(Behavior { default_action: None, exit_code_actions: None }).set_exit_behavior(action);
+        self.app
+            .behavior
+            .get_or_insert(Behavior { default_action: None, exit_code_actions: None })
+            .set_exit_behavior(action);
         self
     }
 
@@ -514,10 +517,7 @@ impl ApplicationBuilder {
 
     /// Set the daily availability window; values are seconds after UTC midnight, NOT epoch timestamps.
     pub fn daily_range(mut self, start: u64, end: u64) -> Self {
-        self.app
-            .daily_window
-            .get_or_insert(DailyWindow { daily_start: None, daily_end: None })
-            .set_daily_range(start, end);
+        self.app.daily_window.get_or_insert(DailyWindow { daily_start: None, daily_end: None }).set_daily_range(start, end);
         self
     }
 
@@ -568,7 +568,12 @@ mod tests {
         let app = Application {
             login_shell: Some(true),
             daily_window: Some(DailyWindow { daily_start: Some(3600), daily_end: Some(7200) }),
-            resource_limits: Some(ResourceLimits { cpu_shares: Some(1024), cpu_cores: None, memory_mb: Some(512), memory_total_mb: None }),
+            resource_limits: Some(ResourceLimits {
+                cpu_shares: Some(1024),
+                cpu_cores: None,
+                memory_mb: Some(512),
+                memory_total_mb: None,
+            }),
             process_user: Some("daemon".into()),
             valid_from: Some(1000),
             valid_until: Some(2000),
@@ -619,7 +624,12 @@ mod resource_limits_tests {
         // The daemon treats a present null member as "specified", so None fields
         // must be absent from the JSON rather than serialized as null.
         let app = Application {
-            resource_limits: Some(ResourceLimits { cpu_shares: Some(100), cpu_cores: None, memory_mb: None, memory_total_mb: None }),
+            resource_limits: Some(ResourceLimits {
+                cpu_shares: Some(100),
+                cpu_cores: None,
+                memory_mb: None,
+                memory_total_mb: None,
+            }),
             ..Default::default()
         };
         let json: serde_json::Value = serde_json::to_value(&app).unwrap();

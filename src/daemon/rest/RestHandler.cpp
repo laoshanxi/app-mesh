@@ -5,6 +5,7 @@
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
+#include <mutex>
 #include <optional>
 #include <set>
 
@@ -12,6 +13,7 @@
 
 #include "../../common/DurationParse.h"
 #include "../../common/Utility.h"
+#include "../../common/json.h"
 #include "../../common/os/linux.h"
 #include "../Configuration.h"
 #include "../Label.h"
@@ -19,10 +21,12 @@
 #include "../application/Application.h"
 #include "../process/DockerApiProcess.h"
 #include "../security/AuthReplicationTokens.h"
+#include "../security/AuthorizationEngine.h"
 #include "../security/HMACVerifier.h"
 #include "../security/InternalCapability.h"
 #include "../security/SecretProtector.h"
 #include "../security/Security.h"
+#include "../security/TenancyStore.h"
 #include "../security/VaultClient.h"
 #include "EventDispatcher.h"
 #include "HttpRequest.h"
@@ -71,15 +75,6 @@ namespace
 		if (rejectFilePath(message, file))
 			return std::nullopt;
 		return file;
-	}
-
-	// Serialize a permission set as a JSON string array
-	Json::Value toJsonArray(const std::set<std::string> &values)
-	{
-		Json::Value array(Json::arrayValue);
-		for (const auto &value : values)
-			array.append(value);
-		return array;
 	}
 
 	// Keep immutable ownership and mutable presentation separate. This field is
@@ -150,6 +145,8 @@ namespace
 		static const std::set<std::string> keys = {
 			// writable definition
 			JSON_KEY_APP_name,
+			JSON_KEY_APP_namespace,
+			"namespace_uid",
 			JSON_KEY_APP_command,
 			JSON_KEY_APP_docker_image,
 			JSON_KEY_APP_docker_ports,
@@ -234,6 +231,296 @@ namespace
 				unknown += " (did you mean \"" + key + "s\"?)";
 		}
 		return unknown;
+	}
+
+	bool isBuiltinNamespace(const std::string &name) { return name == "default" || name == "system"; }
+
+	void requireNamespaceExists(const std::string &namespaceName)
+	{
+		if (!isValidNamespaceName(namespaceName))
+			throw std::invalid_argument("invalid namespace name: " + namespaceName);
+		if (!isBuiltinNamespace(namespaceName) && !TenancyStore::instance().namespaceExists(namespaceName))
+			throw NotFoundException("namespace not found");
+	}
+
+	bool principalHasPermission(const std::string &principalId, const std::string &permission)
+	{
+		try
+		{
+			return Security::instance()->permissions(principalId).count(permission) != 0;
+		}
+		catch (const std::exception &)
+		{
+			return false;
+		}
+	}
+
+	void requireSystemNamespaceAdmin(const std::string &principalId, const std::string &namespaceName,
+									 const char *operation)
+	{
+		if (namespaceName != "system")
+			return;
+		if (principalHasPermission(principalId, PERMISSION_KEY_policy_set) ||
+			principalHasPermission(principalId, PERMISSION_KEY_namespace_set))
+			return;
+		throw AuthorizationException(std::string("system namespace ") + operation +
+									  " requires policy-set or namespace-set permission");
+	}
+
+	void requireSystemNamespaceReadAccess(const std::string &principalId, const std::string &namespaceName)
+	{
+		if (namespaceName != "system")
+			return;
+		if (principalHasPermission(principalId, PERMISSION_KEY_app_manage_all))
+			return;
+		throw AuthorizationException("system namespace access requires app-manage-all permission");
+	}
+
+	// The workflow engine keeps its legacy default-namespace Task RPC for clients
+	// that do not send a namespace header.
+	std::shared_ptr<Application> findTaskTargetApp(const std::string &appName, const std::string &namespaceName)
+	{
+		auto config = Configuration::instance();
+		if (appName == WORKFLOW_APP_NAME && namespaceName == "default")
+			return config->getApp(std::string(WORKFLOW_APP_NAME));
+		return config->getAppInNamespace(appName, namespaceName);
+	}
+
+	// Route segment hardening shared by isUnsafeRouteValue and
+	// requireSafeRouteSegment: empty, "." / "..", path separators, URL delimiters
+	// and control characters.
+	bool hasUnsafeRouteChars(const std::string &value)
+	{
+		if (value.empty() || value == "." || value == ".." || value.find('/') != std::string::npos ||
+			value.find('\\') != std::string::npos || value.find('?') != std::string::npos ||
+			value.find('#') != std::string::npos || value.find('%') != std::string::npos)
+			return true;
+		for (const unsigned char c : value)
+			if (c < 0x20 || c == 0x7f)
+				return true;
+		return false;
+	}
+
+	bool isUnsafeRouteValue(const std::string &value) { return hasUnsafeRouteChars(value); }
+
+	std::string decodeRouteSegment(const std::string &raw, const char *errorMessage)
+	{
+		std::string decoded;
+		try
+		{
+			decoded = Utility::decodeURIComponent(raw);
+		}
+		catch (const std::exception &)
+		{
+			throw std::invalid_argument(errorMessage);
+		}
+		if (isUnsafeRouteValue(decoded))
+			throw std::invalid_argument(errorMessage);
+		return decoded;
+	}
+
+	// Exact route match groups, each percent-decoded once; throws 400 when the path does not match.
+	std::vector<std::string> matchRouteGroups(const std::string &rawPath, const std::string &pattern,
+											  const char *errorMessage)
+	{
+		boost::regex expression(pattern);
+		boost::smatch what;
+		if (!boost::regex_match(rawPath, what, expression))
+			throw std::invalid_argument(errorMessage);
+		std::vector<std::string> groups;
+		for (std::size_t i = 1; i < what.size(); ++i)
+			groups.push_back(decodeRouteSegment(what[i].str(), errorMessage));
+		return groups;
+	}
+
+	bool isSyntheticSubject(const std::string &name)
+	{
+		return Utility::startWith(name, WORKFLOW_CONTROLLER_PRINCIPAL_PREFIX) || Utility::startWith(name, "internal:");
+	}
+
+	void validatePrincipalSubject(const std::string &kind, const std::string &name)
+	{
+		if (isSyntheticSubject(name))
+			return;
+		std::shared_ptr<AuthorizationPrincipal> principal;
+		try
+		{
+			principal = Security::instance()->principal(name);
+		}
+		catch (const NotFoundException &)
+		{
+			throw ConflictException("subject principal does not exist: " + name);
+		}
+		if (!principal || !principal->active())
+			throw ConflictException("subject principal is not active: " + name);
+		if (kind == "service" && principal->kind() != Principal::Kind::Service)
+			throw std::invalid_argument("service subject must reference a service principal: " + name);
+	}
+
+	void validateBindingSubjects(const Json::Value &subjects)
+	{
+		if (!subjects.isArray() || subjects.empty())
+			throw std::invalid_argument("binding requires a non-empty subjects array");
+		for (const auto &subject : subjects)
+		{
+			if (!subject.isObject())
+				throw std::invalid_argument("binding subject must be an object");
+			const auto kind = Utility::stdStringTrim(JSON::optionalString(subject, "kind"));
+			const auto name = Utility::stdStringTrim(JSON::optionalString(subject, "name"));
+			if (kind != "principal" && kind != "group" && kind != "service")
+				throw std::invalid_argument("unknown binding subject kind: " + kind);
+			if (name.empty())
+				throw std::invalid_argument("binding subject name must not be empty");
+			if (kind == "group")
+			{
+				try
+				{
+					TenancyStore::instance().groupJson(name);
+				}
+				catch (const NotFoundException &)
+				{
+					throw ConflictException("group does not exist: " + name);
+				}
+			}
+			else
+			{
+				validatePrincipalSubject(kind, name);
+			}
+		}
+	}
+
+	void validateGroupMembers(const Json::Value &members)
+	{
+		if (!members.isArray())
+			throw std::invalid_argument("members must be an array");
+		for (const auto &member : members)
+		{
+			if (!member.isString() || member.asString().empty())
+				throw std::invalid_argument("members entries must be non-empty strings");
+			validatePrincipalSubject("principal", member.asString());
+		}
+	}
+
+	bool subjectMatchesCaller(const Json::Value &binding, const std::string &principalId,
+							  const std::set<std::string> &groups)
+	{
+		// Shared subject matching lives in TenancyStore::subjectMatches.
+		return binding.isMember("subjects") &&
+			   TenancyStore::subjectMatches(binding["subjects"], principalId, groups);
+	}
+
+	bool hasNamespaceAdminBinding(const std::string &principalId, const std::string &namespaceName)
+	{
+		return TenancyStore::instance().hasNamespaceAdminBinding(principalId, namespaceName);
+	}
+
+	void requireSafeRouteSegment(const std::string &value, const char *label)
+	{
+		// Stricter than isUnsafeRouteValue: also rejects a ".." substring anywhere
+		// in the segment (e.g. "a..b"), not just the exact "." / ".." segments.
+		if (value.find("..") != std::string::npos || hasUnsafeRouteChars(value))
+			throw std::invalid_argument(std::string("invalid ") + label);
+	}
+
+	bool validResourceNamePattern(const std::string &name)
+	{
+		return !name.empty() && name.find_first_of("*?[](){}|^$+\\") == std::string::npos;
+	}
+
+	const std::set<std::string> &knownPolicyActions()
+	{
+		static const std::set<std::string> actions = []()
+		{
+			const auto &list = AuthorizationEngine::actionsForResource("apps");
+			return std::set<std::string>(list.begin(), list.end());
+		}();
+		return actions;
+	}
+
+	Json::Value validatePolicyRules(const Json::Value &rules)
+	{
+		if (!rules.isArray() || rules.empty())
+			throw std::invalid_argument("role rules must be a non-empty array");
+		Json::Value normalized(Json::arrayValue);
+		for (const auto &rule : rules)
+		{
+			if (!rule.isObject())
+				throw std::invalid_argument("role rule must be an object");
+			JSON::rejectUnknownFields(rule, {"resources", "actions", "resourceNames"}, "rule");
+			if (!rule.isMember("resources") || !rule["resources"].isArray() || rule["resources"].empty())
+				throw std::invalid_argument("role rule requires a non-empty resources array");
+			if (!rule.isMember("actions") || !rule["actions"].isArray() || rule["actions"].empty())
+				throw std::invalid_argument("role rule requires a non-empty actions array");
+			Json::Value resources(Json::arrayValue);
+			Json::Value actions(Json::arrayValue);
+			std::set<std::string> resourceSet;
+			std::set<std::string> seen;
+			for (const auto &resource : rule["resources"])
+			{
+				if (!resource.isString() || resource.asString() != "apps")
+					throw std::invalid_argument("unknown resource type in role rule");
+				if (seen.insert(resource.asString()).second)
+					resources.append(resource.asString());
+				resourceSet.insert(resource.asString());
+			}
+			seen.clear();
+			for (const auto &action : rule["actions"])
+			{
+				if (!action.isString() || knownPolicyActions().count(action.asString()) == 0)
+					throw std::invalid_argument("unknown action in role rule");
+				const auto name = action.asString();
+				if ((name == "output" || name == "subscribe" || name == "run" || name == "task" ||
+					 name == "control" || name == "delete") &&
+					resourceSet.count("apps") == 0)
+					throw std::invalid_argument("action is not valid for the role resources: " + name);
+				if (seen.insert(name).second)
+					actions.append(name);
+			}
+			Json::Value item(Json::objectValue);
+			item["resources"] = std::move(resources);
+			item["actions"] = std::move(actions);
+			if (rule.isMember("resourceNames") && !rule["resourceNames"].isNull())
+			{
+				if (!rule["resourceNames"].isArray())
+					throw std::invalid_argument("resourceNames must be an array");
+				Json::Value names(Json::arrayValue);
+				std::set<std::string> seenNames;
+				for (const auto &name : rule["resourceNames"])
+				{
+					if (!name.isString() || !validResourceNamePattern(name.asString()))
+						throw std::invalid_argument("resourceNames must be exact names without wildcards or regex");
+					if (seenNames.insert(name.asString()).second)
+						names.append(name.asString());
+				}
+				if (names.empty())
+					throw std::invalid_argument("resourceNames must not be empty");
+				item["resourceNames"] = std::move(names);
+			}
+			normalized.append(std::move(item));
+		}
+		return normalized;
+	}
+
+	void requireEngineDecision(const std::string &principalId, const std::string &action,
+							   const std::string &resourceType, const std::string &namespaceName,
+							   const std::string &resourceName = "", const std::string &ownerPrincipalId = "",
+							   int legacyPermission = 11, bool concreteResource = true)
+	{
+		AuthorizationEngine::Request request;
+		request.principalId = principalId;
+		request.action = action;
+		request.resourceType = resourceType;
+		request.namespaceName = namespaceName;
+		request.resourceName = resourceName;
+		request.ownerPrincipalId = ownerPrincipalId;
+		request.legacyPermission = legacyPermission;
+		request.concreteResource = concreteResource;
+		if (!AuthorizationEngine::instance().decide(request).allow)
+		{
+			throw AuthorizationException(Utility::stringFormat("Principal <%s> is not allowed to <%s> %s in namespace <%s>",
+															   principalId.c_str(), action.c_str(), resourceType.c_str(),
+															   namespaceName.c_str()));
+		}
 	}
 
 	// The principal PATCH body's writable keys. Identity claims (display_name/email)
@@ -478,6 +765,8 @@ RestHandler::RestHandler() : m_metrics(std::make_shared<PrometheusRest>())
 				   std::bind(&RestHandler::apiRolesView, this, std::placeholders::_1));
 	bindRestMethod(web::http::methods::GET, REST_PATH_AUTH_REPLICATION_POLICY,
 				   std::bind(&RestHandler::apiAuthReplicationPolicy, this, std::placeholders::_1));
+	bindRestMethod(web::http::methods::GET, REST_PATH_AUTH_REPLICATION_STATUS,
+				   std::bind(&RestHandler::apiAuthReplicationStatus, this, std::placeholders::_1));
 	bindRestMethod(web::http::methods::PUT, REST_PATH_SEC_ROLE_UPDATE,
 				   std::bind(&RestHandler::apiRoleUpdate, this, std::placeholders::_1));
 	bindRestMethod(web::http::methods::DEL, REST_PATH_SEC_ROLE_DELETE,
@@ -510,6 +799,54 @@ RestHandler::RestHandler() : m_metrics(std::make_shared<PrometheusRest>())
 				   std::bind(&RestHandler::apiAppUnsubscribe, this, std::placeholders::_1));
 	bindRestMethod(web::http::methods::DEL, REST_PATH_APP_SUBSCRIBE_ALL,
 				   std::bind(&RestHandler::apiAppUnsubscribe, this, std::placeholders::_1));
+
+	// 12. Multi-tenancy
+	bindRestMethod(web::http::methods::GET, REST_PATH_NAMESPACES,
+				   std::bind(&RestHandler::apiNamespacesView, this, std::placeholders::_1));
+	bindRestMethod(web::http::methods::POST, REST_PATH_NAMESPACES,
+				   std::bind(&RestHandler::apiNamespaceCreate, this, std::placeholders::_1));
+	bindRestMethod(web::http::methods::GET, REST_PATH_NAMESPACE,
+				   std::bind(&RestHandler::apiNamespaceView, this, std::placeholders::_1));
+	bindRestMethod(web::http::methods::DEL, REST_PATH_NAMESPACE,
+				   std::bind(&RestHandler::apiNamespaceDelete, this, std::placeholders::_1));
+	bindRestMethod(web::http::methods::GET, REST_PATH_NAMESPACE_APPS,
+				   std::bind(&RestHandler::apiNamespaceAppsView, this, std::placeholders::_1));
+	bindRestMethod(web::http::methods::GET, REST_PATH_NAMESPACE_APP,
+				   std::bind(&RestHandler::apiNamespaceAppView, this, std::placeholders::_1));
+	bindRestMethod(web::http::methods::PUT, REST_PATH_NAMESPACE_APP,
+				   std::bind(&RestHandler::apiNamespaceAppAdd, this, std::placeholders::_1));
+	bindRestMethod(web::http::methods::DEL, REST_PATH_NAMESPACE_APP,
+				   std::bind(&RestHandler::apiNamespaceAppDelete, this, std::placeholders::_1));
+	bindRestMethod(web::http::methods::GET, REST_PATH_NAMESPACE_ROLES,
+				   std::bind(&RestHandler::apiNamespaceRolesView, this, std::placeholders::_1));
+	bindRestMethod(web::http::methods::GET, REST_PATH_NAMESPACE_ROLE,
+				   std::bind(&RestHandler::apiNamespaceRoleView, this, std::placeholders::_1));
+	bindRestMethod(web::http::methods::PUT, REST_PATH_NAMESPACE_ROLE,
+				   std::bind(&RestHandler::apiNamespaceRolePut, this, std::placeholders::_1));
+	bindRestMethod(web::http::methods::DEL, REST_PATH_NAMESPACE_ROLE,
+				   std::bind(&RestHandler::apiNamespaceRoleDelete, this, std::placeholders::_1));
+	bindRestMethod(web::http::methods::GET, REST_PATH_NAMESPACE_BINDINGS,
+				   std::bind(&RestHandler::apiNamespaceBindingsView, this, std::placeholders::_1));
+	bindRestMethod(web::http::methods::GET, REST_PATH_NAMESPACE_BINDINGS_EFFECTIVE,
+				   std::bind(&RestHandler::apiNamespaceBindingsEffective, this, std::placeholders::_1));
+	bindRestMethod(web::http::methods::GET, REST_PATH_NAMESPACE_BINDING,
+				   std::bind(&RestHandler::apiNamespaceBindingView, this, std::placeholders::_1));
+	bindRestMethod(web::http::methods::PUT, REST_PATH_NAMESPACE_BINDING,
+				   std::bind(&RestHandler::apiNamespaceBindingPut, this, std::placeholders::_1));
+	bindRestMethod(web::http::methods::DEL, REST_PATH_NAMESPACE_BINDING,
+				   std::bind(&RestHandler::apiNamespaceBindingDelete, this, std::placeholders::_1));
+	bindRestMethod(web::http::methods::GET, REST_PATH_SEC_GROUPS,
+				   std::bind(&RestHandler::apiGroupsView, this, std::placeholders::_1));
+	bindRestMethod(web::http::methods::GET, REST_PATH_SEC_GROUP,
+				   std::bind(&RestHandler::apiGroupView, this, std::placeholders::_1));
+	bindRestMethod(web::http::methods::PUT, REST_PATH_SEC_GROUP,
+				   std::bind(&RestHandler::apiGroupPut, this, std::placeholders::_1));
+	bindRestMethod(web::http::methods::DEL, REST_PATH_SEC_GROUP,
+				   std::bind(&RestHandler::apiGroupDelete, this, std::placeholders::_1));
+	bindRestMethod(web::http::methods::GET, REST_PATH_SEC_POLICY,
+				   std::bind(&RestHandler::apiPolicyExport, this, std::placeholders::_1));
+	bindRestMethod(web::http::methods::POST, REST_PATH_SEC_POLICY_APPLY,
+				   std::bind(&RestHandler::apiPolicyApply, this, std::placeholders::_1));
 }
 
 RestHandler::~RestHandler()
@@ -825,18 +1162,28 @@ void RestHandler::apiIndex(const std::shared_ptr<HttpRequest> &message)
 }
 
 void RestHandler::checkAppAccessPermission(const std::shared_ptr<HttpRequest> &message,
-										   const std::shared_ptr<Application> &app, bool requestWrite)
+										   const std::shared_ptr<Application> &app, const std::string &action,
+										   const std::string &authenticatedPrincipal)
 {
-	const auto tokenUser = permissionCheck(message, "");
+	const auto tokenUser = authenticatedPrincipal.empty() ? permissionCheck(message, "") : authenticatedPrincipal;
+	if (!app)
+		throw NotFoundException("Application not found");
 	const auto &appName = app->getName();
-	if (!Configuration::instance()->checkOwnerPermission(tokenUser, app->getOwnerPrincipalId(), app->getOwnerPermission(),
-														 requestWrite))
+	AuthorizationEngine::Request request;
+	request.principalId = tokenUser;
+	request.action = action;
+	request.resourceType = "apps";
+	request.namespaceName = app->getNamespace();
+	request.resourceName = appName;
+	request.ownerPrincipalId = app->getOwnerPrincipalId();
+	request.legacyPermission = app->getOwnerPermission();
+	if (!AuthorizationEngine::instance().decide(request).allow)
 	{
 		throw AuthorizationException(Utility::stringFormat("Principal <%s> is not allowed to <%s> app <%s>",
-														   tokenUser.c_str(), (requestWrite ? "EDIT" : "VIEW"),
-														   appName.c_str()));
+														   tokenUser.c_str(), action.c_str(), appName.c_str()));
 	}
-	if (requestWrite && appName == SEPARATE_AGENT_APP_NAME)
+	const bool readAction = AuthorizationEngine::isLegacyReadAction(action);
+	if (!readAction && appName == SEPARATE_AGENT_APP_NAME)
 	{
 		throw std::invalid_argument("REST service application is not allowed to <EDIT>");
 	}
@@ -913,7 +1260,7 @@ std::string RestHandler::regexSearch(const std::string &value, const char *expr,
 	std::string result;
 	boost::regex expression(expr);
 	boost::smatch what;
-	if (boost::regex_search(value, what, expression) && what.size() > 1)
+	if (boost::regex_match(value, what, expression) && what.size() > 1)
 	{
 		// NOTE: start from position 1, skip the REST patch prefix
 		for (size_t i = 1; i < what.size(); ++i)
@@ -923,6 +1270,12 @@ std::string RestHandler::regexSearch(const std::string &value, const char *expr,
 				result = Utility::stdStringTrim(what[i].str());
 				if (result.length())
 				{
+					if (isUnsafeRouteValue(result))
+					{
+						LOG_WAR << fname << "Unsafe decoded route value from path <" << value << "> for regex expression: <"
+								<< expr << ">";
+						throw std::invalid_argument(clientError);
+					}
 					return result;
 				}
 				LOG_WAR << fname << "Found empty data from path <" << value << "> for regex expression: <" << expr << ">";
@@ -937,12 +1290,14 @@ std::string RestHandler::regexSearch(const std::string &value, const char *expr,
 
 void RestHandler::apiAppEnable(const std::shared_ptr<HttpRequest> &message)
 {
-	permissionCheck(message, PERMISSION_KEY_app_control);
+	const auto principalId = permissionCheck(message, "");
+	const auto namespaceName = resolveNamespace(message);
+	requireSystemNamespaceAdmin(principalId, namespaceName, "application control");
 	const auto path = (Utility::decodeURIComponent(message->m_relative_uri));
 	auto appName = regexSearch(path, REST_PATH_APP_ENABLE);
 	auto config = Configuration::instance();
-	const auto app = config->getApp(appName);
-	checkAppAccessPermission(message, app, true);
+	const auto app = config->getAppInNamespace(appName, namespaceName);
+	checkAppAccessPermission(message, app, "control", principalId);
 	// A run instance is a one-shot execution: enable/disable is a registration
 	// concept and would silently do nothing here.
 	if (app->isOneShot())
@@ -973,12 +1328,14 @@ void RestHandler::apiAppEnable(const std::shared_ptr<HttpRequest> &message)
 
 void RestHandler::apiAppDisable(const std::shared_ptr<HttpRequest> &message)
 {
-	permissionCheck(message, PERMISSION_KEY_app_control);
+	const auto principalId = permissionCheck(message, "");
+	const auto namespaceName = resolveNamespace(message);
+	requireSystemNamespaceAdmin(principalId, namespaceName, "application control");
 	const auto path = (Utility::decodeURIComponent(message->m_relative_uri));
 	auto appName = regexSearch(path, REST_PATH_APP_DISABLE);
 	auto config = Configuration::instance();
-	const auto app = config->getApp(appName);
-	checkAppAccessPermission(message, app, true);
+	const auto app = config->getAppInNamespace(appName, namespaceName);
+	checkAppAccessPermission(message, app, "control", principalId);
 	// A run instance is a one-shot execution: enable/disable is a registration
 	// concept and would silently do nothing here.
 	if (app->isOneShot())
@@ -997,33 +1354,27 @@ void RestHandler::apiAppDisable(const std::shared_ptr<HttpRequest> &message)
 
 void RestHandler::apiAppDelete(const std::shared_ptr<HttpRequest> &message)
 {
-	const auto path = (Utility::decodeURIComponent(message->m_relative_uri));
-	auto appName = regexSearch(path, REST_PATH_APP_DELETE);
-
 	// Authenticate before the existence lookup so an anonymous caller cannot tell 404 from 401.
 	const auto tokenUser = permissionCheck(message, "");
+	const auto path = (Utility::decodeURIComponent(message->m_relative_uri));
+	auto appName = regexSearch(path, REST_PATH_APP_DELETE);
+	const auto namespaceName = resolveNamespace(message);
+	requireSystemNamespaceAdmin(tokenUser, namespaceName, "application delete");
 
 	auto config = Configuration::instance();
-	auto app = config->getApp(appName, false);
+	auto app = config->getAppInNamespace(appName, namespaceName, false);
 	if (!app)
 	{
-		permissionCheck(message, PERMISSION_KEY_app_delete);
 		throw NotFoundException("No such application");
 	}
 	else
 	{
-		if (app->getOwnerPrincipalId() != tokenUser)
-		{
-			// only check delete permission for none-self app
-			permissionCheck(message, PERMISSION_KEY_app_delete);
-		}
-
 		// Deleting a dependency would silently release its dependents (a missing
 		// dependency counts as satisfied); refuse and name them instead.
 		std::string dependents;
 		for (const auto &other : config->getApps())
 		{
-			if (other && other->getName() != appName)
+			if (other && other->getName() != appName && other->getNamespace() == app->getNamespace())
 			{
 				for (const auto &dependency : other->dependsOn())
 				{
@@ -1043,7 +1394,7 @@ void RestHandler::apiAppDelete(const std::shared_ptr<HttpRequest> &message)
 										"; remove or update those applications first");
 		}
 
-		checkAppAccessPermission(message, app, true);
+		checkAppAccessPermission(message, app, "delete", tokenUser);
 		// The map update inside removeApp is atomic and the expected pointer
 		// makes the snapshot race-safe; a replacement with the same name is not
 		// removed. Destruction runs outside the mutation lock, so a slow Docker
@@ -1704,7 +2055,7 @@ void RestHandler::apiEnrollFirstAdmin(const std::shared_ptr<HttpRequest> &messag
 	else
 		enrolled = Security::instance()->enrollFirstAdmin(getBearerToken(message));
 	auto response = enrolled->asJson();
-	response["permissions"] = toJsonArray(Security::instance()->permissions(enrolled->id()));
+	response["permissions"] = JSON::toJsonArray(Security::instance()->permissions(enrolled->id()));
 	message->reply(web::http::status_codes::OK, response);
 }
 
@@ -1712,7 +2063,7 @@ void RestHandler::apiPrincipalSelf(const std::shared_ptr<HttpRequest> &message)
 {
 	const auto principalId = permissionCheck(message, "");
 	auto response = Security::instance()->principal(principalId)->asJson();
-	response["permissions"] = toJsonArray(Security::instance()->permissions(principalId));
+	response["permissions"] = JSON::toJsonArray(Security::instance()->permissions(principalId));
 	message->reply(web::http::status_codes::OK, response);
 }
 
@@ -1800,6 +2151,12 @@ void RestHandler::apiApiKeyDelete(const std::shared_ptr<HttpRequest> &message)
 		throw NotFoundException("API key not found");
 	LOG_INF << fname << "API key <" << keyId << "> revoked by <" << principalId << ">";
 	message->reply(web::http::status_codes::NoContent);
+}
+
+void RestHandler::apiAuthReplicationStatus(const std::shared_ptr<HttpRequest> &message)
+{
+	permissionCheck(message, PERMISSION_KEY_policy_view);
+	message->reply(web::http::status_codes::OK, TenancyStore::instance().replicationStatusJson());
 }
 
 void RestHandler::apiAuthReplicationPolicy(const std::shared_ptr<HttpRequest> &message)
@@ -1938,7 +2295,8 @@ void RestHandler::apiAuthReplicationPolicy(const std::shared_ptr<HttpRequest> &m
 	}
 	LOG_INF << fname << "served the replication policy snapshot to <" << matchedLabel << "> from <"
 			<< message->m_remote_address << ">";
-	message->reply(web::http::status_codes::OK, Security::instance()->replicationPolicySnapshot());
+	auto snapshot = Security::instance()->replicationPolicySnapshot();
+	message->reply(web::http::status_codes::OK, snapshot);
 }
 
 void RestHandler::apiRoleUpdate(const std::shared_ptr<HttpRequest> &message)
@@ -1985,11 +2343,13 @@ void RestHandler::apiPermissionsView(const std::shared_ptr<HttpRequest> &message
 
 void RestHandler::apiHealth(const std::shared_ptr<HttpRequest> &message)
 {
-	permissionCheck(message, PERMISSION_KEY_view_app);
+	const auto principalId = permissionCheck(message, "");
+	const auto namespaceName = resolveNamespace(message);
+	requireSystemNamespaceReadAccess(principalId, namespaceName);
 	const auto path = (Utility::decodeURIComponent(message->m_relative_uri));
 	auto appName = regexSearch(path, REST_PATH_APP_HEALTH);
-	const auto app = Configuration::instance()->getApp(appName);
-	checkAppAccessPermission(message, app, false);
+	const auto app = Configuration::instance()->getAppInNamespace(appName, namespaceName);
+	checkAppAccessPermission(message, app, "view", principalId);
 	auto health = app->health();
 	auto body = std::to_string(health);
 	message->reply(web::http::status_codes::OK, body);
@@ -2014,21 +2374,26 @@ void RestHandler::apiRestMetrics(const std::shared_ptr<HttpRequest> &message)
 
 void RestHandler::apiAppView(const std::shared_ptr<HttpRequest> &message)
 {
-	permissionCheck(message, PERMISSION_KEY_view_app);
+	const auto principalId = permissionCheck(message, "");
+	const auto namespaceName = resolveNamespace(message);
+	requireSystemNamespaceReadAccess(principalId, namespaceName);
 	const auto path = (Utility::decodeURIComponent(message->m_relative_uri));
 	auto appName = regexSearch(path, REST_PATH_APP_VIEW);
-	const auto app = Configuration::instance()->getApp(appName);
-	checkAppAccessPermission(message, app, false);
+	const auto app = Configuration::instance()->getAppInNamespace(appName, namespaceName);
+	checkAppAccessPermission(message, app, "view", principalId);
 	auto response = app->AsJson(true);
 	addOwnerDisplayName(response);
 	message->reply(web::http::status_codes::OK, response);
 }
 
-std::shared_ptr<Application> RestHandler::parseAndRegRunApp(const std::shared_ptr<HttpRequest> &message, int &runTimeout)
+std::shared_ptr<Application> RestHandler::parseAndRegRunApp(const std::shared_ptr<HttpRequest> &message, int &runTimeout,
+															   const std::string &routePermission)
 {
 	const static char fname[] = "RestHandler::parseAndRegRunApp() ";
 
 	const auto callerPrincipalId = permissionCheck(message, "");
+	const auto requestNamespace = resolveNamespace(message);
+	requireSystemNamespaceAdmin(callerPrincipalId, requestNamespace, "application run");
 	auto jsonApp = message->extractJsonObject();
 	// The body timeout is a run-only knob, not an Application field: peel it off before
 	// the unknown-field check; an explicit query timeout below still takes precedence.
@@ -2051,6 +2416,12 @@ std::shared_ptr<Application> RestHandler::parseAndRegRunApp(const std::shared_pt
 	}
 	// from_recover is a server-internal flag; never trust it from REST input.
 	jsonApp.removeMember(JSON_KEY_APP_from_recover);
+	if (HAS_JSON_FIELD(jsonApp, JSON_KEY_APP_namespace))
+	{
+		if (!jsonApp[JSON_KEY_APP_namespace].isString() ||
+			Utility::stdStringTrim(jsonApp[JSON_KEY_APP_namespace].asString()) != requestNamespace)
+			throw std::invalid_argument("application namespace must match the request namespace");
+	}
 	if (GET_JSON_BOOL_VALUE(jsonApp, JSON_KEY_APP_system))
 		throw AuthorizationException("system applications cannot be registered through the application API");
 	auto clientProvideAppName = GET_JSON_STR_VALUE(jsonApp, JSON_KEY_APP_name);
@@ -2059,14 +2430,14 @@ std::shared_ptr<Application> RestHandler::parseAndRegRunApp(const std::shared_pt
 	{
 		clientProvideAppName = normalizeAppName(clientProvideAppName);
 		jsonApp[JSON_KEY_APP_name] = clientProvideAppName;
-		fromApp = Configuration::instance()->getApp(clientProvideAppName, false);
+		fromApp = Configuration::instance()->getAppInNamespace(clientProvideAppName, requestNamespace, false);
 		if (fromApp)
 		{
 			if (fromApp->isSystemProtected())
 				throw AuthorizationException("system applications cannot be used as on-demand run templates");
 			// COPY from existing application
-			// require app read permission
-			checkAppAccessPermission(message, fromApp, false);
+			// require apps:run on the template
+			checkAppAccessPermission(message, fromApp, "run", callerPrincipalId);
 			auto existApp = fromApp->AsJson(false);
 			// Client env keys win at spawn, including over inherited secret_env keys.
 			std::set<std::string> clientEnvKeys;
@@ -2152,6 +2523,33 @@ std::shared_ptr<Application> RestHandler::parseAndRegRunApp(const std::shared_pt
 		}
 	}
 
+	// New direct runs create a transient registration in the request namespace.
+	if (!fromApp)
+	{
+		bool allowed = false;
+		AuthorizationEngine::Request request;
+		request.principalId = callerPrincipalId;
+		request.action = "edit";
+		request.resourceType = "apps";
+		request.namespaceName = requestNamespace;
+		request.resourceName = GET_JSON_STR_VALUE(jsonApp, JSON_KEY_APP_name);
+		request.legacyPermission = 0;
+		request.legacyGlobalPermission = requestNamespace == "default" ? routePermission : "";
+		request.concreteResource = false;
+		allowed = AuthorizationEngine::instance().decide(request).allow;
+		if (!allowed)
+		{
+			request.action = "run";
+			allowed = AuthorizationEngine::instance().decide(request).allow;
+		}
+		if (!allowed)
+		{
+			throw AuthorizationException(Utility::stringFormat(
+				"Principal <%s> is not allowed to run applications in namespace <%s>", callerPrincipalId.c_str(),
+				requestNamespace.c_str()));
+		}
+	}
+
 	int timeout = getHttpQueryValue(*message, HTTP_QUERY_KEY_timeout, bodyTimeout, 0, MAX_RUN_APP_TIMEOUT_SECONDS);
 	runTimeout = timeout;
 	// An explicitly declared lifecycle pins the run instance's post-exit retention;
@@ -2164,6 +2562,9 @@ std::shared_ptr<Application> RestHandler::parseAndRegRunApp(const std::shared_pt
 
 	jsonApp[JSON_KEY_APP_enabled] = (static_cast<int>(STATUS::NOTAVAILABLE));
 	jsonApp[JSON_KEY_APP_owner_principal_id] = callerPrincipalId;
+	// Run instances inherit their template's namespace; direct runs use the
+	// request namespace.
+	jsonApp[JSON_KEY_APP_namespace] = fromApp ? fromApp->getNamespace() : requestNamespace;
 	// Run instances are caller-owned and ephemeral; never inherit or accept share bits.
 	jsonApp[JSON_KEY_APP_permission] = 11;
 	jsonApp.removeMember(JSON_KEY_APP_execution_user);
@@ -2198,10 +2599,8 @@ void RestHandler::apiRunAsync(const std::shared_ptr<HttpRequest> &message)
 {
 	const static char fname[] = "RestHandler::apiRunAsync() ";
 
-	permissionCheck(message, PERMISSION_KEY_run_app_async);
-
 	int timeout = DEFAULT_RUN_APP_TIMEOUT_SECONDS;
-	auto appObj = parseAndRegRunApp(message, timeout);
+	auto appObj = parseAndRegRunApp(message, timeout, PERMISSION_KEY_run_app_async);
 
 	std::string processUuid;
 	try
@@ -2223,10 +2622,8 @@ void RestHandler::apiRunAsync(const std::shared_ptr<HttpRequest> &message)
 
 void RestHandler::apiRunSync(const std::shared_ptr<HttpRequest> &message)
 {
-	permissionCheck(message, PERMISSION_KEY_run_app_sync);
-
 	int timeout = DEFAULT_RUN_APP_TIMEOUT_SECONDS;
-	auto appObj = parseAndRegRunApp(message, timeout);
+	auto appObj = parseAndRegRunApp(message, timeout, PERMISSION_KEY_run_app_sync);
 
 	// Use async reply here
 	auto asyncRequest = std::make_shared<HttpRequestSyncRun>(message, appObj);
@@ -2248,20 +2645,21 @@ void RestHandler::apiRunSync(const std::shared_ptr<HttpRequest> &message)
 
 void RestHandler::apiSendTask(const std::shared_ptr<HttpRequest> &message)
 {
-	const auto principalId = permissionCheck(message, PERMISSION_KEY_run_task);
-
+	const auto principalId = permissionCheck(message, "");
 	// Short default so a stuck target can't hold the app's active slot for days; override via ?timeout=.
+	const auto namespaceName = resolveNamespace(message);
+	requireSystemNamespaceAdmin(principalId, namespaceName, "application task");
 	int timeout = getHttpQueryValue(*message, HTTP_QUERY_KEY_timeout, DEFAULT_RUN_TASK_TIMEOUT_SECONDS, 0,
 									MAX_RUN_APP_TIMEOUT_SECONDS);
 	const auto path = (Utility::decodeURIComponent(message->m_relative_uri));
 	auto appName = regexSearch(path, REST_PATH_APP_TASK);
 
-	auto app = Configuration::instance()->getApp(appName);
+	auto app = findTaskTargetApp(appName, namespaceName);
 	// Workflow actions enforce per-action owner/admin RBAC inside the Engine
 	// capability, so the system workflow App admits the workflow roles at this
 	// gate; every other App keeps the owner/EDIT gate.
 	if (appName != WORKFLOW_APP_NAME || !hasWorkflowTaskRole(principalId))
-		checkAppAccessPermission(message, app, true);
+		checkAppAccessPermission(message, app, "task", principalId);
 	auto asyncRequest = std::make_shared<HttpRequestWithTimeout>(message);
 	asyncRequest->initTimer(timeout);
 	try
@@ -2277,13 +2675,15 @@ void RestHandler::apiSendTask(const std::shared_ptr<HttpRequest> &message)
 
 void RestHandler::apiDeleteTask(const std::shared_ptr<HttpRequest> &message)
 {
-	permissionCheck(message, PERMISSION_KEY_run_task);
+	const auto principalId = permissionCheck(message, "");
+	const auto namespaceName = resolveNamespace(message);
+	requireSystemNamespaceAdmin(principalId, namespaceName, "application task");
 
 	const auto path = (Utility::decodeURIComponent(message->m_relative_uri));
 	auto appName = regexSearch(path, REST_PATH_APP_TASK);
 
-	auto app = Configuration::instance()->getApp(appName);
-	checkAppAccessPermission(message, app, true);
+	auto app = findTaskTargetApp(appName, namespaceName);
+	checkAppAccessPermission(message, app, "task", principalId);
 	bool removed = app->deleteTask();
 	message->reply(removed ? web::http::status_codes::OK : web::http::status_codes::AlreadyReported);
 }
@@ -2342,13 +2742,15 @@ void RestHandler::apiReplyTask(const std::shared_ptr<HttpRequest> &message)
 
 void RestHandler::apiSendTaskStream(const std::shared_ptr<HttpRequest> &message)
 {
-	permissionCheck(message, PERMISSION_KEY_run_task);
+	const auto principalId = permissionCheck(message, "");
+	const auto namespaceName = resolveNamespace(message);
+	requireSystemNamespaceAdmin(principalId, namespaceName, "application task");
 
 	const auto path = (Utility::decodeURIComponent(message->m_relative_uri));
 	auto appName = regexSearch(path, REST_PATH_APP_TASK_STREAM);
 
-	auto app = Configuration::instance()->getApp(appName);
-	checkAppAccessPermission(message, app, true);
+	auto app = findTaskTargetApp(appName, namespaceName);
+	checkAppAccessPermission(message, app, "task", principalId);
 
 	// Only the plain-HTTP entry (DrogonAdaptor::handleTaskStream) attaches the
 	// sink marker; framed transports cannot receive an SSE response.
@@ -2404,13 +2806,15 @@ void RestHandler::apiSendTaskPartial(const std::shared_ptr<HttpRequest> &message
 
 void RestHandler::apiAppInput(const std::shared_ptr<HttpRequest> &message)
 {
-	permissionCheck(message, PERMISSION_KEY_app_control);
+	const auto principalId = permissionCheck(message, "");
+	const auto namespaceName = resolveNamespace(message);
+	requireSystemNamespaceAdmin(principalId, namespaceName, "application input");
 
 	const auto path = (Utility::decodeURIComponent(message->m_relative_uri));
 	auto appName = regexSearch(path, REST_PATH_APP_INPUT);
 
-	auto app = Configuration::instance()->getApp(appName);
-	checkAppAccessPermission(message, app, true);
+	auto app = Configuration::instance()->getAppInNamespace(appName, namespaceName);
+	checkAppAccessPermission(message, app, "control", principalId);
 	const bool closePipe = Utility::stdStringTrim(message->m_headers.get(HTTP_HEADER_KEY_X_Input_Close)) == "true";
 	const auto processUuid = message->m_query.count(HTTP_QUERY_KEY_process_uuid) != 0
 								 ? message->m_query.at(HTTP_QUERY_KEY_process_uuid)
@@ -2425,30 +2829,42 @@ void RestHandler::apiAppInput(const std::shared_ptr<HttpRequest> &message)
 
 void RestHandler::apiAppOutputView(const std::shared_ptr<HttpRequest> &message)
 {
-	permissionCheck(message, PERMISSION_KEY_view_app_output);
+	const auto principalId = permissionCheck(message, "");
+	const auto namespaceName = resolveNamespace(message);
+	requireSystemNamespaceReadAccess(principalId, namespaceName);
 	const auto path = (Utility::decodeURIComponent(message->m_relative_uri));
 	auto appName = regexSearch(path, REST_PATH_APP_OUT_VIEW);
 
-		const auto app = Configuration::instance()->getApp(appName);
-		checkAppAccessPermission(message, app, false);
-		// System app logs are an administrative surface (issuer, ports, internal
-		// topology); reading them takes the manage grant viewer roles lack.
-		if (app->isSystemProtected() && !Configuration::instance()->checkOwnerPermission(
-											   permissionCheck(message, ""), app->getOwnerPrincipalId(),
-											   app->getOwnerPermission(), true))
-			throw AuthorizationException(Utility::stringFormat("Principal is not allowed to read system application <%s> output",
-															   appName.c_str()));
-		auto delayRequest = std::make_shared<HttpRequestOutputView>(message, app);
-		delayRequest->init();
+	const auto app = Configuration::instance()->getAppInNamespace(appName, namespaceName);
+	checkAppAccessPermission(message, app, "output", principalId);
+	// System app logs are an administrative surface (issuer, ports, internal
+	// topology); reading them takes the manage grant viewer roles lack.
+	if (app->isSystemProtected())
+	{
+		AuthorizationEngine::Request request;
+		request.principalId = principalId;
+		request.action = "edit";
+		request.resourceType = "apps";
+		request.namespaceName = app->getNamespace();
+		request.resourceName = app->getName();
+		request.ownerPrincipalId = app->getOwnerPrincipalId();
+		request.legacyPermission = app->getOwnerPermission();
+		if (!AuthorizationEngine::instance().decide(request).allow)
+			throw AuthorizationException(
+				Utility::stringFormat("Principal is not allowed to read system application <%s> output", appName.c_str()));
 	}
+	auto delayRequest = std::make_shared<HttpRequestOutputView>(message, app);
+	delayRequest->init();
+}
 
 void RestHandler::apiAppsView(const std::shared_ptr<HttpRequest> &message)
 {
-	// app-view suffices: serializeApplication filters the list by each app's
-	// owner share bits, so a plain viewer sees only owned and shared apps while
-	// app-view-all holders (whose grant expands to app-view) see every app.
-	const auto tokenUser = permissionCheck(message, PERMISSION_KEY_view_app);
-	auto response = Configuration::instance()->serializeApplication(true, tokenUser, true);
+	// serializeApplication filters the namespace's apps through the authorization
+	// engine, so any authenticated caller sees only the apps allowed by policy.
+	const auto tokenUser = permissionCheck(message, "");
+	const auto namespaceName = resolveNamespace(message);
+	requireSystemNamespaceReadAccess(tokenUser, namespaceName);
+	auto response = Configuration::instance()->serializeApplication(true, tokenUser, true, namespaceName);
 	addOwnerDisplayNames(response);
 	message->reply(web::http::status_codes::OK, response);
 }
@@ -2505,7 +2921,9 @@ void RestHandler::apiAppAdd(const std::shared_ptr<HttpRequest> &message)
 {
 	const static char fname[] = "RestHandler::apiAppAdd() ";
 
-	const auto tokenUser = permissionCheck(message, PERMISSION_KEY_app_reg);
+	const auto tokenUser = permissionCheck(message, "");
+	const auto namespaceName = resolveNamespace(message);
+	requireSystemNamespaceAdmin(tokenUser, namespaceName, "application write");
 	auto jsonApp = message->extractJsonObject();
 	if (const auto unknown = unknownApplicationFields(jsonApp); !unknown.empty())
 	{
@@ -2514,6 +2932,13 @@ void RestHandler::apiAppAdd(const std::shared_ptr<HttpRequest> &message)
 	}
 	// from_recover is a server-internal flag; never trust it from REST input.
 	jsonApp.removeMember(JSON_KEY_APP_from_recover);
+	if (HAS_JSON_FIELD(jsonApp, JSON_KEY_APP_namespace))
+	{
+		if (!jsonApp[JSON_KEY_APP_namespace].isString() ||
+			Utility::stdStringTrim(jsonApp[JSON_KEY_APP_namespace].asString()) != namespaceName)
+			throw std::invalid_argument("application namespace must match the request namespace");
+	}
+	jsonApp[JSON_KEY_APP_namespace] = namespaceName;
 
 	// The body name is authoritative; a URL/body mismatch is a client bug that
 	// must not silently register a different application than the one addressed.
@@ -2529,20 +2954,29 @@ void RestHandler::apiAppAdd(const std::shared_ptr<HttpRequest> &message)
 	jsonApp[JSON_KEY_APP_name] = appName;
 	LOG_DBG << fname << "Registering application <" << appName << ">";
 	auto config = Configuration::instance();
-	const auto observed = config->getApp(appName, false);
+	const auto observed = config->getAppInNamespace(appName, namespaceName, false);
+	const bool manageAll = principalHasPermission(tokenUser, PERMISSION_KEY_app_manage_all);
 	if (observed)
 	{
-		checkAppAccessPermission(message, observed, true);
-		// Overwriting another principal's application is an ownership transfer:
-		// it requires <app-manage-all>, never happens silently through the share
-		// bits, and keeps the current owner unless one is explicitly requested.
-		const bool manageAll = Security::instance()->permissions(tokenUser).count(PERMISSION_KEY_app_manage_all) != 0;
-		if (!observed->getOwnerPrincipalId().empty() && observed->getOwnerPrincipalId() != tokenUser && !manageAll)
+		checkAppAccessPermission(message, observed, "edit", tokenUser);
+	}
+	else
+	{
+		// Legacy app-reg is an allow candidate, never a shortcut around explicit deny.
+		AuthorizationEngine::Request request;
+		request.principalId = tokenUser;
+		request.action = "edit";
+		request.resourceType = "apps";
+		request.namespaceName = namespaceName;
+		request.resourceName = appName;
+		request.legacyPermission = 0;
+		request.legacyGlobalPermission = namespaceName == "default" ? PERMISSION_KEY_app_reg : "";
+		request.concreteResource = false;
+		if (!AuthorizationEngine::instance().decide(request).allow)
 		{
-			throw AuthorizationException(
-				Utility::stringFormat("Principal <%s> is not allowed to EDIT app <%s>: "
-									  "overwriting another owner's application requires the %s permission",
-									  tokenUser.c_str(), appName.c_str(), PERMISSION_KEY_app_manage_all));
+			throw AuthorizationException(Utility::stringFormat(
+				"Principal <%s> is not allowed to create applications in namespace <%s>", tokenUser.c_str(),
+				namespaceName.c_str()));
 		}
 	}
 
@@ -2575,7 +3009,7 @@ void RestHandler::apiAppAdd(const std::shared_ptr<HttpRequest> &message)
 	// any other caller is always forced to itself.
 	auto ownerPrincipalId = tokenUser;
 	const auto requestedOwner = GET_JSON_STR_VALUE(jsonApp, JSON_KEY_APP_owner_principal_id);
-	if (!requestedOwner.empty() && Security::instance()->permissions(tokenUser).count(PERMISSION_KEY_app_manage_all) != 0)
+	if (!requestedOwner.empty() && manageAll)
 	{
 		// NotFoundException maps to 404 when the target principal does not exist.
 		const auto target = Security::instance()->principal(requestedOwner);
@@ -2585,13 +3019,17 @@ void RestHandler::apiAppAdd(const std::shared_ptr<HttpRequest> &message)
 		LOG_INF << fname << "Application <" << appName << "> owner set to <" << ownerPrincipalId << "> by <" << tokenUser
 				<< ">";
 	}
-	else if (observed && requestedOwner.empty() && !observed->getOwnerPrincipalId().empty() &&
-			 observed->getOwnerPrincipalId() != tokenUser)
+	else if (observed && !observed->getOwnerPrincipalId().empty() && observed->getOwnerPrincipalId() != tokenUser)
 	{
-		// A manage-all overwrite without an explicit transfer keeps the owner.
+		// Editing another owner's application never transfers ownership silently.
 		ownerPrincipalId = observed->getOwnerPrincipalId();
 	}
 	jsonApp[JSON_KEY_APP_owner_principal_id] = ownerPrincipalId;
+	if (eventMask != 0)
+	{
+		requireEngineDecision(tokenUser, "subscribe", "apps", namespaceName, appName, ownerPrincipalId,
+							  observed ? observed->getOwnerPermission() : 11, observed != nullptr);
+	}
 	jsonApp.removeMember(JSON_KEY_APP_execution_user);
 	const auto executionUser = Security::instance()->principal(ownerPrincipalId)->executionUser();
 	if (!executionUser.empty())
@@ -2614,12 +3052,15 @@ void RestHandler::apiAppAdd(const std::shared_ptr<HttpRequest> &message)
 				DeliveryCallback deliveryCb;
 				if (buildDeliveryCallback(message, connKey, deliveryCb))
 					subId = EventDispatcher::instance()->subscribe(appName, eventMask, tokenUser, std::move(deliveryCb),
-																   connKey);
+																   connKey, namespaceName);
 			}
 		}
 		if (stale)
 		{
-			message->reply(web::http::status_codes::Conflict);
+			// Generic reply on purpose: the name may live in another namespace, and
+			// the response must not reveal which one.
+			message->reply(web::http::status_codes::Conflict,
+						   Utility::text2json("application name is already in use"));
 			return;
 		}
 		else
@@ -2630,7 +3071,8 @@ void RestHandler::apiAppAdd(const std::shared_ptr<HttpRequest> &message)
 			{
 				if (!subId.empty())
 					EventDispatcher::instance()->unsubscribe(subId);
-				message->reply(web::http::status_codes::Conflict);
+				message->reply(web::http::status_codes::Conflict,
+							   Utility::text2json("application name is already in use"));
 				return;
 			}
 			// Use returnRuntimeInfo=true so the response strips encrypted secret_env.
@@ -2699,22 +3141,42 @@ bool RestHandler::buildDeliveryCallback(const std::shared_ptr<HttpRequest> &mess
 void RestHandler::apiAppSubscribe(const std::shared_ptr<HttpRequest> &message)
 {
 	REST_INFO_PRINT;
-	const auto userName = permissionCheck(message, PERMISSION_KEY_app_subscribe);
+	const auto userName = permissionCheck(message, "");
 	const auto path = Utility::decodeURIComponent(message->m_relative_uri);
 
 	std::string appName = "*";
+	std::string subscriptionNamespace;
 	auto config = Configuration::instance();
 	std::shared_ptr<Application> observed;
 	if (path != REST_PATH_APP_SUBSCRIBE_ALL)
 	{
+		const auto namespaceName = resolveNamespace(message);
+		requireSystemNamespaceReadAccess(userName, namespaceName);
 		appName = regexSearch(path, REST_PATH_APP_SUBSCRIBE);
-		observed = config->getApp(appName);
-		checkAppAccessPermission(message, observed, false);
+		observed = config->getAppInNamespace(appName, namespaceName);
+		checkAppAccessPermission(message, observed, "subscribe", userName);
+		subscriptionNamespace = observed->getNamespace();
 	}
 	else
 	{
-		// Wildcard subscribe requires view-all-app permission
-		permissionCheck(message, PERMISSION_KEY_view_all_app);
+		const auto header = Utility::stdStringTrim(message->m_headers.get(HTTP_HEADER_KEY_X_AppMesh_Namespace));
+		const auto query = message->m_query.count(HTTP_QUERY_KEY_namespace) != 0
+							   ? Utility::stdStringTrim(message->m_query.at(HTTP_QUERY_KEY_namespace))
+							   : std::string();
+		if (!header.empty() || !query.empty())
+		{
+			subscriptionNamespace = resolveNamespaceValue(header, query);
+			requireSystemNamespaceReadAccess(userName, subscriptionNamespace);
+		}
+		else if (principalHasPermission(userName, PERMISSION_KEY_view_all_app))
+		{
+			subscriptionNamespace.clear();
+		}
+		else
+		{
+			subscriptionNamespace = "default";
+		}
+		requireEngineDecision(userName, "subscribe", "apps", subscriptionNamespace, "", "", 11, false);
 	}
 
 	auto events = getHttpQueryString(*message, "events");
@@ -2745,7 +3207,8 @@ void RestHandler::apiAppSubscribe(const std::shared_ptr<HttpRequest> &message)
 			return;
 		}
 	}
-	auto subId = EventDispatcher::instance()->subscribe(appName, eventMask, userName, std::move(deliveryCb), connKey);
+	auto subId = EventDispatcher::instance()->subscribe(appName, eventMask, userName, std::move(deliveryCb), connKey,
+														subscriptionNamespace);
 	if (mutation.owns_lock())
 		mutation.unlock();
 
@@ -2765,7 +3228,7 @@ void RestHandler::apiAppSubscribe(const std::shared_ptr<HttpRequest> &message)
 void RestHandler::apiAppUnsubscribe(const std::shared_ptr<HttpRequest> &message)
 {
 	REST_INFO_PRINT;
-	const auto userName = permissionCheck(message, PERMISSION_KEY_app_subscribe);
+	const auto userName = permissionCheck(message, "");
 
 	auto subId = getHttpQueryString(*message, "subscription_id");
 	if (subId.empty())
@@ -2783,4 +3246,1059 @@ void RestHandler::apiAppUnsubscribe(const std::shared_ptr<HttpRequest> &message)
 		message->reply(web::http::status_codes::NotFound,
 					   Utility::text2json(std::string("Subscription not found: ") + subId));
 	}
+}
+
+void RestHandler::apiNamespacesView(const std::shared_ptr<HttpRequest> &message)
+{
+	permissionCheck(message, PERMISSION_KEY_policy_view);
+	message->reply(web::http::status_codes::OK, TenancyStore::instance().namespacesJson());
+}
+
+void RestHandler::apiNamespaceCreate(const std::shared_ptr<HttpRequest> &message)
+{
+	permissionCheck(message, PERMISSION_KEY_namespace_set);
+	auto body = message->extractJsonObject();
+	JSON::rejectUnknownFields(body, {"name", "description", "labels"}, "namespace");
+	if (!body.isMember("name") || !body["name"].isString() || Utility::stdStringTrim(body["name"].asString()).empty())
+		throw std::invalid_argument("namespace name is required");
+	const auto name = Utility::stdStringTrim(body["name"].asString());
+	if (!isValidNamespaceName(name))
+		throw std::invalid_argument("invalid namespace name: " + name);
+	if (isBuiltinNamespace(name))
+		throw std::invalid_argument("namespace is reserved: " + name);
+	if (TenancyStore::instance().namespaceExists(name))
+		throw ConflictException("namespace already exists: " + name);
+	body["name"] = name;
+	TenancyStore::instance().createNamespace(body);
+	message->reply(web::http::status_codes::OK, TenancyStore::instance().namespaceJson(name));
+}
+
+void RestHandler::apiNamespaceView(const std::shared_ptr<HttpRequest> &message)
+{
+	permissionCheck(message, PERMISSION_KEY_policy_view);
+	const auto groups =
+		matchRouteGroups(message->m_relative_uri, REST_PATH_NAMESPACE, "Invalid request path");
+	const auto &namespaceName = groups.at(0);
+	requireNamespaceExists(namespaceName);
+	message->reply(web::http::status_codes::OK, TenancyStore::instance().namespaceJson(namespaceName));
+}
+
+void RestHandler::apiNamespaceDelete(const std::shared_ptr<HttpRequest> &message)
+{
+	permissionCheck(message, PERMISSION_KEY_namespace_set);
+	const auto groups =
+		matchRouteGroups(message->m_relative_uri, REST_PATH_NAMESPACE, "Invalid request path");
+	const auto namespaceName = groups.at(0);
+	requireNamespaceExists(namespaceName);
+	if (isBuiltinNamespace(namespaceName))
+		throw ConflictException("built-in namespace cannot be deleted: " + namespaceName);
+	const auto forceText = getHttpQueryString(*message, "force");
+	const bool force = forceText == "true" || forceText == "1";
+	if (force)
+		permissionCheck(message, PERMISSION_KEY_policy_set);
+	TenancyStore::instance().requireWritable();
+
+	auto config = Configuration::instance();
+	if (!force)
+	{
+		const auto mutation = config->lockAppMutation();
+		for (const auto &app : config->getApps())
+		{
+			if (app && app->getNamespace() == namespaceName)
+				throw ConflictException("namespace is not empty: " + namespaceName);
+		}
+		try
+		{
+			TenancyStore::instance().deleteNamespace(namespaceName, false);
+		}
+		catch (const std::invalid_argument &e)
+		{
+			if (std::string(e.what()).find("not empty") != std::string::npos)
+				throw ConflictException(e.what());
+			throw;
+		}
+	}
+	else
+	{
+		const auto mutation = config->lockAppMutation();
+		std::vector<Json::Value> definitions;
+		for (const auto &app : config->getApps())
+			if (app && app->getNamespace() == namespaceName)
+			{
+				if (app->isSystemProtected())
+					throw AuthorizationException("system applications cannot be removed through the application API");
+				definitions.push_back(app->AsJson(false));
+			}
+		const auto restoreApplications = [&config, &definitions]()
+		{
+			bool restored = true;
+			for (auto definition : definitions)
+			{
+				const auto name = GET_JSON_STR_VALUE(definition, JSON_KEY_APP_name);
+				if (config->getApp(name, false))
+					continue;
+				try
+				{
+					definition[JSON_KEY_APP_from_recover] = true;
+					if (!config->addApp(definition, true))
+						restored = false;
+				}
+				catch (const std::exception &e)
+				{
+					restored = false;
+					LOG_ERR << "RestHandler::apiNamespaceDelete() failed to restore application <" << name
+							<< ">: " << e.what();
+				}
+			}
+			return restored;
+		};
+		try
+		{
+			for (int pass = 0; pass < 8; ++pass)
+			{
+				std::vector<std::shared_ptr<Application>> apps;
+				for (const auto &app : config->getApps())
+					if (app && app->getNamespace() == namespaceName)
+						apps.push_back(app);
+				if (apps.empty())
+					break;
+				for (const auto &app : apps)
+				{
+					if (!config->removeApp(app->getName(), app.get()))
+						throw ConflictException("failed to remove an application from the namespace");
+					app->removeDefinitionWorkspaces();
+				}
+			}
+			for (const auto &app : config->getApps())
+				if (app && app->getNamespace() == namespaceName)
+					throw ConflictException("namespace deletion failed because an application appeared during deletion");
+		}
+		catch (...)
+		{
+			restoreApplications();
+			throw;
+		}
+
+		try
+		{
+			TenancyStore::instance().deleteNamespace(namespaceName, true);
+		}
+		catch (const std::exception &e)
+		{
+			const bool restored = restoreApplications();
+			LOG_ERR << "RestHandler::apiNamespaceDelete() failed to persist namespace deletion <" << namespaceName
+					<< ">: " << e.what() << "; application restoration " << (restored ? "succeeded" : "failed");
+			message->reply(web::http::status_codes::InternalError,
+						   Utility::text2json(restored ? "namespace deletion could not be persisted; applications were restored"
+											   : "namespace deletion could not be persisted; application restoration requires operator attention"));
+			return;
+		}
+	}
+	Json::Value result;
+	result["deleted"] = true;
+	message->reply(web::http::status_codes::OK, result);
+}
+
+void RestHandler::apiNamespaceAppsView(const std::shared_ptr<HttpRequest> &message)
+{
+	const auto groups = matchRouteGroups(message->m_relative_uri, REST_PATH_NAMESPACE_APPS,
+										 "Invalid request path");
+	const auto namespaceName = groups.at(0);
+	message->m_relative_uri = REST_PATH_APP_ALL_VIEW;
+	message->m_headers[HTTP_HEADER_KEY_X_AppMesh_Namespace] = namespaceName;
+	message->m_query[HTTP_QUERY_KEY_namespace] = namespaceName;
+	apiAppsView(message);
+}
+
+void RestHandler::apiNamespaceAppView(const std::shared_ptr<HttpRequest> &message)
+{
+	const auto groups = matchRouteGroups(message->m_relative_uri, REST_PATH_NAMESPACE_APP,
+										 "Invalid request path");
+	const auto namespaceName = groups.at(0);
+	const auto appName = groups.at(1);
+	requireSafeRouteSegment(namespaceName, "namespace name");
+	requireSafeRouteSegment(appName, "application name");
+	message->m_relative_uri = std::string("/appmesh/apps/") + Utility::encodeURIComponent(appName);
+	message->m_headers[HTTP_HEADER_KEY_X_AppMesh_Namespace] = namespaceName;
+	message->m_query[HTTP_QUERY_KEY_namespace] = namespaceName;
+	apiAppView(message);
+}
+
+void RestHandler::apiNamespaceAppAdd(const std::shared_ptr<HttpRequest> &message)
+{
+	const auto groups = matchRouteGroups(message->m_relative_uri, REST_PATH_NAMESPACE_APP,
+										 "Invalid request path");
+	const auto namespaceName = groups.at(0);
+	const auto appName = groups.at(1);
+	requireSafeRouteSegment(namespaceName, "namespace name");
+	requireSafeRouteSegment(appName, "application name");
+	message->m_relative_uri = std::string("/appmesh/apps/") + Utility::encodeURIComponent(appName);
+	message->m_headers[HTTP_HEADER_KEY_X_AppMesh_Namespace] = namespaceName;
+	message->m_query[HTTP_QUERY_KEY_namespace] = namespaceName;
+	apiAppAdd(message);
+}
+
+void RestHandler::apiNamespaceAppDelete(const std::shared_ptr<HttpRequest> &message)
+{
+	const auto groups = matchRouteGroups(message->m_relative_uri, REST_PATH_NAMESPACE_APP,
+										 "Invalid request path");
+	const auto namespaceName = groups.at(0);
+	const auto appName = groups.at(1);
+	requireSafeRouteSegment(namespaceName, "namespace name");
+	requireSafeRouteSegment(appName, "application name");
+	message->m_relative_uri = std::string("/appmesh/apps/") + Utility::encodeURIComponent(appName);
+	message->m_headers[HTTP_HEADER_KEY_X_AppMesh_Namespace] = namespaceName;
+	message->m_query[HTTP_QUERY_KEY_namespace] = namespaceName;
+	apiAppDelete(message);
+}
+
+void RestHandler::apiNamespaceRolesView(const std::shared_ptr<HttpRequest> &message)
+{
+	permissionCheck(message, PERMISSION_KEY_policy_view);
+	const auto groups = matchRouteGroups(message->m_relative_uri, REST_PATH_NAMESPACE_ROLES,
+										 "Invalid request path");
+	requireNamespaceExists(groups.at(0));
+	message->reply(web::http::status_codes::OK, TenancyStore::instance().rolesJson());
+}
+
+void RestHandler::apiNamespaceRoleView(const std::shared_ptr<HttpRequest> &message)
+{
+	permissionCheck(message, PERMISSION_KEY_policy_view);
+	const auto groups = matchRouteGroups(message->m_relative_uri, REST_PATH_NAMESPACE_ROLE,
+										 "Invalid request path");
+	requireNamespaceExists(groups.at(0));
+	const auto &roleName = groups.at(1);
+	message->reply(web::http::status_codes::OK, TenancyStore::instance().roleJson(roleName));
+}
+
+void RestHandler::apiNamespaceRolePut(const std::shared_ptr<HttpRequest> &message)
+{
+	permissionCheck(message, PERMISSION_KEY_policy_set);
+	const auto groups = matchRouteGroups(message->m_relative_uri, REST_PATH_NAMESPACE_ROLE,
+										 "Invalid request path");
+	requireNamespaceExists(groups.at(0));
+	const auto &roleName = groups.at(1);
+	auto body = message->extractJsonObject();
+	if (body.isMember("name") && (!body["name"].isString() || body["name"].asString() != roleName))
+		throw std::invalid_argument("role name in the body and the request path must match");
+	if (body.isMember("builtin") && body["builtin"].isBool() && body["builtin"].asBool())
+		throw std::invalid_argument("built-in role cannot be overridden: " + roleName);
+	try
+	{
+		TenancyStore::instance().putRole(roleName, body);
+	}
+	catch (const std::invalid_argument &e)
+	{
+		if (std::string(e.what()).find("built-in role cannot be overridden") != std::string::npos)
+			throw ConflictException(e.what());
+		throw;
+	}
+	message->reply(web::http::status_codes::OK, TenancyStore::instance().roleJson(roleName));
+}
+
+void RestHandler::apiNamespaceRoleDelete(const std::shared_ptr<HttpRequest> &message)
+{
+	permissionCheck(message, PERMISSION_KEY_policy_set);
+	const auto groups = matchRouteGroups(message->m_relative_uri, REST_PATH_NAMESPACE_ROLE,
+										 "Invalid request path");
+	requireNamespaceExists(groups.at(0));
+	const auto &roleName = groups.at(1);
+	try
+	{
+		TenancyStore::instance().deleteRole(roleName);
+	}
+	catch (const std::invalid_argument &e)
+	{
+		const std::string messageText = e.what();
+		if (messageText.find("built-in") != std::string::npos || messageText.find("still bound") != std::string::npos)
+			throw ConflictException(messageText);
+		throw;
+	}
+	Json::Value result;
+	result["deleted"] = true;
+	message->reply(web::http::status_codes::OK, result);
+}
+
+void RestHandler::apiNamespaceBindingsView(const std::shared_ptr<HttpRequest> &message)
+{
+	const auto principalId = permissionCheck(message, "");
+	const auto groups = matchRouteGroups(message->m_relative_uri,
+										 REST_PATH_NAMESPACE_BINDINGS, "Invalid request path");
+	const auto namespaceName = groups.at(0);
+	requireNamespaceExists(namespaceName);
+	if (!principalHasPermission(principalId, PERMISSION_KEY_policy_view) &&
+		!hasNamespaceAdminBinding(principalId, namespaceName))
+		throw AuthorizationException("policy-view permission or the namespace-admin role is required");
+	message->reply(web::http::status_codes::OK, TenancyStore::instance().bindingsJson(namespaceName));
+}
+
+void RestHandler::apiNamespaceBindingsEffective(const std::shared_ptr<HttpRequest> &message)
+{
+	const auto principalId = permissionCheck(message, "");
+	const auto groups = matchRouteGroups(message->m_relative_uri,
+										 REST_PATH_NAMESPACE_BINDINGS_EFFECTIVE, "Invalid request path");
+	const auto namespaceName = groups.at(0);
+	requireNamespaceExists(namespaceName);
+	const auto subject = Utility::stdStringTrim(getHttpQueryString(*message, "subject"));
+	if (subject.empty())
+		throw std::invalid_argument("subject query parameter is required");
+	const bool policyView = principalHasPermission(principalId, PERMISSION_KEY_policy_view) ||
+							hasNamespaceAdminBinding(principalId, namespaceName);
+	if (!policyView && subject != principalId)
+		throw AuthorizationException("policy-view permission or your own subject is required");
+
+	const auto resource = Utility::stdStringTrim(getHttpQueryString(*message, "resource"));
+	std::string resourceType = "apps";
+	std::string resourceName;
+	std::shared_ptr<Application> resourceApp;
+	if (!resource.empty())
+	{
+		const auto slash = resource.find('/');
+		if (slash == std::string::npos)
+		{
+			if (resource != "apps")
+				throw std::invalid_argument("resource must be apps or apps/<name>");
+			resourceType = "apps";
+		}
+		else
+		{
+			resourceType = resource.substr(0, slash);
+			resourceName = resource.substr(slash + 1);
+			if (resourceType != "apps" || resourceName.empty())
+				throw std::invalid_argument("resource must be apps or apps/<name>");
+			resourceApp = Configuration::instance()->getAppInNamespace(resourceName, namespaceName, false);
+		}
+	}
+
+	AuthorizationEngine::Request request;
+	request.principalId = subject;
+	request.action = "view";
+	request.resourceType = resourceType;
+	request.namespaceName = namespaceName;
+	request.resourceName = resourceName;
+	request.concreteResource = resourceType == "apps" && resourceApp != nullptr;
+	AuthorizationEngine::SubjectContext groupContext;
+	const auto tryBindGroup = [&](const std::string &groupName)
+	{
+		try
+		{
+			TenancyStore::instance().groupJson(groupName);
+			groupContext.active = true;
+			groupContext.groups.insert(groupName);
+			request.principalId = "group:" + groupName;
+			request.context = &groupContext;
+			return true;
+		}
+		catch (const NotFoundException &)
+		{
+			return false;
+		}
+	};
+	if (Utility::startWith(subject, "group:"))
+	{
+		tryBindGroup(subject.substr(6));
+	}
+	else if (!tryBindGroup(subject))
+	{
+		request.principalId = subject;
+	}
+	if (resourceType == "apps" && resourceApp)
+	{
+		request.ownerPrincipalId = resourceApp->getOwnerPrincipalId();
+		request.legacyPermission = resourceApp->getOwnerPermission();
+	}
+	auto result = AuthorizationEngine::instance().explain(request);
+	result["resource_type"] = resourceType;
+	if (!resourceName.empty())
+		result["resource_name"] = resourceName;
+	message->reply(web::http::status_codes::OK, result);
+}
+
+void RestHandler::apiNamespaceBindingView(const std::shared_ptr<HttpRequest> &message)
+{
+	const auto principalId = permissionCheck(message, "");
+	const auto groups = matchRouteGroups(message->m_relative_uri,
+										 REST_PATH_NAMESPACE_BINDING, "Invalid request path");
+	const auto namespaceName = groups.at(0);
+	const auto &bindingId = groups.at(1);
+	requireNamespaceExists(namespaceName);
+	if (!principalHasPermission(principalId, PERMISSION_KEY_policy_view) &&
+		!hasNamespaceAdminBinding(principalId, namespaceName))
+		throw AuthorizationException("policy-view permission or the namespace-admin role is required");
+	const auto binding = TenancyStore::instance().bindingJson(bindingId);
+	const auto bindingNamespace =
+		binding.isMember("namespace") && binding["namespace"].isString() ? binding["namespace"].asString() : std::string();
+	if (bindingNamespace != namespaceName && !bindingNamespace.empty())
+		throw NotFoundException("binding not found");
+	message->reply(web::http::status_codes::OK, binding);
+}
+
+void RestHandler::apiNamespaceBindingPut(const std::shared_ptr<HttpRequest> &message)
+{
+	const auto principalId = permissionCheck(message, "");
+	const auto groups = matchRouteGroups(message->m_relative_uri,
+										 REST_PATH_NAMESPACE_BINDING, "Invalid request path");
+	const auto namespaceName = groups.at(0);
+	const auto bindingId = groups.at(1);
+	requireNamespaceExists(namespaceName);
+	auto body = message->extractJsonObject();
+	JSON::rejectUnknownFields(body,
+							{"id", "namespace", "effect", "role", "rules", "actions", "resources", "resourceNames",
+							 "subjects"},
+							"binding");
+	if (body.isMember("id") && !body["id"].isNull() &&
+		(!body["id"].isString() || body["id"].asString() != bindingId))
+		throw std::invalid_argument("binding id in the body and the request path must match");
+	std::string bindingNamespace = namespaceName;
+	if (body.isMember("namespace") && !body["namespace"].isNull())
+	{
+		if (!body["namespace"].isString())
+			throw std::invalid_argument("binding namespace must be a string");
+		const auto requested = Utility::stdStringTrim(body["namespace"].asString());
+		if (requested.empty())
+			bindingNamespace.clear();
+		else if (requested != namespaceName)
+			throw std::invalid_argument("binding namespace must match the request namespace");
+	}
+	body["namespace"] = bindingNamespace;
+	body["id"] = bindingId;
+	const auto effect = Utility::strTolower(Utility::stdStringTrim(JSON::optionalString(body, "effect")));
+	if (effect.empty())
+		body["effect"] = "allow";
+	else if (effect != "allow" && effect != "deny")
+		throw std::invalid_argument("binding effect must be allow or deny");
+	else
+		body["effect"] = effect;
+
+	const bool policySet = principalHasPermission(principalId, PERMISSION_KEY_policy_set);
+	if (!policySet)
+	{
+		if (body["effect"].asString() == "deny")
+			throw AuthorizationException("deny bindings require policy-set permission");
+		if (bindingNamespace.empty())
+			throw AuthorizationException("cluster-wide bindings require policy-set permission");
+		try
+		{
+			const auto existing = TenancyStore::instance().bindingJson(bindingId);
+			const auto existingNamespace =
+				existing.isMember("namespace") && existing["namespace"].isString() ? existing["namespace"].asString()
+																				   : std::string();
+			const auto existingEffect =
+				existing.isMember("effect") && existing["effect"].isString() ? existing["effect"].asString()
+																			  : std::string();
+			if (existingEffect == "deny" || existingNamespace.empty() || existingNamespace != namespaceName)
+				throw AuthorizationException("modifying this binding requires policy-set permission");
+		}
+		catch (const NotFoundException &)
+		{
+		}
+		if (!hasNamespaceAdminBinding(principalId, namespaceName))
+			throw AuthorizationException("writing bindings requires policy-set permission or the namespace-admin role");
+	}
+	requireSystemNamespaceAdmin(principalId, bindingNamespace, "binding write");
+	if (body.isMember("subjects"))
+		validateBindingSubjects(body["subjects"]);
+	try
+	{
+		TenancyStore::instance().putBinding(bindingId, body);
+	}
+	catch (const std::invalid_argument &e)
+	{
+		const std::string messageText = e.what();
+		if (messageText.find("role does not exist") != std::string::npos ||
+			messageText.find("namespace does not exist") != std::string::npos)
+			throw ConflictException(messageText);
+		throw;
+	}
+	message->reply(web::http::status_codes::OK, TenancyStore::instance().bindingJson(bindingId));
+}
+
+void RestHandler::apiNamespaceBindingDelete(const std::shared_ptr<HttpRequest> &message)
+{
+	const auto principalId = permissionCheck(message, "");
+	const auto groups = matchRouteGroups(message->m_relative_uri,
+										 REST_PATH_NAMESPACE_BINDING, "Invalid request path");
+	const auto namespaceName = groups.at(0);
+	const auto bindingId = groups.at(1);
+	requireNamespaceExists(namespaceName);
+	const auto binding = TenancyStore::instance().bindingJson(bindingId);
+	const auto bindingNamespace =
+		binding.isMember("namespace") && binding["namespace"].isString() ? binding["namespace"].asString() : std::string();
+	const bool policySet = principalHasPermission(principalId, PERMISSION_KEY_policy_set);
+	if (!policySet)
+	{
+		const auto effect =
+			binding.isMember("effect") && binding["effect"].isString() ? binding["effect"].asString() : std::string();
+		if (effect == "deny" || bindingNamespace.empty() || bindingNamespace != namespaceName)
+			throw AuthorizationException("deleting this binding requires policy-set permission");
+		if (!hasNamespaceAdminBinding(principalId, namespaceName))
+			throw AuthorizationException("deleting bindings requires policy-set permission or the namespace-admin role");
+	}
+	else if (bindingNamespace != namespaceName && !bindingNamespace.empty())
+	{
+		throw NotFoundException("binding not found");
+	}
+	requireSystemNamespaceAdmin(principalId, bindingNamespace, "binding delete");
+	TenancyStore::instance().deleteBinding(bindingId);
+	Json::Value result;
+	result["deleted"] = true;
+	message->reply(web::http::status_codes::OK, result);
+}
+
+void RestHandler::apiGroupsView(const std::shared_ptr<HttpRequest> &message)
+{
+	permissionCheck(message, PERMISSION_KEY_policy_view);
+	message->reply(web::http::status_codes::OK, TenancyStore::instance().groupsJson());
+}
+
+void RestHandler::apiGroupView(const std::shared_ptr<HttpRequest> &message)
+{
+	permissionCheck(message, PERMISSION_KEY_policy_view);
+	const auto groups = matchRouteGroups(message->m_relative_uri, REST_PATH_SEC_GROUP,
+										 "Invalid request path");
+	message->reply(web::http::status_codes::OK, TenancyStore::instance().groupJson(groups.at(0)));
+}
+
+void RestHandler::apiGroupPut(const std::shared_ptr<HttpRequest> &message)
+{
+	permissionCheck(message, PERMISSION_KEY_policy_set);
+	const auto groups = matchRouteGroups(message->m_relative_uri, REST_PATH_SEC_GROUP,
+										 "Invalid request path");
+	const auto &groupName = groups.at(0);
+	auto body = message->extractJsonObject();
+	if (body.isMember("name") && (!body["name"].isString() || body["name"].asString() != groupName))
+		throw std::invalid_argument("group name in the body and the request path must match");
+	if (body.isMember("members"))
+		validateGroupMembers(body["members"]);
+	TenancyStore::instance().putGroup(groupName, body);
+	message->reply(web::http::status_codes::OK, TenancyStore::instance().groupJson(groupName));
+}
+
+void RestHandler::apiGroupDelete(const std::shared_ptr<HttpRequest> &message)
+{
+	permissionCheck(message, PERMISSION_KEY_policy_set);
+	const auto groups = matchRouteGroups(message->m_relative_uri, REST_PATH_SEC_GROUP,
+										 "Invalid request path");
+	TenancyStore::instance().requireWritable();
+	try
+	{
+		TenancyStore::instance().deleteGroup(groups.at(0));
+	}
+	catch (const std::invalid_argument &e)
+	{
+		if (std::string(e.what()).find("still bound") != std::string::npos)
+			throw ConflictException(e.what());
+		throw;
+	}
+	Json::Value result;
+	result["deleted"] = true;
+	message->reply(web::http::status_codes::OK, result);
+}
+
+void RestHandler::apiPolicyExport(const std::shared_ptr<HttpRequest> &message)
+{
+	permissionCheck(message, PERMISSION_KEY_policy_view);
+	auto &store = TenancyStore::instance();
+	const auto snapshot = store.policySnapshotJson();
+	constexpr auto API_VERSION = "appmesh.io/v1";
+	Json::Value documents(Json::arrayValue);
+	const auto namespaces = snapshot["namespaces"];
+	for (const auto &namespaceDef : namespaces)
+	{
+		const auto name = namespaceDef["name"].asString();
+		if (isBuiltinNamespace(name))
+			continue;
+		Json::Value document(Json::objectValue);
+		document["apiVersion"] = API_VERSION;
+		document["kind"] = "Namespace";
+		Json::Value metadata(Json::objectValue);
+		metadata["name"] = name;
+		if (namespaceDef.isMember("labels") && namespaceDef["labels"].isObject() && !namespaceDef["labels"].empty())
+			metadata["labels"] = namespaceDef["labels"];
+		document["metadata"] = std::move(metadata);
+		if (namespaceDef.isMember("description") && namespaceDef["description"].isString() &&
+			!namespaceDef["description"].asString().empty())
+			document["description"] = namespaceDef["description"].asString();
+		documents.append(std::move(document));
+	}
+	for (const auto &role : snapshot["roles"])
+	{
+		if (role.isMember("builtin") && role["builtin"].asBool())
+			continue;
+		Json::Value document(Json::objectValue);
+		document["apiVersion"] = API_VERSION;
+		document["kind"] = "Role";
+		Json::Value metadata(Json::objectValue);
+		metadata["name"] = role["name"].asString();
+		document["metadata"] = std::move(metadata);
+		document["rules"] = role["rules"];
+		documents.append(std::move(document));
+	}
+	for (const auto &group : snapshot["groups"])
+	{
+		Json::Value document(Json::objectValue);
+		document["apiVersion"] = API_VERSION;
+		document["kind"] = "Group";
+		document["metadata"]["name"] = group["name"];
+		document["members"] = group["members"];
+		documents.append(std::move(document));
+	}
+	for (const auto &binding : snapshot["bindings"])
+	{
+		Json::Value document(Json::objectValue);
+		document["apiVersion"] = API_VERSION;
+		document["kind"] = "RoleBinding";
+		Json::Value metadata(Json::objectValue);
+		metadata["name"] = binding["id"].asString();
+		const auto bindingNamespace =
+			binding.isMember("namespace") && binding["namespace"].isString() ? binding["namespace"].asString() : std::string();
+		if (!bindingNamespace.empty())
+			metadata["namespace"] = bindingNamespace;
+		document["metadata"] = std::move(metadata);
+		document["effect"] = binding["effect"];
+		if (binding.isMember("resourceNames") && binding["resourceNames"].isArray())
+			document["resourceNames"] = binding["resourceNames"];
+		document["subjects"] = binding["subjects"];
+		if (binding.isMember("role") && binding["role"].isString())
+			document["role"] = binding["role"];
+		else
+		{
+			document["resources"] = binding["resources"];
+			document["actions"] = binding["actions"];
+		}
+		documents.append(std::move(document));
+	}
+	Json::Value result(Json::objectValue);
+	result["revision"] = snapshot["revision"];
+	result["documents"] = std::move(documents);
+	message->reply(web::http::status_codes::OK, result);
+}
+
+void RestHandler::apiPolicyApply(const std::shared_ptr<HttpRequest> &message)
+{
+	permissionCheck(message, PERMISSION_KEY_policy_set);
+	const auto body = message->extractJsonObject();
+	JSON::rejectUnknownFields(body, {"documents", "dry_run", "revision"}, "policy apply");
+	if (!body.isMember("documents") || !body["documents"].isArray())
+		throw std::invalid_argument("documents must be an array");
+	bool dryRun = false;
+	if (body.isMember("dry_run") && !body["dry_run"].isNull())
+	{
+		if (!body["dry_run"].isBool())
+			throw std::invalid_argument("dry_run must be a boolean");
+		dryRun = body["dry_run"].asBool();
+	}
+	std::optional<std::uint64_t> requestedRevision;
+	if (body.isMember("revision") && !body["revision"].isNull())
+	{
+		if ((!body["revision"].isUInt64() && !body["revision"].isInt64()) ||
+			(body["revision"].isInt64() && body["revision"].asInt64() < 0))
+			throw std::invalid_argument("revision must be a non-negative integer");
+		requestedRevision = body["revision"].asUInt64();
+	}
+	auto &store = TenancyStore::instance();
+	const auto snapshot = store.policySnapshotJson();
+	const auto snapshotRevision = snapshot["revision"].asUInt64();
+	if (requestedRevision && *requestedRevision != snapshotRevision)
+		throw ConflictException("policy revision does not match the current revision; re-export and retry");
+	if (!dryRun)
+		store.requireWritable();
+
+	struct ParsedDocument
+	{
+		std::string kind;
+		std::string name;
+		std::string namespaceName;
+		std::string action;
+		Json::Value document;
+		Json::Value definition;
+	};
+	std::vector<ParsedDocument> parsed;
+	constexpr auto API_VERSION = "appmesh.io/v1";
+	const auto documents = body["documents"];
+	std::set<std::string> seenDocuments;
+	for (const auto &document : documents)
+	{
+		if (!document.isObject())
+			throw std::invalid_argument("policy document must be an object");
+		if (document.isMember("apiVersion") && !document["apiVersion"].isNull())
+		{
+			if (!document["apiVersion"].isString() || (document["apiVersion"].asString() != API_VERSION &&
+													   !document["apiVersion"].asString().empty()))
+				throw std::invalid_argument(std::string("policy document apiVersion must be ") + API_VERSION);
+		}
+		const auto kind = Utility::stdStringTrim(JSON::optionalString(document, "kind"));
+		if (kind != "Namespace" && kind != "Role" && kind != "Group" && kind != "RoleBinding")
+			throw std::invalid_argument("unknown policy document kind: " + kind);
+		if (!document.isMember("metadata") || !document["metadata"].isObject())
+			throw std::invalid_argument("policy document requires metadata");
+		const auto &metadata = document["metadata"];
+		const auto name = Utility::stdStringTrim(JSON::optionalString(metadata, "name"));
+		if (name.empty())
+			throw std::invalid_argument("policy document requires metadata.name");
+		std::string namespaceName;
+		if (kind == "RoleBinding")
+		{
+			namespaceName = Utility::stdStringTrim(JSON::optionalString(metadata, "namespace"));
+			if (namespaceName.empty())
+				namespaceName = Utility::stdStringTrim(JSON::optionalString(document, "namespace"));
+		}
+		// Binding ids are global, so the same id in two namespaces is a duplicate.
+		const auto key = kind + '\0' + (kind == "RoleBinding" ? std::string() : namespaceName) + '\0' + name;
+		if (!seenDocuments.insert(key).second)
+			throw std::invalid_argument("duplicate policy document: " + kind + "/" + name);
+		ParsedDocument entry;
+		entry.kind = kind;
+		entry.name = name;
+		entry.namespaceName = namespaceName;
+		entry.document = document;
+		parsed.push_back(std::move(entry));
+	}
+
+	// All dry-run validation and optimistic change detection use this one working copy.
+	std::set<std::string> namespaces;
+	std::map<std::string, Json::Value> namespaceDefs;
+	for (const auto &namespaceDef : snapshot["namespaces"])
+	{
+		const auto name = namespaceDef["name"].asString();
+		namespaces.insert(name);
+		namespaceDefs[name] = namespaceDef;
+	}
+	namespaces.insert("default");
+	namespaces.insert("system");
+	std::set<std::string> builtinRoles;
+	std::set<std::string> allRoleNames;
+	std::map<std::string, Json::Value> roleDefs;
+	for (const auto &role : snapshot["roles"])
+	{
+		const auto name = role["name"].asString();
+		allRoleNames.insert(name);
+		if (role.isMember("builtin") && role["builtin"].asBool())
+			builtinRoles.insert(name);
+		else
+			roleDefs[name] = role["rules"];
+	}
+	std::map<std::string, Json::Value> bindingDefs;
+	for (const auto &binding : snapshot["bindings"])
+		bindingDefs[binding["id"].asString()] = binding;
+	std::map<std::string, Json::Value> groupDefs;
+	for (const auto &group : snapshot["groups"])
+		groupDefs[group["name"].asString()] = group;
+
+	const auto normalizeResourceNames = [](const Json::Value &value)
+	{
+		if (value.isNull())
+			return Json::Value(Json::arrayValue);
+		if (!value.isArray())
+			throw std::invalid_argument("resourceNames must be an array");
+		Json::Value names(Json::arrayValue);
+		std::set<std::string> seen;
+		for (const auto &name : value)
+		{
+			if (!name.isString() || !validResourceNamePattern(name.asString()))
+				throw std::invalid_argument("resourceNames must be exact names without wildcards or regex");
+			if (seen.insert(name.asString()).second)
+				names.append(name.asString());
+		}
+		if (names.empty())
+			throw std::invalid_argument("resourceNames must not be empty");
+		return names;
+	};
+
+	// Validate Namespace documents.
+	for (auto &entry : parsed)
+	{
+		if (entry.kind != "Namespace")
+			continue;
+		if (!isValidNamespaceName(entry.name))
+			throw std::invalid_argument("invalid namespace name: " + entry.name);
+		if (isBuiltinNamespace(entry.name))
+			throw std::invalid_argument("namespace is reserved: " + entry.name);
+		const auto &document = entry.document;
+		const auto &metadata = document["metadata"];
+		Json::Value labels(Json::objectValue);
+		const Json::Value *labelSource = nullptr;
+		if (document.isMember("labels") && !document["labels"].isNull())
+			labelSource = &document["labels"];
+		else if (metadata.isMember("labels") && !metadata["labels"].isNull())
+			labelSource = &metadata["labels"];
+		if (labelSource)
+		{
+			if (!labelSource->isObject())
+				throw std::invalid_argument("namespace labels must be an object");
+			for (const auto &key : labelSource->getMemberNames())
+			{
+				if (key.empty() || !(*labelSource)[key].isString())
+					throw std::invalid_argument("namespace labels must map non-empty keys to strings");
+				labels[key] = (*labelSource)[key].asString();
+			}
+		}
+		std::string description;
+		if (document.isMember("description") && !document["description"].isNull())
+			description = JSON::optionalString(document, "description");
+		else if (metadata.isMember("description") && !metadata["description"].isNull())
+			description = JSON::optionalString(metadata, "description");
+		Json::Value definition(Json::objectValue);
+		definition["name"] = entry.name;
+		definition["description"] = description;
+		definition["labels"] = labels;
+		if (namespaces.count(entry.name) != 0)
+		{
+			const auto existing = namespaceDefs.find(entry.name);
+			if (existing == namespaceDefs.end() ||
+				existing->second.get("description", "").asString() != description ||
+				!existing->second.isMember("labels") || existing->second["labels"] != labels)
+				throw std::invalid_argument("namespace metadata update is not supported: " + entry.name);
+			entry.action = "unchanged";
+		}
+		else
+		{
+			entry.action = "create";
+			namespaces.insert(entry.name);
+		}
+		entry.definition = std::move(definition);
+	}
+
+	// Validate Role documents.
+	for (auto &entry : parsed)
+	{
+		if (entry.kind != "Role")
+			continue;
+		if (!isValidRoleName(entry.name))
+			throw std::invalid_argument("invalid role name: " + entry.name);
+		if (builtinRoles.count(entry.name) != 0)
+			throw std::invalid_argument("built-in role cannot be overridden: " + entry.name);
+		const auto &document = entry.document;
+		if (!document.isMember("rules"))
+			throw std::invalid_argument("role document requires rules");
+		Json::Value definition(Json::objectValue);
+		definition["rules"] = validatePolicyRules(document["rules"]);
+		const auto existing = roleDefs.find(entry.name);
+		if (existing == roleDefs.end())
+			entry.action = "create";
+		else
+			entry.action = existing->second == definition["rules"] ? "unchanged" : "update";
+		roleDefs[entry.name] = definition["rules"];
+		allRoleNames.insert(entry.name);
+		entry.definition = std::move(definition);
+	}
+
+	// Validate Group documents before any binding that references them.
+	for (auto &entry : parsed)
+	{
+		if (entry.kind != "Group")
+			continue;
+		if (!isValidRoleName(entry.name))
+			throw std::invalid_argument("invalid group name: " + entry.name);
+		const auto &document = entry.document;
+		JSON::rejectUnknownFields(document, {"apiVersion", "kind", "metadata", "members"}, "policy Group");
+		if (!document.isMember("members") || !document["members"].isArray())
+			throw std::invalid_argument("group document requires a members array");
+		validateGroupMembers(document["members"]);
+		Json::Value members(Json::arrayValue);
+		std::set<std::string> seenMembers;
+		for (const auto &member : document["members"])
+			if (seenMembers.insert(member.asString()).second)
+				members.append(member.asString());
+		entry.definition["members"] = std::move(members);
+		const auto existing = groupDefs.find(entry.name);
+		if (existing == groupDefs.end())
+			entry.action = "create";
+		else
+			entry.action = existing->second["members"] == entry.definition["members"] ? "unchanged" : "update";
+		groupDefs[entry.name] = entry.definition;
+	}
+
+	// Validate RoleBinding documents.
+	for (auto &entry : parsed)
+	{
+		if (entry.kind != "RoleBinding")
+			continue;
+		if (!isValidBindingId(entry.name))
+			throw std::invalid_argument("invalid binding id: " + entry.name);
+		const auto &document = entry.document;
+		JSON::rejectUnknownFields(document,
+								{"apiVersion", "kind", "metadata", "effect", "role", "roleRef", "resources", "actions",
+								 "resourceNames", "subjects", "namespace"},
+								"policy RoleBinding");
+		if (!entry.namespaceName.empty())
+		{
+			if (!isValidNamespaceName(entry.namespaceName))
+				throw std::invalid_argument("invalid namespace name: " + entry.namespaceName);
+			if (namespaces.count(entry.namespaceName) == 0)
+				throw std::invalid_argument("binding references unknown namespace: " + entry.namespaceName);
+		}
+		Json::Value roleRef;
+		bool hasRoleRef = false;
+		if (document.isMember("roleRef") && !document["roleRef"].isNull())
+		{
+			if (!document["roleRef"].isObject())
+				throw std::invalid_argument("roleRef must be an object");
+			roleRef = document["roleRef"];
+			hasRoleRef = true;
+		}
+		auto effect = Utility::strTolower(Utility::stdStringTrim(JSON::optionalString(document, "effect")));
+		const auto roleRefEffect = hasRoleRef ? Utility::strTolower(Utility::stdStringTrim(JSON::optionalString(roleRef, "effect")))
+											  : std::string();
+		if (!effect.empty() && !roleRefEffect.empty() && effect != roleRefEffect)
+			throw std::invalid_argument("binding effect and roleRef.effect must match");
+		if (effect.empty())
+			effect = roleRefEffect;
+		if (effect.empty())
+			effect = "allow";
+		if (effect != "allow" && effect != "deny")
+			throw std::invalid_argument("binding effect must be allow or deny");
+
+		auto roleName = Utility::stdStringTrim(JSON::optionalString(document, "role"));
+		const auto roleRefName = hasRoleRef ? Utility::stdStringTrim(JSON::optionalString(roleRef, "name")) : std::string();
+		if (!roleRefName.empty())
+		{
+			if (!roleName.empty() && roleName != roleRefName)
+				throw std::invalid_argument("binding role and roleRef.name must match");
+			roleName = roleRefName;
+		}
+		const bool hasActions = document.isMember("actions") && !document["actions"].isNull();
+		const bool hasResources = document.isMember("resources") && !document["resources"].isNull();
+		if (!roleName.empty() && (hasActions || hasResources))
+			throw std::invalid_argument("binding must specify either role or inline actions/resources");
+		Json::Value definition(Json::objectValue);
+		definition["id"] = entry.name;
+		definition["namespace"] = entry.namespaceName;
+		definition["effect"] = effect;
+		if (!roleName.empty())
+		{
+			if (allRoleNames.count(roleName) == 0)
+				throw std::invalid_argument("binding references unknown role: " + roleName);
+			definition["role"] = roleName;
+			if (document.isMember("resourceNames") && !document["resourceNames"].isNull())
+				definition["resourceNames"] = normalizeResourceNames(document["resourceNames"]);
+		}
+		else
+		{
+			if (!hasActions || !hasResources)
+				throw std::invalid_argument("binding requires role or inline actions and resources");
+			Json::Value rule(Json::objectValue);
+			rule["resources"] = document["resources"];
+			rule["actions"] = document["actions"];
+			if (document.isMember("resourceNames") && !document["resourceNames"].isNull())
+				rule["resourceNames"] = document["resourceNames"];
+			Json::Value rules(Json::arrayValue);
+			rules.append(rule);
+			const auto normalized = validatePolicyRules(rules)[0];
+			definition["resources"] = normalized["resources"];
+			definition["actions"] = normalized["actions"];
+			if (normalized.isMember("resourceNames"))
+				definition["resourceNames"] = normalized["resourceNames"];
+		}
+		if (!document.isMember("subjects") || !document["subjects"].isArray() || document["subjects"].empty())
+			throw std::invalid_argument("binding requires a non-empty subjects array");
+		Json::Value subjects(Json::arrayValue);
+		std::set<std::string> seenSubjects;
+		for (const auto &subject : document["subjects"])
+		{
+			if (!subject.isObject())
+				throw std::invalid_argument("binding subject must be an object");
+			JSON::rejectUnknownFields(subject, {"kind", "name"}, "subject");
+			const auto kind = Utility::stdStringTrim(JSON::optionalString(subject, "kind"));
+			const auto subjectName = Utility::stdStringTrim(JSON::optionalString(subject, "name"));
+			if (kind != "principal" && kind != "group" && kind != "service")
+				throw std::invalid_argument("unknown binding subject kind: " + kind);
+			if (subjectName.empty())
+				throw std::invalid_argument("binding subject name must not be empty");
+			const auto subjectKey = kind + '\0' + subjectName;
+			if (!seenSubjects.insert(subjectKey).second)
+				continue;
+			Json::Value item(Json::objectValue);
+			item["kind"] = kind;
+			item["name"] = subjectName;
+			subjects.append(std::move(item));
+		}
+		for (const auto &subject : subjects)
+		{
+			const auto kind = subject["kind"].asString();
+			const auto &name = subject["name"].asString();
+			if (kind == "group")
+			{
+				if (groupDefs.count(name) == 0)
+					throw ConflictException("group does not exist: " + name);
+			}
+			else
+			{
+				validatePrincipalSubject(kind, name);
+			}
+		}
+		definition["subjects"] = std::move(subjects);
+		const auto existing = bindingDefs.find(entry.name);
+		if (existing == bindingDefs.end())
+			entry.action = "create";
+		else
+			entry.action = existing->second == definition ? "unchanged" : "update";
+		bindingDefs[entry.name] = definition;
+		entry.definition = std::move(definition);
+	}
+
+	std::size_t appliedCount = 0;
+	if (!dryRun)
+	{
+		std::vector<std::size_t> order(parsed.size());
+		for (std::size_t i = 0; i < order.size(); ++i)
+			order[i] = i;
+		const auto kindRank = [](const std::string &kind)
+		{
+			if (kind == "Namespace")
+				return 0;
+			if (kind == "Role")
+				return 1;
+			if (kind == "Group")
+				return 2;
+			if (kind == "RoleBinding")
+				return 3;
+			return 4;
+		};
+		std::stable_sort(order.begin(), order.end(), [&parsed, &kindRank](std::size_t left, std::size_t right)
+						 { return kindRank(parsed[left].kind) < kindRank(parsed[right].kind); });
+		std::vector<TenancyStore::PolicyChange> changesToApply;
+		changesToApply.reserve(parsed.size());
+		for (const auto index : order)
+		{
+			const auto &entry = parsed[index];
+			if (entry.action == "unchanged")
+				continue;
+			TenancyStore::PolicyChange change;
+			change.name = entry.name;
+			change.namespaceName = entry.namespaceName;
+			change.definition = entry.definition;
+			if (entry.kind == "Namespace")
+				change.kind = TenancyStore::PolicyChange::Kind::Namespace;
+			else if (entry.kind == "Role")
+				change.kind = TenancyStore::PolicyChange::Kind::Role;
+			else if (entry.kind == "Group")
+				change.kind = TenancyStore::PolicyChange::Kind::Group;
+			else
+				change.kind = TenancyStore::PolicyChange::Kind::RoleBinding;
+			changesToApply.push_back(std::move(change));
+		}
+		if (store.applyPolicyChanges(changesToApply, snapshotRevision))
+			appliedCount = changesToApply.size();
+	}
+
+	Json::Value changes(Json::arrayValue);
+	for (const auto &entry : parsed)
+	{
+		Json::Value item(Json::objectValue);
+		item["kind"] = entry.kind;
+		item["name"] = entry.name;
+		if (!entry.namespaceName.empty())
+			item["namespace"] = entry.namespaceName;
+		item["action"] = entry.action;
+		changes.append(std::move(item));
+	}
+	Json::Value result(Json::objectValue);
+	result["dry_run"] = dryRun;
+	result["applied"] = appliedCount > 0;
+	result["applied_count"] = Json::UInt64(appliedCount);
+	result["revision"] = Json::UInt64(store.revision());
+	result["changes"] = changes;
+	result["documents"] = std::move(changes);
+	message->reply(web::http::status_codes::OK, result);
 }

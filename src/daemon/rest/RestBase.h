@@ -78,6 +78,7 @@ constexpr auto REST_PATH_SEC_API_KEY = R"(/appmesh/security/apikeys/([^/\*]+))";
 // Cluster authorization replication: the owner serves its policy snapshot to
 // followers authenticated by the shared replication token (no principal).
 constexpr auto REST_PATH_AUTH_REPLICATION_POLICY = "/appmesh/auth/replication/policy";
+constexpr auto REST_PATH_AUTH_REPLICATION_STATUS = "/appmesh/security/replication/status";
 
 // 10. resources
 constexpr auto REST_PATH_PROMETHEUS_METRICS = "/appmesh/metrics";
@@ -86,6 +87,21 @@ constexpr auto REST_PATH_RESOURCE_VIEW = "/appmesh/resources";
 // 11. Subscribe
 constexpr auto REST_PATH_APP_SUBSCRIBE = R"(/appmesh/apps/([^/\*]+)/subscribe)";
 constexpr auto REST_PATH_APP_SUBSCRIBE_ALL = "/appmesh/apps/subscribe";
+
+// 12. Multi-tenancy: namespaces, roles, bindings, groups, policy.
+constexpr auto REST_PATH_NAMESPACES = "/appmesh/namespaces";
+constexpr auto REST_PATH_NAMESPACE = R"(/appmesh/namespaces/([^/\*]+))";
+constexpr auto REST_PATH_NAMESPACE_APPS = R"(/appmesh/namespaces/([^/\*]+)/apps)";
+constexpr auto REST_PATH_NAMESPACE_APP = R"(/appmesh/namespaces/([^/\*]+)/apps/([^/\*]+))";
+constexpr auto REST_PATH_NAMESPACE_ROLES = R"(/appmesh/namespaces/([^/\*]+)/roles)";
+constexpr auto REST_PATH_NAMESPACE_ROLE = R"(/appmesh/namespaces/([^/\*]+)/roles/([^/\*]+))";
+constexpr auto REST_PATH_NAMESPACE_BINDINGS = R"(/appmesh/namespaces/([^/\*]+)/bindings)";
+constexpr auto REST_PATH_NAMESPACE_BINDINGS_EFFECTIVE = R"(/appmesh/namespaces/([^/\*]+)/bindings/effective)";
+constexpr auto REST_PATH_NAMESPACE_BINDING = R"(/appmesh/namespaces/([^/\*]+)/bindings/(?!effective$)([^/\*]+))";
+constexpr auto REST_PATH_SEC_GROUPS = "/appmesh/security/groups";
+constexpr auto REST_PATH_SEC_GROUP = R"(/appmesh/security/groups/([^/\*]+))";
+constexpr auto REST_PATH_SEC_POLICY = "/appmesh/security/policy";
+constexpr auto REST_PATH_SEC_POLICY_APPLY = "/appmesh/security/policy/apply";
 
 class HttpRequest;
 
@@ -119,6 +135,12 @@ protected:
 	std::string permissionCheck(const std::shared_ptr<HttpRequest> &message, const std::string &permission);
 	/// Extract and normalize the Dex bearer token from the Authorization header.
 	std::string getBearerToken(const std::shared_ptr<HttpRequest> &message);
+	/// Resolve the namespace of a legacy /appmesh/apps* request from the
+	/// X-AppMesh-Namespace header or the namespace query parameter (default "default").
+	std::string resolveNamespace(const std::shared_ptr<HttpRequest> &message) const;
+	/// Resolve a namespace from raw header and query values; throws on mismatch,
+	/// invalid syntax, or an unknown namespace.
+	static std::string resolveNamespaceValue(const std::string &headerValue, const std::string &queryValue);
 
 protected:
 	// API functions

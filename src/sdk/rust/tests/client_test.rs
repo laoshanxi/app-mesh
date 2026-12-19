@@ -84,12 +84,8 @@ mod tests {
             .await;
 
         let signer = RequestSigner::new("ak-e2e", "e2e-secret").expect("signer");
-        let client = ClientBuilder::new()
-            .url(server.url())
-            .danger_accept_invalid_certs(true)
-            .request_signer(signer)
-            .build()
-            .unwrap();
+        let client =
+            ClientBuilder::new().url(server.url()).danger_accept_invalid_certs(true).request_signer(signer).build().unwrap();
 
         client.set_config(json!({ "k": "v" })).await.unwrap();
         mock.assert_async().await;
@@ -683,6 +679,220 @@ mod tests {
         output_mock.assert_async().await;
         delete_mock.assert_async().await;
     }
+
+    // -- Namespace and tenancy API ------------------------------------------
+
+    #[tokio::test]
+    async fn test_namespace_header_attached_to_legacy_app_requests() {
+        let mut server = Server::new_async().await;
+        let mock = server
+            .mock("GET", "/appmesh/apps")
+            .match_header("x-appmesh-namespace", "team-a")
+            .with_status(200)
+            .with_body("[]")
+            .expect(1)
+            .create_async()
+            .await;
+
+        let client =
+            ClientBuilder::new().url(server.url()).danger_accept_invalid_certs(true).namespace("team-a").build().unwrap();
+        assert_eq!(client.get_namespace(), Some("team-a".to_string()));
+        client.list_apps().await.unwrap();
+        mock.assert_async().await;
+    }
+
+    #[tokio::test]
+    async fn test_namespace_header_absent_when_unset_or_non_app_path() {
+        let mut server = Server::new_async().await;
+        let app_mock = server
+            .mock("GET", "/appmesh/apps")
+            .match_header("x-appmesh-namespace", Matcher::Missing)
+            .with_status(200)
+            .with_body("[]")
+            .expect(1)
+            .create_async()
+            .await;
+        let namespace_mock = server
+            .mock("GET", "/appmesh/namespaces")
+            .match_header("x-appmesh-namespace", Matcher::Missing)
+            .with_status(200)
+            .with_body("[]")
+            .expect(1)
+            .create_async()
+            .await;
+
+        let client = create_test_client(&server);
+        client.list_apps().await.unwrap();
+
+        // A configured namespace rides legacy app paths, not canonical paths.
+        let scoped =
+            ClientBuilder::new().url(server.url()).danger_accept_invalid_certs(true).namespace("team-a").build().unwrap();
+        scoped.list_namespaces().await.unwrap();
+
+        app_mock.assert_async().await;
+        namespace_mock.assert_async().await;
+    }
+
+    #[tokio::test]
+    async fn test_tenancy_endpoints_paths_bodies_and_query() {
+        let mut server = Server::new_async().await;
+        let create_ns = server
+            .mock("POST", "/appmesh/namespaces")
+            .match_header("content-type", "application/json")
+            .match_body(Matcher::Json(json!({ "name": "team-a" })))
+            .with_status(200)
+            .with_body(r#"{"name":"team-a"}"#)
+            .expect(1)
+            .create_async()
+            .await;
+        let delete_ns = server
+            .mock("DELETE", "/appmesh/namespaces/team-a")
+            .match_query(Matcher::UrlEncoded("force".into(), "true".into()))
+            .with_status(200)
+            .with_body("{}")
+            .expect(1)
+            .create_async()
+            .await;
+        let effective = server
+            .mock("GET", "/appmesh/namespaces/team-a/bindings/effective")
+            .match_query(Matcher::AllOf(vec![
+                Matcher::UrlEncoded("subject".into(), "oidc:alice".into()),
+                Matcher::UrlEncoded("resource".into(), "apps/orders".into()),
+            ]))
+            .with_status(200)
+            .with_body(r#"{"allow":true,"reason":"explicit_allow","revision":7}"#)
+            .expect(1)
+            .create_async()
+            .await;
+        let put_group = server
+            .mock("PUT", "/appmesh/security/groups/team-a")
+            .match_body(Matcher::Json(json!({ "name": "team-a", "members": ["oidc:alice"] })))
+            .with_status(200)
+            .with_body("{}")
+            .expect(1)
+            .create_async()
+            .await;
+        let apply = server
+            .mock("POST", "/appmesh/security/policy/apply")
+            .match_body(Matcher::Json(json!({
+                "documents": [{"kind": "Namespace", "metadata": {"name": "team-a"}}],
+                "dry_run": true
+            })))
+            .with_status(200)
+            .with_body(r#"{"revision":8}"#)
+            .expect(1)
+            .create_async()
+            .await;
+
+        let client = create_test_client(&server);
+        assert_eq!(client.create_namespace("team-a").await.unwrap()["name"], "team-a");
+        assert!(client.delete_namespace("team-a", true).await.unwrap());
+        let decision = client.effective_namespace_bindings("team-a", "oidc:alice", Some("apps/orders")).await.unwrap();
+        assert_eq!(decision["allow"], true);
+        client.put_group("team-a", json!({"name": "team-a", "members": ["oidc:alice"]})).await.unwrap();
+        let applied =
+            client.apply_policy(&[json!({"kind": "Namespace", "metadata": {"name": "team-a"}})], true).await.unwrap();
+        assert_eq!(applied["revision"], 8);
+
+        create_ns.assert_async().await;
+        delete_ns.assert_async().await;
+        effective.assert_async().await;
+        put_group.assert_async().await;
+        apply.assert_async().await;
+    }
+
+    #[tokio::test]
+    async fn test_namespace_header_attached_to_http_sse_streams() {
+        let mut server = Server::new_async().await;
+        let output_mock = server
+            .mock("GET", "/appmesh/apps/worker/output/stream")
+            .match_query(Matcher::Any)
+            .match_header("x-appmesh-namespace", "team-a")
+            .with_status(200)
+            .with_header("content-type", "text/event-stream")
+            .with_body("event: end\ndata: {\"reason\":\"eof\"}\n\n")
+            .expect(1)
+            .create_async()
+            .await;
+        let task_mock = server
+            .mock("POST", "/appmesh/apps/worker/task/stream")
+            .match_query(Matcher::Any)
+            .match_header("x-appmesh-namespace", "team-a")
+            .with_status(200)
+            .with_header("content-type", "text/event-stream")
+            .with_body("event: end\ndata: {\"reason\":\"final\"}\n\n")
+            .expect(1)
+            .create_async()
+            .await;
+
+        let client =
+            ClientBuilder::new().url(server.url()).danger_accept_invalid_certs(true).namespace("team-a").build().unwrap();
+        let mut output = client.follow_output("worker", 0, "", false, 5).await.unwrap();
+        assert!(output.next().await.unwrap().is_none());
+        assert_eq!(output.end().unwrap().reason, "eof");
+        let mut task = client.run_task_stream("worker", json!({"k": "v"}), 5).await.unwrap();
+        assert!(task.next().await.unwrap().is_none());
+        assert_eq!(task.end().unwrap().reason, "final");
+
+        output_mock.assert_async().await;
+        task_mock.assert_async().await;
+    }
+
+    #[tokio::test]
+    async fn test_explicit_namespace_header_wins_on_legacy_app_path() {
+        let mut server = Server::new_async().await;
+        let mock = server
+            .mock("GET", "/appmesh/apps")
+            .match_header("x-appmesh-namespace", "team-b")
+            .with_status(200)
+            .with_body("[]")
+            .expect(1)
+            .create_async()
+            .await;
+
+        let client =
+            ClientBuilder::new().url(server.url()).danger_accept_invalid_certs(true).namespace("team-a").build().unwrap();
+        let headers = std::collections::HashMap::from([("X-AppMesh-Namespace".to_string(), "team-b".to_string())]);
+        client.raw_request(reqwest::Method::GET, "/appmesh/apps", None, Some(headers), None, true).await.unwrap();
+        mock.assert_async().await;
+    }
+
+    #[tokio::test]
+    async fn test_mixed_case_explicit_namespace_header_wins_on_legacy_app_path() {
+        let mut server = Server::new_async().await;
+        let mock = server
+            .mock("GET", "/appmesh/apps")
+            .match_header("x-appmesh-namespace", Matcher::Regex("^team-b$".into()))
+            .with_status(200)
+            .with_body("[]")
+            .expect(1)
+            .create_async()
+            .await;
+
+        let client =
+            ClientBuilder::new().url(server.url()).danger_accept_invalid_certs(true).namespace("team-a").build().unwrap();
+        let headers = std::collections::HashMap::from([("x-ApPmEsH-NaMeSpAcE".to_string(), "team-b".to_string())]);
+        client.raw_request(reqwest::Method::GET, "/appmesh/apps", None, Some(headers), None, true).await.unwrap();
+        mock.assert_async().await;
+    }
+
+    #[tokio::test]
+    async fn test_tenancy_deletes_return_false_on_not_found() {
+        let mut server = Server::new_async().await;
+        for (method, path) in [
+            ("DELETE", "/appmesh/namespaces/missing"),
+            ("DELETE", "/appmesh/namespaces/team-a/roles/missing"),
+            ("DELETE", "/appmesh/namespaces/team-a/bindings/missing"),
+            ("DELETE", "/appmesh/security/groups/missing"),
+        ] {
+            server.mock(method, path).with_status(404).with_body("{}").create_async().await;
+        }
+        let client = create_test_client(&server);
+        assert!(!client.delete_namespace("missing", false).await.unwrap());
+        assert!(!client.delete_namespace_role("team-a", "missing").await.unwrap());
+        assert!(!client.delete_namespace_binding("team-a", "missing").await.unwrap());
+        assert!(!client.delete_group("missing").await.unwrap());
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -856,8 +1066,7 @@ mod integration {
 
         // Choose a unique remote path to avoid "file already exist" errors. It
         // must sit in the exchangeable work/share area: the daemon jails transfers there.
-        let share_dir =
-            std::env::var("APPMESH_TEST_WORK_SHARE").unwrap_or_else(|_| "/opt/appmesh/work/share".to_string());
+        let share_dir = std::env::var("APPMESH_TEST_WORK_SHARE").unwrap_or_else(|_| "/opt/appmesh/work/share".to_string());
         let remote_path = format!(
             "{}/appmesh_rust_integ_{}.txt",
             share_dir,

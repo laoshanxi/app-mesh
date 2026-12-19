@@ -28,14 +28,17 @@ pub struct WSSTransport {
 }
 
 impl WSSTransport {
-    pub fn new(
-        address: (String, u16),
-        ssl_verify: SslVerify,
-        ssl_client_cert: Option<ClientCert>,
-        plain: bool,
-    ) -> Self {
+    pub fn new(address: (String, u16), ssl_verify: SslVerify, ssl_client_cert: Option<ClientCert>, plain: bool) -> Self {
         crate::tls_config::ensure_crypto_provider();
-        Self { address, ssl_verify, ssl_client_cert, plain, writer: None, reader: Arc::new(Mutex::new(None)), bearer_token: None }
+        Self {
+            address,
+            ssl_verify,
+            ssl_client_cert,
+            plain,
+            writer: None,
+            reader: Arc::new(Mutex::new(None)),
+            bearer_token: None,
+        }
     }
 
     pub fn set_bearer_token(&mut self, token: Option<String>) {
@@ -57,20 +60,15 @@ impl WSSTransport {
         }
 
         // Plain mode dials ws:// with no TLS connector.
-        let connector = if self.plain {
-            None
-        } else {
-            Some(build_rustls_connector(&self.ssl_verify, self.ssl_client_cert.as_ref())?)
-        };
+        let connector =
+            if self.plain { None } else { Some(build_rustls_connector(&self.ssl_verify, self.ssl_client_cert.as_ref())?) };
 
         // File transfer relays the whole payload as one message/frame; the tungstenite
         // defaults (64 MiB message / 16 MiB frame) reject large forwarded downloads.
         // Keep a finite cap: 160 MiB clears the daemon's 128 MiB forward ceiling and bounds OOM from a hostile peer.
-        let config =
-            WebSocketConfig::default().max_message_size(Some(160 << 20)).max_frame_size(Some(160 << 20));
-        let (ws_stream, _) = connect_async_tls_with_config(request, Some(config), false, connector)
-            .await
-            .map_err(map_connect_error)?;
+        let config = WebSocketConfig::default().max_message_size(Some(160 << 20)).max_frame_size(Some(160 << 20));
+        let (ws_stream, _) =
+            connect_async_tls_with_config(request, Some(config), false, connector).await.map_err(map_connect_error)?;
 
         let (write, read) = ws_stream.split();
         self.writer = Some(write);
@@ -141,7 +139,7 @@ fn build_rustls_connector(ssl_verify: &SslVerify, ssl_client_cert: Option<&Clien
 fn map_connect_error(err: tokio_tungstenite::tungstenite::Error) -> AppMeshError {
     match err {
         tokio_tungstenite::tungstenite::Error::Http(resp) => AppMeshError::RequestFailed {
-            status:  resp.status(),
+            status: resp.status(),
             message: format!("WebSocket connect failed: {}", resp.status()),
         },
         other => AppMeshError::ConnectionError(format!("WebSocket connect failed: {}", other)),
@@ -174,10 +172,7 @@ mod tests {
 
     #[test]
     fn connect_rejection_keeps_the_http_status_typed() {
-        let rejected = http::Response::builder()
-            .status(StatusCode::UNAUTHORIZED)
-            .body(None)
-            .expect("static response");
+        let rejected = http::Response::builder().status(StatusCode::UNAUTHORIZED).body(None).expect("static response");
         match map_connect_error(tokio_tungstenite::tungstenite::Error::Http(Box::new(rejected))) {
             AppMeshError::RequestFailed { status, .. } => assert_eq!(status, StatusCode::UNAUTHORIZED),
             other => panic!("handshake rejection must stay typed, got {:?}", other),

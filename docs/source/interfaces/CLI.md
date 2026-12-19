@@ -144,23 +144,28 @@ Commands:
   config    View server configuration
   resource  Show host resources
   metric    Show Prometheus metrics
+  namespace Manage namespaces
+  auth      Manage namespace authorization (roles, bindings, decisions)
+  group     Manage security groups
+  apply     Apply a declarative policy file
   workflow  Manage workflows
   help      Print this message or the help of the given subcommand(s)
 
 Options:
   -H, --host-url <HOST_URL>      Server host URL (default: last used, or wss://127.0.0.1:6063; ws:// when the local daemon runs plaintext)
   -F, --forward-to <FORWARD_TO>  Forward request to target host
-      --home <PATH>              Local App Mesh installation directory (env: APPMESH_HOME)
+      --home <PATH>              Local App Mesh installation directory (env: APPMESH_HOME; separate from APPMESH_CLI_HOME)
       --ca-cert <PATH>           CA bundle (PEM) trusted for the Engine's TLS certificate; applies to any endpoint, including an explicit remote -H, and is remembered at logon
       --no-verify                Skip Engine TLS certificate verification (insecure; remembered at logon)
       --api-key <KEY_ID>         API key id for HMAC request signing (env: APPMESH_API_KEY); requires --api-secret
       --api-secret <SECRET>      API key secret for HMAC request signing (env: APPMESH_API_SECRET); never stored. Use `-` to read one line from stdin and keep the secret out of argv; with `logon --password-stdin` the secret line comes first, the password second
+  -n, --namespace <NS>           Namespace for namespaced commands and legacy app requests (default: server default). For application dependencies, use `add --depends-on`; -n is the namespace option
   -v, --verbose                  Enable debug logging
   -h, --help                     Print help
   -V, --version                  Print version
 ```
 
-Aliases are available for `ls` or `list`, `reg`, `remove` or `unreg`, `logout`, and `wf`. Within workflows, `ls` is an alias of `list` and `remove` is an alias of `rm`.
+Aliases are available for `ls` or `list`, `reg`, `remove` or `unreg`, `logout`, and `wf`. Within workflows, `ls` is an alias of `list` and `remove` is an alias of `rm`. The `namespace`, `auth`, and `group` commands also accept `list` as an alias of `ls`.
 
 ## Chat
 
@@ -225,5 +230,23 @@ appm metric
 `get` and `put` transfer the file content only. Add `--apply-permissions` to apply the remote POSIX permissions and ownership on download, or to send the local permissions and ownership on upload. `put` refuses an existing remote file with `409`; add `--overwrite` to replace it. `rmfile` removes one remote file.
 
 File transfers work only inside the file jail. With the packaged defaults the exchangeable area is `/opt/appmesh/work/share` (plus the reserved `work/workspaces`); every path outside it answers `403 File path is not allowed`. The full jail rules, including how `REST.FileAllowedBaseDir` widens the area, are in [REST API](RESTAPI.md#files-labels-and-configuration).
+
+## Namespaces and tenancy
+
+Use the global `-n/--namespace` option to select the namespace for namespaced commands and legacy application requests. Without `-n`, the CLI uses `default`.
+
+```bash
+appm namespace ls
+appm namespace create team-a
+appm auth ls bindings -n team-a
+appm group ls
+appm apply -f policy.yaml --dry-run
+```
+
+Earlier CLI versions used `-n` as the short form of `--depends-on` on `appm add`. The `-n` option is now the global namespace option. Use `--depends-on <APP_NAME>` for application dependencies.
+
+`appm apply` accepts multi-document YAML or JSON, a document list, and the wrapper object from the policy export (`{"revision": N, "documents": [...]}`).
+
+See [Multi-tenancy](../security/MultiTenancy.md) for the command examples and access rules.
 
 See [Deployment](../deploy/Install.md) for installation procedures. See [Security](../security/Security.md) for the security model. See [SDK Behavioral Contract](SDKContract.md) for SDK behavior.

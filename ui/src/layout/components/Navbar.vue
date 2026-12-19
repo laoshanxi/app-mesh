@@ -10,6 +10,27 @@
         @click="refresh()"
       />
 
+      <span class="namespace-label">Namespace</span>
+      <el-select
+        :model-value="activeNamespace" size="small" class="namespace-select" filterable allow-create
+        default-first-option :loading="namespacesLoading" :title="namespaceTitle"
+        aria-label="Active namespace" @change="onNamespaceChange"
+      >
+        <el-option v-for="ns in namespaceOptions" :key="ns" :label="ns" :value="ns" />
+      </el-select>
+      <el-button
+        v-if="$hasPermission('policy-view')" text size="small" :icon="Setting"
+        title="Manage namespaces" aria-label="Manage namespaces"
+        @click="$router.push('/namespaces')"
+      />
+      <el-button
+        v-if="namespaceError" class="namespace-retry" type="danger" text size="small"
+        :loading="namespacesLoading" :aria-label="`Namespace list failed: ${namespaceError}. Retry`"
+        @click="loadNamespaces"
+      >
+        Namespace list failed — Retry
+      </el-button>
+
       <template v-if="$hasPermission('host-forward')">
         <el-tooltip :content="forwardHint" placement="bottom">
           <el-input
@@ -64,10 +85,12 @@
 import { mapGetters } from 'vuex'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { markRaw } from 'vue'
-import { Refresh, ArrowDown, User, Lock, SwitchButton } from '@element-plus/icons-vue'
+import { Refresh, ArrowDown, User, Lock, SwitchButton, Setting } from '@element-plus/icons-vue'
 import Breadcrumb from '@/components/Breadcrumb/index.vue'
 import Hamburger from '@/components/Hamburger/index.vue'
 import { getClient } from '@/utils/appmeshClient'
+
+const NAMESPACE_NAME_RE = /^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$/;
 
 export default {
   components: {
@@ -81,13 +104,16 @@ export default {
   data() {
     return {
       Refresh: markRaw(Refresh),
+      Setting: markRaw(Setting),
       restaurants: [],
       forward: "",
       forwardEnabled: false,
       // Last failed probe message (null = none): keeps the dead-target state
       // visible after the transient toast fades.
       forwardFailed: null,
-      fullscreenLoading: false
+      fullscreenLoading: false,
+      namespacesLoading: false,
+      namespaceError: ""
     };
   },
   computed: {
@@ -96,8 +122,26 @@ export default {
       'avatar',
       'name',
       'forwarding',
-      'loading'
+      'loading',
+      'activeNamespace',
+      'namespaces'
     ]),
+    namespaceOptions() {
+      const names = new Set(["default"]);
+      for (const item of this.namespaces || []) {
+        const name = typeof item === "string" ? item : item?.name;
+        if (name) names.add(name);
+      }
+      if (this.activeNamespace) names.add(this.activeNamespace);
+      return Array.from(names).sort((a, b) =>
+        a === "default" ? -1 : b === "default" ? 1 : a.localeCompare(b)
+      );
+    },
+    namespaceTitle() {
+      return this.namespaceError
+        ? `Active namespace (namespace list unavailable: ${this.namespaceError})`
+        : "Active namespace";
+    },
     securityPath() {
       if (this.$hasPermission('principal-list')) return '/security/principals';
       if (this.$hasPermission('role-view')) return '/security/roles';
@@ -128,8 +172,35 @@ export default {
       // corrupted history is dropped
     }
     this.restaurants = this.mergeSuggestions(history);
+    this.loadNamespaces();
   },
   methods: {
+    async loadNamespaces() {
+      const permissions = this.$store.getters.user?.permissions || [];
+      // GET /appmesh/namespaces requires policy-view; other users can still type
+      // a namespace granted to them through a binding.
+      if (!permissions.includes("policy-view")) return;
+      this.namespacesLoading = true;
+      this.namespaceError = "";
+      try {
+        await this.$store.dispatch("tenancy/fetchNamespaces");
+        this.namespaceError = "";
+      } catch (error) {
+        this.namespaceError = error?.message || String(error);
+      } finally {
+        this.namespacesLoading = false;
+      }
+    },
+    async onNamespaceChange(value) {
+      const next = String(value || "").trim() || "default";
+      if (!NAMESPACE_NAME_RE.test(next)) {
+        ElMessage.error("Namespace must be a DNS label: lower-case letters, digits, and hyphens.");
+        return;
+      }
+      if (next === this.activeNamespace) return;
+      await this.$store.dispatch("tenancy/setActiveNamespace", next);
+      this.refresh();
+    },
     refresh() {
       this.$router.replace({
         path: '/refresh',
@@ -318,8 +389,10 @@ export default {
 <style lang="scss" scoped>
 .navbar {
   height: 50px;
-  overflow: hidden;
+  overflow: visible;
   position: relative;
+  display: flex;
+  align-items: center;
   background: #fff;
   box-shadow: 0 1px 4px rgba(0, 21, 41, .08);
 
@@ -340,6 +413,18 @@ export default {
     float: left;
   }
 
+  .namespace-label {
+    color: #606266;
+    font-size: 12px;
+    margin-right: 6px;
+    white-space: nowrap;
+  }
+
+  .namespace-select {
+    width: 170px;
+    margin-right: 12px;
+  }
+
   .forward-input {
     width: 260px;
     margin-right: 12px;
@@ -354,10 +439,26 @@ export default {
   }
 
   .right-menu {
-    float: right;
+    float: none;
+    margin-left: auto;
+    min-width: 0;
     height: 50px;
     display: flex;
     align-items: center;
+
+    @media (max-width: 1200px) {
+      .namespace-label {
+        display: none;
+      }
+
+      .namespace-select {
+        width: 130px;
+      }
+
+      .forward-input {
+        width: 180px;
+      }
+    }
 
     .right-menu-item {
       display: inline-block;
@@ -395,6 +496,63 @@ export default {
         .arrow-down {
           font-size: 12px;
         }
+      }
+    }
+  }
+
+  @media (max-width: 768px) {
+    height: auto;
+    min-height: 50px;
+
+    .breadcrumb-container {
+      display: none;
+    }
+
+    .right-menu {
+      height: auto;
+      min-height: 50px;
+      flex-wrap: wrap;
+      justify-content: flex-end;
+      gap: 4px;
+      padding: 4px 4px 4px 0;
+      box-sizing: border-box;
+
+      .namespace-select {
+        width: 110px;
+        margin-right: 0;
+      }
+
+      .forward-input {
+        width: 140px;
+        min-width: 110px;
+        flex: 1 1 140px;
+        margin-right: 0;
+      }
+
+      .avatar-container {
+        margin-right: 4px;
+      }
+
+      .UserName-avatar {
+        display: none;
+      }
+    }
+  }
+
+  @media (max-width: 480px) {
+    .right-menu {
+      .namespace-select {
+        width: 100px;
+      }
+
+      .namespace-retry {
+        width: 100%;
+        justify-content: flex-end;
+        font-size: 11px;
+      }
+
+      .forward-input {
+        flex-basis: 110px;
       }
     }
   }

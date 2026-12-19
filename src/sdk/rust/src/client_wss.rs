@@ -1,8 +1,8 @@
 // client_wss.rs
 
 use crate::client_http::{
-    build_sse_side_channel, encode_file_path, encode_path_segment, open_sse_side_channel, task_body_bytes,
-    AppMeshClient, RunStream, SseKind, SseStream,
+    build_sse_side_channel, encode_file_path, encode_path_segment, open_sse_side_channel, task_body_bytes, AppMeshClient,
+    RunStream, SseKind, SseStream,
 };
 use crate::constants::*;
 use crate::error::AppMeshError;
@@ -645,8 +645,9 @@ impl AppMeshClientWSS {
 
         let request = self.http_client.post(&url).headers(upload_headers).body(file_content);
         let request = self.sign_https_side_channel(request, "POST", "/appmesh/files/ws");
-        let response = request.send().await.map_err(|e| {
-            AppMeshError::RequestFailed { status: StatusCode::INTERNAL_SERVER_ERROR, message: e.to_string() }
+        let response = request.send().await.map_err(|e| AppMeshError::RequestFailed {
+            status: StatusCode::INTERNAL_SERVER_ERROR,
+            message: e.to_string(),
         })?;
 
         if !response.status().is_success() {
@@ -744,6 +745,7 @@ impl AppMeshClientWSS {
         body: Option<&[u8]>,
     ) -> Result<reqwest::Response, AppMeshError> {
         let signer = self.signer.read().unwrap_or_else(|e| e.into_inner()).clone();
+        let namespace = self.client.get_namespace();
         open_sse_side_channel(
             &self.rest_client,
             &self.rest_base_url,
@@ -752,6 +754,7 @@ impl AppMeshClientWSS {
             &self.sse_token().await?,
             signer.as_ref(),
             HTTP_USER_AGENT_WSS,
+            namespace.as_deref(),
             method,
             path,
             query,

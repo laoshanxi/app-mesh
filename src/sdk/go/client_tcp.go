@@ -155,7 +155,8 @@ func (c *AppMeshClientTCP) DownloadFileContext(ctx context.Context, remoteFile, 
 		ep := c.tcpReq.newEphemeralRequester()
 		defer ep.Close()
 		conn = ep.TCPConnection
-		status, msg, responseHeaders, err = ep.SendContext(ctx, http.MethodGet, restPathFiles, nil, headers, nil)
+		status, msg, responseHeaders, err = ep.SendContext(ctx, http.MethodGet, restPathFiles, nil,
+			c.withNamespace(headers), nil)
 	} else {
 		status, msg, responseHeaders, err = c.get(restPathFiles, nil, headers)
 	}
@@ -257,7 +258,8 @@ func (c *AppMeshClientTCP) UploadFileContext(ctx context.Context, localFile, rem
 		ep := c.tcpReq.newEphemeralRequester()
 		defer ep.Close()
 		conn = ep.TCPConnection
-		status, msg, responseHeaders, err = ep.SendContext(ctx, http.MethodPost, restPathFiles, nil, headers, nil)
+		status, msg, responseHeaders, err = ep.SendContext(ctx, http.MethodPost, restPathFiles, nil,
+			c.withNamespace(headers), nil)
 	} else {
 		status, msg, responseHeaders, err = c.post(restPathFiles, nil, headers, nil)
 	}

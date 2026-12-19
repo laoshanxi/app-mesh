@@ -365,9 +365,7 @@ impl SessionLock {
                     }
                     std::thread::sleep(std::time::Duration::from_millis(50));
                 }
-                Err(error) => {
-                    return Err(error).with_context(|| format!("create OAuth session lock {}", path.display()))
-                }
+                Err(error) => return Err(error).with_context(|| format!("create OAuth session lock {}", path.display())),
             }
         }
     }
@@ -428,8 +426,7 @@ impl Drop for SessionLock {
     fn drop(&mut self) {
         // Remove the lock only while it still names this process: a waiter may
         // already have stolen a lock we held past its holder's lifetime.
-        let ours = std::fs::read_to_string(&self.path)
-            .is_ok_and(|content| content.trim().parse::<u32>() == Ok(self.pid));
+        let ours = std::fs::read_to_string(&self.path).is_ok_and(|content| content.trim().parse::<u32>() == Ok(self.pid));
         if ours {
             let _ = std::fs::remove_file(&self.path);
         }
@@ -638,10 +635,7 @@ fn yaml_non_empty_str(value: &serde_yaml::Value) -> Option<String> {
 }
 
 fn yaml_u16(value: &serde_yaml::Value) -> Option<u16> {
-    value
-        .as_u64()
-        .and_then(|n| u16::try_from(n).ok())
-        .or_else(|| value.as_str().and_then(|s| s.trim().parse().ok()))
+    value.as_u64().and_then(|n| u16::try_from(n).ok()).or_else(|| value.as_str().and_then(|s| s.trim().parse().ok()))
 }
 
 fn yaml_bool(value: &serde_yaml::Value) -> Option<bool> {
@@ -723,15 +717,11 @@ pub fn load_daemon_config(explicit_home: Option<&Path>) -> (Option<(String, u16)
 
     // Mirror the daemon's APPMESH_REST_<Key> overrides so a shifted/custom
     // listener stays reachable even without a config.yaml or RestListenAddress.
-    let env_wss_port = std::env::var("APPMESH_REST_WebSocketPort")
-        .ok()
-        .and_then(|v| v.trim().parse::<u16>().ok())
-        .filter(|p| *p > 0);
+    let env_wss_port =
+        std::env::var("APPMESH_REST_WebSocketPort").ok().and_then(|v| v.trim().parse::<u16>().ok()).filter(|p| *p > 0);
     let wss_port = env_wss_port.or(parsed.wss_port).unwrap_or(DEFAULT_WSS_PORT);
-    let env_rest_addr = std::env::var("APPMESH_REST_RestListenAddress")
-        .ok()
-        .map(|v| v.trim().to_string())
-        .filter(|v| !v.is_empty());
+    let env_rest_addr =
+        std::env::var("APPMESH_REST_RestListenAddress").ok().map(|v| v.trim().to_string()).filter(|v| !v.is_empty());
     let address = env_rest_addr
         .or(parsed.rest_address)
         .or_else(|| (env_wss_port.is_some() || parsed.wss_port.is_some()).then(|| "127.0.0.1".to_string()))
@@ -749,14 +739,9 @@ pub fn load_daemon_config(explicit_home: Option<&Path>) -> (Option<(String, u16)
     };
     // Client cert/key are mTLS opt-in: a missing or unreadable file means no client
     // certificate, never a connection failure (root-only daemon keys stay out of a user CLI).
-    let client_cert = parsed
-        .client_cert
-        .map(|p| resolve_readable_path(&home, &work_dir, &p))
-        .filter(|p| is_readable_file(p));
-    let client_key = parsed
-        .client_key
-        .map(|p| resolve_readable_path(&home, &work_dir, &p))
-        .filter(|p| is_readable_file(p));
+    let client_cert =
+        parsed.client_cert.map(|p| resolve_readable_path(&home, &work_dir, &p)).filter(|p| is_readable_file(p));
+    let client_key = parsed.client_key.map(|p| resolve_readable_path(&home, &work_dir, &p)).filter(|p| is_readable_file(p));
     let tls = DaemonTlsConfig {
         ca_cert,
         client_cert,
@@ -810,9 +795,7 @@ fn detect_appmesh_home_with(
         resolved.parent()?.parent().map(Path::to_path_buf)
     });
     if let Some(ref dir) = exe_home {
-        if dir.join("config").join("config.yaml").exists()
-            || dir.join("work").join("config").join("config.yaml").exists()
-        {
+        if dir.join("config").join("config.yaml").exists() || dir.join("work").join("config").join("config.yaml").exists() {
             return Some(dir.clone());
         }
     }
@@ -834,11 +817,8 @@ fn detect_appmesh_work_dir_with(
     env_base_work_dir: Option<&str>,
     yaml_work_dir: Option<&str>,
 ) -> PathBuf {
-    let chosen = [env_work_dir, env_base_work_dir, yaml_work_dir]
-        .into_iter()
-        .flatten()
-        .map(str::trim)
-        .find(|s| !s.is_empty());
+    let chosen =
+        [env_work_dir, env_base_work_dir, yaml_work_dir].into_iter().flatten().map(str::trim).find(|s| !s.is_empty());
     match chosen {
         Some(raw) => {
             let path = PathBuf::from(raw);
@@ -853,13 +833,9 @@ fn detect_appmesh_work_dir_with(
 }
 
 fn detect_daemon_config_file(home: &Path, work_dir: &Path) -> Option<PathBuf> {
-    [
-        work_dir.join("config").join("config.yaml"),
-        home.join("config").join("config.yaml"),
-        home.join("config.yaml"),
-    ]
-    .into_iter()
-    .find(|p| p.exists())
+    [work_dir.join("config").join("config.yaml"), home.join("config").join("config.yaml"), home.join("config.yaml")]
+        .into_iter()
+        .find(|p| p.exists())
 }
 
 fn resolve_readable_path(home: &Path, work_dir: &Path, path: &Path) -> PathBuf {
@@ -1291,10 +1267,7 @@ mod tests {
         assert_eq!(detect_appmesh_home_with(None, None, Some(&exe_bin), &missing), Some(canonical_exe_root));
         // Raw exe path fallback when canonicalize fails.
         let synthetic_exe = missing.join("install").join("bin").join("appm");
-        assert_eq!(
-            detect_appmesh_home_with(None, None, Some(&synthetic_exe), &missing),
-            Some(missing.join("install"))
-        );
+        assert_eq!(detect_appmesh_home_with(None, None, Some(&synthetic_exe), &missing), Some(missing.join("install")));
     }
 
     #[cfg(unix)]
@@ -1324,22 +1297,13 @@ mod tests {
         let abs_work = if cfg!(windows) { r"C:\var\appmesh-work" } else { "/var/appmesh-work" };
         let abs_base = if cfg!(windows) { r"C:\var\base-work" } else { "/var/base-work" };
 
-        assert_eq!(
-            detect_appmesh_work_dir_with(&home, Some(abs_work), Some("base"), Some("yaml")),
-            PathBuf::from(abs_work)
-        );
+        assert_eq!(detect_appmesh_work_dir_with(&home, Some(abs_work), Some("base"), Some("yaml")), PathBuf::from(abs_work));
         assert_eq!(
             detect_appmesh_work_dir_with(&home, Some("rel-work"), Some(abs_base), Some("yaml")),
             home.join("rel-work")
         );
-        assert_eq!(
-            detect_appmesh_work_dir_with(&home, Some("  "), Some(abs_base), Some("yaml")),
-            PathBuf::from(abs_base)
-        );
-        assert_eq!(
-            detect_appmesh_work_dir_with(&home, None, Some("rel-base"), Some("yaml")),
-            home.join("rel-base")
-        );
+        assert_eq!(detect_appmesh_work_dir_with(&home, Some("  "), Some(abs_base), Some("yaml")), PathBuf::from(abs_base));
+        assert_eq!(detect_appmesh_work_dir_with(&home, None, Some("rel-base"), Some("yaml")), home.join("rel-base"));
         assert_eq!(detect_appmesh_work_dir_with(&home, None, Some(""), Some("rel-yaml")), home.join("rel-yaml"));
         assert_eq!(detect_appmesh_work_dir_with(&home, None, None, Some("")), home.join("work"));
         assert_eq!(detect_appmesh_work_dir_with(&home, None, None, None), home.join("work"));
@@ -1594,11 +1558,9 @@ REST:
         let notice = notice_for(&["admin@appmesh.local"], None).expect("unknown principal still displaces");
         assert!(notice.contains("admin@appmesh.local"));
         // Several displaced profiles are named once, on one line.
-        let notice = notice_for(
-            &["admin@appmesh.local", "viewer@appmesh.local", "admin@appmesh.local"],
-            Some("guest@appmesh.local"),
-        )
-        .expect("must notice the swap");
+        let notice =
+            notice_for(&["admin@appmesh.local", "viewer@appmesh.local", "admin@appmesh.local"], Some("guest@appmesh.local"))
+                .expect("must notice the swap");
         assert_eq!(notice.matches("admin@appmesh.local").count(), 1, "duplicates collapse: {}", notice);
         assert!(notice.contains("viewer@appmesh.local"));
         assert!(!notice.contains('\n'), "the notice stays on one line");

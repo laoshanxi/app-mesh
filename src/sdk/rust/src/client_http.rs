@@ -138,11 +138,7 @@ impl HTTPRequester {
     /// Applies the file-endpoint exemption (those endpoints sign the empty
     /// string regardless of the streamed/buffered body).
     fn signing_body_sha(&self, path: &str, body: Option<&[u8]>) -> Option<String> {
-        self.signer
-            .read()
-            .unwrap_or_else(|e| e.into_inner())
-            .as_ref()
-            .map(|_| RequestSigner::body_sha256_hex(path, body))
+        self.signer.read().unwrap_or_else(|e| e.into_inner()).as_ref().map(|_| RequestSigner::body_sha256_hex(path, body))
     }
 
     /// Merge caller headers with the common ones and, when a signer is
@@ -217,10 +213,8 @@ impl HTTPRequester {
                 url.push_str(&encoded);
             }
         }
-        let wire_path = reqwest::Url::parse(&url)
-            .ok()
-            .map(|parsed| parsed.path().to_string())
-            .unwrap_or_else(|| path.to_string());
+        let wire_path =
+            reqwest::Url::parse(&url).ok().map(|parsed| parsed.path().to_string()).unwrap_or_else(|| path.to_string());
         debug!("{} {} {}", method, path, url);
 
         let mut req = client.request(method.clone(), &url);
@@ -347,6 +341,8 @@ pub struct AppMeshClient {
     /// Optional external token source. It owns refresh/revocation; the Engine client
     /// receives only the current access token.
     token_provider: Mutex<Option<Arc<dyn TokenProvider>>>,
+    /// Namespace attached as `X-AppMesh-Namespace` on legacy app requests.
+    namespace: Mutex<Option<String>>,
 }
 
 impl std::fmt::Debug for AppMeshClient {
@@ -380,6 +376,7 @@ impl AppMeshClient {
             refresh_handle: Mutex::new(None),
             renew_lock: tokio::sync::Mutex::new(()),
             token_provider: Mutex::new(None),
+            namespace: Mutex::new(None),
         }))
     }
 
@@ -392,6 +389,7 @@ impl AppMeshClient {
             refresh_handle: Mutex::new(None),
             renew_lock: tokio::sync::Mutex::new(()),
             token_provider: Mutex::new(None),
+            namespace: Mutex::new(None),
         })
     }
 
@@ -442,6 +440,37 @@ impl AppMeshClient {
         self.req.get_forward_to()
     }
 
+    /// Set the namespace sent as `X-AppMesh-Namespace` on legacy app requests.
+    /// `None` (the default) leaves the header off, so the server uses `default`.
+    pub fn set_namespace(&self, namespace: Option<String>) {
+        *self.namespace.lock().unwrap_or_else(|e| e.into_inner()) = namespace.filter(|value| !value.is_empty());
+    }
+
+    /// Get the namespace attached to legacy app requests, if set.
+    pub fn get_namespace(&self) -> Option<String> {
+        self.namespace.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    /// Attach the configured namespace to legacy app-path requests unless the
+    /// caller already supplied the header.
+    fn with_namespace_header(
+        &self,
+        path: &str,
+        headers: Option<HashMap<String, String>>,
+    ) -> Option<HashMap<String, String>> {
+        if !is_legacy_app_path(path) {
+            return headers;
+        }
+        let Some(namespace) = self.get_namespace() else {
+            return headers;
+        };
+        let mut headers = headers.unwrap_or_default();
+        if !headers.keys().any(|name| name.eq_ignore_ascii_case(HTTP_HEADER_KEY_X_APPMESH_NAMESPACE)) {
+            headers.insert(HTTP_HEADER_KEY_X_APPMESH_NAMESPACE.to_string(), namespace);
+        }
+        Some(headers)
+    }
+
     /// Execute a raw request (useful for advanced use cases).
     pub async fn raw_request(
         &self,
@@ -489,7 +518,7 @@ impl AppMeshClient {
         Ok(None)
     }
 
-    async fn send(
+    pub(crate) async fn send(
         &self,
         method: Method,
         path: &str,
@@ -498,6 +527,7 @@ impl AppMeshClient {
         query: Option<HashMap<String, String>>,
         fail_on_error: bool,
     ) -> Result<http::Response<Bytes>> {
+        let headers = self.with_namespace_header(path, headers);
         let Some((provider, sent_token)) = self.prepare_bearer().await? else {
             return self.req.send(method, path, body, headers, query, fail_on_error).await;
         };
@@ -822,6 +852,14 @@ impl AppMeshClient {
     }
 }
 
+/// Legacy app routes that take their namespace from `X-AppMesh-Namespace`.
+fn is_legacy_app_path(path: &str) -> bool {
+    path == "/appmesh/apps"
+        || path.starts_with("/appmesh/apps/")
+        || path == "/appmesh/app"
+        || path.starts_with("/appmesh/app/")
+}
+
 /// Parse a JSON array of strings, failing loudly on a malformed (non-array) body.
 fn json_string_array(json: &Value) -> Result<Vec<String>> {
     json.as_array()
@@ -914,7 +952,14 @@ impl AppMeshClient {
         }
 
         let resp = self
-            .send(Method::GET, &format!("/appmesh/apps/{}/output", encode_path_segment(name)), None, None, Some(query), false)
+            .send(
+                Method::GET,
+                &format!("/appmesh/apps/{}/output", encode_path_segment(name)),
+                None,
+                None,
+                Some(query),
+                false,
+            )
             .await?;
 
         // Now we can read headers *and* body without cloning, thanks to &self on ResponseExt
@@ -1185,10 +1230,7 @@ impl AppMeshClient {
             .await?;
 
         if resp.status() != StatusCode::OK {
-            return Err(AppMeshError::RequestFailed {
-                status: resp.status(),
-                message: resp.text().unwrap_or_default(),
-            });
+            return Err(AppMeshError::RequestFailed { status: resp.status(), message: resp.text().unwrap_or_default() });
         }
 
         let mut code = None;
@@ -1366,12 +1408,7 @@ impl AppMeshClient {
     /// - `Err(AppMeshError::TransportDisconnected)` — TCP/WSS connection lost
     ///
     /// On success, this method makes a best-effort attempt to delete the temporary run app.
-    pub async fn wait_for_run(
-        &self,
-        run: &AppRun,
-        stdout_handler: OutputHandler,
-        timeout: i32,
-    ) -> Result<Option<i32>> {
+    pub async fn wait_for_run(&self, run: &AppRun, stdout_handler: OutputHandler, timeout: i32) -> Result<Option<i32>> {
         let original_forward_to = self.req.get_forward_to();
         self.req.set_forward_to(run.forward_to.clone());
         let result = self.wait_for_run_inner(run, stdout_handler, timeout).await;
@@ -1379,12 +1416,7 @@ impl AppMeshClient {
         result
     }
 
-    async fn wait_for_run_inner(
-        &self,
-        run: &AppRun,
-        stdout_handler: OutputHandler,
-        timeout: i32,
-    ) -> Result<Option<i32>> {
+    async fn wait_for_run_inner(&self, run: &AppRun, stdout_handler: OutputHandler, timeout: i32) -> Result<Option<i32>> {
         if self.req.supports_demuxer() {
             return crate::wait_subscribe::wait_for_run_subscribe(self, run, stdout_handler, timeout).await;
         }
@@ -1509,8 +1541,9 @@ impl AppMeshClient {
         let path = format!("/appmesh/apps/{}/output/stream", encode_path_segment(app_name));
         let query = Self::output_stream_query(stdout_position, process_uuid, follow, timeout);
         self.prepare_bearer().await?;
+        let headers = self.with_namespace_header(&path, None);
         // SSE cannot ride a framed (TCP/WSS) transport; those clients use their REST side channel.
-        let Some(resp) = self.req.send_streaming(Method::GET, &path, None, None, Some(query), false).await? else {
+        let Some(resp) = self.req.send_streaming(Method::GET, &path, None, headers, Some(query), false).await? else {
             return Err(AppMeshError::UnsupportedFeature {
                 feature: "follow_output".into(),
                 transport: "framed (use the TCP/WSS client side channel)".into(),
@@ -1531,9 +1564,10 @@ impl AppMeshClient {
         let query = Self::task_stream_query(timeout);
         let body = task_body_bytes(payload)?;
         self.prepare_bearer().await?;
+        let headers = self.with_namespace_header(&path, None);
         let Some(resp) = self
             .req
-            .send_streaming(Method::POST, &path, Some(reqwest::Body::from(body)), None, Some(query), false)
+            .send_streaming(Method::POST, &path, Some(reqwest::Body::from(body)), headers, Some(query), false)
             .await?
         else {
             return Err(AppMeshError::UnsupportedFeature {
@@ -1636,18 +1670,16 @@ impl StreamEnd {
     fn check(&self) -> Result<()> {
         match self.reason.as_str() {
             "error" => {
-                let status = self
-                    .http_status
-                    .and_then(|s| StatusCode::from_u16(s).ok())
-                    .unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
+                let status =
+                    self.http_status.and_then(|s| StatusCode::from_u16(s).ok()).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
                 Err(AppMeshError::RequestFailed {
                     status,
                     message: self.message.clone().unwrap_or_else(|| "stream failed with an error".into()),
                 })
             }
-            "timeout" => Err(AppMeshError::ConnectionError(
-                self.message.clone().unwrap_or_else(|| "stream timed out".into()),
-            )),
+            "timeout" => {
+                Err(AppMeshError::ConnectionError(self.message.clone().unwrap_or_else(|| "stream timed out".into())))
+            }
             "exit" | "removed" | "eof" | "final" | "disconnected" | "closed" => Ok(()),
             reason => Err(AppMeshError::Other(format!("stream ended with unknown reason: {}", reason))),
         }
@@ -1862,10 +1894,7 @@ impl Drop for RunStream {
                     let _ = client.delete_app(&app_name).await;
                 });
             } else {
-                warn!(
-                    "RunStream dropped outside a runtime; temporary app '{}' left for lifecycle cleanup",
-                    self.app_name
-                );
+                warn!("RunStream dropped outside a runtime; temporary app '{}' left for lifecycle cleanup", self.app_name);
             }
         }
     }
@@ -1951,6 +1980,7 @@ pub(crate) async fn open_sse_side_channel(
     token: &str,
     signer: Option<&RequestSigner>,
     user_agent: &str,
+    namespace: Option<&str>,
     method: Method,
     path: &str,
     query: Option<&HashMap<String, String>>,
@@ -1970,6 +2000,9 @@ pub(crate) async fn open_sse_side_channel(
         .header(HTTP_HEADER_JWT_AUTHORIZATION, format!("{}{}", HTTP_HEADER_AUTH_BEARER, token));
     if let Some(target) = forward_to.filter(|target| !target.is_empty()) {
         req = req.header(HTTP_HEADER_KEY_FORWARDING_HOST, target);
+    }
+    if let Some(namespace) = namespace.filter(|namespace| !namespace.is_empty()) {
+        req = req.header(HTTP_HEADER_KEY_X_APPMESH_NAMESPACE, namespace);
     }
     if let Some(signer) = signer {
         for (key, value) in signer.sign_request(method.as_str(), path, query, None) {
@@ -2061,7 +2094,8 @@ impl AppMeshClient {
 
     /// Deletes a host label.
     pub async fn delete_label(&self, label: &str) -> Result<()> {
-        self.send(Method::DELETE, &format!("/appmesh/labels/{}", encode_path_segment(label)), None, None, None, true).await?;
+        self.send(Method::DELETE, &format!("/appmesh/labels/{}", encode_path_segment(label)), None, None, None, true)
+            .await?;
         Ok(())
     }
 }
@@ -2115,9 +2149,7 @@ impl AppMeshClient {
 
         // Plain-HTTP transport: GET answers the file bytes.
         self.prepare_bearer().await?;
-        if let Some(resp) =
-            self.req.send_streaming(Method::GET, "/appmesh/files", None, Some(headers), None, false).await?
-        {
+        if let Some(resp) = self.req.send_streaming(Method::GET, "/appmesh/files", None, Some(headers), None, false).await? {
             if !resp.status().is_success() {
                 let status = resp.status();
                 let text = resp.text().await.unwrap_or_default();
@@ -2199,14 +2231,7 @@ impl AppMeshClient {
         let file = tokio::fs::File::open(local_path).await?;
         if let Some(resp) = self
             .req
-            .send_streaming(
-                Method::POST,
-                "/appmesh/files",
-                Some(reqwest::Body::from(file)),
-                Some(headers),
-                None,
-                false,
-            )
+            .send_streaming(Method::POST, "/appmesh/files", Some(reqwest::Body::from(file)), Some(headers), None, false)
             .await?
         {
             let status = resp.status();
@@ -2531,15 +2556,11 @@ mod tests {
                 assert!(n > 0, "client closed before sending the full body");
                 raw.extend_from_slice(&chunk[..n]);
             }
-            socket
-                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}")
-                .await
-                .expect("write response");
+            socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}").await.expect("write response");
             raw
         });
 
-        let requester =
-            HTTPRequester::new(format!("http://{}", addr), None, None, None, false).expect("requester");
+        let requester = HTTPRequester::new(format!("http://{}", addr), None, None, None, false).expect("requester");
         requester.set_request_signer(Some(RequestSigner::new("ak-wire", "wire-secret").expect("signer")));
 
         let body = br#"{"command":"echo hi"}"#.to_vec();
@@ -2617,10 +2638,8 @@ mod tests {
 
         let requester = HTTPRequester::new(format!("http://{addr}/pfx"), None, None, None, false).expect("requester");
         requester.set_request_signer(Some(RequestSigner::new("ak-pfx", "pfx-secret").expect("signer")));
-        let resp = requester
-            .send(Method::GET, "/appmesh/apps/example", None, None, None, true)
-            .await
-            .expect("request succeeds");
+        let resp =
+            requester.send(Method::GET, "/appmesh/apps/example", None, None, None, true).await.expect("request succeeds");
         assert_eq!(resp.status(), 200);
 
         let text = server.await.expect("server finished");

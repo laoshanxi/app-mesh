@@ -14,6 +14,13 @@ tags:
   - name: Discovery
   - name: Principal
   - name: Authorization
+  - name: Namespaces
+    description: |
+      A namespace is the tenant boundary for applications.
+      Applications support the actions view, output, subscribe, run, task,
+      control, edit, and delete. A missing permission returns 403. List
+      endpoints silently filter resources. An unknown or other-namespace
+      resource returns 404.
   - name: Applications
   - name: Tasks
   - name: EventSubscription
@@ -271,6 +278,8 @@ paths:
     get:
       tags: [Applications]
       summary: List visible applications
+      parameters:
+        - $ref: "#/components/parameters/NamespaceHeader"
       responses:
         "200":
           description: Applications visible under the current principal policy.
@@ -285,6 +294,7 @@ paths:
   /appmesh/apps/{name}:
     parameters:
       - $ref: "#/components/parameters/AppName"
+      - $ref: "#/components/parameters/NamespaceHeader"
     get:
       tags: [Applications]
       summary: Get an application
@@ -339,6 +349,7 @@ paths:
   /appmesh/apps/{name}/enable:
     parameters:
       - $ref: "#/components/parameters/AppName"
+      - $ref: "#/components/parameters/NamespaceHeader"
     post:
       tags: [Applications]
       summary: Enable a non-system application
@@ -351,6 +362,7 @@ paths:
   /appmesh/apps/{name}/disable:
     parameters:
       - $ref: "#/components/parameters/AppName"
+      - $ref: "#/components/parameters/NamespaceHeader"
     post:
       tags: [Applications]
       summary: Disable a non-system application
@@ -363,6 +375,7 @@ paths:
   /appmesh/apps/{name}/output:
     parameters:
       - $ref: "#/components/parameters/AppName"
+      - $ref: "#/components/parameters/NamespaceHeader"
     get:
       tags: [Applications]
       summary: Read application output
@@ -403,6 +416,7 @@ paths:
   /appmesh/apps/{name}/health:
     parameters:
       - $ref: "#/components/parameters/AppName"
+      - $ref: "#/components/parameters/NamespaceHeader"
     get:
       tags: [Applications]
       summary: Get application health
@@ -430,6 +444,7 @@ paths:
         replaces the template env or inherited secret_env key with the same
         name.
       parameters:
+        - $ref: "#/components/parameters/NamespaceHeader"
         - name: sync
           in: query
           required: false
@@ -470,10 +485,11 @@ paths:
   /appmesh/apps/{name}/task:
     parameters:
       - $ref: "#/components/parameters/AppName"
+      - $ref: "#/components/parameters/NamespaceHeader"
     post:
       tags: [Tasks]
       summary: Send a task request to a managed application
-      description: Requires the app-run-task permission and write access to the target application.
+      description: Requires apps:task on the target application in its namespace (or the applicable legacy workflow grant). Explicit deny bindings are enforced.
       parameters:
         - name: timeout
           in: query
@@ -492,7 +508,7 @@ paths:
     delete:
       tags: [Tasks]
       summary: Cancel the pending task request for a managed application
-      description: Requires the app-run-task permission and write access to the target application.
+      description: Requires apps:task on the target application in its namespace (or the applicable legacy workflow grant). Explicit deny bindings are enforced.
       responses:
         "200": { description: Pending task request removed. }
         "208": { description: No pending task request was removed. }
@@ -545,6 +561,7 @@ paths:
   /appmesh/apps/{name}/task/stream:
     parameters:
       - $ref: "#/components/parameters/AppName"
+      - $ref: "#/components/parameters/NamespaceHeader"
     post:
       tags: [Tasks]
       summary: Send a task request and stream partial results (SSE)
@@ -552,8 +569,8 @@ paths:
         Streaming variant of the task RPC. The body and the timeout follow the
         plain task operation; the answer is a text/event-stream with partial
         events pushed by the worker, one final event with the result, and a
-        terminal end event. Requires the app-run-task permission and write
-        access to the target application; only a plain HTTP connection can
+        terminal end event. Requires apps:task on the target application (or the
+        applicable legacy workflow grant); only a plain HTTP connection can
         receive the stream.
       parameters:
         - name: timeout
@@ -579,6 +596,7 @@ paths:
   /appmesh/apps/{name}/task/partial:
     parameters:
       - $ref: "#/components/parameters/AppName"
+      - $ref: "#/components/parameters/NamespaceHeader"
     post:
       tags: [Tasks]
       summary: Push an incremental task result from a managed application process
@@ -606,6 +624,7 @@ paths:
   /appmesh/apps/{name}/output/stream:
     parameters:
       - $ref: "#/components/parameters/AppName"
+      - $ref: "#/components/parameters/NamespaceHeader"
     get:
       tags: [Applications]
       summary: Stream application output over server-sent events
@@ -613,8 +632,9 @@ paths:
         Replays stdout from the byte cursor, then (follow=true) keeps pushing
         live output until the run exits, the application is removed, or the
         overall timeout elapses. The server reconciles replay and live frames
-        by the byte cursor. Requires the app-output-view permission and read
-        access to the target application.
+        by the byte cursor. Requires apps:output on the target application.
+        Every live delivery re-checks the principal, groups, deny bindings, and
+        current policy, so revocation stops subsequent output frames.
       parameters:
         - name: stdout_position
           in: query
@@ -645,14 +665,14 @@ paths:
   /appmesh/apps/{name}/input:
     parameters:
       - $ref: "#/components/parameters/AppName"
+      - $ref: "#/components/parameters/NamespaceHeader"
     post:
       tags: [Applications]
       summary: Inject bytes into the stdin of a running application
       description: |
         The application must be registered with "stdin": "pipe". The body is
         written to the process stdin; X-Input-Close true closes the pipe so
-        the process reads EOF. Requires the app-control permission and write
-        access to the target application.
+        the process reads EOF. Requires apps:control on the target application.
       parameters:
         - name: X-Input-Close
           in: header
@@ -678,10 +698,11 @@ paths:
   /appmesh/apps/{name}/subscribe:
     parameters:
       - $ref: "#/components/parameters/AppName"
+      - $ref: "#/components/parameters/NamespaceHeader"
     post:
       tags: [EventSubscription]
       summary: Subscribe to events from one application
-      description: Requires app-subscribe permission, read access to the target application, and a persistent TCP or WebSocket connection.
+      description: Requires apps:subscribe on the target application and a persistent TCP or WebSocket connection. Each event is authorized again against the concrete application before delivery.
       parameters:
         - $ref: "#/components/parameters/SubscriptionEvents"
       responses:
@@ -705,8 +726,17 @@ paths:
     post:
       tags: [EventSubscription]
       summary: Subscribe to events from all applications
-      description: Requires both app-subscribe and app-view-all permissions and a persistent TCP or WebSocket connection.
+      description: >-
+        Requires apps:subscribe at the requested scope and a persistent TCP or
+        WebSocket connection. X-AppMesh-Namespace or ?namespace limits the
+        wildcard to that namespace. Without either, app-view-all selects all
+        namespaces; other callers subscribe in default. Creation is only an
+        admission check: every event is independently authorized against its
+        concrete namespace, application name, and owner. Named deny bindings,
+        group changes, disabled principals, and later policy changes therefore
+        filter existing subscriptions, including applications created later.
       parameters:
+        - $ref: "#/components/parameters/NamespaceHeader"
         - $ref: "#/components/parameters/SubscriptionEvents"
       responses:
         "200": { $ref: "#/components/responses/SubscriptionCreated" }
@@ -1034,6 +1064,446 @@ paths:
         "401": { $ref: "#/components/responses/Unauthorized" }
         "403": { $ref: "#/components/responses/Forbidden" }
 
+  /appmesh/namespaces:
+    get:
+      tags: [Namespaces]
+      summary: List namespaces
+      description: >-
+        Lists namespaces visible to the caller. The reserved system namespace
+        requires the existing system application protection rules.
+      responses:
+        "200":
+          description: Namespace list.
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/Namespace" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+    post:
+      tags: [Namespaces]
+      summary: Create a namespace
+      description: >-
+        Requires the namespace-set permission. The reserved system namespace
+        is built in and cannot be created through this endpoint.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/Namespace" }
+      responses:
+        "200": { description: Namespace created. }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "409": { description: A namespace with this name already exists. }
+
+  /appmesh/namespaces/{ns}:
+    parameters:
+      - $ref: "#/components/parameters/Namespace"
+    get:
+      tags: [Namespaces]
+      summary: Get a namespace
+      responses:
+        "200":
+          description: Namespace metadata.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Namespace" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+    delete:
+      tags: [Namespaces]
+      summary: Delete a namespace
+      description: >-
+        Requires the namespace-set permission. force additionally requires
+        policy-set. The built-in default and system namespaces cannot be deleted.
+        Deletion returns 409 while the namespace contains applications or bindings,
+        unless force is true.
+      parameters:
+        - name: force
+          in: query
+          required: false
+          schema: { type: boolean, default: false }
+          description: >-
+            Delete the applications and bindings in the namespace
+            with the namespace. Requires both namespace-set and policy-set.
+            If metadata persistence fails, the daemon attempts to restore the
+            application definitions and returns 500.
+      responses:
+        "200": { description: Namespace deleted. }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { description: The namespace is built in or is not empty. }
+        "500": { description: Namespace metadata could not be persisted; the response does not include operating-system details. }
+
+  /appmesh/namespaces/{ns}/apps:
+    parameters:
+      - $ref: "#/components/parameters/Namespace"
+    get:
+      tags: [Applications]
+      summary: List applications in a namespace
+      description: >-
+        Returns applications in the namespace that the caller may view
+        (apps:view). The list is silently filtered. The response does not show
+        resources in other namespaces.
+      responses:
+        "200":
+          description: Applications in the namespace.
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/Application" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  /appmesh/namespaces/{ns}/apps/{name}:
+    parameters:
+      - $ref: "#/components/parameters/Namespace"
+      - $ref: "#/components/parameters/AppName"
+    get:
+      tags: [Applications]
+      summary: Get an application in a namespace
+      description: Requires apps:view for the application.
+      responses:
+        "200":
+          description: Application.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Application" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+    put:
+      tags: [Applications]
+      summary: Register or update an application in a namespace
+      description: Requires apps:edit for the application.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/Application" }
+      responses:
+        "200": { description: Application saved. }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { description: Name conflicts with an application that differs only by letter case. }
+    delete:
+      tags: [Applications]
+      summary: Delete an application in a namespace
+      description: Requires apps:delete for the application.
+      responses:
+        "200": { description: Application deleted. }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  /appmesh/namespaces/{ns}/roles:
+    parameters:
+      - $ref: "#/components/parameters/Namespace"
+    get:
+      tags: [Authorization]
+      summary: List roles
+      description: Requires policy-view. Includes built-in and custom roles.
+      responses:
+        "200":
+          description: Role list.
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/Role" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  /appmesh/namespaces/{ns}/roles/{name}:
+    parameters:
+      - $ref: "#/components/parameters/Namespace"
+      - name: name
+        in: path
+        required: true
+        schema: { type: string }
+    get:
+      tags: [Authorization]
+      summary: Get a role
+      description: Requires policy-view.
+      responses:
+        "200":
+          description: Role definition.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Role" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+    put:
+      tags: [Authorization]
+      summary: Create or replace a custom role
+      description: >-
+        Requires policy-set. Built-in roles cannot be changed. Role definitions
+        are cluster-level; this path selects the policy scope.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/Role" }
+      responses:
+        "200": { description: Role saved. }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "409": { description: The role is built in and cannot be changed. }
+    delete:
+      tags: [Authorization]
+      summary: Delete a custom role
+      description: Requires policy-set. Built-in roles cannot be deleted.
+      responses:
+        "200": { description: Role deleted. }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { description: The role is built in or is referenced by a binding. }
+
+  /appmesh/namespaces/{ns}/bindings:
+    parameters:
+      - $ref: "#/components/parameters/Namespace"
+    get:
+      tags: [Authorization]
+      summary: List role bindings
+      description: Requires policy-view.
+      responses:
+        "200":
+          description: Binding list for the namespace.
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/RoleBinding" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  /appmesh/namespaces/{ns}/bindings/effective:
+    parameters:
+      - $ref: "#/components/parameters/Namespace"
+    get:
+      tags: [Authorization]
+      summary: Explain effective permissions for a subject
+      description: >-
+        Requires policy-view, or the caller may query its own principal ID as
+        the subject. Evaluates the same decision order as request authorization
+        and reports the decision reason and effective actions.
+      parameters:
+        - name: subject
+          in: query
+          required: true
+          schema: { type: string }
+          description: Principal ID or group name.
+        - name: resource
+          in: query
+          required: false
+          schema: { type: string }
+          description: Resource type or resource name, for example apps or apps/orders-api.
+      responses:
+        "200":
+          description: Effective authorization decision.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AuthorizationDecision" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  /appmesh/namespaces/{ns}/bindings/{id}:
+    parameters:
+      - $ref: "#/components/parameters/Namespace"
+      - name: id
+        in: path
+        required: true
+        schema: { type: string }
+    get:
+      tags: [Authorization]
+      summary: Get a role binding
+      description: Requires policy-view.
+      responses:
+        "200":
+          description: Role binding.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/RoleBinding" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+    put:
+      tags: [Authorization]
+      summary: Create or replace a role binding
+      description: >-
+        Requires policy-set, or the namespace-admin role for allow bindings in
+        the namespace. A deny binding requires policy-set. A binding can use a
+        named role or an inline actions and resources rule, not both.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/RoleBinding" }
+      responses:
+        "200": { description: Role binding saved. }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { description: A referenced subject or role does not exist or is inactive. }
+    delete:
+      tags: [Authorization]
+      summary: Delete a role binding
+      description: >-
+        Requires policy-set for deny bindings. A namespace-admin can delete
+        allow bindings in its namespace.
+      responses:
+        "200": { description: Role binding deleted. }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  /appmesh/security/groups:
+    get:
+      tags: [Authorization]
+      summary: List groups
+      description: Requires policy-view.
+      responses:
+        "200":
+          description: Group list.
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/Group" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+
+  /appmesh/security/groups/{name}:
+    parameters:
+      - name: name
+        in: path
+        required: true
+        schema: { type: string }
+    get:
+      tags: [Authorization]
+      summary: Get a group
+      description: Requires policy-view.
+      responses:
+        "200":
+          description: Group with members.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Group" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+    put:
+      tags: [Authorization]
+      summary: Create or replace a group
+      description: >-
+        Requires policy-set. The body carries members and may omit name; the
+        path value fills name. Members are principal IDs. A member must exist
+        and be active.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/Group" }
+      responses:
+        "200": { description: Group saved. }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+    delete:
+      tags: [Authorization]
+      summary: Delete a group
+      description: Requires policy-set.
+      responses:
+        "200": { description: Group deleted. }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  /appmesh/security/replication/status:
+    get:
+      tags: [Authorization]
+      summary: Get local policy replication diagnostics
+      description: >-
+        Requires policy-view. Returns the local revision/generation, last
+        applied owner_revision and content hash, replication source, read-only
+        role, and whether the initial owner synchronization completed.
+      responses:
+        "200":
+          description: Replication diagnostics for backup and revision-conflict recovery.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  revision: { type: integer, format: int64 }
+                  generation: { type: integer, format: int64 }
+                  owner_revision: { type: integer, format: int64 }
+                  content_hash: { type: string }
+                  read_only: { type: boolean }
+                  replication_configured: { type: boolean }
+                  initial_sync_complete: { type: boolean }
+                  replication_source: { type: string }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+
+  /appmesh/security/policy:
+    get:
+      tags: [Authorization]
+      summary: Export the declarative policy
+      description: >-
+        Requires policy-view. Returns documents that the apply endpoint accepts.
+      responses:
+        "200":
+          description: Exported policy documents and revision.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/PolicyExport" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+
+  /appmesh/security/policy/apply:
+    post:
+      tags: [Authorization]
+      summary: Apply declarative policy documents
+      description: >-
+        Requires policy-set. Applies namespace, role, group, and role binding
+        documents as one change. If validation fails, the daemon applies no
+        document. dry_run validates every document against one working copy and
+        returns the changes without saving. Export revision is accepted as an
+        optimistic-concurrency token.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/PolicyApplyRequest" }
+      responses:
+        "200":
+          description: Apply result summary.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/PolicyApplyResult" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "409": { description: The supplied revision is stale or changed between validation and commit. }
+
 components:
   securitySchemes:
     oidcBearer:
@@ -1084,6 +1554,28 @@ components:
       in: path
       required: true
       schema: { type: string }
+    Namespace:
+      name: ns
+      in: path
+      required: true
+      schema:
+        type: string
+        pattern: '^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$'
+      description: >-
+        Namespace name as a DNS label. The built-in namespaces are "default"
+        and "system".
+    NamespaceHeader:
+      name: X-AppMesh-Namespace
+      in: header
+      required: false
+      schema:
+        type: string
+        default: default
+      description: >-
+        Namespace for legacy /appmesh/apps and /appmesh/app request paths.
+        Defaults to "default". A namespace query parameter is also accepted.
+        If both are present, the header takes precedence and the values must
+        match; a mismatch returns 400.
     AppName:
       name: name
       in: path
@@ -1212,7 +1704,18 @@ components:
       description: >-
         Application definition and runtime view.
       properties:
-        name: { type: string, description: Application name. Unique registration key. }
+        name:
+          type: string
+          description: >-
+            Application name. Application names are globally unique across
+            namespaces in this release; the same name in another namespace
+            returns 409.
+        namespace:
+          type: string
+          description: >-
+            Namespace that owns the application. Defaults to "default" on
+            legacy paths and to the path namespace on
+            /appmesh/namespaces/{ns}/apps paths.
         command:
           type: string
           description: >-
@@ -1510,6 +2013,265 @@ components:
                 Seconds the daemon waits before it kills the run, 0 to the
                 maximum run timeout. Used when the timeout query parameter is
                 absent; an explicit query parameter takes precedence.
+    Namespace:
+      type: object
+      required: [name]
+      properties:
+        name:
+          type: string
+          pattern: '^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$'
+          description: Namespace name as a DNS label.
+        description: { type: string }
+        labels:
+          type: object
+          additionalProperties: { type: string }
+        created_at: { type: string, format: date-time, readOnly: true }
+    Role:
+      type: object
+      description: >-
+        On PUT, the path value fills name when the body omits it; a body name
+        must match the path.
+      required: [rules]
+      properties:
+        name: { type: string }
+        builtin:
+          type: boolean
+          readOnly: true
+          description: Built-in roles cannot be changed or deleted.
+        rules:
+          type: array
+          items: { $ref: "#/components/schemas/RoleRule" }
+    RoleRule:
+      type: object
+      required: [resources, actions]
+      properties:
+        resources:
+          type: array
+          items:
+            type: string
+            enum: [apps]
+          description: Resource types covered by the rule.
+        actions:
+          type: array
+          items:
+            type: string
+            enum: [view, output, subscribe, run, task, control, edit, delete]
+          description: >-
+            Application actions are view (definition, status, list, health),
+            output (stdout and stderr), subscribe (output and events), run
+            (run instance from a template), task (tasks and task cleanup),
+            control (enable, disable, start, stop, stdin), edit (register and
+            update), and delete.
+        resourceNames:
+          type: array
+          items: { type: string }
+          description: >-
+            Exact resource names that the rule matches. If absent, the rule
+            matches all resources of the resource type. Wildcards are not
+            accepted.
+    BindingSubject:
+      type: object
+      description: >-
+        One subject of a binding. Subjects must exist and be active.
+      required: [kind, name]
+      properties:
+        kind:
+          type: string
+          enum: [principal, group, service]
+          description: >-
+            principal (immutable principal ID), group (group name), or service
+            (principal with kind Service).
+        name:
+          type: string
+          minLength: 1
+          description: >-
+            Principal ID, group name, or service principal ID. It matches the
+            selected kind.
+    RoleBinding:
+      type: object
+      description: >-
+        A binding uses either a named role or inline actions and resources, not
+        both. Binding IDs are global: one ID identifies one binding across all
+        namespaces.
+      required: [subjects]
+      oneOf:
+        - required: [role]
+        - required: [actions, resources]
+      properties:
+        id:
+          type: string
+          maxLength: 128
+          pattern: '^[A-Za-z0-9][A-Za-z0-9._-]*$'
+          description: >-
+            Binding identifier, unique across namespaces. On PUT, the path
+            value fills id; a body id must match the path. The same id cannot
+            be used in a different namespace.
+        namespace:
+          type: string
+          description: >-
+            Namespace that the binding applies to. On PUT under
+            /appmesh/namespaces/{ns}/bindings/{id}, absent defaults to the path
+            namespace; an empty string creates a cluster-level binding
+            (requires policy-set), and another value is rejected with 400.
+        effect:
+          type: string
+          enum: [allow, deny]
+          default: allow
+          description: >-
+            Defaults to allow when absent. Deny overrides every allow and owner
+            rule. Only a policy-set holder can create a deny binding.
+        role:
+          type: string
+          description: >-
+            Name of a built-in or custom role. Mutually exclusive with inline
+            actions, resources, and resourceNames.
+        actions:
+          type: array
+          items:
+            type: string
+            enum: [view, output, subscribe, run, task, control, edit, delete]
+          description: Inline rule actions. Use with resources instead of role.
+        resources:
+          type: array
+          items:
+            type: string
+            enum: [apps]
+          description: Inline rule resource types.
+        resourceNames:
+          type: array
+          items: { type: string }
+          description: Exact resource names for the inline rule.
+        subjects:
+          type: array
+          minItems: 1
+          items: { $ref: "#/components/schemas/BindingSubject" }
+    Group:
+      type: object
+      description: >-
+        A security group. On PUT, the path value fills name when the body omits
+        it; a body name must match the path. A PUT with an empty member list
+        clears the group members.
+      required: [members]
+      properties:
+        name:
+          type: string
+          maxLength: 128
+          pattern: '^[A-Za-z0-9_-]+$'
+          description: Group name. Letters, digits, '_', or '-' (max 128 characters).
+        members:
+          type: array
+          items: { type: string }
+          description: Principal IDs in the group.
+    AuthorizationDecision:
+      type: object
+      required: [allow, reason, revision, effective_actions]
+      properties:
+        allow: { type: boolean }
+        reason:
+          type: string
+          description: >-
+            Decision reason: principal_inactive, explicit_deny, owner,
+            explicit_allow, legacy_share, default_deny, admin_manage_all,
+            admin_view_all, or an internal capability reason.
+        revision:
+          type: integer
+          format: int64
+          description: Policy revision used for the decision.
+        effective_actions:
+          type: array
+          items: { type: string }
+          description: Actions that the subject holds for the requested resource.
+    PolicyDocument:
+      type: object
+      description: >-
+        One declarative policy document with optional apiVersion appmesh.io/v1
+        and kind Namespace, Role, Group, or RoleBinding. Every document requires
+        metadata.name. Group members are restored before bindings that reference
+        the group. A RoleBinding document may set metadata.namespace or a
+        top-level namespace; omit both for a cluster-level binding. Binding IDs
+        are unique across namespaces.
+      required: [kind, metadata]
+      properties:
+        apiVersion: { type: string, example: appmesh.io/v1 }
+        kind:
+          type: string
+          enum: [Namespace, Role, Group, RoleBinding]
+        metadata:
+          type: object
+          required: [name]
+          properties:
+            name: { type: string, minLength: 1 }
+            namespace: { type: string }
+            labels:
+              type: object
+              additionalProperties: { type: string }
+        namespace:
+          type: string
+          description: >-
+            Optional RoleBinding namespace when metadata.namespace is absent.
+      additionalProperties: true
+    PolicyApplyRequest:
+      type: object
+      required: [documents]
+      properties:
+        documents:
+          type: array
+          items: { $ref: "#/components/schemas/PolicyDocument" }
+        revision:
+          type: integer
+          format: int64
+          minimum: 0
+          description: >-
+            Optional optimistic-concurrency token from policy export. It must
+            equal the revision of the single validation snapshot and is checked
+            again at commit; a mismatch returns 409. An unchanged export can be
+            applied verbatim.
+        dry_run:
+          type: boolean
+          default: false
+          description: Validate all documents against one working copy and compute changes without saving them.
+    PolicyApplyResult:
+      type: object
+      required: [applied, applied_count, dry_run, revision, changes, documents]
+      properties:
+        applied:
+          type: boolean
+          description: >-
+            True when at least one document changed; false for a dry run or
+            when every document is unchanged.
+        applied_count:
+          type: integer
+          minimum: 0
+          description: Number of documents created, updated, or deleted (not unchanged).
+        dry_run: { type: boolean }
+        revision: { type: integer, format: int64 }
+        changes:
+          type: array
+          items: { $ref: "#/components/schemas/PolicyChange" }
+        documents:
+          type: array
+          items: { $ref: "#/components/schemas/PolicyChange" }
+    PolicyChange:
+      type: object
+      required: [kind, name, action]
+      properties:
+        kind: { type: string }
+        name: { type: string }
+        namespace: { type: string }
+        action:
+          type: string
+          enum: [create, update, delete, unchanged]
+    PolicyExport:
+      type: object
+      description: >-
+        Export wrapper. The policy apply endpoint accepts this object or its
+        documents list.
+      required: [revision, documents]
+      properties:
+        revision: { type: integer, format: int64 }
+        documents:
+          type: array
+          items: { $ref: "#/components/schemas/PolicyDocument" }
     Error:
       type: object
       properties:
@@ -1530,7 +2292,9 @@ components:
         application/json:
           schema: { $ref: "#/components/schemas/Error" }
     Forbidden:
-      description: The verified principal lacks the required App Mesh permission.
+      description: >-
+        The verified principal lacks the required App Mesh permission, role, or
+        namespace binding. The resource is not changed.
       content:
         application/json:
           schema: { $ref: "#/components/schemas/Error" }

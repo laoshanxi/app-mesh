@@ -29,8 +29,10 @@
 #include "../../../common/json.h"
 #include "../../Configuration.h"
 #include "../../application/Application.h"
+#include "../../security/AuthorizationEngine.h"
 #include "../../security/RequestHardening.h"
 #include "../../security/Security.h"
+#include "../../security/TenancyStore.h"
 #include "../Data.h"
 #include "../EventDispatcher.h"
 #include "../HttpRequest.h"
@@ -186,7 +188,7 @@ namespace
 			return;
 		resp->addHeader(web::http::header_names::access_control_allow_origin, origin);
 		resp->addHeader(web::http::header_names::access_control_allow_methods, "GET, POST, PUT, PATCH, DELETE, OPTIONS");
-		resp->addHeader(web::http::header_names::access_control_allow_headers, "Authorization, Content-Type, X-File-Path");
+		resp->addHeader(web::http::header_names::access_control_allow_headers, "Authorization, Content-Type, X-File-Path, X-AppMesh-Namespace");
 		resp->addHeader(web::http::header_names::vary, "Origin");
 	}
 
@@ -290,25 +292,67 @@ namespace
 		return {};
 	}
 
-	// Bearer gate shared by the native SSE routes: authenticate, check the route
-	// permission and the app-owner policy. Replies and returns empty on failure.
-	std::string authorizeStreamApp(const drogon::HttpRequestPtr &req, const drogon::AdviceCallback &callback,
-								   const std::string &appName, const std::string &permission, bool requireWrite)
+	std::string streamRequestNamespace(const drogon::HttpRequestPtr &req)
+	{
+		const auto header = Utility::stdStringTrim(req->getHeader(HTTP_HEADER_KEY_X_AppMesh_Namespace));
+		const auto query = Utility::stdStringTrim(streamQueryParam(req, HTTP_QUERY_KEY_namespace));
+		if (!header.empty() && !query.empty() && header != query)
+			throw std::invalid_argument("X-AppMesh-Namespace header and namespace query parameter must match");
+		const auto resolved = !header.empty() ? header : (!query.empty() ? query : std::string("default"));
+		if (!isValidNamespaceName(resolved))
+			throw std::invalid_argument("invalid namespace name: " + resolved);
+		if (resolved != "default" && resolved != "system" && !TenancyStore::instance().namespaceExists(resolved))
+			throw NotFoundException("namespace not found");
+		return resolved;
+	}
+
+	// Bearer gate shared by the native SSE routes: authenticate and enforce the
+	// resource-level app policy. Replies and returns empty on failure.
+	std::shared_ptr<Application> authorizeStreamApp(const drogon::HttpRequestPtr &req, const drogon::AdviceCallback &callback,
+												   const std::string &appName, const std::string &action)
 	{
 		const static char fname[] = "authorizeStreamApp() ";
 		try
 		{
-			const auto principalId = authorize(req->getHeader(web::http::header_names::authorization), permission);
-			const auto app = Configuration::instance()->getApp(appName);
-			if (!Configuration::instance()->checkOwnerPermission(principalId, app->getOwnerPrincipalId(),
-																 app->getOwnerPermission(), requireWrite))
+			const auto principalId = authorize(req->getHeader(web::http::header_names::authorization));
+			const auto namespaceName = streamRequestNamespace(req);
+			if (namespaceName == "system")
 			{
-				LOG_WAR << fname << "Principal <" << principalId << "> is not allowed to <"
-						<< (requireWrite ? "EDIT" : "VIEW") << "> app <" << appName << ">";
+				bool manageAll = false;
+				try
+				{
+					manageAll = Security::instance()->permissions(principalId).count(PERMISSION_KEY_app_manage_all) != 0;
+				}
+				catch (const std::exception &)
+				{
+				}
+				if (!manageAll)
+				{
+					callback(plainResponse(drogon::k403Forbidden, "Permission denied"));
+					return {};
+				}
+			}
+			auto app = Configuration::instance()->getAppInNamespace(appName, namespaceName, false);
+			if (!app && namespaceName == "default" && appName == WORKFLOW_APP_NAME)
+				app = Configuration::instance()->getApp(WORKFLOW_APP_NAME, false);
+			if (!app)
+				throw NotFoundException("No such application");
+			AuthorizationEngine::Request request;
+			request.principalId = principalId;
+			request.action = action;
+			request.resourceType = "apps";
+			request.namespaceName = app->getNamespace();
+			request.resourceName = app->getName();
+			request.ownerPrincipalId = app->getOwnerPrincipalId();
+			request.legacyPermission = app->getOwnerPermission();
+			if (!AuthorizationEngine::instance().decide(request).allow)
+			{
+				LOG_WAR << fname << "Principal <" << principalId << "> is not allowed to <" << action << "> app <"
+						<< appName << ">";
 				callback(plainResponse(drogon::k403Forbidden, "Permission denied"));
 				return {};
 			}
-			return appName;
+			return app;
 		}
 		catch (const AuthorizationException &)
 		{
@@ -318,9 +362,9 @@ namespace
 		{
 			callback(plainResponse(drogon::k404NotFound, "Application not found"));
 		}
-		catch (const std::invalid_argument &)
+		catch (const std::invalid_argument &e)
 		{
-			callback(plainResponse(drogon::k404NotFound, "Application not found"));
+			callback(plainResponse(drogon::k400BadRequest, e.what()));
 		}
 		catch (...)
 		{
@@ -1184,17 +1228,31 @@ void DrogonAdaptor::handleOutputStream(const drogon::HttpRequestPtr &req, drogon
 	if (!enforceRouteHardening(req, callback, false))
 		return;
 	const auto appName = appNameFromStreamPath(req->getOriginalPath(), "/output/stream");
-	if (appName.empty() || authorizeStreamApp(req, callback, appName, PERMISSION_KEY_view_app_output, false).empty())
+	if (appName.empty())
+	{
+		callback(plainResponse(drogon::k404NotFound, "Application not found"));
 		return;
-	const auto app = Configuration::instance()->getApp(appName);
+	}
+	const auto app = authorizeStreamApp(req, callback, appName, "output");
+	if (!app)
+		return;
 	// System app logs are an administrative surface; streaming them takes the
 	// manage grant viewer roles lack (same rule as the plain output view).
-	if (app->isSystemProtected() && !Configuration::instance()->checkOwnerPermission(
-										 authorize(req->getHeader(web::http::header_names::authorization)),
-										 app->getOwnerPrincipalId(), app->getOwnerPermission(), true))
+	if (app->isSystemProtected())
 	{
-		callback(plainResponse(drogon::k403Forbidden, "Permission denied"));
-		return;
+		AuthorizationEngine::Request request;
+		request.principalId = authorize(req->getHeader(web::http::header_names::authorization));
+		request.action = "edit";
+		request.resourceType = "apps";
+		request.namespaceName = app->getNamespace();
+		request.resourceName = app->getName();
+		request.ownerPrincipalId = app->getOwnerPrincipalId();
+		request.legacyPermission = app->getOwnerPermission();
+		if (!AuthorizationEngine::instance().decide(request).allow)
+		{
+			callback(plainResponse(drogon::k403Forbidden, "Permission denied"));
+			return;
+		}
 	}
 
 	const auto processUuid = streamQueryParam(req, HTTP_QUERY_KEY_process_uuid);
@@ -1317,11 +1375,12 @@ void DrogonAdaptor::handleOutputStream(const drogon::HttpRequestPtr &req, drogon
 
 	// Subscribe first so the pump starts dispatching, then replay; overlapping
 	// deliveries are reconciled by the cursor above.
+	const auto streamPrincipalId = authorize(req->getHeader(web::http::header_names::authorization));
 	const auto subId = EventDispatcher::instance()->subscribe(
 		appName,
 		static_cast<uint32_t>(AppEventType::STDOUT_OUTPUT) | static_cast<uint32_t>(AppEventType::PROCESS_EXIT) |
 			static_cast<uint32_t>(AppEventType::APP_REMOVED),
-		"", // owner policy already checked; subscriptions store the principal for unsubscribe only
+		streamPrincipalId,
 		[state, deliverStdout, endFollow](const EventEnvelope &envelope) -> bool
 		{
 			if (envelope.eventType == "STDOUT")
@@ -1393,7 +1452,7 @@ void DrogonAdaptor::handleOutputStream(const drogon::HttpRequestPtr &req, drogon
 			}
 			return true;
 		},
-		ConnectionKey::wss(nextSseConnectionKey()));
+		ConnectionKey::wss(nextSseConnectionKey()), app->getNamespace(), "output");
 	{
 		std::lock_guard lock(state->mutex);
 		state->subId = subId;
@@ -1474,7 +1533,13 @@ void DrogonAdaptor::handleTaskStream(const drogon::HttpRequestPtr &req, drogon::
 	// exactly once against the real body (a pre-check would re-consume the
 	// nonce); rejections surface as the terminal "end{error}" frame.
 	const auto appName = appNameFromStreamPath(req->getOriginalPath(), "/task/stream");
-	if (appName.empty() || authorizeStreamApp(req, callback, appName, PERMISSION_KEY_run_task, true).empty())
+	if (appName.empty())
+	{
+		callback(plainResponse(drogon::k404NotFound, "Application not found"));
+		return;
+	}
+	const auto app = authorizeStreamApp(req, callback, appName, "task");
+	if (!app)
 		return;
 	auto sink = startSseResponse(req, callback);
 	if (!sink)
@@ -1484,11 +1549,7 @@ void DrogonAdaptor::handleTaskStream(const drogon::HttpRequestPtr &req, drogon::
 	// the target replies or the app stops. The stream id scopes the cancel to
 	// this request: a queued disconnect must not abort another client's
 	// in-flight task, and queued requests stay parked under the task timer.
-	sink->setOnClosed([appName, streamId = sink->id()]()
-	{
-		if (auto app = Configuration::instance()->getApp(appName))
-			app->deleteTask(streamId);
-	});
+	sink->setOnClosed([app, streamId = sink->id()]() { app->deleteTask(streamId); });
 
 	// The single final reply of the parked request maps onto terminal SSE
 	// events: 200 becomes "final" + "end", anything else (auth races, task

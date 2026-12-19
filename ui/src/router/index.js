@@ -48,7 +48,7 @@ export const constantRoutes = [
         path: "index",
         name: "Applications",
         component: () => import("@/views/applications/index.vue"),
-        meta: { title: "Applications", icon: "application", roles: ["app-view"] }
+        meta: { title: "Applications", icon: "application" }
       }
     ]
   },
@@ -132,6 +132,21 @@ export const constantRoutes = [
     hidden: true
   },
   {
+    path: "/tenancy",
+    redirect: "/namespaces",
+    hidden: true
+  },
+  {
+    path: "/tenancy/namespaces",
+    redirect: "/namespaces",
+    hidden: true
+  },
+  {
+    path: "/tenancy/access",
+    redirect: "/security/access",
+    hidden: true
+  },
+  {
     path: "/security",
     component: Layout,
     redirect: "/security/principals",
@@ -169,6 +184,35 @@ export const constantRoutes = [
           title: "Users",
           icon: "user",
           roles: ["principal-set"]
+        }
+      },
+      {
+        path: "access",
+        name: "AccessControl",
+        component: () => import("@/views/tenancy/access.vue"),
+        meta: {
+          title: "Access Control",
+          icon: "security",
+          // Binding, role, group, and policy export endpoints require policy-view.
+          roles: ["policy-view"]
+        }
+      }
+    ]
+  },
+  {
+    path: "/namespaces",
+    component: Layout,
+    redirect: "/namespaces/index",
+    children: [
+      {
+        path: "index",
+        name: "Namespaces",
+        component: () => import("@/views/tenancy/namespaces.vue"),
+        meta: {
+          title: "Namespaces",
+          icon: "nodes",
+          // GET /appmesh/namespaces requires policy-view; create/delete need namespace-set.
+          roles: ["policy-view"]
         }
       }
     ]

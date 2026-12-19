@@ -1314,7 +1314,9 @@ mod tests {
         assert_eq!(code_verifier.len(), 128);
         assert!(code_verifier.chars().all(|character| character.is_ascii_hexdigit()));
         assert_eq!(code_challenge.len(), 43);
-        assert!(code_challenge.chars().all(|character| character.is_ascii_alphanumeric() || character == '-' || character == '_'));
+        assert!(code_challenge
+            .chars()
+            .all(|character| character.is_ascii_alphanumeric() || character == '-' || character == '_'));
         assert_eq!(code_challenge, URL_SAFE_NO_PAD.encode(Sha256::digest(code_verifier.as_bytes())));
     }
 

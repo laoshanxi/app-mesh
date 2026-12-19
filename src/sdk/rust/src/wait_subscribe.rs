@@ -27,8 +27,8 @@ use tokio::sync::watch;
 use crate::client_http::AppMeshClient;
 use crate::constants::EVENT_TYPE_DISCONNECTED;
 use crate::error::AppMeshError;
-use crate::models::{AppEvent, AppRun, Application, OutputHandler};
 use crate::models::SubscriptionResult;
+use crate::models::{AppEvent, AppRun, Application, OutputHandler};
 use crate::subscribe::EventCallback;
 
 /// Terminal outcome observed by the event callback. Typed (not sentinel exit
@@ -122,7 +122,10 @@ fn make_event_callback(state: Arc<WaitState>) -> EventCallback {
 
 /// Create the shared wait state; returns the state plus the receiver ends the wait
 /// loop consumes (probe request flag, terminal outcome).
-fn make_wait_state(proc_uid: &str, stdout_handler: OutputHandler) -> (Arc<WaitState>, watch::Receiver<bool>, watch::Receiver<Option<WaitDone>>) {
+fn make_wait_state(
+    proc_uid: &str,
+    stdout_handler: OutputHandler,
+) -> (Arc<WaitState>, watch::Receiver<bool>, watch::Receiver<Option<WaitDone>>) {
     let (done_tx, done_rx) = watch::channel(None::<WaitDone>);
     let (probe_tx, probe_rx) = watch::channel(false);
     let state = Arc::new(WaitState {
@@ -203,14 +206,7 @@ pub(crate) async fn run_and_wait_subscribe(
 
     let result = backfill_and_wait(client, &app_run, &state, probe_rx, done_rx, timeout).await;
 
-    let code = finish(
-        client,
-        &app_run.app_name,
-        &out_sub.subscription_id,
-        base_sub.as_deref(),
-        result,
-    )
-    .await?;
+    let code = finish(client, &app_run.app_name, &out_sub.subscription_id, base_sub.as_deref(), result).await?;
     Ok((app_run, code))
 }
 
@@ -282,9 +278,7 @@ async fn subscribe_wait_topics(
 ) -> Result<(SubscriptionResult, Option<String>), AppMeshError> {
     let on_event = make_event_callback(Arc::clone(&state));
 
-    let out_sub = client
-        .subscribe(instance, Some(&["STDOUT", "START", "EXIT", "REMOVED"]), Some(on_event.clone()))
-        .await?;
+    let out_sub = client.subscribe(instance, Some(&["STDOUT", "START", "EXIT", "REMOVED"]), Some(on_event.clone())).await?;
 
     let mut base_id = None;
     if let Some(base) = base {
@@ -422,7 +416,12 @@ mod tests {
     }
 
     /// Feed one event through the wait callback and return the observed outcome.
-    fn fire(state: &Arc<WaitState>, done_rx: &watch::Receiver<Option<WaitDone>>, event_type: &str, data: serde_json::Value) -> Option<WaitDone> {
+    fn fire(
+        state: &Arc<WaitState>,
+        done_rx: &watch::Receiver<Option<WaitDone>>,
+        event_type: &str,
+        data: serde_json::Value,
+    ) -> Option<WaitDone> {
         let callback = make_event_callback(Arc::clone(state));
         callback(AppEvent {
             subscription_id: "sub-1".to_string(),
@@ -441,10 +440,7 @@ mod tests {
     fn conformance_s6_negative_exit_code_is_exit() {
         let (state, done_rx) = make_state("uuid-1", Some(4242));
         // An EXIT whose pid matches the bound pid is ours — even with a negative code.
-        assert!(matches!(
-            fire(&state, &done_rx, "EXIT", json!({"exit_code" : -2, "pid" : 4242})),
-            Some(WaitDone::Exit(-2))
-        ));
+        assert!(matches!(fire(&state, &done_rx, "EXIT", json!({"exit_code" : -2, "pid" : 4242})), Some(WaitDone::Exit(-2))));
         // A missing exit_code is a distinct outcome, not a fake exit code.
         let (state, done_rx) = make_state("uuid-1", Some(4242));
         assert!(matches!(fire(&state, &done_rx, "EXIT", json!({"pid" : 4242})), Some(WaitDone::MissingExitCode)));

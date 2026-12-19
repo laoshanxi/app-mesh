@@ -67,13 +67,18 @@ class TestWorkflowSemantics(unittest.TestCase):
         u = urlsplit(config.BASE_URL)
         cls.client = AppMeshClientWSS(wss_address=(u.hostname or "127.0.0.1", config.WSS_REST_PORT))
         config.attach_test_bearer(cls.client)
+        # The engine App lives in the system namespace since the multi-tenancy move.
+        cls.sys_client = AppMeshClientWSS(wss_address=(u.hostname or "127.0.0.1", config.WSS_REST_PORT),
+                                          namespace="system")
+        config.attach_test_bearer(cls.sys_client)
 
     @classmethod
     def tearDownClass(cls):
-        try:
-            cls.client.close()
-        except Exception:
-            pass
+        for c in (cls.client, cls.sys_client):
+            try:
+                c.close()
+            except Exception:
+                pass
 
     def setUp(self):
         """Fail fast on an unhealthy engine session instead of flipping negative tests green."""
@@ -435,15 +440,16 @@ class TestWorkflowSemantics(unittest.TestCase):
         name = PREFIX + "semantics_restart"
         try:
             self.assertEqual(self.add(name, self.basic_yaml(name)).get("status"), "ok")
-            before = self.client.get_app(WF_APP)
+            before = self.sys_client.get_app(WF_APP)
             self.assertTrue(before.enabled, "workflow engine App is disabled on this daemon")
 
             # App-level restart via the engine's exit:restart behavior (daemon restarts it);
-            # the [w] bracket keeps the pattern from matching this run's own shell cmdline.
-            self.client.run_app_nowait("pkill -f '/opt/appmesh/bin/[w]orkflow'")
+            # the [w] bracket keeps the pattern from matching this run's own shell cmdline,
+            # and the bin/ prefix matches both the container and a local build tree path.
+            self.client.run_app_nowait("pkill -f 'bin/[w]orkflow'")
 
             def restarted():
-                app = self.client.get_app(WF_APP)  # raises while the engine App is down
+                app = self.sys_client.get_app(WF_APP)  # raises while the engine App is down
                 return app if (app.pid != before.pid or app.start_count > before.start_count) else None
             self.assertIsNotNone(self.poll(restarted, timeout=75, interval=2.0),
                                  "workflow engine App did not restart within 75s")

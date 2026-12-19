@@ -162,6 +162,12 @@ public class AppMeshClientTCP extends AppMeshClient {
             return this;
         }
 
+        /** Default namespace sent as {@code X-AppMesh-Namespace} on requests. */
+        public Builder namespace(String namespace) {
+            base.namespace(namespace);
+            return this;
+        }
+
         /** Connection timeout in milliseconds for HTTPS side-channel requests. */
         public Builder connectTimeoutMs(int ms) {
             base.connectTimeoutMs(ms);
@@ -227,7 +233,7 @@ public class AppMeshClientTCP extends AppMeshClient {
         return connection;
     }
 
-    private RequestMessage buildRequestMessage(String method, String path, Object body, Map<String, String> headers,
+    RequestMessage buildRequestMessage(String method, String path, Object body, Map<String, String> headers,
             Map<String, String> params, String tokenOverride) throws IOException {
         RequestMessage req = new RequestMessage();
         req.uuid = java.util.UUID.randomUUID().toString();
@@ -244,7 +250,7 @@ public class AppMeshClientTCP extends AppMeshClient {
             req.headers.put(AUTHORIZATION_HEADER, BEARER_PREFIX + tokenOverride);
         }
         if (headers != null) {
-            req.headers.putAll(headers);
+            mergeRequestHeaders(req.headers, headers);
         }
         if (params != null) {
             req.query = params;

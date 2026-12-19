@@ -153,6 +153,7 @@ public:
 	/// Graph-wide depends_on validation of recovered apps; call once after all
 	/// loadApps calls. Cycles refuse partial recovery, dangling names only warn.
 	void validateRecoveredDependencies() const noexcept(false);
+	void reconcileTenancyNamespaces();
 
 	int getScheduleInterval();
 	int getRestListenPort();
@@ -166,8 +167,12 @@ public:
 	std::string getRestListenAddress();
 	int getTcpApiPort();
 	int getWebSocketPort();
-	Json::Value serializeApplication(bool returnRuntimeInfo, const std::string &user, bool returnUnPersistApp) const;
+	Json::Value serializeApplication(bool returnRuntimeInfo, const std::string &user, bool returnUnPersistApp,
+									 const std::string &namespaceName = "default") const;
 	std::shared_ptr<Application> getApp(const std::string &appName, bool throwOnNotFound = true) const noexcept(false);
+	/// Name lookup restricted to a namespace; an app in another namespace is treated as not found.
+	std::shared_ptr<Application> getAppInNamespace(const std::string &appName, const std::string &namespaceName,
+												   bool throwOnNotFound = true) const noexcept(false);
 	std::shared_ptr<Application> getApp(const void *app) const;
 	bool isAppExist(const std::string &appName);
 	std::string generateRunAppName(const std::string &provideAppName);
@@ -241,8 +246,9 @@ private:
 	bool getCorsDisabled() const;
 	std::unique_lock<std::recursive_mutex> lockAppMutation() const;
 	bool isCurrentApp(const std::string &appName, const std::shared_ptr<Application> &expected) const;
-	/// True when depends_on edges reachable from `seedDeps` reach `targetName`.
-	bool dependencyCycleExists(const std::vector<std::string> &seedDeps, const std::string &targetName) const;
+	/// True when same-namespace depends_on edges reachable from `seedDeps` reach `targetName`.
+	bool dependencyCycleExists(const std::vector<std::string> &seedDeps, const std::string &targetName,
+							   const std::string &namespaceName) const;
 
 private:
 	// Registered applications keyed by name; the concurrent maps lock

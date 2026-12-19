@@ -59,7 +59,7 @@ protected:
 										*preferredFunctions = nullptr) const;
 
 	void checkAppAccessPermission(const std::shared_ptr<HttpRequest> &message, const std::shared_ptr<Application> &app,
-								  bool requestWrite);
+								  const std::string &action, const std::string &authenticatedPrincipal = "");
 	// Client-facing error defaults to a neutral message; callers may pass a
 	// resource-specific one (regex internals never reach the reply).
 	std::string regexSearch(const std::string &value, const char *regex, const char *clientError = "Invalid request path");
@@ -81,7 +81,8 @@ protected:
 	void apiAppOutputView(const std::shared_ptr<HttpRequest> &message);
 	void apiAppsView(const std::shared_ptr<HttpRequest> &message);
 
-	std::shared_ptr<Application> parseAndRegRunApp(const std::shared_ptr<HttpRequest> &message, int &runTimeout);
+	std::shared_ptr<Application> parseAndRegRunApp(const std::shared_ptr<HttpRequest> &message, int &runTimeout,
+												   const std::string &routePermission);
 	// Single POST /appmesh/apps/run endpoint: ?sync=1 selects the blocking variant.
 	void apiRun(const std::shared_ptr<HttpRequest> &message);
 	void apiRunAsync(const std::shared_ptr<HttpRequest> &message);
@@ -132,12 +133,38 @@ protected:
 	void apiApiKeyDelete(const std::shared_ptr<HttpRequest> &message);
 
 	void apiAuthReplicationPolicy(const std::shared_ptr<HttpRequest> &message);
+	void apiAuthReplicationStatus(const std::shared_ptr<HttpRequest> &message);
 
 	void apiHealth(const std::shared_ptr<HttpRequest> &message);
 	void apiRestMetrics(const std::shared_ptr<HttpRequest> &message);
 
 	void apiAppSubscribe(const std::shared_ptr<HttpRequest> &message);
 	void apiAppUnsubscribe(const std::shared_ptr<HttpRequest> &message);
+
+	// Multi-tenancy endpoints
+	void apiNamespacesView(const std::shared_ptr<HttpRequest> &message);
+	void apiNamespaceCreate(const std::shared_ptr<HttpRequest> &message);
+	void apiNamespaceView(const std::shared_ptr<HttpRequest> &message);
+	void apiNamespaceDelete(const std::shared_ptr<HttpRequest> &message);
+	void apiNamespaceAppsView(const std::shared_ptr<HttpRequest> &message);
+	void apiNamespaceAppView(const std::shared_ptr<HttpRequest> &message);
+	void apiNamespaceAppAdd(const std::shared_ptr<HttpRequest> &message);
+	void apiNamespaceAppDelete(const std::shared_ptr<HttpRequest> &message);
+	void apiNamespaceRolesView(const std::shared_ptr<HttpRequest> &message);
+	void apiNamespaceRoleView(const std::shared_ptr<HttpRequest> &message);
+	void apiNamespaceRolePut(const std::shared_ptr<HttpRequest> &message);
+	void apiNamespaceRoleDelete(const std::shared_ptr<HttpRequest> &message);
+	void apiNamespaceBindingsView(const std::shared_ptr<HttpRequest> &message);
+	void apiNamespaceBindingsEffective(const std::shared_ptr<HttpRequest> &message);
+	void apiNamespaceBindingView(const std::shared_ptr<HttpRequest> &message);
+	void apiNamespaceBindingPut(const std::shared_ptr<HttpRequest> &message);
+	void apiNamespaceBindingDelete(const std::shared_ptr<HttpRequest> &message);
+	void apiGroupsView(const std::shared_ptr<HttpRequest> &message);
+	void apiGroupView(const std::shared_ptr<HttpRequest> &message);
+	void apiGroupPut(const std::shared_ptr<HttpRequest> &message);
+	void apiGroupDelete(const std::shared_ptr<HttpRequest> &message);
+	void apiPolicyExport(const std::shared_ptr<HttpRequest> &message);
+	void apiPolicyApply(const std::shared_ptr<HttpRequest> &message);
 
 	static bool buildDeliveryCallback(const std::shared_ptr<HttpRequest> &message, ConnectionKey &connKey,
 									  DeliveryCallback &deliveryCb);

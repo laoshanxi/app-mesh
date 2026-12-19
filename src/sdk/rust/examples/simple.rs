@@ -41,10 +41,8 @@ async fn main() -> Result<(), Box<dyn Error>> {
     // Run a command asynchronously using the convenience method. The shell loop
     // sleeps between echoes so the async stdout stream carries output over time,
     // and uses only POSIX basics that exist in the packaged image.
-    let demo_app = Application::builder("async-demo")
-        .shell(true)
-        .command("for i in 1 2 3; do echo \"tick-$i\"; sleep 1; done")
-        .build();
+    let demo_app =
+        Application::builder("async-demo").shell(true).command("for i in 1 2 3; do echo \"tick-$i\"; sleep 1; done").build();
     let run = client.run_app_nowait(&demo_app, 15, 10).await?;
     let _ = run.wait(appmesh::print_output_handler(), 30).await;
 

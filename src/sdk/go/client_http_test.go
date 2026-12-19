@@ -52,17 +52,25 @@ type fakeRequester struct {
 }
 
 type fakeSentRequest struct {
-	method string
-	path   string
-	header map[string]string
+	method  string
+	path    string
+	queries map[string]string
+	header  map[string]string
+	body    string
 }
 
-func (f *fakeRequester) capture(method string, apiPath string, headers map[string]string) {
+func (f *fakeRequester) capture(method string, apiPath string, queries url.Values, headers map[string]string,
+	body string) {
 	copied := make(map[string]string, len(headers))
 	for k, v := range headers {
 		copied[k] = v
 	}
-	f.sent = append(f.sent, fakeSentRequest{method: method, path: apiPath, header: copied})
+	queryCopy := make(map[string]string, len(queries))
+	for k := range queries {
+		queryCopy[k] = queries.Get(k)
+	}
+	f.sent = append(f.sent, fakeSentRequest{method: method, path: apiPath, queries: queryCopy, header: copied,
+		body: body})
 }
 
 func (f *fakeRequester) Send(method string, apiPath string, queries url.Values, headers map[string]string,
@@ -72,7 +80,11 @@ func (f *fakeRequester) Send(method string, apiPath string, queries url.Values, 
 
 func (f *fakeRequester) SendContext(ctx context.Context, method string, apiPath string, queries url.Values,
 	headers map[string]string, body io.Reader) (int, []byte, http.Header, error) {
-	f.capture(method, apiPath, headers)
+	var raw []byte
+	if body != nil {
+		raw, _ = io.ReadAll(body)
+	}
+	f.capture(method, apiPath, queries, headers, string(raw))
 	if f.header == nil {
 		return f.status, []byte(f.body), http.Header{}, nil
 	}

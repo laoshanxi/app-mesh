@@ -312,6 +312,42 @@ await assertAsync('wait_for_run disconnect unblocks with typed error', async () 
   if (stub.deleted) throw new Error('must not delete the run app after a disconnect')
 })
 
+await assertAsync('TCP explicit namespace header overrides default case-insensitively', async () => {
+  const client = new AppMeshClientTCP(false, ['127.0.0.1', 6062])
+  client.setNamespace('team-a')
+  const sent = []
+  const replies = []
+  client.tcpTransport = {
+    connected: () => true,
+    sendMessage (data) {
+      const request = msgpack.decode(data)
+      sent.push(request)
+      replies.push(msgpack.encode({
+        uuid: request.uuid,
+        request_uri: request.request_uri,
+        http_status: 200,
+        body_msg_type: 'application/json',
+        body: Buffer.from('[]'),
+        headers: {}
+      }))
+    },
+    async receiveMessage () { return replies.shift() },
+    close () {}
+  }
+  try {
+    await client.request('get', '/appmesh/apps', null, {
+      headers: { 'x-ApPmEsH-NaMeSpAcE': 'team-b' }
+    })
+    const namespaceHeaders = Object.entries(sent[0].headers)
+      .filter(([key]) => key.toLowerCase() === 'x-appmesh-namespace')
+    if (namespaceHeaders.length !== 1 || namespaceHeaders[0][1] !== 'team-b') {
+      throw new Error(`unexpected namespace headers: ${JSON.stringify(namespaceHeaders)}`)
+    }
+  } finally {
+    client.close()
+  }
+})
+
 await assertAsync('file transfer succeeds over ephemeral transport while demuxer active', async () => {
   const client = new AppMeshClientTCP(false, ['127.0.0.1', 6062])
   client.setBearerToken('tok-ephemeral')

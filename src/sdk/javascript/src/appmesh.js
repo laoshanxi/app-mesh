@@ -34,6 +34,7 @@ const CONSTANTS = Object.freeze({
   HTTP_HEADER_KEY_X_APP_NAME: "X-App-Name",
   HTTP_HEADER_KEY_X_INPUT_CLOSE: "X-Input-Close",
   HTTP_HEADER_KEY_X_SUBSCRIPTION_ID: "X-Subscription-Id",
+  HTTP_HEADER_KEY_X_NAMESPACE: "X-AppMesh-Namespace",
 });
 
 // Environment detection
@@ -652,9 +653,17 @@ class AppMeshClient {
    * };
    */
   constructor(baseURL = ENV.isNode ? 'https://127.0.0.1:6060' : window.location.origin,
-    sslConfig = null, tokenProvider = null) {
+    sslConfig = null, tokenProvider = null, options = {}) {
     // Base URL for API requests
     this.baseURL = baseURL;
+
+    // Default namespace sent as X-AppMesh-Namespace; null leaves the header off.
+    this.namespace = null;
+    if (typeof options === 'string') {
+      this.setNamespace(options);
+    } else if (options && typeof options === 'object') {
+      this.setNamespace(options.namespace);
+    }
 
     // Host to forward requests to
     this.forwardingHost = null;
@@ -694,8 +703,12 @@ class AppMeshClient {
     // Request interceptor
     this._client.interceptors.request.use(
       async config => {
-        // Apply common headers
-        config.headers = { ...config.headers, ...(await this._commonHeaders()) };
+        // Apply common headers; an explicit namespace header from the caller wins.
+        const common = await this._commonHeaders();
+        if (_getHeader(config.headers, CONSTANTS.HTTP_HEADER_KEY_X_NAMESPACE) !== undefined) {
+          delete common[CONSTANTS.HTTP_HEADER_KEY_X_NAMESPACE];
+        }
+        config.headers = { ...config.headers, ...common };
         return config;
       },
       error => {
@@ -731,6 +744,18 @@ class AppMeshClient {
       throw new TypeError('tokenProvider must implement async getAccessToken()');
     }
     this._tokenProvider = provider;
+  }
+
+  /**
+   * Set the default namespace sent as X-AppMesh-Namespace on requests.
+   * Null or an empty string removes the header.
+   * @param {string|null} namespace - Default namespace
+   */
+  setNamespace(namespace) {
+    this.namespace = namespace === null || namespace === undefined || namespace === ''
+      ? null
+      : String(namespace);
+    return this;
   }
 
   /** Attach a caller-owned, non-refreshing access token in memory. */
@@ -1753,6 +1778,151 @@ class AppMeshClient {
   }
 
   /**
+   * Build a canonical namespace resource path.
+   * @private
+   */
+  async _tenantDelete(path, options = {}) {
+    try {
+      await this._request("delete", path, null, options);
+      return true;
+    } catch (error) {
+      if (error?.statusCode === 404) return false;
+      throw error;
+    }
+  }
+
+  _tenantPath(namespace, ...segments) {
+    if (namespace === null || namespace === undefined || String(namespace).trim() === '') {
+      throw new AppMeshError('namespace is required');
+    }
+    let path = `/appmesh/namespaces/${encodeURIComponent(String(namespace))}`;
+    for (const segment of segments) {
+      if (segment === null || segment === undefined || String(segment).trim() === '') {
+        throw new AppMeshError('resource name is required');
+      }
+      path += `/${encodeURIComponent(String(segment))}`;
+    }
+    return path;
+  }
+
+  /** List namespaces. */
+  async listNamespaces() {
+    return (await this._request("get", "/appmesh/namespaces")).data;
+  }
+
+  /** Create a namespace; metadata supplies optional description/labels. */
+  async createNamespace(namespace, metadata = {}) {
+    if (namespace === null || namespace === undefined || String(namespace).trim() === '') {
+      throw new AppMeshError('namespace is required');
+    }
+    const name = String(namespace);
+    const body = { ...(metadata || {}) };
+    if (body.name !== undefined && body.name !== null && body.name !== name) {
+      throw new AppMeshError('metadata.name must match namespace');
+    }
+    body.name = name;
+    return (await this._request("post", "/appmesh/namespaces", body)).data;
+  }
+
+  /** Get one namespace. */
+  async getNamespace(namespace) {
+    return (await this._request("get", this._tenantPath(namespace))).data;
+  }
+
+  /** Delete a namespace; force also deletes its applications and bindings.
+   * @returns {Promise<boolean>} false when the namespace does not exist (404) */
+  async deleteNamespace(namespace, force = false) {
+    const options = force ? { params: { force: 'true' } } : {};
+    return this._tenantDelete(this._tenantPath(namespace), options);
+  }
+
+  /** List roles in a namespace. */
+  async listNamespaceRoles(namespace) {
+    return (await this._request("get", this._tenantPath(namespace, 'roles'))).data;
+  }
+
+  /** Get one namespace role. */
+  async getNamespaceRole(namespace, roleName) {
+    return (await this._request("get", this._tenantPath(namespace, 'roles', roleName))).data;
+  }
+
+  /** Create or update a namespace role. */
+  async putNamespaceRole(namespace, roleName, role) {
+    return (await this._request("put", this._tenantPath(namespace, 'roles', roleName), role)).data;
+  }
+
+  /** Delete a namespace role. Returns false when it does not exist (404). */
+  async deleteNamespaceRole(namespace, roleName) {
+    return this._tenantDelete(this._tenantPath(namespace, 'roles', roleName));
+  }
+
+  /** List bindings in a namespace. */
+  async listNamespaceBindings(namespace) {
+    return (await this._request("get", this._tenantPath(namespace, 'bindings'))).data;
+  }
+
+  /** Get one namespace binding. */
+  async getNamespaceBinding(namespace, bindingId) {
+    return (await this._request("get", this._tenantPath(namespace, 'bindings', bindingId))).data;
+  }
+
+  /** Create or update a namespace binding. */
+  async putNamespaceBinding(namespace, bindingId, binding) {
+    return (await this._request("put", this._tenantPath(namespace, 'bindings', bindingId), binding)).data;
+  }
+
+  /** Delete a namespace binding. Returns false when it does not exist (404). */
+  async deleteNamespaceBinding(namespace, bindingId) {
+    return this._tenantDelete(this._tenantPath(namespace, 'bindings', bindingId));
+  }
+
+  /** Explain effective permissions for a subject, optionally narrowed to a resource. */
+  async effectiveNamespaceBindings(namespace, subject, resource = null) {
+    const params = { subject };
+    if (resource !== null && resource !== undefined && String(resource).trim() !== '') {
+      params.resource = resource;
+    }
+    return (await this._request("get", this._tenantPath(namespace, 'bindings', 'effective'), null,
+      { params })).data;
+  }
+
+  /** List security groups. */
+  async listGroups() {
+    return (await this._request("get", "/appmesh/security/groups")).data;
+  }
+
+  /** Get one security group. */
+  async getGroup(groupName) {
+    if (!groupName) throw new AppMeshError('group name is required');
+    return (await this._request("get", `/appmesh/security/groups/${encodeURIComponent(String(groupName))}`)).data;
+  }
+
+  /** Create or update a security group (body carries members). */
+  async putGroup(groupName, group) {
+    if (!groupName) throw new AppMeshError('group name is required');
+    return (await this._request("put", `/appmesh/security/groups/${encodeURIComponent(String(groupName))}`, group)).data;
+  }
+
+  /** Delete a security group. Returns false when it does not exist (404). */
+  async deleteGroup(groupName) {
+    if (!groupName) throw new AppMeshError('group name is required');
+    return this._tenantDelete(`/appmesh/security/groups/${encodeURIComponent(String(groupName))}`);
+  }
+
+  /** Export the current policy document set. */
+  async exportPolicy() {
+    return (await this._request("get", "/appmesh/security/policy")).data;
+  }
+
+  /** Apply declarative policy documents, optionally as a dry run. */
+  async applyPolicy(documents, dryRun = false) {
+    return (await this._request("post", "/appmesh/security/policy/apply", {
+      documents: documents || [],
+      dry_run: Boolean(dryRun)
+    })).data;
+  }
+
+  /**
    * Get raw Prometheus metrics text from the server.
    * @returns {Promise<string>} Metrics text
    */
@@ -1816,6 +1986,9 @@ class AppMeshClient {
     // service port; the client-side port may be a host-side mapping absent on the target.
     if (this.forwardingHost) {
       headers[CONSTANTS.HTTP_HEADER_KEY_X_TARGET_HOST] = this.forwardingHost;
+    }
+    if (this.namespace) {
+      headers[CONSTANTS.HTTP_HEADER_KEY_X_NAMESPACE] = this.namespace;
     }
     return headers;
   }

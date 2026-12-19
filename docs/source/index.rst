@@ -50,6 +50,7 @@ Welcome to App Mesh's documentation!
    :numbered:
 
    security/Security.md
+   security/MultiTenancy.md
    security/Authentication.md
    security/TLS.md
    security/OSUser.md

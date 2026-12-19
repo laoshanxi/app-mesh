@@ -204,6 +204,7 @@ class AppMeshClient:
     _HTTP_HEADER_KEY_X_APP_NAME = "X-App-Name"
     _HTTP_HEADER_KEY_X_EXIT_CODE = "X-Exit-Code"
     _HTTP_HEADER_KEY_X_INPUT_CLOSE = "X-Input-Close"
+    _HTTP_HEADER_KEY_X_NAMESPACE = "X-AppMesh-Namespace"
     # The daemon answers a sync run with one output page and keeps the run only
     # for a short retention once that page is full.
     _SYNC_RUN_OUTPUT_PAGE_BYTES = 5 * 1024 * 1024
@@ -267,6 +268,7 @@ class AppMeshClient:
         token_provider: Optional[TokenProvider] = None,
         api_key: Optional[str] = None,
         api_secret: Optional[str] = None,
+        namespace: Optional[str] = None,
     ):
         """Initialize an App Mesh HTTP client for interacting with the App Mesh server via secure HTTPS.
 
@@ -291,6 +293,8 @@ class AppMeshClient:
               :meth:`enable_request_signature`); requires ``api_secret``.
             api_secret: API key secret. Signing activates only when both
               ``api_key`` and ``api_secret`` are set; the secret is never logged.
+            namespace: Default namespace sent as ``X-AppMesh-Namespace`` on REST
+              requests. ``None`` leaves the header off (server default ``default``).
         """
         self._ensure_logging_configured()
         self.base_url = self._normalize_base_url(base_url)
@@ -298,6 +302,7 @@ class AppMeshClient:
         self.ssl_client_cert = ssl_client_cert
         self.request_timeout = request_timeout
         self._forward_to = None
+        self.namespace = namespace or None
 
         # One attribute holds the (key_id, secret) pair so enable/disable is a single assignment.
         self._api_credentials: Optional[Tuple[str, str]] = None
@@ -708,6 +713,153 @@ class AppMeshClient:
     def delete_role(self, role_name: str) -> None:
         """Delete an App Mesh authorization role."""
         self._request_http(method=AppMeshClient._Method.DELETE, path=f"/appmesh/roles/{role_name}")
+
+    ########################################
+    # Namespaces and policy management
+    ########################################
+    @staticmethod
+    def _segment(value: str) -> str:
+        if not isinstance(value, str) or not value.strip():
+            raise ValueError("path parameter is required")
+        return parse.quote(value, safe="")
+
+    @staticmethod
+    def _json_or_true(resp: requests.Response):
+        return resp.json() if resp.content else True
+
+    def _delete_resource(self, path: str, query: Optional[dict] = None) -> bool:
+        resp = self._request_http(AppMeshClient._Method.DELETE, path=path, query=query, raise_on_fail=False)
+        if resp.status_code in (HTTPStatus.OK, HTTPStatus.NO_CONTENT):
+            return True
+        if resp.status_code == HTTPStatus.NOT_FOUND:
+            return False
+        _raise_for_response(resp)
+        return False
+
+    def list_namespaces(self) -> List[Dict[str, Any]]:
+        """List namespaces."""
+        resp = self._request_http(AppMeshClient._Method.GET, path="/appmesh/namespaces")
+        return resp.json()
+
+    def create_namespace(self, namespace: str, metadata: Optional[dict] = None) -> Dict[str, Any]:
+        """Create a namespace; ``metadata`` supplies optional description/labels."""
+        if not isinstance(namespace, str) or not namespace.strip():
+            raise ValueError("namespace is required")
+        body = dict(metadata) if metadata else {}
+        if "name" in body and body["name"] is not None and body["name"] != namespace:
+            raise ValueError("metadata.name must match namespace")
+        body["name"] = namespace
+        resp = self._request_http(AppMeshClient._Method.POST, path="/appmesh/namespaces", body=body)
+        return self._json_or_true(resp)
+
+    def get_namespace(self, namespace: str) -> Dict[str, Any]:
+        """Get one namespace."""
+        resp = self._request_http(AppMeshClient._Method.GET, path=f"/appmesh/namespaces/{self._segment(namespace)}")
+        return resp.json()
+
+    def delete_namespace(self, namespace: str, force: bool = False) -> bool:
+        """Delete a namespace; ``force`` also deletes its applications and bindings. Returns False when it does not exist."""
+        query = {"force": "true"} if force else None
+        return self._delete_resource(f"/appmesh/namespaces/{self._segment(namespace)}", query=query)
+
+    def list_namespace_roles(self, namespace: str) -> List[Dict[str, Any]]:
+        """List roles in a namespace."""
+        resp = self._request_http(
+            AppMeshClient._Method.GET, path=f"/appmesh/namespaces/{self._segment(namespace)}/roles")
+        return resp.json()
+
+    def get_namespace_role(self, namespace: str, role_name: str) -> Dict[str, Any]:
+        """Get one namespace role."""
+        resp = self._request_http(
+            AppMeshClient._Method.GET,
+            path=f"/appmesh/namespaces/{self._segment(namespace)}/roles/{self._segment(role_name)}")
+        return resp.json()
+
+    def put_namespace_role(self, namespace: str, role_name: str, role: dict):
+        """Create or update a namespace role."""
+        resp = self._request_http(
+            AppMeshClient._Method.PUT,
+            path=f"/appmesh/namespaces/{self._segment(namespace)}/roles/{self._segment(role_name)}",
+            body=role)
+        return self._json_or_true(resp)
+
+    def delete_namespace_role(self, namespace: str, role_name: str) -> bool:
+        """Delete a namespace role; returns False when it does not exist."""
+        return self._delete_resource(
+            f"/appmesh/namespaces/{self._segment(namespace)}/roles/{self._segment(role_name)}")
+
+    def list_namespace_bindings(self, namespace: str) -> List[Dict[str, Any]]:
+        """List bindings in a namespace."""
+        resp = self._request_http(
+            AppMeshClient._Method.GET, path=f"/appmesh/namespaces/{self._segment(namespace)}/bindings")
+        return resp.json()
+
+    def get_namespace_binding(self, namespace: str, binding_id: str) -> Dict[str, Any]:
+        """Get one namespace binding."""
+        resp = self._request_http(
+            AppMeshClient._Method.GET,
+            path=f"/appmesh/namespaces/{self._segment(namespace)}/bindings/{self._segment(binding_id)}")
+        return resp.json()
+
+    def put_namespace_binding(self, namespace: str, binding_id: str, binding: dict):
+        """Create or update a namespace binding."""
+        resp = self._request_http(
+            AppMeshClient._Method.PUT,
+            path=f"/appmesh/namespaces/{self._segment(namespace)}/bindings/{self._segment(binding_id)}",
+            body=binding)
+        return self._json_or_true(resp)
+
+    def delete_namespace_binding(self, namespace: str, binding_id: str) -> bool:
+        """Delete a namespace binding; returns False when it does not exist."""
+        return self._delete_resource(
+            f"/appmesh/namespaces/{self._segment(namespace)}/bindings/{self._segment(binding_id)}")
+
+    def effective_namespace_bindings(
+        self, namespace: str, subject: str, resource: Optional[str] = None
+    ) -> Dict[str, Any]:
+        """Explain effective permissions for a subject, optionally narrowed to a resource."""
+        query = {"subject": subject}
+        if resource:
+            query["resource"] = resource
+        resp = self._request_http(
+            AppMeshClient._Method.GET,
+            path=f"/appmesh/namespaces/{self._segment(namespace)}/bindings/effective",
+            query=query)
+        return resp.json()
+
+    def list_groups(self) -> List[Dict[str, Any]]:
+        """List security groups."""
+        resp = self._request_http(AppMeshClient._Method.GET, path="/appmesh/security/groups")
+        return resp.json()
+
+    def get_group(self, group_name: str) -> Dict[str, Any]:
+        """Get one security group."""
+        resp = self._request_http(
+            AppMeshClient._Method.GET, path=f"/appmesh/security/groups/{self._segment(group_name)}")
+        return resp.json()
+
+    def put_group(self, group_name: str, group: dict):
+        """Create or update a security group."""
+        resp = self._request_http(
+            AppMeshClient._Method.PUT, path=f"/appmesh/security/groups/{self._segment(group_name)}", body=group)
+        return self._json_or_true(resp)
+
+    def delete_group(self, group_name: str) -> bool:
+        """Delete a security group; returns False when it does not exist."""
+        return self._delete_resource(f"/appmesh/security/groups/{self._segment(group_name)}")
+
+    def export_policy(self) -> Dict[str, Any]:
+        """Export the current policy document set."""
+        resp = self._request_http(AppMeshClient._Method.GET, path="/appmesh/security/policy")
+        return resp.json()
+
+    def apply_policy(self, documents: list, dry_run: bool = False):
+        """Apply declarative policy documents, optionally as a dry run."""
+        resp = self._request_http(
+            AppMeshClient._Method.POST,
+            path="/appmesh/security/policy/apply",
+            body={"documents": documents if documents is not None else [], "dry_run": dry_run})
+        return self._json_or_true(resp)
 
     ########################################
     # Label management
@@ -1375,6 +1527,8 @@ class AppMeshClient:
         url = base + path if path.startswith("/") else parse.urljoin(base, path)
 
         base_headers = header.copy() if header else {}
+        if self.namespace and not any(key.lower() == self._HTTP_HEADER_KEY_X_NAMESPACE.lower() for key in base_headers):
+            base_headers[self._HTTP_HEADER_KEY_X_NAMESPACE] = self.namespace
         caller_manages_auth = any(key.lower() == self._HTTP_HEADER_KEY_AUTH.lower() for key in base_headers)
         provider = None if caller_manages_auth else self._token_provider
 

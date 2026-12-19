@@ -85,7 +85,7 @@ fn read_app_from_stdin(source: &str) -> Result<(Application, serde_json::Value)>
     Ok((app, yaml))
 }
 
-/// Overlay -e/-z/-n onto a --stdin/-D document; without it they were silently dropped.
+/// Overlay -e/-z/--depends-on onto a --stdin/-D document; without it they were silently dropped.
 fn overlay_env_args(mut doc: Value, args: &AddArgs) -> Result<Value> {
     fn overlay(doc: &mut Value, field: &str, pairs: &[String]) -> Result<()> {
         if pairs.is_empty() {
@@ -428,10 +428,7 @@ async fn fetch_output_page(client: &AppMeshClient, app_name: &str, log_index: i3
         .context("Failed to get output")?;
     if !(200..300).contains(&response.status().as_u16()) {
         let detail = String::from_utf8_lossy(response.body()).trim().to_string();
-        bail!(
-            "Failed to get output: {}",
-            if detail.is_empty() { format!("HTTP {}", response.status()) } else { detail }
-        );
+        bail!("Failed to get output: {}", if detail.is_empty() { format!("HTTP {}", response.status()) } else { detail });
     }
     Ok(response.into_body().to_vec())
 }

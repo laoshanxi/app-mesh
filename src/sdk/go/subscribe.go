@@ -380,7 +380,7 @@ func (r *AppMeshClient) SubscribeContext(ctx context.Context, opt SubscribeOptio
 		queries.Set("events", strings.Join(opt.Events, ","))
 	}
 
-	status, raw, _, err := r.req.SendContext(ctx, http.MethodPost, apiPath, queries, nil, nil)
+	status, raw, _, err := r.req.SendContext(ctx, http.MethodPost, apiPath, queries, r.withNamespace(nil), nil)
 	if err != nil {
 		return nil, err
 	}
@@ -423,7 +423,8 @@ func (r *AppMeshClient) UnsubscribeContext(ctx context.Context, subscriptionID s
 	queries := url.Values{}
 	queries.Set("subscription_id", subscriptionID)
 
-	status, raw, _, err := r.req.SendContext(ctx, http.MethodDelete, "/appmesh/apps/subscribe", queries, nil, nil)
+	status, raw, _, err := r.req.SendContext(ctx, http.MethodDelete, "/appmesh/apps/subscribe", queries,
+		r.withNamespace(nil), nil)
 	if err != nil {
 		return err
 	}

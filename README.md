@@ -158,7 +158,8 @@ App Mesh differs in three ways: a decentralized multi-node architecture, a Landl
 | Task message     | √           |                                       |                                      |                                                |                                |
 | Workflow (DAG)   | √           |                                       | Add-on                               | Steps                                          |                                |
 | **Platform**     |             |                                       |                                      |                                                |                                |
-| Auth & RBAC      | OIDC, RBAC  | ACL                                   | OIDC, RBAC                           | ACL                                            |                                |
+| Auth & RBAC      | OIDC, RBAC, ACL | ACL                               | OIDC, RBAC                           | ACL                                            |                                |
+| Multi-tenancy    | Namespaces + ACL | Namespaces (Enterprise)          | Namespaces + RBAC                    | Projects                                       |                                |
 | CLI              | appm        | nomad                                 | kubectl                              | rd                                             | systemctl                      |
 | Web UI           | √           | √                                     | Dashboard                            | √                                              |                                |
 | AI runtime & MCP | √           |                                       |                                      |                                                |                                |

@@ -63,6 +63,7 @@ class AppMeshClientTCP(TransportClientMixin, AppMeshClient):
         token_provider: Optional[TokenProvider] = None,
         api_key: Optional[str] = None,
         api_secret: Optional[str] = None,
+        namespace: Optional[str] = None,
     ):
         """Construct a TCP transport client that reuses the standard App Mesh client API.
 
@@ -88,6 +89,7 @@ class AppMeshClientTCP(TransportClientMixin, AppMeshClient):
             api_key: API key id for opt-in HMAC request signing (see
               ``AppMeshClient.enable_request_signature``); requires ``api_secret``.
             api_secret: API key secret. Signing activates only when both are set.
+            namespace: Default namespace sent as ``X-AppMesh-Namespace``.
 
         Note:
             TCP connections require an explicit full-chain CA specification for certificate validation,
@@ -115,6 +117,7 @@ class AppMeshClientTCP(TransportClientMixin, AppMeshClient):
             token_provider=token_provider,
             api_key=api_key,
             api_secret=api_secret,
+            namespace=namespace,
         )
 
     @property

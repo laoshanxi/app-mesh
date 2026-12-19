@@ -173,7 +173,12 @@ fn password_logon() {
         .spawn()
         .expect("spawn appm logon");
     use std::io::Write as _;
-    child.stdin.as_mut().expect("piped stdin").write_all(format!("{password}\n").as_bytes()).expect("pipe password to appm logon");
+    child
+        .stdin
+        .as_mut()
+        .expect("piped stdin")
+        .write_all(format!("{password}\n").as_bytes())
+        .expect("pipe password to appm logon");
     let out = child.wait_with_output().expect("wait for appm logon");
     assert!(out.status.success(), "appm logon failed: {}", String::from_utf8_lossy(&out.stderr));
 }
@@ -338,19 +343,15 @@ async fn sdk_20_file_download() {
     let tmp = tempfile::NamedTempFile::new().unwrap();
     // With FileAllowedBaseDir unset the file API jails transfers to the daemon
     // work tree, and inside it only work/share is exchangeable: seed there, download.
-    let clean = Application::builder("_rt_dl_clean_")
-        .command(&format!("rm -f {}/rust_dl.txt", work_share()))
-        .shell(true)
-        .build();
+    let clean =
+        Application::builder("_rt_dl_clean_").command(&format!("rm -f {}/rust_dl.txt", work_share())).shell(true).build();
     let _ = c.run_app(&clean, 5, 10).await;
     let seed = Application::builder("_rt_dl_seed_")
         .command(&format!("echo rust_file_download > {}/rust_dl.txt", work_share()))
         .shell(true)
         .build();
     c.run_app(&seed, 5, 10).await.unwrap();
-    c.download_file(&format!("{}/rust_dl.txt", work_share()), tmp.path().to_str().unwrap(), false)
-        .await
-        .unwrap();
+    c.download_file(&format!("{}/rust_dl.txt", work_share()), tmp.path().to_str().unwrap(), false).await.unwrap();
     assert!(std::fs::metadata(tmp.path()).unwrap().len() > 0);
     let _ = c.run_app(&clean, 5, 10).await;
 }
@@ -365,17 +366,10 @@ async fn sdk_21_file_roundtrip() {
     let dst = dir.path().join("down.txt");
     std::fs::write(&src, "rust_file_roundtrip").unwrap();
     // remove any leftover from a previous run — the daemon rejects overwrite
-    let rm = Application::builder("_rt_clean_")
-        .command(&format!("rm -f {}/rust_rt.txt", work_share()))
-        .shell(true)
-        .build();
+    let rm = Application::builder("_rt_clean_").command(&format!("rm -f {}/rust_rt.txt", work_share())).shell(true).build();
     let _ = c.run_app(&rm, 5, 10).await;
-    c.upload_file(src.to_str().unwrap(), &format!("{}/rust_rt.txt", work_share()), false)
-        .await
-        .unwrap();
-    c.download_file(&format!("{}/rust_rt.txt", work_share()), dst.to_str().unwrap(), false)
-        .await
-        .unwrap();
+    c.upload_file(src.to_str().unwrap(), &format!("{}/rust_rt.txt", work_share()), false).await.unwrap();
+    c.download_file(&format!("{}/rust_rt.txt", work_share()), dst.to_str().unwrap(), false).await.unwrap();
     assert_eq!(std::fs::read_to_string(&dst).unwrap(), "rust_file_roundtrip");
 }
 
@@ -671,7 +665,11 @@ fn cli_81_rm_nonexistent() {
     let remote = format!("{}/cli81_nonexistent.txt", work_share());
     let out = appm().args(["rmfile", "-r", &remote]).output().unwrap();
     assert!(!out.status.success());
-    assert!(String::from_utf8_lossy(&out.stderr).contains("file not found"), "rmfile 404: {}", String::from_utf8_lossy(&out.stderr));
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("file not found"),
+        "rmfile 404: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
 }
 
 #[test]

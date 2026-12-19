@@ -5,7 +5,7 @@
 project(test_security)
 
 add_executable(${PROJECT_NAME} main.cpp auth_replication_tokens.cpp authorization_store.cpp configuration.cpp
-                               request_hardening.cpp)
+                               replication_snapshot.cpp request_hardening.cpp tenancy_acl.cpp)
 # RequestHardening reads Configuration, which only the daemon executable
 # compiles; pull the single source in directly instead of a library split.
 # Label.cpp comes with it (Configuration owns the label store).
@@ -25,7 +25,11 @@ target_compile_definitions(${PROJECT_NAME} PRIVATE
 target_link_libraries(${PROJECT_NAME}
   PRIVATE
     Threads::Threads
+    rest
+    application
     security
+    process
+    prometheus
     common
     yaml-cpp::yaml-cpp
     ${OPENSSL_LIBRARIES}

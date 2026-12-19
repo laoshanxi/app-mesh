@@ -3,7 +3,9 @@
 #include "../../common/Utility.h"
 #include "../../common/json.h"
 #include "../Configuration.h"
+#include "../application/Application.h"
 #include "../process/AppProcess.h"
+#include "../security/AuthorizationEngine.h"
 
 EventDispatcher::EventDispatcher() {}
 
@@ -16,7 +18,8 @@ EventDispatcher *EventDispatcher::instance()
 }
 
 std::string EventDispatcher::subscribe(const std::string &appName, uint32_t eventMask, const std::string &userName,
-									   DeliveryCallback cb, ConnectionKey connKey)
+									   DeliveryCallback cb, ConnectionKey connKey, const std::string &namespaceName,
+									   const std::string &authorizationAction, DeliveryAuthorizer authorizer)
 {
 	const static char fname[] = "EventDispatcher::subscribe() ";
 
@@ -25,9 +28,12 @@ std::string EventDispatcher::subscribe(const std::string &appName, uint32_t even
 	Subscription sub;
 	sub.subId = subId;
 	sub.appName = appName;
+	sub.namespaceName = namespaceName;
 	sub.eventMask = eventMask;
 	sub.userName = userName;
+	sub.authorizationAction = authorizationAction;
 	sub.deliveryCb = std::move(cb);
+	sub.authorizer = std::move(authorizer);
 	sub.connKey = connKey;
 
 	{
@@ -59,7 +65,9 @@ bool EventDispatcher::unsubscribe(const std::string &subId, const std::string &u
 	return true;
 }
 
-void EventDispatcher::dispatch(const std::string &appName, AppEventType type, const Json::Value &data)
+void EventDispatcher::dispatch(const std::string &appName, AppEventType type, const Json::Value &data,
+							   const std::string &namespaceName, const std::string &removedOwnerPrincipalId,
+							   int removedLegacyPermission, bool removedConcreteResource)
 {
 	const static char fname[] = "EventDispatcher::dispatch() ";
 
@@ -70,10 +78,37 @@ void EventDispatcher::dispatch(const std::string &appName, AppEventType type, co
 	auto seq = m_sequence++;
 	auto now = std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count();
 
+	std::string eventNamespace = namespaceName;
+	std::string ownerPrincipalId;
+	int legacyPermission = 11;
+	bool concreteResource = false;
+	if (appName != "*")
+	{
+		if (const auto config = Configuration::instance())
+		{
+			if (const auto app = config->getApp(appName, false))
+			{
+				concreteResource = true;
+				ownerPrincipalId = app->getOwnerPrincipalId();
+				legacyPermission = app->getOwnerPermission();
+				if (eventNamespace.empty())
+					eventNamespace = app->getNamespace();
+			}
+		}
+	}
+	if (removedConcreteResource)
+	{
+		concreteResource = true;
+		ownerPrincipalId = removedOwnerPrincipalId;
+		legacyPermission = removedLegacyPermission;
+	}
+
 	std::string eventTypeStr = eventTypeToString(type);
 	Json::Value eventPayload;
 	eventPayload["event_type"] = eventTypeStr;
 	eventPayload["app_name"] = appName;
+	if (!eventNamespace.empty())
+		eventPayload["namespace"] = eventNamespace;
 	eventPayload["timestamp"] = now;
 	eventPayload["sequence"] = seq;
 	eventPayload["data"] = data;
@@ -86,11 +121,14 @@ void EventDispatcher::dispatch(const std::string &appName, AppEventType type, co
 
 	uint32_t typeBit = static_cast<uint32_t>(type);
 
-	struct PendingDelivery
-	{
-		std::string subId;
-		DeliveryCallback cb;
-	};
+		struct PendingDelivery
+		{
+			std::string subId;
+			std::string principalId;
+			std::string action;
+			DeliveryAuthorizer authorizer;
+			DeliveryCallback cb;
+		};
 	std::vector<PendingDelivery> pending;
 	{
 		std::lock_guard lock(m_mutex);
@@ -105,8 +143,11 @@ void EventDispatcher::dispatch(const std::string &appName, AppEventType type, co
 					const auto &sub = subIt->second;
 					if (!(sub.eventMask & typeBit))
 						continue;
+					if (!sub.namespaceName.empty() &&
+						(eventNamespace.empty() || sub.namespaceName != eventNamespace))
+						continue;
 
-					pending.push_back({sub.subId, sub.deliveryCb});
+					pending.push_back({sub.subId, sub.userName, sub.authorizationAction, sub.authorizer, sub.deliveryCb});
 				}
 			}
 		};
@@ -119,6 +160,22 @@ void EventDispatcher::dispatch(const std::string &appName, AppEventType type, co
 	std::vector<std::string> deadSubscriptions;
 	for (const auto &p : pending)
 	{
+		AuthorizationEngine::Request authorization;
+		authorization.principalId = p.principalId;
+		authorization.action = p.action;
+		authorization.resourceType = "apps";
+		authorization.namespaceName = eventNamespace;
+		authorization.resourceName = appName;
+		authorization.ownerPrincipalId = ownerPrincipalId;
+		authorization.legacyPermission = legacyPermission;
+		authorization.concreteResource = concreteResource;
+		const bool authorized = p.authorizer
+									? p.authorizer(p.principalId, p.action, eventNamespace, appName, ownerPrincipalId,
+												   legacyPermission, concreteResource)
+									: AuthorizationEngine::instance().decide(authorization).allow;
+		if (appName == "*" || eventNamespace.empty() || !concreteResource || !authorized)
+			continue;
+
 		EventEnvelope envelope{basePayloadDump, p.subId, eventTypeStr, appName};
 		try
 		{

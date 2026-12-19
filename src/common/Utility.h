@@ -1,7 +1,9 @@
 // src/common/Utility.h
 #pragma once
 
+#include <algorithm>
 #include <chrono>
+#include <cstdint>
 #include <cstring>
 #include <iostream>
 #include <map>
@@ -120,6 +122,43 @@ constexpr auto TCP_SSL_VERSION_LIST = "tlsv1.2,tlsv1.3";
 
 inline const Json::Value EMPTY_STR_JSON; // null value
 
+/// Namespace name as a DNS label: lowercase alphanumeric or '-', at most 63 characters.
+inline bool isValidNamespaceName(const std::string &name)
+{
+	if (name.empty() || name.size() > 63)
+		return false;
+	const auto lowerAlnum = [](unsigned char c) { return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'z'); };
+	if (!lowerAlnum(static_cast<unsigned char>(name.front())) || !lowerAlnum(static_cast<unsigned char>(name.back())))
+		return false;
+	for (const unsigned char c : name)
+		if (!lowerAlnum(c) && c != '-')
+			return false;
+	return true;
+}
+
+/// ASCII-only alphanumeric check. Matches std::isalnum under the global "C"
+/// locale, which this process never changes (no setlocale/std::locale::global).
+inline bool isAsciiAlnum(unsigned char c)
+{
+	return (c >= '0' && c <= '9') || (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z');
+}
+
+/// Role/group identifier: 1-128 characters of ASCII alphanumerics, '-' or '_'.
+inline bool isValidRoleName(const std::string &name)
+{
+	return !name.empty() && name.size() <= 128 &&
+		   std::all_of(name.begin(), name.end(), [](unsigned char c) { return isAsciiAlnum(c) || c == '-' || c == '_'; });
+}
+
+/// Binding identifier: the isValidRoleName charset plus '.', starting with an alphanumeric.
+inline bool isValidBindingId(const std::string &id)
+{
+	if (id.empty() || id.size() > 128 || !isAsciiAlnum(static_cast<unsigned char>(id.front())))
+		return false;
+	return std::all_of(id.begin(), id.end(),
+					   [](unsigned char c) { return isAsciiAlnum(c) || c == '-' || c == '_' || c == '.'; });
+}
+
 /// <summary>
 /// All common functions
 /// </summary>
@@ -182,6 +221,11 @@ public:
 														   fs::perms::others_read | fs::perms::others_exec);
 	static bool removeDir(const std::string &path);
 	static void removeFile(const std::string &path);
+	// Atomically replace `path` with `content`: write a temporary sibling file
+	// with `mode`, rename it over `path`, and remove the temporary on failure.
+	// Throws std::runtime_error naming `what` (e.g. "tenancy configuration").
+	static void writeFileAtomic(const std::string &path, const std::string &content, uint16_t mode,
+								const std::string &what);
 	static bool runningInContainer();
 	static bool ensureSystemRoot();
 
@@ -385,6 +429,7 @@ public:
 #define JSON_KEY_Labels "Labels"
 #define JSON_KEY_VERSION "Version"
 #define JSON_KEY_APP_name "name"
+#define JSON_KEY_APP_namespace "namespace"
 #define JSON_KEY_APP_owner "owner"
 #define JSON_KEY_APP_owner_principal_id "owner_principal_id"
 #define JSON_KEY_APP_owner_display_name "owner_display_name"
@@ -509,6 +554,9 @@ public:
 // to resolve): links an SSE task-stream request to its live sink across the
 // msgpack worker boundary.
 #define HTTP_HEADER_KEY_X_AppMesh_Sse_Stream "X-AppMesh-Sse-Stream"
+// Namespace for legacy /appmesh/apps* routes; also accepted as the namespace query parameter.
+#define HTTP_HEADER_KEY_X_AppMesh_Namespace "X-AppMesh-Namespace"
+#define HTTP_QUERY_KEY_namespace "namespace"
 // stdin injection: "true" closes the pipe write end (the process reads EOF).
 #define HTTP_HEADER_KEY_X_Input_Close "X-Input-Close"
 
@@ -560,6 +608,9 @@ public:
 #define PERMISSION_KEY_permission_list "permission-list"
 #define PERMISSION_KEY_app_subscribe "app-subscribe"
 #define PERMISSION_KEY_workflow_admin "workflow-admin"
+#define PERMISSION_KEY_namespace_set "namespace-set"
+#define PERMISSION_KEY_policy_view "policy-view"
+#define PERMISSION_KEY_policy_set "policy-set"
 // Internal Workflow-controller operation; not a role permission.
 #define PERMISSION_KEY_workflow_secret "workflow-secret"
 

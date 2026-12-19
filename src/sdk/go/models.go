@@ -42,6 +42,7 @@ const (
 	headerOutputPosition = "X-Output-Position"
 	headerSubscriptionId = "X-Subscription-Id"
 	headerProcessKey     = "X-AppMesh-Process-Key"
+	headerNamespace      = "X-AppMesh-Namespace"
 )
 
 // Platform-aware default SSL paths.

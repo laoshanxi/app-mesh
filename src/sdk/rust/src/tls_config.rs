@@ -29,10 +29,7 @@ pub(crate) fn resolve_ssl_verify(ssl_verify: Option<String>) -> Result<SslVerify
 
 /// Dynamically discover the default CA at client construction.
 pub(crate) fn resolve_default_ssl_verify() -> SslVerify {
-    resolve_default_ssl_verify_with(
-        |key| std::env::var(key).ok(),
-        crate::constants::DEFAULT_SSL_CA_CANDIDATES,
-    )
+    resolve_default_ssl_verify_with(|key| std::env::var(key).ok(), crate::constants::DEFAULT_SSL_CA_CANDIDATES)
 }
 
 fn resolve_default_ssl_verify_with<F>(env_get: F, platform_defaults: &[&str]) -> SslVerify

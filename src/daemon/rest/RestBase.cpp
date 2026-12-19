@@ -12,6 +12,7 @@
 #include "../application/Application.h"
 #include "../security/InternalCapability.h"
 #include "../security/Security.h"
+#include "../security/TenancyStore.h"
 #include "HttpRequest.h"
 #include "RestBase.h"
 
@@ -106,10 +107,15 @@ namespace
 		// app-view; the controller's owner bypass lives in checkOwnerPermission).
 		if (message.m_method == web::http::methods::GET && path == REST_PATH_APP_ALL_VIEW)
 			return {PERMISSION_KEY_view_app};
-		// One run endpoint serves both variants; sync=1 selects the blocking one
-		// and its handler demands the sync key from this set.
+		// One run endpoint serves both variants; sync=1 selects the blocking one.
+		// The capability operation follows the selected variant.
 		if (message.m_method == web::http::methods::POST && path == REST_PATH_APP_RUN)
-			return {PERMISSION_KEY_run_app_async, PERMISSION_KEY_run_app_sync};
+		{
+			const auto sync = message.m_query.find("sync");
+			if (sync != message.m_query.end() && sync->second == "1")
+				return {PERMISSION_KEY_run_app_sync};
+			return {PERMISSION_KEY_run_app_async};
+		}
 		if (message.m_method == web::http::methods::GET && path == REST_PATH_LABEL_VIEW_ALL)
 			return {PERMISSION_KEY_label_view};
 		if ((message.m_method == web::http::methods::POST || message.m_method == web::http::methods::DEL) &&
@@ -341,6 +347,28 @@ std::string RestBase::getBearerToken(const std::shared_ptr<HttpRequest> &message
 		throw std::domain_error("No authentication token provided");
 
 	return Security::validatedBearerToken(message->m_headers.find(HTTP_HEADER_JWT_Authorization)->second);
+}
+
+std::string RestBase::resolveNamespaceValue(const std::string &headerValue, const std::string &queryValue)
+{
+	const auto header = Utility::stdStringTrim(headerValue);
+	const auto query = Utility::stdStringTrim(queryValue);
+	if (!header.empty() && !query.empty() && header != query)
+		throw std::invalid_argument("X-AppMesh-Namespace header and namespace query parameter must match");
+	const auto resolved = !header.empty() ? header : (!query.empty() ? query : std::string("default"));
+	if (!isValidNamespaceName(resolved))
+		throw std::invalid_argument("invalid namespace name: " + resolved);
+	if (resolved != "default" && resolved != "system" && !TenancyStore::instance().namespaceExists(resolved))
+		throw NotFoundException("namespace not found");
+	return resolved;
+}
+
+std::string RestBase::resolveNamespace(const std::shared_ptr<HttpRequest> &message) const
+{
+	const auto header = message->m_headers.get(HTTP_HEADER_KEY_X_AppMesh_Namespace);
+	const auto query = message->m_query.count(HTTP_QUERY_KEY_namespace) != 0 ? message->m_query.at(HTTP_QUERY_KEY_namespace)
+																			: std::string();
+	return resolveNamespaceValue(header, query);
 }
 
 std::string RestBase::permissionCheck(const std::shared_ptr<HttpRequest> &message, const std::string &permission)

@@ -37,6 +37,7 @@ const HTTP_HEADER_KEY_X_FILE_OVERWRITE = CONSTANTS.HTTP_HEADER_KEY_X_FILE_OVERWR
 const HTTP_HEADER_KEY_AUTH = CONSTANTS.HTTP_HEADER_KEY_AUTH
 const HTTP_HEADER_KEY_X_TARGET_HOST = CONSTANTS.HTTP_HEADER_KEY_X_TARGET_HOST
 const HTTP_HEADER_KEY_X_SUBSCRIPTION_ID = CONSTANTS.HTTP_HEADER_KEY_X_SUBSCRIPTION_ID
+const HTTP_HEADER_KEY_X_NAMESPACE = CONSTANTS.HTTP_HEADER_KEY_X_NAMESPACE
 const HTTP_HEADER_KEY_X_FILE_MODE = CONSTANTS.HTTP_HEADER_KEY_X_FILE_MODE
 const HTTP_HEADER_KEY_X_FILE_USER = CONSTANTS.HTTP_HEADER_KEY_X_FILE_USER
 const HTTP_HEADER_KEY_X_FILE_GROUP = CONSTANTS.HTTP_HEADER_KEY_X_FILE_GROUP
@@ -557,8 +558,9 @@ class AppMeshClientTCP extends AppMeshClient {
    * @param {number} [agentPort=6060] - Agent REST port on the same host for the streaming side channel when
    * `forwardingHost` is set (the engine listener does not stream through node forwarding, the agent relays it);
    * also honored as an `agentPort` key on the `{host, port}` address object
+   * @param {Object|string} [options={}] - Optional `{ namespace }` (or a namespace string)
    */
-  constructor (sslConfig = null, tcpAddress = ['127.0.0.1', 6062], restPort = null, agentPort = null) {
+  constructor (sslConfig = null, tcpAddress = ['127.0.0.1', 6062], restPort = null, agentPort = null, options = {}) {
     // Accept the address-first object form: new AppMeshClientTCP({host, port}, sslConfig)
     if (_isAddressObject(sslConfig)) {
       const addr = sslConfig
@@ -572,7 +574,7 @@ class AppMeshClientTCP extends AppMeshClient {
     tcpAddress = _normalizeTcpAddress(tcpAddress)
 
     // Pass dummy baseURL to parent - not used for TCP communication
-    super('https://127.0.0.1:6060', sslConfig)
+    super('https://127.0.0.1:6060', sslConfig, null, options)
     this.tcpTransport = new TCPTransport(tcpAddress, sslConfig)
     this._demuxer = null
     this._demuxerEnablePromise = null
@@ -650,9 +652,17 @@ class AppMeshClientTCP extends AppMeshClient {
     if (this.forwardingHost) {
       request.headers[HTTP_HEADER_KEY_X_TARGET_HOST] = this._forwardTargetHeader()
     }
+    if (this.namespace) {
+      request.headers[HTTP_HEADER_KEY_X_NAMESPACE] = this.namespace
+    }
 
     if (options.headers) {
-      Object.assign(request.headers, options.headers)
+      for (const [key, value] of Object.entries(options.headers)) {
+        for (const existing of Object.keys(request.headers)) {
+          if (existing.toLowerCase() === key.toLowerCase()) delete request.headers[existing]
+        }
+        request.headers[key] = value
+      }
     }
 
     // Set query parameters
@@ -858,6 +868,9 @@ class AppMeshClientTCP extends AppMeshClient {
     }
     if (client._requestSigner !== this._requestSigner) {
       client._requestSigner = this._requestSigner
+    }
+    if (client.namespace !== this.namespace) {
+      client.setNamespace(this.namespace)
     }
     // Sent as given on the agent hop, without the TCP port the framed requests append:
     // an explicit port names the target's TCP listener, which does not serve streams.

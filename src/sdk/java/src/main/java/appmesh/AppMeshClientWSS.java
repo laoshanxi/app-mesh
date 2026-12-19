@@ -144,6 +144,12 @@ public class AppMeshClientWSS extends AppMeshClient {
             return this;
         }
 
+        /** Default namespace sent as {@code X-AppMesh-Namespace} on requests. */
+        public Builder namespace(String namespace) {
+            base.namespace(namespace);
+            return this;
+        }
+
         /** Connection timeout in milliseconds for HTTPS side-channel requests. */
         public Builder connectTimeoutMs(int ms) {
             base.connectTimeoutMs(ms);
@@ -331,7 +337,7 @@ public class AppMeshClientWSS extends AppMeshClient {
         }
         out.remove(AUTHORIZATION_HEADER);
         if (extraHeaders != null) {
-            out.putAll(extraHeaders);
+            mergeRequestHeaders(out, extraHeaders);
         }
         if (out.containsKey(X_TARGET_HOST_HEADER)
                 && !out.containsKey(AUTHORIZATION_HEADER)
@@ -370,6 +376,10 @@ public class AppMeshClientWSS extends AppMeshClient {
         conn.setRequestMethod("GET");
         conn.setRequestProperty(X_FILE_PATH_HEADER, encodeURIComponent(remoteFile));
         conn.setRequestProperty(AUTHORIZATION_HEADER, authToken);
+        String namespace = commonHeaders.get(X_NAMESPACE_HEADER);
+        if (namespace != null) {
+            conn.setRequestProperty(X_NAMESPACE_HEADER, namespace);
+        }
         // The data side channel is a separate hop: it carries the forwarding header too.
         String targetHost = commonHeaders.get(X_TARGET_HOST_HEADER);
         if (targetHost != null) {
@@ -465,6 +475,10 @@ public class AppMeshClientWSS extends AppMeshClient {
         conn.setRequestProperty("Content-Type", "application/octet-stream");
         if (overwrite) {
             conn.setRequestProperty(X_FILE_OVERWRITE_HEADER, "true");
+        }
+        String namespace = commonHeaders.get(X_NAMESPACE_HEADER);
+        if (namespace != null) {
+            conn.setRequestProperty(X_NAMESPACE_HEADER, namespace);
         }
         // The data side channel is a separate hop: it carries the forwarding header too.
         String targetHost = commonHeaders.get(X_TARGET_HOST_HEADER);

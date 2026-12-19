@@ -23,6 +23,7 @@ pub const HTTP_HEADER_KEY_X_RECV_FILE_SOCKET: &str = "X-Recv-File-Socket";
 pub const HTTP_HEADER_KEY_X_INPUT_CLOSE: &str = "X-Input-Close";
 pub(crate) const HTTP_HEADER_KEY_X_APPMESH_PROCESS_KEY: &str = "X-AppMesh-Process-Key";
 pub const HTTP_HEADER_KEY_X_SUBSCRIPTION_ID: &str = "X-Subscription-Id";
+pub const HTTP_HEADER_KEY_X_APPMESH_NAMESPACE: &str = "X-AppMesh-Namespace";
 
 // HMAC request signature headers (docs/source/Security.md,
 // "Request replay protection and signatures"); names match the daemon's
@@ -62,15 +63,9 @@ pub const HTTP_USER_AGENT_WSS: &str = "appmesh/rust/wss";
 #[allow(dead_code)]
 pub const DEFAULT_SSL_CA_CERT_PATH: &str = "/opt/appmesh/ssl/ca.pem";
 #[cfg(windows)]
-pub(crate) const DEFAULT_SSL_CA_CANDIDATES: &[&str] = &[
-    "c:/local/appmesh/work/ssl/ca.pem",
-    "c:/local/appmesh/ssl/ca.pem",
-];
+pub(crate) const DEFAULT_SSL_CA_CANDIDATES: &[&str] = &["c:/local/appmesh/work/ssl/ca.pem", "c:/local/appmesh/ssl/ca.pem"];
 #[cfg(not(windows))]
-pub(crate) const DEFAULT_SSL_CA_CANDIDATES: &[&str] = &[
-    "/opt/appmesh/work/ssl/ca.pem",
-    "/opt/appmesh/ssl/ca.pem",
-];
+pub(crate) const DEFAULT_SSL_CA_CANDIDATES: &[&str] = &["/opt/appmesh/work/ssl/ca.pem", "/opt/appmesh/ssl/ca.pem"];
 pub const DEFAULT_HTTP_URL: &str = "https://127.0.0.1:6060";
 pub const DEFAULT_TCP_HOST: &str = "127.0.0.1";
 pub const DEFAULT_TCP_PORT: u16 = 6062;

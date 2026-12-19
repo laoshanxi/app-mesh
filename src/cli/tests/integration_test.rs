@@ -65,6 +65,34 @@ fn test_global_short_flags_accepted() {
 }
 
 #[test]
+fn test_add_short_n_dependency_and_namespace_positions_are_accepted() {
+    for args in [
+        vec!["add", "-a", "orders", "-c", "run", "-n", "db", "--help"],
+        vec!["-n", "team-a", "add", "-a", "orders", "-c", "run", "-n", "db", "--help"],
+        vec!["add", "--namespace", "team-a", "-a", "orders", "-c", "run", "-n", "db", "--help"],
+        vec!["reg", "-a", "orders", "-c", "run", "-n", "db", "--help"],
+    ] {
+        let out = appm().args(&args).output().unwrap();
+        assert!(out.status.success(), "failed to parse {:?}: {}", args, String::from_utf8_lossy(&out.stderr));
+    }
+}
+
+#[test]
+fn test_auth_rejects_unknown_resources_before_connecting() {
+    for args in [
+        vec!["auth", "ls", "unknown"],
+        vec!["auth", "get", "unknown", "resource-id"],
+        vec!["-H", "127.0.0.1:1", "auth", "ls", "unknown"],
+    ] {
+        let out = appm().args(&args).output().unwrap();
+        assert_eq!(out.status.code(), Some(2), "unexpected exit for {:?}", args);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(stderr.contains("invalid value 'unknown'"), "unexpected error for {:?}: {}", args, stderr);
+        assert!(!stderr.contains("connect") && !stderr.contains("sign-in"), "validation attempted a connection: {}", stderr);
+    }
+}
+
+#[test]
 fn test_unknown_global_flag_rejected() {
     let out = appm().args(["--nonexistent-flag", "view"]).output().unwrap();
     assert!(!out.status.success());

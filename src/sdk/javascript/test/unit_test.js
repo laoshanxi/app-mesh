@@ -86,6 +86,9 @@ const identityRequests = []
 // order, so a test can assert the refresh grant form fields.
 let tokenRequests = []
 
+// Wire snapshots of tenancy/security requests (method, url, headers, body).
+const tenancyRequests = []
+
 function startMockServer () {
   const server = http.createServer((req, res) => {
     if (req.url === '/appmesh/files') {
@@ -158,6 +161,20 @@ function startMockServer () {
           headers: req.headers,
           body: Buffer.from(body, 'utf8')
         })
+        res.writeHead(200, { 'Content-Type': 'application/json' })
+        res.end('{"ok": true}')
+      })
+    } else if (req.url.startsWith('/appmesh/namespaces') ||
+               req.url.startsWith('/appmesh/security/')) {
+      let body = ''
+      req.on('data', chunk => { body += chunk })
+      req.on('end', () => {
+        tenancyRequests.push({ method: req.method, url: req.url, headers: req.headers, body })
+        if (req.url.includes('/missing')) {
+          res.writeHead(404, { 'Content-Type': 'application/json' })
+          res.end('{"message": "missing"}')
+          return
+        }
         res.writeHead(200, { 'Content-Type': 'application/json' })
         res.end('{"ok": true}')
       })
@@ -1240,6 +1257,143 @@ await assert('per-request config.timeout overrides the transport default', async
     { statusCode: null }
   )
   if (!/timeout/i.test(thrown.message)) throw new Error(`expected a timeout error, got ${thrown.message}`)
+})
+
+// ---- Multi-tenant namespace, roles, bindings, groups and policy ----
+
+await assert('namespace header is attached to REST requests only when configured', async () => {
+  tenancyRequests.length = 0
+  const plain = new AppMeshClient(baseURL)
+  await plain.listNamespaces()
+  if (tenancyRequests[0].headers['x-appmesh-namespace'] !== undefined) {
+    throw new Error('namespace header must be absent by default')
+  }
+
+  const scoped = new AppMeshClient(baseURL, null, null, { namespace: 'team-a' })
+  await scoped.listNamespaces()
+  if (tenancyRequests[1].headers['x-appmesh-namespace'] !== 'team-a') {
+    throw new Error(`expected team-a header, got ${JSON.stringify(tenancyRequests[1].headers['x-appmesh-namespace'])}`)
+  }
+
+  scoped.setNamespace('team-b')
+  await scoped.listNamespaces()
+  if (tenancyRequests[2].headers['x-appmesh-namespace'] !== 'team-b') {
+    throw new Error('setNamespace must update the header')
+  }
+
+  await scoped.request('get', '/appmesh/namespaces', null,
+    { headers: { 'X-AppMesh-Namespace': 'team-c' } })
+  if (tenancyRequests[3].headers['x-appmesh-namespace'] !== 'team-c') {
+    throw new Error('an explicit per-request namespace header must win')
+  }
+})
+
+await assert('namespace, role, binding, group and policy paths and payloads', async () => {
+  tenancyRequests.length = 0
+  const client = new AppMeshClient(baseURL)
+
+  await client.listNamespaces()
+  await client.createNamespace('team-a', { description: 'Team A' })
+  await client.getNamespace('team-a')
+  await client.listNamespaceRoles('team-a')
+  await client.putNamespaceRole('team-a', 'deployer', { rules: [] })
+  await client.listNamespaceBindings('team-a')
+  await client.putNamespaceBinding('team-a', 'b-1', {
+    effect: 'allow',
+    role: 'app-operator',
+    subjects: [{ kind: 'group', name: 'team-a' }]
+  })
+  await client.effectiveNamespaceBindings('team-a', 'group:team-a', 'apps')
+  await client.putGroup('team-a', { name: 'team-a', members: ['p1'] })
+  await client.listGroups()
+  await client.exportPolicy()
+  await client.applyPolicy([{ kind: 'Namespace' }], true)
+
+  const expectReq = (index, method, url, body) => {
+    const sent = tenancyRequests[index]
+    if (sent.method !== method) throw new Error(`request ${index}: expected ${method}, got ${sent.method}`)
+    if (sent.url !== url) throw new Error(`request ${index}: expected ${url}, got ${sent.url}`)
+    if (body !== undefined && sent.body !== JSON.stringify(body)) {
+      throw new Error(`request ${index}: expected body ${JSON.stringify(body)}, got ${sent.body}`)
+    }
+  }
+  expectReq(0, 'GET', '/appmesh/namespaces')
+  expectReq(1, 'POST', '/appmesh/namespaces', { description: 'Team A', name: 'team-a' })
+  expectReq(2, 'GET', '/appmesh/namespaces/team-a')
+  expectReq(3, 'GET', '/appmesh/namespaces/team-a/roles')
+  expectReq(4, 'PUT', '/appmesh/namespaces/team-a/roles/deployer', { rules: [] })
+  expectReq(5, 'GET', '/appmesh/namespaces/team-a/bindings')
+  expectReq(6, 'PUT', '/appmesh/namespaces/team-a/bindings/b-1', {
+    effect: 'allow',
+    role: 'app-operator',
+    subjects: [{ kind: 'group', name: 'team-a' }]
+  })
+  expectReq(7, 'GET', '/appmesh/namespaces/team-a/bindings/effective?subject=group:team-a&resource=apps')
+  expectReq(8, 'PUT', '/appmesh/security/groups/team-a', { name: 'team-a', members: ['p1'] })
+  expectReq(9, 'GET', '/appmesh/security/groups')
+  expectReq(10, 'GET', '/appmesh/security/policy')
+  expectReq(11, 'POST', '/appmesh/security/policy/apply',
+    { documents: [{ kind: 'Namespace' }], dry_run: true })
+})
+
+await assert('namespace delete force query and optional effective resource', async () => {
+  tenancyRequests.length = 0
+  const client = new AppMeshClient(baseURL)
+
+  if (await client.deleteNamespace('team-a') !== true) throw new Error('deleteNamespace must return true on success')
+  if (await client.deleteNamespace('team-a', true) !== true) throw new Error('forced delete must return true')
+  await client.effectiveNamespaceBindings('team-a', 'group:team-a')
+  await client.effectiveNamespaceBindings('team-a', 'group:team-a', '')
+
+  const urls = tenancyRequests.map(entry => `${entry.method} ${entry.url}`)
+  const expected = [
+    'DELETE /appmesh/namespaces/team-a',
+    'DELETE /appmesh/namespaces/team-a?force=true',
+    'GET /appmesh/namespaces/team-a/bindings/effective?subject=group:team-a',
+    'GET /appmesh/namespaces/team-a/bindings/effective?subject=group:team-a'
+  ]
+  if (urls.join('|') !== expected.join('|')) {
+    throw new Error(`unexpected tenancy requests: ${urls.join(', ')}`)
+  }
+})
+
+await assert('tenancy deletes return false on 404 and true on success', async () => {
+  const client = new AppMeshClient(baseURL)
+  const falseOnMissing = [
+    await client.deleteNamespace('missing'),
+    await client.deleteNamespaceRole('team-a', 'missing'),
+    await client.deleteNamespaceBinding('team-a', 'missing'),
+    await client.deleteGroup('missing')
+  ]
+  if (falseOnMissing.some(value => value !== false)) {
+    throw new Error(`404 deletes must return false, got ${JSON.stringify(falseOnMissing)}`)
+  }
+  if (await client.deleteNamespaceRole('team-a', 'deployer') !== true) {
+    throw new Error('deleteNamespaceRole must return true on success')
+  }
+  if (await client.deleteNamespaceBinding('team-a', 'b-1') !== true) {
+    throw new Error('deleteNamespaceBinding must return true on success')
+  }
+  if (await client.deleteGroup('team-a') !== true) {
+    throw new Error('deleteGroup must return true on success')
+  }
+})
+
+await assert('createNamespace rejects metadata.name that does not match the namespace', async () => {
+  const client = new AppMeshClient(baseURL)
+  tenancyRequests.length = 0
+  await expectAppMeshError(client.createNamespace('team-a', { name: 'team-b' }), {})
+  if (tenancyRequests.length !== 0) throw new Error('a mismatched metadata.name must not send a request')
+})
+
+await assert('TCP transport carries the namespace header', async () => {
+  const { client, sent } = makeScriptedTcpClient()
+  client.setNamespace('team-a')
+  await client._request('get', '/appmesh/namespaces')
+  const request = msgpack.decode(sent[0])
+  if (request.headers['X-AppMesh-Namespace'] !== 'team-a') {
+    throw new Error(`expected namespace header, got ${JSON.stringify(request.headers['X-AppMesh-Namespace'])}`)
+  }
 })
 
 // ---- Summary ----

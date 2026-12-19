@@ -546,10 +546,10 @@ TEST_CASE("the permission catalog is independent of role grants", "[security][au
 	empty["Authorization"]["principals"][adminId]["subject"] = "subject-packaged-admin";
 	empty["Authorization"]["principals"][adminId]["roles"] = Json::Value(Json::arrayValue);
 	store.applyReplicatedPolicy(empty);
-	REQUIRE(store.allPermissions().size() == 29);
+	REQUIRE(store.allPermissions().size() == 32);
 
 	// The packaged policy uses only known identifiers and the admin role grants
-	// the complete catalog; Authentication.md states the same 29-permission count.
+	// the complete catalog; Authentication.md states the same 32-permission count.
 	Json::Value policy = Utility::yamlToJson(
 		YAML::LoadFile(std::string(APPMESH_SOURCE_ROOT) + "src/daemon/security/authorization.yaml"));
 	Json::Value admin;
@@ -561,7 +561,7 @@ TEST_CASE("the permission catalog is independent of role grants", "[security][au
 	policy["Authorization"]["principals"][adminId] = admin;
 	store.applyReplicatedPolicy(policy);
 	const auto catalog = store.allPermissions();
-	REQUIRE(catalog.size() == 29);
+	REQUIRE(catalog.size() == 32);
 	REQUIRE(catalog.count("app-run-async-output") == 0);
 	REQUIRE(catalog.count("workflow-secret") == 0);
 	REQUIRE(store.permissions(adminId) == catalog);
@@ -584,4 +584,29 @@ TEST_CASE("unknown permission identifiers are rejected", "[security][authorizati
 	Json::Value permissions(Json::arrayValue);
 	permissions.append("app-typo");
 	REQUIRE_THROWS_AS(store.updateRole("custom-role", permissions), std::invalid_argument);
+}
+
+TEST_CASE("legacy built-in administrator upgrade is explicit and does not expand custom roles", "[security][authorization]")
+{
+	Json::Value root = policyRoot(Principal::stableId(ISSUER, SUBJECT));
+	for (const char *permission : {PERMISSION_KEY_app_manage_all, PERMISSION_KEY_role_update, PERMISSION_KEY_principal_update})
+		root["Authorization"]["roles"]["appmesh-admin"].append(permission);
+	REQUIRE(AuthorizationStore::migrateLegacyAdministratorPolicy(root));
+	const auto &upgraded = root["Authorization"]["roles"]["appmesh-admin"];
+	std::set<std::string> permissions;
+	for (const auto &permission : upgraded)
+		permissions.insert(permission.asString());
+	REQUIRE(permissions.count(PERMISSION_KEY_namespace_set) == 1);
+	REQUIRE(permissions.count(PERMISSION_KEY_policy_view) == 1);
+	REQUIRE(permissions.count(PERMISSION_KEY_policy_set) == 1);
+	REQUIRE_FALSE(AuthorizationStore::migrateLegacyAdministratorPolicy(root));
+
+	Json::Value custom = root;
+	custom["Authorization"]["first_admin_role"] = "custom-admin";
+	custom["Authorization"]["roles"]["custom-admin"] = custom["Authorization"]["roles"]["appmesh-admin"];
+	custom["Authorization"]["roles"].removeMember("appmesh-admin");
+	REQUIRE_FALSE(AuthorizationStore::migrateLegacyAdministratorPolicy(custom));
+	Json::Value reduced = policyRoot(Principal::stableId(ISSUER, SUBJECT));
+	reduced["Authorization"]["roles"]["appmesh-admin"].append(PERMISSION_KEY_app_manage_all);
+	REQUIRE_FALSE(AuthorizationStore::migrateLegacyAdministratorPolicy(reduced));
 }

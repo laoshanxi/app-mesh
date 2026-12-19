@@ -443,10 +443,14 @@ async fn sync_run_non_200_returns_request_failed() {
 
     let client = create_test_client(&server);
     let err = client.run_sync("echo hi", 60, 120).await.unwrap_err();
-    assert!(matches!(err, AppMeshError::RequestFailed { status, ref message } if status.as_u16() == 500 && message == "daemon boom"));
+    assert!(
+        matches!(err, AppMeshError::RequestFailed { status, ref message } if status.as_u16() == 500 && message == "daemon boom")
+    );
 
     let err = client.run_sync("echo hi", 60, 120).await.unwrap_err();
-    assert!(matches!(err, AppMeshError::RequestFailed { status, ref message } if status.as_u16() == 428 && message == "precondition required"));
+    assert!(
+        matches!(err, AppMeshError::RequestFailed { status, ref message } if status.as_u16() == 428 && message == "precondition required")
+    );
 }
 
 #[tokio::test]
@@ -481,24 +485,48 @@ async fn untruncated_max_output_enforced_by_byte_length() {
 #[tokio::test]
 async fn unsubscribe_and_cancel_task_surface_http_errors() {
     let mut server = Server::new_with_opts_async(ServerOpts { assert_on_drop: true, ..Default::default() }).await;
-    let _u_ok = server.mock("DELETE", "/appmesh/apps/subscribe").match_query(Matcher::UrlEncoded("subscription_id".into(), "s1".into())).with_status(200).expect(1).create_async().await;
-    let _u_404 = server.mock("DELETE", "/appmesh/apps/subscribe").match_query(Matcher::UrlEncoded("subscription_id".into(), "s2".into())).with_status(404).expect(1).create_async().await;
-    let _u_401 = server.mock("DELETE", "/appmesh/apps/subscribe").match_query(Matcher::UrlEncoded("subscription_id".into(), "s3".into())).with_status(401).with_body("denied").expect(1).create_async().await;
+    let _u_ok = server
+        .mock("DELETE", "/appmesh/apps/subscribe")
+        .match_query(Matcher::UrlEncoded("subscription_id".into(), "s1".into()))
+        .with_status(200)
+        .expect(1)
+        .create_async()
+        .await;
+    let _u_404 = server
+        .mock("DELETE", "/appmesh/apps/subscribe")
+        .match_query(Matcher::UrlEncoded("subscription_id".into(), "s2".into()))
+        .with_status(404)
+        .expect(1)
+        .create_async()
+        .await;
+    let _u_401 = server
+        .mock("DELETE", "/appmesh/apps/subscribe")
+        .match_query(Matcher::UrlEncoded("subscription_id".into(), "s3".into()))
+        .with_status(401)
+        .with_body("denied")
+        .expect(1)
+        .create_async()
+        .await;
 
     let _c_ok = server.mock("DELETE", "/appmesh/apps/t1/task").with_status(200).expect(1).create_async().await;
     let _c_208 = server.mock("DELETE", "/appmesh/apps/t2/task").with_status(208).expect(1).create_async().await;
     let _c_404 = server.mock("DELETE", "/appmesh/apps/t3/task").with_status(404).expect(1).create_async().await;
-    let _c_500 = server.mock("DELETE", "/appmesh/apps/t4/task").with_status(500).with_body("boom").expect(1).create_async().await;
+    let _c_500 =
+        server.mock("DELETE", "/appmesh/apps/t4/task").with_status(500).with_body("boom").expect(1).create_async().await;
 
     let client = create_test_client(&server);
     assert!(client.unsubscribe("s1").await.unwrap());
     assert!(!client.unsubscribe("s2").await.unwrap());
     let err = client.unsubscribe("s3").await.unwrap_err();
-    assert!(matches!(err, AppMeshError::RequestFailed { status, ref message } if status.as_u16() == 401 && message == "denied"));
+    assert!(
+        matches!(err, AppMeshError::RequestFailed { status, ref message } if status.as_u16() == 401 && message == "denied")
+    );
 
     assert!(client.cancel_task("t1").await.unwrap());
     assert!(!client.cancel_task("t2").await.unwrap());
     assert!(!client.cancel_task("t3").await.unwrap());
     let err = client.cancel_task("t4").await.unwrap_err();
-    assert!(matches!(err, AppMeshError::RequestFailed { status, ref message } if status.as_u16() == 500 && message == "boom"));
+    assert!(
+        matches!(err, AppMeshError::RequestFailed { status, ref message } if status.as_u16() == 500 && message == "boom")
+    );
 }

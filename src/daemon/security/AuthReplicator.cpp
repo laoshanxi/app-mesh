@@ -17,6 +17,7 @@
 #include "../../common/json.h"
 #include "../../common/os/filesystem.h"
 #include "Security.h"
+#include "TenancyStore.h"
 
 namespace
 {
@@ -158,6 +159,16 @@ void AuthReplicator::notifyPolicyMiss()
 	m_wakeup.notify_all();
 }
 
+void AuthReplicator::synchronizeBeforeRecovery()
+{
+	m_source = Utility::getenvTrimmed(AuthReplication::ENV_FROM);
+	if (m_source.empty())
+		return;
+	m_tokenFile = Utility::getenvTrimmed(AuthReplication::ENV_TOKEN_FILE);
+	m_caPath = Utility::getenvTrimmed(AuthReplication::ENV_CA);
+	pullOnce();
+}
+
 void AuthReplicator::run()
 {
 	const static char fname[] = "AuthReplicator::run() ";
@@ -269,8 +280,8 @@ void AuthReplicator::pullOnce()
 					<< "): " << Utility::stdStringTrim(response->text).substr(0, 160);
 			return;
 		}
-		if (Security::instance()->applyReplicatedPolicy(root))
-			LOG_INF << fname << "authorization policy synced from <" << m_source << ">";
+			if (Security::instance()->applyReplicatedPolicy(root))
+				LOG_INF << fname << "authorization and tenancy policy synced atomically from <" << m_source << ">";
 	}
 	catch (const std::exception &e)
 	{

@@ -29,6 +29,7 @@ public:
 	/// Ask for a prompt pull: a login resolved a principal this node has never
 	/// seen, so the owner's binding for it should arrive before the interval.
 	void notifyPolicyMiss();
+	void synchronizeBeforeRecovery();
 
 	AuthReplicator(const AuthReplicator &) = delete;
 	AuthReplicator &operator=(const AuthReplicator &) = delete;

@@ -99,8 +99,10 @@ public:
 	/// anything is committed: an invalid snapshot throws and leaves the current
 	/// policy untouched. Returns true when the policy changed.
 	bool applyReplicatedPolicy(const Json::Value &root);
+	void validateReplicatedPolicy(const Json::Value &root) const;
 
 	static const std::string &systemPrincipalId();
+	static bool migrateLegacyAdministratorPolicy(Json::Value &root);
 
 private:
 	/// A parsed policy snapshot. parsePolicy() throws on invalid input without

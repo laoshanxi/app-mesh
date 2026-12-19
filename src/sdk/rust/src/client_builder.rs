@@ -39,6 +39,7 @@ pub struct ClientBuilder {
     danger_accept_invalid_certs: bool,
     provider_auto_refresh: bool,
     request_signer: Option<RequestSigner>,
+    namespace: Option<String>,
 }
 
 impl ClientBuilder {
@@ -102,6 +103,13 @@ impl ClientBuilder {
         self
     }
 
+    /// Set the namespace attached as `X-AppMesh-Namespace` on legacy app requests.
+    /// Unset means the server default (`default`).
+    pub fn namespace(mut self, namespace: impl Into<String>) -> Self {
+        self.namespace = Some(namespace.into());
+        self
+    }
+
     /// Set a JWT token directly without server verification (no network call).
     pub fn jwt_token(mut self, token: impl Into<String>) -> Self {
         self.jwt_token = Some(token.into());
@@ -150,6 +158,10 @@ impl ClientBuilder {
             client.set_token(token);
         }
 
+        if let Some(namespace) = self.namespace {
+            client.set_namespace(Some(namespace));
+        }
+
         if self.provider_auto_refresh {
             client.set_provider_auto_refresh(true);
         }
@@ -194,6 +206,7 @@ macro_rules !define_transport_builder
 								  rest_port : Option<u16>,
 								  agent_port : Option<u16>,
 								  request_signer : Option<RequestSigner>,
+								  namespace : Option<String>,
 							  }
 
 					  impl $name{/// Create a builder for this transport client.
@@ -288,6 +301,14 @@ pub fn request_signer(mut self, signer : RequestSigner) -> Self
 	self
 }
 
+/// Set the namespace attached as `X-AppMesh-Namespace` on legacy app requests.
+/// Unset means the server default (`default`).
+pub fn namespace(mut self, namespace : impl Into<String>) -> Self
+{
+	self.namespace = Some(namespace.into());
+	self
+}
+
 fn validate(&self)
 	->Result<()>{validate_client_cert_pair(&self.ssl_client_cert, &self.ssl_client_key)}
 
@@ -310,6 +331,10 @@ pub fn build(self)
 	if let Some(signer) = self.request_signer
 	{
 		client.set_request_signer(Some(signer));
+	}
+	if let Some(namespace) = self.namespace
+	{
+		client.client().set_namespace(Some(namespace));
 	}
 	Ok(client)
 }

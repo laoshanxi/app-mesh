@@ -205,7 +205,8 @@ struct Application::Runtime
 };
 
 Application::Application()
-	: m_kind(Kind::Managed), m_startupPhase(DEFAULT_STARTUP_PHASE), m_ownerPermission(0), m_metadata(EMPTY_STR_JSON),
+	: m_kind(Kind::Managed), m_namespace("default"), m_startupPhase(DEFAULT_STARTUP_PHASE), m_ownerPermission(0),
+	  m_metadata(EMPTY_STR_JSON),
 	  m_shellApp(false), m_sessionLogin(false), m_stdoutCacheNum(0), m_startTime(AppTimer::TIME_UNSET),
 	  m_endTime(std::chrono::system_clock::time_point::max()), m_startInterval(0), m_bufferTime(0),
 	  m_scheduleKind(ScheduleKind::Continuous), m_regTime(std::chrono::system_clock::now()), m_appId(Utility::shortID()),
@@ -240,7 +241,8 @@ void Application::health(bool newHealth)
 		Json::Value payload;
 		payload["health"] = newHealth ? 0 : 1;
 		payload["previous_health"] = oldHealth ? 0 : 1;
-		EventDispatcher::instance()->dispatch(m_name, AppEventType::HEALTH_CHANGE, payload);
+		EventDispatcher::instance()->dispatch(m_name, AppEventType::HEALTH_CHANGE, payload, m_namespace, m_ownerPrincipalId,
+										  getOwnerPermission(), true);
 	}
 	syncStateMetrics();
 }
@@ -260,6 +262,12 @@ const std::vector<std::string> &Application::dependsOn() const { return m_depend
 const std::vector<std::string> Application::waitingFor() const { return *m_waitingFor.synchronize(); }
 
 const std::string &Application::healthCheckCmd() const { return m_healthCheckCmd; }
+
+const std::string &Application::getNamespace() const { return m_namespace; }
+
+const std::string &Application::getNamespaceUid() const { return m_namespaceUid; }
+
+void Application::setNamespaceUid(const std::string &uid) { m_namespaceUid = uid; }
 
 const std::string &Application::getOwnerPrincipalId() const { return m_ownerPrincipalId; }
 
@@ -297,10 +305,36 @@ void Application::FromJson(const std::shared_ptr<Application> &app, const Json::
 	const static char fname[] = "Application::FromJson() ";
 	app->m_name = normalizeAppName(GET_JSON_STR_VALUE(jsonObj, JSON_KEY_APP_name));
 	const bool fromRecover = HAS_JSON_FIELD(jsonObj, JSON_KEY_APP_from_recover);
+	const bool systemProtected = GET_JSON_BOOL_VALUE(jsonObj, JSON_KEY_APP_system) ||
+								 app->m_name == SEPARATE_AGENT_APP_NAME;
+	std::string requestedNamespace = "default";
+	if (HAS_JSON_FIELD(jsonObj, JSON_KEY_APP_namespace))
+	{
+		const auto &namespaceValue = jsonObj[JSON_KEY_APP_namespace];
+		if (!namespaceValue.isString())
+			throw std::invalid_argument("application namespace must be a string");
+		requestedNamespace = Utility::stdStringTrim(namespaceValue.asString());
+	}
+	if (systemProtected)
+	{
+		if (requestedNamespace.empty() || requestedNamespace == "default" || requestedNamespace == "system")
+			app->m_namespace = "system";
+		else
+			throw std::invalid_argument("system application must use namespace system");
+	}
+	else
+	{
+		if (!isValidNamespaceName(requestedNamespace))
+			throw std::invalid_argument("invalid application namespace: " + requestedNamespace);
+		if (requestedNamespace == "system")
+			throw std::invalid_argument("namespace system is reserved for system applications");
+		app->m_namespace = requestedNamespace;
+	}
 
 	if (HAS_JSON_FIELD(jsonObj, JSON_KEY_APP_owner))
 		throw std::invalid_argument("legacy application owner cannot be mapped safely to an immutable OIDC Principal; "
 									"provision the corresponding principal and replace owner with owner_principal_id");
+	app->m_namespaceUid = GET_JSON_STR_VALUE(jsonObj, "namespace_uid");
 	app->m_ownerPrincipalId = Utility::stdStringTrim(GET_JSON_STR_VALUE(jsonObj, JSON_KEY_APP_owner_principal_id));
 	if (app->m_ownerPrincipalId.empty())
 		throw std::invalid_argument("application owner_principal_id is required");
@@ -770,6 +804,9 @@ Json::Value Application::AsJson(bool returnRuntimeInfo, void *ptree)
 
 	LOG_DBG << fname << "Application: " << m_name;
 	result[JSON_KEY_APP_name] = std::string(m_name);
+	result[JSON_KEY_APP_namespace] = m_namespace.empty() ? std::string("default") : m_namespace;
+	if (!m_namespaceUid.empty())
+		result["namespace_uid"] = m_namespaceUid;
 	if (!m_ownerPrincipalId.empty())
 	{
 		result[JSON_KEY_APP_owner_principal_id] = m_ownerPrincipalId;
@@ -1403,8 +1440,15 @@ bool Application::unmetDependencies(std::vector<std::string> &unmet) const
 		return true;
 	for (const auto &depName : m_dependsOn)
 	{
-		// getApp takes only the app map lock; safe under the config mutation lock.
-		const auto dep = Configuration::instance()->getApp(depName, false);
+		// Resolve within the tenant, with the same default-to-system exception used
+		// by registration and recovery validation.
+		auto dep = Configuration::instance()->getAppInNamespace(depName, m_namespace, false);
+		if (!dep && m_namespace == "default")
+		{
+			dep = Configuration::instance()->getAppInNamespace(depName, "system", false);
+			if (dep && !dep->isSystemProtected())
+				dep.reset();
+		}
 		// Unregistered names (deleted dependency) do not gate.
 		if (!dep)
 			continue;
@@ -1538,7 +1582,8 @@ void Application::enable()
 	Json::Value statusPayload;
 	statusPayload["enabled"] = true;
 	statusPayload["previous_enabled"] = false;
-	EventDispatcher::instance()->dispatch(m_name, AppEventType::STATUS_CHANGE, statusPayload);
+	EventDispatcher::instance()->dispatch(m_name, AppEventType::STATUS_CHANGE, statusPayload, m_namespace, m_ownerPrincipalId,
+										  getOwnerPermission(), true);
 	syncStateMetrics();
 }
 
@@ -1562,7 +1607,8 @@ void Application::disable()
 	Json::Value statusPayload;
 	statusPayload["enabled"] = false;
 	statusPayload["previous_enabled"] = true;
-	EventDispatcher::instance()->dispatch(m_name, AppEventType::STATUS_CHANGE, statusPayload);
+	EventDispatcher::instance()->dispatch(m_name, AppEventType::STATUS_CHANGE, statusPayload, m_namespace, m_ownerPrincipalId,
+										  getOwnerPermission(), true);
 	syncStateMetrics();
 
 	// Callers stop the runs: disableApp stops outside the mutation lock, destroy() stops itself.
@@ -1830,7 +1876,8 @@ void Application::onStartAccepted(const std::string &runId, pid_t pid)
 	Json::Value startPayload;
 	startPayload["pid"] = (Json::Int64)pid;
 	startPayload[JSON_KEY_process_uuid] = runId;
-	EventDispatcher::instance()->dispatch(eventAppName(), AppEventType::PROCESS_START, startPayload);
+	EventDispatcher::instance()->dispatch(eventAppName(), AppEventType::PROCESS_START, startPayload, m_namespace,
+										  m_ownerPrincipalId, getOwnerPermission(), true);
 }
 
 void Application::recordStartFailure(const std::string &runId, const std::string &error, bool onDemand)
@@ -2625,7 +2672,8 @@ void Application::recordProcessExit(int code, bool naturalExit, AppProcess *repo
 	exitPayload["exit_code"] = (Json::Int64)code;
 	exitPayload["pid"] = (Json::Int64)prevPid;
 	exitPayload["last_error"] = currentRun ? getLastError() : std::move(exitError);
-	EventDispatcher::instance()->dispatch(eventAppName(), AppEventType::PROCESS_EXIT, exitPayload);
+	EventDispatcher::instance()->dispatch(eventAppName(), AppEventType::PROCESS_EXIT, exitPayload, m_namespace,
+										  m_ownerPrincipalId, getOwnerPermission(), true);
 }
 
 void Application::completeRun(const std::string &runId)

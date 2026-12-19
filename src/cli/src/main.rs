@@ -5,9 +5,8 @@ mod output;
 mod util;
 
 use anyhow::Result;
-use app::{Cli, Commands, WorkflowCommand};
+use app::{AuthCommand, Cli, Commands, GroupCommand, NamespaceCommand, WorkflowCommand};
 use appmesh::AppMeshError;
-use clap::Parser;
 use std::process;
 
 #[tokio::main]
@@ -15,13 +14,15 @@ async fn main() {
     // A closed consumer (`appm view -o | head`) must end the process like any
     // classic Unix tool; Rust ignores SIGPIPE by default and print! would panic.
     #[cfg(unix)]
-    unsafe { libc::signal(libc::SIGPIPE, libc::SIG_DFL) };
+    unsafe {
+        libc::signal(libc::SIGPIPE, libc::SIG_DFL)
+    };
     // ring provider, deliberate (pure-Rust build chain): see the SDK's tls_config.
     #[allow(deprecated)]
     rustls::crypto::ring::default_provider().install_default().ok();
     env_logger::init();
 
-    let cli = Cli::parse();
+    let cli = app::parse_cli_from(std::env::args_os());
 
     if cli.verbose {
         log::set_max_level(log::LevelFilter::Debug);
@@ -99,6 +100,14 @@ fn is_read_only_command(command: &Commands) -> bool {
         ),
         // A bare `label --view` lists; add/delete mutate and must not replay.
         Commands::Label(args) => !args.add && !args.delete,
+        Commands::Namespace(args) => matches!(args.command, NamespaceCommand::Ls(_) | NamespaceCommand::Describe(_)),
+        Commands::Auth(args) => matches!(
+            args.command,
+            AuthCommand::Can(_) | AuthCommand::Effective(_) | AuthCommand::Ls(_) | AuthCommand::Get(_)
+        ),
+        Commands::Group(args) => matches!(args.command, GroupCommand::Ls(_) | GroupCommand::Get(_)),
+        // A dry-run validates without applying, so a replay is harmless.
+        Commands::Apply(args) => args.dry_run,
         // Every other command changes state (logon/logoff, app lifecycle,
         // run/exec/shell/task, file writes, log level, workflow mutations).
         _ => false,
@@ -144,6 +153,10 @@ async fn run(cli: &Cli) -> Result<i32> {
         Commands::Config(_) => commands::system::config(cli).await,
         Commands::Resource(_) => commands::system::resource(cli).await,
         Commands::Metric(_) => commands::system::metric(cli).await,
+        Commands::Namespace(args) => commands::namespace::namespace(cli, args).await,
+        Commands::Auth(args) => commands::authz::auth(cli, args).await,
+        Commands::Group(args) => commands::group::group(cli, args).await,
+        Commands::Apply(args) => commands::apply::apply(cli, args).await,
         Commands::Workflow(args) => commands::workflow::workflow(cli, args).await,
     }
 }
@@ -184,10 +197,9 @@ fn extract_json_message(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use clap::Parser;
 
     fn cli(args: &[&str]) -> Cli {
-        Cli::parse_from(std::iter::once("appm").chain(args.iter().copied()))
+        app::parse_cli_from(std::iter::once("appm").chain(args.iter().copied()))
     }
 
     #[test]
@@ -296,6 +308,47 @@ mod tests {
         ] {
             assert!(!session_recovery_applies(&cli(&args).command, &err), "{:?} must not replay", args);
         }
+    }
+
+    #[test]
+    fn add_short_n_keeps_legacy_dependency_semantics() {
+        let legacy = cli(&["add", "-a", "orders", "-c", "run", "-n", "db"]);
+        assert_eq!(legacy.namespace, None);
+        let Commands::Add(args) = &legacy.command else {
+            panic!("expected add command");
+        };
+        assert_eq!(args.depends_on, vec!["db"]);
+
+        let global = cli(&["-n", "team-a", "add", "-a", "orders", "-c", "run", "-n", "db"]);
+        assert_eq!(global.namespace.as_deref(), Some("team-a"));
+        let Commands::Add(args) = &global.command else {
+            panic!("expected add command");
+        };
+        assert_eq!(args.depends_on, vec!["db"]);
+
+        let explicit = cli(&["add", "--namespace", "team-a", "-a", "orders", "-c", "run", "-n", "db", "-n", "cache"]);
+        assert_eq!(explicit.namespace.as_deref(), Some("team-a"));
+        let Commands::Add(args) = &explicit.command else {
+            panic!("expected add command");
+        };
+        assert_eq!(args.depends_on, vec!["db", "cache"]);
+    }
+
+    #[test]
+    fn add_normalization_skips_global_values_and_preserves_other_commands() {
+        let add_valued_namespace = cli(&["-n", "add", "reg", "-a", "orders", "-c", "run", "-n", "db"]);
+        assert_eq!(add_valued_namespace.namespace.as_deref(), Some("add"));
+        let Commands::Add(args) = &add_valued_namespace.command else {
+            panic!("expected reg alias");
+        };
+        assert_eq!(args.depends_on, vec!["db"]);
+
+        let auth = cli(&["auth", "-n", "team-a", "ls", "roles"]);
+        assert_eq!(auth.namespace.as_deref(), Some("team-a"));
+        let Commands::Auth(args) = &auth.command else {
+            panic!("expected auth command");
+        };
+        assert!(matches!(args.command, AuthCommand::Ls(_)));
     }
 
     #[test]

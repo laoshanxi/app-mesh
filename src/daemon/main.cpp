@@ -59,6 +59,7 @@
 #include "rest/drogon/Adaptor.h"
 #include "rest/tcp/TcpAdaptor.h"
 #include "security/AuthReplicator.h"
+#include "security/TenancyStore.h"
 #include "security/Security.h"
 #if !defined(NDEBUG) && !defined(_WIN32)
 #include "../common/Valgrind.h"
@@ -318,6 +319,7 @@ int AppMeshDaemon::run(const DaemonOptions &opts)
 		initializeSecurity();
 		initializeDirectories();
 		setupSignalHandlers();
+		AuthReplicator::instance().synchronizeBeforeRecovery();
 		recoverApplications();
 
 		performHighAvailabilityRecovery();
@@ -444,6 +446,7 @@ void AppMeshDaemon::initializeSecurity()
 	const static char fname[] = "AppMeshDaemon::initializeSecurity() ";
 
 	Security::init();
+	TenancyStore::instance().initialize();
 	// The replication worker starts only after the listeners verified bind (see
 	// run()): a process that cannot serve must not pull, apply or persist.
 

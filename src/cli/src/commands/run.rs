@@ -122,7 +122,8 @@ pub async fn run(cli: &Cli, args: &RunArgs) -> Result<i32> {
                 buffer.extend_from_slice(data.as_bytes());
             }
         }));
-        let (_app_run, exit_code) = wait_for_run(&client, &app, 0, lifecycle, 0, handler, true).await.context("Run failed")?;
+        let (_app_run, exit_code) =
+            wait_for_run(&client, &app, 0, lifecycle, 0, handler, true).await.context("Run failed")?;
         let stdout = std::io::stdout();
         let mut writer = LossyUtf8Writer::new(stdout.lock());
         writer.write_all(&output.lock().map(|buffer| buffer.clone()).unwrap_or_default());
@@ -134,9 +135,10 @@ pub async fn run(cli: &Cli, args: &RunArgs) -> Result<i32> {
     // Async mode: run + subscribe + wait
     let declared = lifecycle.filter(|seconds| *seconds > 0);
     let runtime_bound = declared.map(|seconds| timeout.min(seconds)).unwrap_or(timeout);
-    let (app_run, exit_code) = wait_for_run(&client, &app, runtime_bound, lifecycle, timeout, appmesh::print_output_handler(), true)
-        .await
-        .context("Run failed")?;
+    let (app_run, exit_code) =
+        wait_for_run(&client, &app, runtime_bound, lifecycle, timeout, appmesh::print_output_handler(), true)
+            .await
+            .context("Run failed")?;
 
     // Best-effort delete if run_and_wait didn't already clean up; terminal failures
     // (transport disconnect) surface as typed errors and propagate above.
@@ -258,9 +260,10 @@ pub async fn exec(cli: &Cli, args: &ExecArgs) -> Result<i32> {
 
         let declared = lifecycle.filter(|seconds| *seconds > 0);
         let runtime_bound = declared.map(|seconds| timeout.min(seconds)).unwrap_or(timeout);
-        let (_app_run, exit_code) = wait_for_run(&client, &app, runtime_bound, lifecycle, timeout, appmesh::print_output_handler(), true)
-            .await
-            .context("Exec failed")?;
+        let (_app_run, exit_code) =
+            wait_for_run(&client, &app, runtime_bound, lifecycle, timeout, appmesh::print_output_handler(), true)
+                .await
+                .context("Exec failed")?;
 
         let return_code = parse::normalize_exit_code(exit_code);
         if !args.retry || return_code == 0 {
@@ -298,9 +301,16 @@ pub async fn shell(cli: &Cli, args: &ShellArgs) -> Result<i32> {
     // Execute initial command if provided
     if !args.command.is_empty() {
         let initial_cmd = join_command(&args.command);
-        return_code = match
-            execute_shell_command(&client, &app_name, &initial_cmd, args, timeout, lifecycle, cli.forward_to.is_some())
-                .await
+        return_code = match execute_shell_command(
+            &client,
+            &app_name,
+            &initial_cmd,
+            args,
+            timeout,
+            lifecycle,
+            cli.forward_to.is_some(),
+        )
+        .await
         {
             Ok(code) => code,
             // The session stays interactive: report the failure like exec does and
@@ -331,16 +341,16 @@ pub async fn shell(cli: &Cli, args: &ShellArgs) -> Result<i32> {
                     _ => {}
                 }
 
-                return_code = match
-                    execute_shell_command(&client, &app_name, cmd, args, timeout, lifecycle, cli.forward_to.is_some())
+                return_code =
+                    match execute_shell_command(&client, &app_name, cmd, args, timeout, lifecycle, cli.forward_to.is_some())
                         .await
-                {
-                    Ok(code) => code,
-                    Err(error) => {
-                        eprintln!("{}", crate::extract_error_message(&error));
-                        1
-                    }
-                };
+                    {
+                        Ok(code) => code,
+                        Err(error) => {
+                            eprintln!("{}", crate::extract_error_message(&error));
+                            1
+                        }
+                    };
             }
             Err(rustyline::error::ReadlineError::Interrupted) => continue,
             Err(rustyline::error::ReadlineError::Eof) => {
@@ -413,20 +423,15 @@ async fn execute_shell_command(
 
     let declared = lifecycle.filter(|seconds| *seconds > 0);
     let runtime_bound = declared.map(|seconds| timeout.min(seconds)).unwrap_or(timeout);
-    let result = wait_for_run(&client, &app, runtime_bound, lifecycle, timeout, appmesh::print_output_handler(), false).await;
+    let result =
+        wait_for_run(&client, &app, runtime_bound, lifecycle, timeout, appmesh::print_output_handler(), false).await;
     watcher.abort();
 
     let (_app_run, exit_code) = result.context("Shell command failed")?;
     Ok(parse::normalize_exit_code(exit_code))
 }
 
-fn build_exec_app(
-    app_name: &str,
-    command: &str,
-    session_login: bool,
-    extra_env: &[String],
-    forwarded: bool,
-) -> Application {
+fn build_exec_app(app_name: &str, command: &str, session_login: bool, extra_env: &[String], forwarded: bool) -> Application {
     let mut builder = Application::builder(app_name)
         .command(command)
         .shell(true)

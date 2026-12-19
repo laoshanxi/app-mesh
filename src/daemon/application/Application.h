@@ -54,6 +54,9 @@ public:
 	pid_t getpid() const;
 	int health() const;
 	const std::string &healthCheckCmd() const;
+	const std::string &getNamespace() const;
+	const std::string &getNamespaceUid() const;
+	void setNamespaceUid(const std::string &uid);
 	const std::string &getOwnerPrincipalId() const;
 	int getOwnerPermission() const;
 	/// Sandbox of the next start of this application (Off for containers and system applications).
@@ -264,6 +267,8 @@ private:
 	Kind m_kind;
 
 	std::string m_name;
+	std::string m_namespace;
+	std::string m_namespaceUid;
 	std::string m_commandLine;
 	std::string m_description;
 	// run_base marker: non-empty only for run instances copied from an existing
