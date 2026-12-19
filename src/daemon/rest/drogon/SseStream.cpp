@@ -9,6 +9,10 @@ namespace
 {
 	// Cap on frames buffered before the response stream attaches.
 	constexpr std::size_t MAX_PENDING_FRAMES_BYTES = 1024 * 1024;
+	// Output batching: coalesce frames into one network write per window so a fast
+	// producer (worker partials, stdout bursts) does not turn into one TLS record per frame.
+	constexpr std::size_t FLUSH_INTERVAL_MS = 50;
+	constexpr std::size_t FLUSH_BYTES = 64 * 1024;
 }
 
 SseStream::SseStream(std::string id, long heartbeatMs) : m_id(std::move(id)), m_heartbeatMs(heartbeatMs) {}
@@ -24,6 +28,7 @@ SseStream::~SseStream()
 			closeLocked();
 		}
 		cancelTimer(m_heartbeatTimerId);
+		cancelTimer(m_flushTimerId);
 		// Drop the registry entry first: a reused marker id must never resolve stale.
 		SseStreamRegistry::instance()->erase(m_id);
 	}
@@ -72,30 +77,23 @@ void SseStream::attachStream(drogon::ResponseStreamPtr stream)
 		// The endpoint finished before the IO loop delivered the stream: still
 		// flush the buffered frames, then close the chunked transfer.
 		m_stream = std::move(stream);
-		while (!m_pending.empty())
-		{
-			if (!m_stream->send(m_pending.front()))
-				break;
-			m_pendingBytes -= m_pending.front().size();
-			m_pending.pop_front();
-		}
+		for (const auto &frame : m_pending)
+			m_outBuf += frame;
 		m_pending.clear();
 		m_pendingBytes = 0;
+		flushOutLocked();
+		m_outBuf.clear();
 		m_stream->close();
 		m_stream.reset();
 		return;
 	}
 	m_stream = std::move(stream);
-	while (!m_pending.empty())
-	{
-		if (!sendFrameLocked(m_pending.front()))
-		{
-			closeLocked();
-			return;
-		}
-		m_pendingBytes -= m_pending.front().size();
-		m_pending.pop_front();
-	}
+	for (const auto &frame : m_pending)
+		m_outBuf += frame;
+	m_pending.clear();
+	m_pendingBytes = 0;
+	if (!flushOutLocked())
+		closeLocked();
 }
 
 bool SseStream::sendEvent(const std::string &eventName, const std::string &dataJson)
@@ -104,7 +102,14 @@ bool SseStream::sendEvent(const std::string &eventName, const std::string &dataJ
 	std::lock_guard lock(m_mutex);
 	if (m_closed)
 		return false;
-	return sendFrameLocked("event: " + eventName + "\ndata: " + dataJson + "\n\n");
+	const auto frame = "event: " + eventName + "\ndata: " + dataJson + "\n\n";
+	if (!m_stream)
+		return sendFrameLocked(frame);
+	m_outBuf += frame;
+	// The terminal frame flushes at once; data frames share the next flush window.
+	if (eventName == "end" || m_outBuf.size() >= FLUSH_BYTES || !scheduleFlushLocked())
+		return flushOutLocked();
+	return true;
 }
 
 bool SseStream::sendComment(const std::string &text)
@@ -112,7 +117,11 @@ bool SseStream::sendComment(const std::string &text)
 	std::lock_guard lock(m_mutex);
 	if (m_closed)
 		return false;
-	return sendFrameLocked(": " + text + "\n\n");
+	const auto frame = ": " + text + "\n\n";
+	if (!m_stream)
+		return sendFrameLocked(frame);
+	m_outBuf += frame;
+	return flushOutLocked();
 }
 
 void SseStream::close()
@@ -156,7 +165,44 @@ bool SseStream::sendFrameLocked(const std::string &frame)
 		m_pending.push_back(frame);
 		return true;
 	}
-	return m_stream->send(frame);
+	m_outBuf += frame;
+	if (m_outBuf.size() >= FLUSH_BYTES || !scheduleFlushLocked())
+		return flushOutLocked();
+	return true;
+}
+
+bool SseStream::flushOutLocked()
+{
+	if (m_outBuf.empty())
+		return true;
+	if (!m_stream)
+		return true;
+	std::string out;
+	out.swap(m_outBuf);
+	return m_stream->send(out);
+}
+
+bool SseStream::scheduleFlushLocked()
+{
+	if (isValidTimerId(m_flushTimerId))
+		return true;
+	const std::weak_ptr<SseStream> weak = std::static_pointer_cast<SseStream>(TimerHandler::shared_from_this());
+	registerTimer(m_flushTimerId, FLUSH_INTERVAL_MS, 0, "sse-flush",
+				  [weak]()
+				  {
+					  auto sink = weak.lock();
+					  if (!sink)
+						  return false;
+					  bool ok = true;
+					  {
+						  std::lock_guard lock(sink->m_mutex);
+						  ok = sink->flushOutLocked();
+					  }
+					  if (!ok)
+						  sink->close();
+					  return false;
+				  });
+	return isValidTimerId(m_flushTimerId);
 }
 
 void SseStream::closeLocked()
@@ -164,10 +210,13 @@ void SseStream::closeLocked()
 	if (m_closed)
 		return;
 	m_closed = true;
-	// Stop the heartbeat here so teardown does not wait out the next tick.
+	// Stop the timers here so teardown does not wait out the next tick.
 	cancelTimer(m_heartbeatTimerId);
+	cancelTimer(m_flushTimerId);
 	if (m_stream)
 	{
+		flushOutLocked(); // deliver frames queued before the terminal close
+		m_outBuf.clear();
 		m_pending.clear();
 		m_pendingBytes = 0;
 		m_stream->close(); // terminal chunk, then the transport drops the connection

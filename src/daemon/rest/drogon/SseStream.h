@@ -49,6 +49,8 @@ public:
 
 private:
 	bool sendFrameLocked(const std::string &frame);
+	bool flushOutLocked();
+	bool scheduleFlushLocked();
 	void closeLocked();
 
 	const std::string m_id;
@@ -57,7 +59,9 @@ private:
 	drogon::ResponseStreamPtr m_stream; // arrives asynchronously from the IO loop
 	std::deque<std::string> m_pending;  // frames buffered until the stream attaches
 	std::size_t m_pendingBytes{0};
+	std::string m_outBuf; // attached frames waiting for the next flush window
 	bool m_closed{false};
 	std::function<void()> m_onClosed; // fired once by close(), outside m_mutex
 	std::atomic_long m_heartbeatTimerId{INVALID_TIMER_ID};
+	std::atomic_long m_flushTimerId{INVALID_TIMER_ID};
 };

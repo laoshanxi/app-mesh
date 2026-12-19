@@ -146,6 +146,43 @@ class HandlerTest(unittest.TestCase):
         self.assertEqual(chunks, [])
         self.assertFalse(eng.calls[1]["streamed"])
 
+    def test_streaming_coalesces_token_bursts(self):
+        # A partial is one HTTP round trip plus one SSE frame: streaming must not pay
+        # that per token. A burst of deltas reaches the caller as a handful of chunks
+        # with the text intact and the tail delivered before the final reply.
+        h, _, _ = _handler()
+        tokens = [f"tok{i} " for i in range(200)]
+
+        def burst_engine(user_input, *, cwd, continue_conversation, max_iterations, stream):
+            for token in tokens:
+                stream(token)
+            return Result(answer="".join(tokens), turn_tokens=1, iterations=1)
+
+        h._engine = burst_engine
+        chunks = []
+        r = h.dispatch(json.dumps({"action": "session_send", "session_id": "s1", "input": "hi"}),
+                       partial=chunks.append)
+        self.assertEqual(r["status"], "ok")
+        self.assertEqual("".join(chunks), "".join(tokens))
+        self.assertLess(len(chunks), len(tokens))
+
+    def test_streaming_size_cap_forces_mid_turn_flush(self):
+        # Output keeps arriving during a long turn: the size threshold flushes before
+        # the turn ends, and the remainder is still flushed before the reply.
+        h, _, _ = _handler()
+
+        def burst_engine(user_input, *, cwd, continue_conversation, max_iterations, stream):
+            for _ in range(3):
+                stream("x" * 3000)
+            return Result(answer="", turn_tokens=1, iterations=1)
+
+        h._engine = burst_engine
+        chunks = []
+        h.dispatch(json.dumps({"action": "session_send", "session_id": "s1", "input": "hi"}),
+                   partial=chunks.append)
+        self.assertEqual("".join(chunks), "x" * 9000)
+        self.assertGreaterEqual(len(chunks), 2)
+
     def test_failed_turn_code_names_the_missing_credential(self):
         # The App has no credential env: the CLI cannot log in, so the failure is
         # reported as that rather than as a model error.

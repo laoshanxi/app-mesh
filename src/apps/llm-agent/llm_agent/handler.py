@@ -39,6 +39,39 @@ def _as_int(v) -> int:
     return n if n > 0 else 0
 
 
+class _StreamCoalescer:
+    """Batch token deltas before the network boundary.
+
+    Every partial is one HTTP round trip plus one SSE frame; on a fast model that is
+    dozens of tiny requests per second. Coalesce on a time window with a size cap so
+    the caller still sees smooth streaming without per-token traffic."""
+
+    def __init__(self, emit, interval: float = 0.05, max_chars: int = 4096):
+        self._emit = emit
+        self._interval = interval
+        self._max_chars = max_chars
+        self._buf = []
+        self._size = 0
+        self._last_flush = time.monotonic()
+
+    def __call__(self, chunk: str) -> None:
+        if not chunk:
+            return
+        self._buf.append(chunk)
+        self._size += len(chunk)
+        if self._size >= self._max_chars or time.monotonic() - self._last_flush >= self._interval:
+            self.flush()
+
+    def flush(self) -> None:
+        if not self._buf:
+            return
+        data = "".join(self._buf)
+        self._buf.clear()
+        self._size = 0
+        self._last_flush = time.monotonic()
+        self._emit(data)
+
+
 class Handler:
     def __init__(self, *, workspace: str, max_iterations: int = 0, worker_session_id: str = "", engine=None,
                  history_root: str = "", credential_configured: bool = True):
@@ -98,22 +131,30 @@ class Handler:
         # opts out — on the shared App and workers alike; a one-shot worker caller keeps
         # the legacy stdout echo for STDOUT-subscribing clients.
         stream = None
-        if req.get("stream", True):
-            if partial is not None and self.worker_session_id:
-                def stream(chunk, _push=partial):  # noqa: E731
-                    if not _push(chunk):
-                        sys.stdout.write(chunk)
-                        sys.stdout.flush()
-            elif partial is not None:
-                stream = partial
-            elif self.worker_session_id:
-                stream = lambda c: (sys.stdout.write(c), sys.stdout.flush())
+        sink = None
+        if req.get("stream", True) and (partial is not None or self.worker_session_id):
+            def emit(chunk):
+                if partial is not None:
+                    if not self.worker_session_id:
+                        partial(chunk)
+                        return
+                    if partial(chunk):
+                        return
+                if self.worker_session_id:
+                    sys.stdout.write(chunk)
+                    sys.stdout.flush()
+
+            sink = _StreamCoalescer(emit)
+            stream = sink
         try:
             res = self._engine(user_input, cwd=cwd, continue_conversation=resume,
                                max_iterations=self._effective_max_iterations(req), stream=stream)
         except Exception as e:
             session.discard_empty_workdir(cwd)  # don't strand the dir a failed first turn just created
             return _err(str(e), "agent_error" if self.credential_configured else "no_credential")
+        finally:
+            if sink is not None:
+                sink.flush()
         session.mark_started(cwd)  # only after a successful turn, so a failed first turn won't poison resume
         return _ok({"answer": res.answer, "iterations": res.iterations, "turn_tokens": res.turn_tokens})
 

@@ -52,6 +52,11 @@ length) keeps a cursor consumer on raw offsets.
 The server never sends a `closed` reason; it is the Python SDK's marker for a
 peer connection that closed without delivering a terminal `end` event.
 
+Output pacing: the server collects frames in a 50 ms window and sends them in
+one write (or earlier when 64 KiB is queued). The terminal `end` frame and the
+keep-alive `: ping` comment flush immediately. This limits the write rate per
+stream and does not change frame order or frame contents.
+
 ## Output stream
 
 ```
@@ -95,9 +100,10 @@ may push any number of `partial` events while it works; its final reply
 arrives as `final` and the stream ends with `end{final}`. A one-shot
 `run_task` caller receives no partials; a streaming caller that never gets
 a worker reply ends with `end{timeout}` or `end{error}`. Partial
-granularity is the worker's choice — App Mesh's llm-agent, for instance,
-flushes one `partial` per assistant message, not per model token. Its request
-and reply envelope are documented in the
+granularity is the worker's choice, but each `send_task_partial` call is one
+worker HTTP request. Batch token deltas at the source — for example, flush
+every 50 ms or 4 KiB — instead of one partial per token; App Mesh's llm-agent
+does this. The request and reply envelope are documented in the
 [llm-agent README](https://github.com/laoshanxi/app-mesh/blob/main/src/apps/llm-agent/README.md#wire-protocol-run_task-payload).
 
 Permission: `app-run-task` plus write access to the application. Framed
@@ -118,7 +124,7 @@ final task reply:
 from appmesh import AppMeshWorker
 
 worker = AppMeshWorker()          # inside a managed App
-worker.send_task_partial("token ")   # -> SSE "partial" event
+worker.send_task_partial("token ")   # -> SSE "partial" event (batch deltas; see above)
 worker.send_task_result(...)         # -> SSE "final" event
 ```
 
