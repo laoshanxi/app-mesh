@@ -11,6 +11,16 @@ use crate::output::{format, table};
 use crate::util::{confirm, parse};
 
 pub async fn add(cli: &Cli, args: &AddArgs) -> Result<i32> {
+    if args.stdin.is_some() {
+        let conflicts = stdin_conflicts(args);
+        if !conflicts.is_empty() {
+            bail!(
+                "The option(s) {} cannot be used with -D/--stdin; put these fields in the YAML document instead.",
+                conflicts.join(", ")
+            );
+        }
+    }
+
     let client = build_client_with_auth(cli).await?;
 
     let (app, raw_app) = if let Some(ref stdin_src) = args.stdin {
@@ -64,6 +74,97 @@ pub async fn add(cli: &Cli, args: &AddArgs) -> Result<i32> {
     let json = serde_json::to_value(&result)?;
     format::print_yaml(&json)?;
     Ok(0)
+}
+
+/// Flags that a -D/--stdin document would silently swallow. -e/-z/--depends-on
+/// and -f/--force are allowed: they overlay onto the document (see overlay_env_args).
+fn stdin_conflicts(args: &AddArgs) -> Vec<&'static str> {
+    let mut conflicts = Vec::new();
+    if args.app.is_some() {
+        conflicts.push("-a/--app");
+    }
+    if args.cmd.is_some() {
+        conflicts.push("-c/--cmd");
+    }
+    if args.description.is_some() {
+        conflicts.push("-d/--description");
+    }
+    if args.working_dir.is_some() {
+        conflicts.push("-w/--working-dir");
+    }
+    if args.enabled.is_some() {
+        conflicts.push("-s/--enabled");
+    }
+    if args.shell {
+        conflicts.push("-u/--shell");
+    }
+    if args.session_login {
+        conflicts.push("-G/--session-login");
+    }
+    if args.health_check.is_some() {
+        conflicts.push("-K/--health-check");
+    }
+    if args.docker_image.is_some() {
+        conflicts.push("-I/--docker-image");
+    }
+    if !args.docker_port.is_empty() {
+        conflicts.push("--docker-port");
+    }
+    if !args.docker_volume.is_empty() {
+        conflicts.push("--docker-volume");
+    }
+    if args.docker_network.is_some() {
+        conflicts.push("--docker-network");
+    }
+    if args.pid.is_some() {
+        conflicts.push("-P/--pid");
+    }
+    if args.begin_time.is_some() {
+        conflicts.push("-b/--begin-time");
+    }
+    if args.end_time.is_some() {
+        conflicts.push("-x/--end-time");
+    }
+    if args.daily_begin.is_some() {
+        conflicts.push("-S/--daily-begin");
+    }
+    if args.daily_end.is_some() {
+        conflicts.push("-E/--daily-end");
+    }
+    if args.interval.is_some() {
+        conflicts.push("-i/--interval");
+    }
+    if args.cron_schedule.is_some() {
+        conflicts.push("-Y/--cron-schedule");
+    }
+    if args.memory_limit.is_some() {
+        conflicts.push("-M/--memory-limit");
+    }
+    if args.virtual_memory.is_some() {
+        conflicts.push("-V/--virtual-memory");
+    }
+    if args.cpu_shares.is_some() {
+        conflicts.push("-C/--cpu-shares");
+    }
+    if args.stdout_backup_count.is_some() {
+        conflicts.push("-N/--stdout-backup-count");
+    }
+    if args.permission.is_some() {
+        conflicts.push("-p/--permission");
+    }
+    if args.metadata.is_some() {
+        conflicts.push("-m/--metadata");
+    }
+    if args.stop_grace_period.is_some() {
+        conflicts.push("-R/--stop-grace-period");
+    }
+    if args.exit.is_some() {
+        conflicts.push("-Q/--exit");
+    }
+    if !args.exit_code_actions.is_empty() {
+        conflicts.push("-T/--exit-code-actions");
+    }
+    conflicts
 }
 
 /// Parse a `--stdin` document (`std`, `<file>` or `@<file>`) into the typed
@@ -594,6 +695,25 @@ mod tests {
         assert_eq!(app.name.as_deref(), Some("old"));
         assert!(app.owner_principal_id.is_none(), "typed model must not invent an owner");
         assert_eq!(raw["owner"], "admin", "raw document is what gets forwarded");
+    }
+
+    #[test]
+    fn stdin_rejects_conflicting_flags() {
+        use clap::Parser;
+        let args = AddArgs::try_parse_from(["add", "-D", "app.yaml", "-a", "name", "-c", "echo hi"]).unwrap();
+        let conflicts = stdin_conflicts(&args);
+        assert!(conflicts.contains(&"-a/--app"));
+        assert!(conflicts.contains(&"-c/--cmd"));
+    }
+
+    #[test]
+    fn stdin_allows_overlay_and_force_flags() {
+        use clap::Parser;
+        let args = AddArgs::try_parse_from([
+            "add", "-D", "app.yaml", "-f", "-e", "K=V", "-z", "S=V", "--depends-on", "db",
+        ])
+        .unwrap();
+        assert!(stdin_conflicts(&args).is_empty());
     }
 
     #[test]

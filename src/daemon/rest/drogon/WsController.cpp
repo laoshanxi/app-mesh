@@ -71,8 +71,19 @@ namespace dgn
 			req->attributes()->insert("principalId", principal.id());
 			fccb();
 		}
+		catch (const std::exception &e)
+		{
+			LOG_WAR << "WsAuthFilter: rejected WebSocket upgrade from <" << req->peerAddr().toIp() << ">: " << e.what();
+			auto resp = drogon::HttpResponse::newHttpResponse();
+			resp->setStatusCode(drogon::k401Unauthorized);
+			resp->addHeader(web::http::header_names::www_authenticate, HTTP_HEADER_VALUE_BEARER_CHALLENGE);
+			resp->setBody("Authentication required");
+			resp->setCloseConnection(true);
+			fcb(resp);
+		}
 		catch (...)
 		{
+			LOG_WAR << "WsAuthFilter: rejected WebSocket upgrade from <" << req->peerAddr().toIp() << ">";
 			auto resp = drogon::HttpResponse::newHttpResponse();
 			resp->setStatusCode(drogon::k401Unauthorized);
 			resp->addHeader(web::http::header_names::www_authenticate, HTTP_HEADER_VALUE_BEARER_CHALLENGE);

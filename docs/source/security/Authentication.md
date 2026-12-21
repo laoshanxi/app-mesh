@@ -598,3 +598,11 @@ processes must re-authenticate after the access token expires.
 | 6068 | administration UI | `dexuser` System App web UI, loopback only |
 
 Clients reach the issuer through the agent on 6060, which proxies the issuer path.
+
+One caveat of that proxy: `GET /auth/` — the root of the issuer path — answers
+a bare `404 page not found`. The bundled authentication service has no handler
+on its root, so opening `https://<host>/auth` in a browser (which
+301-redirects to `/auth/`) lands on that 404. This is expected and does not
+affect sign-in: the OIDC flow uses the real endpoints under the issuer path
+(`/auth/auth?...`, `/auth/token`, `/auth/.well-known/openid-configuration`,
+…), never the root.

@@ -69,9 +69,22 @@ Applications use `owner_principal_id`; REST input cannot create
 `system: true` applications or choose an arbitrary process user.
 
 `PUT /appmesh/apps/{name}` takes the application name from the request body.
-The name in the URI must match it; a mismatch or a missing body name is
-rejected with 400. Time fields such as `start_time` and `end_time` are
+The body `name` is required and must equal the `{name}` in the URI: a missing
+body name is rejected with 400 ("application name is required in the request
+body"), a mismatch with 400 ("application name in the URL and the request
+body must match"). Time fields such as `start_time` and `end_time` are
 epoch seconds; other formats are rejected.
+
+`GET /appmesh/apps/{name}/output` recognizes a fixed set of query parameters:
+`stdout_position` (byte offset the page starts at; pass the previous reply's
+`X-Output-Position` to continue a truncated page), `stdout_index` (history
+slot of a past run, `0` targets the current output; a negative or non-integer
+value is rejected with 400), `stdout_maxsize` (page size cap, up to 5 MiB),
+and `process_uuid` (read the output of that run instead of the current
+process), plus the `html` / `json` body-format flags and `timeout` (hold the
+request open until the run completes). Any other query parameter is silently
+ignored — except the common typo `position`, which is rejected with 400; use
+`stdout_position`.
 
 ### Docker applications
 
@@ -161,6 +174,10 @@ retention, and client-disconnect cleanup — are specified in
 | DELETE | `/appmesh/labels/{label}` | Delete a host label |
 | GET | `/appmesh/config` | Get runtime configuration |
 | PUT | `/appmesh/config` | Update runtime configuration |
+
+`PUT /appmesh/labels/{label}` takes the label value from the `value` query
+parameter only: a JSON body is ignored, and a request without `?value=` is
+rejected with 400 ("query value required").
 
 ### File transfer notes
 

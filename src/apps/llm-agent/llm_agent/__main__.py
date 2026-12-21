@@ -163,6 +163,17 @@ def _partial_forwarder(ctx):
     return forward
 
 
+_ORPHANED_RESULT_MESSAGE = "no message request from client waiting for response"
+
+
+def _is_orphaned_result_error(exc: Exception) -> bool:
+    """Daemon 417 on send_task_result: the invoking client's wait already timed out, so
+    the finished turn's result has no receiver. Routine under client timeouts — not a
+    handler failure, and nothing to re-answer."""
+    text = str(exc)
+    return "status 417" in text or _ORPHANED_RESULT_MESSAGE in text
+
+
 def _serve(handler: Handler, server):
     """fetch_task → dispatch → send_task_result loop (serial). The request is bracketed
     in-flight so a worker reaper never exits mid-request."""
@@ -189,7 +200,13 @@ def _serve(handler: Handler, server):
         handler.begin_request()
         try:
             resp = handler.dispatch(payload, partial=partial)
-            ctx.send_task_result(json.dumps(resp))
+            try:
+                ctx.send_task_result(json.dumps(resp))
+            except Exception as e:
+                if _is_orphaned_result_error(e):
+                    log.warning("turn result has no receiver — caller timed out and left (%s); continuing", e)
+                else:
+                    raise
         except Exception as e:
             log.error("unhandled error in request cycle: %s", e, exc_info=True)
             # Always answer: an unhandled exception must not leave the caller

@@ -598,6 +598,23 @@ fn test_add_stdin_nonexistent_file() {
 }
 
 #[test]
+fn test_add_stdin_conflicting_flags_rejected() {
+    // -a/-c would be silently dropped in favor of the document; fail loudly instead.
+    let dir = tempfile::tempdir().unwrap();
+    let yaml_path = dir.path().join("app.yaml");
+    std::fs::write(&yaml_path, "name: testapp\ncommand: echo hello\n").unwrap();
+
+    let out = appm()
+        .args(["add", "--stdin", yaml_path.to_str().unwrap(), "-a", "other", "-c", "echo bye"])
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("cannot be used with -D/--stdin"), "got: {}", err);
+    assert!(err.contains("-a/--app") && err.contains("-c/--cmd"), "got: {}", err);
+}
+
+#[test]
 fn test_add_stdin_valid_yaml_file() {
     let dir = tempfile::tempdir().unwrap();
     let yaml_path = dir.path().join("app.yaml");

@@ -150,6 +150,12 @@ protected:
 	void apiNamespaceAppView(const std::shared_ptr<HttpRequest> &message);
 	void apiNamespaceAppAdd(const std::shared_ptr<HttpRequest> &message);
 	void apiNamespaceAppDelete(const std::shared_ptr<HttpRequest> &message);
+	void apiNamespaceAppsAdd(const std::shared_ptr<HttpRequest> &message);
+	void apiNamespaceAppRun(const std::shared_ptr<HttpRequest> &message);
+	void apiNamespaceAppOutputView(const std::shared_ptr<HttpRequest> &message);
+	void apiNamespaceAppEnable(const std::shared_ptr<HttpRequest> &message);
+	void apiNamespaceAppDisable(const std::shared_ptr<HttpRequest> &message);
+	void apiNamespaceAppTask(const std::shared_ptr<HttpRequest> &message);
 	void apiNamespaceRolesView(const std::shared_ptr<HttpRequest> &message);
 	void apiNamespaceRoleView(const std::shared_ptr<HttpRequest> &message);
 	void apiNamespaceRolePut(const std::shared_ptr<HttpRequest> &message);

@@ -181,6 +181,17 @@ namespace
 		return makeRule(resources, std::vector<std::string>(actions.begin(), actions.end()));
 	}
 
+	Json::Value makeRule(std::initializer_list<const char *> resources, std::initializer_list<const char *> actions,
+						 std::initializer_list<const char *> resourceNames)
+	{
+		auto rule = makeRule(resources, actions);
+		Json::Value nameArray(Json::arrayValue);
+		for (const auto name : resourceNames)
+			nameArray.append(name);
+		rule["resourceNames"] = std::move(nameArray);
+		return rule;
+	}
+
 	Json::Value makeRoleDef(std::vector<Json::Value> rules)
 	{
 		Json::Value def;
@@ -204,6 +215,12 @@ namespace
 			result["app-editor"] = makeRoleDef({allApps()});
 			result["app-operator"] = makeRoleDef({makeRule({"apps"}, {"view", "output", "subscribe", "run", "task", "control"})});
 			result["app-viewer"] = makeRoleDef({makeRule({"apps"}, {"view", "output", "subscribe"})});
+			// Run and task the packaged task applications only. The legacy others-read
+			// share bit no longer implies "run" (an execution, not a read), so this is
+			// the explicit, revocable grant that keeps py-exec/py-task convenient:
+			//   appm auth grant --role task-runner --principal <principal>
+			result["task-runner"] = makeRoleDef(
+				{makeRule({"apps"}, {"view", "output", "subscribe", "run", "task"}, {"py-exec", "py-task"})});
 			return result;
 		}();
 		return roles;

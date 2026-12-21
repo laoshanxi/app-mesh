@@ -5,11 +5,65 @@ env only, not the base App's command; the session id must therefore be passable 
 LLMAGENT_SESSION_ID, with --session-id taking precedence and shared mode unaffected.
 """
 import os
+import sys
 import tempfile
+import types
 import unittest
 from unittest import mock
 
 from llm_agent import __main__ as entry
+
+
+def _fake_appmesh(ctx):
+    """Minimal stand-in for the lazily imported appmesh worker SDK."""
+    fake = types.ModuleType("appmesh")
+    fake.AppMeshProcessSupersededError = type("AppMeshProcessSupersededError", (Exception,), {})
+    fake.AppMeshWorkerRejectedError = type("AppMeshWorkerRejectedError", (Exception,), {})
+    fake.AppMeshWorkerTCP = lambda tcp_address: ctx
+    return fake
+
+
+def _run_serve_once(ctx):
+    """One fetch→dispatch→send cycle; the worker exits after it (exit_requested)."""
+    handler = mock.Mock()
+    handler.dispatch.return_value = {"status": "ok"}
+    handler.exit_requested = True
+    with mock.patch.dict(sys.modules, {"appmesh": _fake_appmesh(ctx)}):
+        entry._serve(handler, ("127.0.0.1", 6062))
+    return handler
+
+
+class ServeOrphanedResultTest(unittest.TestCase):
+    def test_timed_out_caller_result_warns_and_continues(self):
+        """send_task_result hitting daemon 417 (caller timed out) is a single warning,
+        not an error cycle, and must not trigger the internal_error re-answer."""
+        ctx = mock.Mock()
+        ctx.send_task_result.side_effect = Exception(
+            'send_task_result failed with status 417: {"message":"no message request '
+            'from client waiting for response"}')
+        with self.assertLogs("llm_agent", level="WARNING") as logs:
+            _run_serve_once(ctx)
+        self.assertEqual(ctx.send_task_result.call_count, 1)  # no internal_error re-send
+        self.assertIn("no receiver", logs.output[0])
+
+    def test_other_send_failure_keeps_error_path(self):
+        """A different send_task_result failure still logs the request-cycle error and
+        answers with internal_error."""
+        ctx = mock.Mock()
+        ctx.send_task_result.side_effect = [Exception("send_task_result failed with status 500: boom"),
+                                            None]
+        with self.assertLogs("llm_agent", level="WARNING") as logs:
+            _run_serve_once(ctx)
+        self.assertEqual(ctx.send_task_result.call_count, 2)
+        self.assertIn("unhandled error in request cycle", logs.output[0])
+
+    def test_orphaned_result_matcher(self):
+        self.assertTrue(entry._is_orphaned_result_error(Exception(
+            "send_task_result failed with status 417: {}")))
+        self.assertTrue(entry._is_orphaned_result_error(Exception(
+            "no message request from client waiting for response")))
+        self.assertFalse(entry._is_orphaned_result_error(Exception(
+            "send_task_result failed with status 500: boom")))
 
 
 class SessionIdTest(unittest.TestCase):

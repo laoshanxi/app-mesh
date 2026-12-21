@@ -34,7 +34,11 @@ bool AuthorizationEngine::isReadAction(const std::string &action)
 
 bool AuthorizationEngine::isLegacyReadAction(const std::string &action)
 {
-	return isReadAction(action) || action == "run";
+	// "run" is an execution, not a read: the pre-ACL others-read share bit must
+	// never by itself allow running an application (packaged task apps such as
+	// py-exec/py-task would otherwise be an authenticated RCE). Grant runs
+	// explicitly, e.g. via the built-in "task-runner" role.
+	return isReadAction(action);
 }
 
 AuthorizationEngine &AuthorizationEngine::instance()

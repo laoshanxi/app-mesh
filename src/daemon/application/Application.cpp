@@ -360,8 +360,9 @@ void Application::FromJson(const std::shared_ptr<Application> &app, const Json::
 	}
 	// Share bits <other><group>: absent defaults to owner-only (11); 0 (everyone
 	// full access) must be requested explicitly, else the tens digit is 1-3.
+	app->m_ownerPermissionExplicit = HAS_JSON_FIELD(jsonObj, JSON_KEY_APP_permission);
 	app->m_ownerPermission =
-		HAS_JSON_FIELD(jsonObj, JSON_KEY_APP_permission) ? GET_JSON_INT_VALUE(jsonObj, JSON_KEY_APP_permission) : 11;
+		app->m_ownerPermissionExplicit ? GET_JSON_INT_VALUE(jsonObj, JSON_KEY_APP_permission) : 11;
 	if (app->m_ownerPermission < 0 || app->m_ownerPermission > 39 ||
 		(app->m_ownerPermission != 0 && app->m_ownerPermission / 10 < 1))
 	{
@@ -822,7 +823,7 @@ Json::Value Application::AsJson(bool returnRuntimeInfo, void *ptree)
 	if (auto phaseName = phaseNames.find(m_startupPhase);
 		phaseName != phaseNames.end() && m_startupPhase != DEFAULT_STARTUP_PHASE)
 		result[JSON_KEY_APP_startup_phase] = phaseName->second;
-	if (m_ownerPermission)
+	if (m_ownerPermissionExplicit || m_ownerPermission != 0)
 	{
 		result[JSON_KEY_APP_permission] = (m_ownerPermission);
 	}

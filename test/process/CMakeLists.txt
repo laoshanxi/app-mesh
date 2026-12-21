@@ -22,7 +22,6 @@ add_catch_test(${PROJECT_NAME})
 target_link_libraries(${PROJECT_NAME}
   PRIVATE
     Threads::Threads
-    rest
     application
     security
     process

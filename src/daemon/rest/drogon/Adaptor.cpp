@@ -772,8 +772,11 @@ std::shared_ptr<WSS::ReplyContext> DrogonAdaptor::createHttpReplyContext(drogon:
 			// framework queues the write back to the owning IO loop. If the
 			// client already disconnected the response is discarded.
 			auto resp = drogon::HttpResponse::newHttpResponse();
-			int code = 200;
-			std::from_chars(status.data(), status.data() + status.size(), code);
+			int code = 0;
+			const auto parsed = std::from_chars(status.data(), status.data() + status.size(), code);
+			if (parsed.ec != std::errc() || code < 100)
+				// A reply status must never silently default to 200 with an error body.
+				code = drogon::k500InternalServerError;
 			resp->setStatusCode(static_cast<drogon::HttpStatusCode>(code));
 			for (const auto &[k, v] : headers)
 				resp->addHeader(k, v);
@@ -1559,8 +1562,10 @@ void DrogonAdaptor::handleTaskStream(const drogon::HttpRequestPtr &req, drogon::
 		[sink](std::string &&data, const std::string &status, const WSS::ReplyContext::Headers &, const std::string &,
 			   bool /*isLast*/, bool /*isBinary*/)
 		{
-			int code = 200;
-			std::from_chars(status.data(), status.data() + status.size(), code);
+			int code = 0;
+			const auto parsed = std::from_chars(status.data(), status.data() + status.size(), code);
+			if (parsed.ec != std::errc() || code < 100)
+				code = drogon::k500InternalServerError;
 			if (code == 200)
 			{
 				Json::Value result;

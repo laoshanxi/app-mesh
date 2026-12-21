@@ -43,7 +43,7 @@ A workflow definition is an application. The `apps` actions cover it.
 
 `apps` is the only resource type in this release. The engine denies a rule that names an unknown resource type; a future resource type uses the same engine and validation rules. Secret management is out of scope: the legacy `secret_env` mechanism is unchanged and there is no `secrets` resource type. Workflow controller lookups and wildcard subscriptions across all namespaces keep the previous compatibility behavior for the `default` namespace and for administrators in this release; full namespace-scoped workflow control is a later change.
 
-The legacy `permission` share bits are deprecated. They apply only to applications in the `default` namespace. The legacy group bits were never enforced. `other=1` grants no action. `other=2` grants `view`, `output`, `subscribe`, and `run`. `other=3` grants all `apps` actions. `permission=0` grants all `apps` actions to all authenticated principals. App Mesh ignores share bits for applications in other namespaces. Use a binding instead.
+The legacy `permission` share bits are deprecated. They apply only to applications in the `default` namespace. The legacy group bits were never enforced. `other=1` grants no action. `other=2` grants `view`, `output`, and `subscribe` — `run` is an execution, not a read, and is never implied by a read share bit; grant it explicitly (for the packaged task applications `py-exec`/`py-task`, use the built-in `task-runner` role: `appm auth grant --role task-runner --principal <principal>`). `other=3` grants all `apps` actions. `permission=0` grants all `apps` actions to all authenticated principals. App Mesh ignores share bits for applications in other namespaces. Use a binding instead.
 
 ## Built-in roles
 
@@ -53,6 +53,7 @@ The legacy `permission` share bits are deprecated. They apply only to applicatio
 | `app-editor` | All `apps` actions. |
 | `app-operator` | `apps`: `view`, `output`, `subscribe`, `run`, `task`, `control`. |
 | `app-viewer` | `apps`: `view`, `output`, `subscribe`. |
+| `task-runner` | `apps`: `view`, `output`, `subscribe`, `run`, `task`, restricted to the packaged task applications `py-exec` and `py-task`. The explicit, revocable replacement for the removed legacy "read share implies run" behavior: `appm auth grant --role task-runner --principal <principal>`. |
 
 The built-in roles cannot be deleted. A binding can use a built-in role. An administrator can create a custom role with a set of `resources` and `actions`. The daemon validates the values against the actions table.
 

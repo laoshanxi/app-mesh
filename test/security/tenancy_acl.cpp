@@ -781,13 +781,14 @@ TEST_CASE("AuthorizationEngine legacy compatibility is limited to the default na
 
 	SECTION("legacy share digits map read/write/all")
 	{
-		for (const auto &action : {"view", "output", "subscribe", "run"})
+		for (const auto &action : {"view", "output", "subscribe"})
 		{
 			const auto decision = engine.decide(appsRequest("p1", action, "default", "app", "other", 20, ctx));
 			REQUIRE(decision.allow);
 			REQUIRE(decision.reason == "legacy_share");
 		}
-		for (const auto &action : {"task", "control", "edit", "delete"})
+		// "run" is an execution, not a read: the others-read bit never implies it.
+		for (const auto &action : {"run", "task", "control", "edit", "delete"})
 			REQUIRE_FALSE(engine.decide(appsRequest("p1", action, "default", "app", "other", 20, ctx)).allow);
 
 		for (const auto &action : {"view", "output", "subscribe", "run", "task", "control", "edit", "delete"})

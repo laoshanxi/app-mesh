@@ -51,7 +51,8 @@ name: llm-agent-worker-template
 description: llm-agent session worker template
 command: python3 -m llm_agent --session-worker --server 127.0.0.1:6062
 working_dir: /opt/appmesh/lib/llm-agent
-permission: 22                # shared read: users can copy and run it, not edit it
+permission: 22                # shared read: users can view/copy it, not edit or run it
+                              # (run is an execution and is granted explicitly below)
 behavior:
   exit: remove                # worker exit removes the App
 enabled: false                # template only; each session is a run instance
@@ -71,8 +72,17 @@ never returned by the API:
 appm add -D @llm-agent-worker-template.yaml -z ANTHROPIC_AUTH_TOKEN=<key> --force
 ```
 
-Give chat users the `app-run-async`, `app-run-task`, and `app-view` permissions. They do
-not need `app-reg`.
+`run` is an execution, not a read: the shared-read bit no longer lets users run the
+template. Grant it explicitly with a role scoped to the template, then bind the chat
+users (or their group). Running an existing template by name needs no `app-reg` or
+`app-run-async` route permission — the run instance belongs to the caller:
+
+```shell
+curl -sk -X PUT https://<host>:6060/appmesh/namespaces/default/roles/llm-chat-runner \
+  -H "Authorization: Bearer <admin-token>" -H "Content-Type: application/json" \
+  -d '{"rules":[{"resources":["apps"],"actions":["view","output","subscribe","run","task"],"resourceNames":["llm-agent-worker-template"]}]}'
+appm auth grant --role llm-chat-runner --group chat-users
+```
 
 For provider setup (Anthropic API, Bedrock, Vertex, or an Anthropic-compatible gateway), see
 the [llm-agent README](https://github.com/laoshanxi/app-mesh/blob/main/src/apps/llm-agent/README.md).

@@ -93,6 +93,14 @@ constexpr auto REST_PATH_NAMESPACES = "/appmesh/namespaces";
 constexpr auto REST_PATH_NAMESPACE = R"(/appmesh/namespaces/([^/\*]+))";
 constexpr auto REST_PATH_NAMESPACE_APPS = R"(/appmesh/namespaces/([^/\*]+)/apps)";
 constexpr auto REST_PATH_NAMESPACE_APP = R"(/appmesh/namespaces/([^/\*]+)/apps/([^/\*]+))";
+// Sub-resources reuse the legacy handlers: the wrapper rewrites the request to
+// the legacy path and injects the X-AppMesh-Namespace header. "run" is a
+// collection-level POST whose name lives in the body, mirroring /appmesh/apps/run.
+constexpr auto REST_PATH_NAMESPACE_APP_RUN = R"(/appmesh/namespaces/([^/\*]+)/apps/run)";
+constexpr auto REST_PATH_NAMESPACE_APP_OUTPUT = R"(/appmesh/namespaces/([^/\*]+)/apps/([^/\*]+)/output)";
+constexpr auto REST_PATH_NAMESPACE_APP_ENABLE = R"(/appmesh/namespaces/([^/\*]+)/apps/([^/\*]+)/enable)";
+constexpr auto REST_PATH_NAMESPACE_APP_DISABLE = R"(/appmesh/namespaces/([^/\*]+)/apps/([^/\*]+)/disable)";
+constexpr auto REST_PATH_NAMESPACE_APP_TASK = R"(/appmesh/namespaces/([^/\*]+)/apps/([^/\*]+)/task)";
 constexpr auto REST_PATH_NAMESPACE_ROLES = R"(/appmesh/namespaces/([^/\*]+)/roles)";
 constexpr auto REST_PATH_NAMESPACE_ROLE = R"(/appmesh/namespaces/([^/\*]+)/roles/([^/\*]+))";
 constexpr auto REST_PATH_NAMESPACE_BINDINGS = R"(/appmesh/namespaces/([^/\*]+)/bindings)";

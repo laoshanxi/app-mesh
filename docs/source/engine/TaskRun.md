@@ -68,6 +68,11 @@ client = AppMeshClient(bearer_token=token)
 print(client.run_task(app_name="py-task", payload="print(sum(range(100)))"))   # 4950
 ```
 
+Running or tasking the packaged `py-exec`/`py-task` applications requires an explicit
+grant: the built-in `task-runner` role covers exactly these two applications
+(`appm auth grant --role task-runner --principal <principal>`; see
+[Multi-tenancy](../security/MultiTenancy.md)). Administrators are unaffected.
+
 ### 2.3 Rules
 
 - Requests queue FIFO per application; the queue holds at most 512 pending requests and answers `503` when full.

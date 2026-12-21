@@ -92,16 +92,20 @@ namespace
 	/// unavailable authentication backend, 401 + challenge for a bad bearer).
 	std::optional<std::string> authenticateBearerOrReply(const std::shared_ptr<HttpRequest> &request)
 	{
+		const static char fname[] = "authenticateBearerOrReply() ";
 		try
 		{
 			return Security::authenticateBearerAuthorization(request->m_headers.get(HTTP_HEADER_JWT_Authorization)).id();
 		}
 		catch (const AuthenticationUnavailableException &e)
 		{
+			LOG_WAR << fname << "authentication backend unavailable for request <" << request->m_uuid << ">: " << e.what();
 			request->reply(web::http::status_codes::ServiceUnavailable, Utility::text2json(e.what()));
 		}
 		catch (const std::exception &e)
 		{
+			LOG_WAR << fname << "bearer rejected for request <" << request->m_uuid << "> path <"
+					<< request->m_relative_uri << ">: " << e.what();
 			request->reply(web::http::status_codes::Unauthorized, Utility::text2json(e.what()),
 						   {{"WWW-Authenticate", HTTP_HEADER_VALUE_BEARER_CHALLENGE ", error=\"invalid_token\""}});
 		}
@@ -247,7 +251,30 @@ void Worker::svc()
 		auto request =
 			HttpRequest::deserialize(requestContext->m_data, requestContext->m_wsReplyContext);
 
-		if (!request || !process(request))
+		bool processed = false;
+		if (request)
+		{
+			try
+			{
+				processed = process(request);
+			}
+			catch (const std::exception &e)
+			{
+				// Backstop: a request must never escape into the worker loop
+				// unanswered (or terminate the thread).
+				LOG_ERR << fname << "Unhandled exception processing request <" << request->m_uuid << ">: " << e.what();
+				request->reply(web::http::status_codes::InternalError, Utility::text2json("Internal server error"));
+				processed = true;
+			}
+			catch (...)
+			{
+				LOG_ERR << fname << "Unknown exception processing request <" << request->m_uuid << ">";
+				request->reply(web::http::status_codes::InternalError, Utility::text2json("Internal server error"));
+				processed = true;
+			}
+		}
+
+		if (!request || !processed)
 		{
 			LOG_WAR << fname << "Failed to parse or process request";
 

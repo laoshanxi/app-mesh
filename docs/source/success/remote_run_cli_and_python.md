@@ -46,7 +46,9 @@ PING www.a.shifen.com (14.215.177.39) 56(84) bytes of data.
 
 ## Run Python script
 
-Use metadata to input python script which would be executed on remote side:
+Use metadata to input python script which would be executed on remote side
+(requires the built-in `task-runner` role or administrator privileges,
+see [Multi-tenancy](../security/MultiTenancy.md)):
 
 ```shell
 # appm run -a py-exec -m "print(99); print(2+9)" -t -1

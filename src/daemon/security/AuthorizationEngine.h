@@ -55,8 +55,8 @@ public:
 	/// Canonical action list of a resource type in policy order; an unknown
 	/// resource type yields an empty list.
 	static const std::vector<std::string> &actionsForResource(const std::string &resourceType);
-	/// Read actions ("view"/"output"/"subscribe"); the legacy set additionally
-	/// counts "run" for the pre-ACL share-bit rules and the REST read gate.
+	/// Read actions ("view"/"output"/"subscribe"); the legacy set is identical
+	/// ("run" is never a read: execution requires an explicit grant).
 	static bool isReadAction(const std::string &action);
 	static bool isLegacyReadAction(const std::string &action);
 	/// Resolve a principal through the supplied lookups. Fails closed when the

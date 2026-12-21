@@ -401,14 +401,7 @@ namespace
 		}
 	}
 
-	bool subjectMatchesCaller(const Json::Value &binding, const std::string &principalId,
-							  const std::set<std::string> &groups)
-	{
-		// Shared subject matching lives in TenancyStore::subjectMatches.
-		return binding.isMember("subjects") &&
-			   TenancyStore::subjectMatches(binding["subjects"], principalId, groups);
-	}
-
+	
 	bool hasNamespaceAdminBinding(const std::string &principalId, const std::string &namespaceName)
 	{
 		return TenancyStore::instance().hasNamespaceAdminBinding(principalId, namespaceName);
@@ -420,6 +413,21 @@ namespace
 		// in the segment (e.g. "a..b"), not just the exact "." / ".." segments.
 		if (value.find("..") != std::string::npos || hasUnsafeRouteChars(value))
 			throw std::invalid_argument(std::string("invalid ") + label);
+	}
+
+	// Rewrite a namespace app sub-resource request to its legacy path and pin the
+	// namespace, so the legacy handler runs unchanged.
+	void delegateNamespaceAppRequest(const std::shared_ptr<HttpRequest> &message, const char *namespaceRoute,
+									 const std::string &legacySuffix)
+	{
+		const auto groups = matchRouteGroups(message->m_relative_uri, namespaceRoute, "Invalid request path");
+		const auto namespaceName = groups.at(0);
+		const auto appName = groups.at(1);
+		requireSafeRouteSegment(namespaceName, "namespace name");
+		requireSafeRouteSegment(appName, "application name");
+		message->m_relative_uri = std::string("/appmesh/apps/") + Utility::encodeURIComponent(appName) + legacySuffix;
+		message->m_headers[HTTP_HEADER_KEY_X_AppMesh_Namespace] = namespaceName;
+		message->m_query[HTTP_QUERY_KEY_namespace] = namespaceName;
 	}
 
 	bool validResourceNamePattern(const std::string &name)
@@ -817,6 +825,24 @@ RestHandler::RestHandler() : m_metrics(std::make_shared<PrometheusRest>())
 				   std::bind(&RestHandler::apiNamespaceAppAdd, this, std::placeholders::_1));
 	bindRestMethod(web::http::methods::DEL, REST_PATH_NAMESPACE_APP,
 				   std::bind(&RestHandler::apiNamespaceAppDelete, this, std::placeholders::_1));
+	bindRestMethod(web::http::methods::POST, REST_PATH_NAMESPACE_APPS,
+				   std::bind(&RestHandler::apiNamespaceAppsAdd, this, std::placeholders::_1));
+	bindRestMethod(web::http::methods::POST, REST_PATH_NAMESPACE_APP_RUN,
+				   std::bind(&RestHandler::apiNamespaceAppRun, this, std::placeholders::_1));
+	bindRestMethod(web::http::methods::GET, REST_PATH_NAMESPACE_APP_OUTPUT,
+				   std::bind(&RestHandler::apiNamespaceAppOutputView, this, std::placeholders::_1));
+	bindRestMethod(web::http::methods::POST, REST_PATH_NAMESPACE_APP_ENABLE,
+				   std::bind(&RestHandler::apiNamespaceAppEnable, this, std::placeholders::_1));
+	bindRestMethod(web::http::methods::POST, REST_PATH_NAMESPACE_APP_DISABLE,
+				   std::bind(&RestHandler::apiNamespaceAppDisable, this, std::placeholders::_1));
+	bindRestMethod(web::http::methods::POST, REST_PATH_NAMESPACE_APP_TASK,
+				   std::bind(&RestHandler::apiNamespaceAppTask, this, std::placeholders::_1));
+	bindRestMethod(web::http::methods::DEL, REST_PATH_NAMESPACE_APP_TASK,
+				   std::bind(&RestHandler::apiNamespaceAppTask, this, std::placeholders::_1));
+	bindRestMethod(web::http::methods::GET, REST_PATH_NAMESPACE_APP_TASK,
+				   std::bind(&RestHandler::apiNamespaceAppTask, this, std::placeholders::_1));
+	bindRestMethod(web::http::methods::PUT, REST_PATH_NAMESPACE_APP_TASK,
+				   std::bind(&RestHandler::apiNamespaceAppTask, this, std::placeholders::_1));
 	bindRestMethod(web::http::methods::GET, REST_PATH_NAMESPACE_ROLES,
 				   std::bind(&RestHandler::apiNamespaceRolesView, this, std::placeholders::_1));
 	bindRestMethod(web::http::methods::GET, REST_PATH_NAMESPACE_ROLE,
@@ -3452,6 +3478,67 @@ void RestHandler::apiNamespaceAppDelete(const std::shared_ptr<HttpRequest> &mess
 	apiAppDelete(message);
 }
 
+void RestHandler::apiNamespaceAppsAdd(const std::shared_ptr<HttpRequest> &message)
+{
+	const auto groups = matchRouteGroups(message->m_relative_uri, REST_PATH_NAMESPACE_APPS,
+										 "Invalid request path");
+	const auto namespaceName = groups.at(0);
+	requireSafeRouteSegment(namespaceName, "namespace name");
+	// Collection-style registration: the name lives only in the body. apiAppAdd
+	// re-reads the body and enforces the URL/body name match itself.
+	const auto appName = GET_JSON_STR_VALUE(message->extractJsonObject(), JSON_KEY_APP_name);
+	if (appName.empty())
+		throw std::invalid_argument("application name is required in the request body");
+	requireSafeRouteSegment(appName, "application name");
+	message->m_relative_uri = std::string("/appmesh/apps/") + Utility::encodeURIComponent(appName);
+	message->m_headers[HTTP_HEADER_KEY_X_AppMesh_Namespace] = namespaceName;
+	message->m_query[HTTP_QUERY_KEY_namespace] = namespaceName;
+	apiAppAdd(message);
+}
+
+void RestHandler::apiNamespaceAppRun(const std::shared_ptr<HttpRequest> &message)
+{
+	const auto groups = matchRouteGroups(message->m_relative_uri, REST_PATH_NAMESPACE_APP_RUN,
+										 "Invalid request path");
+	const auto namespaceName = groups.at(0);
+	requireSafeRouteSegment(namespaceName, "namespace name");
+	message->m_relative_uri = REST_PATH_APP_RUN;
+	message->m_headers[HTTP_HEADER_KEY_X_AppMesh_Namespace] = namespaceName;
+	message->m_query[HTTP_QUERY_KEY_namespace] = namespaceName;
+	apiRun(message);
+}
+
+void RestHandler::apiNamespaceAppOutputView(const std::shared_ptr<HttpRequest> &message)
+{
+	delegateNamespaceAppRequest(message, REST_PATH_NAMESPACE_APP_OUTPUT, "/output");
+	apiAppOutputView(message);
+}
+
+void RestHandler::apiNamespaceAppEnable(const std::shared_ptr<HttpRequest> &message)
+{
+	delegateNamespaceAppRequest(message, REST_PATH_NAMESPACE_APP_ENABLE, "/enable");
+	apiAppEnable(message);
+}
+
+void RestHandler::apiNamespaceAppDisable(const std::shared_ptr<HttpRequest> &message)
+{
+	delegateNamespaceAppRequest(message, REST_PATH_NAMESPACE_APP_DISABLE, "/disable");
+	apiAppDisable(message);
+}
+
+void RestHandler::apiNamespaceAppTask(const std::shared_ptr<HttpRequest> &message)
+{
+	delegateNamespaceAppRequest(message, REST_PATH_NAMESPACE_APP_TASK, "/task");
+	if (message->m_method == web::http::methods::POST)
+		apiSendTask(message);
+	else if (message->m_method == web::http::methods::DEL)
+		apiDeleteTask(message);
+	else if (message->m_method == web::http::methods::GET)
+		apiFetchTask(message);
+	else
+		apiReplyTask(message);
+}
+
 void RestHandler::apiNamespaceRolesView(const std::shared_ptr<HttpRequest> &message)
 {
 	permissionCheck(message, PERMISSION_KEY_policy_view);
@@ -3570,9 +3657,18 @@ void RestHandler::apiNamespaceBindingsEffective(const std::shared_ptr<HttpReques
 		}
 	}
 
+	// The evaluated action defaults to view; effective_actions below keeps
+	// reporting every allowed action either way.
+	auto action = Utility::stdStringTrim(getHttpQueryString(*message, "action"));
+	if (action.empty())
+		action = "view";
+	const auto &knownActions = AuthorizationEngine::actionsForResource(resourceType);
+	if (std::find(knownActions.begin(), knownActions.end(), action) == knownActions.end())
+		throw std::invalid_argument("unknown action: " + action);
+
 	AuthorizationEngine::Request request;
 	request.principalId = subject;
-	request.action = "view";
+	request.action = action;
 	request.resourceType = resourceType;
 	request.namespaceName = namespaceName;
 	request.resourceName = resourceName;

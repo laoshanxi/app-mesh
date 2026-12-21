@@ -204,7 +204,7 @@ server {
 
         # SSE streams: no buffering, long read timeout. proxy_pass and proxy_set_header
         # are restated because a nested location does not inherit them.
-        location ~ ^/appmesh/app/[^/]+/(output|task)/stream$ {
+        location ~ ^/appmesh/apps/[^/]+/(output|task)/stream$ {
             # Repeat the CORS setup: rewrite directives do not reach nested locations.
             set $cors_origin '';
             if ($http_origin = "https://$http_host") {
