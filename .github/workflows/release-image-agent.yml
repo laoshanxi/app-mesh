@@ -112,7 +112,18 @@ jobs:
           # Principal lacks. The CLI logon does the one-time first-admin
           # enrollment; the password grant then yields an admin bearer.
           ADMIN_PW=$(sudo /opt/appmesh/script/appmesh-auth.sh print-initial-password)
-          printf '%s\n' "$ADMIN_PW" | sudo script -qc "appm logon -u admin@appmesh.local" /dev/null >/dev/null
+          # Retry the idempotent logon until enrollment lands: a slow Dex start
+          # otherwise leaves the admin Principal role-less (arm64 flake).
+          ENROLLED=""
+          for _ in $(seq 1 15); do
+            printf '%s\n' "$ADMIN_PW" | sudo script -qc "appm logon -u admin@appmesh.local" /dev/null >/dev/null 2>&1 || true
+            if curl -sk https://127.0.0.1:6060/appmesh/auth/config | grep -q '"first_admin_enrollment":{"available":false'; then
+              ENROLLED=1
+              break
+            fi
+            sleep 2
+          done
+          [ -n "$ENROLLED" ] || { echo "first-admin enrollment did not complete"; exit 1; }
           ADMIN_JWT=""
           for _ in $(seq 1 10); do
             ADMIN_JWT=$(curl -s -X POST \

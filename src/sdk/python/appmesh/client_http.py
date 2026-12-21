@@ -1251,7 +1251,7 @@ class AppMeshClient:
         self,
         app: Union[App, str],
         max_time: Union[int, str] = _DURATION_TWO_DAYS_ISO,
-        lifecycle: Union[int, str] = _DURATION_TWO_DAYS_HALF_ISO,
+        lifecycle: Union[int, str, None] = None,
     ) -> Iterator[str]:
         """Run a one-shot application remotely and stream its stdout incrementally.
 
@@ -1264,7 +1264,8 @@ class AppMeshClient:
         Args:
             app: An ``App`` instance or a shell command string (same contract as run_app_nowait).
             max_time: Maximum runtime for the remote process (seconds or ISO 8601 duration).
-            lifecycle: Retention window for the temporary run app (seconds or ISO 8601 duration).
+            lifecycle: Retention window for the temporary run app (seconds or ISO 8601 duration);
+                omitted means the daemon's post-exit grace governs cleanup.
 
         Returns:
             The generator's return value is the run's ``StreamEnd`` (``exit_code`` on a
@@ -1274,9 +1275,12 @@ class AppMeshClient:
             AppMeshRequestError: The stream ended with an error.
         """
         run = self.run_app_nowait(app, max_time, lifecycle)
+        follow_timeout = self._parse_duration(max_time)
+        if lifecycle is not None:
+            follow_timeout = max(follow_timeout, self._parse_duration(lifecycle))
         try:
             end = yield from self.follow_output(run.app_name, process_uuid=run.process_uuid, follow=True,
-                timeout=max(self._parse_duration(max_time), self._parse_duration(lifecycle)))
+                timeout=follow_timeout)
         finally:
             with suppress(Exception):
                 self.delete_app(run.app_name)
@@ -1319,7 +1323,7 @@ class AppMeshClient:
         self,
         app: Union[App, str],
         max_time: Union[int, str] = _DURATION_TWO_DAYS_ISO,
-        lifecycle: Union[int, str] = _DURATION_TWO_DAYS_HALF_ISO,
+        lifecycle: Union[int, str, None] = None,
     ) -> AppRun:
         """Run an application asynchronously on a remote system without blocking the API.
 
@@ -1334,10 +1338,10 @@ class AppMeshClient:
                 (sent as the wire query parameter ``timeout``).
                 Accepts integer seconds or ISO 8601 duration format (e.g., 'P1Y2M3DT4H5M6S', 'P5W'). Defaults to `P2D`.
             lifecycle: Retention window for the temporary run app (wire query parameter
-                ``lifecycle``; integer seconds or ISO 8601 duration, default `P2DT12H`). The
-                daemon purges at window expiry or ~60s after exit (the grace keeps output
-                readable for late pollers), so ``lifecycle`` must cover ``max_time`` plus
-                result collection.
+                ``lifecycle``; integer seconds or ISO 8601 duration). When omitted (default),
+                the parameter is not sent and the daemon's post-exit grace applies: the run is
+                purged ~60s after exit (the grace keeps output readable for late pollers). Pin a
+                window explicitly only when result collection needs longer than that.
 
         Returns:
             ``AppRun`` handle that captures the current ``forward_to`` target so later polling can
@@ -1346,14 +1350,14 @@ class AppMeshClient:
         if isinstance(app, str):
             app = App({"command": app, "shell": True})
 
+        query = {"timeout": str(self._parse_duration(max_time))}
+        if lifecycle is not None:
+            query["lifecycle"] = str(self._parse_duration(lifecycle))
         resp = self._request_http(
             AppMeshClient._Method.POST,
             body=app.to_dict(),
             path="/appmesh/apps/run",
-            query={
-                "timeout": str(self._parse_duration(max_time)),
-                "lifecycle": str(self._parse_duration(lifecycle)),
-            },
+            query=query,
         )
 
         response_data = resp.json()
@@ -1418,7 +1422,7 @@ class AppMeshClient:
         self,
         app: Union[App, str],
         max_time: Union[int, str] = _DURATION_TWO_DAYS_ISO,
-        lifecycle: Union[int, str] = _DURATION_TWO_DAYS_HALF_ISO,
+        lifecycle: Union[int, str, None] = None,
         max_output_bytes: Optional[int] = None,
     ) -> Tuple[Union[int, None], str]:
         """Synchronously run an application remotely, blocking until completion, and return the result.
@@ -1434,9 +1438,9 @@ class AppMeshClient:
                 (sent as the wire query parameter ``timeout``).
                 Accepts integer seconds or ISO 8601 duration format (e.g., 'P1Y2M3DT4H5M6S', 'P5W').
             lifecycle: Retention window for the temporary run app (wire query parameter
-                ``lifecycle``; integer seconds or ISO 8601 duration). The daemon purges at
-                window expiry or ~60s after exit (the grace keeps output readable for late
-                pollers), so ``lifecycle`` must cover ``max_time`` plus result collection.
+                ``lifecycle``; integer seconds or ISO 8601 duration). When omitted (default),
+                the daemon's post-exit grace purges the run shortly after completion instead of
+                retaining it for a fixed window.
             max_output_bytes: Ceiling for the returned output; exceeding it raises
                 ``AppMeshRequestError`` instead of returning a truncated result.
 
@@ -1447,15 +1451,17 @@ class AppMeshClient:
         if isinstance(app, str):
             app = App({"command": app, "shell": True})
 
+        query = {
+            "sync": "1",
+            "timeout": str(self._parse_duration(max_time)),
+        }
+        if lifecycle is not None:
+            query["lifecycle"] = str(self._parse_duration(lifecycle))
         resp = self._request_http(
             AppMeshClient._Method.POST,
             body=app.to_dict(),
             path="/appmesh/apps/run",
-            query={
-                "sync": "1",
-                "timeout": str(self._parse_duration(max_time)),
-                "lifecycle": str(self._parse_duration(lifecycle)),
-            },
+            query=query,
         )
 
         exit_code = None

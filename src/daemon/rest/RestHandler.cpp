@@ -1395,6 +1395,8 @@ void RestHandler::apiAppDelete(const std::shared_ptr<HttpRequest> &message)
 	}
 	else
 	{
+		if (app->isSystemProtected())
+			throw AuthorizationException("system applications cannot be removed through the application API");
 		// Deleting a dependency would silently release its dependents (a missing
 		// dependency counts as satisfied); refuse and name them instead.
 		std::string dependents;
@@ -2950,6 +2952,14 @@ void RestHandler::apiAppAdd(const std::shared_ptr<HttpRequest> &message)
 	const auto tokenUser = permissionCheck(message, "");
 	const auto namespaceName = resolveNamespace(message);
 	requireSystemNamespaceAdmin(tokenUser, namespaceName, "application write");
+	// The TCP transports (Go agent, SDK) bypass the HTTP body's MAX_HTTP_BODY_SIZE
+	// gate, so bound the definition JSON at the registration surface itself.
+	if (message->m_body && message->m_body->size() > MAX_APP_DEFINITION_SIZE)
+	{
+		message->reply(web::http::status_codes::RequestEntityTooLarge,
+					   Utility::text2json("application definition exceeds the 4 MB size limit"));
+		return;
+	}
 	auto jsonApp = message->extractJsonObject();
 	if (const auto unknown = unknownApplicationFields(jsonApp); !unknown.empty())
 	{

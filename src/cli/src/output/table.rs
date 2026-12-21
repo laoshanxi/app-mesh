@@ -32,6 +32,8 @@ fn format_health(app: &Application) -> String {
     }
     match app.health {
         Some(0) => "OK".to_string(),
+        // Distinguish a failing health check on a live process from "no check".
+        Some(_) if app.pid.is_some() => "FAIL".to_string(),
         _ => "-".to_string(),
     }
 }

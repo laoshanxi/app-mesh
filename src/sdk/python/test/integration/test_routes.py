@@ -136,8 +136,10 @@ class TestPluralCollections(TestCase):
         self.assertEqual(404, resp.status_code)
         self.assertIn("Path not found", resp.text)
 
-    def test_method_not_bound_on_route_is_404(self):
+    def test_method_not_bound_on_route_is_405(self):
         # PATCH belongs to principals only; PUT is not a principal verb.
+        # Another method serves each of these paths, so the dispatch layer
+        # answers 405 Method Not Allowed (0f0e986b), not a routing 404.
         for method, path in (
             ("PATCH", "/appmesh/apps/" + _PREFIX + "x"),
             ("PATCH", "/appmesh/labels/k"),
@@ -146,7 +148,8 @@ class TestPluralCollections(TestCase):
             ("POST", "/appmesh/labels"),
         ):
             resp = _auth(method, path, json={"status": "active"})
-            self.assertEqual(404, resp.status_code, "{} {}".format(method, path))
+            self.assertEqual(405, resp.status_code, "{} {}".format(method, path))
+            self.assertIn("Method not allowed", resp.text, path)
 
     def test_label_keys_with_separator_or_wildcard_rejected(self):
         # A decoded '/' or '*' must fail the anchored label route (e76d870d)
@@ -278,8 +281,8 @@ class TestAppResourceVerbs(TestCase):
 class TestPatchVerb(TestCase):
     """PATCH is the principal update verb; PUT full-replacement stays app/config only.
 
-    The 404s for PATCH on apps/labels/roles and the missing PUT principal route
-    are pinned in TestPluralCollections.test_method_not_bound_on_route_is_404.
+    The 405s for PATCH on apps/labels/roles and the missing PUT principal route
+    are pinned in TestPluralCollections.test_method_not_bound_on_route_is_405.
     """
 
     def test_patch_principal_partial_update_is_accepted(self):

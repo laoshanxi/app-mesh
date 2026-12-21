@@ -265,7 +265,7 @@ pub struct AddArgs {
     #[arg(short = 'a', long = "app")]
     pub app: Option<String>,
 
-    /// Command with arguments
+    /// Command with arguments (split on whitespace; use -u/--shell for shell syntax such as pipes and ';')
     #[arg(short = 'c', long = "cmd")]
     pub cmd: Option<String>,
 
@@ -399,7 +399,7 @@ pub struct AddArgs {
 
 #[derive(Parser)]
 pub struct RmArgs {
-    /// Application name(s)
+    /// Application name (repeatable: -a name1 -a name2)
     #[arg(short = 'a', long = "app", required = true)]
     pub app: Vec<String>,
 
@@ -441,7 +441,7 @@ pub struct ViewArgs {
 
 #[derive(Parser)]
 pub struct EnableArgs {
-    /// Application name(s)
+    /// Application name (repeatable: -a name1 -a name2)
     #[arg(short = 'a', long = "app")]
     pub app: Vec<String>,
 
@@ -452,7 +452,7 @@ pub struct EnableArgs {
 
 #[derive(Parser)]
 pub struct DisableArgs {
-    /// Application name(s)
+    /// Application name (repeatable: -a name1 -a name2)
     #[arg(short = 'a', long = "app")]
     pub app: Vec<String>,
 
@@ -463,7 +463,7 @@ pub struct DisableArgs {
 
 #[derive(Parser)]
 pub struct RestartArgs {
-    /// Application name(s)
+    /// Application name (repeatable: -a name1 -a name2)
     #[arg(short = 'a', long = "app")]
     pub app: Vec<String>,
 
@@ -480,7 +480,7 @@ pub struct RunArgs {
     #[arg(short = 'a', long = "app")]
     pub app: Option<String>,
 
-    /// Full command line
+    /// Command line to run (split on whitespace; use -u/--shell for shell syntax such as pipes and ';')
     #[arg(short = 'c', long = "cmd")]
     pub cmd: Option<String>,
 

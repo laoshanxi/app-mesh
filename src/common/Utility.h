@@ -112,6 +112,7 @@ constexpr size_t TCP_CHUNK_BLOCK_SIZE =
 constexpr size_t TCP_MAX_BLOCK_SIZE = 2UL * 1024 * 1024 * 1024; // Maximum allowed block size: 2 GB (file transfer)
 constexpr size_t TCP_MAX_RECV_MSG_SIZE = 200 * 1024 * 1024; // Maximum single non-file TCP message: 200 MB (DoS protection)
 constexpr size_t MAX_HTTP_BODY_SIZE = 128 * 1024 * 1024;    // Maximum HTTP body size: 128 MB
+constexpr size_t MAX_APP_DEFINITION_SIZE = 4 * 1024 * 1024; // Largest application definition JSON (registration surface)
 constexpr size_t MAX_UPLOAD_SIZE =
 	2ULL * 1024 * 1024 * 1024; // Largest file transfer (HTTPS streaming and TCP socket upload)
 constexpr auto TCP_SSL_VERSION_LIST = "tlsv1.2,tlsv1.3";

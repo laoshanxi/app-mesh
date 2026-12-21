@@ -247,6 +247,29 @@ void RestBase::handleRest(
 			message->reply(web::http::status_codes::NoContent);
 			return;
 		}
+		// A path served by another method is "405 Method Not Allowed", not "404":
+		// the resource exists, only the method is unsupported.
+		const auto matchesAnyRoute = [this, &path](const std::map<std::string, std::function<void(const std::shared_ptr<HttpRequest> &)>> &routes)
+		{
+			for (const auto &kvp : routes)
+			{
+				if (path == kvp.first)
+					return true;
+				const auto regexIt = m_restRegexCache.find(kvp.first);
+				if (regexIt != m_restRegexCache.end() && boost::regex_match(path, regexIt->second))
+					return true;
+			}
+			return false;
+		};
+		if (matchesAnyRoute(m_restGetFunctions) || matchesAnyRoute(m_restPutFunctions) ||
+			matchesAnyRoute(m_restPostFunctions) || matchesAnyRoute(m_restPatchFunctions) ||
+			matchesAnyRoute(m_restDelFunctions))
+		{
+			LOG_WAR << fname << "405 MethodNotAllowed " << message->m_method << ":" << path;
+			message->reply(web::http::status_codes::MethodNotAllowed,
+						   Utility::text2json("Method not allowed " + message->m_method + ":" + path));
+			return;
+		}
 		LOG_WAR << fname << "404 NotFound " << message->m_method << ":" << path;
 		message->reply(web::http::status_codes::NotFound,
 					   Utility::text2json("Path not found " + message->m_method + ":" + path));

@@ -784,7 +784,7 @@ func HandleAppMeshRequest(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			logger.Errorf("Failed to parse target host %q: %v", forwardingHost, err)
-			utils.HTTPError(w, "invalid target host", http.StatusBadRequest)
+			utils.HTTPJSONError(w, "invalid target host", http.StatusBadRequest)
 			return
 		}
 		if ipErr := checkForwardHost(forwardingURL.Hostname()); ipErr != nil {
@@ -805,7 +805,7 @@ func HandleAppMeshRequest(w http.ResponseWriter, r *http.Request) {
 				forwardingURL.Port()))
 			if resolveErr != nil {
 				logger.Errorf("Failed to resolve target host %q: %v", forwardingHost, resolveErr)
-				utils.HTTPError(w, "invalid target host", http.StatusBadRequest)
+				utils.HTTPJSONError(w, "invalid target host", http.StatusBadRequest)
 				return
 			}
 			if ipErr := checkForwardIP(forwardingAddr.IP); ipErr != nil {
@@ -816,7 +816,7 @@ func HandleAppMeshRequest(w http.ResponseWriter, r *http.Request) {
 			targetConnection, err = getOrCreateConnection(forwardingAddr, config.ConfigData.REST.SSL.VerifyServer, true)
 			if err != nil {
 				logger.Errorf("Failed to connect TCP to target host %s with error: %v", forwardingHost, err)
-				utils.HTTPError(w, "failed to connect to target host", http.StatusBadGateway)
+				utils.HTTPJSONError(w, "failed to connect to target host", http.StatusBadGateway)
 				return
 			}
 		}
@@ -982,7 +982,7 @@ func relayStreamRequest(w http.ResponseWriter, r *http.Request) {
 	client, err := newStreamRelayClient()
 	if err != nil {
 		logger.Errorf("Failed to prepare the stream relay client: %v", err)
-		utils.HTTPError(w, "failed to forward request", http.StatusBadGateway)
+		utils.HTTPJSONError(w, "failed to forward request", http.StatusBadGateway)
 		return
 	}
 	defer client.CloseIdleConnections()
@@ -1057,7 +1057,7 @@ func forwardWithClient(w http.ResponseWriter, r *http.Request, forwardingHost *u
 	req, err := http.NewRequestWithContext(r.Context(), r.Method, targetURL.String(), r.Body)
 	if err != nil {
 		logger.Errorf("Failed to create forward request: %v", err)
-		utils.HTTPError(w, "failed to create forward request", http.StatusInternalServerError)
+		utils.HTTPJSONError(w, "failed to create forward request", http.StatusInternalServerError)
 		return
 	}
 	req.Header = r.Header.Clone() // Copy headers from the original request
@@ -1070,7 +1070,7 @@ func forwardWithClient(w http.ResponseWriter, r *http.Request, forwardingHost *u
 			utils.HTTPJSONError(w, errBlockedForwardTarget.Error(), http.StatusBadRequest)
 			return
 		}
-		utils.HTTPError(w, "failed to forward request", http.StatusBadGateway)
+		utils.HTTPJSONError(w, "failed to forward request", http.StatusBadGateway)
 		return
 	}
 	defer resp.Body.Close() // Ensure the response body is closed after use

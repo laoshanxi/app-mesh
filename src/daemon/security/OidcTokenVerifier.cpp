@@ -303,7 +303,10 @@ Principal OidcTokenVerifier::verify(const std::string &token)
 	}
 	catch (const std::exception &e)
 	{
-		throw std::domain_error(Utility::stringFormat("bearer token validation failed: %s", e.what()));
+		// Keep the crypto backend's detail (e.g. OpenSSL call names) in the log
+		// only; the client gets a generic failure reason.
+		LOG_WAR << "OidcTokenVerifier::verify() token signature verification failed: " << e.what();
+		throw std::domain_error("bearer token validation failed");
 	}
 
 	if (audiences.count(m_config.resourceAudience) == 0)
