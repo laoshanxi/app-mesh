@@ -18,6 +18,7 @@
 #include "../../common/AtomicHandleGuard.hpp"
 #include "../../common/StreamLogger.h"
 #include "../../common/Utility.h"
+#include "../DaemonContext.h"
 #include "../rest/EventDispatcher.h"
 
 namespace
@@ -445,7 +446,8 @@ void StdoutPump::dispatchPayload(long start, std::string &&payload)
 	if (payload.empty())
 		return;
 	const static char fname[] = "StdoutPump::dispatchPayload() ";
-	auto *dispatcher = EventDispatcher::instance();
+	auto *context = DaemonContext::instance();
+	auto *dispatcher = context ? &context->eventDispatcher() : nullptr;
 	if (!dispatcher || !dispatcher->hasStdoutSubscriber(m_appName))
 		return;
 	try

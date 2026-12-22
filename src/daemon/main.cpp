@@ -43,6 +43,7 @@
 #include "../common/os/proc.h"
 #include "../common/os/pstree.h"
 #include "Configuration.h"
+#include "DaemonContext.h"
 #include "application/HealthCheckTask.h"
 #include "security/AuthorizationStore.h"
 #include "PersistManager.h"
@@ -53,9 +54,6 @@
 #include "process/ForkExec.h"
 #include "process/LinuxCgroup.h"
 #include "process/ProcessService.h"
-#include "rest/EventDispatcher.h"
-#include "rest/RestHandler.h"
-#include "rest/Worker.h"
 #include "rest/drogon/Adaptor.h"
 #include "rest/tcp/TcpAdaptor.h"
 #include "security/AuthReplicator.h"
@@ -201,6 +199,7 @@ public:
 	void initializeConfiguration();
 	void provisionTlsMaterial();
 	void initializeSecurity();
+	void initializeDaemonContext();
 	void initializeDirectories();
 	void setupSignalHandlers();
 	void recoverApplications();
@@ -232,6 +231,7 @@ private:
 	static void verifyListenerAddress(const trantor::InetAddress &addr, const std::string &service);
 
 	std::string m_configPath;
+	std::unique_ptr<DaemonContext> m_context;
 	std::vector<std::unique_ptr<std::thread>> m_threadPool;
 	std::list<os::Process> m_ptree;
 	bool m_ptreeReady = false;
@@ -317,6 +317,7 @@ int AppMeshDaemon::run(const DaemonOptions &opts)
 		LinuxCgroup::initializeApplicationCgroups();
 		initializeServices();
 		initializeSecurity();
+		initializeDaemonContext();
 		initializeDirectories();
 		setupSignalHandlers();
 		AuthReplicator::instance().synchronizeBeforeRecovery();
@@ -403,10 +404,7 @@ void AppMeshDaemon::initializeServices()
 	// first use. TimerManager and ProcessService start their own io threads.
 	TIMER_MANAGER::instance();
 	ProcessService::instance();
-	EventDispatcher::instance();
 	QuitHandler::instance();
-	WORKER::instance();
-	RESTHANDLER::instance();
 
 	LOG_INF << fname << "Service singletons initialized";
 }
@@ -451,6 +449,17 @@ void AppMeshDaemon::initializeSecurity()
 	// run()): a process that cannot serve must not pull, apply or persist.
 
 	LOG_INF << fname << "Security initialized";
+}
+
+void AppMeshDaemon::initializeDaemonContext()
+{
+	const static char fname[] = "AppMeshDaemon::initializeDaemonContext() ";
+
+	// Composition root: the REST layer, worker pool and event dispatcher are
+	// built here with Configuration and Security already initialized.
+	m_context = std::make_unique<DaemonContext>(Configuration::instance(), Security::instance());
+
+	LOG_INF << fname << "Daemon context initialized";
 }
 
 // One-shot upgrade from the pre-split layout (work/{tmp,stdout,stdin,shell}).
@@ -881,7 +890,7 @@ void AppMeshDaemon::initializeRestService()
 	{
 		const trantor::InetAddress wsAddr(listenIp, static_cast<uint16_t>(config->getWebSocketPort()), listenV6);
 		verifyListenerAddress(wsAddr, "WebSocket");
-		// <IO> threads per transport + shared <WORKER> threads
+		// <IO> threads per transport + the shared worker pool threads
 		int ioThreadNumber = static_cast<int>(Configuration::instance()->getTransportIoThreads());
 		DrogonAdaptor::instance()->initialize(listenIp, config->getWebSocketPort(), cert, key, ca, sslEnabled,
 											  ioThreadNumber);
@@ -902,7 +911,7 @@ void AppMeshDaemon::startWorkerThreadPool()
 	auto config = Configuration::instance();
 	auto workerNum = config->getWorkerThreads();
 
-	WORKER::instance()->start(workerNum);
+	m_context->worker().start(workerNum);
 
 	LOG_INF << fname << "Started " << workerNum << " threads for REST thread pool";
 }
@@ -998,7 +1007,7 @@ void AppMeshDaemon::runMainLoop()
 
 	// Health checks run on a resident worker that sleeps a fixed time between
 	// rounds; each check spawns a process and must stay off this loop.
-	HealthCheckTask::instance()->start();
+	m_context->healthCheckTask().start();
 	// JWKS refresh every 1800 ticks (~30 min): half the cache TTL, off the request threads.
 	int authRefreshTick = 0;
 	LOG_INF << fname << "Entering main application monitoring loop";
@@ -1017,14 +1026,14 @@ void AppMeshDaemon::runMainLoop()
 			// Deferred from the signal handler: the reload must run off it.
 			Configuration::reloadOnSignal();
 
-			PersistManager::instance()->persistSnapshot();
+			m_context->persistManager().persistSnapshot();
 			if (authRefreshTick++ % 1800 == 0)
 				refreshAuthenticationCache();
 
 			// Refresh all process metrics once per completed scrape.
 			if (config->prometheusEnabled())
 			{
-				const auto scrapeGeneration = RESTHANDLER::instance()->prometheusScrapeGeneration();
+				const auto scrapeGeneration = m_context->restHandler().prometheusScrapeGeneration();
 				if (scrapeGeneration != m_lastPrometheusScrape)
 				{
 					std::vector<pid_t> roots = {os::getpid()};
@@ -1037,7 +1046,7 @@ void AppMeshDaemon::runMainLoop()
 					m_ptree = os::processes(roots);
 					m_ptreeReady = !m_ptree.empty();
 					m_ptreeRefreshPending = true;
-					RESTHANDLER::instance()->refreshPrometheusProcessMetrics(m_ptreeReady ? static_cast<void *>(&m_ptree)
+					m_context->restHandler().refreshPrometheusProcessMetrics(m_ptreeReady ? static_cast<void *>(&m_ptree)
 																						  : nullptr);
 					m_lastPrometheusScrape = scrapeGeneration;
 				}
@@ -1112,7 +1121,7 @@ void AppMeshDaemon::startStartupApplications()
 				}
 			}
 
-			HealthCheckTask::instance()->doHealthCheck();
+			m_context->healthCheckTask().doHealthCheck();
 			bool ready = true;
 			std::string pending;
 			for (const auto &app : apps)
@@ -1289,8 +1298,12 @@ void AppMeshDaemon::cleanWorkerThreads()
 {
 	const static char fname[] = "AppMeshDaemon::cleanWorkerThreads() ";
 
-	WORKER::instance()->shutdown();
-	WORKER::instance()->wait();
+	// A startup failure before the context exists has no workers to drain.
+	if (m_context)
+	{
+		m_context->worker().shutdown();
+		m_context->worker().wait();
+	}
 	LOG_INF << fname << "All threads joined";
 }
 

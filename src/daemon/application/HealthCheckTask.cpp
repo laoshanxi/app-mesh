@@ -87,12 +87,6 @@ void HealthCheckTask::doHealthCheck()
 	}
 }
 
-std::shared_ptr<HealthCheckTask> &HealthCheckTask::instance()
-{
-	static auto singleton = std::make_shared<HealthCheckTask>();
-	return singleton;
-}
-
 HealthCheckTask::HealthCheckTask() {}
 
 HealthCheckTask::~HealthCheckTask()

@@ -4,6 +4,7 @@
 // deliverable through the daemon).
 #define CATCH_CONFIG_MAIN // This tells Catch to provide a main() - only do this in one cpp file
 #include "../../src/daemon/Configuration.h"
+#include "../../src/daemon/DaemonContext.h"
 #include "../../src/daemon/application/Application.h"
 #include "../../src/daemon/process/DockerApiProcess.h"
 #include "../../src/daemon/process/ForkExec.h"
@@ -801,12 +802,14 @@ namespace
 TEST_CASE("run instance exit fans out under the base app name", "[application][events]")
 {
 	configureRunWorkTree();
+	// Application dispatches process events through the context-owned dispatcher.
+	DaemonContext context(Configuration::instance(), nullptr);
 	const auto app = defineRunInstance("evt-base_1", "evt-base");
 	REQUIRE(app->isOneShot());
 	REQUIRE(app->eventAppName() == "evt-base");
 
 	std::promise<std::string> exitSeen;
-	auto subId = EventDispatcher::instance()->subscribe(
+	auto subId = context.eventDispatcher().subscribe(
 		"evt-base", static_cast<uint32_t>(AppEventType::PROCESS_EXIT), "oidc:owner",
 		[&exitSeen](const EventEnvelope &envelope)
 		{
@@ -825,7 +828,7 @@ TEST_CASE("run instance exit fans out under the base app name", "[application][e
 	REQUIRE(future.wait_for(std::chrono::seconds(10)) == std::future_status::ready);
 	REQUIRE(future.get() == "evt-base:EXIT");
 
-	EventDispatcher::instance()->unsubscribe(subId);
+	context.eventDispatcher().unsubscribe(subId);
 	app->destroy(); // cancels the exit-armed removal timer
 	// Let the timer thread settle the cancelled removal before the test ends.
 	std::this_thread::sleep_for(std::chrono::milliseconds(200));
@@ -833,10 +836,11 @@ TEST_CASE("run instance exit fans out under the base app name", "[application][e
 
 TEST_CASE("event delivery reauthorizes concrete resources and removed applications", "[application][events][security]")
 {
+	DaemonContext context(Configuration::instance(), nullptr);
 	bool active = true;
 	int deliveries = 0;
 	std::string lastOwner;
-	const auto subId = EventDispatcher::instance()->subscribe(
+	const auto subId = context.eventDispatcher().subscribe(
 		"*", static_cast<uint32_t>(AppEventType::STATUS_CHANGE) | static_cast<uint32_t>(AppEventType::APP_REMOVED),
 		"oidc:owner",
 		[&deliveries](const EventEnvelope &)
@@ -853,20 +857,20 @@ TEST_CASE("event delivery reauthorizes concrete resources and removed applicatio
 				   owner == "oidc:owner";
 		});
 
-	EventDispatcher::instance()->dispatch("allowed-app", AppEventType::STATUS_CHANGE, {}, "team-a", "oidc:owner", 11, true);
+	context.eventDispatcher().dispatch("allowed-app", AppEventType::STATUS_CHANGE, {}, "team-a", "oidc:owner", 11, true);
 	REQUIRE(deliveries == 1);
-	EventDispatcher::instance()->dispatch("denied-app", AppEventType::STATUS_CHANGE, {}, "team-a", "oidc:owner", 11, true);
+	context.eventDispatcher().dispatch("denied-app", AppEventType::STATUS_CHANGE, {}, "team-a", "oidc:owner", 11, true);
 	REQUIRE(deliveries == 1);
 	active = false;
-	EventDispatcher::instance()->dispatch("allowed-app", AppEventType::STATUS_CHANGE, {}, "team-a", "oidc:owner", 11, true);
+	context.eventDispatcher().dispatch("allowed-app", AppEventType::STATUS_CHANGE, {}, "team-a", "oidc:owner", 11, true);
 	REQUIRE(deliveries == 1);
 	active = true;
-	EventDispatcher::instance()->dispatch("removed-app", AppEventType::APP_REMOVED, {}, "team-a", "oidc:owner", 11, true);
+	context.eventDispatcher().dispatch("removed-app", AppEventType::APP_REMOVED, {}, "team-a", "oidc:owner", 11, true);
 	REQUIRE(deliveries == 2);
 	REQUIRE(lastOwner == "oidc:owner");
-	EventDispatcher::instance()->dispatch("unknown-app", AppEventType::APP_REMOVED, {}, "team-a", "", 11, false);
+	context.eventDispatcher().dispatch("unknown-app", AppEventType::APP_REMOVED, {}, "team-a", "", 11, false);
 	REQUIRE(deliveries == 2);
-	REQUIRE(EventDispatcher::instance()->unsubscribe(subId));
+	REQUIRE(context.eventDispatcher().unsubscribe(subId));
 }
 
 // A managed application reports its process events under its own name.

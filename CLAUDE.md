@@ -146,17 +146,11 @@ The core service. Initialization flows through `main.cpp`: framework init → co
 | `process/` | Process wrappers: native (`AppProcess`), Docker CLI (`DockerProcess`), Docker API (`DockerApiProcess`), cgroup resource limits (`LinuxCgroup`) |
 | `security/` | Dex-only OIDC verification, immutable Principal mapping, authorization roles, secret protection, and process HMAC PSK |
 
-**Singletons** (Meyers singletons, access via `::instance()`; the names below are plain aliases):
+**Composition root** — The daemon's main subsystems are owned by `DaemonContext` (`src/daemon/DaemonContext.h`), constructed explicitly in `main.cpp` after Configuration and Security are ready (`AppMeshDaemon::initializeDaemonContext()`), and passed down: the REST layer (`RestHandler` facade + the 9 domain handlers + the `RestRouter` permission check), `Worker` (gets `RestHandler&` + `Configuration`), `EventDispatcher` (gets `Configuration`), plus `PersistManager` and `HealthCheckTask`. Unit tests construct a `DaemonContext` with fakes instead of touching process-global state (see `test/process/main.cpp`).
 
-| Alias | Class | Header |
-|-------|-------|--------|
-| `RESTHANDLER` | `RestHandler` | `rest/RestHandler.h` |
-| `WORKER` | `Worker` | `rest/Worker.h` |
-| `EVENT_DISPATCHER` | `EventDispatcher` | `rest/EventDispatcher.h` |
+**Transitional singletons** (`static instance()`, for leaf code not yet migrated): `Configuration`, `Security` (plus the `Security::requirePermission` / `authenticateBearerAuthorization` static facade), and `ResourceCollection` (`MY_HOST_NAME`); the security stores (`TenancyStore`, `AuthorizationEngine`, `AuthorizationStore`, `SecretProtector`, `RequestHardening`, `InternalCapability`, `AuthReplicator`) are likewise still global. Unmigrated leaf code (process classes, `Application`, `Configuration::removeApp`, the drogon/TCP adaptors) reaches the context-owned subsystems via `DaemonContext::instance()`, null-checked because unit tests may run without a context. `HMACVerifier` is not a singleton — each managed system spawn (Agent, Workflow) gets a fresh instance.
 
-`HMACVerifier` is not a singleton — each managed system spawn (Agent, Workflow) gets a fresh instance; `Configuration`, `Security`, `ResourceCollection`, `PersistManager`, and `HealthCheckTask` use `static instance()`.
-
-**Request flow:** Client → `DrogonAdaptor` (HTTPS/WSS) or `TcpAdaptor` (TCP 6062) in `rest/drogon/` → `WORKER` queue (lock-free `moodycamel::BlockingConcurrentQueue`) → `RestHandler` (regex-based route dispatch) → handler method → response.
+**Request flow:** Client → `DrogonAdaptor` (HTTPS/WSS) or `TcpAdaptor` (TCP 6062) in `rest/drogon/` → the context's `Worker` queue (lock-free `moodycamel::BlockingConcurrentQueue`) → `RestRouter` (exact method+path dispatch; routes are declared per domain handler — `AppHandler`, `TaskHandler`, `FileHandler`, `SecurityHandler`, `WorkflowHandler`, `ConfigHandler`, `MetricsHandler`, `TenancyHandler`, `StaticContentHandler` — each route entry carries its required permission) → handler method → response. `RestHandler` is a thin facade owned by the context: the route table plus the Prometheus helpers consumed by `main.cpp`/`Application.cpp`/`Worker.cpp`.
 
 ### Common Library (`src/common/`)
 
@@ -189,8 +183,8 @@ Each SDK also provides a server-side interface for receiving tasks.
 ### Integrations (`src/integrations/`)
 
 Ecosystem connectors bridging App Mesh with external systems:
-- `mcp-server/` — standalone MCP OAuth Resource Server (Streamable HTTP); validates Dex tokens and forwards the caller bearer to App Mesh. Runs as an App Mesh App.
-- `mcp-bridge/` — stdio MCP server plus `mcp_pipe.py`, a stdio↔WebSocket tunnel to a remote LLM gateway.
+- `mcp-server/` — standalone MCP OAuth Resource Server (stateless Streamable HTTP); validates Dex tokens and forwards the caller bearer to App Mesh. Runs as an App Mesh App. Exposes five action-dispatch tools (`manage_app`, `run_task`, `transfer_file`, `manage_security`, `manage_host`) for progressive discovery; file download returns MCP resource links.
+- `mcp-bridge/` — stdio MCP server on the official MCP SDK stdio transport; remote scenarios connect directly to the mcp-server Streamable HTTP endpoint. `mcp_config.json` uses the standard `mcpServers` format.
 - `mqtt/` — MQTT bridge scripts for IoT scenarios (example-grade).
 
 ### LLM Agent (`src/apps/llm-agent/`)
@@ -214,4 +208,4 @@ C++ (daemon): Boost (incl. Boost.Process V2 ≥1.86, boost::interprocess), OpenS
 
 Rust (CLI): clap, tokio, rustls, serde/serde_json/serde_yaml, anyhow. The CLI depends on the Rust SDK crate (`src/sdk/rust`).
 
-Go (agent): gorilla/mux, gorilla/websocket, viper, zap, msgpack.
+Go (agent): stdlib `net/http.ServeMux` routing, coder/websocket, docker SDK, msgpack (daemon TCP API on 6062).

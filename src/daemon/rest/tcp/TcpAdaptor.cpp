@@ -9,6 +9,7 @@
 #include "../../../common/StreamLogger.h"
 #include "../../../common/Utility.h"
 #include "../Data.h"
+#include "../../DaemonContext.h"
 #include "../EventDispatcher.h"
 #include "../ReplyContext.h"
 #include "../Worker.h"
@@ -173,7 +174,7 @@ void TcpAdaptor::onConnection(const trantor::TcpConnectionPtr &conn)
 						std::lock_guard lock(m_connMutex);
 						m_connections.erase(session->numericId);
 					}
-					EventDispatcher::instance()->removeByConnection(ConnectionKey::wss(session->numericId));
+					DaemonContext::instance()->eventDispatcher().removeByConnection(ConnectionKey::wss(session->numericId));
 					LOG_DBG << fname << "connection from <" << session->peerAddress << "> closed";
 				}
 			}
@@ -313,7 +314,7 @@ void TcpAdaptor::dispatch(const trantor::TcpConnectionPtr &conn, const std::shar
 					});
 			});
 
-		WORKER::instance()->queueWsRequest(std::move(data), std::move(replyCtx));
+		DaemonContext::instance()->worker().queueWsRequest(std::move(data), std::move(replyCtx));
 	}
 	catch (const std::exception &e)
 	{

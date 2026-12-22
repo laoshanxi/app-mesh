@@ -20,7 +20,7 @@
 #include "../security/HMACVerifier.h"
 #include "Data.h"
 #include "ReplyContext.h"
-#include "RestHandler.h"
+#include "RestParams.h"
 #include "SseSink.h"
 #include "Worker.h"
 
@@ -77,7 +77,7 @@ Json::Value HttpRequest::extractJson() const
 {
 	const static char fname[] = "HttpRequest::extractJson() ";
 	// A malformed body is a client fault: throw std::invalid_argument so
-	// RestBase::handleRest maps it to 400. jsoncpp's error text is an
+	// the RestRouter dispatch maps it to 400. jsoncpp's error text is an
 	// implementation detail and stays in the server log.
 	try
 	{
@@ -593,9 +593,9 @@ void HttpRequestOutputView::init()
 	}
 
 	// Clamp rather than reject: on multiplexed transports only this timer bounds a held view.
-	const size_t timeout = std::min<size_t>(RestHandler::getHttpQueryValue(*this, HTTP_QUERY_KEY_stdout_timeout, 0, 0, 0),
+	const size_t timeout = std::min<size_t>(RestParams(*this).duration(HTTP_QUERY_KEY_stdout_timeout, 0, 0, 0),
 											MAX_OUTPUT_VIEW_TIMEOUT_SECONDS);
-	const auto requestedRun = RestHandler::getHttpQueryString(*this, HTTP_QUERY_KEY_process_uuid);
+	const auto requestedRun = RestParams(*this).string(HTTP_QUERY_KEY_process_uuid);
 	if (timeout > 0)
 	{
 		auto weakSelf =
@@ -659,14 +659,14 @@ bool HttpRequestOutputView::onTimerResponse()
 				return false;
 			}
 
-			long pos = RestHandler::getHttpQueryPosition(*this, HTTP_QUERY_KEY_stdout_position, 0, 0, 0);
-			int index = static_cast<int>(RestHandler::getHttpQueryPosition(*this, HTTP_QUERY_KEY_stdout_index, 0, 0, 0));
-			long maxSize = RestHandler::getHttpQueryValue(
-				*this, HTTP_QUERY_KEY_stdout_maxsize, APP_STD_OUT_VIEW_DEFAULT_SIZE, 1024, APP_STD_OUT_VIEW_DEFAULT_SIZE);
+			long pos = RestParams(*this).integer(HTTP_QUERY_KEY_stdout_position, 0, 0, 0);
+			int index = static_cast<int>(RestParams(*this).integer(HTTP_QUERY_KEY_stdout_index, 0, 0, 0));
+			long maxSize = RestParams(*this).duration(
+					HTTP_QUERY_KEY_stdout_maxsize, APP_STD_OUT_VIEW_DEFAULT_SIZE, 1024, APP_STD_OUT_VIEW_DEFAULT_SIZE);
 			size_t timeout = 0;
-			std::string processUuid = RestHandler::getHttpQueryString(*this, HTTP_QUERY_KEY_process_uuid);
-			bool outputHtml = RestHandler::getHttpQueryString(*this, HTTP_QUERY_KEY_html).length();
-			bool outputJson = RestHandler::getHttpQueryString(*this, HTTP_QUERY_KEY_json).length();
+			std::string processUuid = RestParams(*this).string(HTTP_QUERY_KEY_process_uuid);
+			bool outputHtml = RestParams(*this).string(HTTP_QUERY_KEY_html).length();
+			bool outputJson = RestParams(*this).string(HTTP_QUERY_KEY_json).length();
 
 			auto result = app->getOutput(pos, maxSize, processUuid, index, timeout);
 			auto output = std::get<0>(result);

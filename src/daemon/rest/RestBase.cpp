@@ -1,15 +1,12 @@
 // src/daemon/rest/RestBase.cpp
-#include <algorithm>
-#include <cctype>
-#include <functional>
 #include <set>
-
-#include <boost/algorithm/string_regex.hpp>
 
 #include "../../common/Utility.h"
 #include "../Configuration.h"
+#include "../DaemonContext.h"
 #include "../application/AppUtils.h"
 #include "../application/Application.h"
+#include "../security/AuthorizationEngine.h"
 #include "../security/InternalCapability.h"
 #include "../security/Security.h"
 #include "../security/TenancyStore.h"
@@ -60,9 +57,9 @@ namespace
 		return resource;
 	}
 
-	void validateRunCapabilityTarget(const std::shared_ptr<HttpRequest> &message, const InternalCapability::Claims &claims)
+	void validateRunCapabilityTarget(const std::shared_ptr<HttpRequest> &message, const InternalCapability::Claims &claims,
+									 const std::shared_ptr<Configuration> &config)
 	{
-		auto config = Configuration::instance();
 		if (message->m_method == web::http::methods::POST && message->m_relative_uri == REST_PATH_APP_RUN)
 		{
 			const auto definition = message->extractJsonObject();
@@ -154,8 +151,8 @@ namespace
 		return {};
 	}
 
-	std::string validateInternalCapability(const std::shared_ptr<HttpRequest> &message, const std::string &token,
-										   const std::string &permission)
+	std::string validateInternalCapability(DaemonContext &context, const std::shared_ptr<HttpRequest> &message,
+										   const std::string &token, const std::string &permission)
 	{
 		// The peer address is captured from the accepted socket, never from
 		// request headers/body, so only a local loopback transport qualifies.
@@ -171,7 +168,7 @@ namespace
 		const auto operation = permission.empty() ? *routeOperations.begin() : permission;
 		const auto claims = InternalCapability::instance().verify(token, operation);
 
-		auto workflowProcess = Configuration::instance()->getApp(WORKFLOW_APP_NAME, false);
+		auto workflowProcess = context.configuration()->getApp(WORKFLOW_APP_NAME, false);
 		if (!workflowProcess || !workflowProcess->isSystemProtected() ||
 			!workflowProcess->isCurrentProcessUuid(claims.processUuid))
 			throw std::domain_error("internal capability is not bound to the current Workflow process");
@@ -187,181 +184,50 @@ namespace
 		// Re-check the Engine-owned workflow registration on every operation so
 		// ownership changes invalidate an already-issued run capability.
 		auto workflow =
-			Configuration::instance()->getApp(std::string(WORKFLOW_DEFINITION_PREFIX) + claims.workflowId, false);
+			context.configuration()->getApp(std::string(WORKFLOW_DEFINITION_PREFIX) + claims.workflowId, false);
 		if (!workflow || workflow->getOwnerPrincipalId() != claims.ownerPrincipalId)
 			throw AuthorizationException("workflow capability owner binding is no longer current");
 
 		// permissions() also checks active status.  Role removal or principal
 		// disable therefore takes effect immediately, without waiting for expiry.
-		const auto currentPermissions = Security::instance()->permissions(claims.ownerPrincipalId);
+		const auto currentPermissions = context.security()->permissions(claims.ownerPrincipalId);
 		if (currentPermissions.count(operation) == 0)
 			throw AuthorizationException("workflow capability owner no longer allows this operation");
-		validateRunCapabilityTarget(message, claims);
+		validateRunCapabilityTarget(message, claims, context.configuration());
 		return claims.ownerPrincipalId;
 	}
 }
 
-RestBase::RestBase() {}
+RestBase::RestBase(DaemonContext &context) : m_context(context) {}
 
 RestBase::~RestBase() {}
 
-void RestBase::handle_get(const std::shared_ptr<HttpRequest> &message) { handleRest(message, m_restGetFunctions); }
-
-void RestBase::handle_put(const std::shared_ptr<HttpRequest> &message) { handleRest(message, m_restPutFunctions); }
-
-void RestBase::handle_post(const std::shared_ptr<HttpRequest> &message) { handleRest(message, m_restPostFunctions); }
-
-void RestBase::handle_patch(const std::shared_ptr<HttpRequest> &message) { handleRest(message, m_restPatchFunctions); }
-
-void RestBase::handle_delete(const std::shared_ptr<HttpRequest> &message) { handleRest(message, m_restDelFunctions); }
-
-void RestBase::handle_options(const std::shared_ptr<HttpRequest> &message) { message->reply(web::http::status_codes::OK); }
-
-void RestBase::handle_head(const std::shared_ptr<HttpRequest> &message) { message->reply(web::http::status_codes::OK); }
-
-void RestBase::handleRest(
-	const std::shared_ptr<HttpRequest> &message,
-	const std::map<std::string, std::function<void(const std::shared_ptr<HttpRequest> &)>> &restFunctions)
+void RestBase::checkAppAccessPermission(const std::shared_ptr<HttpRequest> &message,
+										const std::shared_ptr<Application> &app, const std::string &action,
+										const std::string &authenticatedPrincipal)
 {
-	const static char fname[] = "RestBase::handleRest() ";
-	REST_INFO_PRINT;
-
-	const auto path = Utility::stringReplace(message->m_relative_uri, "//", "/");
-
-	// Exact key wins over the regex pass: a literal route sharing its prefix with a
-	// capture pattern (e.g. DELETE /appmesh/apps/subscribe vs the delete-app regex)
-	// must not be shadowed by map iteration order.
-	auto it = std::find_if(restFunctions.begin(), restFunctions.end(),
-						   [&](const std::pair<const std::string, std::function<void(const std::shared_ptr<HttpRequest> &)>> &kvp)
-						   { return path == kvp.first; });
-	if (it == restFunctions.end())
-		it = std::find_if(restFunctions.begin(), restFunctions.end(),
-						  [&](const std::pair<const std::string, std::function<void(const std::shared_ptr<HttpRequest> &)>> &kvp)
-						  { return boost::regex_match(path, m_restRegexCache.at(kvp.first)); });
-
-	if (it == restFunctions.end())
+	const auto tokenUser = authenticatedPrincipal.empty() ? permissionCheck(message, "") : authenticatedPrincipal;
+	if (!app)
+		throw NotFoundException("Application not found");
+	const auto &appName = app->getName();
+	AuthorizationEngine::Request request;
+	request.principalId = tokenUser;
+	request.action = action;
+	request.resourceType = "apps";
+	request.namespaceName = app->getNamespace();
+	request.resourceName = appName;
+	request.ownerPrincipalId = app->getOwnerPrincipalId();
+	request.legacyPermission = app->getOwnerPermission();
+	if (!AuthorizationEngine::instance().decide(request).allow)
 	{
-		if (message->m_method == web::http::methods::OPTIONS)
-		{
-			LOG_DBG << fname << "204 NoContent " << message->m_method << ":" << path;
-			message->reply(web::http::status_codes::NoContent);
-			return;
-		}
-		// A path served by another method is "405 Method Not Allowed", not "404":
-		// the resource exists, only the method is unsupported.
-		const auto matchesAnyRoute = [this, &path](const std::map<std::string, std::function<void(const std::shared_ptr<HttpRequest> &)>> &routes)
-		{
-			for (const auto &kvp : routes)
-			{
-				if (path == kvp.first)
-					return true;
-				const auto regexIt = m_restRegexCache.find(kvp.first);
-				if (regexIt != m_restRegexCache.end() && boost::regex_match(path, regexIt->second))
-					return true;
-			}
-			return false;
-		};
-		if (matchesAnyRoute(m_restGetFunctions) || matchesAnyRoute(m_restPutFunctions) ||
-			matchesAnyRoute(m_restPostFunctions) || matchesAnyRoute(m_restPatchFunctions) ||
-			matchesAnyRoute(m_restDelFunctions))
-		{
-			LOG_WAR << fname << "405 MethodNotAllowed " << message->m_method << ":" << path;
-			message->reply(web::http::status_codes::MethodNotAllowed,
-						   Utility::text2json("Method not allowed " + message->m_method + ":" + path));
-			return;
-		}
-		LOG_WAR << fname << "404 NotFound " << message->m_method << ":" << path;
-		message->reply(web::http::status_codes::NotFound,
-					   Utility::text2json("Path not found " + message->m_method + ":" + path));
-		return;
+		throw AuthorizationException(Utility::stringFormat("Principal <%s> is not allowed to <%s> app <%s>",
+														   tokenUser.c_str(), action.c_str(), appName.c_str()));
 	}
-
-	// TODO: those exception are well designed for different usage that reflect Client result
-	try
+	const bool readAction = AuthorizationEngine::isLegacyReadAction(action);
+	if (!readAction && appName == SEPARATE_AGENT_APP_NAME)
 	{
-		it->second(message);
+		throw std::invalid_argument("REST service application is not allowed to <EDIT>");
 	}
-	catch (const NotFoundException &e)
-	{
-		LOG_WAR << fname << "404 NotFound " << message->m_method << ":" << path << " - " << e.what();
-		message->reply(web::http::status_codes::NotFound, Utility::text2json(e.what()));
-	}
-	catch (const AuthenticationUnavailableException &e)
-	{
-		LOG_WAR << fname << "503 ServiceUnavailable " << message->m_method << ":" << path << " - " << e.what();
-		message->reply(web::http::status_codes::ServiceUnavailable, Utility::text2json(e.what()));
-	}
-	catch (const AuthorizationException &e)
-	{
-		LOG_WAR << fname << "403 Forbidden " << message->m_method << ":" << path << " - " << e.what();
-		message->reply(web::http::status_codes::Forbidden, Utility::text2json(e.what()));
-	}
-	catch (const ConflictException &e)
-	{
-		LOG_WAR << fname << "409 Conflict " << message->m_method << ":" << path << " - " << e.what();
-		message->reply(web::http::status_codes::Conflict, Utility::text2json(e.what()));
-	}
-	catch (const std::domain_error &e)
-	{
-		LOG_WAR << fname << "401 Unauthorized " << message->m_method << ":" << path << " - " << e.what();
-		message->reply(web::http::status_codes::Unauthorized, Utility::text2json(e.what()),
-					   {{"WWW-Authenticate", HTTP_HEADER_VALUE_BEARER_CHALLENGE ", error=\"invalid_token\""}});
-	}
-	catch (const Json::Exception &e)
-	{
-		// Client JSON fault: unparseable body or wrong-typed/missing fields
-		LOG_WAR << fname << "400 JsonError " << message->m_method << ":" << path << " - " << e.what();
-		message->reply(web::http::status_codes::BadRequest, Utility::text2json(e.what()));
-	}
-	catch (const std::invalid_argument &e)
-	{
-		// Input issue: invalid_argument -> 400
-		LOG_WAR << fname << "400 BadRequest " << message->m_method << ":" << path << " - " << e.what();
-		message->reply(web::http::status_codes::BadRequest, Utility::text2json(e.what()));
-	}
-	catch (const std::runtime_error &e)
-	{
-		// Logic issue: runtime_error -> 412
-		LOG_WAR << fname << "412 RuntimeError " << message->m_method << ":" << path << " - " << e.what();
-		message->reply(web::http::status_codes::PreconditionFailed, Utility::text2json(e.what()));
-	}
-	catch (const std::exception &e)
-	{
-		// Others: Server issue
-		LOG_ERR << fname << "500 InternalServerError " << message->m_method << ":" << path << " - " << e.what();
-		message->reply(web::http::status_codes::InternalError, Utility::text2json("Internal server error"));
-	}
-	catch (...)
-	{
-		// Others: Server issue
-		LOG_ERR << fname << "500 InternalServerError " << message->m_method << ":" << path << " - Unknown exception";
-		message->reply(web::http::status_codes::InternalError, Utility::text2json("Unknown exception"));
-	}
-}
-
-void RestBase::bindRestMethod(const web::http::method &method, const std::string &path,
-							  std::function<void(const std::shared_ptr<HttpRequest> &)> func)
-{
-	const static char fname[] = "RestBase::bindRest() ";
-
-	LOG_DBG << fname << "bind " << method << " for " << path;
-
-	// compile the route pattern once; request paths only match against it
-	m_restRegexCache[path] = boost::regex(path);
-
-	// bind to map
-	if (method == web::http::methods::GET)
-		m_restGetFunctions[path] = std::move(func);
-	else if (method == web::http::methods::PUT)
-		m_restPutFunctions[path] = std::move(func);
-	else if (method == web::http::methods::POST)
-		m_restPostFunctions[path] = std::move(func);
-	else if (method == web::http::methods::PATCH)
-		m_restPatchFunctions[path] = std::move(func);
-	else if (method == web::http::methods::DEL)
-		m_restDelFunctions[path] = std::move(func);
-	else
-		LOG_ERR << fname << "Method <" << method << "> not supported for path <" << path << ">";
 }
 
 std::string RestBase::getBearerToken(const std::shared_ptr<HttpRequest> &message)
@@ -410,7 +276,7 @@ std::string RestBase::permissionCheck(const std::shared_ptr<HttpRequest> &messag
 	const auto token = getBearerToken(message);
 	if (token.compare(0, std::char_traits<char>::length(InternalCapability::PREFIX), InternalCapability::PREFIX) == 0)
 	{
-		return validateInternalCapability(message, token, permission);
+		return validateInternalCapability(m_context, message, token, permission);
 	}
 
 	// REST and WebSocket side channels share the exact same Bearer parser and

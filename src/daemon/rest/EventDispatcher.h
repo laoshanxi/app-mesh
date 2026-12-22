@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <functional>
 #include <map>
+#include <memory>
 #include <mutex>
 #include <string>
 
@@ -12,6 +13,7 @@
 #include "EventTypes.h"
 
 class AppProcess;
+class Configuration;
 
 struct ConnectionKey
 {
@@ -79,8 +81,14 @@ struct Subscription
 class EventDispatcher
 {
 public:
-	EventDispatcher();
+	explicit EventDispatcher(std::shared_ptr<Configuration> configuration);
 	~EventDispatcher();
+
+	// Non-copyable, non-movable
+	EventDispatcher(const EventDispatcher &) = delete;
+	EventDispatcher &operator=(const EventDispatcher &) = delete;
+	EventDispatcher(EventDispatcher &&) = delete;
+	EventDispatcher &operator=(EventDispatcher &&) = delete;
 
 	std::string subscribe(const std::string &appName, uint32_t eventMask, const std::string &userName, DeliveryCallback cb,
 						  ConnectionKey connKey, const std::string &namespaceName = "",
@@ -101,11 +109,10 @@ public:
 	// Final exit-time drain from the strategy's dispatched position to disk EOF.
 	void flushStdout(const std::string &appName, AppProcess *process, long pos);
 
-	static EventDispatcher *instance();
-
 private:
 	void removeSubscriptionLocked(const std::string &subId);
 
+	std::shared_ptr<Configuration> m_configuration;
 	mutable std::mutex m_mutex;
 	std::mutex m_deliveryMutex;
 	std::map<std::string, Subscription> m_subscriptions;
@@ -114,5 +121,3 @@ private:
 
 	uint64_t m_sequence{0};
 };
-
-using EVENT_DISPATCHER = EventDispatcher;

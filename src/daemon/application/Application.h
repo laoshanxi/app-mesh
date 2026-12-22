@@ -272,7 +272,7 @@ private:
 	std::string m_commandLine;
 	std::string m_description;
 	// run_base marker: non-empty only for run instances copied from an existing
-	// app (RestHandler::parseAndRegRunApp); never client-writable.
+	// app (AppHandler::parseAndRegRunApp); never client-writable.
 	std::string m_runBaseApp;
 	// Deadline of the armed removal hold; scheduleRemoval never shortens it.
 	std::chrono::steady_clock::time_point m_removeDeadline{};

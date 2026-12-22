@@ -18,6 +18,8 @@ namespace WSS
 }
 
 class HttpRequest;
+class RestHandler;
+class Configuration;
 struct HttpRequestContext;
 
 using RequestQueue = moodycamel::BlockingConcurrentQueue<std::shared_ptr<HttpRequestContext>>;
@@ -25,9 +27,7 @@ using RequestQueue = moodycamel::BlockingConcurrentQueue<std::shared_ptr<HttpReq
 class Worker
 {
 public:
-	static Worker *instance();
-
-	Worker() = default;
+	Worker(RestHandler &restHandler, std::shared_ptr<Configuration> configuration);
 	~Worker() = default;
 
 	// Non-copyable and non-movable
@@ -56,10 +56,10 @@ private:
 	// Drops and returns false when the shared queue is saturated. Not for the sentinel.
 	bool enqueueRequest(std::shared_ptr<HttpRequestContext> ctx);
 
+	RestHandler &m_restHandler;
+	std::shared_ptr<Configuration> m_configuration;
 	RequestQueue m_messages;
 	std::atomic<size_t> m_pendingCount{0}; // in-flight requests queued but not yet processed
 	size_t m_threadCount{0};               // matched by shutdown() sentinels and joined by wait()
 	std::vector<std::thread> m_threads;
 };
-
-using WORKER = Worker;

@@ -47,7 +47,6 @@ public:
 	virtual ~PersistManager();
 
 	void persistSnapshot();
-	static std::unique_ptr<PersistManager> &instance();
 
 private:
 	std::shared_ptr<Snapshot> captureSnapshot();

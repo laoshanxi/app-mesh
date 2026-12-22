@@ -165,10 +165,9 @@ struct HttpRequestContext
 	bool m_isShutdownSentinel = false;
 };
 
-Worker *Worker::instance()
+Worker::Worker(RestHandler &restHandler, std::shared_ptr<Configuration> configuration)
+	: m_restHandler(restHandler), m_configuration(std::move(configuration))
 {
-	static Worker inst;
-	return &inst;
 }
 
 void Worker::start(size_t threadCount)
@@ -308,7 +307,7 @@ void Worker::shutdown()
 // CSRF: reject cross-origin, cookie-authenticated, state-changing requests. Only cookie auth is
 // CSRF-relevant (Bearer/SDK exempt); a missing Origin passes; allowed = same-origin (via
 // X-Forwarded-Host/Host) plus the configured CsrfAllowedOrigins.
-static bool isCsrfViolation(const std::shared_ptr<HttpRequest> &request)
+static bool isCsrfViolation(const std::shared_ptr<HttpRequest> &request, const Configuration &config)
 {
 	const auto &headers = request->m_headers;
 	if (!headers.contains(web::http::header_names::cookie))
@@ -321,7 +320,7 @@ static bool isCsrfViolation(const std::shared_ptr<HttpRequest> &request)
 	const auto origin = Utility::stdStringTrim(headers.get(web::http::header_names::origin));
 	if (origin.empty())
 		return false; // same-origin / non-browser
-	if (Configuration::instance()->getCsrfAllowedOrigins().count(origin) > 0)
+	if (config.getCsrfAllowedOrigins().count(origin) > 0)
 		return false; // explicitly allow-listed
 
 	// Same-origin: match Origin host[:port] against the browser-facing host. Prefer
@@ -358,7 +357,7 @@ bool Worker::process(const std::shared_ptr<HttpRequest> &request)
 
 	LOG_DBG << fname << request->m_method << " from <" << request->m_remote_address << "> path <" << request->m_relative_uri
 			<< "> id <" << request->m_uuid << ">";
-	RESTHANDLER::instance()->observeHttpRequest(request);
+	m_restHandler.observeHttpRequest(request);
 
 	if (!request->transportPrincipalId().empty() && request->m_headers.contains(HTTP_HEADER_JWT_Authorization))
 	{
@@ -373,7 +372,7 @@ bool Worker::process(const std::shared_ptr<HttpRequest> &request)
 		}
 	}
 
-	if (isCsrfViolation(request))
+	if (isCsrfViolation(request, *m_configuration))
 	{
 		LOG_WAR << fname << "CSRF: rejected cross-origin cookie request, path <" << request->m_relative_uri << "> origin <"
 				<< request->m_headers.get(web::http::header_names::origin) << ">";
@@ -466,31 +465,31 @@ bool Worker::process(const std::shared_ptr<HttpRequest> &request)
 
 	if (request->m_method == web::http::methods::GET)
 	{
-		RESTHANDLER::instance()->handle_get(request);
+		m_restHandler.handle_get(request);
 	}
 	else if (request->m_method == web::http::methods::PUT)
 	{
-		RESTHANDLER::instance()->handle_put(request);
+		m_restHandler.handle_put(request);
 	}
 	else if (request->m_method == web::http::methods::DEL)
 	{
-		RESTHANDLER::instance()->handle_delete(request);
+		m_restHandler.handle_delete(request);
 	}
 	else if (request->m_method == web::http::methods::POST)
 	{
-		RESTHANDLER::instance()->handle_post(request);
+		m_restHandler.handle_post(request);
 	}
 	else if (request->m_method == web::http::methods::PATCH)
 	{
-		RESTHANDLER::instance()->handle_patch(request);
+		m_restHandler.handle_patch(request);
 	}
 	else if (request->m_method == web::http::methods::OPTIONS)
 	{
-		RESTHANDLER::instance()->handle_options(request);
+		m_restHandler.handle_options(request);
 	}
 	else if (request->m_method == web::http::methods::HEAD)
 	{
-		RESTHANDLER::instance()->handle_head(request);
+		m_restHandler.handle_head(request);
 	}
 	else
 	{
@@ -533,7 +532,7 @@ bool Worker::forward(std::string forwardTo, const std::shared_ptr<HttpRequest> &
 		std::string scheme = uri.scheme;
 		std::transform(scheme.begin(), scheme.end(), scheme.begin(),
 					   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-		const char *expectedScheme = Configuration::instance()->getSslEnabled() ? "https" : "http";
+		const char *expectedScheme = m_configuration->getSslEnabled() ? "https" : "http";
 		if (scheme != expectedScheme)
 			return reject();
 	}

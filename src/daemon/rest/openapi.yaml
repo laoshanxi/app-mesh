@@ -981,6 +981,134 @@ paths:
         "404": { description: File not found or the path is a directory. }
         "500": { description: Failed to remove the file. }
 
+  /appmesh/files/upload-url:
+    post:
+      tags: [Files]
+      summary: Issue a single-use signed upload ticket
+      description: >-
+        Mints a short-lived (default 120 s, allowed 30-300 s), single-use
+        upload ticket bound to the target path, the overwrite flag and the
+        calling principal. The ticket is HMAC-signed by the daemon; the signing
+        key never leaves daemon memory, so a daemon restart invalidates every
+        outstanding ticket. POST the raw file bytes to the returned upload_url
+        with the returned headers: the ticket in X-File-Upload-Ticket replaces
+        the bearer credential on that redeem request and is consumed atomically,
+        so it works exactly once (a failed upload burns it — issue a new ticket
+        to retry). Tickets are node-local: redeem on the node that issued the
+        ticket; with X-Target-Host forwarding both hops must target the same
+        node. Requires the file-upload permission.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [file_path]
+              properties:
+                file_path:
+                  type: string
+                  description: Absolute target path inside the file jail.
+                overwrite:
+                  type: boolean
+                  default: false
+                  description: Replace an existing file at the target path.
+                expires_in:
+                  type: integer
+                  minimum: 30
+                  maximum: 300
+                  default: 120
+                  description: Ticket lifetime in seconds.
+      responses:
+        "200":
+          description: The signed upload coordinates.
+          headers:
+            Cache-Control:
+              schema: { type: string }
+              description: "no-store: the ticket is a credential."
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  upload_url:
+                    type: string
+                    description: Redeem endpoint path (/appmesh/files/redeem) relative to the daemon base URL.
+                  method: { type: string, enum: [POST] }
+                  headers:
+                    type: object
+                    description: >-
+                      Headers to send verbatim on the upload request:
+                      X-File-Path, X-File-Upload-Ticket and, when overwrite was
+                      requested, X-File-Overwrite.
+                  expires_at:
+                    type: integer
+                    format: int64
+                    description: Ticket expiry as epoch seconds.
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "412": { description: Too many pending (never redeemed) upload tickets. }
+
+  /appmesh/files/redeem:
+    post:
+      tags: [Files]
+      summary: Upload a file with a single-use ticket
+      security: []
+      description: >-
+        Redeems the ticket issued by /appmesh/files/upload-url in lieu of the
+        bearer credential; no Authorization header is required or consulted.
+        X-File-Path and X-File-Overwrite must exactly match the values the
+        ticket was issued for. All upload gates (file jail, symlink and
+        directory refusal, overwrite conflict, size limits) apply unchanged.
+        The ticket is consumed before the body streams, so an aborted or
+        rejected upload cannot be retried with the same ticket.
+      parameters:
+        - name: X-File-Path
+          in: header
+          required: true
+          schema: { type: string }
+          description: Remote file path as percent-encoded UTF-8; must equal the ticket's bound path.
+        - name: X-File-Upload-Ticket
+          in: header
+          required: true
+          schema: { type: string }
+          description: The single-use ticket returned by /appmesh/files/upload-url.
+        - name: X-File-Overwrite
+          in: header
+          required: false
+          schema: { type: string, enum: ["true"] }
+          description: Required as "true" exactly when the ticket was issued with overwrite.
+        - name: X-File-Mode
+          in: header
+          required: false
+          schema: { type: string }
+          description: >-
+            POSIX permission bits to apply, as a decimal integer in the range
+            0-511 (493 for 0755). Anything outside decimal 0-511 is rejected
+            with 400.
+        - name: X-File-User
+          in: header
+          required: false
+          schema: { type: string }
+          description: Owner user name or uid applied to the uploaded file.
+        - name: X-File-Group
+          in: header
+          required: false
+          schema: { type: string }
+          description: Owner group name or gid applied to the uploaded file.
+      requestBody:
+        required: true
+        content:
+          application/octet-stream:
+            schema: { type: string, format: binary }
+      responses:
+        "201": { description: File stored. }
+        "200": { description: File stored (buffered worker/agent proxy surface). }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { description: The ticket is missing, malformed, expired, already used, or bound to a different path/overwrite. }
+        "403": { description: The path is outside the file jail. }
+        "409": { description: File already exists. }
+
   /appmesh/files/ws:
     get:
       $ref: "#/paths/~1appmesh~1files/get"

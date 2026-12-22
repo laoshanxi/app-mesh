@@ -5,6 +5,7 @@
 
 #include "../../common/StreamLogger.h"
 #include "../application/Application.h"
+#include "../DaemonContext.h"
 #include "../rest/EventDispatcher.h"
 
 TimerStdoutStrategy::TimerStdoutStrategy(std::string appName, std::weak_ptr<Application> owner)
@@ -63,7 +64,8 @@ bool TimerStdoutStrategy::onTimerDispatch(const std::shared_ptr<State> &state)
 	auto owner = state->owner.lock();
 	if (!owner)
 		return false;
-	if (!EventDispatcher::instance()->hasStdoutSubscriber(state->appName))
+	auto *context = DaemonContext::instance();
+	if (!context || !context->eventDispatcher().hasStdoutSubscriber(state->appName))
 		return !state->stopped.load(std::memory_order_acquire);
 	try
 	{
@@ -80,7 +82,7 @@ bool TimerStdoutStrategy::onTimerDispatch(const std::shared_ptr<State> &state)
 			data["output"] = output;
 			data["position"] = (Json::Int64)startPos;
 			data["finished"] = std::get<1>(result);
-			EventDispatcher::instance()->dispatch(state->appName, AppEventType::STDOUT_OUTPUT, data);
+			context->eventDispatcher().dispatch(state->appName, AppEventType::STDOUT_OUTPUT, data);
 			state->dispatchedBytes.store(pos, std::memory_order_release);
 		}
 	}

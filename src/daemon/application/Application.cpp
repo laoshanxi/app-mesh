@@ -28,6 +28,7 @@
 #if !defined(_WIN32)
 #include "../process/DockerApiProcess.h"
 #endif
+#include "../DaemonContext.h"
 #include "../rest/EventDispatcher.h"
 #include "../rest/RestHandler.h"
 #include "../security/HMACVerifier.h"
@@ -241,8 +242,9 @@ void Application::health(bool newHealth)
 		Json::Value payload;
 		payload["health"] = newHealth ? 0 : 1;
 		payload["previous_health"] = oldHealth ? 0 : 1;
-		EventDispatcher::instance()->dispatch(m_name, AppEventType::HEALTH_CHANGE, payload, m_namespace, m_ownerPrincipalId,
-										  getOwnerPermission(), true);
+		if (auto *context = DaemonContext::instance())
+			context->eventDispatcher().dispatch(m_name, AppEventType::HEALTH_CHANGE, payload, m_namespace, m_ownerPrincipalId,
+												getOwnerPermission(), true);
 	}
 	syncStateMetrics();
 }
@@ -1583,8 +1585,9 @@ void Application::enable()
 	Json::Value statusPayload;
 	statusPayload["enabled"] = true;
 	statusPayload["previous_enabled"] = false;
-	EventDispatcher::instance()->dispatch(m_name, AppEventType::STATUS_CHANGE, statusPayload, m_namespace, m_ownerPrincipalId,
-										  getOwnerPermission(), true);
+	if (auto *context = DaemonContext::instance())
+		context->eventDispatcher().dispatch(m_name, AppEventType::STATUS_CHANGE, statusPayload, m_namespace,
+											m_ownerPrincipalId, getOwnerPermission(), true);
 	syncStateMetrics();
 }
 
@@ -1608,8 +1611,9 @@ void Application::disable()
 	Json::Value statusPayload;
 	statusPayload["enabled"] = false;
 	statusPayload["previous_enabled"] = true;
-	EventDispatcher::instance()->dispatch(m_name, AppEventType::STATUS_CHANGE, statusPayload, m_namespace, m_ownerPrincipalId,
-										  getOwnerPermission(), true);
+	if (auto *context = DaemonContext::instance())
+		context->eventDispatcher().dispatch(m_name, AppEventType::STATUS_CHANGE, statusPayload, m_namespace,
+											m_ownerPrincipalId, getOwnerPermission(), true);
 	syncStateMetrics();
 
 	// Callers stop the runs: disableApp stops outside the mutation lock, destroy() stops itself.
@@ -1877,8 +1881,9 @@ void Application::onStartAccepted(const std::string &runId, pid_t pid)
 	Json::Value startPayload;
 	startPayload["pid"] = (Json::Int64)pid;
 	startPayload[JSON_KEY_process_uuid] = runId;
-	EventDispatcher::instance()->dispatch(eventAppName(), AppEventType::PROCESS_START, startPayload, m_namespace,
-										  m_ownerPrincipalId, getOwnerPermission(), true);
+	if (auto *context = DaemonContext::instance())
+		context->eventDispatcher().dispatch(eventAppName(), AppEventType::PROCESS_START, startPayload, m_namespace,
+											m_ownerPrincipalId, getOwnerPermission(), true);
 }
 
 void Application::recordStartFailure(const std::string &runId, const std::string &error, bool onDemand)
@@ -2338,36 +2343,37 @@ void Application::initMetrics()
 		resetMetricHandles(*metrics);
 		metrics->owner = this;
 
-		if (Configuration::instance()->prometheusEnabled())
+		// No context in unit tests that never construct one: metrics stay off there.
+		if (Configuration::instance()->prometheusEnabled() && DaemonContext::instance())
 		{
 			// One-off names are unbounded; do not create Prometheus series for them.
 			if (!isManaged())
 				return;
 			const std::map<std::string, std::string> labels = {{"application", getName()}};
 			metrics->startCount =
-				RESTHANDLER::instance()->createPromCounter(PROM_METRIC_NAME_appmesh_application_process_starts_total,
+				DaemonContext::instance()->restHandler().createPromCounter(PROM_METRIC_NAME_appmesh_application_process_starts_total,
 														   PROM_METRIC_HELP_appmesh_application_process_starts_total, labels);
 			metrics->startCount->metric().Increment(static_cast<double>(metrics->starts));
 			// TODO: Add exit outcomes only when the lifecycle exposes one simple completion point.
-			metrics->collectionError = RESTHANDLER::instance()->createPromCounter(
+			metrics->collectionError = DaemonContext::instance()->restHandler().createPromCounter(
 				PROM_METRIC_NAME_appmesh_application_metrics_collection_errors_total,
 				PROM_METRIC_HELP_appmesh_application_metrics_collection_errors_total, labels);
-			metrics->appPid = RESTHANDLER::instance()->createPromGauge(PROM_METRIC_NAME_appmesh_application_process_id,
+			metrics->appPid = DaemonContext::instance()->restHandler().createPromGauge(PROM_METRIC_NAME_appmesh_application_process_id,
 																	   PROM_METRIC_HELP_appmesh_application_process_id, labels);
-			metrics->memory = RESTHANDLER::instance()->createPromGauge(
+			metrics->memory = DaemonContext::instance()->restHandler().createPromGauge(
 				PROM_METRIC_NAME_appmesh_application_process_resident_memory_bytes,
 				PROM_METRIC_HELP_appmesh_application_process_resident_memory_bytes, labels);
 			metrics->cpu =
-				RESTHANDLER::instance()->createPromGauge(PROM_METRIC_NAME_appmesh_application_process_cpu_usage_cores,
+				DaemonContext::instance()->restHandler().createPromGauge(PROM_METRIC_NAME_appmesh_application_process_cpu_usage_cores,
 														 PROM_METRIC_HELP_appmesh_application_process_cpu_usage_cores, labels);
 			metrics->fileDesc =
-				RESTHANDLER::instance()->createPromGauge(PROM_METRIC_NAME_appmesh_application_process_open_fds,
+				DaemonContext::instance()->restHandler().createPromGauge(PROM_METRIC_NAME_appmesh_application_process_open_fds,
 														 PROM_METRIC_HELP_appmesh_application_process_open_fds, labels);
-			metrics->enabled = RESTHANDLER::instance()->createPromGauge(PROM_METRIC_NAME_appmesh_application_enabled,
+			metrics->enabled = DaemonContext::instance()->restHandler().createPromGauge(PROM_METRIC_NAME_appmesh_application_enabled,
 																		PROM_METRIC_HELP_appmesh_application_enabled, labels);
-			metrics->running = RESTHANDLER::instance()->createPromGauge(PROM_METRIC_NAME_appmesh_application_running,
+			metrics->running = DaemonContext::instance()->restHandler().createPromGauge(PROM_METRIC_NAME_appmesh_application_running,
 																		PROM_METRIC_HELP_appmesh_application_running, labels);
-			metrics->healthy = RESTHANDLER::instance()->createPromGauge(PROM_METRIC_NAME_appmesh_application_healthy,
+			metrics->healthy = DaemonContext::instance()->restHandler().createPromGauge(PROM_METRIC_NAME_appmesh_application_healthy,
 																		PROM_METRIC_HELP_appmesh_application_healthy, labels);
 		}
 	}
@@ -2668,13 +2674,16 @@ void Application::recordProcessExit(int code, bool naturalExit, AppProcess *repo
 			scheduleRemoval(RUN_INSTANCE_EXIT_GRACE_SECONDS);
 	}
 
-	EventDispatcher::instance()->flushStdout(m_name, reporter, stdoutDispatchedBytes);
-	Json::Value exitPayload;
-	exitPayload["exit_code"] = (Json::Int64)code;
-	exitPayload["pid"] = (Json::Int64)prevPid;
-	exitPayload["last_error"] = currentRun ? getLastError() : std::move(exitError);
-	EventDispatcher::instance()->dispatch(eventAppName(), AppEventType::PROCESS_EXIT, exitPayload, m_namespace,
-										  m_ownerPrincipalId, getOwnerPermission(), true);
+	if (auto *context = DaemonContext::instance())
+	{
+		context->eventDispatcher().flushStdout(m_name, reporter, stdoutDispatchedBytes);
+		Json::Value exitPayload;
+		exitPayload["exit_code"] = (Json::Int64)code;
+		exitPayload["pid"] = (Json::Int64)prevPid;
+		exitPayload["last_error"] = currentRun ? getLastError() : std::move(exitError);
+		context->eventDispatcher().dispatch(eventAppName(), AppEventType::PROCESS_EXIT, exitPayload, m_namespace,
+											m_ownerPrincipalId, getOwnerPermission(), true);
+	}
 }
 
 void Application::completeRun(const std::string &runId)

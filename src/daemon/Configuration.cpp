@@ -19,6 +19,7 @@
 #include "ResourceCollection.h"
 #include "application/Application.h"
 #include "process/LinuxCgroup.h"
+#include "DaemonContext.h"
 #include "rest/EventDispatcher.h"
 #include "rest/PrometheusRest.h"
 #include "rest/RestHandler.h"
@@ -1020,10 +1021,11 @@ bool Configuration::removeApp(const std::string &appName, const Application *exp
 	}
 	// Side effects run outside the mutation lock: destroy() may block for a
 	// slow Docker backend, and no other application management may depend on it.
-	EventDispatcher::instance()->dispatch(appName, AppEventType::APP_REMOVED, {},
-										  app ? app->getNamespace() : std::string(),
-										  app ? app->getOwnerPrincipalId() : std::string(),
-										  app ? app->getOwnerPermission() : 11, app != nullptr);
+	if (auto *context = DaemonContext::instance())
+		context->eventDispatcher().dispatch(appName, AppEventType::APP_REMOVED, {},
+											app ? app->getNamespace() : std::string(),
+											app ? app->getOwnerPrincipalId() : std::string(),
+											app ? app->getOwnerPermission() : 11, app != nullptr);
 	if (app)
 	{
 		app->destroy();
@@ -1031,7 +1033,8 @@ bool Configuration::removeApp(const std::string &appName, const Application *exp
 		app->removeScratchWorkspace();
 		LOG_DBG << fname << "Removed application <" << appName << ">";
 	}
-	EventDispatcher::instance()->removeByApp(appName);
+	if (auto *context = DaemonContext::instance())
+		context->eventDispatcher().removeByApp(appName);
 	return true;
 }
 

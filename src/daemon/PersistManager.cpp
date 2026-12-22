@@ -190,9 +190,3 @@ void PersistManager::persistSnapshot()
 		LOG_WAR << fname << "Failed to persist snapshot with unknown exception";
 	}
 }
-
-std::unique_ptr<PersistManager> &PersistManager::instance()
-{
-	static auto singleton = std::make_unique<PersistManager>();
-	return singleton;
-}

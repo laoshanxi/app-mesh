@@ -7,15 +7,11 @@
 #include "../process/AppProcess.h"
 #include "../security/AuthorizationEngine.h"
 
-EventDispatcher::EventDispatcher() {}
+EventDispatcher::EventDispatcher(std::shared_ptr<Configuration> configuration) : m_configuration(std::move(configuration))
+{
+}
 
 EventDispatcher::~EventDispatcher() {}
-
-EventDispatcher *EventDispatcher::instance()
-{
-	static EventDispatcher inst;
-	return &inst;
-}
 
 std::string EventDispatcher::subscribe(const std::string &appName, uint32_t eventMask, const std::string &userName,
 									   DeliveryCallback cb, ConnectionKey connKey, const std::string &namespaceName,
@@ -84,16 +80,13 @@ void EventDispatcher::dispatch(const std::string &appName, AppEventType type, co
 	bool concreteResource = false;
 	if (appName != "*")
 	{
-		if (const auto config = Configuration::instance())
+		if (const auto app = m_configuration->getApp(appName, false))
 		{
-			if (const auto app = config->getApp(appName, false))
-			{
-				concreteResource = true;
-				ownerPrincipalId = app->getOwnerPrincipalId();
-				legacyPermission = app->getOwnerPermission();
-				if (eventNamespace.empty())
-					eventNamespace = app->getNamespace();
-			}
+			concreteResource = true;
+			ownerPrincipalId = app->getOwnerPrincipalId();
+			legacyPermission = app->getOwnerPermission();
+			if (eventNamespace.empty())
+				eventNamespace = app->getNamespace();
 		}
 	}
 	if (removedConcreteResource)

@@ -33,7 +33,9 @@
 #include "../../security/RequestHardening.h"
 #include "../../security/Security.h"
 #include "../../security/TenancyStore.h"
+#include "../../security/UploadTicket.h"
 #include "../Data.h"
+#include "../../DaemonContext.h"
 #include "../EventDispatcher.h"
 #include "../HttpRequest.h"
 #include "../SseSink.h"
@@ -429,7 +431,7 @@ namespace
 		state->request->body = std::move(state->body);
 		try
 		{
-			WORKER::instance()->queueWsRequest(state->request->serialize(), std::move(state->replyCtx));
+			DaemonContext::instance()->worker().queueWsRequest(state->request->serialize(), std::move(state->replyCtx));
 		}
 		catch (const std::exception &e)
 		{
@@ -645,6 +647,12 @@ void DrogonAdaptor::setupRoutes()
 		"/appmesh/files/ws",
 		[this](const drogon::HttpRequestPtr &req, drogon::RequestStreamPtr &&stream, drogon::AdviceCallback &&callback)
 		{ handleUpload(req, std::move(stream), std::move(callback)); }, {drogon::Post});
+	// Ticket redeem: same streaming upload surface as /appmesh/files, but the
+	// one-time X-File-Upload-Ticket replaces the bearer credential.
+	app.registerHandler(
+		"/appmesh/files/redeem",
+		[this](const drogon::HttpRequestPtr &req, drogon::RequestStreamPtr &&stream, drogon::AdviceCallback &&callback)
+		{ handleUpload(req, std::move(stream), std::move(callback), true); }, {drogon::Post});
 	// Browser preflight for the file routes: answered here (204) because the
 	// allowlist below is the daemon's only CORS source.
 	const auto corsPreflight = [](const drogon::HttpRequestPtr &req, drogon::AdviceCallback &&callback)
@@ -654,7 +662,7 @@ void DrogonAdaptor::setupRoutes()
 		addCors(resp, req->getHeader(web::http::header_names::origin));
 		callback(resp);
 	};
-	for (const char *path : {"/appmesh/files", "/appmesh/files/ws"})
+	for (const char *path : {"/appmesh/files", "/appmesh/files/ws", "/appmesh/files/redeem"})
 	{
 		app.registerHandler(path, corsPreflight, {drogon::Options});
 	}
@@ -670,6 +678,7 @@ void DrogonAdaptor::setupRoutes()
 	};
 	app.registerHandler("/appmesh/files", routeNotFound, {drogon::Put, drogon::Patch});
 	app.registerHandler("/appmesh/files/ws", routeNotFound, {drogon::Put, drogon::Delete, drogon::Patch});
+	app.registerHandler("/appmesh/files/redeem", routeNotFound, {drogon::Get, drogon::Put, drogon::Delete, drogon::Patch});
 
 	// Streaming (SSE) endpoints on the plain HTTP listener: token-level output
 	// follow (served here end to end) and the task stream, which opens the
@@ -693,7 +702,8 @@ void DrogonAdaptor::setupRoutes()
 			std::from_chars(declaredLength.data(), declaredLength.data() + declaredLength.size(), declaredBytes);
 			// Only the upload POSTs stream to disk; every other route is capped.
 			const bool isUpload = req->method() == drogon::Post &&
-								  (req->path() == "/appmesh/files" || req->path() == "/appmesh/files/ws");
+								  (req->path() == "/appmesh/files" || req->path() == "/appmesh/files/ws" ||
+								   req->path() == "/appmesh/files/redeem");
 			if (isUpload || declaredBytes <= MAX_HTTP_BODY_SIZE)
 			{
 				std::move(chainCallback)();
@@ -1001,20 +1011,24 @@ void DrogonAdaptor::handleDownload(const drogon::HttpRequestPtr &req, drogon::Ad
 }
 
 void DrogonAdaptor::handleUpload(const drogon::HttpRequestPtr &req, drogon::RequestStreamPtr &&stream,
-								 drogon::AdviceCallback &&callback)
+								 drogon::AdviceCallback &&callback, bool ticketRedeem)
 {
 	const static char fname[] = "DrogonAdaptor::handleUpload() ";
 
 	// A forwarded transfer belongs to the target node: hand it to the shared
 	// worker pipeline under the canonical path (the target REST layer knows no
-	// /ws route), so this node never buffers the body to disk.
+	// /ws route), so this node never buffers the body to disk. The ticket is
+	// issued and redeemed on that same node, so node-local single-use holds.
 	if (!req->getHeader(HTTP_HEADER_KEY_Forwarding_Host).empty())
 	{
-		handleWorkerRequest(req, std::move(stream), std::move(callback), "/appmesh/files");
+		handleWorkerRequest(req, std::move(stream), std::move(callback),
+							ticketRedeem ? "/appmesh/files/redeem" : "/appmesh/files");
 		return;
 	}
 
-	if (!authorizeFileRoute(req, callback, PERMISSION_KEY_file_upload))
+	// Ticket redeem authenticates the ticket in lieu of the bearer below; the
+	// bearer gate stays on the plain upload route.
+	if (!ticketRedeem && !authorizeFileRoute(req, callback, PERMISSION_KEY_file_upload))
 		return;
 	if (!enforceRouteHardening(req, callback, true))
 		return;
@@ -1023,6 +1037,22 @@ void DrogonAdaptor::handleUpload(const drogon::HttpRequestPtr &req, drogon::Requ
 	if (!requiredPath)
 		return;
 	const auto &fullPath = *requiredPath;
+	const bool overwrite = req->getHeader(HTTP_HEADER_KEY_file_overwrite) == "true";
+
+	if (ticketRedeem)
+	{
+		// Verifies signature, lifetime, the (path, overwrite) binding and
+		// consumes the jti atomically; a rejection is an authentication failure.
+		try
+		{
+			UploadTicket::instance().redeem(req->getHeader(UPLOAD_TICKET_HTTP_HEADER), fullPath, overwrite);
+		}
+		catch (const std::domain_error &e)
+		{
+			callback(plainResponse(drogon::k401Unauthorized, e.what()));
+			return;
+		}
+	}
 
 	std::filesystem::path filePath(fullPath);
 	{
@@ -1038,7 +1068,6 @@ void DrogonAdaptor::handleUpload(const drogon::HttpRequestPtr &req, drogon::Requ
 			return;
 		}
 	}
-	const bool overwrite = req->getHeader(HTTP_HEADER_KEY_file_overwrite) == "true";
 	if (!overwrite)
 	{
 		std::error_code ec;
@@ -1331,7 +1360,7 @@ void DrogonAdaptor::handleOutputStream(const drogon::HttpRequestPtr &req, drogon
 		// Both calls are idempotent.
 		state->sink->close();
 		if (!subId.empty())
-			EventDispatcher::instance()->unsubscribe(subId);
+			DaemonContext::instance()->eventDispatcher().unsubscribe(subId);
 	};
 
 	// Position-cursor delivery shared by live events and backfill chunks. The
@@ -1379,7 +1408,7 @@ void DrogonAdaptor::handleOutputStream(const drogon::HttpRequestPtr &req, drogon
 	// Subscribe first so the pump starts dispatching, then replay; overlapping
 	// deliveries are reconciled by the cursor above.
 	const auto streamPrincipalId = authorize(req->getHeader(web::http::header_names::authorization));
-	const auto subId = EventDispatcher::instance()->subscribe(
+	const auto subId = DaemonContext::instance()->eventDispatcher().subscribe(
 		appName,
 		static_cast<uint32_t>(AppEventType::STDOUT_OUTPUT) | static_cast<uint32_t>(AppEventType::PROCESS_EXIT) |
 			static_cast<uint32_t>(AppEventType::APP_REMOVED),
@@ -1637,7 +1666,7 @@ void DrogonAdaptor::onWsMessage(const drogon::WebSocketConnectionPtr &conn, std:
 		return;
 
 	auto replyCtx = createWebSocketReplyContext(conn, session);
-	WORKER::instance()->queueWsRequest(std::move(message), std::move(replyCtx));
+	DaemonContext::instance()->worker().queueWsRequest(std::move(message), std::move(replyCtx));
 }
 
 void DrogonAdaptor::onWsClose(const drogon::WebSocketConnectionPtr &conn)
@@ -1664,7 +1693,7 @@ void DrogonAdaptor::onWsClose(const drogon::WebSocketConnectionPtr &conn)
 	}
 	if (numericId > 0)
 	{
-		EventDispatcher::instance()->removeByConnection(ConnectionKey::wss(numericId));
+		DaemonContext::instance()->eventDispatcher().removeByConnection(ConnectionKey::wss(numericId));
 	}
 
 	LOG_DBG << fname << "Connection " << connId << " closed";

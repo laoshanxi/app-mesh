@@ -12,7 +12,7 @@ add_executable(${PROJECT_NAME} main.cpp sandbox.cpp run_sync_routing.cpp request
 # application/security libraries those reachable functions come from.
 target_sources(${PROJECT_NAME} PRIVATE ../../src/daemon/Configuration.cpp ../../src/daemon/Label.cpp
                                        ../../src/daemon/ResourceCollection.cpp ../../src/daemon/DailyLimitation.cpp
-                                       ../../src/daemon/ResourceLimitation.cpp)
+                                       ../../src/daemon/ResourceLimitation.cpp ../../src/daemon/DaemonContext.cpp ../../src/daemon/PersistManager.cpp)
 
 add_catch_test(${PROJECT_NAME})
 

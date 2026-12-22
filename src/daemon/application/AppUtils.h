@@ -17,7 +17,7 @@ enum class STATUS : int
 {
 	DISABLED = 0,
 	ENABLED,
-	NOTAVAILABLE // used for temp app from RestHandler::parseAndRegRunApp and destroyed app
+	NOTAVAILABLE // used for temp app from AppHandler::parseAndRegRunApp and destroyed app
 };
 
 /// <summary>

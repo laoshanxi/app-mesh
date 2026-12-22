@@ -233,7 +233,8 @@ public:
 	void dump();
 
 private:
-	friend class RestHandler;
+	friend class AppHandler;
+	friend class TenancyHandler;
 	friend class AuthorizationStore;
 	static bool applyEnvConfig(Json::Value &jsonValue, std::string envValue);
 	std::shared_ptr<Application> parseApp(const Json::Value &jsonApp);

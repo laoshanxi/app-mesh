@@ -6,7 +6,7 @@
 // variant and its reply was deferred until process exit.
 #include "../../src/daemon/rest/Data.h"
 #include "../../src/daemon/rest/HttpRequest.h"
-#include "../../src/daemon/rest/RestHandler.h"
+#include "../../src/daemon/rest/RestParams.h"
 #include <catch.hpp>
 
 #include <map>
@@ -30,19 +30,19 @@ namespace
 TEST_CASE("run endpoint sync routing follows the sync query value", "[rest][run]")
 {
 	// sync=1 keeps the blocking variant (reply at exit by design).
-	CHECK(RestHandler::isSyncRunRequest(*runRequestWithQuery({{"sync", "1"}})));
-	CHECK(RestHandler::isSyncRunRequest(*runRequestWithQuery({{"sync", "1"}, {"timeout", "4"}})));
+	CHECK(RestParams(*runRequestWithQuery({{"sync", "1"}})).isSyncRun());
+	CHECK(RestParams(*runRequestWithQuery({{"sync", "1"}, {"timeout", "4"}})).isSyncRun());
 
 	// No parameter is the SDK run_app_nowait shape: prompt accept.
-	CHECK_FALSE(RestHandler::isSyncRunRequest(*runRequestWithQuery({})));
-	CHECK_FALSE(RestHandler::isSyncRunRequest(*runRequestWithQuery({{"timeout", "4"}, {"lifecycle", "216000"}})));
+	CHECK_FALSE(RestParams(*runRequestWithQuery({})).isSyncRun());
+	CHECK_FALSE(RestParams(*runRequestWithQuery({{"timeout", "4"}, {"lifecycle", "216000"}})).isSyncRun());
 
 	// The regression: an explicit sync=0 must not select the blocking variant.
-	CHECK_FALSE(RestHandler::isSyncRunRequest(*runRequestWithQuery({{"sync", "0"}})));
-	CHECK_FALSE(RestHandler::isSyncRunRequest(*runRequestWithQuery({{"sync", "0"}, {"timeout", "4"}})));
+	CHECK_FALSE(RestParams(*runRequestWithQuery({{"sync", "0"}})).isSyncRun());
+	CHECK_FALSE(RestParams(*runRequestWithQuery({{"sync", "0"}, {"timeout", "4"}})).isSyncRun());
 
 	// Empty or non-1 values stay async, matching the agent's long-run
 	// classification (value == "1") so forwarding never picks the wrong client.
-	CHECK_FALSE(RestHandler::isSyncRunRequest(*runRequestWithQuery({{"sync", ""}})));
-	CHECK_FALSE(RestHandler::isSyncRunRequest(*runRequestWithQuery({{"sync", "true"}})));
+	CHECK_FALSE(RestParams(*runRequestWithQuery({{"sync", ""}})).isSyncRun());
+	CHECK_FALSE(RestParams(*runRequestWithQuery({{"sync", "true"}})).isSyncRun());
 }
