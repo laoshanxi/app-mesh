@@ -149,6 +149,8 @@ import ListEmpty from "@/components/ListEmpty/index.vue";
 import { listNamespaces, createNamespace, deleteNamespace, apiErrorMessage } from "@/services/tenancy";
 import { formatToLocalIso } from "@/utils";
 import { canForceDeleteNamespace } from "@/utils/namespacePermissions";
+import { useTenancyStore } from "@/store/tenancy";
+import { useUserStore } from "@/store/user";
 
 const NAMESPACE_NAME_RE = /^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$/;
 
@@ -188,13 +190,13 @@ export default {
   },
   computed: {
     activeNamespace() {
-      return this.$store.getters.activeNamespace;
+      return useTenancyStore().activeNamespace;
     },
     canDeleteNamespace() {
       return this.$hasPermission("namespace-set");
     },
     canForceDelete() {
-      return canForceDeleteNamespace(this.$store.getters.user?.permissions);
+      return canForceDeleteNamespace(useUserStore().permissions);
     },
   },
   created() {
@@ -208,7 +210,7 @@ export default {
       try {
         const data = await listNamespaces();
         this.list = Array.isArray(data) ? data : [];
-        this.$store.commit("tenancy/SET_NAMESPACES", this.list);
+        useTenancyStore().setNamespaces(this.list);
       } catch (error) {
         this.listError = true;
         this.listErrorText = apiErrorMessage(error);
@@ -229,7 +231,7 @@ export default {
     },
     setActive(row) {
       if (!row?.name) return;
-      this.$store.dispatch("tenancy/setActiveNamespace", row.name);
+      useTenancyStore().setActiveNamespace(row.name);
       ElMessage.success(`Active namespace set to ${row.name}`);
     },
     openCreate() {
@@ -287,7 +289,7 @@ export default {
         await deleteNamespace(name, this.deleteForce);
         ElMessage.success(`Namespace ${name} deleted.`);
         if (name === this.activeNamespace) {
-          await this.$store.dispatch("tenancy/setActiveNamespace", "default");
+          await useTenancyStore().setActiveNamespace("default");
         }
         this.deleteVisible = false;
         this.refreshData();

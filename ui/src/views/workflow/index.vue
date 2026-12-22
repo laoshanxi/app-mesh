@@ -226,6 +226,7 @@ import workflow from "@/services/workflow";
 import { formatEmpty, formatToLocalIso } from "@/utils";
 import ListEmpty from "@/components/ListEmpty/index.vue";
 import RunDetail from "./RunDetail.vue";
+import { useSettingsStore } from "@/store/settings";
 
 export default {
   components: { Document, List, Monitor, RunDetail, ListEmpty },
@@ -270,7 +271,7 @@ export default {
   computed: {
     // active forward target ("host:port") or "" — workflows are stored per node
     forwarding() {
-      return this.$store.getters.forwarding || "";
+      return useSettingsStore().forwarding || "";
     }
   },
   created() {

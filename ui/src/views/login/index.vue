@@ -70,6 +70,8 @@
 import { validUsername } from "@/utils/validate";
 import { ElMessage } from "element-plus";
 import { getAuthConfig, startAuthorizationLogin, completeAuthorizationWithCode, webRedirectUri } from "@/utils/oidc";
+import { useSettingsStore } from "@/store/settings";
+import { useUserStore } from "@/store/user";
 
 export default {
   name: "Login",
@@ -152,18 +154,18 @@ export default {
     async handleLogin() {
       if (this.loading) return;
       this.loading = true;
-      const originalForwarding = this.$store.getters.forwarding;
+      const originalForwarding = useSettingsStore().forwarding;
       try {
         const valid = await this.$refs.loginForm.validate();
         if (!valid) {
           console.warn("Form validation failed");
           return;
         }
-        await this.$store.dispatch("settings/changeSetting", {
+        await useSettingsStore().changeSetting({
           key: "forwarding",
           value: null
         });
-        await this.$store.dispatch("user/login", this.loginForm);
+        await useUserStore().login(this.loginForm);
 
         await this.restoreForwarding(originalForwarding);
         this.$router.push({ path: this.redirect || "/" });
@@ -206,7 +208,7 @@ export default {
       window.removeEventListener("message", this.onOAuthMessage);
       try {
         await completeAuthorizationWithCode(event.data.code, event.data.state);
-        await this.$store.dispatch("user/handleLoginSuccess");
+        await useUserStore().handleLoginSuccess();
         this.$router.push({ path: this.redirect || "/" });
       } catch (error) {
         this.loading = false;
@@ -219,7 +221,7 @@ export default {
     },
 
     async restoreForwarding(originalForwarding) {
-      await this.$store.dispatch("settings/changeSetting", {
+      await useSettingsStore().changeSetting({
         key: "forwarding",
         value: originalForwarding
       });

@@ -583,6 +583,8 @@ import {
   canManageAllowBindings as allowBindingsPermitted,
   canManageBinding as bindingPermitted,
 } from "@/utils/namespacePermissions";
+import { useTenancyStore } from "@/store/tenancy";
+import { useUserStore } from "@/store/user";
 
 export default {
   name: "TenancyAccess",
@@ -660,13 +662,13 @@ export default {
   },
   computed: {
     activeNamespace() {
-      return this.$store.getters.activeNamespace;
+      return useTenancyStore().activeNamespace;
     },
     effectiveActions() {
-      return this.$store.getters.effectiveActions || [];
+      return useTenancyStore().effectiveActions || [];
     },
     legacyPermissions() {
-      return this.$store.getters.user?.permissions || [];
+      return useUserStore().permissions || [];
     },
     canManageAllowBindings() {
       return allowBindingsPermitted(this.legacyPermissions, this.effectiveActions);
@@ -700,7 +702,7 @@ export default {
     },
   },
   created() {
-    this.effectiveForm.subject = this.$store.getters.user?.account || "";
+    this.effectiveForm.subject = useUserStore().account || "";
     this.loadEffectiveActions();
     this.loadBindings();
     this.loadRoles();
@@ -716,7 +718,7 @@ export default {
       return bindingPermitted(this.legacyPermissions, this.effectiveActions, binding);
     },
     loadEffectiveActions() {
-      return this.$store.dispatch("tenancy/fetchEffectiveActions", this.activeNamespace).catch(() => {});
+      return useTenancyStore().fetchEffectiveActions(this.activeNamespace).catch(() => {});
     },
     async loadBindings() {
       this.bindingsLoading = true;
@@ -769,7 +771,7 @@ export default {
         resources: [],
         actions: [],
         resourceNamesText: "",
-        subjects: [{ kind: "principal", name: this.$store.getters.user?.account || "" }],
+        subjects: [{ kind: "principal", name: useUserStore().account || "" }],
       };
       this.bindingDialogError = "";
       this.bindingFieldErrors = {};
@@ -1105,7 +1107,7 @@ export default {
         this.loadRoles();
         this.loadGroups();
         this.loadEffectiveActions();
-        this.$store.dispatch("tenancy/fetchNamespaces").catch(() => {});
+        useTenancyStore().fetchNamespaces().catch(() => {});
       } catch (error) {
         this.policyApplyError = apiErrorMessage(error);
         this.policyConfirmVisible = false;

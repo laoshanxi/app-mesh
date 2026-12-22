@@ -1,19 +1,17 @@
 {
   "mcpServers": {
-    "local-stdio-appmesh": {
+    "appmesh-local": {
       "type": "stdio",
-      "command": "python",
-      "args": ["-m", "appmesh_server"]
+      "command": "python3",
+      "args": ["appmesh_server.py"],
+      "env": {
+        "APPMESH_URL": "https://127.0.0.1:6060",
+        "APPMESH_BEARER_TOKEN": "<appmesh-access-token>"
+      }
     },
-    "remote-sse-server": {
-      "type": "sse",
-      "url": "https://api.example.com/sse",
-      "disabled": true
-    },
-    "remote-http-server": {
+    "appmesh-remote": {
       "type": "http",
-      "url": "https://api.example.com/mcp",
-      "disabled": true
+      "url": "https://appmesh.example.com:6070/mcp"
     }
   }
 }

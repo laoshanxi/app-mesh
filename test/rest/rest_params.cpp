@@ -7,6 +7,7 @@
 #include "../../src/daemon/rest/RestParams.h"
 #include <catch.hpp>
 
+#include <initializer_list>
 #include <map>
 #include <memory>
 #include <stdexcept>
@@ -18,8 +19,8 @@ namespace
 	// RestParams borrows the request; keep both alive for the whole check.
 	struct QueryFixture
 	{
-		explicit QueryFixture(std::map<std::string, std::string> query)
-			: request(makeRequest(std::move(query))), params(*request)
+		QueryFixture(std::initializer_list<std::pair<const std::string, std::string>> query)
+			: request(makeRequest(std::map<std::string, std::string>(query.begin(), query.end()))), params(*request)
 		{
 		}
 

@@ -13,8 +13,11 @@
 </template>
 
 <script>
+import { mapState } from 'pinia'
 import { Navbar, Sidebar, AppMain } from './components'
 import ResizeMixin from './mixin/ResizeHandler.js'
+import { useAppStore } from '@/store/app'
+import { useSettingsStore } from '@/store/settings'
 
 export default {
   name: 'Layout',
@@ -25,15 +28,8 @@ export default {
   },
   mixins: [ResizeMixin],
   computed: {
-    sidebar() {
-      return this.$store.state.app.sidebar
-    },
-    device() {
-      return this.$store.state.app.device
-    },
-    fixedHeader() {
-      return this.$store.state.settings.fixedHeader
-    },
+    ...mapState(useAppStore, ['sidebar', 'device']),
+    ...mapState(useSettingsStore, ['fixedHeader']),
     classObj() {
       return {
         hideSidebar: !this.sidebar.opened,
@@ -45,7 +41,7 @@ export default {
   },
   methods: {
     handleClickOutside() {
-      this.$store.dispatch('app/closeSideBar', { withoutAnimation: false })
+      useAppStore().closeSideBar({ withoutAnimation: false })
     }
   }
 }

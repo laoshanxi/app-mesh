@@ -3,8 +3,8 @@
 An MCP (Model Context Protocol) server for querying and managing AppMesh applications with LLM.
 
 > This bridge runs over STDIO for a local LLM runtime (3 read-only tools). For the
-> full-featured remote server (Streamable HTTP, OAuth 2.1, 31 management tools), see
-> [`../mcp-server`](../mcp-server/README.md).
+> full-featured remote server (stateless Streamable HTTP, OAuth 2.1, 5 dispatch tools
+> covering 31 operations), see [`../mcp-server`](../mcp-server/README.md).
 
 ## Features of integrate AppMesh MCP to LLM client with prompt
 
@@ -22,21 +22,41 @@ source venv/bin/activate
 
 # Install dependencies
 pip install -r requirements.txt
+```
 
-# Configure MCP endpoint
-export MCP_ENDPOINT="wss://xxxxxxx/mcp/?token=eyJxxxxxxx"
+The server runs over the official MCP stdio transport and is launched as a
+subprocess by the MCP client; there is no separate pipe or proxy process. Add an
+entry to the client's `mcpServers` config (see `mcp_config.json`):
 
-# Supply the App Mesh access token. The stdio server reads it from the
-# environment and refuses to start a client without it.
-export APPMESH_BEARER_TOKEN="eyJxxxxxxx"
-
-# Start MCP Server
-python3 mcp_pipe.py
+```json
+"appmesh-local": {
+  "type": "stdio",
+  "command": "python3",
+  "args": ["appmesh_server.py"],
+  "env": {
+    "APPMESH_URL": "https://127.0.0.1:6060",
+    "APPMESH_BEARER_TOKEN": "<appmesh-access-token>"
+  }
+}
 ```
 
 The stdio server targets `https://127.0.0.1:6060` by default. Set `APPMESH_URL`
-when the Engine listens elsewhere. See [Authentication](../../../docs/source/security/Authentication.md)
-for token acquisition.
+when the Engine listens elsewhere. The server reads the access token from
+`APPMESH_BEARER_TOKEN` and refuses to start a client without it. See
+[Authentication](../../../docs/source/security/Authentication.md) for token acquisition.
+
+## Remote scenario
+
+Remote clients connect directly to the standalone MCP server's Streamable HTTP
+endpoint — no WebSocket tunnel is involved. Point the client at the server URL;
+the OAuth 2.1 flow runs against the metadata the server publishes:
+
+```json
+"appmesh-remote": {
+  "type": "http",
+  "url": "https://appmesh.example.com:6070/mcp"
+}
+```
 
 ## LLM Client Prompt Demo
 

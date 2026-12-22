@@ -5,16 +5,15 @@
 </template>
 
 <script>
-import {mapGetters} from 'vuex'
+import { mapState } from 'pinia'
+import { useAppStore } from '@/store/app'
 export default {
   name: 'AppMain',
   computed: {
     key() {
       return this.$route.path
     },
-    ...mapGetters([
-      'loading'
-    ])
+    ...mapState(useAppStore, ['loading'])
   }
 }
 </script>

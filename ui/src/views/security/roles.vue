@@ -60,6 +60,7 @@ import { markRaw } from 'vue'
 import { Plus, Delete, Key } from "@element-plus/icons-vue";
 import permissions from "./permissions/index.vue";
 import ListEmpty from "@/components/ListEmpty/index.vue";
+import { useUserStore } from "@/store/user";
 
 export default {
   components: {
@@ -82,10 +83,10 @@ export default {
   },
   computed: {
     canSet() {
-      return this.$store.getters.user?.permissions?.includes("role-set");
+      return useUserStore().permissions?.includes("role-set");
     },
     canDelete() {
-      return this.$store.getters.user?.permissions?.includes("role-delete");
+      return useUserStore().permissions?.includes("role-delete");
     },
   },
   mounted() {

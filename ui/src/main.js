@@ -2,12 +2,17 @@ import { createApp } from 'vue'
 
 import 'normalize.css/normalize.css'
 
-import ElementPlus from 'element-plus'
-import 'element-plus/dist/index.css'
+// On-demand element-plus: <el-*> components are resolved by unplugin-vue-components
+// (see vite.config.js). Only imperative APIs and directives need explicit wiring:
+// ElMessage/ElMessageBox are imported where used; v-loading needs its directive.
+import { ElLoading } from 'element-plus'
+import 'element-plus/es/components/loading/style/css'
+import 'element-plus/es/components/message/style/css'
+import 'element-plus/es/components/message-box/style/css'
 
 import '@/styles/index.scss'
 import App from './App.vue'
-import store from './store'
+import pinia from './store'
 import router from './router'
 import { hasPermission } from '@/utils/permission'
 
@@ -21,9 +26,9 @@ import SvgIcon from '@/components/SvgIcon/index.vue'
 
 const app = createApp(App)
 
-app.use(ElementPlus)
+app.directive('loading', ElLoading.directive)
 app.use(JsonViewer)
-app.use(store)
+app.use(pinia)
 app.use(router)
 
 app.component('SvgIcon', SvgIcon)

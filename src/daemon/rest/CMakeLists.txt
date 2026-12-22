@@ -13,12 +13,12 @@ add_library(rest STATIC ${SRC_LIST})
 add_library(${PROJECT_NAME}::rest ALIAS rest)
 
 # --- Linking ---
-# spdlog: these sources include spdlog headers directly; without the
-# spdlog::spdlog usage requirements (SPDLOG_COMPILED_LIB/SHARED_LIB) the inline
-# registry in these objects splits from the shared library's, and runtime
-# level changes (DEBUG) never reach the LOG_* macros compiled here.
+# spdlog: these sources include spdlog headers; without the spdlog::spdlog
+# usage requirements they compile against the inline registry, which splits
+# from the compiled lib's registry and breaks runtime log-level changes.
 target_link_libraries(rest
   PRIVATE
     spdlog::spdlog
 )
-target_link_libraries(rest PUBLIC Drogon::Drogon)
+# security/prometheus: keeps static link order correct for transitive consumers.
+target_link_libraries(rest PUBLIC Drogon::Drogon security prometheus)

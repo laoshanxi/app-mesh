@@ -1,4 +1,4 @@
-import path from 'path'
+import path from '@/utils/path'
 import { getClient } from '@/utils/appmeshClient'
 
 function runFinished(vueComp) {

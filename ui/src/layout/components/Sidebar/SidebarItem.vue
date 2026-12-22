@@ -10,7 +10,7 @@
       </app-link>
     </template>
 
-    <el-submenu v-else ref="subMenu" :index="resolvePath(item.path)" teleported>
+    <el-sub-menu v-else ref="subMenu" :index="resolvePath(item.path)" teleported>
       <template #title>
         <item v-if="item.meta" :icon="item.meta && item.meta.icon" :title="item.meta.title" />
       </template>
@@ -18,13 +18,12 @@
         v-for="child in item.children" :key="child.path" :is-nest="true" :item="child"
         :base-path="resolvePath(child.path)" class="nest-menu"
       />
-    </el-submenu>
+    </el-sub-menu>
   </div>
 </template>
 
 <script>
-import path from 'path'
-import { ElSubMenu, ElMenuItem } from 'element-plus'
+import path from '@/utils/path'
 import { isExternal } from '@/utils/validate'
 import Item from './Item.vue'
 import AppLink from './Link.vue'
@@ -32,7 +31,7 @@ import FixiOSBug from './FixiOSBug.js'
 
 export default {
   name: 'SidebarItem',
-  components: { Item, AppLink, 'el-submenu': ElSubMenu, 'el-menu-item': ElMenuItem },
+  components: { Item, AppLink },
   mixins: [FixiOSBug],
   props: {
     item: {

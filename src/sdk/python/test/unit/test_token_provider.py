@@ -9,8 +9,7 @@ import requests
 
 from appmesh.client_http import AppMeshClient
 from appmesh.exceptions import AppMeshRequestError
-from appmesh.oauth import OAuthClient, OAuthError
-from appmesh.token_provider import TokenProvider
+from appmesh.token_provider import OAuthClient, OAuthError, TokenProvider
 
 
 def _response(status, payload):
@@ -61,9 +60,10 @@ class _OAuthSession:
 
     def __init__(self):
         self.posted_forms = []
-        # patch("appmesh.oauth.requests.Session") patches the shared requests
-        # module, so AppMeshClient constructed inside the patched scope also gets
-        # this fake; give it the jar surface the Engine client configures.
+        # patch("appmesh.token_provider.requests.Session") patches the shared
+        # requests module, so AppMeshClient constructed inside the patched scope
+        # also gets this fake; give it the jar surface the Engine client
+        # configures.
         self.cookies = requests.cookies.RequestsCookieJar()
 
     def get(self, url, **kwargs):
@@ -147,7 +147,7 @@ class TokenProviderTests(unittest.TestCase):
         self.assertEqual(1, provider.refreshes)
         self.assertEqual(["Bearer old-token", "Bearer new-token"], client.session.authorization)
 
-    @patch("appmesh.oauth.requests.Session", return_value=_OAuthSession())
+    @patch("appmesh.token_provider.requests.Session", return_value=_OAuthSession())
     def test_front_channel_urls_remain_canonical(self, _session):
         engine = AppMeshClient(ssl_verify=True)
         oauth = OAuthClient(
@@ -164,7 +164,7 @@ class TokenProviderTests(unittest.TestCase):
         self.assertEqual(_OAuthSession.ISSUER + "/device", device["verification_uri"])
         self.assertEqual(_OAuthSession.ISSUER + "/device?user_code=ABCD", device["verification_uri_complete"])
 
-    @patch("appmesh.oauth.requests.Session", return_value=_OAuthSession())
+    @patch("appmesh.token_provider.requests.Session", return_value=_OAuthSession())
     def test_callback_rejects_unknown_state_before_code_exchange(self, _session):
         engine = AppMeshClient(ssl_verify=True)
         oauth = OAuthClient(
@@ -180,7 +180,7 @@ class TokenProviderTests(unittest.TestCase):
                 "http://127.0.0.1:49152/callback?code=code&state=attacker-state"
             )
 
-    @patch("appmesh.oauth.requests.Session", return_value=_OAuthSession())
+    @patch("appmesh.token_provider.requests.Session", return_value=_OAuthSession())
     def test_nonce_request_requires_id_token_validator(self, _session):
         engine = AppMeshClient(ssl_verify=True)
         oauth = OAuthClient(
@@ -199,7 +199,7 @@ class TokenProviderTests(unittest.TestCase):
                 "http://127.0.0.1:49152/callback?code=code&state=" + request["state"]
             )
 
-    @patch("appmesh.oauth.requests.Session", return_value=_OAuthSession())
+    @patch("appmesh.token_provider.requests.Session", return_value=_OAuthSession())
     def test_refresh_token_default_keeps_offline_access(self, _session):
         engine = AppMeshClient(ssl_verify=True)
         config = {
@@ -214,7 +214,7 @@ class TokenProviderTests(unittest.TestCase):
 
         self.assertIn("offline_access", scope.split())
 
-    @patch("appmesh.oauth.requests.Session", return_value=_OAuthSession())
+    @patch("appmesh.token_provider.requests.Session", return_value=_OAuthSession())
     def test_refresh_token_disabled_omits_offline_access(self, _session):
         engine = AppMeshClient(ssl_verify=True)
         caller_scopes = ["openid", "profile", "offline_access"]
@@ -243,7 +243,7 @@ class TokenProviderTests(unittest.TestCase):
         oauth._install({"access_token": "access-token", "token_type": "Bearer", "expires_in": 300})
         self.assertFalse(oauth.can_refresh)
 
-    @patch("appmesh.oauth.requests.Session", return_value=_OAuthSession())
+    @patch("appmesh.token_provider.requests.Session", return_value=_OAuthSession())
     def test_revoke_without_endpoint_still_clears_engine_bearer(self, _session):
         engine = AppMeshClient(ssl_verify=True)
         oauth = OAuthClient(
@@ -278,7 +278,7 @@ class PlainHttpIssuerPolicy(unittest.TestCase):
         class _PlainOAuthSession(_OAuthSession):
             ISSUER = issuer
 
-        with patch("appmesh.oauth.requests.Session", return_value=_PlainOAuthSession()), patch.object(
+        with patch("appmesh.token_provider.requests.Session", return_value=_PlainOAuthSession()), patch.object(
             engine, "get_auth_config", return_value=config
         ):
             with self.assertRaisesRegex(ValueError, "must use HTTPS"):
@@ -297,7 +297,7 @@ class FromTokenSetTests(unittest.TestCase):
         kwargs.setdefault("token_url", self.TOKEN_URL)
         kwargs.setdefault("access_token", "access-1")
         kwargs.setdefault("refresh_token", "refresh-1")
-        with patch("appmesh.oauth.requests.Session", return_value=session):
+        with patch("appmesh.token_provider.requests.Session", return_value=session):
             return OAuthClient.from_token_set(**kwargs)
 
     def test_constructs_without_discovery(self):
@@ -410,14 +410,14 @@ class FromTokenSetTests(unittest.TestCase):
             "https://auth.example:6060/auth/token",
         ):
             session = _TokenOnlySession()
-            with patch("appmesh.oauth.requests.Session", return_value=session):
+            with patch("appmesh.token_provider.requests.Session", return_value=session):
                 oauth = OAuthClient.from_token_set(token_url=url, access_token="access-1", refresh_token="refresh-1")
             self.assertTrue(oauth.can_refresh)
 
     def test_from_token_set_allow_plain_http(self):
         url = "http://auth.example:6060/auth/token"
         session = _TokenOnlySession()
-        with patch("appmesh.oauth.requests.Session", return_value=session):
+        with patch("appmesh.token_provider.requests.Session", return_value=session):
             oauth = OAuthClient.from_token_set(
                 token_url=url,
                 access_token="access-1",

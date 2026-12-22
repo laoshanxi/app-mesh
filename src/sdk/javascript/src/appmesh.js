@@ -1,7 +1,6 @@
 // appmesh.js
 import axios from 'axios';
-import { StaticAccessTokenProvider } from './token_provider.js';
-import { RefreshTokenProvider } from './refresh_token_provider.js';
+import { StaticAccessTokenProvider, RefreshTokenProvider } from './token_provider.js';
 import {
   RequestSigner, canonicalQueryFromEncoded, serializeQueryPurePercent, isEmptyBodyExemptPath,
 } from './request_signature.js';
