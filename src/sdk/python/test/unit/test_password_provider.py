@@ -10,9 +10,7 @@ import requests
 
 from appmesh.client_http import AppMeshClient
 from appmesh.exceptions import AppMeshRequestError
-from appmesh.oauth import OAuthError
-from appmesh.password_provider import PasswordGrantProvider
-from appmesh.token_provider import TokenProvider
+from appmesh.token_provider import OAuthError, PasswordGrantProvider, TokenProvider
 
 
 def _response(status, payload):
@@ -58,7 +56,7 @@ class PasswordGrantProviderTests(unittest.TestCase):
         kwargs.setdefault("token_url", self.TOKEN_URL)
         kwargs.setdefault("username", "admin@appmesh.local")
         kwargs.setdefault("password", "secret")
-        with patch("appmesh.oauth.requests.Session", return_value=session):
+        with patch("appmesh.token_provider.requests.Session", return_value=session):
             return PasswordGrantProvider(**kwargs)
 
     def test_first_call_mints_token_with_password_grant(self):

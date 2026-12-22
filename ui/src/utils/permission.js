@@ -1,4 +1,4 @@
-import store from "@/store";
+import { useUserStore } from "@/store/user";
 
 // OR semantics: any one of `required` grants access; empty/absent required means public.
 export const checkPermission = (userPermissions, required) => {
@@ -15,14 +15,14 @@ export const checkPermission = (userPermissions, required) => {
 };
 
 export const hasPermission = (required) =>
-  checkPermission(store.getters.user?.permissions, required);
+  checkPermission(useUserStore().permissions, required);
 
 // Clone the route table keeping only entries the user may see; a group whose
 // children were all filtered out is dropped as well.
 export const filterRoutes = (routes, userPermissions) => {
   const granted =
     userPermissions === undefined
-      ? store.getters.user?.permissions
+      ? useUserStore().permissions
       : userPermissions;
 
   const accessible = [];

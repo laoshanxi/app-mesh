@@ -1,0 +1,23 @@
+.route-progress-bar {
+  position: fixed;
+  top: 0;
+  left: 0;
+  z-index: 99999;
+  height: 2px;
+  width: 0;
+  background: #409eff;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.route-progress-bar.active {
+  width: 80%;
+  opacity: 1;
+  transition: width 8s cubic-bezier(0, 0, 0.2, 1);
+}
+
+.route-progress-bar.done {
+  width: 100%;
+  opacity: 0;
+  transition: width 0.15s ease-out, opacity 0.3s ease-in 0.1s;
+}

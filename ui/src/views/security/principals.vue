@@ -125,6 +125,7 @@ import { ElMessageBox, ElMessage } from "element-plus";
 import { markRaw } from "vue";
 import { Plus, Delete } from "@element-plus/icons-vue";
 import ListEmpty from "@/components/ListEmpty/index.vue";
+import { useUserStore } from "@/store/user";
 
 export default {
   name: "Principals",
@@ -161,10 +162,10 @@ export default {
   },
   computed: {
     canSet() {
-      return this.$store.getters.user?.permissions?.includes("principal-set");
+      return useUserStore().permissions?.includes("principal-set");
     },
     canDelete() {
-      return this.$store.getters.user?.permissions?.includes("principal-delete");
+      return useUserStore().permissions?.includes("principal-delete");
     },
     // tombstoned overlays are not editable: the backend only accepts active/disabled
     isTombstoned() {

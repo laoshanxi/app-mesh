@@ -8,6 +8,8 @@
 </template>
 
 <script>
+import { useSettingsStore } from '@/store/settings'
+
 export default {
   name: 'SidebarLogo',
   props: {
@@ -18,7 +20,7 @@ export default {
   },
   computed: {
     title() {
-      return this.$store.state.settings.title
+      return useSettingsStore().title
     }
   }
 }

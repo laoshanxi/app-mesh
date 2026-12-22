@@ -1,29 +1,27 @@
 import router, { constantRoutes } from "./router";
-import store from "./store";
+import { useAppStore } from "@/store/app";
+import { useUserStore } from "@/store/user";
 import { ElMessage } from "element-plus";
-import NProgress from "nprogress";
-import "nprogress/nprogress.css";
+import * as progress from "@/utils/progress";
 import getPageTitle from "@/utils/get-page-title";
 import { completeAuthorizationLogin } from "@/utils/oidc";
 import { checkPermission, filterRoutes, firstMenuPath } from "@/utils/permission";
 
-NProgress.configure({ showSpinner: false });
-
 // "Validate the cached session once per page-load" lives in the user store
-// (state.user.validated): getInfo and handleLoginSuccess both set it, so a
+// (user.validated): getInfo and handleLoginSuccess both set it, so a
 // login that just verified the bearer doesn't refetch principal + permissions
 // when the next guard run revalidates.
 
 const finishLoading = (immediate = false) => {
-  NProgress.done();
+  progress.done();
 
   if (immediate) {
-    store.dispatch("app/setLoading", false);
+    useAppStore().setLoading(false);
     return;
   }
 
   setTimeout(() => {
-    store.dispatch("app/setLoading", false);
+    useAppStore().setLoading(false);
   }, 300);
 };
 
@@ -53,15 +51,15 @@ router.beforeEach(async (to, from, next) => {
     if (result === "relayed") return;
   }
 
-  NProgress.start();
-  store.dispatch("app/setLoading", true);
+  progress.start();
+  useAppStore().setLoading(true);
 
   document.title = getPageTitle(to.meta?.title);
 
-  const userInfo = store.getters.user;
+  const userStore = useUserStore();
 
   if (to.path === "/login") {
-    if (userInfo?.name) {
+    if (userStore.name) {
       next({ path: "/" });
     } else {
       next();
@@ -69,24 +67,24 @@ router.beforeEach(async (to, from, next) => {
     return;
   }
 
-  if (!userInfo?.name) {
+  if (!userStore.name) {
     try {
       // No cached identity: verify with the server (or go to login).
-      await store.dispatch("user/getInfo");
+      await userStore.getInfo();
       next({ ...to, replace: true });
     } catch {
-      await store.dispatch("user/logout");
+      await userStore.logout();
       next(`/login?redirect=${encodeURIComponent(to.fullPath)}`);
     }
     return;
   }
 
   // Cached identity not yet validated this page-load: confirm it is alive, else re-login.
-  if (!store.getters.validated) {
+  if (!userStore.validated) {
     try {
-      await store.dispatch("user/getInfo");
+      await userStore.getInfo();
     } catch {
-      await store.dispatch("user/logout");
+      await userStore.logout();
       next(`/login?redirect=${encodeURIComponent(to.fullPath)}`);
       return;
     }
@@ -94,7 +92,7 @@ router.beforeEach(async (to, from, next) => {
 
   if (
     to.meta?.roles &&
-    !checkPermission(userInfo.permissions, to.meta.roles)
+    !checkPermission(userStore.permissions, to.meta.roles)
   ) {
     // Root landing on the default page without its permission: fall through to
     // the first menu entry the user may actually open instead of showing 401.

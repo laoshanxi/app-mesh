@@ -82,13 +82,17 @@
 </template>
 
 <script>
-import { mapGetters } from 'vuex'
+import { mapState } from 'pinia'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { markRaw } from 'vue'
 import { Refresh, ArrowDown, User, Lock, SwitchButton, Setting } from '@element-plus/icons-vue'
 import Breadcrumb from '@/components/Breadcrumb/index.vue'
 import Hamburger from '@/components/Hamburger/index.vue'
 import { getClient } from '@/utils/appmeshClient'
+import { useAppStore } from '@/store/app'
+import { useSettingsStore } from '@/store/settings'
+import { useUserStore } from '@/store/user'
+import { useTenancyStore } from '@/store/tenancy'
 
 const NAMESPACE_NAME_RE = /^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$/;
 
@@ -117,15 +121,10 @@ export default {
     };
   },
   computed: {
-    ...mapGetters([
-      'sidebar',
-      'avatar',
-      'name',
-      'forwarding',
-      'loading',
-      'activeNamespace',
-      'namespaces'
-    ]),
+    ...mapState(useAppStore, ['sidebar', 'loading']),
+    ...mapState(useUserStore, ['avatar', 'name']),
+    ...mapState(useSettingsStore, ['forwarding']),
+    ...mapState(useTenancyStore, ['activeNamespace', 'namespaces']),
     namespaceOptions() {
       const names = new Set(["default"]);
       for (const item of this.namespaces || []) {
@@ -156,14 +155,14 @@ export default {
       if (this.forwardIdle) {
         return this.forwardFailed
           ? `Not forwarding — probing [${this.forward.trim()}] failed: ${this.forwardFailed}. ` +
-            'Fix the target (bare host, or host:6062 for the TCP API) and toggle again.'
+            'Fix the target (bare host, or host:6060 for the HTTPS API) and toggle again.'
           : 'Not forwarding — requests go to this node. Toggle the switch to forward.';
       }
-      return 'Request Forwarding (port defaults to 6062)';
+      return 'Request Forwarding (port defaults to 6060)';
     }
   },
   created() {
-    this.forward = this.$store.getters.forwarding;
+    this.forward = this.forwarding;
     this.forwardEnabled = !!this.forward;
     let history = [];
     try {
@@ -176,14 +175,14 @@ export default {
   },
   methods: {
     async loadNamespaces() {
-      const permissions = this.$store.getters.user?.permissions || [];
+      const permissions = useUserStore().permissions || [];
       // GET /appmesh/namespaces requires policy-view; other users can still type
       // a namespace granted to them through a binding.
       if (!permissions.includes("policy-view")) return;
       this.namespacesLoading = true;
       this.namespaceError = "";
       try {
-        await this.$store.dispatch("tenancy/fetchNamespaces");
+        await useTenancyStore().fetchNamespaces();
         this.namespaceError = "";
       } catch (error) {
         this.namespaceError = error?.message || String(error);
@@ -198,7 +197,7 @@ export default {
         return;
       }
       if (next === this.activeNamespace) return;
-      await this.$store.dispatch("tenancy/setActiveNamespace", next);
+      await useTenancyStore().setActiveNamespace(next);
       this.refresh();
     },
     refresh() {
@@ -213,9 +212,10 @@ export default {
       if (!this.forward) {
         throw new Error('Forward target cannot be empty');
       }
-      // No port -> the SDK appends base port 6060 (TCP-msgpack, unforwardable); 6062 is the TCP API port.
+      // No port -> default to 6060, the agent HTTPS entry the browser SDK talks
+      // HTTP to; the JS SDK has no browser-capable TCP transport (6062).
       if (!this.forward.includes(":")) {
-        this.forward = `${this.forward}:6062`;
+        this.forward = `${this.forward}:6060`;
       }
 
       const client = getClient();
@@ -237,7 +237,7 @@ export default {
         client.forwardingHost = this.forward;
         // Probe: the bearer is forwarded unchanged; the target re-validates it against the same issuer.
         await client.getCurrentPrincipal();
-        await this.$store.dispatch("settings/changeSetting", {
+        await useSettingsStore().changeSetting({
           key: "forwarding",
           value: this.forward
         });
@@ -272,7 +272,7 @@ export default {
         this.fullscreenLoading = true;
         getClient().forwardingHost = null;
 
-        await this.$store.dispatch("settings/changeSetting", {
+        await useSettingsStore().changeSetting({
           key: "forwarding",
           value: ''
         });
@@ -311,7 +311,7 @@ export default {
       this.restaurants = this.mergeSuggestions(history);
     },
     mergeSuggestions(history) {
-      const urls = this.$store.getters.apiUrls || [];
+      const urls = useSettingsStore().apiUrls || [];
       const seen = new Set();
       const merged = [];
       for (const item of [...history.map((value) => ({ value })), ...urls]) {
@@ -335,12 +335,12 @@ export default {
       };
     },
     toggleSideBar() {
-      this.$store.dispatch('app/toggleSideBar')
+      useAppStore().toggleSideBar()
     },
     async logout() {
       // Cleanup must never strand the user in an authenticated view.
       try {
-        await this.$store.dispatch('user/logout')
+        await useUserStore().logout()
       } catch (error) {
         console.error('Logout cleanup failed:', error)
         ElMessage.warning('Logout cleanup failed — reloading to the login page.')

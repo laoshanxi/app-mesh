@@ -104,6 +104,7 @@
 import { Close } from "@element-plus/icons-vue";
 import { ElMessage } from "element-plus";
 import agentService from "@/services/agent";
+import { useUserStore } from "@/store/user";
 
 export default {
   name: "AgentInteractive",
@@ -182,7 +183,7 @@ export default {
     async provision(apiKey) {
       this.creating = true;
       try {
-        const owner = this.$store.getters.name;
+        const owner = useUserStore().name;
         const built = await agentService.createWorker(this.template, owner, apiKey);
         this.sessions.push({
           sid: built.sid,

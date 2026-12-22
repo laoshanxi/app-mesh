@@ -1,4 +1,7 @@
-fastmcp>=3.2.0
+# fastmcp 4.2 / mcp 2.4 are the first releases that emit the 2026-07-28 wire
+# features this server relies on: stateless Streamable HTTP, server/discover,
+# and cache hints (ttlMs/cacheScope) on tools/list and server/discover.
+fastmcp>=4.2.10
 appmesh>=2.0.4
 # auth.py imports requests directly; do not rely on fastmcp's transitive
 # dependency tree for it.

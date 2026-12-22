@@ -103,12 +103,13 @@
 </template>
 
 <script>
-import { mapGetters } from "vuex";
+import { mapState } from "pinia";
+import { useUserStore } from "@/store/user";
 
 export default {
   name: "Home",
   computed: {
-    ...mapGetters(["name"]),
+    ...mapState(useUserStore, ["name"]),
   },
 };
 </script>

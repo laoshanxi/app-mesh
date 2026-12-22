@@ -2,6 +2,8 @@ import { defineConfig } from 'vite'
 import vue from '@vitejs/plugin-vue'
 // maintained fork of vite-plugin-svg-icons (same API); the original pulls a vulnerable svg-baker chain
 import { createSvgIconsPlugin } from 'vite-plugin-svg-icons-ng'
+import Components from 'unplugin-vue-components/vite'
+import { ElementPlusResolver } from 'unplugin-vue-components/resolvers'
 import path from 'path'
 
 // Dev proxy for the dexuser admin UI (Security > Users iframe). Its HTML uses absolute
@@ -65,6 +67,10 @@ function dexuserAdminProxy() {
 export default defineConfig({
   plugins: [
     vue(),
+    // On-demand element-plus: <el-*> tags resolve to per-component JS + CSS.
+    Components({
+      resolvers: [ElementPlusResolver()]
+    }),
     createSvgIconsPlugin({
       iconDirs: [path.resolve(process.cwd(), 'src/icons/svg')],
       symbolId: 'icon-[name]'
@@ -73,8 +79,7 @@ export default defineConfig({
   ],
   resolve: {
     alias: {
-      '@': path.resolve(__dirname, 'src'),
-      'path': 'path-browserify'
+      '@': path.resolve(__dirname, 'src')
     }
   },
   css: {
@@ -111,8 +116,7 @@ export default defineConfig({
     rollupOptions: {
       output: {
         manualChunks: {
-          'element-plus': ['element-plus'],
-          'vendor': ['vue', 'vue-router', 'vuex']
+          'vendor': ['vue', 'vue-router', 'pinia']
         }
       }
     }

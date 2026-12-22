@@ -216,6 +216,8 @@ import AppLog from "./appLog/index.vue";
 import AppReg from "./appReg/index.vue";
 import ListEmpty from "@/components/ListEmpty/index.vue";
 import { hasAppPermission } from "@/utils/namespacePermissions";
+import { useTenancyStore } from "@/store/tenancy";
+import { useUserStore } from "@/store/user";
 
 export default {
   components: {
@@ -249,13 +251,13 @@ export default {
   },
   computed: {
     activeNamespace() {
-      return this.$store.getters.activeNamespace || "default";
+      return useTenancyStore().activeNamespace || "default";
     },
     effectiveActions() {
-      return this.$store.getters.effectiveActions || [];
+      return useTenancyStore().effectiveActions || [];
     },
     legacyPermissions() {
-      return this.$store.getters.user?.permissions || [];
+      return useUserStore().permissions || [];
     },
   },
   watch: {
@@ -273,7 +275,7 @@ export default {
       return hasAppPermission(this.legacyPermissions, this.effectiveActions, legacyPermission, action);
     },
     loadEffectiveActions() {
-      this.$store.dispatch("tenancy/fetchEffectiveActions", this.activeNamespace).catch(() => {});
+      useTenancyStore().fetchEffectiveActions(this.activeNamespace).catch(() => {});
     },
     formatEmpty,
     formatMemory,

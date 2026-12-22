@@ -1,18 +1,5 @@
-import { createStore } from 'vuex'
-import getters from './getters'
-import app from './modules/app'
-import settings from './modules/settings'
-import user from './modules/user'
-import tenancy from './modules/tenancy'
+import { createPinia } from 'pinia'
 
-const store = createStore({
-  modules: {
-    app,
-    settings,
-    user,
-    tenancy
-  },
-  getters
-})
+const pinia = createPinia()
 
-export default store
+export default pinia

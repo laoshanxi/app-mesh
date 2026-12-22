@@ -3,13 +3,15 @@ import { ElMessage, ElMessageBox } from "element-plus";
 import { HttpStatus } from "./constants";
 import { REQUEST_TIMEOUT_MS, getAccessToken, hasSession, refreshSession, ensureFreshToken } from "./oidc";
 import { namespaceScopedOptions } from "./namespaceScope";
-import store from "@/store";
+import { useTenancyStore } from "@/store/tenancy";
+import { useUserStore } from "@/store/user";
+import { useSettingsStore } from "@/store/settings";
 import router from "@/router";
 
 // The installed npm SDK has no namespace option; scope its legacy app requests
 // by attaching the active namespace header here without touching the package.
 function scopedOptions(path, options) {
-  return namespaceScopedOptions(path, options, store.getters?.activeNamespace);
+  return namespaceScopedOptions(path, options, useTenancyStore().activeNamespace);
 }
 
 /** Vue-specific AppMeshClient with UI integration. */
@@ -121,7 +123,7 @@ export function forceRelogin() {
   // A modal confirm teleports to <body> and survives the route change to
   // /login; a background expiry must not strand it there.
   ElMessageBox.close();
-  store.dispatch("user/logout").catch((err) => console.error("Logout error:", err));
+  useUserStore().logout().catch((err) => console.error("Logout error:", err));
   const currentPath = router.currentRoute.value.path;
   if (!currentPath.startsWith("/login")) {
     const redirectParam = encodeURIComponent(router.currentRoute.value.fullPath);
@@ -139,7 +141,7 @@ export function getClient() {
 
   const client = window[INSTANCE_KEY];
   // Always resync from the store: a cleared setting must clear the client (login clears forwarding).
-  client.forwardingHost = store.getters?.forwarding || null;
+  client.forwardingHost = useSettingsStore().forwarding || null;
 
   const token = getAccessToken();
   if (token) {

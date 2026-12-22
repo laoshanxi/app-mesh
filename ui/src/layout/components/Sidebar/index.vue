@@ -17,21 +17,23 @@
 </template>
 
 <script>
-import { mapGetters } from 'vuex'
+import { mapState } from 'pinia'
 import Logo from './Logo.vue'
 import SidebarItem from './SidebarItem.vue'
 import { constantRoutes } from '@/router/index.js'
 import { filterRoutes } from '@/utils/permission'
 import variables from '@/styles/variables.module.scss'
+import { useAppStore } from '@/store/app'
+import { useSettingsStore } from '@/store/settings'
+import { useUserStore } from '@/store/user'
 
 export default {
   components: { SidebarItem, Logo },
   computed: {
-    ...mapGetters([
-      'sidebar'
-    ]),
+    ...mapState(useAppStore, ['sidebar']),
+    ...mapState(useSettingsStore, ['sidebarLogo']),
     routes() {
-      return filterRoutes(constantRoutes, this.$store.getters.user?.permissions)
+      return filterRoutes(constantRoutes, useUserStore().permissions)
     },
     activeMenu() {
       const route = this.$route
@@ -43,7 +45,7 @@ export default {
       return path
     },
     showLogo() {
-      return this.$store.state.settings.sidebarLogo
+      return this.sidebarLogo
     },
     variables() {
       return variables

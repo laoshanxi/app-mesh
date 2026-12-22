@@ -9,7 +9,7 @@ This document maps the AI and LLM scenarios of App Mesh to their surfaces: the b
 | llm-agent | The bundled LLM application: sessions, tools, model providers | [llm-agent README](https://github.com/laoshanxi/app-mesh/blob/main/src/apps/llm-agent/README.md), [operator runbook](https://github.com/laoshanxi/app-mesh/blob/main/src/apps/llm-agent/SOP.md) |
 | Streaming task RPC | Live partial results from a worker (one partial per assistant message) | [Streaming interfaces](../interfaces/Streaming.md) |
 | Workflow message step | An LLM call as a pipeline stage with `${{ steps.<name>.outputs.answer }}` | [Workflow YAML Schema](workflow/WorkflowSchema.md) |
-| MCP server | Claude Code, Codex, and other MCP clients operate the platform (31 tools, OAuth 2.1) | [MCP server README](https://github.com/laoshanxi/app-mesh/blob/main/src/integrations/mcp-server/README.md) |
+| MCP server | Claude Code, Codex, and other MCP clients operate the platform (5 dispatch tools, OAuth 2.1) | [MCP server README](https://github.com/laoshanxi/app-mesh/blob/main/src/integrations/mcp-server/README.md) |
 
 ## 2. Interactive chat
 

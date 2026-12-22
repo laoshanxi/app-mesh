@@ -238,6 +238,7 @@ import { Plus, Delete, Open, TurnOff, SuccessFilled, WarningFilled } from "@elem
 import agentService from "@/services/agent";
 import { formatEmpty, formatMemory } from "@/utils";
 import ListEmpty from "@/components/ListEmpty/index.vue";
+import { useSettingsStore } from "@/store/settings";
 
 export default {
   name: "AgentManage",
@@ -266,7 +267,7 @@ export default {
     gatewayPresets() { return agentService.gatewayPresets(); },
     // active forward target ("host:port") or "" — agent apps live per node
     forwarding() {
-      return this.$store.getters.forwarding || "";
+      return useSettingsStore().forwarding || "";
     },
     // required fields vary by provider (Bedrock/Vertex can rely on roles/ADC)
     rules() {
