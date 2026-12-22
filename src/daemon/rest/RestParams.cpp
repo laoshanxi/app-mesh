@@ -3,7 +3,7 @@
 
 #include "../../common/DurationParse.h"
 #include "../../common/Utility.h"
-#include "HttpRequest.h"
+#include "http/HttpRequest.h"
 
 RestParams::RestParams(const HttpRequest &message) : m_message(message) {}
 

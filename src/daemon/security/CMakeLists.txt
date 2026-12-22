@@ -16,7 +16,6 @@ set(SRC_LIST
   RequestSignature.cpp
   TenancyStore.cpp
   SecretProtector.cpp
-  UploadTicket.cpp
   Security.cpp
   SecurityOidc.cpp
   SharedMemory.cpp

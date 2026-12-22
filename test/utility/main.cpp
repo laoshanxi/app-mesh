@@ -5,7 +5,7 @@
 #include "../../src/common/Utility.h"
 #include "../../src/common/json.h"
 #include "../../src/common/os/proc.h"
-#include "../../src/daemon/rest/EventTypes.h"
+#include "../../src/daemon/rest/event/EventTypes.h"
 #include <atomic>
 #include <boost/algorithm/string_regex.hpp>
 #include <catch.hpp>

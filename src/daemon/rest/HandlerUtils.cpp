@@ -5,6 +5,7 @@
 #include "../security/AuthorizationEngine.h"
 #include "../security/Security.h"
 #include "../security/TenancyStore.h"
+#include "http/HttpRequest.h"
 
 bool hasUnsafeRouteChars(const std::string &value)
 {
@@ -61,6 +62,28 @@ void addOwnerDisplayNames(Json::Value &applications)
 }
 
 bool isBuiltinNamespace(const std::string &name) { return name == "default" || name == "system"; }
+
+std::string resolveNamespaceValue(const std::string &headerValue, const std::string &queryValue)
+{
+	const auto header = Utility::stdStringTrim(headerValue);
+	const auto query = Utility::stdStringTrim(queryValue);
+	if (!header.empty() && !query.empty() && header != query)
+		throw std::invalid_argument("X-AppMesh-Namespace header and namespace query parameter must match");
+	const auto resolved = !header.empty() ? header : (!query.empty() ? query : std::string("default"));
+	if (!isValidNamespaceName(resolved))
+		throw std::invalid_argument("invalid namespace name: " + resolved);
+	if (!isBuiltinNamespace(resolved) && !TenancyStore::instance().namespaceExists(resolved))
+		throw NotFoundException("namespace not found");
+	return resolved;
+}
+
+std::string resolveNamespace(const std::shared_ptr<HttpRequest> &message)
+{
+	const auto header = message->m_headers.get(HTTP_HEADER_KEY_X_AppMesh_Namespace);
+	const auto query = message->m_query.count(HTTP_QUERY_KEY_namespace) != 0 ? message->m_query.at(HTTP_QUERY_KEY_namespace)
+																			: std::string();
+	return resolveNamespaceValue(header, query);
+}
 
 void requireNamespaceExists(const std::string &namespaceName)
 {

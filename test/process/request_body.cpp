@@ -2,8 +2,8 @@
 // REST request bodies: malformed JSON is a client fault (400) with a stable
 // message, jsoncpp internals stay in the server log, and object-only routes
 // reject non-object roots without taking the array-bodied role routes with them.
-#include "../../src/daemon/rest/Data.h"
-#include "../../src/daemon/rest/HttpRequest.h"
+#include "../../src/daemon/rest/event/Data.h"
+#include "../../src/daemon/rest/http/HttpRequest.h"
 #include <catch.hpp>
 
 #include <cstdint>

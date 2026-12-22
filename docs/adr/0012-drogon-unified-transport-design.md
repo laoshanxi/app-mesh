@@ -18,7 +18,7 @@ Constraints: every SDK (Python, Go, Rust, Java, JavaScript), the Go agent, and t
 
 Serve every protocol from Drogon and trantor, and keep one platform tier: C++17 or newer.
 
-1. **One listener per protocol.** One Drogon listener (6058) serves HTTPS and WSS; request bodies stream, so a chunked (undeclared) length is refused at the REST body limit while it arrives. The TCP port (6059) keeps its wire format — 8-byte header + msgpack — but is served by a trantor TcpServer (`rest/drogon/TcpAdaptor`) bridged into the same reply path as WSS.
+1. **One listener per protocol.** One Drogon listener (6058) serves HTTPS and WSS; request bodies stream, so a chunked (undeclared) length is refused at the REST body limit while it arrives. The TCP port (6059) keeps its wire format — 8-byte header + msgpack — but is served by a trantor TcpServer (`rest/http/tcp/TcpAdaptor`) bridged into the same reply path as WSS.
 2. **One ingress seam.** Every transport decodes its wire form into the msgpack `Request` and queues it to the shared worker pool; payloads are owning `std::string`s end to end.
 3. **One reply seam.** `ReplyContext` carries the serialized reply for HTTP and every framed session; `EventDispatcher` addresses connections by one session-id space.
 4. **One outbound seam.** A trantor TCP client (`TcpClientStream`) serves daemon-to-daemon forwarding. Connections spread over the `TransportIoThreads` event loops by host:port, present the configured client certificate (mTLS), and resolve host names through one shared resolver. Eviction is passive: dead-on-reuse, 30 s silent with pending requests, 600 s idle without subscriptions. A lost hop synthesizes `__disconnected__` events for its subscribers.

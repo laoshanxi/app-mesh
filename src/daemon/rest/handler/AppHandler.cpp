@@ -15,10 +15,10 @@
 #include "../../security/SecretProtector.h"
 #include "../../security/Security.h"
 #include "../../security/TenancyStore.h"
-#include "../EventTypes.h"
+#include "../event/EventTypes.h"
 #include "../HandlerUtils.h"
-#include "../HttpRequest.h"
-#include "../ReplyContext.h"
+#include "../http/HttpRequest.h"
+#include "../http/ReplyContext.h"
 #include "../RestParams.h"
 
 namespace

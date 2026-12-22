@@ -1,10 +1,17 @@
-// src/daemon/rest/WorkflowHandler.h
+// src/daemon/rest/handler/WorkflowHandler.h
 #pragma once
 
 #include <memory>
 
 #include "../RestBase.h"
 #include "../RestRouter.h"
+
+// Route templates registered by WorkflowHandler.
+constexpr auto REST_PATH_INTERNAL_WORKFLOW_CAPABILITY = "/appmesh/internal/workflow/capability";
+constexpr auto REST_PATH_INTERNAL_WORKFLOW_CLEANUP_ORPHANS = "/appmesh/internal/workflow/cleanup-orphans";
+constexpr auto REST_PATH_INTERNAL_WORKFLOW_REGISTRY = "/appmesh/internal/workflow/registry";
+constexpr auto REST_PATH_INTERNAL_WORKFLOW_SECRET = "/appmesh/internal/workflow/secret";
+constexpr auto REST_PATH_INTERNAL_AGENT_CONTAINER_EVENT = "/appmesh/internal/container-event";
 
 /// Internal workflow engine routes and the agent's signed container-event
 /// push. These endpoints authenticate with loopback transport plus managed

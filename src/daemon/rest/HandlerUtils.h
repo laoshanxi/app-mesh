@@ -1,13 +1,17 @@
 // src/daemon/rest/HandlerUtils.h
 #pragma once
 
+#include <memory>
 #include <string>
 
 #include <json/json.h>
 
+class HttpRequest;
+
 /// Helpers shared by the domain REST handlers. Route-segment hardening,
-/// owner display-name decoration, and the namespace/system authorization gates
-/// that more than one handler domain applies.
+/// owner display-name decoration, namespace resolution, and the
+/// namespace/system authorization gates that more than one handler domain
+/// applies.
 
 // Route segment hardening shared by requireSafeRouteSegment and the router's
 // parameter decoding: empty, "." / "..", path separators, URL delimiters
@@ -26,6 +30,13 @@ void addOwnerDisplayNames(Json::Value &applications);
 
 bool isBuiltinNamespace(const std::string &name);
 void requireNamespaceExists(const std::string &namespaceName);
+
+/// Resolve the namespace of a legacy /appmesh/apps* request from the
+/// X-AppMesh-Namespace header or the namespace query parameter (default "default").
+std::string resolveNamespace(const std::shared_ptr<HttpRequest> &message);
+/// Resolve a namespace from raw header and query values; throws on mismatch,
+/// invalid syntax, or an unknown namespace.
+std::string resolveNamespaceValue(const std::string &headerValue, const std::string &queryValue);
 
 bool principalHasPermission(const std::string &principalId, const std::string &permission);
 

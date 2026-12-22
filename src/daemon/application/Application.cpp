@@ -29,7 +29,7 @@
 #include "../process/DockerApiProcess.h"
 #endif
 #include "../DaemonContext.h"
-#include "../rest/EventDispatcher.h"
+#include "../rest/event/EventDispatcher.h"
 #include "../rest/RestHandler.h"
 #include "../security/HMACVerifier.h"
 #include "../security/SecretProtector.h"

@@ -1,10 +1,21 @@
-// src/daemon/rest/FileHandler.h
+// src/daemon/rest/handler/FileHandler.h
 #pragma once
 
 #include <memory>
 
 #include "../RestBase.h"
 #include "../RestRouter.h"
+
+// Route templates registered by FileHandler: the file is addressed by the
+// X-File-Path header and the method selects the operation.
+constexpr auto REST_PATH_FILE_DOWNLOAD = "/appmesh/files";
+constexpr auto REST_PATH_FILE_UPLOAD = "/appmesh/files";
+constexpr auto REST_PATH_FILE_DELETE = "/appmesh/files";
+// Signed one-time upload: the issue route mints an HMAC-signed ticket (bound to
+// path, overwrite, principal, jti; short TTL, single-use) that the redeem route
+// accepts in lieu of the bearer.
+constexpr auto REST_PATH_FILE_UPLOAD_URL = "/appmesh/files/upload-url";
+constexpr auto REST_PATH_FILE_REDEEM = "/appmesh/files/redeem";
 
 /// File management routes (TCP/WSS/forwarded face; the plain-HTTP listener
 /// streams these natively in the Drogon adaptor). The file is addressed by the

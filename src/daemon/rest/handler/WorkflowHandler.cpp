@@ -16,7 +16,7 @@
 #include "../../security/SecretProtector.h"
 #include "../../security/Security.h"
 #include "../HandlerUtils.h"
-#include "../HttpRequest.h"
+#include "../http/HttpRequest.h"
 
 namespace
 {

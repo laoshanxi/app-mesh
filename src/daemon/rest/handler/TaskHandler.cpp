@@ -8,9 +8,9 @@
 #include "../../application/Application.h"
 #include "../../security/Security.h"
 #include "../HandlerUtils.h"
-#include "../HttpRequest.h"
+#include "../http/HttpRequest.h"
 #include "../RestParams.h"
-#include "../SseSink.h"
+#include "../http/SseSink.h"
 
 namespace
 {

@@ -4,7 +4,7 @@
 #include "../../Configuration.h"
 #include "../../DaemonContext.h"
 #include "../../ResourceCollection.h"
-#include "../HttpRequest.h"
+#include "../http/HttpRequest.h"
 
 MetricsHandler::MetricsHandler(DaemonContext &context, std::shared_ptr<PrometheusRest> metrics)
 	: RestBase(context), m_metrics(std::move(metrics))

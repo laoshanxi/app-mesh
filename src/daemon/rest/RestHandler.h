@@ -10,7 +10,7 @@
 #include "handler/ConfigHandler.h"
 #include "handler/FileHandler.h"
 #include "handler/MetricsHandler.h"
-#include "PrometheusRest.h"
+#include "metrics/PrometheusRest.h"
 #include "RestBase.h"
 #include "RestRouter.h"
 #include "handler/SecurityHandler.h"

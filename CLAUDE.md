@@ -141,7 +141,7 @@ The core service. Initialization flows through `main.cpp`: framework init → co
 
 | Directory | What it does |
 |-----------|-------------|
-| `rest/` | HTTP/WebSocket/TCP server, REST endpoint routing, worker thread pool, event pub/sub |
+| `rest/` | HTTP/WebSocket/TCP server (`rest/http/`: request model + drogon/tcp adaptors), REST routing (`RestRouter` + per-domain handlers in `rest/handler/`, each owning its route templates), event pub/sub + worker pool (`rest/event/`), Prometheus metrics (`rest/metrics/`), signed upload tickets (`rest/UploadTicket.*`) |
 | `application/` | App lifecycle (spawn, enable/disable, schedule, health), cron support, task messaging |
 | `process/` | Process wrappers: native (`AppProcess`), Docker CLI (`DockerProcess`), Docker API (`DockerApiProcess`), cgroup resource limits (`LinuxCgroup`) |
 | `security/` | Dex-only OIDC verification, immutable Principal mapping, authorization roles, secret protection, and process HMAC PSK |
@@ -150,7 +150,7 @@ The core service. Initialization flows through `main.cpp`: framework init → co
 
 **Transitional singletons** (`static instance()`, for leaf code not yet migrated): `Configuration`, `Security` (plus the `Security::requirePermission` / `authenticateBearerAuthorization` static facade), and `ResourceCollection` (`MY_HOST_NAME`); the security stores (`TenancyStore`, `AuthorizationEngine`, `AuthorizationStore`, `SecretProtector`, `RequestHardening`, `InternalCapability`, `AuthReplicator`) are likewise still global. Unmigrated leaf code (process classes, `Application`, `Configuration::removeApp`, the drogon/TCP adaptors) reaches the context-owned subsystems via `DaemonContext::instance()`, null-checked because unit tests may run without a context. `HMACVerifier` is not a singleton — each managed system spawn (Agent, Workflow) gets a fresh instance.
 
-**Request flow:** Client → `DrogonAdaptor` (HTTPS/WSS) or `TcpAdaptor` (TCP 6062) in `rest/drogon/` → the context's `Worker` queue (lock-free `moodycamel::BlockingConcurrentQueue`) → `RestRouter` (exact method+path dispatch; routes are declared per domain handler — `AppHandler`, `TaskHandler`, `FileHandler`, `SecurityHandler`, `WorkflowHandler`, `ConfigHandler`, `MetricsHandler`, `TenancyHandler`, `StaticContentHandler` — each route entry carries its required permission) → handler method → response. `RestHandler` is a thin facade owned by the context: the route table plus the Prometheus helpers consumed by `main.cpp`/`Application.cpp`/`Worker.cpp`.
+**Request flow:** Client → `DrogonAdaptor` (HTTPS/WSS) or `TcpAdaptor` (TCP 6062) in `rest/http/drogon/` and `rest/http/tcp/` → the context's `Worker` queue (lock-free `moodycamel::BlockingConcurrentQueue`) → `RestRouter` (exact method+path dispatch; routes are declared per domain handler — `AppHandler`, `TaskHandler`, `FileHandler`, `SecurityHandler`, `WorkflowHandler`, `ConfigHandler`, `MetricsHandler`, `TenancyHandler`, `StaticContentHandler` in `rest/handler/`, each header declaring its own `REST_PATH_*` templates — each route entry carries its required permission) → handler method → response. `RestHandler` is a thin facade owned by the context: the route table plus the Prometheus helpers consumed by `main.cpp`/`Application.cpp`/`Worker.cpp`.
 
 ### Common Library (`src/common/`)
 

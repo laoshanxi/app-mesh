@@ -1,10 +1,16 @@
-// src/daemon/rest/TaskHandler.h
+// src/daemon/rest/handler/TaskHandler.h
 #pragma once
 
 #include <memory>
 
 #include "../RestBase.h"
 #include "../RestRouter.h"
+
+// Route templates registered by TaskHandler.
+constexpr auto REST_PATH_APP_TASK = "/appmesh/apps/{app}/task";
+// Streaming task RPC (SSE): partials ride the same parking as /task.
+constexpr auto REST_PATH_APP_TASK_STREAM = "/appmesh/apps/{app}/task/stream";
+constexpr auto REST_PATH_APP_TASK_PARTIAL = "/appmesh/apps/{app}/task/partial";
 
 /// Task RPC routes: clients send tasks and wait for a reply; managed worker
 /// processes fetch, reply and push incremental results over the same path.

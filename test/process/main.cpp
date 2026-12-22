@@ -10,9 +10,9 @@
 #include "../../src/daemon/process/ForkExec.h"
 #include "../../src/daemon/process/ShellScriptLaunch.h"
 #include "../../src/daemon/process/StdoutPump.h"
-#include "../../src/daemon/rest/EventDispatcher.h"
-#include "../../src/daemon/rest/HttpRequest.h"
-#include "../../src/daemon/rest/FileUpload.h"
+#include "../../src/daemon/rest/event/EventDispatcher.h"
+#include "../../src/daemon/rest/http/HttpRequest.h"
+#include "../../src/daemon/rest/http/FileUpload.h"
 #include <catch.hpp>
 
 #include <algorithm>

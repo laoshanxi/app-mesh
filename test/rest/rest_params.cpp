@@ -2,8 +2,8 @@
 // RestParams query parsing: string/duration/integer values, defaults and
 // invalid inputs. isSyncRun() is covered by test/process/run_sync_routing.cpp
 // and deliberately not repeated here.
-#include "../../src/daemon/rest/Data.h"
-#include "../../src/daemon/rest/HttpRequest.h"
+#include "../../src/daemon/rest/event/Data.h"
+#include "../../src/daemon/rest/http/HttpRequest.h"
 #include "../../src/daemon/rest/RestParams.h"
 #include <catch.hpp>
 

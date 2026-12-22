@@ -11,7 +11,7 @@
 #include "../../security/Security.h"
 #include "../../security/TenancyStore.h"
 #include "../../security/VaultClient.h"
-#include "../HttpRequest.h"
+#include "../http/HttpRequest.h"
 
 namespace
 {

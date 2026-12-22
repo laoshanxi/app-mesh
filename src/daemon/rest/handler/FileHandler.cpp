@@ -8,9 +8,9 @@
 
 #include "../../../common/Utility.h"
 #include "../../Configuration.h"
-#include "../../security/UploadTicket.h"
-#include "../FileUpload.h"
-#include "../HttpRequest.h"
+#include "../UploadTicket.h"
+#include "../http/FileUpload.h"
+#include "../http/HttpRequest.h"
 
 namespace
 {

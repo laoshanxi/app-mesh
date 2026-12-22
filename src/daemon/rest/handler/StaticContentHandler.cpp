@@ -5,7 +5,7 @@
 
 #include "../../../common/Utility.h"
 #include "../../Configuration.h"
-#include "../HttpRequest.h"
+#include "../http/HttpRequest.h"
 
 // Content-type constants
 constexpr auto CONTENT_TYPE_HTML = "text/html; charset=utf-8";

@@ -4,8 +4,8 @@
 // key presence, so an explicit sync=0 (async per the OpenAPI boolean schema
 // and the agent's forwarding classification) was misrouted into the blocking
 // variant and its reply was deferred until process exit.
-#include "../../src/daemon/rest/Data.h"
-#include "../../src/daemon/rest/HttpRequest.h"
+#include "../../src/daemon/rest/event/Data.h"
+#include "../../src/daemon/rest/http/HttpRequest.h"
 #include "../../src/daemon/rest/RestParams.h"
 #include <catch.hpp>
 

@@ -5,7 +5,7 @@
 
 #include "../../common/Utility.h"
 #include "../DaemonContext.h"
-#include "HttpRequest.h"
+#include "http/HttpRequest.h"
 
 RestHandler::RestHandler(DaemonContext &context)
 	: RestBase(context),

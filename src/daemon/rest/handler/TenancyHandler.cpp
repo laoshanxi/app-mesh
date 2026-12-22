@@ -17,7 +17,7 @@
 #include "../../security/TenancyStore.h"
 #include "AppHandler.h"
 #include "../HandlerUtils.h"
-#include "../HttpRequest.h"
+#include "../http/HttpRequest.h"
 #include "../RestParams.h"
 #include "TaskHandler.h"
 

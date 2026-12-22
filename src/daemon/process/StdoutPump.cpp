@@ -19,7 +19,7 @@
 #include "../../common/StreamLogger.h"
 #include "../../common/Utility.h"
 #include "../DaemonContext.h"
-#include "../rest/EventDispatcher.h"
+#include "../rest/event/EventDispatcher.h"
 
 namespace
 {

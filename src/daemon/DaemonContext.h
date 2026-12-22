@@ -5,9 +5,9 @@
 
 #include "PersistManager.h"
 #include "application/HealthCheckTask.h"
-#include "rest/EventDispatcher.h"
+#include "rest/event/EventDispatcher.h"
 #include "rest/RestHandler.h"
-#include "rest/Worker.h"
+#include "rest/event/Worker.h"
 
 class Configuration;
 class Security;

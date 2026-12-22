@@ -1,4 +1,4 @@
-// src/daemon/rest/SecurityHandler.h
+// src/daemon/rest/handler/SecurityHandler.h
 #pragma once
 
 #include <chrono>
@@ -10,6 +10,29 @@
 #include "../../security/AuthReplicationTokens.h"
 #include "../RestBase.h"
 #include "../RestRouter.h"
+
+// Route templates registered by SecurityHandler.
+// 1. Authentication
+constexpr auto REST_PATH_AUTH_CONFIG = "/appmesh/auth/config";
+constexpr auto REST_PATH_PROTECTED_RESOURCE_METADATA = "/.well-known/oauth-protected-resource";
+constexpr auto REST_PATH_ENROLL_FIRST_ADMIN = "/appmesh/auth/enroll-first-admin";
+
+// 2. Principals, roles, permissions, API keys
+constexpr auto REST_PATH_PRINCIPAL_SELF = "/appmesh/principals/self";
+constexpr auto REST_PATH_SEC_ROLE_VIEW_ALL = "/appmesh/roles";
+constexpr auto REST_PATH_SEC_ROLE_UPDATE = "/appmesh/roles/{role}";
+constexpr auto REST_PATH_SEC_ROLE_DELETE = "/appmesh/roles/{role}";
+constexpr auto REST_PATH_PRINCIPAL_PERMISSIONS = "/appmesh/principals/self/permissions";
+constexpr auto REST_PATH_SEC_PERM_VIEW_ALL = "/appmesh/permissions";
+constexpr auto REST_PATH_PRINCIPALS = "/appmesh/principals";
+constexpr auto REST_PATH_PRINCIPAL = "/appmesh/principals/{principal}";
+constexpr auto REST_PATH_SEC_API_KEYS = "/appmesh/security/apikeys";
+constexpr auto REST_PATH_SEC_API_KEY = "/appmesh/security/apikeys/{key}";
+
+// 3. Cluster authorization replication: the owner serves its policy snapshot to
+// followers authenticated by the shared replication token (no principal).
+constexpr auto REST_PATH_AUTH_REPLICATION_POLICY = "/appmesh/auth/replication/policy";
+constexpr auto REST_PATH_AUTH_REPLICATION_STATUS = "/appmesh/security/replication/status";
 
 /// Security domain routes: auth metadata, first-admin enrollment, principals,
 /// roles, permissions, API keys, and the cluster authorization replication

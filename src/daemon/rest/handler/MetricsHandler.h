@@ -1,11 +1,16 @@
-// src/daemon/rest/MetricsHandler.h
+// src/daemon/rest/handler/MetricsHandler.h
 #pragma once
 
 #include <memory>
 
-#include "../PrometheusRest.h"
+#include "../metrics/PrometheusRest.h"
 #include "../RestBase.h"
 #include "../RestRouter.h"
+
+// Route templates registered by MetricsHandler.
+constexpr auto REST_PATH_PROMETHEUS_METRICS = "/appmesh/metrics";
+constexpr auto REST_PATH_RESOURCE_VIEW = "/appmesh/resources";
+constexpr auto REST_PATH_CLOUD_RESOURCES_VIEW = "/appmesh/cloud/resources";
 
 /// Metrics and host-resource routes: the Prometheus scrape endpoints and the
 /// host/cloud resource views. Shares the PrometheusRest exporter owned by

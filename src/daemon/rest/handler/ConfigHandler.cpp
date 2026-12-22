@@ -6,7 +6,7 @@
 #include "../../../common/Utility.h"
 #include "../../Configuration.h"
 #include "../../Label.h"
-#include "../HttpRequest.h"
+#include "../http/HttpRequest.h"
 
 namespace
 {

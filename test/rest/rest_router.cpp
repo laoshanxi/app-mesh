@@ -3,8 +3,8 @@
 // decoding and rejection, the {param:!literal} exclusion, 404/405/OPTIONS and
 // the exception-to-status mapping. A reply-capturing HttpRequest subclass keeps
 // the whole suite hermetic (no sockets, no daemon).
-#include "../../src/daemon/rest/Data.h"
-#include "../../src/daemon/rest/HttpRequest.h"
+#include "../../src/daemon/rest/event/Data.h"
+#include "../../src/daemon/rest/http/HttpRequest.h"
 #include "../../src/daemon/rest/RestRouter.h"
 #include "../../src/daemon/security/Security.h"
 #include <catch.hpp>
