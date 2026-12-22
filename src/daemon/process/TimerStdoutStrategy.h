@@ -2,6 +2,7 @@
 #pragma once
 
 #include <atomic>
+#include <condition_variable>
 #include <mutex>
 
 #include "../../common/TimerHandler.h"
@@ -34,7 +35,10 @@ private:
 		std::atomic_long timerId{INVALID_TIMER_ID};
 		std::atomic_bool stopped{true};
 		std::mutex registrationMutex;
+		// Guards dispatchInProgress only; never held across dispatch(). teardown() waits on dispatchCv.
 		std::mutex dispatchMutex;
+		std::condition_variable dispatchCv;
+		bool dispatchInProgress{false};
 	};
 
 	static bool onTimerDispatch(const std::shared_ptr<State> &state);

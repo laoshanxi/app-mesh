@@ -67,17 +67,11 @@ void EventDispatcher::dispatch(const std::string &appName, AppEventType type, co
 {
 	const static char fname[] = "EventDispatcher::dispatch() ";
 
-	// Delivery callbacks terminate at the transport layer and do not re-enter
-	// EventDispatcher. Serialize the pass so each subscription observes ordered, non-concurrent
-	// delivery, without holding the subscription-index mutex in a callback.
-	std::lock_guard deliveryGuard(m_deliveryMutex);
-	auto seq = m_sequence++;
-	auto now = std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count();
-
 	std::string eventNamespace = namespaceName;
 	std::string ownerPrincipalId;
 	int legacyPermission = 11;
 	bool concreteResource = false;
+	// Resolve before delivery serialization: getApp() acquires the configuration lock.
 	if (appName != "*")
 	{
 		if (const auto app = m_configuration->getApp(appName, false))
@@ -95,6 +89,13 @@ void EventDispatcher::dispatch(const std::string &appName, AppEventType type, co
 		ownerPrincipalId = removedOwnerPrincipalId;
 		legacyPermission = removedLegacyPermission;
 	}
+
+	// Delivery callbacks terminate at the transport layer and do not re-enter
+	// EventDispatcher. Serialize the pass so each subscription observes ordered, non-concurrent
+	// delivery, without holding the subscription-index mutex in a callback.
+	std::lock_guard deliveryGuard(m_deliveryMutex);
+	auto seq = m_sequence++;
+	auto now = std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count();
 
 	std::string eventTypeStr = eventTypeToString(type);
 	Json::Value eventPayload;

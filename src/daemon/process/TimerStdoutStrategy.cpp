@@ -47,7 +47,8 @@ void TimerStdoutStrategy::teardown()
 		state->stopped.store(true, std::memory_order_release);
 		TIMER_MANAGER::instance()->cancelTimer(state->timerId);
 	}
-	std::lock_guard guard(state->dispatchMutex);
+	std::unique_lock guard(state->dispatchMutex);
+	state->dispatchCv.wait(guard, [&state] { return !state->dispatchInProgress; });
 }
 
 bool TimerStdoutStrategy::onTimerDispatch(const std::shared_ptr<State> &state)
@@ -73,18 +74,35 @@ bool TimerStdoutStrategy::onTimerDispatch(const std::shared_ptr<State> &state)
 		const long startPos = pos;
 		auto result = owner->getOutput(pos, 64 * 1024, processUuid, 0, 0);
 		auto &output = std::get<0>(result);
-		std::lock_guard guard(state->dispatchMutex);
-		if (state->stopped.load(std::memory_order_acquire))
-			return false;
-		if (!output.empty())
 		{
-			Json::Value data;
-			data["output"] = output;
-			data["position"] = (Json::Int64)startPos;
-			data["finished"] = std::get<1>(result);
-			context->eventDispatcher().dispatch(state->appName, AppEventType::STDOUT_OUTPUT, data);
-			state->dispatchedBytes.store(pos, std::memory_order_release);
+			std::lock_guard guard(state->dispatchMutex);
+			if (state->stopped.load(std::memory_order_acquire))
+				return false;
+			if (output.empty())
+				return true; // stopped was checked false above
+			state->dispatchInProgress = true;
 		}
+		// Wakes teardown() on every exit path.
+		struct DispatchInProgressGuard
+		{
+			State &state;
+			explicit DispatchInProgressGuard(State &s) : state(s) {}
+			~DispatchInProgressGuard()
+			{
+				{
+					std::lock_guard guard(state.dispatchMutex);
+					state.dispatchInProgress = false;
+				}
+				state.dispatchCv.notify_all();
+			}
+		} inProgressGuard(*state);
+		// Runs unlocked: dispatch() may block on a slow subscriber.
+		Json::Value data;
+		data["output"] = output;
+		data["position"] = (Json::Int64)startPos;
+		data["finished"] = std::get<1>(result);
+		context->eventDispatcher().dispatch(state->appName, AppEventType::STDOUT_OUTPUT, data);
+		state->dispatchedBytes.store(pos, std::memory_order_release);
 	}
 	catch (const std::exception &e)
 	{

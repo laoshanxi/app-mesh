@@ -4,6 +4,7 @@
 #include "../../DaemonContext.h"
 
 #include <algorithm>
+#include <mutex>
 #include <optional>
 #include <set>
 
@@ -335,15 +336,21 @@ void TenancyHandler::apiNamespaceDelete(const std::shared_ptr<HttpRequest> &mess
 	}
 	else
 	{
-		const auto mutation = config->lockAppMutation();
+		// Serializes force-deletes: the app-mutation lock below is not held across removeApp().
+		static std::mutex namespaceDeleteMutex;
+		std::lock_guard deleteGuard(namespaceDeleteMutex);
+
 		std::vector<Json::Value> definitions;
-		for (const auto &app : config->getApps())
-			if (app && app->getNamespace() == namespaceName)
-			{
-				if (app->isSystemProtected())
-					throw AuthorizationException("system applications cannot be removed through the application API");
-				definitions.push_back(app->AsJson(false));
-			}
+		{
+			const auto mutation = config->lockAppMutation();
+			for (const auto &app : config->getApps())
+				if (app && app->getNamespace() == namespaceName)
+				{
+					if (app->isSystemProtected())
+						throw AuthorizationException("system applications cannot be removed through the application API");
+					definitions.push_back(app->AsJson(false));
+				}
+		}
 		const auto restoreApplications = [&config, &definitions]()
 		{
 			bool restored = true;
@@ -371,21 +378,22 @@ void TenancyHandler::apiNamespaceDelete(const std::shared_ptr<HttpRequest> &mess
 			for (int pass = 0; pass < 8; ++pass)
 			{
 				std::vector<std::shared_ptr<Application>> apps;
-				for (const auto &app : config->getApps())
-					if (app && app->getNamespace() == namespaceName)
-						apps.push_back(app);
+				{
+					const auto mutation = config->lockAppMutation();
+					for (const auto &app : config->getApps())
+						if (app && app->getNamespace() == namespaceName)
+							apps.push_back(app);
+				}
 				if (apps.empty())
 					break;
 				for (const auto &app : apps)
 				{
+					// Runs unlocked: removeApp()'s destroy() may block on a slow backend.
 					if (!config->removeApp(app->getName(), app.get()))
 						throw ConflictException("failed to remove an application from the namespace");
 					app->removeDefinitionWorkspaces();
 				}
 			}
-			for (const auto &app : config->getApps())
-				if (app && app->getNamespace() == namespaceName)
-					throw ConflictException("namespace deletion failed because an application appeared during deletion");
 		}
 		catch (...)
 		{
@@ -393,6 +401,14 @@ void TenancyHandler::apiNamespaceDelete(const std::shared_ptr<HttpRequest> &mess
 			throw;
 		}
 
+		// One lock hold spans the emptiness check and the delete so no app can be added in between.
+		const auto mutation = config->lockAppMutation();
+		for (const auto &app : config->getApps())
+			if (app && app->getNamespace() == namespaceName)
+			{
+				restoreApplications();
+				throw ConflictException("namespace deletion failed because an application appeared during deletion");
+			}
 		try
 		{
 			TenancyStore::instance().deleteNamespace(namespaceName, true);
