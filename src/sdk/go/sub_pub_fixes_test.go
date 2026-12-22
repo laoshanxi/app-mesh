@@ -16,7 +16,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/gorilla/websocket"
+	"github.com/coder/websocket"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/vmihailenco/msgpack/v5"
@@ -25,21 +25,21 @@ import (
 // newWSEchoServer runs a local WebSocket server that answers every binary
 // message with a serialized 200 Response (no frame header: WSS messages are
 // their own frame).
-func newWSEchoServer(t *testing.T, upgrader websocket.Upgrader, connections *int32) *httptest.Server {
+func newWSEchoServer(t *testing.T, connections *int32) *httptest.Server {
 	t.Helper()
 	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		conn, err := upgrader.Upgrade(w, r, nil)
+		conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{Subprotocols: []string{"appmesh-ws"}})
 		if err != nil {
 			return
 		}
-		defer conn.Close()
+		defer conn.Close(websocket.StatusNormalClosure, "")
 		atomic.AddInt32(connections, 1)
 		for {
-			mt, data, err := conn.ReadMessage()
+			mt, data, err := conn.Read(r.Context())
 			if err != nil {
 				return
 			}
-			if mt != websocket.BinaryMessage {
+			if mt != websocket.MessageBinary {
 				continue
 			}
 			var sent Request
@@ -52,7 +52,7 @@ func newWSEchoServer(t *testing.T, upgrader websocket.Upgrader, connections *int
 			if err != nil {
 				return
 			}
-			if err := conn.WriteMessage(websocket.BinaryMessage, buf); err != nil {
+			if err := conn.Write(r.Context(), websocket.MessageBinary, buf); err != nil {
 				return
 			}
 		}
@@ -351,8 +351,7 @@ func TestTCPRequester401RefreshRetry(t *testing.T) {
 // reconnect (Python parity).
 func TestWSSRequesterKeepsLiveSessionOnTokenRotation(t *testing.T) {
 	var connections int32
-	upgrader := websocket.Upgrader{Subprotocols: []string{"appmesh-ws"}}
-	srv := newWSEchoServer(t, upgrader, &connections)
+	srv := newWSEchoServer(t, &connections)
 	defer srv.Close()
 
 	u, err := url.Parse("http://" + srv.Listener.Addr().String())

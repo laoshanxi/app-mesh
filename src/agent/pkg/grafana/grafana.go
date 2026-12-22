@@ -7,8 +7,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/gorilla/mux"
-
 	appmesh "github.com/laoshanxi/app-mesh/src/sdk/go"
 )
 
@@ -149,7 +147,7 @@ func (AppmeshGrafanaJSON) GrafanaAdhocFilterTagValues(ctx context.Context, key s
 	}, nil
 }
 
-func RegisterGrafanaRESTHandler(router *mux.Router) {
+func RegisterGrafanaRESTHandler(router *http.ServeMux) {
 	// TODO: WithQuerier(AppmeshGrafanaJSON{}) WithSearcher(AppmeshGrafanaJSON{}) WithAnnotator(AppmeshGrafanaJSON{})
 	simJSON := New(WithTableQuerier(AppmeshGrafanaJSON{}))
 	simJSON.handleRestRouter(router)

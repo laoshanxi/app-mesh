@@ -7,8 +7,6 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
-
-	"github.com/gorilla/mux"
 )
 
 // The browser lands on /oauth/callback on this entry origin after the Dex
@@ -19,7 +17,7 @@ import (
 // or code must leave the static error message and never redirect. The bytes
 // are the daemon copy (OAUTH_CALLBACK_RELAY_HTML in RestHandler.cpp).
 func TestAuthRelayRoute(t *testing.T) {
-	router := mux.NewRouter()
+	router := http.NewServeMux()
 	RegisterAuthRelayRoutes(router)
 
 	recorder := httptest.NewRecorder()

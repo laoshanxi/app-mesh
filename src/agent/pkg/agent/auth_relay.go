@@ -1,10 +1,6 @@
 package agent
 
-import (
-	"net/http"
-
-	"github.com/gorilla/mux"
-)
+import "net/http"
 
 // Byte-identical copy of the daemon relay page (RestHandler.cpp,
 // OAUTH_CALLBACK_RELAY_HTML); change both together.
@@ -76,8 +72,8 @@ const authRelayScriptHash = "WJHBkicVdWDq2OxtXiYCx4BCaK7EV2KyjwBP8/UzM6Q="
 // hands the unchanged query string to the web UI origin carried in the state
 // parameter, and only to the fixed /oauth/callback path on that origin.
 // Registered before the catch all that forwards the rest to the daemon.
-func RegisterAuthRelayRoutes(router *mux.Router) {
-	router.Path("/oauth/callback").Handler(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+func RegisterAuthRelayRoutes(router *http.ServeMux) {
+	router.HandleFunc("/oauth/callback", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		// The page is HTML with one inline script: everything else is denied.
 		// The script hash lets exactly the relay logic run, so the query string
@@ -85,5 +81,5 @@ func RegisterAuthRelayRoutes(router *mux.Router) {
 		w.Header().Set("Content-Security-Policy",
 			"default-src 'none'; script-src 'sha256-"+authRelayScriptHash+"'; frame-ancestors 'none'")
 		_, _ = w.Write([]byte(authRelayHTML))
-	}))
+	})
 }

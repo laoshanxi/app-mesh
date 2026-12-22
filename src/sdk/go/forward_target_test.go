@@ -6,14 +6,20 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 
-	"github.com/gorilla/websocket"
+	"github.com/coder/websocket"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/vmihailenco/msgpack/v5"
 )
+
+// isWSUpgrade mirrors gorilla's IsWebSocketUpgrade for the test stand-ins.
+func isWSUpgrade(r *http.Request) bool {
+	return strings.EqualFold(r.Header.Get("Upgrade"), "websocket")
+}
 
 // Option.ForwardTo must reach every transport, not only HTTP: NewTCPClient and
 // NewWSSClient hand a prebuilt requester to the shared constructor, and dropping
@@ -40,27 +46,25 @@ func TestWSSFileDataChannelCarriesForwardTarget(t *testing.T) {
 	controlTargets := map[string]string{} // framed control request URI -> X-Target-Host
 	controlCount := 0                     // framed control requests received
 	dataTargets := map[string]string{}    // "METHOD path" -> X-Target-Host
-	upgrader := websocket.Upgrader{Subprotocols: []string{"appmesh-ws"}}
-
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if !websocket.IsWebSocketUpgrade(r) {
+		if !isWSUpgrade(r) {
 			mu.Lock()
 			dataTargets[r.Method+" "+r.URL.Path] = r.Header.Get(headerTargetHost)
 			mu.Unlock()
 			_, _ = w.Write([]byte("file-bytes"))
 			return
 		}
-		conn, err := upgrader.Upgrade(w, r, nil)
+		conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{Subprotocols: []string{"appmesh-ws"}})
 		if err != nil {
 			return
 		}
-		defer conn.Close()
+		defer conn.Close(websocket.StatusNormalClosure, "")
 		for {
-			mt, data, err := conn.ReadMessage()
+			mt, data, err := conn.Read(r.Context())
 			if err != nil {
 				return
 			}
-			if mt != websocket.BinaryMessage {
+			if mt != websocket.MessageBinary {
 				continue
 			}
 			var sent Request
@@ -77,7 +81,7 @@ func TestWSSFileDataChannelCarriesForwardTarget(t *testing.T) {
 			if err != nil {
 				return
 			}
-			if err := conn.WriteMessage(websocket.BinaryMessage, buf); err != nil {
+			if err := conn.Write(r.Context(), websocket.MessageBinary, buf); err != nil {
 				return
 			}
 		}

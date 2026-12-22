@@ -12,8 +12,6 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/gorilla/mux"
-
 	"github.com/docker/docker/client"
 
 	"github.com/laoshanxi/app-mesh/src/agent/pkg/cloud"
@@ -285,7 +283,7 @@ func newTestService(t *testing.T, engine *fakeEngine) func(method, path, body st
 	dockerClient = cli
 	t.Cleanup(func() { dockerClient = origClient })
 
-	router := mux.NewRouter()
+	router := http.NewServeMux()
 	if err := RegisterContainerRoutes(router); err != nil {
 		t.Fatal(err)
 	}
@@ -320,7 +318,7 @@ func TestPSKProofRequired(t *testing.T) {
 	cloud.AgentToCPPHMAC = cloud.NewHMACVerify("psk")
 	t.Cleanup(func() { cloud.AgentToCPPHMAC = orig })
 
-	router := mux.NewRouter()
+	router := http.NewServeMux()
 	if err := RegisterContainerRoutes(router); err != nil {
 		t.Fatal(err)
 	}
@@ -739,7 +737,7 @@ func TestForeignPeerRejected(t *testing.T) {
 	cloud.AgentToCPPHMAC = cloud.NewHMACVerify("psk")
 	t.Cleanup(func() { cloud.AgentToCPPHMAC = origPSK })
 
-	router := mux.NewRouter()
+	router := http.NewServeMux()
 	if err := RegisterContainerRoutes(router); err != nil {
 		t.Fatal(err)
 	}
@@ -774,7 +772,7 @@ func TestDockerEnableSwitchDisablesRoutes(t *testing.T) {
 	config.ConfigData.Docker.Enable = false
 	t.Cleanup(func() { config.ConfigData.Docker.Enable = orig })
 
-	router := mux.NewRouter()
+	router := http.NewServeMux()
 	if err := RegisterContainerRoutes(router); err == nil {
 		t.Fatal("expected the disabled switch to keep the routes off")
 	} else if !strings.Contains(err.Error(), "Docker.Enable") {

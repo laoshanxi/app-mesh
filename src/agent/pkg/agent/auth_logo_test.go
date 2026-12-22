@@ -4,8 +4,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
-
-	"github.com/gorilla/mux"
 )
 
 // The Dex login page loads its logo from <issuer-path>/logo.svg on whatever
@@ -13,7 +11,7 @@ import (
 // authentication reverse proxy forwards it to Dex (which would 404), and must
 // point it at the daemon route that serves the asset.
 func TestAuthLogoRoute(t *testing.T) {
-	router := mux.NewRouter()
+	router := http.NewServeMux()
 	RegisterAuthLogoRoutes(router, "/auth")
 
 	recorder := httptest.NewRecorder()

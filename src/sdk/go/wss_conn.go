@@ -4,20 +4,22 @@ import (
 	"context"
 	"crypto/tls"
 	"fmt"
+	"net"
 	"net/http"
 	"net/url"
 	"sync"
 	"time"
 
-	"github.com/gorilla/websocket"
+	"github.com/coder/websocket"
 )
 
 // WSSConnection wraps a websocket connection for binary message exchange.
 type WSSConnection struct {
-	conn   *websocket.Conn
-	muConn sync.Mutex
-	muSend sync.Mutex
-	muRead sync.Mutex
+	conn      *websocket.Conn
+	localAddr net.Addr
+	muConn    sync.Mutex
+	muSend    sync.Mutex
+	muRead    sync.Mutex
 }
 
 // currentConn returns the live connection, or nil when it was never established
@@ -70,11 +72,23 @@ func (w *WSSConnection) Connect(u *url.URL, sslClientCert, sslClientCertKey, ssl
 		tlsConf.Certificates = []tls.Certificate{cert}
 	}
 
-	dialer := websocket.Dialer{
-		TLSClientConfig:  tlsConf,
-		HandshakeTimeout: 30 * time.Second,
-		// Request sub-protocol used by the server
-		Subprotocols: []string{"appmesh-ws"},
+	// coder/websocket keeps the dialed socket private; record the local
+	// address in the transport's dial so ClientAddress keeps working.
+	dialer := &net.Dialer{Timeout: 30 * time.Second}
+	var addrMu sync.Mutex
+	var localAddr net.Addr
+	transport := &http.Transport{
+		Proxy:           http.ProxyFromEnvironment,
+		TLSClientConfig: tlsConf,
+		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+			conn, err := dialer.DialContext(ctx, network, addr)
+			if err == nil {
+				addrMu.Lock()
+				localAddr = conn.LocalAddr()
+				addrMu.Unlock()
+			}
+			return conn, err
+		},
 	}
 
 	// Ensure scheme is wss:// or ws:// depending on tls config
@@ -84,15 +98,26 @@ func (w *WSSConnection) Connect(u *url.URL, sslClientCert, sslClientCertKey, ssl
 	if bearerToken != "" {
 		headers.Set(headerAuthorization, headerBearerSpace+bearerToken)
 	}
-	conn, _, err := dialer.Dial(u.String(), headers)
+	// The context deadline bounds the whole handshake (gorilla's HandshakeTimeout).
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	conn, _, err := websocket.Dial(ctx, u.String(), &websocket.DialOptions{
+		HTTPClient: &http.Client{Transport: transport},
+		HTTPHeader: headers,
+		// Request sub-protocol used by the server
+		Subprotocols: []string{"appmesh-ws"},
+	})
 	if err != nil {
 		return fmt.Errorf("failed to dial wss %s: %w", u.String(), err)
 	}
-	// gorilla defaults to no read limit; 160 MiB clears the daemon's 128 MiB forward ceiling.
+	// 160 MiB clears the daemon's 128 MiB forward ceiling (gorilla defaulted to no read limit).
 	conn.SetReadLimit(160 << 20)
 
 	w.muConn.Lock()
 	w.conn = conn
+	addrMu.Lock()
+	w.localAddr = localAddr
+	addrMu.Unlock()
 	w.muConn.Unlock()
 	return nil
 }
@@ -107,8 +132,8 @@ func (w *WSSConnection) ReadMessage() ([]byte, error) {
 		return nil, fmt.Errorf("not connected")
 	}
 
-	// ReadMessage returns messageType and payload
-	mt, data, err := conn.ReadMessage()
+	// Read returns the message type and payload
+	mt, data, err := conn.Read(context.Background())
 	if err != nil {
 		// The websocket is dead after any read error (Close frame, IO failure).
 		// Drop it so Connected() reports false and the next request reconnects
@@ -117,7 +142,7 @@ func (w *WSSConnection) ReadMessage() ([]byte, error) {
 		return nil, err
 	}
 	// Treat text frames as UTF-8 bytes, binary frames as-is
-	if mt == websocket.TextMessage || mt == websocket.BinaryMessage {
+	if mt == websocket.MessageText || mt == websocket.MessageBinary {
 		if len(data) == 0 {
 			return []byte{}, nil
 		}
@@ -136,21 +161,13 @@ func (w *WSSConnection) SendMessage(ctx context.Context, buffer []byte) error {
 		return fmt.Errorf("not connected")
 	}
 
-	// Respect context deadline if set
-	if dl, ok := ctx.Deadline(); ok {
-		_ = conn.SetWriteDeadline(dl)
-		defer conn.SetWriteDeadline(time.Time{})
-	}
-
-	// Use BinaryMessage for bytes
-	var dataToSend []byte
-	if buffer != nil {
-		dataToSend = buffer
-	} else {
+	// Use MessageBinary for bytes
+	dataToSend := buffer
+	if dataToSend == nil {
 		dataToSend = []byte{}
 	}
 
-	if err := conn.WriteMessage(websocket.BinaryMessage, dataToSend); err != nil {
+	if err := conn.Write(ctx, websocket.MessageBinary, dataToSend); err != nil {
 		// The websocket is unusable after a write failure; drop it so
 		// Connected() reports false and the next request re-dials instead of
 		// failing on the stale connection forever.
@@ -162,6 +179,7 @@ func (w *WSSConnection) SendMessage(ctx context.Context, buffer []byte) error {
 
 // Ping sends a WebSocket ping to keep the connection alive through the
 // server's idle timeout (a long-poll request carries no data for minutes).
+// The demuxer's read loop answers the peer's pong.
 func (w *WSSConnection) Ping() error {
 	w.muSend.Lock()
 	defer w.muSend.Unlock()
@@ -170,7 +188,9 @@ func (w *WSSConnection) Ping() error {
 	if conn == nil {
 		return fmt.Errorf("not connected")
 	}
-	return conn.WriteControl(websocket.PingMessage, nil, time.Now().Add(10*time.Second))
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	return conn.Ping(ctx)
 }
 
 // Close closes the websocket connection.
@@ -178,8 +198,9 @@ func (w *WSSConnection) Close() {
 	w.muConn.Lock()
 	defer w.muConn.Unlock()
 	if w.conn != nil {
-		_ = w.conn.Close()
+		_ = w.conn.Close(websocket.StatusNormalClosure, "")
 		w.conn = nil
+		w.localAddr = nil
 	}
 }
 
@@ -190,9 +211,10 @@ func (w *WSSConnection) Connected() bool {
 
 // ClientAddress returns local address string if available.
 func (w *WSSConnection) ClientAddress() string {
-	conn := w.currentConn()
-	if conn != nil && conn.LocalAddr() != nil {
-		return conn.LocalAddr().String()
+	w.muConn.Lock()
+	defer w.muConn.Unlock()
+	if w.localAddr != nil {
+		return w.localAddr.String()
 	}
 	return ""
 }

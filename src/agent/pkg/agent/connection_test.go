@@ -14,7 +14,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/gorilla/websocket"
+	"github.com/coder/websocket"
 
 	"github.com/laoshanxi/app-mesh/src/agent/pkg/config"
 	appmesh "github.com/laoshanxi/app-mesh/src/sdk/go"
@@ -56,18 +56,20 @@ func newWSSTestServer(t *testing.T) (hostPort string, pingCount func() int64, se
 	closed := make(chan struct{})
 	var closedOnce sync.Once
 
-	upgrader := websocket.Upgrader{Subprotocols: []string{"appmesh-ws"}}
+	upgrader := &websocket.AcceptOptions{
+		Subprotocols: []string{"appmesh-ws"},
+		OnPingReceived: func(context.Context, []byte) bool {
+			atomic.AddInt64(&pings, 1)
+			return true
+		},
+	}
 	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		conn, err := upgrader.Upgrade(w, r, nil)
+		conn, err := websocket.Accept(w, r, upgrader)
 		if err != nil {
 			return
 		}
-		conn.SetPingHandler(func(appData string) error {
-			atomic.AddInt64(&pings, 1)
-			return conn.WriteControl(websocket.PongMessage, []byte(appData), time.Now().Add(time.Second))
-		})
 		for {
-			if _, _, err := conn.ReadMessage(); err != nil {
+			if _, _, err := conn.Read(r.Context()); err != nil {
 				closedOnce.Do(func() { close(closed) })
 				return
 			}

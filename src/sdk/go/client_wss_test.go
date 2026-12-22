@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/gorilla/websocket"
+	"github.com/coder/websocket"
 	"github.com/stretchr/testify/require"
 	"github.com/vmihailenco/msgpack/v5"
 )
@@ -114,21 +114,21 @@ func TestAppmeshWSSOperations(t *testing.T) {
 // data channel carries the POSIX attribute headers: the daemon applies them
 // from the data-channel request, not from the control precheck.
 func TestWSSUploadSendsFileAttributesOnDataChannel(t *testing.T) {
-	upgrader := websocket.Upgrader{Subprotocols: []string{"appmesh-ws"}}
+	acceptOpts := &websocket.AcceptOptions{Subprotocols: []string{"appmesh-ws"}}
 	headersSeen := make(chan http.Header, 1)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if websocket.IsWebSocketUpgrade(r) {
-			conn, err := upgrader.Upgrade(w, r, nil)
+		if isWSUpgrade(r) {
+			conn, err := websocket.Accept(w, r, acceptOpts)
 			if err != nil {
 				return
 			}
-			defer conn.Close()
+			defer conn.Close(websocket.StatusNormalClosure, "")
 			for {
-				mt, data, err := conn.ReadMessage()
+				mt, data, err := conn.Read(r.Context())
 				if err != nil {
 					return
 				}
-				if mt != websocket.BinaryMessage {
+				if mt != websocket.MessageBinary {
 					continue
 				}
 				var sent Request
@@ -141,7 +141,7 @@ func TestWSSUploadSendsFileAttributesOnDataChannel(t *testing.T) {
 				if err != nil {
 					return
 				}
-				if err := conn.WriteMessage(websocket.BinaryMessage, buf); err != nil {
+				if err := conn.Write(r.Context(), websocket.MessageBinary, buf); err != nil {
 					return
 				}
 			}

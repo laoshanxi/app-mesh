@@ -114,7 +114,7 @@ var DefaultCORSConfig = CORSConfig{
 // no CORS headers at all; only a listed Origin is echoed back. A "*" entry in
 // the allowlist matches only a literal "*" Origin, which browsers never send,
 // so wildcard configurations fail closed.
-// The returned middleware is compatible with http.Handler (and thus mux.Router.Use).
+// The returned middleware wraps any http.Handler (the agent chains it around the ServeMux).
 func Cors(config CORSConfig) func(http.Handler) http.Handler {
 	if !globalCORSEnabled {
 		return func(next http.Handler) http.Handler {
