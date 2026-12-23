@@ -10,6 +10,11 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+# Python 3.6 compatibility: unittest.mock._Call gained .args/.kwargs in 3.8.
+if not hasattr(mock._Call, "kwargs"):  # pragma: no cover - version dependent
+    mock._Call.args = property(lambda self: self[0] if len(self) == 2 else self)
+    mock._Call.kwargs = property(lambda self: self[1] if len(self) == 2 else {})
+
 import requests
 from requests.structures import CaseInsensitiveDict
 
@@ -59,7 +64,7 @@ class TestHttpUploadOverwrite(_UploadHeaderCase):
             client, "_request_http", return_value=_octet_stream_response()
         ) as req:
             client.upload_file(str(self._scratch_file(tmp)), "/tmp/remote-put.txt", overwrite=True)
-        self.assertEqual(req.call_args[1]["header"][OVERWRITE_HEADER], "true")
+        self.assertEqual(req.call_args.kwargs["header"][OVERWRITE_HEADER], "true")
 
     def test_default_sends_no_header(self):
         client = self._client()
@@ -67,7 +72,7 @@ class TestHttpUploadOverwrite(_UploadHeaderCase):
             client, "_request_http", return_value=_octet_stream_response()
         ) as req:
             client.upload_file(str(self._scratch_file(tmp)), "/tmp/remote-put.txt")
-        self.assertNotIn(OVERWRITE_HEADER, req.call_args[1]["header"])
+        self.assertNotIn(OVERWRITE_HEADER, req.call_args.kwargs["header"])
 
 
 class TestWssUploadOverwrite(_UploadHeaderCase):
@@ -81,8 +86,8 @@ class TestWssUploadOverwrite(_UploadHeaderCase):
             client.session, "post", return_value=_octet_stream_response()
         ) as post:
             client.upload_file(str(self._scratch_file(tmp)), "/tmp/remote-put.txt", overwrite=True)
-        self.assertEqual(client._request_http.call_args[1]["header"][OVERWRITE_HEADER], "true")
-        self.assertEqual(post.call_args[1]["headers"][OVERWRITE_HEADER], "true")
+        self.assertEqual(client._request_http.call_args.kwargs["header"][OVERWRITE_HEADER], "true")
+        self.assertEqual(post.call_args.kwargs["headers"][OVERWRITE_HEADER], "true")
 
     def test_default_sends_no_header(self):
         client = AppMeshClientWSS(("gateway.local", 6063), ssl_verify=False, bearer_token="token")
@@ -92,8 +97,8 @@ class TestWssUploadOverwrite(_UploadHeaderCase):
             client.session, "post", return_value=_octet_stream_response()
         ) as post:
             client.upload_file(str(self._scratch_file(tmp)), "/tmp/remote-put.txt")
-        self.assertNotIn(OVERWRITE_HEADER, client._request_http.call_args[1]["header"])
-        self.assertNotIn(OVERWRITE_HEADER, post.call_args[1]["headers"])
+        self.assertNotIn(OVERWRITE_HEADER, client._request_http.call_args.kwargs["header"])
+        self.assertNotIn(OVERWRITE_HEADER, post.call_args.kwargs["headers"])
 
 
 class TestTcpUploadOverwrite(_UploadHeaderCase):
@@ -105,7 +110,7 @@ class TestTcpUploadOverwrite(_UploadHeaderCase):
             client, "_request_http", return_value=_precheck_response()
         ) as req, mock.patch.object(client.tcp_transport, "send_message"):
             client.upload_file(str(self._scratch_file(tmp)), "/tmp/remote-put.txt", overwrite=True)
-            header = req.call_args[1]["header"]
+            header = req.call_args.kwargs["header"]
         self.assertEqual(header[OVERWRITE_HEADER], "true")
 
     def test_default_sends_no_header(self):
@@ -114,7 +119,7 @@ class TestTcpUploadOverwrite(_UploadHeaderCase):
             client, "_request_http", return_value=_precheck_response()
         ) as req, mock.patch.object(client.tcp_transport, "send_message"):
             client.upload_file(str(self._scratch_file(tmp)), "/tmp/remote-put.txt")
-            header = req.call_args[1]["header"]
+            header = req.call_args.kwargs["header"]
         self.assertNotIn(OVERWRITE_HEADER, header)
 
 

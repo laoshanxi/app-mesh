@@ -8,6 +8,7 @@ This document specifies the two execution models that send work to a node on dem
 
 - an anonymous run takes the command from the request body; the `command` string is tokenized into argv with no shell involved — metacharacters (`;`, `|`, `&&`) are literal arguments, so wrap shell syntax as `sh -c '...'`;
 - a run naming a registered application uses a temporary copy of that definition (a managed application's normal launches stay with the scheduler);
+- every run instance is owner-private (`permission` 11), even when the template is shared; a client-provided `env` merges over the template `env`, and a client key replaces the template `env` or inherited `secret_env` key with the same name;
 - a run naming an application that is not registered on the node and carrying no command fails with `404 unknown application <name>` — it is never turned into a new definition by accident;
 - the default reply carries `process_uuid`; follow the run with the output API or events;
 - the `sync=1` reply carries the exit code and the output;
@@ -66,6 +67,11 @@ from appmesh import AppMeshClient
 client = AppMeshClient(bearer_token=token)
 print(client.run_task(app_name="py-task", payload="print(sum(range(100)))"))   # 4950
 ```
+
+Running or tasking the packaged `py-exec`/`py-task` applications requires an explicit
+grant: the built-in `task-runner` role covers exactly these two applications
+(`appm auth grant --role task-runner --principal <principal>`; see
+[Multi-tenancy](../security/MultiTenancy.md)). Administrators are unaffected.
 
 ### 2.3 Rules
 

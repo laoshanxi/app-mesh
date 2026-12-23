@@ -15,7 +15,7 @@ Env (defaults in parens):
   LLMAGENT_MODEL  LLMAGENT_SYSTEM_PROMPT  LLMAGENT_ALLOWED_TOOLS  LLMAGENT_PERMISSION_MODE(bypassPermissions)
   LLMAGENT_WORKSPACE_DIR(./llm-agent-workspace)  LLMAGENT_MAX_ITERATIONS(0=no ceiling)
   LLMAGENT_SESSION_TTL_HOURS(168, shared)  LLMAGENT_SESSION_IDLE_MINUTES(30, worker)
-  LLMAGENT_SESSION_MAX_HOURS(8, worker)
+  LLMAGENT_SESSION_MAX_HOURS(8, worker)  LLMAGENT_SESSION_ID(worker, when --session-id is empty)
 """
 from __future__ import annotations
 
@@ -127,17 +127,24 @@ def _run_shared(common, server):
     return 0
 
 
+def _resolve_session_id(cli_value: str) -> str:
+    """Worker session id: --session-id wins, else LLMAGENT_SESSION_ID — an on-demand
+    run instance from a shared worker-template App can override env but not command."""
+    return cli_value or _env("LLMAGENT_SESSION_ID")
+
+
 def _run_worker(args, common, server):
-    if not args.session_id:
-        sys.stderr.write("worker mode requires --session-id\n")
+    sid = _resolve_session_id(args.session_id)
+    if not sid:
+        sys.stderr.write("worker mode requires --session-id or LLMAGENT_SESSION_ID\n")
         return 1
-    handler = Handler(worker_session_id=args.session_id, **common)
+    handler = Handler(worker_session_id=sid, **common)
     idle = _env_int("LLMAGENT_SESSION_IDLE_MINUTES", 30) * 60
     max_life = _env_int("LLMAGENT_SESSION_MAX_HOURS", 8) * 3600
     if idle > 0 or max_life > 0:
-        threading.Thread(target=_worker_reaper, args=(handler, args.session_id, common["workspace"], idle, max_life),
+        threading.Thread(target=_worker_reaper, args=(handler, sid, common["workspace"], idle, max_life),
                          daemon=True).start()
-    log.info("llm-agent session worker started (Claude Agent SDK) — serving session %s", args.session_id)
+    log.info("llm-agent session worker started (Claude Agent SDK) — serving session %s", sid)
     _serve(handler, server)
     return 0
 
@@ -154,6 +161,17 @@ def _partial_forwarder(ctx):
             return False
 
     return forward
+
+
+_ORPHANED_RESULT_MESSAGE = "no message request from client waiting for response"
+
+
+def _is_orphaned_result_error(exc: Exception) -> bool:
+    """Daemon 417 on send_task_result: the invoking client's wait already timed out, so
+    the finished turn's result has no receiver. Routine under client timeouts — not a
+    handler failure, and nothing to re-answer."""
+    text = str(exc)
+    return "status 417" in text or _ORPHANED_RESULT_MESSAGE in text
 
 
 def _serve(handler: Handler, server):
@@ -182,7 +200,13 @@ def _serve(handler: Handler, server):
         handler.begin_request()
         try:
             resp = handler.dispatch(payload, partial=partial)
-            ctx.send_task_result(json.dumps(resp))
+            try:
+                ctx.send_task_result(json.dumps(resp))
+            except Exception as e:
+                if _is_orphaned_result_error(e):
+                    log.warning("turn result has no receiver — caller timed out and left (%s); continuing", e)
+                else:
+                    raise
         except Exception as e:
             log.error("unhandled error in request cycle: %s", e, exc_info=True)
             # Always answer: an unhandled exception must not leave the caller

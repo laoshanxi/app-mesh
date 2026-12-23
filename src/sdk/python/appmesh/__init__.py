@@ -51,10 +51,10 @@ _LAZY_IMPORTS = {
     "AppMeshClient": ("client_http", "AppMeshClient"),  # from .client_http import AppMeshClient
     "AppMeshClientTCP": ("client_tcp", "AppMeshClientTCP"),  # from .client_tcp import AppMeshClientTCP
     "AppMeshClientWSS": ("client_wss", "AppMeshClientWSS"),  # from .client_wss import AppMeshClientWSS
-    "OAuthClient": ("oauth", "OAuthClient"),  # from .oauth import OAuthClient
-    "OAuthError": ("oauth", "OAuthError"),  # from .oauth import OAuthError
-    # # from .password_provider import PasswordGrantProvider
-    "PasswordGrantProvider": ("password_provider", "PasswordGrantProvider"),
+    "OAuthClient": ("token_provider", "OAuthClient"),  # from .token_provider import OAuthClient
+    "OAuthError": ("token_provider", "OAuthError"),  # from .token_provider import OAuthError
+    # # from .token_provider import PasswordGrantProvider
+    "PasswordGrantProvider": ("token_provider", "PasswordGrantProvider"),
     "TokenProvider": ("token_provider", "TokenProvider"),  # from .token_provider import TokenProvider
     # # from .token_provider import StaticAccessTokenProvider
     "StaticAccessTokenProvider": ("token_provider", "StaticAccessTokenProvider"),
@@ -85,9 +85,9 @@ if TYPE_CHECKING:
     from .client_http import AppMeshClient  # noqa: F401
     from .client_tcp import AppMeshClientTCP  # noqa: F401
     from .client_wss import AppMeshClientWSS  # noqa: F401
-    from .oauth import OAuthClient, OAuthError  # noqa: F401
-    from .password_provider import PasswordGrantProvider  # noqa: F401
-    from .token_provider import StaticAccessTokenProvider, TokenProvider  # noqa: F401
+    from .token_provider import (  # noqa: F401
+        OAuthClient, OAuthError, PasswordGrantProvider, StaticAccessTokenProvider, TokenProvider,
+    )
     from .worker_http import AppMeshWorker  # noqa: F401
     from .worker_tcp import AppMeshWorkerTCP  # noqa: F401
     from .worker_wss import AppMeshWorkerWSS  # noqa: F401

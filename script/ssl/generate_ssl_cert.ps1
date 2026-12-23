@@ -60,6 +60,14 @@ function Test-CommandExists {
     }
 }
 
+function Assert-OpenSSL {
+    # PowerShell ignores native exit codes; an unusable openssl.exe is silent.
+    param([string]$Action)
+    if ($LASTEXITCODE -ne 0) {
+        throw "openssl $Action failed with exit code $LASTEXITCODE"
+    }
+}
+
 function Test-Dependencies {
     # 1. Always check for OpenSSL (Required for verification and fallback)
     if (-not (Test-CommandExists "openssl")) {
@@ -67,6 +75,15 @@ function Test-Dependencies {
         Write-Log "Please install OpenSSL."
         exit 1
     }
+    $opensslCommand = Get-Command "openssl" -ErrorAction Stop
+    # No 2>&1: Windows PowerShell 5.1 turns redirected native stderr into a
+    # terminating error under $ErrorActionPreference = "Stop".
+    $opensslVersion = & openssl version
+    if ($LASTEXITCODE -ne 0) {
+        Write-Log ("Error: openssl failed to run (exit 0x{0:X8}): {1}" -f $LASTEXITCODE, $opensslVersion)
+        exit 1
+    }
+    Write-Log "Using OpenSSL: $opensslVersion ($($opensslCommand.Source))"
 
     # 2. Default to pure OpenSSL unless cfssl.exe and cfssljson.exe ship locally.
     $script:UsePureOpenSSL = $true
@@ -306,30 +323,38 @@ subjectKeyIdentifier = hash
     Write-Log "Generating CA certificate (OpenSSL)..."
     # Generate Key
     & openssl ecparam -name prime256v1 -genkey -noout -out $caKeyPath
+    Assert-OpenSSL "ecparam -genkey"
 
     # Generate Root Cert using the config to apply extensions
     & openssl req -new -x509 -nodes -days $CA_VALIDITY_DAYS -key $caKeyPath -out $caCertPath -config $caCnfPath
+    Assert-OpenSSL "req -new -x509"
 
     # 2. Generate Server Certificate
     Write-Log "Generating server certificate (OpenSSL)..."
     & openssl ecparam -name prime256v1 -genkey -noout -out $serverKeyPath
-    
+    Assert-OpenSSL "ecparam -genkey"
+
     $serverCnf = Get-OpenSSLConfig -CN $hostname -Profile "server"
     # Use [System.Text.Encoding]::ASCII to avoid BOM issues with OpenSSL on Windows
     [System.IO.File]::WriteAllText($serverCnfPath, $serverCnf, [System.Text.Encoding]::ASCII)
-    
+
     & openssl req -new -key $serverKeyPath -out $serverCsrPath -config $serverCnfPath
+    Assert-OpenSSL "req -new"
     & openssl x509 -req -in $serverCsrPath -CA $caCertPath -CAkey $caKeyPath -CAcreateserial -out $serverCertPath -days $CERT_VALIDITY_DAYS -extensions v3_req -extfile $serverCnfPath
+    Assert-OpenSSL "x509 -req"
 
     # 3. Generate Client Certificate
     Write-Log "Generating client certificate (OpenSSL)..."
     & openssl ecparam -name prime256v1 -genkey -noout -out $clientKeyPath
+    Assert-OpenSSL "ecparam -genkey"
 
     $clientCnf = Get-OpenSSLConfig -CN "appmesh-client" -Profile "client"
     [System.IO.File]::WriteAllText($clientCnfPath, $clientCnf, [System.Text.Encoding]::ASCII)
 
     & openssl req -new -key $clientKeyPath -out $clientCsrPath -config $clientCnfPath
+    Assert-OpenSSL "req -new"
     & openssl x509 -req -in $clientCsrPath -CA $caCertPath -CAkey $caKeyPath -CAcreateserial -out $clientCertPath -days $CERT_VALIDITY_DAYS -extensions v3_req -extfile $clientCnfPath
+    Assert-OpenSSL "x509 -req"
 
     # Cleanup temp OpenSSL files
     $srlPath = Join-Path $script:WorkingDir "ca.srl"

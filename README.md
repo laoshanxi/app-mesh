@@ -29,7 +29,7 @@ Submit work to any node. Get the result back.
 - **Task message** — reuses a warm app that is already running, no startup cost
 - **Parallel and control** — fan out work across nodes; run sync or async, stream output, set timeouts
 - **Workflow** — chain many work items into a DAG pipeline and run it natively
-- **AI** — send task messages to a hosted LLM agent, or give coding agents a sandbox node to build and run
+- **AI** — send task messages to a hosted LLM agent
 
 Think serverless, on your own machines.
 
@@ -108,7 +108,7 @@ For native packages (`.deb`/`.rpm`), systemd setup, and cluster initialization, 
 | Computing | Workflow engine       | GitHub-Actions-style [YAML pipelines](https://app-mesh.readthedocs.io/en/latest/engine/workflow/Workflow.html) with DAG scheduling, running natively on App Mesh |
 | Platform  | Security              | OAuth/OIDC bearer authentication (RFC 6750) with Principal-based [RBAC and multi-tenant isolation](https://app-mesh.readthedocs.io/en/latest/security/Security.html); [file system sandbox](https://app-mesh.readthedocs.io/en/latest/engine/Sandbox.html); TLS everywhere; HMAC-PSK internal verification |
 | Platform  | Observability         | Built-in [Prometheus exporter](https://app-mesh.readthedocs.io/en/latest/observability/Prometheus.html), [Grafana datasource](https://app-mesh.readthedocs.io/en/latest/observability/Grafana.html), [Loki](https://app-mesh.readthedocs.io/en/latest/observability/Loki.html) integration, host/app resource metrics |
-| Platform  | AI & LLM              | Managed [agent runtime](https://app-mesh.readthedocs.io/en/latest/engine/LLM.html), streaming chat, workflow message steps, [MCP server](src/integrations/mcp-server) |
+| Platform  | AI & LLM              | Managed [agent runtime](https://app-mesh.readthedocs.io/en/latest/engine/LLM.html), streaming chat, workflow message steps, [MCP server](https://github.com/laoshanxi/app-mesh/tree/main/src/integrations/mcp-server) |
 | Platform  | Files & platform extras | [File upload/download API](https://app-mesh.readthedocs.io/en/latest/engine/Files.html) with attribute preservation, remote shell execution, hot config reload, bash completion |
 
 Runs on Linux, macOS, and Windows (x86 and ARM).
@@ -126,9 +126,7 @@ appm workflow runs pipeline               # view history
 Agents are just managed Apps: the same RBAC, scheduling, encrypted secrets, health checks, and cluster forwarding as any other process — no sidecar, no privileged pod. Host the bundled [llm-agent runtime](src/apps/llm-agent) (Claude via Anthropic API, Bedrock, or Vertex; DeepSeek, Qwen, GLM, MiniMax, or any OpenAI-compatible model behind a gateway), drive it interactively or from a workflow `message` step, and reach the whole platform from AI clients.
 
 - [AI and LLM scenarios](https://app-mesh.readthedocs.io/en/latest/engine/LLM.html) — interactive chat, scheduled agent jobs, multi-model pipelines
-- [Remote sandbox for AI coding assistants](https://app-mesh.readthedocs.io/en/latest/engine/RemoteSandbox.html) — an isolated build-and-run node instead of your local shell
-- [MCP server](src/integrations/mcp-server) — manage App Mesh from Claude Code, Codex, and other MCP clients (Streamable HTTP, OAuth 2.1)
-- [Remote-execution skill](.agents/skills/appmesh-remote) for coding agents, [MCP bridge](src/integrations/mcp-bridge), and [MQTT bridge](src/integrations/mqtt)
+- [MCP server](https://github.com/laoshanxi/app-mesh/tree/main/src/integrations/mcp-server) — manage App Mesh from Claude Code, Codex, and other MCP clients (Streamable HTTP, OAuth 2.1)
 
 ## 🧰 Interfaces & SDKs
 
@@ -137,7 +135,7 @@ Agents are just managed Apps: the same RBAC, scheduling, encrypted secrets, heal
 | CLI       | [`appm` command reference](https://app-mesh.readthedocs.io/en/latest/interfaces/CLI.html)                                                                                           |
 | REST      | [REST APIs](https://app-mesh.readthedocs.io/en/latest/interfaces/RESTAPI.html) · [OpenAPI spec](https://petstore.swagger.io/?url=https://raw.githubusercontent.com/laoshanxi/app-mesh/main/src/daemon/rest/openapi.yaml) |
 | Web GUI   | [app-mesh-ui](https://github.com/laoshanxi/app-mesh-ui)                                                                                                                            |
-| SDKs      | [Python](https://app-mesh.readthedocs.io/en/latest/interfaces/api/appmesh.html#module-appmesh.client_http) · [Golang](src/sdk/go/README.md) · [Rust](src/sdk/rust) · [Java](src/sdk/java/README.md) · [JavaScript](https://www.npmjs.com/package/appmesh) |
+| SDKs      | [Python](https://app-mesh.readthedocs.io/en/latest/interfaces/api/appmesh.html#module-appmesh.client_http) |
 
 ## 🆚 Comparison
 
@@ -159,11 +157,12 @@ App Mesh differs in three ways: a decentralized multi-node architecture, a Landl
 | Task message     | √           |                                       |                                      |                                                |                                |
 | Workflow (DAG)   | √           |                                       | Add-on                               | Steps                                          |                                |
 | **Platform**     |             |                                       |                                      |                                                |                                |
-| Auth & RBAC      | OIDC, RBAC  | ACL                                   | OIDC, RBAC                           | ACL                                            |                                |
+| Auth & RBAC      | OIDC, RBAC, ACL | ACL                               | OIDC, RBAC                           | ACL                                            |                                |
+| Multi-tenancy    | Namespaces + ACL | Namespaces (Enterprise)          | Namespaces + RBAC                    | Projects                                       |                                |
 | CLI              | appm        | nomad                                 | kubectl                              | rd                                             | systemctl                      |
 | Web UI           | √           | √                                     | Dashboard                            | √                                              |                                |
 | AI runtime & MCP | √           |                                       |                                      |                                                |                                |
-| SDK              | 5 languages | Go                                    | Official                             |                                                |                                |
+| SDK              | Python      | Go                                    | Official                             |                                                |                                |
 
 ## 📚 Documentation
 

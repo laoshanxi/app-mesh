@@ -204,6 +204,7 @@ class AppMeshClient:
     _HTTP_HEADER_KEY_X_APP_NAME = "X-App-Name"
     _HTTP_HEADER_KEY_X_EXIT_CODE = "X-Exit-Code"
     _HTTP_HEADER_KEY_X_INPUT_CLOSE = "X-Input-Close"
+    _HTTP_HEADER_KEY_X_NAMESPACE = "X-AppMesh-Namespace"
     # The daemon answers a sync run with one output page and keeps the run only
     # for a short retention once that page is full.
     _SYNC_RUN_OUTPUT_PAGE_BYTES = 5 * 1024 * 1024
@@ -267,6 +268,7 @@ class AppMeshClient:
         token_provider: Optional[TokenProvider] = None,
         api_key: Optional[str] = None,
         api_secret: Optional[str] = None,
+        namespace: Optional[str] = None,
     ):
         """Initialize an App Mesh HTTP client for interacting with the App Mesh server via secure HTTPS.
 
@@ -291,6 +293,8 @@ class AppMeshClient:
               :meth:`enable_request_signature`); requires ``api_secret``.
             api_secret: API key secret. Signing activates only when both
               ``api_key`` and ``api_secret`` are set; the secret is never logged.
+            namespace: Default namespace sent as ``X-AppMesh-Namespace`` on REST
+              requests. ``None`` leaves the header off (server default ``default``).
         """
         self._ensure_logging_configured()
         self.base_url = self._normalize_base_url(base_url)
@@ -298,6 +302,7 @@ class AppMeshClient:
         self.ssl_client_cert = ssl_client_cert
         self.request_timeout = request_timeout
         self._forward_to = None
+        self.namespace = namespace or None
 
         # One attribute holds the (key_id, secret) pair so enable/disable is a single assignment.
         self._api_credentials: Optional[Tuple[str, str]] = None
@@ -710,6 +715,153 @@ class AppMeshClient:
         self._request_http(method=AppMeshClient._Method.DELETE, path=f"/appmesh/roles/{role_name}")
 
     ########################################
+    # Namespaces and policy management
+    ########################################
+    @staticmethod
+    def _segment(value: str) -> str:
+        if not isinstance(value, str) or not value.strip():
+            raise ValueError("path parameter is required")
+        return parse.quote(value, safe="")
+
+    @staticmethod
+    def _json_or_true(resp: requests.Response):
+        return resp.json() if resp.content else True
+
+    def _delete_resource(self, path: str, query: Optional[dict] = None) -> bool:
+        resp = self._request_http(AppMeshClient._Method.DELETE, path=path, query=query, raise_on_fail=False)
+        if resp.status_code in (HTTPStatus.OK, HTTPStatus.NO_CONTENT):
+            return True
+        if resp.status_code == HTTPStatus.NOT_FOUND:
+            return False
+        _raise_for_response(resp)
+        return False
+
+    def list_namespaces(self) -> List[Dict[str, Any]]:
+        """List namespaces."""
+        resp = self._request_http(AppMeshClient._Method.GET, path="/appmesh/namespaces")
+        return resp.json()
+
+    def create_namespace(self, namespace: str, metadata: Optional[dict] = None) -> Dict[str, Any]:
+        """Create a namespace; ``metadata`` supplies optional description/labels."""
+        if not isinstance(namespace, str) or not namespace.strip():
+            raise ValueError("namespace is required")
+        body = dict(metadata) if metadata else {}
+        if "name" in body and body["name"] is not None and body["name"] != namespace:
+            raise ValueError("metadata.name must match namespace")
+        body["name"] = namespace
+        resp = self._request_http(AppMeshClient._Method.POST, path="/appmesh/namespaces", body=body)
+        return self._json_or_true(resp)
+
+    def get_namespace(self, namespace: str) -> Dict[str, Any]:
+        """Get one namespace."""
+        resp = self._request_http(AppMeshClient._Method.GET, path=f"/appmesh/namespaces/{self._segment(namespace)}")
+        return resp.json()
+
+    def delete_namespace(self, namespace: str, force: bool = False) -> bool:
+        """Delete a namespace; ``force`` also deletes its applications and bindings. Returns False when it does not exist."""
+        query = {"force": "true"} if force else None
+        return self._delete_resource(f"/appmesh/namespaces/{self._segment(namespace)}", query=query)
+
+    def list_namespace_roles(self, namespace: str) -> List[Dict[str, Any]]:
+        """List roles in a namespace."""
+        resp = self._request_http(
+            AppMeshClient._Method.GET, path=f"/appmesh/namespaces/{self._segment(namespace)}/roles")
+        return resp.json()
+
+    def get_namespace_role(self, namespace: str, role_name: str) -> Dict[str, Any]:
+        """Get one namespace role."""
+        resp = self._request_http(
+            AppMeshClient._Method.GET,
+            path=f"/appmesh/namespaces/{self._segment(namespace)}/roles/{self._segment(role_name)}")
+        return resp.json()
+
+    def put_namespace_role(self, namespace: str, role_name: str, role: dict):
+        """Create or update a namespace role."""
+        resp = self._request_http(
+            AppMeshClient._Method.PUT,
+            path=f"/appmesh/namespaces/{self._segment(namespace)}/roles/{self._segment(role_name)}",
+            body=role)
+        return self._json_or_true(resp)
+
+    def delete_namespace_role(self, namespace: str, role_name: str) -> bool:
+        """Delete a namespace role; returns False when it does not exist."""
+        return self._delete_resource(
+            f"/appmesh/namespaces/{self._segment(namespace)}/roles/{self._segment(role_name)}")
+
+    def list_namespace_bindings(self, namespace: str) -> List[Dict[str, Any]]:
+        """List bindings in a namespace."""
+        resp = self._request_http(
+            AppMeshClient._Method.GET, path=f"/appmesh/namespaces/{self._segment(namespace)}/bindings")
+        return resp.json()
+
+    def get_namespace_binding(self, namespace: str, binding_id: str) -> Dict[str, Any]:
+        """Get one namespace binding."""
+        resp = self._request_http(
+            AppMeshClient._Method.GET,
+            path=f"/appmesh/namespaces/{self._segment(namespace)}/bindings/{self._segment(binding_id)}")
+        return resp.json()
+
+    def put_namespace_binding(self, namespace: str, binding_id: str, binding: dict):
+        """Create or update a namespace binding."""
+        resp = self._request_http(
+            AppMeshClient._Method.PUT,
+            path=f"/appmesh/namespaces/{self._segment(namespace)}/bindings/{self._segment(binding_id)}",
+            body=binding)
+        return self._json_or_true(resp)
+
+    def delete_namespace_binding(self, namespace: str, binding_id: str) -> bool:
+        """Delete a namespace binding; returns False when it does not exist."""
+        return self._delete_resource(
+            f"/appmesh/namespaces/{self._segment(namespace)}/bindings/{self._segment(binding_id)}")
+
+    def effective_namespace_bindings(
+        self, namespace: str, subject: str, resource: Optional[str] = None
+    ) -> Dict[str, Any]:
+        """Explain effective permissions for a subject, optionally narrowed to a resource."""
+        query = {"subject": subject}
+        if resource:
+            query["resource"] = resource
+        resp = self._request_http(
+            AppMeshClient._Method.GET,
+            path=f"/appmesh/namespaces/{self._segment(namespace)}/bindings/effective",
+            query=query)
+        return resp.json()
+
+    def list_groups(self) -> List[Dict[str, Any]]:
+        """List security groups."""
+        resp = self._request_http(AppMeshClient._Method.GET, path="/appmesh/security/groups")
+        return resp.json()
+
+    def get_group(self, group_name: str) -> Dict[str, Any]:
+        """Get one security group."""
+        resp = self._request_http(
+            AppMeshClient._Method.GET, path=f"/appmesh/security/groups/{self._segment(group_name)}")
+        return resp.json()
+
+    def put_group(self, group_name: str, group: dict):
+        """Create or update a security group."""
+        resp = self._request_http(
+            AppMeshClient._Method.PUT, path=f"/appmesh/security/groups/{self._segment(group_name)}", body=group)
+        return self._json_or_true(resp)
+
+    def delete_group(self, group_name: str) -> bool:
+        """Delete a security group; returns False when it does not exist."""
+        return self._delete_resource(f"/appmesh/security/groups/{self._segment(group_name)}")
+
+    def export_policy(self) -> Dict[str, Any]:
+        """Export the current policy document set."""
+        resp = self._request_http(AppMeshClient._Method.GET, path="/appmesh/security/policy")
+        return resp.json()
+
+    def apply_policy(self, documents: list, dry_run: bool = False):
+        """Apply declarative policy documents, optionally as a dry run."""
+        resp = self._request_http(
+            AppMeshClient._Method.POST,
+            path="/appmesh/security/policy/apply",
+            body={"documents": documents if documents is not None else [], "dry_run": dry_run})
+        return self._json_or_true(resp)
+
+    ########################################
     # Label management
     ########################################
     def update_label(self, label_name: str, label_value: str) -> None:
@@ -1099,7 +1251,7 @@ class AppMeshClient:
         self,
         app: Union[App, str],
         max_time: Union[int, str] = _DURATION_TWO_DAYS_ISO,
-        lifecycle: Union[int, str] = _DURATION_TWO_DAYS_HALF_ISO,
+        lifecycle: Union[int, str, None] = None,
     ) -> Iterator[str]:
         """Run a one-shot application remotely and stream its stdout incrementally.
 
@@ -1112,7 +1264,8 @@ class AppMeshClient:
         Args:
             app: An ``App`` instance or a shell command string (same contract as run_app_nowait).
             max_time: Maximum runtime for the remote process (seconds or ISO 8601 duration).
-            lifecycle: Retention window for the temporary run app (seconds or ISO 8601 duration).
+            lifecycle: Retention window for the temporary run app (seconds or ISO 8601 duration);
+                omitted means the daemon's post-exit grace governs cleanup.
 
         Returns:
             The generator's return value is the run's ``StreamEnd`` (``exit_code`` on a
@@ -1122,9 +1275,12 @@ class AppMeshClient:
             AppMeshRequestError: The stream ended with an error.
         """
         run = self.run_app_nowait(app, max_time, lifecycle)
+        follow_timeout = self._parse_duration(max_time)
+        if lifecycle is not None:
+            follow_timeout = max(follow_timeout, self._parse_duration(lifecycle))
         try:
             end = yield from self.follow_output(run.app_name, process_uuid=run.process_uuid, follow=True,
-                timeout=max(self._parse_duration(max_time), self._parse_duration(lifecycle)))
+                timeout=follow_timeout)
         finally:
             with suppress(Exception):
                 self.delete_app(run.app_name)
@@ -1167,7 +1323,7 @@ class AppMeshClient:
         self,
         app: Union[App, str],
         max_time: Union[int, str] = _DURATION_TWO_DAYS_ISO,
-        lifecycle: Union[int, str] = _DURATION_TWO_DAYS_HALF_ISO,
+        lifecycle: Union[int, str, None] = None,
     ) -> AppRun:
         """Run an application asynchronously on a remote system without blocking the API.
 
@@ -1182,10 +1338,10 @@ class AppMeshClient:
                 (sent as the wire query parameter ``timeout``).
                 Accepts integer seconds or ISO 8601 duration format (e.g., 'P1Y2M3DT4H5M6S', 'P5W'). Defaults to `P2D`.
             lifecycle: Retention window for the temporary run app (wire query parameter
-                ``lifecycle``; integer seconds or ISO 8601 duration, default `P2DT12H`). The
-                daemon purges at window expiry or ~60s after exit (the grace keeps output
-                readable for late pollers), so ``lifecycle`` must cover ``max_time`` plus
-                result collection.
+                ``lifecycle``; integer seconds or ISO 8601 duration). When omitted (default),
+                the parameter is not sent and the daemon's post-exit grace applies: the run is
+                purged ~60s after exit (the grace keeps output readable for late pollers). Pin a
+                window explicitly only when result collection needs longer than that.
 
         Returns:
             ``AppRun`` handle that captures the current ``forward_to`` target so later polling can
@@ -1194,14 +1350,14 @@ class AppMeshClient:
         if isinstance(app, str):
             app = App({"command": app, "shell": True})
 
+        query = {"timeout": str(self._parse_duration(max_time))}
+        if lifecycle is not None:
+            query["lifecycle"] = str(self._parse_duration(lifecycle))
         resp = self._request_http(
             AppMeshClient._Method.POST,
             body=app.to_dict(),
             path="/appmesh/apps/run",
-            query={
-                "timeout": str(self._parse_duration(max_time)),
-                "lifecycle": str(self._parse_duration(lifecycle)),
-            },
+            query=query,
         )
 
         response_data = resp.json()
@@ -1266,7 +1422,7 @@ class AppMeshClient:
         self,
         app: Union[App, str],
         max_time: Union[int, str] = _DURATION_TWO_DAYS_ISO,
-        lifecycle: Union[int, str] = _DURATION_TWO_DAYS_HALF_ISO,
+        lifecycle: Union[int, str, None] = None,
         max_output_bytes: Optional[int] = None,
     ) -> Tuple[Union[int, None], str]:
         """Synchronously run an application remotely, blocking until completion, and return the result.
@@ -1282,9 +1438,9 @@ class AppMeshClient:
                 (sent as the wire query parameter ``timeout``).
                 Accepts integer seconds or ISO 8601 duration format (e.g., 'P1Y2M3DT4H5M6S', 'P5W').
             lifecycle: Retention window for the temporary run app (wire query parameter
-                ``lifecycle``; integer seconds or ISO 8601 duration). The daemon purges at
-                window expiry or ~60s after exit (the grace keeps output readable for late
-                pollers), so ``lifecycle`` must cover ``max_time`` plus result collection.
+                ``lifecycle``; integer seconds or ISO 8601 duration). When omitted (default),
+                the daemon's post-exit grace purges the run shortly after completion instead of
+                retaining it for a fixed window.
             max_output_bytes: Ceiling for the returned output; exceeding it raises
                 ``AppMeshRequestError`` instead of returning a truncated result.
 
@@ -1295,15 +1451,17 @@ class AppMeshClient:
         if isinstance(app, str):
             app = App({"command": app, "shell": True})
 
+        query = {
+            "sync": "1",
+            "timeout": str(self._parse_duration(max_time)),
+        }
+        if lifecycle is not None:
+            query["lifecycle"] = str(self._parse_duration(lifecycle))
         resp = self._request_http(
             AppMeshClient._Method.POST,
             body=app.to_dict(),
             path="/appmesh/apps/run",
-            query={
-                "sync": "1",
-                "timeout": str(self._parse_duration(max_time)),
-                "lifecycle": str(self._parse_duration(lifecycle)),
-            },
+            query=query,
         )
 
         exit_code = None
@@ -1375,6 +1533,8 @@ class AppMeshClient:
         url = base + path if path.startswith("/") else parse.urljoin(base, path)
 
         base_headers = header.copy() if header else {}
+        if self.namespace and not any(key.lower() == self._HTTP_HEADER_KEY_X_NAMESPACE.lower() for key in base_headers):
+            base_headers[self._HTTP_HEADER_KEY_X_NAMESPACE] = self.namespace
         caller_manages_auth = any(key.lower() == self._HTTP_HEADER_KEY_AUTH.lower() for key in base_headers)
         provider = None if caller_manages_auth else self._token_provider
 

@@ -61,9 +61,20 @@ sha256sum -c --ignore-missing SHA256SUMS
 
 ## macOS installation
 
+Open the downloaded `appmesh_*_macos_*.pkg` in the Finder and follow the Installer wizard. Or run these commands in a terminal:
+
 ```shell
-sudo installer -pkg appmesh_3.0.1_clang_17_macos_15_arm64.pkg -target /
+cd ~/Downloads
+pkg="$(ls -t appmesh_*_macos_*.pkg | head -n 1)"
+xattr -d com.apple.quarantine "$pkg" 2>/dev/null || true
+sudo installer -pkg "$pkg" -target /
 sudo launchctl load -w /Library/LaunchDaemons/com.laoshanxi.appmesh.plist
+```
+
+Sign in as the administrator:
+
+```shell
+sudo /opt/appmesh/script/appmesh-auth.sh print-initial-password | appm logon -u admin@appmesh.local --password-stdin
 ```
 
 Next steps: `/opt/appmesh/NEXT_STEPS.txt`.
@@ -113,8 +124,15 @@ service:
   with `launchctl load -w`.
 - Setup skips the root ownership changes and the `/usr/local/bin/appm`
   symlink. When the program directory is not writable, setup writes
-  `appmesh.default` and `NEXT_STEPS.txt` into `APPMESH_WORK_DIR` instead.
+  `appmesh.default` and `NEXT_STEPS.txt` into `APPMESH_WORK_DIR` instead. If
+  `APPMESH_WORK_DIR` is not set, setup uses
+  `${XDG_DATA_HOME:-$HOME/.local/share}/appmesh/work` and persists it in
+  `appmesh.default`.
 - Setup rejects an `APPMESH_WORK_DIR` of `/` or a system root directory.
+- To run a system installation as the installing user, pass
+  `APPMESH_DAEMON_EXEC_USER="$(id -un)"` and `APPMESH_DAEMON_EXEC_USER_GROUP="$(id -gn)"`
+  to the package command, or rerun `setup.sh` with these values after a macOS
+  package installation. See [OS execution user](../security/OSUser.md).
 
 ## Verify the installation
 

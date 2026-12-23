@@ -61,6 +61,7 @@ class AppMeshClientWSS(TransportClientMixin, AppMeshClient):
         token_provider: Optional[TokenProvider] = None,
         api_key: Optional[str] = None,
         api_secret: Optional[str] = None,
+        namespace: Optional[str] = None,
     ):
         """Construct a WSS transport client that reuses the standard App Mesh client API.
 
@@ -83,6 +84,7 @@ class AppMeshClientWSS(TransportClientMixin, AppMeshClient):
             api_key: API key id for opt-in HMAC request signing (see
               ``AppMeshClient.enable_request_signature``); requires ``api_secret``.
             api_secret: API key secret. Signing activates only when both are set.
+            namespace: Default namespace sent as ``X-AppMesh-Namespace``.
 
         Note:
             WSS connections require an explicit full-chain CA specification for certificate validation,
@@ -112,6 +114,7 @@ class AppMeshClientWSS(TransportClientMixin, AppMeshClient):
             token_provider=token_provider,
             api_key=api_key,
             api_secret=api_secret,
+            namespace=namespace,
         )
 
     @property
@@ -167,6 +170,8 @@ class AppMeshClientWSS(TransportClientMixin, AppMeshClient):
             AppMeshClient._HTTP_HEADER_KEY_X_FILE_PATH: parse.quote(remote_file),
             AppMeshClient._HTTP_HEADER_KEY_AUTH: f"Bearer {token}",
         }
+        if self.namespace:
+            header[AppMeshClient._HTTP_HEADER_KEY_X_NAMESPACE] = self.namespace
         # The data side channel is a separate hop: it carries the forwarding header too.
         if self.forward_to:
             header[AppMeshClient._HTTP_HEADER_KEY_X_TARGET_HOST] = self.forward_to
@@ -234,6 +239,8 @@ class AppMeshClientWSS(TransportClientMixin, AppMeshClient):
             AppMeshClient._HTTP_HEADER_KEY_AUTH: f"Bearer {token}",
             AppMeshClient._HTTP_HEADER_KEY_X_FILE_PATH: parse.quote(remote_file),
         }
+        if self.namespace:
+            header[AppMeshClient._HTTP_HEADER_KEY_X_NAMESPACE] = self.namespace
         if overwrite:
             header[AppMeshClient._HTTP_HEADER_KEY_X_FILE_OVERWRITE] = "true"
         # The data side channel is a separate hop: it carries the forwarding header too.

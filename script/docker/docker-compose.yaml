@@ -29,14 +29,13 @@
 # rejects limited app registrations with a clear message instead of running
 # them unlimited; bare-metal/VM nodes (daemon owns the cgroup root) work.
 # Host ports use the daemon defaults:
-#   trust the CA once: docker cp appmesh_master:/opt/appmesh/ssl/ca.pem ./master-ca.pem
+#   trust the CA once: docker cp appmesh_master:/opt/appmesh/work/ssl/ca.pem ./master-ca.pem
 #   REST/SDK clients: https://127.0.0.1:6060
 #   SDK TCP transport (events, workers): 127.0.0.1:6062
 #   CLI and SDK WSS transport: wss://127.0.0.1:6063, e.g.
 #     appm -H wss://127.0.0.1:6063 --ca-cert ./master-ca.pem logon \
 #       --auth-access-url http://127.0.0.1:6065/auth --auth-allow-http
 #   host password/device flows: http://127.0.0.1:6065/auth
-#   host MCP clients: http://127.0.0.1:6070/mcp with a password-flow token
 # Only the first sign-in (administrator enrollment) must run inside the master
 # container: enrollment accepts a loopback client only (see "First sign-in in
 # the compose cluster" in docs/source/engine/Cluster.md).
@@ -63,7 +62,8 @@ services:
       # Never publish this plaintext listener beyond a protected network.
       - APPMESH_AUTH_LISTEN=0.0.0.0:6065
       # Test environment: the UI stays enabled. Production sets
-      # APPMESH_AUTH_ADMIN_UI=off: the 443 /dexuser/ proxy admits every account.
+      # APPMESH_AUTH_ADMIN_UI=off: the 443 /dexuser/ proxy serves the Dex
+      # administration surface.
       # Cluster authorization replication (owner side): the accept list at
       # APPMESH_AUTH_REPLICATION_TOKEN_FILE holds one bearer per follower
       # ("<token> <label>").
@@ -80,7 +80,7 @@ services:
       # container re-creation. The followers and the MCP service mount only
       # its ca.pem (a read-only subpath mount) to verify the engine; the
       # private keys stay with the master.
-      - appmesh_tls:/opt/appmesh/ssl
+      - appmesh_tls:/opt/appmesh/work/ssl
       # Replication credentials, written by this owner only. Each follower
       # projects exactly its own token file out of the volume (see the
       # follower services); no follower mounts the volume itself.
@@ -303,71 +303,6 @@ services:
         max-size: "10m"
         max-file: "1"
 
-  # MCP server as its own process: the laoshanxi/appmesh:mcp image ships
-  # src/integrations/mcp-server with its Python dependencies baked in. It is
-  # an OAuth resource server: it validates caller tokens against the master's
-  # Dex and forwards the same token to the engine, which enforces RBAC.
-  # The OAuth metadata advertises the in-network issuer, which a host client
-  # cannot resolve; pass a password-flow token instead
-  # (http://127.0.0.1:6065/auth, scope audience:server:client_id:appmesh-api).
-  appmesh_mcp:
-    hostname: appmesh_mcp
-    container_name: appmesh_mcp
-    restart: always
-    image: laoshanxi/appmesh:mcp
-    mem_limit: 1G
-    depends_on:
-      appmesh_master:
-        condition: service_healthy
-    environment:
-      # The engine through the Go agent front, verified with the shared CA.
-      - APPMESH_URL=https://appmesh_master:6060
-      - APPMESH_CA=/mnt/appmesh-tls/ca.pem
-      # Same issuer as every node and client; plaintext inside the network.
-      - APPMESH_AUTH_ISSUER=http://appmesh_master:6065/auth
-      - APPMESH_AUTH_ACCESS_URL=http://appmesh_master:6065/auth
-      - APPMESH_AUTH_AUDIENCE=appmesh-api
-      # Advertise the published loopback entry to host AI clients.
-      - APPMESH_MCP_PUBLIC_URL=http://127.0.0.1:6070
-      # The file tools return curl commands that run on the host, where the
-      # in-network engine name does not resolve.
-      - APPMESH_DAEMON_PUBLIC_URL=https://127.0.0.1:6060
-      # No outbound pypi version probe from the MCP container.
-      - FASTMCP_CHECK_FOR_UPDATES=off
-    volumes:
-      # Only the master CA (a read-only subpath mount of the shared
-      # appmesh_tls volume): the server verifies the engine with it; the
-      # master's private keys are shared with no other service.
-      - type: volume
-        source: appmesh_tls
-        target: /mnt/appmesh-tls/ca.pem
-        read_only: true
-        volume:
-          subpath: ca.pem
-    ports:
-      # MCP endpoint for host AI clients. Plaintext on host loopback only,
-      # the same posture as the Dex port; the bearer token carries the auth.
-      - "127.0.0.1:6070:6070"
-    healthcheck:
-      # RFC 9728 protected-resource metadata is always public.
-      test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:6070/.well-known/oauth-protected-resource/mcp', timeout=5)"]
-      interval: 30s
-      timeout: 10s
-      retries: 5
-      start_period: 60s
-    cap_drop:
-      - ALL
-    security_opt:
-      - no-new-privileges:true
-    logging:
-      driver: "json-file"
-      options:
-        max-size: "10m"
-        max-file: "1"
-
-volumes:
-  # The master's TLS material; only its ca.pem is shared (read-only subpath
-  # mounts) with the followers and the MCP service.
   appmesh_tls:
   # Cluster replication credentials; written by the owner. Each follower
   # mounts exactly its own <label>.token as a read-only subpath mount.

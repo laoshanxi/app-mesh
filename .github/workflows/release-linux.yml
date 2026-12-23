@@ -1,4 +1,4 @@
-name: "release-linux"
+name: "release-linux-legacy"
 
 on:
   workflow_dispatch:
@@ -6,7 +6,7 @@ on:
     branches: [legacy]
     paths:
       # The deb packages the C++ core, the Go agent/helpers, and the bundled apps;
-      # SDKs and src/integrations are not part of it. script/docker/ is consumed by no CI step.
+      # SDKs are not part of it. script/docker/ is consumed by no CI step.
       - .github/workflows/release-linux.yml
       - CMakeLists.txt
       - cmake/**
@@ -59,7 +59,7 @@ jobs:
 
     steps:
       - name: Harden Runner
-        uses: step-security/harden-runner@v2.21.1
+        uses: step-security/harden-runner@v2.24.0
         with:
           egress-policy: audit
 
@@ -128,6 +128,7 @@ jobs:
           - CLI: remembers endpoint transport, verification, and CA path.
           - Files: jailed transfers; separate overwrite and delete permissions.
           - Sandbox: optional Landlock file system confinement for native applications (write/strict modes), off by default; the mode comes from the node and the principal.
+          - Security: multi-tenant namespaces and resource ACLs; fixes the run-via-read-share privilege escalation.
           CHANGELOG
           ls -R
 
@@ -212,7 +213,7 @@ jobs:
           done
 
       - name: Release Packages
-        uses: softprops/action-gh-release@v3.0.5
+        uses: softprops/action-gh-release@v3.0.6
         with:
           body_path: CHANGELOG.txt
           name: Drogon

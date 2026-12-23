@@ -1,7 +1,17 @@
-name: "security-coverity"
+name: "security-coverity-legacy"
 
 on:
   workflow_dispatch:
+  push:
+    branches: [legacy]
+    # cov-build compiles the daemon target (C/C++ only) — see the build step below.
+    paths:
+      - .github/workflows/security-coverity.yml
+      - CMakeLists.txt
+      - cmake/**
+      - src/cli/**
+      - src/common/**
+      - src/daemon/**
 
 permissions: # added using https://github.com/step-security/secure-workflows
   contents: read
@@ -20,7 +30,7 @@ jobs:
 
     steps:
       - name: Harden Runner
-        uses: step-security/harden-runner@v2.21.1
+        uses: step-security/harden-runner@v2.24.0
         with:
           egress-policy: audit # TODO: change to 'egress-policy: block' after couple of runs
 

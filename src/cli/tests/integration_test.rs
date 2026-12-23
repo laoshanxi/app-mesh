@@ -25,7 +25,7 @@ fn test_help_lists_core_commands() {
     let s = String::from_utf8_lossy(&out.stdout);
     for cmd in [
         "logon", "logoff", "loginfo", "add", "rm", "view", "enable", "disable", "restart", "run", "exec", "shell", "get",
-        "put", "label", "log", "config", "resource", "metric", "workflow",
+        "put", "label", "log", "config", "resource", "metric", "workflow", "chat",
     ] {
         assert!(s.contains(cmd), "missing command: {}", cmd);
     }
@@ -62,6 +62,34 @@ fn test_global_short_flags_accepted() {
     // All short global flags before subcommand + --help
     let out = appm().args(["-H", "localhost:6063", "-F", "worker-1", "-v", "logon", "--help"]).output().unwrap();
     assert!(out.status.success());
+}
+
+#[test]
+fn test_add_short_n_dependency_and_namespace_positions_are_accepted() {
+    for args in [
+        vec!["add", "-a", "orders", "-c", "run", "-n", "db", "--help"],
+        vec!["-n", "team-a", "add", "-a", "orders", "-c", "run", "-n", "db", "--help"],
+        vec!["add", "--namespace", "team-a", "-a", "orders", "-c", "run", "-n", "db", "--help"],
+        vec!["reg", "-a", "orders", "-c", "run", "-n", "db", "--help"],
+    ] {
+        let out = appm().args(&args).output().unwrap();
+        assert!(out.status.success(), "failed to parse {:?}: {}", args, String::from_utf8_lossy(&out.stderr));
+    }
+}
+
+#[test]
+fn test_auth_rejects_unknown_resources_before_connecting() {
+    for args in [
+        vec!["auth", "ls", "unknown"],
+        vec!["auth", "get", "unknown", "resource-id"],
+        vec!["-H", "127.0.0.1:1", "auth", "ls", "unknown"],
+    ] {
+        let out = appm().args(&args).output().unwrap();
+        assert_eq!(out.status.code(), Some(2), "unexpected exit for {:?}", args);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(stderr.contains("invalid value 'unknown'"), "unexpected error for {:?}: {}", args, stderr);
+        assert!(!stderr.contains("connect") && !stderr.contains("sign-in"), "validation attempted a connection: {}", stderr);
+    }
 }
 
 #[test]
@@ -266,6 +294,14 @@ fn test_help_shell_all_flags() {
 }
 
 #[test]
+fn test_help_chat_all_flags() {
+    let s = stdout_of(&["chat", "--help"]);
+    for f in ["--app", "--timeout", "--max-hours", "--env"] {
+        assert!(s.contains(f), "chat missing {}", f);
+    }
+}
+
+#[test]
 fn test_help_get_all_flags() {
     let s = stdout_of(&["get", "--help"]);
     for f in ["--remote", "--local", "--apply-permissions"] {
@@ -330,6 +366,36 @@ fn test_put_requires_local() {
 #[test]
 fn test_log_requires_level() {
     assert_err_contains(&["log"], "--level");
+}
+#[test]
+fn test_chat_requires_app() {
+    assert_err_contains(&["chat"], "--app");
+}
+
+#[test]
+fn test_chat_rejects_malformed_env_before_connecting() {
+    assert_err_contains(&["chat", "-a", "worker", "-e", "NO_EQUALS"], "Invalid environment variable format");
+}
+
+#[test]
+fn test_chat_rejects_session_id_override() {
+    assert_err_contains(&["chat", "-a", "worker", "-e", "LLMAGENT_SESSION_ID=other"], "LLMAGENT_SESSION_ID");
+}
+
+#[test]
+fn test_chat_rejects_max_hours_out_of_range() {
+    assert_err_contains(&["chat", "-a", "worker", "--max-hours", "0"], "--max-hours");
+    assert_err_contains(&["chat", "-a", "worker", "--max-hours", "72"], "--max-hours");
+}
+
+#[test]
+fn test_chat_rejects_max_hours_env_override() {
+    assert_err_contains(&["chat", "-a", "worker", "-e", "LLMAGENT_SESSION_MAX_HOURS=1"], "LLMAGENT_SESSION_MAX_HOURS");
+}
+
+#[test]
+fn test_chat_rejects_non_positive_timeout() {
+    assert_err_contains(&["chat", "-a", "worker", "-t", "0"], "--timeout");
 }
 #[test]
 fn test_exec_requires_command() {
@@ -432,7 +498,7 @@ fn test_rm_short_f_error_exits_nonzero() {
 fn test_help_always_exits_zero() {
     for cmd in [
         "logon", "logoff", "loginfo", "add", "rm", "view", "enable", "disable", "restart", "run", "exec", "shell", "get",
-        "put", "label", "log", "config", "resource", "metric", "workflow",
+        "put", "label", "log", "config", "resource", "metric", "workflow", "chat",
     ] {
         let out = appm().args([cmd, "--help"]).output().unwrap();
         assert!(out.status.success(), "{} --help should exit 0", cmd);
@@ -529,6 +595,23 @@ fn test_add_stdin_nonexistent_file() {
     assert!(
         err.contains("Failed to read") || err.contains("No such file") || err.contains("No sign-in session is configured")
     );
+}
+
+#[test]
+fn test_add_stdin_conflicting_flags_rejected() {
+    // -a/-c would be silently dropped in favor of the document; fail loudly instead.
+    let dir = tempfile::tempdir().unwrap();
+    let yaml_path = dir.path().join("app.yaml");
+    std::fs::write(&yaml_path, "name: testapp\ncommand: echo hello\n").unwrap();
+
+    let out = appm()
+        .args(["add", "--stdin", yaml_path.to_str().unwrap(), "-a", "other", "-c", "echo bye"])
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("cannot be used with -D/--stdin"), "got: {}", err);
+    assert!(err.contains("-a/--app") && err.contains("-c/--cmd"), "got: {}", err);
 }
 
 #[test]

@@ -8,8 +8,6 @@ import (
 	"sort"
 	"time"
 
-	"github.com/gorilla/mux"
-
 	"github.com/laoshanxi/app-mesh/src/agent/pkg/utils"
 )
 
@@ -44,13 +42,13 @@ func New(opts ...Opt) *GrafanaHandler {
 	return Handler
 }
 
-func (h *GrafanaHandler) handleRestRouter(router *mux.Router) {
-	router.HandleFunc("/appmesh_grafana", (h.HandleRoot)).Methods(http.MethodGet)
-	router.HandleFunc("/appmesh_grafana/query", (h.HandleQuery)).Methods(http.MethodPost)
-	router.HandleFunc("/appmesh_grafana/annotations", (h.HandleAnnotations)).Methods(http.MethodPost)
-	router.HandleFunc("/appmesh_grafana/search", (h.HandleSearch)).Methods(http.MethodPost)
-	router.HandleFunc("/appmesh_grafana/tag-keys", (h.HandleTagKeys)).Methods(http.MethodPost)
-	router.HandleFunc("/appmesh_grafana/tag-values", (h.HandleTagValues)).Methods(http.MethodPost)
+func (h *GrafanaHandler) handleRestRouter(router *http.ServeMux) {
+	router.HandleFunc("GET /appmesh_grafana", h.HandleRoot)
+	router.HandleFunc("POST /appmesh_grafana/query", h.HandleQuery)
+	router.HandleFunc("POST /appmesh_grafana/annotations", h.HandleAnnotations)
+	router.HandleFunc("POST /appmesh_grafana/search", h.HandleSearch)
+	router.HandleFunc("POST /appmesh_grafana/tag-keys", h.HandleTagKeys)
+	router.HandleFunc("POST /appmesh_grafana/tag-values", h.HandleTagValues)
 
 	// You can also add CORS for OPTIONS requests if needed:
 	// router.HandleFunc("/appmesh_grafana",

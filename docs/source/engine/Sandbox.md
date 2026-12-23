@@ -161,4 +161,4 @@ The application view returns two read-only fields for native applications:
 
 ## 9. Clients that send working_dir
 
-A sandboxed application cannot set `working_dir`. A client that sends `working_dir` receives `400` while the sandbox mode of its Principal is not `off`. This applies to `appm run`, to the remote sandbox, and to the web shell. Keep `sandbox.mode` at `off` for the Principals that use them, or drop `working_dir` from the request and upload files into `sandbox_workdir`.
+A sandboxed application cannot set `working_dir`. A client that sends `working_dir` receives `400` while the sandbox mode of its Principal is not `off`. This applies to `appm run` and to the web shell. Keep `sandbox.mode` at `off` for the Principals that use them, or drop `working_dir` from the request and upload files into `sandbox_workdir`.

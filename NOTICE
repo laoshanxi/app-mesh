@@ -155,22 +155,6 @@ Rust SDK (appmesh):
   iso8601-duration - MIT
   nix - MIT (unix only)
 
-Java SDK:
-  org.json - JSON License
-  threeten-extra - BSD 3-Clause
-  commons-lang3 - Apache License 2.0
-  bouncycastle (bcpkix-jdk18on) - MIT
-  jackson-databind - Apache License 2.0
-  jackson-dataformat-msgpack - Apache License 2.0
-  Java-WebSocket - MIT
-  junit-jupiter - EPL 2.0 (test dependency only)
-
-JavaScript SDK:
-  axios - MIT
-  base-64 - MIT
-  msgpack-lite - MIT (optional)
-  uuid - MIT (optional)
-
 ================================================================================
 
 Build-Time Tools (not distributed with the product)
@@ -181,17 +165,3 @@ Build-Time Tools (not distributed with the product)
   nfpm - MIT
   Syft (SBOM generator) - Apache License 2.0
 
-================================================================================
-
-Note on Copyleft Dependencies
-================================================================================
-
-The following dependencies use copyleft or restrictive licenses. Users should
-be aware of their obligations when distributing App Mesh or its components.
-
-1. org.json (JSON License — "Good, not Evil" clause)
-   - Used by: Java SDK
-   - Boundary: Included as a Maven dependency, not bundled.
-   - Risk: The "shall be used for Good, not Evil" clause is considered
-     non-free by some organizations (Debian, FSF, Apache Foundation).
-   - Recommended alternative: Gson (Apache-2.0) or Jackson (Apache-2.0).

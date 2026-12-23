@@ -1,4 +1,5 @@
 use clap::{Parser, Subcommand};
+use std::ffi::OsString;
 use std::path::PathBuf;
 
 const BUILD_TAG: &str = match option_env!("BUILD_TAG") {
@@ -43,9 +44,81 @@ pub struct Cli {
     #[arg(long = "api-secret", global = true, value_name = "SECRET")]
     pub api_secret: Option<String>,
 
+    /// Namespace for namespaced commands and legacy app requests (default: server default).
+    /// Before `add`, -n selects the namespace; after `add`, use --namespace for the namespace
+    /// and legacy -n for an application dependency.
+    #[arg(short = 'n', long = "namespace", global = true, value_name = "NS")]
+    pub namespace: Option<String>,
+
     /// Enable debug logging
     #[arg(short = 'v', long = "verbose", global = true)]
     pub verbose: bool,
+}
+
+pub fn parse_cli_from<I, T>(args: I) -> Cli
+where
+    I: IntoIterator<Item = T>,
+    T: Into<OsString>,
+{
+    Cli::parse_from(normalize_add_short_options(args))
+}
+
+fn normalize_add_short_options<I, T>(args: I) -> Vec<OsString>
+where
+    I: IntoIterator<Item = T>,
+    T: Into<OsString>,
+{
+    let mut args = args.into_iter().map(Into::into);
+    let mut normalized = Vec::new();
+    let Some(program) = args.next() else {
+        return normalized;
+    };
+    normalized.push(program);
+
+    let mut in_add = false;
+    let mut after_double_dash = false;
+    while let Some(arg) = args.next() {
+        if after_double_dash {
+            normalized.push(arg);
+            continue;
+        }
+        if arg == "--" {
+            after_double_dash = true;
+            normalized.push(arg);
+            continue;
+        }
+        if in_add {
+            normalized.push(if arg == "-n" { OsString::from("--depends-on") } else { arg });
+            continue;
+        }
+        if arg == "add" || arg == "reg" {
+            in_add = true;
+            normalized.push(arg);
+            continue;
+        }
+
+        let takes_value = matches!(
+            arg.to_str(),
+            Some(
+                "-H" | "--host-url"
+                    | "--home"
+                    | "-F"
+                    | "--forward-to"
+                    | "--ca-cert"
+                    | "--api-key"
+                    | "--api-secret"
+                    | "-n"
+                    | "--namespace"
+            )
+        );
+        normalized.push(arg);
+        if takes_value {
+            if let Some(value) = args.next() {
+                normalized.push(value);
+            }
+        }
+    }
+    normalized
 }
 
 #[derive(Subcommand)]
@@ -87,6 +160,9 @@ pub enum Commands {
     /// Send a task payload to a running application and print its response
     Task(TaskArgs),
 
+    /// Chat interactively with an llm-agent worker template
+    Chat(ChatArgs),
+
     /// Execute a single remote command
     Exec(ExecArgs),
 
@@ -116,6 +192,18 @@ pub enum Commands {
 
     /// Show Prometheus metrics
     Metric(MetricArgs),
+
+    /// Manage namespaces
+    Namespace(NamespaceArgs),
+
+    /// Manage namespace authorization (roles, bindings, decisions)
+    Auth(AuthArgs),
+
+    /// Manage security groups
+    Group(GroupArgs),
+
+    /// Apply a declarative policy file
+    Apply(ApplyArgs),
 
     /// Manage workflows
     #[command(alias = "wf")]
@@ -177,7 +265,7 @@ pub struct AddArgs {
     #[arg(short = 'a', long = "app")]
     pub app: Option<String>,
 
-    /// Command with arguments
+    /// Command with arguments (split on whitespace; use -u/--shell for shell syntax such as pipes and ';')
     #[arg(short = 'c', long = "cmd")]
     pub cmd: Option<String>,
 
@@ -206,8 +294,8 @@ pub struct AddArgs {
     pub health_check: Option<String>,
 
     /// Dependencies: start only after each named app is running and healthy
-    /// (repeatable: -n APP_NAME)
-    #[arg(short = 'n', long = "depends-on")]
+    /// (repeatable: after `add`, legacy -n and --depends-on both select dependencies)
+    #[arg(long = "depends-on")]
     pub depends_on: Vec<String>,
 
     /// Docker image
@@ -311,7 +399,7 @@ pub struct AddArgs {
 
 #[derive(Parser)]
 pub struct RmArgs {
-    /// Application name(s)
+    /// Application name (repeatable: -a name1 -a name2)
     #[arg(short = 'a', long = "app", required = true)]
     pub app: Vec<String>,
 
@@ -353,7 +441,7 @@ pub struct ViewArgs {
 
 #[derive(Parser)]
 pub struct EnableArgs {
-    /// Application name(s)
+    /// Application name (repeatable: -a name1 -a name2)
     #[arg(short = 'a', long = "app")]
     pub app: Vec<String>,
 
@@ -364,7 +452,7 @@ pub struct EnableArgs {
 
 #[derive(Parser)]
 pub struct DisableArgs {
-    /// Application name(s)
+    /// Application name (repeatable: -a name1 -a name2)
     #[arg(short = 'a', long = "app")]
     pub app: Vec<String>,
 
@@ -375,7 +463,7 @@ pub struct DisableArgs {
 
 #[derive(Parser)]
 pub struct RestartArgs {
-    /// Application name(s)
+    /// Application name (repeatable: -a name1 -a name2)
     #[arg(short = 'a', long = "app")]
     pub app: Vec<String>,
 
@@ -392,7 +480,7 @@ pub struct RunArgs {
     #[arg(short = 'a', long = "app")]
     pub app: Option<String>,
 
-    /// Full command line
+    /// Command line to run (split on whitespace; use -u/--shell for shell syntax such as pipes and ';')
     #[arg(short = 'c', long = "cmd")]
     pub cmd: Option<String>,
 
@@ -458,6 +546,29 @@ pub struct TaskArgs {
     /// Seconds to wait for the application's response
     #[arg(short = 't', long = "timeout", default_value_t = 300)]
     pub timeout: i32,
+}
+
+#[derive(Parser)]
+pub struct ChatArgs {
+    /// llm-agent worker template Application to start each session from
+    #[arg(short = 'a', long = "app", required = true)]
+    pub app: String,
+
+    /// Seconds to wait for each turn's response (1-259200)
+    #[arg(short = 't', long = "timeout", default_value_t = 300)]
+    pub timeout: i32,
+
+    /// Maximum lifetime of the session worker and run instance, in hours (1-71; a short cleanup grace is added)
+    #[arg(long = "max-hours", default_value_t = 8)]
+    pub max_hours: u32,
+
+    /// Extra environment variables for the session worker (repeatable: -e K=V)
+    #[arg(short = 'e', long = "env")]
+    pub env: Vec<String>,
+
+    /// Send one message and exit instead of starting an interactive session
+    #[arg(trailing_var_arg = true)]
+    pub message: Vec<String>,
 }
 
 #[derive(Parser)]
@@ -599,6 +710,243 @@ pub struct ResourceArgs {}
 
 #[derive(Parser)]
 pub struct MetricArgs {}
+
+// ─── Namespaces, Authorization, Groups, Apply ───────────────────────────────
+
+#[derive(Parser)]
+pub struct NamespaceArgs {
+    #[command(subcommand)]
+    pub command: NamespaceCommand,
+}
+
+#[derive(Subcommand)]
+pub enum NamespaceCommand {
+    /// List namespaces
+    #[command(alias = "list")]
+    Ls(NamespaceLsArgs),
+
+    /// Create a namespace
+    Create(NamespaceCreateArgs),
+
+    /// Show a namespace
+    Describe(NamespaceNameArgs),
+
+    /// Delete a namespace
+    Delete(NamespaceDeleteArgs),
+}
+
+#[derive(Parser)]
+pub struct NamespaceLsArgs {}
+
+#[derive(Parser)]
+pub struct NamespaceCreateArgs {
+    /// Namespace name
+    pub name: String,
+}
+
+#[derive(Parser)]
+pub struct NamespaceNameArgs {
+    /// Namespace name
+    pub name: String,
+}
+
+#[derive(Parser)]
+pub struct NamespaceDeleteArgs {
+    /// Namespace name
+    pub name: String,
+
+    /// Delete the namespace together with its applications and bindings
+    #[arg(long = "force")]
+    pub force: bool,
+}
+
+#[derive(Parser)]
+pub struct AuthArgs {
+    #[command(subcommand)]
+    pub command: AuthCommand,
+}
+
+#[derive(Subcommand)]
+pub enum AuthCommand {
+    /// Grant a role to subjects with an allow binding
+    Grant(AuthRoleBindingArgs),
+
+    /// Bind a role to subjects with an allow binding
+    Bind(AuthRoleBindingArgs),
+
+    /// Add an explicit deny binding
+    Deny(AuthDenyArgs),
+
+    /// Check whether the current principal may perform an action (exit 1 when denied)
+    Can(AuthCanArgs),
+
+    /// Explain effective permissions for a subject
+    Effective(AuthEffectiveArgs),
+
+    /// List namespace roles or bindings
+    #[command(alias = "list")]
+    Ls(AuthLsArgs),
+
+    /// Show one namespace role or binding
+    Get(AuthGetArgs),
+}
+
+#[derive(Parser)]
+pub struct AuthRoleBindingArgs {
+    /// Role name
+    #[arg(long = "role", required = true)]
+    pub role: String,
+
+    /// Group subject (repeatable)
+    #[arg(long = "group")]
+    pub group: Vec<String>,
+
+    /// Principal ID subject (repeatable)
+    #[arg(long = "principal")]
+    pub principal: Vec<String>,
+
+    /// Service subject (repeatable)
+    #[arg(long = "service")]
+    pub service: Vec<String>,
+}
+
+#[derive(Parser)]
+pub struct AuthDenyArgs {
+    /// Action to deny (repeatable)
+    #[arg(long = "action", required = true)]
+    pub action: Vec<String>,
+
+    /// Resource type: apps (repeatable)
+    #[arg(long = "resource", required = true)]
+    pub resource: Vec<String>,
+
+    /// Resource name to restrict the deny to (repeatable)
+    #[arg(long = "resource-name")]
+    pub resource_name: Vec<String>,
+
+    /// Group subject (repeatable)
+    #[arg(long = "group")]
+    pub group: Vec<String>,
+
+    /// Principal ID subject (repeatable)
+    #[arg(long = "principal")]
+    pub principal: Vec<String>,
+
+    /// Service subject (repeatable)
+    #[arg(long = "service")]
+    pub service: Vec<String>,
+}
+
+#[derive(Parser)]
+pub struct AuthCanArgs {
+    /// Action to check (e.g. view, run, edit, use)
+    #[arg(long = "action", required = true)]
+    pub action: String,
+
+    /// Resource type or type/name (e.g. apps or apps/orders-api)
+    #[arg(long = "resource")]
+    pub resource: Option<String>,
+
+    /// Application name; checks apps/<name>
+    #[arg(long = "app")]
+    pub app: Option<String>,
+}
+
+#[derive(Parser)]
+pub struct AuthEffectiveArgs {
+    /// Principal ID or group subject
+    #[arg(long = "subject", required = true)]
+    pub subject: String,
+
+    /// Resource type or type/name to explain
+    #[arg(long = "resource")]
+    pub resource: Option<String>,
+}
+
+#[derive(Parser)]
+pub struct AuthLsArgs {
+    /// Resource to list: roles or bindings
+    #[arg(value_parser = ["roles", "role", "bindings", "binding"])]
+    pub resource: String,
+}
+
+#[derive(Parser)]
+pub struct AuthGetArgs {
+    /// Resource to show: roles or bindings
+    #[arg(value_parser = ["roles", "role", "bindings", "binding"])]
+    pub resource: String,
+
+    /// Role name or binding ID
+    pub name: String,
+}
+
+#[derive(Parser)]
+pub struct GroupArgs {
+    #[command(subcommand)]
+    pub command: GroupCommand,
+}
+
+#[derive(Subcommand)]
+pub enum GroupCommand {
+    /// List groups
+    #[command(alias = "list")]
+    Ls(GroupLsArgs),
+
+    /// Create an empty group
+    Create(GroupCreateArgs),
+
+    /// Add a principal to a group
+    AddMember(GroupMemberArgs),
+
+    /// Remove a principal from a group
+    RemoveMember(GroupMemberArgs),
+
+    /// Show a group
+    Get(GroupNameArgs),
+
+    /// Delete a group
+    #[command(alias = "rm")]
+    Delete(GroupNameArgs),
+}
+
+#[derive(Parser)]
+pub struct GroupLsArgs {}
+
+#[derive(Parser)]
+pub struct GroupCreateArgs {
+    /// Group name
+    pub name: String,
+
+    /// Replace an existing group and clear its members
+    #[arg(short = 'f', long = "force")]
+    pub force: bool,
+}
+
+#[derive(Parser)]
+pub struct GroupNameArgs {
+    /// Group name
+    pub name: String,
+}
+
+#[derive(Parser)]
+pub struct GroupMemberArgs {
+    /// Group name
+    pub group: String,
+
+    /// Principal ID
+    pub principal: String,
+}
+
+#[derive(Parser)]
+pub struct ApplyArgs {
+    /// Declarative policy file (multi-document YAML)
+    #[arg(short = 'f', long = "file", required = true)]
+    pub file: String,
+
+    /// Validate and report without applying
+    #[arg(long = "dry-run")]
+    pub dry_run: bool,
+}
 
 // ─── Workflow Management ───────────────────────────────────────────────────
 

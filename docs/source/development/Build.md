@@ -27,55 +27,48 @@ Run the test targets after `make`:
 
 ```shell
 make python_tests      # Python SDK
-make go_tests          # Go SDK
 make workflow_tests    # Workflow engine (unit + E2E)
 make rust_tests        # Rust CLI
 ```
 
-The C++ Catch2 suites in `test/` join the default build on non-Windows, so
-`make test ARGS="-V"` runs them. The SDK suites above are separate `make`
-targets, not CTest cases.
+The C++ Catch2 suites in `test/` are not wired into the build, so
+`make test ARGS="-V"` collects no C++ case. The SDK suites above are separate
+`make` targets, not CTest cases.
 
 ### Option 2: Build by docker image
 
-The simple way is use docker image `laoshanxi/appmesh:build_centos8` to build App Mesh directly which already have compiler and dependencies installed.
+The simple way is use docker image `laoshanxi/appmesh:build_centos7` to build App Mesh directly which already have compiler and dependencies installed.
 
 ```shell
 cd app-mesh
-docker run --rm -v $(pwd):$(pwd) -w $(pwd) laoshanxi/appmesh:build_centos8 sh -c "mkdir build;cd build;cmake ..;make;make pack"
+docker run --rm -v $(pwd):$(pwd) -w $(pwd) laoshanxi/appmesh:build_centos7 sh -c "mkdir build;cd build;cmake ..;make;make pack"
 ```
 
 Build a Docker image to compile C++ application is a reliable and easy way to handle third party dependencies, anyone could use this docker image to build package without prepare a C++ environment.
 
 There are different Dockerfile(s) with different compiler version could be selected to generate the Docker image:
 
-- docker/Dockerfile.build_centos8
-- docker/Dockerfile.build_ubuntu22
-- docker/Dockerfile.build_ubuntu24
-- docker/Dockerfile.build_ubuntu
-- docker/Dockerfile.build_debian13
+- docker/Dockerfile.build_centos7
+- docker/Dockerfile.build_ubuntu18
 
 The Docker image build process is simple with this:
 
 ```shell
-TAG_NAME=build_ubuntu24
+TAG_NAME=build_ubuntu18
 IMAGE_NAME=laoshanxi/appmesh:${TAG_NAME}
 
 git clone --depth=1 https://github.com/laoshanxi/app-mesh.git
 cd app-mesh
 
 ! docker rmi -f ${IMAGE_NAME}
-! docker rmi ubuntu:24.04
 docker build --no-cache -f docker/Dockerfile.${TAG_NAME} -t ${IMAGE_NAME} .
 docker push ${IMAGE_NAME}
 ```
 
 The public pre-build Docker images can be used to build binary directly:
 
-- laoshanxi/appmesh:build_centos8
-- laoshanxi/appmesh:build_ubuntu22
-- laoshanxi/appmesh:build_ubuntu24
-- laoshanxi/appmesh:build_debian13
+- laoshanxi/appmesh:build_centos7
+- laoshanxi/appmesh:build_ubuntu18
 
 ### Windows
 

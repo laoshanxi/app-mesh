@@ -58,7 +58,7 @@ the override. See [Application sandbox](../engine/Sandbox.md).
 
 ### Application field notes
 
-- `permission` — share bits `<other><group>` (1 deny, 2 read, 3 write; `0` = everyone full access). When the field is omitted the application is registered **owner-only** (`11`); pass `0` explicitly to open it to every principal.
+- `permission` — share bits `<other><group>` (1 deny, 2 read, 3 write; `0` = everyone full access). When the field is omitted the application is registered **owner-only** (`11`); pass `0` explicitly to open it to every principal. On-demand run instances are always **owner-only** (`11`).
 - `stdout_backup_count` — output files kept per application across restarts (default `0`: each start replaces the previous run's output). An application that starts again after an exit — `restart`, `keepalive`, or a recurring schedule — keeps at least one earlier output. Ignored (with a warning) for Docker applications: their output is fetched from the container, not rotated files.
 - `daily_limitation.daily_start` / `daily_end` — seconds since UTC midnight (integers).
 - `sandbox_mode` / `sandbox_workdir` — read-only runtime fields of native applications: the file system sandbox of the current or next run (`off`, `write`, `strict`) and its private workspace. A definition that sets `working_dir` is rejected with `400` while the sandbox mode of its owner is not `off`.
@@ -69,9 +69,22 @@ Applications use `owner_principal_id`; REST input cannot create
 `system: true` applications or choose an arbitrary process user.
 
 `PUT /appmesh/apps/{name}` takes the application name from the request body.
-The name in the URI must match it; a mismatch or a missing body name is
-rejected with 400. Time fields such as `start_time` and `end_time` are
+The body `name` is required and must equal the `{name}` in the URI: a missing
+body name is rejected with 400 ("application name is required in the request
+body"), a mismatch with 400 ("application name in the URL and the request
+body must match"). Time fields such as `start_time` and `end_time` are
 epoch seconds; other formats are rejected.
+
+`GET /appmesh/apps/{name}/output` recognizes a fixed set of query parameters:
+`stdout_position` (byte offset the page starts at; pass the previous reply's
+`X-Output-Position` to continue a truncated page), `stdout_index` (history
+slot of a past run, `0` targets the current output; a negative or non-integer
+value is rejected with 400), `stdout_maxsize` (page size cap, up to 5 MiB),
+and `process_uuid` (read the output of that run instead of the current
+process), plus the `html` / `json` body-format flags and `timeout` (hold the
+request open until the run completes). Any other query parameter is silently
+ignored — except the common typo `position`, which is rejected with 400; use
+`stdout_position`.
 
 ### Docker applications
 
@@ -131,7 +144,7 @@ through node forwarding (`X-Target-Host`). See
 for the event contract, the stdin pipe mode, and the SDK generator APIs.
 
 The built-in LLM agent is driven through these task routes: `POST .../task` with
-a `session_send` / `session_close` JSON payload, `POST .../task/stream` for its
+a `session_send` / `session_close` / `session_clear` JSON payload, `POST .../task/stream` for its
 live partials. The payload and the reply envelope are documented in the
 [llm-agent README](https://github.com/laoshanxi/app-mesh/blob/main/src/apps/llm-agent/README.md#wire-protocol-run_task-payload).
 
@@ -161,6 +174,10 @@ retention, and client-disconnect cleanup — are specified in
 | DELETE | `/appmesh/labels/{label}` | Delete a host label |
 | GET | `/appmesh/config` | Get runtime configuration |
 | PUT | `/appmesh/config` | Update runtime configuration |
+
+`PUT /appmesh/labels/{label}` takes the label value from the `value` query
+parameter only: a JSON body is ignored, and a request without `?value=` is
+rejected with 400 ("query value required").
 
 ### File transfer notes
 

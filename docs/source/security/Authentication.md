@@ -168,9 +168,9 @@ It does not manage App Mesh authorization records. Set those through
 `add-user` or the REST API.
 
 The UI listens on loopback only (`http://127.0.0.1:6068`). Its administration
-pages require a session, which the web UI's **Security > Users** page opens for
-the signed-in user (the `principal-set` permission is required). Without the web
-UI, manage users with `add-user` and `delete-user`.
+pages require a session or a bearer token that holds the `principal-set`
+permission; the web UI's **Security > Users** page opens that session. Without
+the web UI, manage users with `add-user` and `delete-user`.
 
 Key facts:
 
@@ -185,8 +185,8 @@ Key facts:
   `example-app` OAuth client; only the administration pages are supported.
 - `APPMESH_AUTH_ADMIN_LISTEN` changes the UI listener; the underlying gRPC API
   listens on `127.0.0.1:6067` (`APPMESH_AUTH_GRPC_LISTEN`). Keep both on
-  loopback: the UI admits every account of the deployment (see
-  [Security](Security.md#administration-interfaces)).
+  loopback: the UI admits every principal that holds `principal-set`, and the
+  automation client (see [Security](Security.md#administration-interfaces)).
 
 ### Disabling the administration UI
 
@@ -577,12 +577,12 @@ processes must re-authenticate after the access token expires.
 
 | Role | Permissions |
 | --- | --- |
-| `appmesh-admin` | All 29 permissions, including `app-reg`, `app-run-task`, `file-delete`, `host-forward`, `principal-set`, `role-set`, `workflow-admin` |
+| `appmesh-admin` | All 32 permissions, including `app-reg`, `app-run-task`, `file-delete`, `host-forward`, `principal-set`, `role-set`, `namespace-set`, `policy-set`, `workflow-admin` |
 | `appmesh-maintenance` | `app-control`, `app-manage-all`, `app-view-all`, `config-view`, `host-resource-view` |
 | `appmesh-workflow-runner` | `app-delete`, `app-output-view`, `app-reg`, `app-run-async`, `app-run-task`, `app-subscribe`, `app-view`, `host-forward`, `label-view`; bound to workflow step applications |
 | `appmesh-viewer` | `app-view`, `app-output-view`, `config-view`, `host-resource-view`, `label-view`, `role-view` |
 
-The full permission list lives in `src/daemon/security/authorization.yaml`.
+`GET /appmesh/permissions` returns the full permission list. The packaged role assignments are in `src/daemon/security/authorization.yaml`.
 
 `app-view` lists and reads the applications the share bits allow: those owned by the caller and those shared with other users. `app-view-all` sees every application regardless of ownership and implies `app-view`; grant it to monitoring or maintenance identities that need cluster-wide visibility.
 
@@ -598,3 +598,11 @@ The full permission list lives in `src/daemon/security/authorization.yaml`.
 | 6068 | administration UI | `dexuser` System App web UI, loopback only |
 
 Clients reach the issuer through the agent on 6060, which proxies the issuer path.
+
+One caveat of that proxy: `GET /auth/` — the root of the issuer path — answers
+a bare `404 page not found`. The bundled authentication service has no handler
+on its root, so opening `https://<host>/auth` in a browser (which
+301-redirects to `/auth/`) lands on that 404. This is expected and does not
+affect sign-in: the OIDC flow uses the real endpoints under the issuer path
+(`/auth/auth?...`, `/auth/token`, `/auth/.well-known/openid-configuration`,
+…), never the root.

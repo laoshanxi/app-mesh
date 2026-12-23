@@ -253,18 +253,6 @@ services:
         volume:
           subpath: appmesh_slave2.vault-token
 
-  appmesh_mcp:
-    environment:
-      # The engine through the master's hyphenated alias: the certificate
-      # SAN the verification checks carries it, not the underscore name.
-      # The issuer follows the same canonical string as every node.
-      - APPMESH_URL=https://appmesh-master:6060
-      - APPMESH_AUTH_ISSUER=http://appmesh-master:6065/auth
-      - APPMESH_AUTH_ACCESS_URL=http://appmesh-master:6065/auth
-
-volumes:
-  # Vault server state, audit log, the operator sidecar's init material, and
-  # the engine-owner token shared only between the sidecar and the master.
   appmesh_vault_data:
   appmesh_vault_audit:
   appmesh_vault_init:

@@ -5,6 +5,11 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+# Python 3.6 compatibility: unittest.mock._Call gained .args/.kwargs in 3.8.
+if not hasattr(mock._Call, "kwargs"):  # pragma: no cover - version dependent
+    mock._Call.args = property(lambda self: self[0] if len(self) == 2 else self)
+    mock._Call.kwargs = property(lambda self: self[1] if len(self) == 2 else {})
+
 import requests
 from requests.structures import CaseInsensitiveDict
 
@@ -41,7 +46,7 @@ class TestWSSFileDataChannelForwarding(unittest.TestCase):
             local = Path(tmp) / "got.txt"
             client.download_file("/tmp/remote.txt", str(local))
             self.assertEqual(local.read_bytes(), b"file-bytes")
-        self.assertEqual(get.call_args[1]["headers"]["X-Target-Host"], "appmesh_slave1")
+        self.assertEqual(get.call_args.kwargs["headers"]["X-Target-Host"], "appmesh_slave1")
 
     def test_upload_data_request_carries_forward_target(self):
         client = self._client("appmesh_slave1")
@@ -51,7 +56,7 @@ class TestWSSFileDataChannelForwarding(unittest.TestCase):
             src = Path(tmp) / "put.txt"
             src.write_bytes(b"payload")
             client.upload_file(str(src), "/tmp/remote-put.txt")
-        self.assertEqual(post.call_args[1]["headers"]["X-Target-Host"], "appmesh_slave1")
+        self.assertEqual(post.call_args.kwargs["headers"]["X-Target-Host"], "appmesh_slave1")
 
     def test_no_forward_target_sends_no_header(self):
         client = self._client(None)
@@ -59,7 +64,7 @@ class TestWSSFileDataChannelForwarding(unittest.TestCase):
             client.session, "get", return_value=_octet_stream_response(b"x")
         ) as get:
             client.download_file("/tmp/remote.txt", str(Path(tmp) / "got.txt"))
-        self.assertNotIn("X-Target-Host", get.call_args[1]["headers"])
+        self.assertNotIn("X-Target-Host", get.call_args.kwargs["headers"])
 
 
 if __name__ == "__main__":

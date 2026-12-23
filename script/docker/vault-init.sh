@@ -46,8 +46,18 @@ fi
 KEY=$(sed -n '/"unseal_keys_b64"/{n;p}' "$STATE" | tr -d ' ",')
 ROOT=$(awk -F'"' '/"root_token"/{print $4}' "$STATE")
 
+# Query the unauthenticated seal-status API directly: spawning the vault CLI
+# on every poll thrashes this sidecar's small page cache.
+seal_status() {
+    if command -v wget >/dev/null 2>&1; then
+        wget -q -T 3 -O - "$VAULT_ADDR/v1/sys/seal-status" 2>/dev/null
+    else
+        curl -s --max-time 3 "$VAULT_ADDR/v1/sys/seal-status"
+    fi
+}
+
 unseal_until_ready() {
-    while vault status -format=json 2>/dev/null | grep -q '"sealed": *true'; do
+    while seal_status | grep -q '"sealed":true'; do
         # The key goes as an argument: `unseal -` would pass the literal "-"
         # as the key, which the server rejects as an invalid format.
         vault operator unseal "$KEY" >/dev/null

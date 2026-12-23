@@ -1,0 +1,6 @@
+package appmesh
+
+// SDKVersion is the Go SDK version. It is the artifact the release convention
+// bumps whenever the SDK changes, mirroring the version constants of the
+// sibling SDKs (setup.py, Cargo.toml, package.json, pom.xml).
+const SDKVersion = "3.2.2"

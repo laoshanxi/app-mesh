@@ -155,6 +155,10 @@ class TransportClientMixin:
             appmesh_request.request_uri = path
             appmesh_request.client_addr = self._transport_client_addr
             appmesh_request.headers[self._HTTP_HEADER_KEY_USER_AGENT] = self._HTTP_USER_AGENT_TRANSPORT
+            if self.namespace and not (
+                header and any(key.lower() == self._HTTP_HEADER_KEY_X_NAMESPACE.lower() for key in header)
+            ):
+                appmesh_request.headers[self._HTTP_HEADER_KEY_X_NAMESPACE] = self.namespace
 
             if provider is not None:
                 # WSS authenticates once during upgrade; TCP has no handshake
@@ -272,6 +276,8 @@ class TransportClientMixin:
         from urllib import parse as _parse
 
         headers = {self._HTTP_HEADER_KEY_USER_AGENT: self._HTTP_USER_AGENT_TRANSPORT}
+        if self.namespace:
+            headers[self._HTTP_HEADER_KEY_X_NAMESPACE] = self.namespace
         token = self._get_bearer_token()
         if token:
             headers[self._HTTP_HEADER_KEY_AUTH] = f"Bearer {token}"

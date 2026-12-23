@@ -37,7 +37,7 @@ jobs:
         with:
           ref: ${{ github.event_name == 'workflow_run' && github.event.workflow_run.head_sha || github.sha }}
       - name: Harden Runner
-        uses: step-security/harden-runner@v2.21.1
+        uses: step-security/harden-runner@v2.24.0
         with:
           egress-policy: audit # TODO: change to 'egress-policy: block' after couple of runs
 
@@ -136,6 +136,14 @@ jobs:
                   /work/src/sdk/python/sample.py || exit 1
             fi
 
+            # test appmesh golang sdk
+            bash /work/script/bootstrap/install_golang.sh
+            cd /work/src/sdk/go
+            /usr/local/go/bin/go test -v || {
+                bash /work/script/run_python_test_with_debug.sh --dump-only "go test failed"
+                exit 1
+            }
+
             # test appmesh rust cli (cli_* cases need an interactive
             # `appm logon` session, which a client_credentials token cannot provide)
             bash /work/script/bootstrap/install_rust.sh
@@ -147,6 +155,8 @@ jobs:
             # every signing implementation aligned with the daemon.
             set -e
             cd /work/src/sdk/python && python3 -m unittest discover -s test/unit -q
+            CARGO_TARGET_DIR=/tmp/cargo-target-centos7 cargo test --manifest-path /work/src/sdk/rust/Cargo.toml -q
+            CARGO_TARGET_DIR=/tmp/cargo-target-ubuntu18 cargo test --manifest-path /work/src/sdk/rust/Cargo.toml -q
             '
 
       - name: test centos:7
@@ -231,6 +241,15 @@ jobs:
                   /work/src/sdk/python/test/test_workflow_engine.py \
                   /work/src/sdk/python/sample.py || exit 1
             fi
+
+            # test appmesh golang sdk
+            yum install -y wget
+            bash /work/script/bootstrap/install_golang.sh
+            cd /work/src/sdk/go
+            /usr/local/go/bin/go test -v || {
+                bash /work/script/run_python_test_with_debug.sh --dump-only "go test failed"
+                exit 1
+            }
 
             # test appmesh rust cli (cli_* cases need an interactive
             # `appm logon` session, which a client_credentials token cannot provide)

@@ -185,8 +185,6 @@ and permissions model used by every other workload.
 - Route different pipeline stages to different model providers.
 - Expose the platform to AI clients (Claude Code, Codex) through an MCP server
   with full RBAC.
-- Let coding agents build and test on a remote node through the remote sandbox,
-  with no SSH keys or rsync.
 
 **User value:** AI workloads run under the same security, scheduling, and
 observation model as the rest of the platform. See [AI and LLM](engine/LLM.md).

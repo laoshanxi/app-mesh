@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
   push:
     branches: [legacy]
-    # Sources of the analyzer languages only (go/python);
+    # Sources of the analyzer languages (go/python/rust);
     # C++ is Coverity's lane, and ui/** stays out of scope for now. Packaged
     # prose (SDK READMEs) is not analysis input.
     paths: &codeql_paths
@@ -12,7 +12,6 @@ on:
       - "**/go.mod"
       - "**/go.sum"
       - src/agent/**
-      - src/integrations/**
       - src/sdk/**
       - "!**/*.md"
   pull_request:
@@ -37,14 +36,14 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        language: ["go", "python"]
+        language: ["go", "python", "rust"]
         # CodeQL supports [ 'cpp', 'csharp', 'go', 'java', 'javascript', 'python', 'rust' ]
         # Learn more:
         # https://docs.github.com/en/free-pro-team@latest/github/finding-security-vulnerabilities-and-errors-in-your-code/configuring-code-scanning#changing-the-languages-that-are-analyzed
 
     steps:
       - name: Harden Runner
-        uses: step-security/harden-runner@v2.21.1
+        uses: step-security/harden-runner@v2.24.0
         with:
           egress-policy: audit # TODO: change to 'egress-policy: block' after couple of runs
 
@@ -62,7 +61,24 @@ jobs:
           # queries: ./path/to/local/query, your-org/your-repo/queries@main
 
       - name: Autobuild
+        if: matrix.language != 'rust'
         uses: github/codeql-action/autobuild@v4
+
+      # Install Rust toolchain for Rust analysis
+      - name: Install Rust
+        if: matrix.language == 'rust'
+        uses: actions-rust-lang/setup-rust-toolchain@v2
+        with:
+          toolchain: stable
+          components: rustfmt, clippy
+
+      - name: Build Rust project
+        if: matrix.language == 'rust'
+        env:
+          RUSTFLAGS: "-A warnings"
+        run: |
+          cd src/sdk/rust
+          cargo build
 
       # ℹ️ Command-line programs to run using the OS shell.
       # 📚 https://git.io/JvXDl

@@ -247,6 +247,14 @@ init_paths() {
     /usr | /etc | /var | /opt | /home | "$HOME") die "APPMESH_WORK_DIR must not be a system root: '$WORK_DIR'" ;;
     esac
 
+    # Read-only program tree: move user-mode state to the user's data directory.
+    if [ "$USER_MODE" -eq 1 ] && [ -z "${APPMESH_WORK_DIR:-}" ] && [ -z "$persisted_work_dir" ] &&
+        ! [ -w "$WORK_DIR" ] && { [ -e "$WORK_DIR" ] || ! [ -w "$(dirname "$WORK_DIR")" ]; }; then
+        WORK_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/appmesh/work"
+        export APPMESH_WORK_DIR="$WORK_DIR"
+        info "Program directory is not writable; work directory set to: $WORK_DIR"
+    fi
+
     if [ "$USER_MODE" -eq 1 ] && [ ! -w "$PROG_HOME" ]; then
         ENV_FILE="${WORK_DIR}/appmesh.default"
         NEXT_STEPS_FILE="${WORK_DIR}/NEXT_STEPS.txt"

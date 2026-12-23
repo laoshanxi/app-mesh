@@ -1,6 +1,6 @@
 # AI and LLM
 
-This document maps the AI and LLM scenarios of App Mesh to their surfaces: the bundled llm-agent application, the streaming task RPC, workflow message steps, the MCP server, and the remote coding sandbox. Each section links to the surface that specifies it.
+This document maps the AI and LLM scenarios of App Mesh to their surfaces: the bundled llm-agent application, the streaming task RPC, workflow message steps, . Each section links to the surface that specifies it.
 
 ## 1. Surfaces
 
@@ -9,8 +9,6 @@ This document maps the AI and LLM scenarios of App Mesh to their surfaces: the b
 | llm-agent | The bundled LLM application: sessions, tools, model providers | [llm-agent README](https://github.com/laoshanxi/app-mesh/blob/main/src/apps/llm-agent/README.md), [operator runbook](https://github.com/laoshanxi/app-mesh/blob/main/src/apps/llm-agent/SOP.md) |
 | Streaming task RPC | Live partial results from a worker (one partial per assistant message) | [Streaming interfaces](../interfaces/Streaming.md) |
 | Workflow message step | An LLM call as a pipeline stage with `${{ steps.<name>.outputs.answer }}` | [Workflow YAML Schema](workflow/WorkflowSchema.md) |
-| MCP server | Claude Code, Codex, and other MCP clients operate the platform (31 tools, OAuth 2.1) | [MCP server README](https://github.com/laoshanxi/app-mesh/blob/main/src/integrations/mcp-server/README.md) |
-| Remote sandbox | Edit locally, build and test on a remote node from a coding agent | [AI coding agent remote sandbox](RemoteSandbox.md) |
 
 ## 2. Interactive chat
 
@@ -65,7 +63,6 @@ One operational rule: a manual run that routes steps to remote nodes forwards th
 
 Claude out of the box (Anthropic API, Amazon Bedrock, Google Vertex); switch to DeepSeek, Qwen, GLM, MiniMax, or any OpenAI-compatible model through a gateway — changing models is changing environment variables on the llm-agent application. Model names reach the Claude Code CLI as-is: gateway-side suffixes (for example the `[1m]` context beta tag) are logged there as `unrecognized_model` warnings — map them on the gateway instead. Cost control: `max_iterations` per turn; a shared application for batch traffic, per-session workers for interactive use. Drop a `SKILL.md` under the workspace and every session can use it.
 
-The `src/integrations/digital-human` package deploys a team-facing digital human in one command (internal Q&A, task execution, an approval gate for risky operations) — all the scenarios above in one ready-to-run package.
 
 ## 6. Example: spec-driven development pipeline
 
@@ -116,5 +113,4 @@ By design: the DAG is acyclic — bounded iteration is `retry` (one step) or re-
 
 - [Streaming interfaces](../interfaces/Streaming.md) — the event contract under `run_task_stream`
 - [Workflow YAML Schema](workflow/WorkflowSchema.md) — the message step and `outputs.answer`
-- [AI coding agent remote sandbox](RemoteSandbox.md) — remote builds for coding agents
 - [Event Subscription](../interfaces/EventSubscription.md) — event-driven AI reactions

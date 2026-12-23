@@ -43,10 +43,9 @@ This specification applies to product listening ports only. Ports used only for 
 | 6067 | identity | gRPC | `127.0.0.1` | Dex gRPC |
 | 6068 | dexuser | HTTP | `127.0.0.1` | User administration UI |
 | 6069 | reserved | — | — | Next identity listener |
-| 6070 | mcp-server | HTTP, HTTPS | `0.0.0.0` | MCP Streamable HTTP |
 | 443 | UI (nginx) | HTTPS | `0.0.0.0` | Production entry |
 
-The UI forwards to fixed targets: `/appmesh/` to 6060, `/auth/` to 6065 and `/dexuser/` to 6068.
+The UI forwards to fixed targets: `/appmesh/` to 6060, `/auth/` to 6065, `/dexuser/` to 6068 and `/openapi.yaml` to 6060.
 
 Configuration keys: `REST.RestListenPort` (6060), `REST.TcpApiPort` (6062), `REST.WebSocketPort` (6063) and `REST.PrometheusExporterListenPort` (6061).
 

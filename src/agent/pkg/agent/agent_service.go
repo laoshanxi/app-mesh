@@ -6,6 +6,7 @@ import (
 	"crypto/x509"
 	"encoding/binary"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"mime/multipart"
@@ -21,9 +22,6 @@ import (
 	"sync"
 	"syscall"
 	"time"
-
-	"github.com/gorilla/mux"
-	"github.com/pkg/errors"
 
 	"github.com/laoshanxi/app-mesh/src/agent/pkg/cloud"
 	"github.com/laoshanxi/app-mesh/src/agent/pkg/config"
@@ -481,26 +479,8 @@ func ListenAndServeREST(ctx context.Context) error {
 	corsConfig.LiveOrigins = corsAllowlist
 	logger.Infof("CORS enabled: %v, allowlisted origins: %d", !corsDisabled, len(config.ConfigData.REST.CorsAllowOrigins))
 
-	// HTTP router using gorilla/mux
-	router := mux.NewRouter()
-
-	// Every agent response opts out of MIME sniffing. Proxied HTML surfaces
-	// (Grafana, docker, the authentication service, the relay page) get no
-	// further restriction here: a restrictive default-src would break their UI.
-	router.Use(func(next http.Handler) http.Handler {
-		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			w.Header().Set("X-Content-Type-Options", "nosniff")
-			next.ServeHTTP(w, r)
-		})
-	})
-
-	// Apply CORS globally
-	var liveAllowlist *utils.CORSAllowlist
-	if !corsDisabled {
-		router.Use(utils.Cors(corsConfig))
-		liveAllowlist = corsAllowlist
-	}
-	go watchConfigReload(ctx, liveAllowlist)
+	// HTTP router on the standard library ServeMux (Go 1.22 method patterns).
+	router := http.NewServeMux()
 
 	// Grafana
 	grafana.RegisterGrafanaRESTHandler(router)
@@ -522,17 +502,36 @@ func ListenAndServeREST(ctx context.Context) error {
 	}
 	if authPath != "" {
 		RegisterAuthLogoRoutes(router, authPath)
-		router.Path(authPath).Handler(authProxy)
-		router.PathPrefix(authPath + "/").Handler(authProxy)
+		router.Handle(authPath, authProxy)
+		router.Handle(authPath+"/", authProxy)
 	} else {
 		logger.Infof("The OIDC issuer has no path. The authentication service is reached directly at <%s>.",
 			config.OIDCData.Issuer)
 	}
 
 	// Forward all remaining requests, including static content, to the daemon.
-	router.PathPrefix("/").HandlerFunc(HandleAppMeshRequest)
+	router.HandleFunc("/", HandleAppMeshRequest)
 
-	return StartHTTPSServer(ctx, listenAddr, router)
+	// Apply CORS globally
+	var liveAllowlist *utils.CORSAllowlist
+	var handler http.Handler = router
+	if !corsDisabled {
+		handler = utils.Cors(corsConfig)(handler)
+		liveAllowlist = corsAllowlist
+	}
+	go watchConfigReload(ctx, liveAllowlist)
+
+	// Every agent response opts out of MIME sniffing. Proxied HTML surfaces
+	// (Grafana, docker, the authentication service, the relay page) get no
+	// further restriction here: a restrictive default-src would break their UI.
+	handler = (func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("X-Content-Type-Options", "nosniff")
+			next.ServeHTTP(w, r)
+		})
+	})(handler)
+
+	return StartHTTPSServer(ctx, listenAddr, handler)
 }
 
 func newAuthReverseProxy() (http.Handler, string, error) {
@@ -594,12 +593,12 @@ func newAuthReverseProxy() (http.Handler, string, error) {
 }
 
 // StartHTTPSServer starts the REST server; plaintext when SSL.SSLEnabled=false.
-func StartHTTPSServer(ctx context.Context, restAgentAddr string, router *mux.Router) error {
+func StartHTTPSServer(ctx context.Context, restAgentAddr string, handler http.Handler) error {
 	if !config.ConfigData.REST.SSL.Enabled() {
 		logger.Warnf("<App Mesh Agent> SSL is disabled: serving PLAINTEXT on %s (TLS terminates upstream)", restAgentAddr)
 		server := &http.Server{
 			Addr:              restAgentAddr,
-			Handler:           router,
+			Handler:           handler,
 			ReadHeaderTimeout: 15 * time.Second,
 			IdleTimeout:       2 * time.Minute,
 			MaxHeaderBytes:    64 << 10,
@@ -652,7 +651,7 @@ func StartHTTPSServer(ctx context.Context, restAgentAddr string, router *mux.Rou
 	// HTTP server configuration
 	server := &http.Server{
 		Addr:      restAgentAddr,
-		Handler:   router,
+		Handler:   handler,
 		TLSConfig: tlsConfig,
 		// No Read/WriteTimeout: large file transfers must not be capped. Slowloris is
 		// bounded by ReadHeaderTimeout, idle keep-alive by IdleTimeout.
@@ -784,7 +783,7 @@ func HandleAppMeshRequest(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			logger.Errorf("Failed to parse target host %q: %v", forwardingHost, err)
-			utils.HTTPError(w, "invalid target host", http.StatusBadRequest)
+			utils.HTTPJSONError(w, "invalid target host", http.StatusBadRequest)
 			return
 		}
 		if ipErr := checkForwardHost(forwardingURL.Hostname()); ipErr != nil {
@@ -805,7 +804,7 @@ func HandleAppMeshRequest(w http.ResponseWriter, r *http.Request) {
 				forwardingURL.Port()))
 			if resolveErr != nil {
 				logger.Errorf("Failed to resolve target host %q: %v", forwardingHost, resolveErr)
-				utils.HTTPError(w, "invalid target host", http.StatusBadRequest)
+				utils.HTTPJSONError(w, "invalid target host", http.StatusBadRequest)
 				return
 			}
 			if ipErr := checkForwardIP(forwardingAddr.IP); ipErr != nil {
@@ -816,7 +815,7 @@ func HandleAppMeshRequest(w http.ResponseWriter, r *http.Request) {
 			targetConnection, err = getOrCreateConnection(forwardingAddr, config.ConfigData.REST.SSL.VerifyServer, true)
 			if err != nil {
 				logger.Errorf("Failed to connect TCP to target host %s with error: %v", forwardingHost, err)
-				utils.HTTPError(w, "failed to connect to target host", http.StatusBadGateway)
+				utils.HTTPJSONError(w, "failed to connect to target host", http.StatusBadGateway)
 				return
 			}
 		}
@@ -982,7 +981,7 @@ func relayStreamRequest(w http.ResponseWriter, r *http.Request) {
 	client, err := newStreamRelayClient()
 	if err != nil {
 		logger.Errorf("Failed to prepare the stream relay client: %v", err)
-		utils.HTTPError(w, "failed to forward request", http.StatusBadGateway)
+		utils.HTTPJSONError(w, "failed to forward request", http.StatusBadGateway)
 		return
 	}
 	defer client.CloseIdleConnections()
@@ -1057,7 +1056,7 @@ func forwardWithClient(w http.ResponseWriter, r *http.Request, forwardingHost *u
 	req, err := http.NewRequestWithContext(r.Context(), r.Method, targetURL.String(), r.Body)
 	if err != nil {
 		logger.Errorf("Failed to create forward request: %v", err)
-		utils.HTTPError(w, "failed to create forward request", http.StatusInternalServerError)
+		utils.HTTPJSONError(w, "failed to create forward request", http.StatusInternalServerError)
 		return
 	}
 	req.Header = r.Header.Clone() // Copy headers from the original request
@@ -1070,7 +1069,7 @@ func forwardWithClient(w http.ResponseWriter, r *http.Request, forwardingHost *u
 			utils.HTTPJSONError(w, errBlockedForwardTarget.Error(), http.StatusBadRequest)
 			return
 		}
-		utils.HTTPError(w, "failed to forward request", http.StatusBadGateway)
+		utils.HTTPJSONError(w, "failed to forward request", http.StatusBadGateway)
 		return
 	}
 	defer resp.Body.Close() // Ensure the response body is closed after use

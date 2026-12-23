@@ -39,18 +39,22 @@ fn task_err(action: &str) -> String {
 /// typed 401/403 — at connect for the WebSocket handshake, or on the task request —
 /// while the engine itself is fine and running).
 fn task_hint(action: &str, err: appmesh::AppMeshError) -> anyhow::Error {
-	let hint = match &err {
-		appmesh::AppMeshError::RequestFailed { status, .. } if status.as_u16() == 401 =>
-			"the access token was rejected (expired or invalid) — re-run 'appm logon' or refresh APPMESH_BEARER_TOKEN",
-		appmesh::AppMeshError::RequestFailed { status, .. } if status.as_u16() == 403 =>
-			"the access token lacks the required permission for this workflow action",
-		appmesh::AppMeshError::AuthenticationFailed(_) =>
-			"authentication failed — re-run 'appm logon' or refresh APPMESH_BEARER_TOKEN",
-		appmesh::AppMeshError::PermissionDenied(_) =>
-			"the access token lacks the required permission for this workflow action",
-		_ => return anyhow::Error::from(err).context(task_err(action)),
-	};
-	anyhow::Error::from(err).context(format!("Failed to {}: {}", action, hint))
+    let hint = match &err {
+        appmesh::AppMeshError::RequestFailed { status, .. } if status.as_u16() == 401 => {
+            "the access token was rejected (expired or invalid) — re-run 'appm logon' or refresh APPMESH_BEARER_TOKEN"
+        }
+        appmesh::AppMeshError::RequestFailed { status, .. } if status.as_u16() == 403 => {
+            "the access token lacks the required permission for this workflow action"
+        }
+        appmesh::AppMeshError::AuthenticationFailed(_) => {
+            "authentication failed — re-run 'appm logon' or refresh APPMESH_BEARER_TOKEN"
+        }
+        appmesh::AppMeshError::PermissionDenied(_) => {
+            "the access token lacks the required permission for this workflow action"
+        }
+        _ => return anyhow::Error::from(err).context(task_err(action)),
+    };
+    anyhow::Error::from(err).context(format!("Failed to {}: {}", action, hint))
 }
 
 fn parse_resp(resp: &str) -> Result<serde_json::Value> {
@@ -356,10 +360,8 @@ async fn output(cli: &Cli, args: &WorkflowOutputArgs) -> Result<i32> {
     if let Some(t) = args.tail {
         request["tail"] = json!(t);
     }
-    let resp = client
-        .run_task(WORKFLOW_TRIGGER_APP, with_token(&client, request), 10)
-        .await
-        .map_err(|e| task_hint("output", e))?;
+    let resp =
+        client.run_task(WORKFLOW_TRIGGER_APP, with_token(&client, request), 10).await.map_err(|e| task_hint("output", e))?;
     let v = parse_resp(&resp)?;
     if let Some(d) = v["data"].as_str() {
         print!("{}", d);
@@ -464,36 +466,33 @@ async fn inputs(cli: &Cli, args: &WorkflowInputsArgs) -> Result<i32> {
 
 #[cfg(test)]
 mod tests {
-	use super::task_hint;
-	use appmesh::AppMeshError;
-	use http::StatusCode;
+    use super::task_hint;
+    use appmesh::AppMeshError;
+    use http::StatusCode;
 
-	fn message(err: AppMeshError) -> String {
-		task_hint("run", err).to_string()
-	}
+    fn message(err: AppMeshError) -> String {
+        task_hint("run", err).to_string()
+    }
 
-	// The hint must follow the typed cause: a rejected token is not "engine down".
-	#[test]
-	fn token_rejections_get_token_hints() {
-		let msg = message(AppMeshError::RequestFailed {
-			status:  StatusCode::UNAUTHORIZED,
-			message: "WebSocket connect failed: 401".into(),
-		});
-		assert!(msg.contains("access token was rejected"), "{msg}");
-		assert!(!msg.contains("Is workflow engine running"), "{msg}");
+    // The hint must follow the typed cause: a rejected token is not "engine down".
+    #[test]
+    fn token_rejections_get_token_hints() {
+        let msg = message(AppMeshError::RequestFailed {
+            status: StatusCode::UNAUTHORIZED,
+            message: "WebSocket connect failed: 401".into(),
+        });
+        assert!(msg.contains("access token was rejected"), "{msg}");
+        assert!(!msg.contains("Is workflow engine running"), "{msg}");
 
-		let msg = message(AppMeshError::RequestFailed {
-			status:  StatusCode::FORBIDDEN,
-			message: String::new(),
-		});
-		assert!(msg.contains("lacks the required permission"), "{msg}");
+        let msg = message(AppMeshError::RequestFailed { status: StatusCode::FORBIDDEN, message: String::new() });
+        assert!(msg.contains("lacks the required permission"), "{msg}");
 
-		assert!(message(AppMeshError::AuthenticationFailed("oauth".into())).contains("appm logon"));
-	}
+        assert!(message(AppMeshError::AuthenticationFailed("oauth".into())).contains("appm logon"));
+    }
 
-	#[test]
-	fn transport_failures_keep_the_engine_hint() {
-		let msg = message(AppMeshError::ConnectionError("refused".into()));
-		assert!(msg.contains("Is workflow engine running"), "{msg}");
-	}
+    #[test]
+    fn transport_failures_keep_the_engine_hint() {
+        let msg = message(AppMeshError::ConnectionError("refused".into()));
+        assert!(msg.contains("Is workflow engine running"), "{msg}");
+    }
 }

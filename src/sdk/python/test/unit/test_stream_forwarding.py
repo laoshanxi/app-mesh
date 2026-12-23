@@ -3,6 +3,11 @@
 import unittest
 from unittest import mock
 
+# Python 3.6 compatibility: unittest.mock._Call gained .args/.kwargs in 3.8.
+if not hasattr(mock._Call, "kwargs"):  # pragma: no cover - version dependent
+    mock._Call.args = property(lambda self: self[0] if len(self) == 2 else self)
+    mock._Call.kwargs = property(lambda self: self[1] if len(self) == 2 else {})
+
 import requests
 from requests.structures import CaseInsensitiveDict
 
@@ -51,19 +56,19 @@ class TestFramedStreamForwarding(unittest.TestCase):
         with mock.patch.object(client.session, "post", return_value=_sse_response()) as post:
             end = _collect(client.run_task_stream("worker", "payload"))
         self.assertEqual(end.result, "node-b")
-        self.assertEqual(post.call_args[1]["url"], f"https://gateway.local:6060{TASK_STREAM}")
-        self.assertEqual(post.call_args[1]["params"], {"timeout": "300"})
-        self.assertEqual(post.call_args[1]["headers"]["X-Target-Host"], "appmesh_slave1")
-        self.assertEqual(post.call_args[1]["headers"]["Authorization"], "Bearer token")
+        self.assertEqual(post.call_args.kwargs["url"], f"https://gateway.local:6060{TASK_STREAM}")
+        self.assertEqual(post.call_args.kwargs["params"], {"timeout": "300"})
+        self.assertEqual(post.call_args.kwargs["headers"]["X-Target-Host"], "appmesh_slave1")
+        self.assertEqual(post.call_args.kwargs["headers"]["Authorization"], "Bearer token")
 
     def test_wss_forwarded_output_stream_dials_agent_port(self):
         client = self._client(AppMeshClientWSS, wss_address=("gateway.local", 6063), ssl_verify=False)
         client.forward_to = "appmesh_slave1"
         with mock.patch.object(client.session, "get", return_value=_sse_response()) as get:
             _collect(client.follow_output("worker", follow=False))
-        self.assertEqual(get.call_args[1]["url"], f"https://gateway.local:6060{OUTPUT_STREAM}")
-        self.assertEqual(get.call_args[1]["params"]["follow"], "false")
-        self.assertEqual(get.call_args[1]["headers"]["X-Target-Host"], "appmesh_slave1")
+        self.assertEqual(get.call_args.kwargs["url"], f"https://gateway.local:6060{OUTPUT_STREAM}")
+        self.assertEqual(get.call_args.kwargs["params"]["follow"], "false")
+        self.assertEqual(get.call_args.kwargs["headers"]["X-Target-Host"], "appmesh_slave1")
 
     def test_local_stream_keeps_engine_listener_and_sends_no_target(self):
         for cls, kwargs, method, path in (
@@ -77,15 +82,15 @@ class TestFramedStreamForwarding(unittest.TestCase):
                         _collect(client.run_task_stream("worker", "payload"))
                     else:
                         _collect(client.follow_output("worker", follow=False))
-                self.assertEqual(call.call_args[1]["url"], f"https://gateway.local:6063{path}")
-                self.assertNotIn("X-Target-Host", call.call_args[1]["headers"])
+                self.assertEqual(call.call_args.kwargs["url"], f"https://gateway.local:6063{path}")
+                self.assertNotIn("X-Target-Host", call.call_args.kwargs["headers"])
 
     def test_agent_port_is_configurable(self):
         client = self._client(AppMeshClientTCP, tcp_address=("gateway.local", 6062), ssl_verify=False, agent_port=7060)
         client.forward_to = "appmesh_slave1"
         with mock.patch.object(client.session, "post", return_value=_sse_response()) as post:
             _collect(client.run_task_stream("worker", "payload"))
-        self.assertEqual(post.call_args[1]["url"], f"https://gateway.local:7060{TASK_STREAM}")
+        self.assertEqual(post.call_args.kwargs["url"], f"https://gateway.local:7060{TASK_STREAM}")
 
     def test_unreachable_target_fails_the_stream(self):
         """The agent answers 502 for a target it cannot reach; never a local result."""
@@ -122,7 +127,7 @@ class TestFramedStreamForwarding(unittest.TestCase):
         client.forward_to = "appmesh_slave1"
         with mock.patch.object(client.session, "post", return_value=_sse_response()) as post:
             _collect(client.run_task_stream("worker", "payload"))
-        headers = post.call_args[1]["headers"]
+        headers = post.call_args.kwargs["headers"]
         for name in ("X-Request-Key", "X-Timestamp", "X-Nonce", "X-Signature"):
             self.assertIn(name, headers)
         self.assertEqual(headers["X-Request-Key"], "key-id")

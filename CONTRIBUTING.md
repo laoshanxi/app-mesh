@@ -33,7 +33,7 @@ make test ARGS="-V"
 ### Docker Build (No Local Dependencies)
 
 ```bash
-docker run --rm -v $(pwd):$(pwd) -w $(pwd) laoshanxi/appmesh:build_ubuntu22 \
+docker run --rm -v $(pwd):$(pwd) -w $(pwd) laoshanxi/appmesh:build_ubuntu18 \
   sh -c "mkdir build && cd build && cmake .. && make && make pack"
 ```
 
@@ -100,30 +100,16 @@ The hooks run: cpplint, pylint, golangci-lint, shellcheck, eslint, Checkstyle, g
 
 ## Commit Messages
 
-Follow the [Conventional Commits](https://www.conventionalcommits.org/) specification:
-
-```
-type(scope): description
-
-[optional body]
-```
-
-Types: `feat`, `fix`, `docs`, `style`, `refactor`, `test`, `chore`, `perf`, `ci`
-
-Examples:
-- `feat(cli): add output format option for ls command`
-- `fix(daemon): resolve memory leak in application monitor`
-- `docs: update REST API examples`
+Write one descriptive paragraph per commit: a complete summary of what changed and why, in the imperative mood. No attribution trailers (`Co-Authored-By` and similar) — `git log` shows the established style.
 
 ## Testing
 
 - **Python SDK**: `APPMESH_TEST_ACCESS_TOKEN=<dex-token> python3 -m unittest --verbose` (from `src/sdk/python/test/`). It needs a live daemon and fails without the token.
-- **Go SDK**: `go test ./src/sdk/go/ -test.v` (live-daemon cases skip without `APPMESH_BEARER_TOKEN`)
 - **Workflow engine**: `cd src/apps/workflow && go test ./... -v -count=1 -tags=e2e`
 - **Rust CLI**: `cd src/cli && cargo test`
 - **Static Analysis**: `make cppcheck`
 
-The CMake targets `python_tests`, `go_tests`, `workflow_tests`, and `rust_tests`
+The CMake targets `python_tests`, `workflow_tests`, and `rust_tests`
 run the same suites from a build directory. The C++ Catch2 suites in `test/` are
 not wired into the build, so `make test ARGS="-V"` collects no C++ case.
 

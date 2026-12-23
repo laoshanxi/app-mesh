@@ -15,8 +15,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/gorilla/mux"
-
 	"github.com/docker/docker/api/types/container"
 	"github.com/docker/docker/api/types/filters"
 	"github.com/docker/docker/api/types/image"
@@ -105,7 +103,7 @@ func dockerGateError() error {
 
 // RegisterContainerRoutes mounts the container lifecycle service; the routes
 // exist only when Docker is enabled and an endpoint is configured.
-func RegisterContainerRoutes(router *mux.Router) error {
+func RegisterContainerRoutes(router *http.ServeMux) error {
 	if err := dockerGateError(); err != nil {
 		return err
 	}
@@ -114,8 +112,7 @@ func RegisterContainerRoutes(router *mux.Router) error {
 	}
 
 	listenIPs := localListenIPs()
-	s := router.PathPrefix(ContainerPathPrefix).Subrouter()
-	s.Use(func(next http.Handler) http.Handler {
+	guard := func(next http.HandlerFunc) http.Handler {
 		return requirePSK(listenIPs, func(w http.ResponseWriter, r *http.Request) {
 			// Docker.Enable hot-reloads (a SIGHUP / PUT /config rewrites the file the
 			// agent's config watcher picks up): a disabled switch must stop serving.
@@ -127,20 +124,23 @@ func RegisterContainerRoutes(router *mux.Router) error {
 			defer cancel()
 			next.ServeHTTP(w, r.WithContext(ctx))
 		})
-	})
+	}
 
-	s.HandleFunc("/ping", handleContainerPing).Methods(http.MethodGet)
-	s.HandleFunc("/image", handleImageGet).Methods(http.MethodGet)
-	s.HandleFunc("/image/ensure", handleImageEnsure).Methods(http.MethodPost)
-	s.HandleFunc("/run", handleContainerRun).Methods(http.MethodPost)
-	s.HandleFunc("/list", handleContainerList).Methods(http.MethodGet)
-	// Registered after the fixed paths so "/image" never matches "{id}".
-	s.HandleFunc("/{id}", handleContainerInspect).Methods(http.MethodGet)
-	s.HandleFunc("/{id}", handleContainerDelete).Methods(http.MethodDelete)
-	s.HandleFunc("/{id}/logs", handleContainerLogs).Methods(http.MethodGet)
-	s.HandleFunc("/{id}/stop", handleContainerStop).Methods(http.MethodPost)
-	s.HandleFunc("/{id}/kill", handleContainerKill).Methods(http.MethodPost)
-	s.HandleFunc("/{id}/exec", handleContainerExec).Methods(http.MethodPost)
+	router.Handle("GET "+ContainerPathPrefix+"/ping", guard(handleContainerPing))
+	router.Handle("GET "+ContainerPathPrefix+"/image", guard(handleImageGet))
+	router.Handle("POST "+ContainerPathPrefix+"/image/ensure", guard(handleImageEnsure))
+	router.Handle("POST "+ContainerPathPrefix+"/run", guard(handleContainerRun))
+	router.Handle("GET "+ContainerPathPrefix+"/list", guard(handleContainerList))
+	// Literal paths above take precedence over "{id}", so "/image" never matches it.
+	router.Handle("GET "+ContainerPathPrefix+"/{id}", guard(handleContainerInspect))
+	router.Handle("DELETE "+ContainerPathPrefix+"/{id}", guard(handleContainerDelete))
+	router.Handle("GET "+ContainerPathPrefix+"/{id}/logs", guard(handleContainerLogs))
+	router.Handle("POST "+ContainerPathPrefix+"/{id}/stop", guard(handleContainerStop))
+	router.Handle("POST "+ContainerPathPrefix+"/{id}/kill", guard(handleContainerKill))
+	router.Handle("POST "+ContainerPathPrefix+"/{id}/exec", guard(handleContainerExec))
+	// Unknown subpaths answer 404 here instead of falling through to the
+	// daemon catch-all, as the old subrouter did.
+	router.HandleFunc(ContainerPathPrefix+"/", http.NotFound)
 	return nil
 }
 
@@ -445,7 +445,7 @@ func handleContainerInspect(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusBadGateway)
 		return
 	}
-	insp, err := inspectContainer(r.Context(), cli, mux.Vars(r)["id"])
+	insp, err := inspectContainer(r.Context(), cli, r.PathValue("id"))
 	if err != nil {
 		engineError(w, err)
 		return
@@ -465,7 +465,7 @@ func handleContainerStop(w http.ResponseWriter, r *http.Request) {
 	}
 	timeout := body.GraceSeconds
 	// SIGTERM first, grace is only the upper bound; already stopped is success.
-	err = cli.ContainerStop(r.Context(), mux.Vars(r)["id"], container.StopOptions{Timeout: &timeout})
+	err = cli.ContainerStop(r.Context(), r.PathValue("id"), container.StopOptions{Timeout: &timeout})
 	if err != nil && !errdefs.IsNotModified(err) {
 		engineError(w, err)
 		return
@@ -479,7 +479,7 @@ func handleContainerKill(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusBadGateway)
 		return
 	}
-	if err := cli.ContainerKill(r.Context(), mux.Vars(r)["id"], "SIGKILL"); err != nil {
+	if err := cli.ContainerKill(r.Context(), r.PathValue("id"), "SIGKILL"); err != nil {
 		engineError(w, err)
 		return
 	}
@@ -494,7 +494,7 @@ func handleContainerDelete(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusBadGateway)
 		return
 	}
-	err = cli.ContainerRemove(r.Context(), mux.Vars(r)["id"], container.RemoveOptions{Force: force, RemoveVolumes: removeVolumes})
+	err = cli.ContainerRemove(r.Context(), r.PathValue("id"), container.RemoveOptions{Force: force, RemoveVolumes: removeVolumes})
 	if err != nil {
 		engineError(w, err)
 		return
@@ -516,7 +516,7 @@ func handleContainerExec(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx := r.Context()
-	created, err := cli.ContainerExecCreate(ctx, mux.Vars(r)["id"], container.ExecOptions{
+	created, err := cli.ContainerExecCreate(ctx, r.PathValue("id"), container.ExecOptions{
 		Cmd: body.Cmd,
 		// The verdict comes from ExecInspect; attaching would only buffer
 		// engine-side output nobody reads.
@@ -594,7 +594,7 @@ type logLine struct {
 }
 
 func handleContainerLogs(w http.ResponseWriter, r *http.Request) {
-	id := mux.Vars(r)["id"]
+	id := r.PathValue("id")
 	sinceNs, _ := strconv.ParseInt(r.URL.Query().Get("sinceNs"), 10, 64)
 	tail := r.URL.Query().Get("tail")
 	if tail == "" {

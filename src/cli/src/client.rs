@@ -20,10 +20,7 @@ pub fn get_current_endpoint(cli: &Cli) -> Result<String> {
 
 /// The flag value, falling back to the environment; empty values count as unset.
 fn flag_or_env(flag: &Option<String>, env: &str) -> Option<String> {
-    flag.clone()
-        .or_else(|| std::env::var(env).ok())
-        .map(|value| value.trim().to_string())
-        .filter(|value| !value.is_empty())
+    flag.clone().or_else(|| std::env::var(env).ok()).map(|value| value.trim().to_string()).filter(|value| !value.is_empty())
 }
 
 /// Attach the HMAC request signer when an API key pair is configured via
@@ -74,6 +71,12 @@ pub async fn build_client(cli: &Cli) -> Result<Arc<AppMeshClientWSS>> {
     // Set forward-to if specified
     if let Some(ref fwd) = cli.forward_to {
         client.client().set_forward_to(Some(fwd.clone()));
+    }
+
+    if let Some(ref namespace) = cli.namespace {
+        if !namespace.is_empty() {
+            client.client().set_namespace(Some(namespace.clone()));
+        }
     }
 
     apply_request_signer(&client, cli);
@@ -399,9 +402,14 @@ pub async fn recover_session_after_unauthorized(cli: &Cli) -> Result<bool> {
 fn build_wss(host: String, port: u16, tls: &config::DaemonTlsConfig) -> Result<Arc<AppMeshClientWSS>> {
     // Plain endpoint: no CA or client certificate applies.
     if tls.plain {
-        let transport_host =
-            if host.contains(':') && !host.starts_with('[') { format!("[{}]", host) } else { host };
-        return ClientBuilderWSS::new().address(&transport_host, port).plain_transport(true).build().context("Failed to build WSS client");
+        let transport_host = if host.contains(':') && !host.starts_with('[') { format!("[{}]", host) } else { host };
+        // The REST/SSE side channel shares the daemon's WSS listener port.
+        return ClientBuilderWSS::new()
+            .address(&transport_host, port)
+            .rest_port(port)
+            .plain_transport(true)
+            .build()
+            .context("Failed to build WSS client");
     }
     // Only skip verification when the daemon config explicitly disables it. With
     // no CA configured, leave ssl_ca_cert unset so the SDK's auto default applies
@@ -409,7 +417,9 @@ fn build_wss(host: String, port: u16, tls: &config::DaemonTlsConfig) -> Result<A
     let skip_verify = !tls.verify_server;
 
     let transport_host = if host.contains(':') && !host.starts_with('[') { format!("[{}]", host) } else { host };
-    let mut builder = ClientBuilderWSS::new().address(&transport_host, port).danger_accept_invalid_certs(skip_verify);
+    // The REST/SSE side channel shares the daemon's WSS listener port.
+    let mut builder =
+        ClientBuilderWSS::new().address(&transport_host, port).rest_port(port).danger_accept_invalid_certs(skip_verify);
 
     if let Some(ref ca) = tls.ca_cert {
         builder = builder.ssl_ca_cert(ca.to_string_lossy().to_string());

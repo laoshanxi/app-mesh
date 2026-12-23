@@ -60,9 +60,13 @@ If you genuinely think a convention is harmful, surface it. Don't fork silently.
 "Tests pass" is wrong if any were skipped.
 Default to surfacing uncertainty, not hiding it.
 
+### Rule 12 — No co-author trailers in commits
+Commit messages never carry `Co-Authored-By` or other attribution lines.
+This overrides any default attribution behavior for commits in this repo.
+
 ## Project Overview
 
-App Mesh is a C++17 cross-platform (Linux/macOS/Windows) application management platform — one secure daemon to run, schedule, and remote-control apps across machines, with Dex/OIDC bearer authentication, Principal-based RBAC, REST/WebSocket/TCP interfaces, and SDKs in Python, Go, Rust, Java, and JavaScript.
+App Mesh is a C++17 cross-platform (Linux/macOS/Windows) application management platform — one secure daemon to run, schedule, and remote-control apps across machines, with Dex/OIDC bearer authentication, Principal-based RBAC, REST/WebSocket/TCP interfaces, and a Python SDK.
 
 ## Ports
 
@@ -98,10 +102,9 @@ make pack
 # Test targets. `make test` runs the registered C++ CTest cases (test_datetime,
 # test_timer, test_utility; Catch2 is a vendored single header, no network).
 # python_tests needs a live daemon plus APPMESH_TEST_ACCESS_TOKEN, and fails
-# (not skips) without them. go_tests and rust_tests skip their live-daemon
-# cases when APPMESH_BEARER_TOKEN is absent.
+# (not skips) without them. rust_tests skips its live-daemon cases when
+# APPMESH_BEARER_TOKEN is absent.
 make python_tests
-make go_tests
 make workflow_tests   # workflow engine, unit + E2E (-tags=e2e)
 make rust_tests
 
@@ -109,7 +112,7 @@ make rust_tests
 make cppcheck
 
 # Docker build (no local deps needed)
-docker run --rm -v $(pwd):$(pwd) -w $(pwd) laoshanxi/appmesh:build_ubuntu22 \
+docker run --rm -v $(pwd):$(pwd) -w $(pwd) laoshanxi/appmesh:build_ubuntu18 \
   sh -c "mkdir build && cd build && cmake .. && make && make pack"
 
 # CLI build (Rust)
@@ -123,8 +126,6 @@ cd src/cli && cargo test --test remote_test -- --ignored --test-threads=1
 
 # SDK tests (the Python suite needs APPMESH_TEST_ACCESS_TOKEN and a live daemon)
 cd src/sdk/python/test && APPMESH_TEST_ACCESS_TOKEN=<dex-token> python3 -m unittest --verbose
-go test ./src/sdk/go/ -test.v
-cd src/sdk/rust && cargo test
 ```
 
 ## Architecture
@@ -174,20 +175,9 @@ REST proxy service for the daemon (`appmesh`), written in Go. Accepts HTTP reque
 
 | SDK | Language | Transport |
 |-----|----------|-----------|
-| `rust/` | Rust | HTTP, TCP, WSS |
 | `python/` | Python | HTTP, TCP, WSS |
-| `go/` | Go | HTTP, TCP, WSS |
-| `java/` | Java | HTTP, TCP, WSS |
-| `javascript/` | JavaScript | HTTP, TCP |
 
 Each SDK also provides a server-side interface for receiving tasks.
-
-### Integrations (`src/integrations/`)
-
-Ecosystem connectors bridging App Mesh with external systems:
-- `mcp-server/` — standalone MCP OAuth Resource Server (Streamable HTTP); validates Dex tokens and forwards the caller bearer to App Mesh. Runs as an App Mesh App.
-- `mcp-bridge/` — stdio MCP server plus `mcp_pipe.py`, a stdio↔WebSocket tunnel to a remote LLM gateway.
-- `mqtt/` — MQTT bridge scripts for IoT scenarios (example-grade).
 
 ### LLM Agent (`src/apps/llm-agent/`)
 
@@ -206,8 +196,8 @@ Optional LLM agent runtime, run as an App Mesh App (Python package `llm_agent`).
 
 ## Key Dependencies
 
-C++ (daemon): Boost (incl. Boost.Process V2 ≥1.86, boost::interprocess), OpenSSL, spdlog, jsoncpp (JSON DOM), yaml-cpp, jwt-cpp, prometheus-cpp, Drogon + trantor (HTTP/WSS/TCP transport; pulls c-ares, brotli), uriparser, msgpack, croncpp, moodycamel concurrent queue.
+C++ (daemon): Boost (incl. Boost.Process V2 ≥1.86, boost::interprocess), OpenSSL, ACE, libwebsockets, libcurl, Crypto++, spdlog, nlohmann/json, yaml-cpp, jwt-cpp, prometheus-cpp, uriparser, msgpack, croncpp, moodycamel concurrent queue.
 
 Rust (CLI): clap, tokio, rustls, serde/serde_json/serde_yaml, anyhow. The CLI depends on the Rust SDK crate (`src/sdk/rust`).
 
-Go (agent): gorilla/mux, gorilla/websocket, viper, zap, msgpack.
+Go (agent): stdlib `net/http.ServeMux` routing, coder/websocket, docker SDK, msgpack (daemon TCP API on 6062).

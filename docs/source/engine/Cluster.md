@@ -69,14 +69,14 @@ The sequence below describes `appm -H <gateway> -F <target> …` and the SDK equ
 3. The CLI sends the request with `Authorization: Bearer` and `X-Target-Host: <target>`.
 4. The gateway validates the bearer before it opens an outbound connection. The authenticated principal must hold the `host-forward` permission — the outbound connection is itself a capability, and the grant prevents port-scan probing through open/closed/timeout answers. The Go agent enforces the same grant on its 6060 entry.
 5. The gateway erases `X-Target-Host` and injects `X-AppMesh-Forwarded: 1` plus a route UUID for event correlation. The target never sees a forwarding selector, cannot re-forward, and a forwarding loop cannot occur.
-6. The gateway forwards the request over its TLS TCP (msgpack) channel to the target's TCP port. The `Authorization` header is forwarded unchanged.
+6. The gateway forwards the request over its TLS TCP (msgpack) channel to the target's TCP port. The `Authorization` header and client headers such as `X-AppMesh-Namespace` are forwarded unchanged.
 7. The target validates the same bearer through the normal route path, resolves the principal from its local authorization data, and applies permissions. `X-AppMesh-Forwarded` marks the request as forwarded; direct-only operations (first-admin enrollment, workflow capability) reject it.
 
 Gateway validation is admission control; target validation is the authorization decision. The gateway and the target share no secret — they agree only on the issuer. Forwarded subscriptions require TCP or WSS (events need a persistent connection); the gateway keeps the subscription route and sends later event frames to the subscribing client.
 
 ## 4. Authorization data consistency
 
-`authorization.yaml` is node-local: the principal and role APIs write the node that serves the request, and a forwarded change affects only the target node.
+Authorization data is node-local: the principal, role, namespace, binding, and group APIs write the node that serves the request, and a forwarded change affects only the target node. The owner is the single writer for `authorization.yaml` and `tenancy.yaml` in a replicated cluster. Followers reject tenancy writes with a message that points to the owner.
 
 ### 4.1 Cluster replication (recommended)
 
@@ -102,7 +102,8 @@ The owner is the single writer; followers pull its policy and converge like read
   - The compose layer ships Vault as an opt-in addition: `docker compose -f docker-compose.yaml -f docker-compose.vault.yaml up -d`. The base cluster stays file-based with no Vault dependency. The Vault listener in the compose layer is plaintext on the trusted bridge network (a demo posture); production enables listener TLS, auto-unseal, periodic tokens, wrapped secret_id delivery, and an HSM-backed seal.
   - Operating without Vault: `appmesh-auth.sh service` dies when Vault is unreachable and the restart policy retries — fail closed, never serve replication decisions from a stale source. Restore Vault (the compose layer re-unseals automatically), or fall back to the file source by unsetting `APPMESH_AUTH_REPLICATION_TOKEN_SOURCE=vault` and the `APPMESH_*_VAULT_*` variables on every node and recreating the follower containers so each remounts its projected token. Issued TLS material stays valid; only new issuance needs Vault again.
 - A follower with `APPMESH_AUTH_REPLICATION_FROM` (the owner's engine listener, `https://appmesh_master:6063` in compose — the Vault compose variant dials the hyphenated `appmesh-master`, see 5.3 — verified with the owner CA through `APPMESH_AUTH_REPLICATION_CA`) plus the token file pulls the full policy snapshot every `APPMESH_AUTH_REPLICATION_INTERVAL` seconds (default 30), and immediately when a login presents a principal the follower has never seen.
-- The follower validates the snapshot before committing, and the owner snapshot always wins — including over a locally auto-provisioned role-less record. The synced policy is cached under its own name, `work/config/replica-policy.yaml`, so a restart authorizes immediately. While replication is configured, the principal and role APIs on the follower reject writes with a pointer to the owner.
+- The snapshot contains the authorization policy and a `Tenancy` section with namespaces, roles, bindings, groups, and the tenancy revision. The follower validates both sections before committing. It commits both sections together and restores the previous tenancy snapshot when the authorization apply fails. Identical content is a no-op. An equal-revision content change increases the local revision. A replica rejects an older snapshot that differs from its current policy.
+- The follower validates the snapshot before committing, and the owner snapshot always wins — including over a locally auto-provisioned role-less record. The synced policies are cached under their own names, `work/config/replica-policy.yaml` and `work/config/replica-tenancy.yaml`, so a restart authorizes immediately. While replication is configured, the principal, role, namespace, binding, and group APIs on the follower reject writes with a pointer to the owner. The packaged compose cluster configures replication, so authorization and tenancy data converge without an extra namespace setup step.
 - The snapshot endpoint `GET /appmesh/auth/replication/policy` answers only the replication token (compared in constant time); without the token file configured, the route behaves as if it did not exist.
 
 ### 4.2 Manual distribution (fallback)
@@ -118,7 +119,17 @@ Without replication, apply the rule by hand:
       < authorization.yaml
   ```
 
-- Copy the file before the follower first serves an authenticated request: the first resolve of an unknown principal auto-provisions a role-less record that shadows a later copy until the follower restarts or an administrator re-applies the binding. A copy that lands first needs no restart. Keep the file mode at `0600` with the runtime user as owner.
+- If the owner has tenancy policy (`work/config/tenancy.yaml`), copy that file to the same directory of every follower:
+
+  ```shell
+  docker exec -i -u appmesh appmesh_slave1 sh -c \
+      'mkdir -p /opt/appmesh/work/config && cat > /opt/appmesh/work/config/tenancy.yaml' \
+      < tenancy.yaml
+  ```
+
+  Copy both files from the same owner state. The built-in `default` and `system` namespaces need no file. System applications stay node-local in the `system` namespace.
+- Copy the files before the follower first serves an authenticated request: the first resolve of an unknown principal auto-provisions a role-less record that shadows a later copy until the follower restarts or an administrator re-applies the binding. A copy that lands first needs no restart. Keep the file mode at `0600` with the runtime user as owner.
+- In a manual cluster, namespace deletion removes applications on the node that serves the request only. A follower quarantines a local application whose namespace is missing at its next load. Delete the applications on each node before the namespace deletion, or use replication.
 - A follower without a principal entry authenticates a user but grants nothing beyond the configured provisioning policy (`explicit-or-minimal` by default).
 
 ## 5. Compose cluster
@@ -147,23 +158,7 @@ The engine listeners 6062 and 6063 are TLS and bearer-authenticated. Environment
 
 A container healthcheck calls `appmesh-auth.sh service-health`; followers gate on `depends_on: appmesh_master: service_healthy`.
 
-### 5.1 MCP service
-
-The `appmesh_mcp` service runs the MCP server from the published `laoshanxi/appmesh:mcp` image: an OAuth resource server that validates caller tokens against the master's Dex and forwards the same token to the engine, which enforces RBAC. The master's TLS material lives in the `appmesh_tls` named volume; the MCP service and the followers mount exactly its `ca.pem` (a read-only subpath mount) to verify the engine — the master's private keys never cross a service boundary. Followers serve TLS under their own identities; only verification trust is shared.
-
-The OAuth metadata advertises the in-network issuer, which a host client cannot resolve. A host client passes a token from the password flow instead of running the browser flow:
-
-```shell
-curl -s -u "appmesh-mcp-user:" -X POST http://127.0.0.1:6065/auth/token \
-    --data-urlencode grant_type=password \
-    --data-urlencode "username=admin@appmesh.local" \
-    --data-urlencode "password=<password>" \
-    --data-urlencode "scope=openid audience:server:client_id:appmesh-api"
-```
-
-Point the MCP client at `http://127.0.0.1:6070/mcp` with the returned access token as the bearer. The endpoint is plaintext on host loopback only, the same posture as the Dex port. The application and file tools accept an optional `target_host` argument: pass a follower's full hostname (the compose hostname, e.g. `appmesh_slave1`) and the server forwards the call with `X-Target-Host`, the same semantics as REST forwarding.
-
-### 5.2 First sign-in in the compose cluster
+### 5.1 First sign-in in the compose cluster
 
 The compose network runs the issuer over plain HTTP and enrollment accepts a loopback client only. Do the first sign-in inside the master container:
 
@@ -183,7 +178,7 @@ docker exec appmesh_master sh -c 'printf "%s\n" "$(grep "^password=" /opt/appmes
   ```
 
   The CLI remembers the CA with the endpoint at logon, pinned to an absolute path, so later commands need neither `-H` nor `--ca-cert`.
-- Then distribute the owner's `work/config/authorization.yaml` to every follower (see "Authorization data consistency"). A fresh follower has no `work/config` directory; create it before the first copy.
+- The packaged compose cluster configures replication. The owner's authorization policy and tenancy policy reach every follower automatically; do not copy files between containers. Without replication (manual cluster), distribute the owner's `work/config/authorization.yaml` and `work/config/tenancy.yaml` to every follower (see "Authorization data consistency"). A fresh follower has no `work/config` directory; create it before the first copy.
 
 ### 5.3 Cluster TLS trust
 

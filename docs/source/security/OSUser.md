@@ -41,10 +41,35 @@ as that same user; per-Principal switching is unavailable when the daemon is not
 
 ```bash
 groupadd -r appmesh && useradd -m -r -g appmesh appmesh
-export APPMESH_DAEMON_EXEC_USER=appmesh
-export APPMESH_DAEMON_EXEC_USER_GROUP=appmesh
-dpkg -i appmesh.deb  # or rpm -ivh appmesh.rpm
+sudo APPMESH_DAEMON_EXEC_USER=appmesh APPMESH_DAEMON_EXEC_USER_GROUP=appmesh dpkg -i appmesh.deb
+# or: sudo APPMESH_DAEMON_EXEC_USER=appmesh APPMESH_DAEMON_EXEC_USER_GROUP=appmesh rpm -ivh appmesh.rpm
 ```
+
+To use the OS user that runs the installation, pass that user to the package command:
+
+```bash
+sudo APPMESH_DAEMON_EXEC_USER="$(id -un)" \
+     APPMESH_DAEMON_EXEC_USER_GROUP="$(id -gn)" dpkg -i appmesh.deb
+```
+
+The macOS package installer does not pass the shell environment to its scripts. After
+the installation, run the setup script again with the selected user:
+
+```bash
+sudo APPMESH_DAEMON_EXEC_USER="$(id -un)" \
+     APPMESH_DAEMON_EXEC_USER_GROUP="$(id -gn)" \
+     /opt/appmesh/script/setup.sh
+```
+
+For a user-level service without root, run the setup script as the installing user from a
+program tree that this user can read, for example an extracted package:
+
+```bash
+<install-root>/script/setup.sh --user
+```
+
+When the program directory is not writable, setup writes runtime state to
+`${XDG_DATA_HOME:-$HOME/.local/share}/appmesh/work`.
 
 The Docker image runs as UID/GID `482:482` and sets
 `APPMESH_BaseConfig_DisableExecUser=true`. A `docker_image` application follows its
@@ -60,6 +85,9 @@ BaseConfig:
   DefaultExecUser: "appmesh"
   DisableExecUser: false
 ```
+
+The installation environment can set the fallback with
+`APPMESH_BaseConfig_DefaultExecUser=appmesh`.
 
 Configure the Principal-to-OS-user policy in `authorization.yaml`. Principal IDs are stable
 bindings to the issuer and subject; display names are not authorization keys.
@@ -84,21 +112,25 @@ For REST-created applications, the effective native user is resolved as follows:
 
 1. Validate the bearer and resolve its immutable Principal.
 2. Materialize the Principal overlay's `execution_user` on the application, if configured.
-3. Otherwise use `BaseConfig.DefaultExecUser`, when switching is enabled.
-4. Otherwise inherit the daemon process user.
+3. Otherwise use `BaseConfig.DefaultExecUser` for a non-System application, when switching is enabled.
+4. Otherwise inherit the daemon process user. System Apps keep the daemon process user unless
+   their own definition sets `execution_user`.
 
 Packaged System Apps are trusted installation artifacts owned by `system:appmesh`; remote
 callers cannot create them. Any explicit execution-user setting in such an artifact is part
 of the operator-controlled package policy, not user input.
 
 Execution-user switching is disabled when `DisableExecUser=true` or the daemon is not
-running as root. Windows does not perform Unix user switching.
+running as root. In that state the daemon ignores `execution_user` and `DefaultExecUser`,
+and native applications run as the daemon user. Windows does not perform Unix user switching.
 
 ## Installation and Container Behavior
 
 - Non-root systemd and launchd installs write the selected service user/group into the
   native service definition and persist install environment in `appmesh.default` at the
   install root, or in the work directory when user mode (`setup.sh --user`) cannot write there.
+- User mode (`setup.sh --user`) uses `${XDG_DATA_HOME:-$HOME/.local/share}/appmesh/work`
+  when the program directory is not writable and `APPMESH_WORK_DIR` is not set.
 - A root systemd install leaves `User=` and `Group=` empty.
 - The Docker entrypoint verifies writable runtime paths, then replaces itself with the
   daemon. Bind-mounted runtime directories must be writable by the selected container UID.
