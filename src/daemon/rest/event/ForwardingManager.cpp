@@ -358,7 +358,9 @@ bool ForwardingConnection::expireTimedOut(int64_t nowMs)
 ForwardingManager::~ForwardingManager()
 {
 	if (isValidTimerId(m_sweepTimerId))
+	{
 		TIMER_MANAGER::instance()->cancelTimer(m_sweepTimerId);
+	}
 }
 
 ForwardingManager &ForwardingManager::instance()

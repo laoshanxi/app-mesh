@@ -57,6 +57,7 @@ namespace
 	{
 		std::promise<void> donePromise;
 		std::shared_ptr<HttpResponse> response = std::make_shared<HttpResponse>();
+		ClientSSLConfig ssl;
 		std::string requestWire; // fully serialized request, sent on connect
 		std::string raw;         // accumulated response bytes
 		size_t bodyStart = 0;
@@ -258,7 +259,8 @@ std::shared_ptr<HttpResponse> RestClient::request(const std::string &host, const
 		LOG_ERR << fname << state->response->text;
 		return state->response;
 	}
-	auto ssl = sslConfig != nullptr ? *sslConfig : ClientSSLConfig();
+	if (sslConfig != nullptr)
+		state->ssl = *sslConfig;
 	state->requestWire = buildRequestWire(mtd, target.target, target.hostHeader, header, body);
 
 	std::string resolveError;
@@ -276,7 +278,7 @@ std::shared_ptr<HttpResponse> RestClient::request(const std::string &host, const
 	auto *loop = httpClientLoop();
 
 	loop->runInLoop(
-		[state, loop, ip, port = target.port, useSSL = target.useSSL, hostName = target.host, ssl = std::move(ssl)]() mutable
+		[state, loop, ip, port = target.port, useSSL = target.useSSL, hostName = target.host]() mutable
 		{
 			try
 			{
@@ -357,6 +359,7 @@ std::shared_ptr<HttpResponse> RestClient::request(const std::string &host, const
 
 				if (useSSL)
 				{
+					const auto &ssl = state->ssl;
 					auto policy = std::make_shared<trantor::TLSPolicy>();
 					policy->setValidate(ssl.m_verify_server)
 						.setUseOldTLS(false)

@@ -613,8 +613,9 @@ void DrogonAdaptor::setupRoutes()
 		[](int fd)
 		{
 			const int on = 1;
-			::setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, reinterpret_cast<const char *>(&on),
-						 static_cast<socklen_t>(sizeof(on)));
+			if (::setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, reinterpret_cast<const char *>(&on),
+							 static_cast<socklen_t>(sizeof(on))) != 0)
+				LOG_WAR << "DrogonAdaptor: failed to set TCP_NODELAY on accepted socket: " << last_error_msg();
 			tcpframe::enableKeepAlive(fd);
 		});
 
@@ -984,7 +985,7 @@ void DrogonAdaptor::handleDownload(const drogon::HttpRequestPtr &req, drogon::Ad
 	if (::fstat(fd, &downloadSt) == 0 && isRegularFile(downloadSt))
 		contentLength = std::to_string(downloadSt.st_size);
 	auto resp = drogon::HttpResponse::newStreamResponse(
-			[stream, filePathStr](char *buf, std::size_t size) -> std::size_t
+			[stream = std::move(stream), filePathStr](char *buf, std::size_t size) -> std::size_t
 			{
 				if (buf == nullptr)
 					return 0; // drogon releasing the stream; the shared_ptr closes the fd
@@ -1104,7 +1105,7 @@ void DrogonAdaptor::handleUpload(const drogon::HttpRequestPtr &req, drogon::Requ
 
 	// Reject before any byte lands: an invalid mode must not yield a committed
 	// upload whose permissions were silently skipped.
-	const auto fileMode = req->getHeader(HTTP_HEADER_KEY_file_mode);
+	const auto &fileMode = req->getHeader(HTTP_HEADER_KEY_file_mode);
 	if (!fileMode.empty() && !Utility::parseFilePermission(fileMode))
 	{
 		callback(plainResponse(drogon::k400BadRequest,

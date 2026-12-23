@@ -93,7 +93,7 @@ HostResource ResourceCollection::getHostResource()
 	const auto hostMemory = os::memory();
 	bool swapCollected = false;
 #if defined(__linux__)
-	if (hostCgroup != nullptr && cgroupVersion != CgroupVersion::None)
+	if (cgroupVersion != CgroupVersion::None)
 	{
 		// Cgroup v1 encodes unlimited memory near LONG_MAX.
 		constexpr long long CGROUP_V1_UNLIMITED_THRESHOLD = 9223372036854771712LL;

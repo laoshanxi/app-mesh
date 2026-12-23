@@ -44,12 +44,16 @@ namespace tcpframe
 		int probes = 2;
 #if defined(__APPLE__)
 		// Darwin: TCP_KEEPALIVE (seconds).
-		::setsockopt(fd, IPPROTO_TCP, TCP_KEEPALIVE, &idleSeconds, sizeof(idleSeconds));
+		if (::setsockopt(fd, IPPROTO_TCP, TCP_KEEPALIVE, &idleSeconds, sizeof(idleSeconds)) != 0)
+			LOG_WAR << "tcpframe::enableKeepAlive() setsockopt(TCP_KEEPALIVE) failed: " << last_error_msg();
 #else
-		::setsockopt(fd, IPPROTO_TCP, TCP_KEEPIDLE, &idleSeconds, sizeof(idleSeconds));
+		if (::setsockopt(fd, IPPROTO_TCP, TCP_KEEPIDLE, &idleSeconds, sizeof(idleSeconds)) != 0)
+			LOG_WAR << "tcpframe::enableKeepAlive() setsockopt(TCP_KEEPIDLE) failed: " << last_error_msg();
 #endif
-		::setsockopt(fd, IPPROTO_TCP, TCP_KEEPINTVL, &intervalSeconds, sizeof(intervalSeconds));
-		::setsockopt(fd, IPPROTO_TCP, TCP_KEEPCNT, &probes, sizeof(probes));
+		if (::setsockopt(fd, IPPROTO_TCP, TCP_KEEPINTVL, &intervalSeconds, sizeof(intervalSeconds)) != 0)
+			LOG_WAR << "tcpframe::enableKeepAlive() setsockopt(TCP_KEEPINTVL) failed: " << last_error_msg();
+		if (::setsockopt(fd, IPPROTO_TCP, TCP_KEEPCNT, &probes, sizeof(probes)) != 0)
+			LOG_WAR << "tcpframe::enableKeepAlive() setsockopt(TCP_KEEPCNT) failed: " << last_error_msg();
 #endif
 	}
 

@@ -168,8 +168,10 @@ bool setupQuitHandler()
 	}
 	for (const int fd : g_wakePipe)
 	{
-		::fcntl(fd, F_SETFL, O_NONBLOCK); // the signal handler must never block
-		::fcntl(fd, F_SETFD, FD_CLOEXEC); // not inherited by spawned apps
+		if (::fcntl(fd, F_SETFL, O_NONBLOCK) == -1) // the signal handler must never block
+			LOG_WAR << fname << "Failed to set the wake pipe non-blocking: " << last_error_msg();
+		if (::fcntl(fd, F_SETFD, FD_CLOEXEC) == -1) // not inherited by spawned apps
+			LOG_WAR << fname << "Failed to set the wake pipe close-on-exec: " << last_error_msg();
 	}
 
 	struct sigaction action;

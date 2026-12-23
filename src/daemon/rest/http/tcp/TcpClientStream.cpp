@@ -91,7 +91,7 @@ bool TcpClientStream::connect(const ForwardingConnectOptions &options)
 				}
 			});
 		m_client->setConnectionErrorCallback(
-			[result, completed]()
+			[result, completed = std::move(completed)]()
 			{
 				if (!completed->exchange(true))
 					result->set_value(false);

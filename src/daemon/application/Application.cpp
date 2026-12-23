@@ -85,8 +85,8 @@ namespace
 		if (parts.size() < 2 || parts.size() > 3)
 			throw std::invalid_argument("docker_ports entry <" + spec +
 										"> must be [hostIp:]hostPort:containerPort[/protocol]");
-		const auto container = parts[parts.size() - 1];
-		const auto hostPort = parts[parts.size() - 2];
+		const auto &container = parts[parts.size() - 1];
+		const auto &hostPort = parts[parts.size() - 2];
 		auto containerPort = container;
 		if (const auto slash = container.find('/'); slash != std::string::npos)
 		{
@@ -330,7 +330,7 @@ void Application::FromJson(const std::shared_ptr<Application> &app, const Json::
 			throw std::invalid_argument("invalid application namespace: " + requestedNamespace);
 		if (requestedNamespace == "system")
 			throw std::invalid_argument("namespace system is reserved for system applications");
-		app->m_namespace = requestedNamespace;
+		app->m_namespace = std::move(requestedNamespace);
 	}
 
 	if (HAS_JSON_FIELD(jsonObj, JSON_KEY_APP_owner))
@@ -1288,6 +1288,7 @@ bool Application::attach(int pid)
 	}
 
 	// 1. Replace the current process with an attached (non-child) one
+	const auto attachWorkdir = effectiveWorkdir();
 	std::shared_ptr<AppProcess> attached;
 	std::shared_ptr<AppProcess> previous;
 	{
@@ -1298,7 +1299,7 @@ bool Application::attach(int pid)
 			return true;
 		}
 		previous = std::move(*processLock);
-		(*processLock) = createProcess(m_dockerImage, m_name, effectiveWorkdir());
+		(*processLock) = createProcess(m_dockerImage, m_name, attachWorkdir);
 		// An attached process keeps writing the head file; register it without rotating.
 		m_stdoutFileQueue->ensureHead();
 		m_processProof.reset(); // an attached process never received a key hand-over
@@ -1347,6 +1348,7 @@ bool Application::attach(int pid)
 	// 3. Publish the recovered run-state and schedule intent before opening the
 	// AppProcess start gate. A concurrent exit remains Observed until this state
 	// and the task endpoint are ready, then finalizes against the correct run.
+	const auto attachedSandboxMode = effectiveSandboxMode();
 	{
 		std::lock_guard lifecycleGuard(m_runtime->lifecycleMutex);
 		m_runtime->update(
@@ -1363,7 +1365,7 @@ bool Application::attach(int pid)
 				r.lifecycleGeneration = m_runtime->lifecycleGeneration;
 				r.scheduleIntent = live ? Runtime::Run::ScheduleIntent::Dormant : Runtime::Run::ScheduleIntent::NeedsPlan;
 				// The recovered process keeps its kernel sandbox; report the matching policy.
-				r.sandbox = effectiveSandboxMode();
+				r.sandbox = attachedSandboxMode;
 			});
 	}
 
@@ -1764,7 +1766,7 @@ std::string Application::startRun(bool onDemand, int timeoutSeconds, const std::
 	{
 		if (m_shellAppFile && sandbox.mode == SandboxMode::Strict)
 			sandbox.readOnlyPaths.push_back(m_shellAppFile->getShellFileName());
-		const auto reason = !workspaceError.empty() ? workspaceError : prepareSandboxRun(sandbox, workDir, envMap);
+		auto reason = workspaceError.empty() ? prepareSandboxRun(sandbox, workDir, envMap) : std::move(workspaceError);
 		if (!reason.empty())
 		{
 			unsubscribeRunCompletion(completionSubscription);
@@ -2531,7 +2533,7 @@ void Application::compileDockerContainerFields(Json::Value &createBody) const
 	std::string shellBind;
 	if (m_shellAppFile && Utility::isFileExist(m_shellAppFile->getShellFileName()))
 	{
-		const auto script = m_shellAppFile->getShellFileName();
+		const auto &script = m_shellAppFile->getShellFileName();
 		shellBind = script + ":" + script + ":ro";
 	}
 

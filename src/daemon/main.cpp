@@ -712,7 +712,8 @@ void AppMeshDaemon::verifyListenerAddress(const trantor::InetAddress &addr, cons
 
 	// Same option as the listeners before bind, so a TIME_WAIT socket is not a conflict.
 	const int reuse = 1;
-	::setsockopt(probe, SOL_SOCKET, SO_REUSEADDR, reinterpret_cast<const char *>(&reuse), sizeof(reuse));
+	if (::setsockopt(probe, SOL_SOCKET, SO_REUSEADDR, reinterpret_cast<const char *>(&reuse), sizeof(reuse)) != 0)
+		LOG_WAR << fname << "Failed to set SO_REUSEADDR on the probe socket: " << last_error_msg();
 	// InetAddress stores a sockaddr_in6 internally; bind wants the exact family size.
 	const socklen_t addrLen = addr.isIpV6() ? sizeof(struct sockaddr_in6) : sizeof(struct sockaddr_in);
 	const int bindResult = ::bind(probe, addr.getSockAddr(), addrLen);
@@ -855,9 +856,9 @@ void AppMeshDaemon::initializeRestService()
 	}
 
 	const bool verifyClient = sslEnabled && config->getSslVerifyClient();
-	const auto cert = sslEnabled ? Utility::resolveReadablePath(config->getSSLCertificateFile()) : std::string();
-	const auto key = sslEnabled ? Utility::resolveReadablePath(config->getSSLCertificateKeyFile()) : std::string();
-	const auto caPath = sslEnabled ? Utility::resolveReadablePath(config->getSSLCaPath()) : std::string();
+	const auto &cert = sslEnabled ? Utility::resolveReadablePath(config->getSSLCertificateFile()) : std::string();
+	const auto &key = sslEnabled ? Utility::resolveReadablePath(config->getSSLCertificateKeyFile()) : std::string();
+	const auto &caPath = sslEnabled ? Utility::resolveReadablePath(config->getSSLCaPath()) : std::string();
 	const auto ca = verifyClient ? caPath : std::string();
 
 	// Start REST thread pool
@@ -962,7 +963,7 @@ void AppMeshDaemon::performHighAvailabilityRecovery()
 		else
 		{
 			auto snapfile = Utility::readFileCpp(Snapshot::filePath());
-			auto jsonData = snapfile.empty() ? std::string("{}") : std::move(snapfile);
+			const auto &jsonData = snapfile.empty() ? std::string("{}") : std::move(snapfile);
 			snap = Snapshot::FromJson(JSON::parse(jsonData));
 			LOG_INF << fname << "Successfully loaded snapshot file";
 		}

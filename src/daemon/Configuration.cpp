@@ -1313,7 +1313,7 @@ bool Configuration::overrideConfigWithEnv(Json::Value &jsonConfig, bool reportIg
 			Json::Value *json = &jsonConfig;
 			for (size_t i = 1; i < keys.size(); i++)
 			{
-				auto jsonKey = keys[i];
+				const auto &jsonKey = keys[i];
 				if (jsonKey.empty())
 					break;
 				// find the last level

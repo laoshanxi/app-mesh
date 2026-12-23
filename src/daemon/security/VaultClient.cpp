@@ -106,7 +106,7 @@ namespace
 		if (first.empty())
 			throw std::runtime_error("Vault token file <" + config.tokenFile + "> is empty");
 		if (second.empty())
-			return {first, {}};
+			return {std::move(first), {}};
 
 		const auto key = appRoleCacheKey(config, first, second);
 		const auto now = std::chrono::steady_clock::now();
@@ -128,7 +128,7 @@ namespace
 			std::lock_guard<std::mutex> lock(g_appRoleCacheMutex);
 			g_appRoleCache[key] = {token, std::chrono::steady_clock::now() + std::chrono::seconds(ttlSec)};
 		}
-		return {token, key};
+		return {std::move(token), key};
 	}
 
 	void invalidateAppRoleCache(const std::string &cacheKey)

@@ -202,8 +202,9 @@ void AuthReplicator::pullOnce()
 		std::string token;
 		std::string label;
 		const auto source = Utility::getenvTrimmed(AuthReplication::ENV_TOKEN_SOURCE);
-		const auto vaultAddress =
-			source == "vault" ? Utility::getenvTrimmed(AuthReplication::ENV_VAULT_ADDR) : std::string();
+		std::string vaultAddress;
+		if (source == "vault")
+			vaultAddress = Utility::getenvTrimmed(AuthReplication::ENV_VAULT_ADDR);
 		if (!vaultAddress.empty())
 		{
 			label = Utility::getenvTrimmed(AuthReplication::ENV_LABEL);
@@ -260,8 +261,8 @@ void AuthReplicator::pullOnce()
 		headers[HTTP_HEADER_JWT_Authorization] = HTTP_HEADER_JWT_BearerSpace + token;
 		if (!label.empty())
 			headers["X-Replication-Label"] = label;
-		const auto response = RestClient::request(m_source, web::http::methods::GET, REPLICATION_POLICY_PATH, "", headers,
-												  {}, PULL_TIMEOUT_SECONDS, sslConfig);
+		const auto response = RestClient::request(m_source, web::http::methods::GET, REPLICATION_POLICY_PATH, "",
+												  std::move(headers), {}, PULL_TIMEOUT_SECONDS, sslConfig);
 		if (response->statusCode != web::http::status_codes::OK)
 		{
 			LOG_WAR << fname << "replication pull failed: HTTP <" << response->statusCode << ">";

@@ -164,7 +164,7 @@ FileUploadInfo::FileUploadInfo(const std::string &uploadFilePath, const std::str
 	if (fd >= 0)
 	{
 		if (!resolvedTemp.empty())
-			m_tempPath = resolvedTemp; // cleanup and rename target the verified location
+			m_tempPath = std::move(resolvedTemp); // cleanup and rename target the verified location
 		m_file.attach(fd);
 	}
 }
@@ -176,15 +176,17 @@ FileUploadInfo::~FileUploadInfo()
 	if (!m_committed && !m_tempPath.empty())
 	{
 #if defined(_WIN32)
-		std::remove(m_tempPath.c_str());
+		if (std::remove(m_tempPath.c_str()) != 0)
+			LOG_WAR << "FileUploadInfo::~FileUploadInfo() remove failed for <" << m_tempPath << ">: " << last_error_msg();
 #else
 		if (m_dirFd >= 0)
 		{
 			const std::string tempLeaf = std::filesystem::path(m_tempPath).filename().string();
-			::unlinkat(m_dirFd, tempLeaf.c_str(), 0);
+			if (::unlinkat(m_dirFd, tempLeaf.c_str(), 0) != 0)
+				LOG_WAR << "FileUploadInfo::~FileUploadInfo() unlinkat failed for <" << m_tempPath << ">: " << last_error_msg();
 		}
-		else
-			std::remove(m_tempPath.c_str());
+		else if (std::remove(m_tempPath.c_str()) != 0)
+			LOG_WAR << "FileUploadInfo::~FileUploadInfo() remove failed for <" << m_tempPath << ">: " << last_error_msg();
 #endif
 	}
 #if !defined(_WIN32)

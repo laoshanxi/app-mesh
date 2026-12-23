@@ -488,7 +488,7 @@ void DockerApiProcess::sweepOrphanContainers()
 		for (const auto &container : containers)
 		{
 			const auto labels = container["labels"];
-			const auto appName = labels.isObject() ? GET_JSON_STR_VALUE(labels, DOCKER_LABEL_APP) : std::string();
+			const auto &appName = labels.isObject() ? GET_JSON_STR_VALUE(labels, DOCKER_LABEL_APP) : std::string();
 			if (appName.empty())
 				continue;
 			// Another node's container on the shared engine is not ours to judge;
@@ -910,7 +910,7 @@ void DockerApiProcess::startApiImagePull(std::map<std::string, std::string> envM
 	// The thread holds the only strong self reference until its request ends.
 	auto self = std::dynamic_pointer_cast<DockerApiProcess>(shared_from_this());
 	std::thread(
-		[self, envMap = std::move(envMap), pullTimeoutSeconds, stdoutFile]() mutable
+		[self = std::move(self), envMap = std::move(envMap), pullTimeoutSeconds, stdoutFile]() mutable
 		{
 			const static char pullName[] = "DockerApiProcess::imagePullThread ";
 

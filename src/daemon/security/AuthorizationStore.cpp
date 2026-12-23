@@ -855,7 +855,9 @@ void AuthorizationStore::updateRole(const std::string &role, const Json::Value &
 											 "> permission; assign another administrator before reducing it");
 		}
 	}
-	const auto previous = existed ? std::move(found->second) : std::set<std::string>();
+	std::set<std::string> previous;
+	if (existed)
+		previous = std::move(found->second);
 	m_roles[role] = parsed;
 	try
 	{
@@ -864,7 +866,7 @@ void AuthorizationStore::updateRole(const std::string &role, const Json::Value &
 	catch (...)
 	{
 		if (existed)
-			m_roles[role] = previous;
+			m_roles[role] = std::move(previous);
 		else
 			m_roles.erase(role);
 		throw;
@@ -882,20 +884,21 @@ void AuthorizationStore::deleteRole(const std::string &role)
 		throw AuthorizationException("the first-administrator role cannot be deleted");
 	requireWritablePolicyLocked();
 	mergeDiskPolicyLocked();
-	if (m_roles.count(role) == 0)
+	auto found = m_roles.find(role);
+	if (found == m_roles.end())
 		throw NotFoundException("role not found");
 	for (const auto &principal : m_principals)
 		if (principal.second->roles().count(role) != 0)
 			throw AuthorizationException("role is still bound to a principal");
-	const auto previous = m_roles.at(role);
-	m_roles.erase(role);
+	auto previous = std::move(found->second);
+	m_roles.erase(found);
 	try
 	{
 		saveLocked();
 	}
 	catch (...)
 	{
-		m_roles[role] = previous;
+		m_roles[role] = std::move(previous);
 		throw;
 	}
 	LOG_INF << fname << "deleted role <" << role << ">";
@@ -985,7 +988,7 @@ bool AuthorizationStore::deleteApiKey(const std::string &keyId, const std::strin
 	if (!manageAll && found->second.principalId != requestingPrincipalId)
 		throw AuthorizationException("an API key can only be revoked by its owner or with the " +
 									 std::string(PERMISSION_KEY_principal_update) + " permission");
-	const auto removed = found->second;
+	auto removed = std::move(found->second);
 	m_apiKeys.erase(found);
 	try
 	{
@@ -993,7 +996,7 @@ bool AuthorizationStore::deleteApiKey(const std::string &keyId, const std::strin
 	}
 	catch (...)
 	{
-		m_apiKeys[keyId] = removed;
+		m_apiKeys[keyId] = std::move(removed);
 		throw;
 	}
 	LOG_INF << fname << "revoked API key <" << keyId << "> at the request of <" << requestingPrincipalId << ">";

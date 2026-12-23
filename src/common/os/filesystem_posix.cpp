@@ -145,7 +145,9 @@ namespace os
 			std::vector<char> buf(tmpl.begin(), tmpl.end());
 			buf.push_back('\0');
 
+			const auto previousUmask = ::umask(0077);
 			int fd = ::mkstemp(buf.data());
+			::umask(previousUmask);
 			if (fd == -1)
 			{
 				LOG_WAR << fname << "Failed to create temp file from template <" << tmpl

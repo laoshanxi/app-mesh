@@ -205,7 +205,7 @@ void FileTransferHandler::startDownload(const trantor::TcpConnectionPtr &conn, i
 	std::shared_ptr<FdFileStream> stream = std::move(m_pendingDownload);
 	auto terminatorSent = std::make_shared<bool>(false);
 	conn->sendStream(
-		[stream, terminatorSent](char *buf, std::size_t size) -> std::size_t
+		[stream = std::move(stream), terminatorSent = std::move(terminatorSent)](char *buf, std::size_t size) -> std::size_t
 		{
 			if (buf == nullptr || !stream)
 				return 0; // nullptr = the node releasing us
@@ -289,7 +289,7 @@ void FileTransferHandler::recvNextUploadChunk(const std::string &data, int clien
 	}
 	else
 	{
-		const auto dst = m_pendingUpload->m_filePath;
+		const auto &dst = m_pendingUpload->m_filePath;
 		const auto result = m_pendingUpload->commit();
 		if (result == FileUploadInfo::CommitResult::Committed)
 		{

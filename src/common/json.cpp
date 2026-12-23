@@ -151,7 +151,7 @@ Json::Value JSON::parse(const std::string &text, std::string *error)
 	if (!ok)
 	{
 		if (error != nullptr)
-			*error = errs;
+			*error = std::move(errs);
 		return Json::Value();
 	}
 	return root;

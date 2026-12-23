@@ -80,8 +80,8 @@ std::string resolveNamespaceValue(const std::string &headerValue, const std::str
 std::string resolveNamespace(const std::shared_ptr<HttpRequest> &message)
 {
 	const auto header = message->m_headers.get(HTTP_HEADER_KEY_X_AppMesh_Namespace);
-	const auto query = message->m_query.count(HTTP_QUERY_KEY_namespace) != 0 ? message->m_query.at(HTTP_QUERY_KEY_namespace)
-																			: std::string();
+	const auto &query = message->m_query.count(HTTP_QUERY_KEY_namespace) != 0 ? message->m_query.at(HTTP_QUERY_KEY_namespace)
+																			  : std::string();
 	return resolveNamespaceValue(header, query);
 }
 

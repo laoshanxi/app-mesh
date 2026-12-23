@@ -867,7 +867,7 @@ bool Utility::validateFilePath(const std::string &filePath, const std::string &a
 	if (!allowedBaseDir.empty() && !isPathTraversalSafe(allowedBaseDir, filePath))
 		return false;
 	// Neither the install tree nor the work tree is transferable outside the work exchange roots.
-	const auto workDir = Utility::getWorkDir();
+	const auto &workDir = Utility::getWorkDir();
 	const auto inWorkExchange =
 		isPathTraversalSafe((fs::path(workDir) / APPMESH_WORK_SHARE_DIR).string(), filePath) ||
 		isPathTraversalSafe((fs::path(workDir) / APPMESH_WORKSPACES_DIR).string(), filePath);
@@ -1014,7 +1014,7 @@ int Utility::openFileWithinJail(const std::string &filePath, bool forWrite, cons
 			::close(dirFd);
 		return -1;
 	}
-	resolvedOut = resolved;
+	resolvedOut = std::move(resolved);
 	if (dirFd >= 0)
 	{
 		// Hand the pinned parent to an upload commit; otherwise it has no further use.

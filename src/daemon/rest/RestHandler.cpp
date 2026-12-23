@@ -94,7 +94,7 @@ void RestHandler::observeHttpRequest(const std::shared_ptr<HttpRequest> &message
 		m == web::http::methods::POST || m == web::http::methods::PATCH || m == web::http::methods::DEL ||
 		m == web::http::methods::OPTIONS)
 		method = m;
-	const auto route = method == "OTHER" ? std::string("unmatched") : m_router.normalizedRoute(m, path);
+	const auto &route = method == "OTHER" ? std::string("unmatched") : m_router.normalizedRoute(m, path);
 	const auto started = std::chrono::steady_clock::now();
 	const auto metrics = m_metrics;
 	m_metrics->httpRequestStarted(method, route);

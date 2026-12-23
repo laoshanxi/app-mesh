@@ -71,7 +71,7 @@ public:
 	 *         io thread asynchronously; a callback already dispatching runs to completion.
 	 * @note Canceling the currently executing timer from its own callback is safe.
 	 */
-	bool cancelTimer(std::atomic_long &timerId);
+	bool cancelTimer(std::atomic_long &timerId) noexcept;
 
 protected:
 	TimerHandler() = default;
@@ -119,10 +119,10 @@ public:
 					   const TimerCallback &handler);
 
 	/// @brief Cancels a logical timer token. Cancellation takes effect on the io thread asynchronously.
-	bool cancelTimer(long timerToken);
+	bool cancelTimer(long timerToken) noexcept;
 
 	/// @brief Cancels timer (thread-safe); safe from the timer's own callback.
-	bool cancelTimer(std::atomic_long &timerId);
+	bool cancelTimer(std::atomic_long &timerId) noexcept;
 
 private:
 	friend class TimerState;

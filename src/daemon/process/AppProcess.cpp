@@ -58,7 +58,8 @@ namespace
 
 #if defined(__linux__) && defined(F_SETPIPE_SZ)
 		// Best effort; the default pipe size is fine.
-		::fcntl(pipeFds[0], F_SETPIPE_SZ, 1 << 20);
+		if (::fcntl(pipeFds[0], F_SETPIPE_SZ, 1 << 20) < 0)
+			LOG_DBG << fname << "pipe buffer resize failed, errno=" << errno;
 #endif
 		const int flags = ::fcntl(pipeFds[0], F_GETFL, 0);
 		if (flags < 0 || ::fcntl(pipeFds[0], F_SETFL, flags | O_NONBLOCK) < 0)
@@ -435,7 +436,7 @@ void AppProcess::reportPolledExitAsync()
 		return;
 	auto self = std::dynamic_pointer_cast<AppProcess>(shared_from_this());
 	ProcessService::instance()->postPoll(
-		[self]
+		[self = std::move(self)]
 		{
 			try
 			{
@@ -1267,7 +1268,7 @@ pid_t AppProcess::startImpl(std::string cmd, std::string user, std::string workD
 	auto self = std::dynamic_pointer_cast<AppProcess>(shared_from_this());
 	const auto held = std::make_shared<bp2::process>(std::move(*launched));
 	ProcessService::instance()->post(
-		[self, held]
+		[self = std::move(self), held]
 		{
 			held->async_wait(
 				[self, held](const boost::system::error_code &waitEc, int exitCode)

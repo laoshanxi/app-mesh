@@ -128,7 +128,9 @@ std::string Utility::uuid()
 	std::string result = drogon::utils::getUuid();
 	result.erase(std::remove(result.begin(), result.end(), '-'), result.end());
 
-	return result.empty() ? shortID() : result;
+	if (result.empty())
+		return shortID();
+	return result;
 }
 
 std::vector<std::string> Utility::splitString(const std::string &source, const std::string &splitFlag)

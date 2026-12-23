@@ -114,7 +114,7 @@ void PrometheusRest::httpRequestFinished(const std::string &method, const std::s
 										 double durationSeconds)
 {
 	const auto statusClass = httpStatusClass(statusCode);
-	const auto status = statusCode >= 100 && statusCode <= 599 ? std::to_string(statusCode) : std::string("unreplied");
+	const auto &status = statusCode >= 100 && statusCode <= 599 ? std::to_string(statusCode) : std::string("unreplied");
 	std::shared_ptr<CounterMetric> counter;
 	std::shared_ptr<GaugeMetric> inFlight;
 	std::shared_ptr<HistogramMetric> duration;
@@ -214,7 +214,7 @@ prometheus::Counter &CounterMetric::metric() { return *m_metric; }
 
 GaugeMetric::GaugeMetric(std::shared_ptr<prometheus::Registry> registry, prometheus::Family<prometheus::Gauge> &family,
 						 const std::string &name, std::map<std::string, std::string> label)
-	: m_metric(nullptr), m_family(&family), m_promRegistry(registry), m_name(name)
+	: m_metric(nullptr), m_family(&family), m_promRegistry(std::move(registry)), m_name(name)
 {
 	const static char fname[] = "GaugeMetric::GaugeMetric() ";
 
@@ -238,7 +238,7 @@ prometheus::Gauge &GaugeMetric::metric() { return *m_metric; }
 HistogramMetric::HistogramMetric(std::shared_ptr<prometheus::Registry> registry,
 								 prometheus::Family<prometheus::Histogram> &family, const std::string &name,
 								 std::map<std::string, std::string> label, const std::vector<double> &buckets)
-	: m_metric(nullptr), m_family(&family), m_promRegistry(registry), m_name(name)
+	: m_metric(nullptr), m_family(&family), m_promRegistry(std::move(registry)), m_name(name)
 {
 	prometheus::Labels commonLabels = {{"host", MY_HOST_NAME}};
 	commonLabels.insert(label.begin(), label.end());

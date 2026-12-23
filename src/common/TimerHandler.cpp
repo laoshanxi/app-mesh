@@ -273,7 +273,7 @@ long TimerManager::registerTimer(std::size_t delayMilliseconds, std::size_t inte
 	return this->registerTimer(delayMilliseconds, intervalMilliseconds, from, nullptr, handler);
 }
 
-bool TimerManager::cancelTimer(long timerToken)
+bool TimerManager::cancelTimer(long timerToken) noexcept
 {
 	const static char fname[] = "TimerManager::cancelTimer() ";
 
@@ -312,7 +312,7 @@ bool TimerManager::cancelTimer(long timerToken)
 	return true;
 }
 
-bool TimerManager::cancelTimer(std::atomic_long &timerId)
+bool TimerManager::cancelTimer(std::atomic_long &timerId) noexcept
 {
 	std::lock_guard idGuard(m_timerIdMutex);
 	long thisId = timerId.exchange(INVALID_TIMER_ID);
@@ -337,7 +337,7 @@ long TimerHandler::registerTimer(std::atomic_long &timerId, std::size_t delayMil
 													shared_from_this(), handler);
 }
 
-bool TimerHandler::cancelTimer(std::atomic_long &timerId)
+bool TimerHandler::cancelTimer(std::atomic_long &timerId) noexcept
 {
 	return TIMER_MANAGER::instance()->cancelTimer(timerId);
 }
