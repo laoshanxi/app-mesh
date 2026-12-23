@@ -1105,7 +1105,7 @@ void DrogonAdaptor::handleUpload(const drogon::HttpRequestPtr &req, drogon::Requ
 
 	// Reject before any byte lands: an invalid mode must not yield a committed
 	// upload whose permissions were silently skipped.
-	const auto &fileMode = req->getHeader(HTTP_HEADER_KEY_file_mode);
+	const auto fileMode = req->getHeader(HTTP_HEADER_KEY_file_mode);
 	if (!fileMode.empty() && !Utility::parseFilePermission(fileMode))
 	{
 		callback(plainResponse(drogon::k400BadRequest,

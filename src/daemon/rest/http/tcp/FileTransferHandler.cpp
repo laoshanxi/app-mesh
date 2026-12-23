@@ -289,7 +289,7 @@ void FileTransferHandler::recvNextUploadChunk(const std::string &data, int clien
 	}
 	else
 	{
-		const auto &dst = m_pendingUpload->m_filePath;
+		const auto dst = m_pendingUpload->m_filePath;
 		const auto result = m_pendingUpload->commit();
 		if (result == FileUploadInfo::CommitResult::Committed)
 		{

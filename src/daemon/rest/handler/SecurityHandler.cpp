@@ -220,7 +220,7 @@ void SecurityHandler::apiApiKeyIssue(const std::shared_ptr<HttpRequest> &message
 	if (!body.empty())
 	{
 		const auto json = message->extractJson();
-		const auto &requested = json.isObject() ? json.get("principal", "").asString() : "";
+		const auto requested = json.isObject() ? json.get("principal", "").asString() : "";
 		if (!requested.empty() && requested != principalId)
 		{
 			permissionCheck(message, PERMISSION_KEY_principal_update);
@@ -258,7 +258,7 @@ void SecurityHandler::apiAuthReplicationPolicy(const std::shared_ptr<HttpRequest
 	// secrets service (Vault). One selector, one seam; absent configuration
 	// keeps the local file behavior with no external dependency.
 	const auto source = Utility::getenvTrimmed(AuthReplication::ENV_TOKEN_SOURCE);
-	const auto &vaultAddress = source == "vault" ? Utility::getenvTrimmed(AuthReplication::ENV_VAULT_ADDR) : std::string();
+	const auto vaultAddress = source == "vault" ? Utility::getenvTrimmed(AuthReplication::ENV_VAULT_ADDR) : std::string();
 	const auto tokenFile = Utility::getenvTrimmed(AuthReplication::ENV_TOKEN_FILE);
 	if (tokenFile.empty() && vaultAddress.empty())
 	{
@@ -297,7 +297,7 @@ void SecurityHandler::apiAuthReplicationPolicy(const std::shared_ptr<HttpRequest
 		{
 			// Per-label gates: first sight or spacing expiry reads Vault, the
 			// backstop bounds how long a cached match keeps answering bursts.
-			const auto &cached = sameSource ? m_replicationLabelCache.lookup(requestedLabel, now)
+			const auto cached = sameSource ? m_replicationLabelCache.lookup(requestedLabel, now)
 											: AuthReplication::ReplicationLabelCache::Entry{};
 			if (!cached.token.empty())
 				matchedLabel = AuthReplication::matchToken({{cached.token, requestedLabel}}, presented);

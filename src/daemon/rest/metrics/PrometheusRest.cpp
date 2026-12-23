@@ -114,7 +114,7 @@ void PrometheusRest::httpRequestFinished(const std::string &method, const std::s
 										 double durationSeconds)
 {
 	const auto statusClass = httpStatusClass(statusCode);
-	const auto &status = statusCode >= 100 && statusCode <= 599 ? std::to_string(statusCode) : std::string("unreplied");
+	const auto status = statusCode >= 100 && statusCode <= 599 ? std::to_string(statusCode) : std::string("unreplied");
 	std::shared_ptr<CounterMetric> counter;
 	std::shared_ptr<GaugeMetric> inFlight;
 	std::shared_ptr<HistogramMetric> duration;

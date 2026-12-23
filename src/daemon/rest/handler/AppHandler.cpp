@@ -658,7 +658,7 @@ void AppHandler::apiAppInput(const std::shared_ptr<HttpRequest> &message, const 
 	auto app = m_context.configuration()->getAppInNamespace(appName, namespaceName);
 	checkAppAccessPermission(message, app, "control", principalId);
 	const bool closePipe = Utility::stdStringTrim(message->m_headers.get(HTTP_HEADER_KEY_X_Input_Close)) == "true";
-	const auto &processUuid = message->m_query.count(HTTP_QUERY_KEY_process_uuid) != 0
+	const auto processUuid = message->m_query.count(HTTP_QUERY_KEY_process_uuid) != 0
 								 ? message->m_query.at(HTTP_QUERY_KEY_process_uuid)
 								 : std::string();
 	const auto written = app->writeStdin(*message->m_body, closePipe, processUuid);
@@ -832,7 +832,7 @@ void AppHandler::apiAppAdd(const std::shared_ptr<HttpRequest> &message, const Re
 							  observed ? observed->getOwnerPermission() : 11, observed != nullptr);
 	}
 	jsonApp.removeMember(JSON_KEY_APP_execution_user);
-	const auto &executionUser = m_context.security()->principal(ownerPrincipalId)->executionUser();
+	const auto executionUser = m_context.security()->principal(ownerPrincipalId)->executionUser();
 	if (!executionUser.empty())
 		jsonApp[JSON_KEY_APP_execution_user] = executionUser;
 	std::string subId;
@@ -961,7 +961,7 @@ void AppHandler::apiAppSubscribe(const std::shared_ptr<HttpRequest> &message, co
 	else
 	{
 		const auto header = Utility::stdStringTrim(message->m_headers.get(HTTP_HEADER_KEY_X_AppMesh_Namespace));
-		const auto &query = message->m_query.count(HTTP_QUERY_KEY_namespace) != 0
+		const auto query = message->m_query.count(HTTP_QUERY_KEY_namespace) != 0
 								? Utility::stdStringTrim(message->m_query.at(HTTP_QUERY_KEY_namespace))
 								: std::string();
 		if (!header.empty() || !query.empty())

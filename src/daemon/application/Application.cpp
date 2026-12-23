@@ -85,8 +85,8 @@ namespace
 		if (parts.size() < 2 || parts.size() > 3)
 			throw std::invalid_argument("docker_ports entry <" + spec +
 										"> must be [hostIp:]hostPort:containerPort[/protocol]");
-		const auto &container = parts[parts.size() - 1];
-		const auto &hostPort = parts[parts.size() - 2];
+		const auto container = parts[parts.size() - 1];
+		const auto hostPort = parts[parts.size() - 2];
 		auto containerPort = container;
 		if (const auto slash = container.find('/'); slash != std::string::npos)
 		{
@@ -2533,7 +2533,7 @@ void Application::compileDockerContainerFields(Json::Value &createBody) const
 	std::string shellBind;
 	if (m_shellAppFile && Utility::isFileExist(m_shellAppFile->getShellFileName()))
 	{
-		const auto &script = m_shellAppFile->getShellFileName();
+		const auto script = m_shellAppFile->getShellFileName();
 		shellBind = script + ":" + script + ":ro";
 	}
 

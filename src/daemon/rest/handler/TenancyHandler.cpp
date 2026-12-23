@@ -694,13 +694,13 @@ void TenancyHandler::apiNamespaceBindingView(const std::shared_ptr<HttpRequest> 
 {
 	const auto principalId = permissionCheck(message, "");
 	const auto &namespaceName = params.at("namespace");
-	const auto &bindingId = params.at("binding");
+	const auto bindingId = params.at("binding");
 	requireNamespaceExists(namespaceName);
 	if (!principalHasPermission(principalId, PERMISSION_KEY_policy_view) &&
 		!hasNamespaceAdminBinding(principalId, namespaceName))
 		throw AuthorizationException("policy-view permission or the namespace-admin role is required");
 	const auto binding = TenancyStore::instance().bindingJson(bindingId);
-	const auto &bindingNamespace =
+	const auto bindingNamespace =
 		binding.isMember("namespace") && binding["namespace"].isString() ? binding["namespace"].asString() : std::string();
 	if (bindingNamespace != namespaceName && !bindingNamespace.empty())
 		throw NotFoundException("binding not found");
@@ -711,7 +711,7 @@ void TenancyHandler::apiNamespaceBindingPut(const std::shared_ptr<HttpRequest> &
 {
 	const auto principalId = permissionCheck(message, "");
 	const auto &namespaceName = params.at("namespace");
-	const auto &bindingId = params.at("binding");
+	const auto bindingId = params.at("binding");
 	requireNamespaceExists(namespaceName);
 	auto body = message->extractJsonObject();
 	JSON::rejectUnknownFields(body,
@@ -752,10 +752,10 @@ void TenancyHandler::apiNamespaceBindingPut(const std::shared_ptr<HttpRequest> &
 		try
 		{
 			const auto existing = TenancyStore::instance().bindingJson(bindingId);
-			const auto &existingNamespace =
+			const auto existingNamespace =
 				existing.isMember("namespace") && existing["namespace"].isString() ? existing["namespace"].asString()
 																				   : std::string();
-			const auto &existingEffect =
+			const auto existingEffect =
 				existing.isMember("effect") && existing["effect"].isString() ? existing["effect"].asString()
 																			  : std::string();
 			if (existingEffect == "deny" || existingNamespace.empty() || existingNamespace != namespaceName)
@@ -792,12 +792,12 @@ void TenancyHandler::apiNamespaceBindingDelete(const std::shared_ptr<HttpRequest
 	const auto &bindingId = params.at("binding");
 	requireNamespaceExists(namespaceName);
 	const auto binding = TenancyStore::instance().bindingJson(bindingId);
-	const auto &bindingNamespace =
+	const auto bindingNamespace =
 		binding.isMember("namespace") && binding["namespace"].isString() ? binding["namespace"].asString() : std::string();
 	const bool policySet = principalHasPermission(principalId, PERMISSION_KEY_policy_set);
 	if (!policySet)
 	{
-		const auto &effect =
+		const auto effect =
 			binding.isMember("effect") && binding["effect"].isString() ? binding["effect"].asString() : std::string();
 		if (effect == "deny" || bindingNamespace.empty() || bindingNamespace != namespaceName)
 			throw AuthorizationException("deleting this binding requires policy-set permission");
@@ -909,7 +909,7 @@ void TenancyHandler::apiPolicyExport(const std::shared_ptr<HttpRequest> &message
 		document["kind"] = "RoleBinding";
 		Json::Value metadata(Json::objectValue);
 		metadata["name"] = binding["id"].asString();
-		const auto &bindingNamespace =
+		const auto bindingNamespace =
 			binding.isMember("namespace") && binding["namespace"].isString() ? binding["namespace"].asString() : std::string();
 		if (!bindingNamespace.empty())
 			metadata["namespace"] = bindingNamespace;
@@ -1196,7 +1196,7 @@ void TenancyHandler::apiPolicyApply(const std::shared_ptr<HttpRequest> &message,
 			hasRoleRef = true;
 		}
 		auto effect = Utility::strTolower(Utility::stdStringTrim(JSON::optionalString(document, "effect")));
-		const auto &roleRefEffect = hasRoleRef ? Utility::strTolower(Utility::stdStringTrim(JSON::optionalString(roleRef, "effect")))
+		const auto roleRefEffect = hasRoleRef ? Utility::strTolower(Utility::stdStringTrim(JSON::optionalString(roleRef, "effect")))
 											   : std::string();
 		if (!effect.empty() && !roleRefEffect.empty() && effect != roleRefEffect)
 			throw std::invalid_argument("binding effect and roleRef.effect must match");
@@ -1208,7 +1208,7 @@ void TenancyHandler::apiPolicyApply(const std::shared_ptr<HttpRequest> &message,
 			throw std::invalid_argument("binding effect must be allow or deny");
 
 		auto roleName = Utility::stdStringTrim(JSON::optionalString(document, "role"));
-		const auto &roleRefName = hasRoleRef ? Utility::stdStringTrim(JSON::optionalString(roleRef, "name")) : std::string();
+		const auto roleRefName = hasRoleRef ? Utility::stdStringTrim(JSON::optionalString(roleRef, "name")) : std::string();
 		if (!roleRefName.empty())
 		{
 			if (!roleName.empty() && roleName != roleRefName)

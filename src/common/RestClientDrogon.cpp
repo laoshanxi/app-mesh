@@ -359,7 +359,7 @@ std::shared_ptr<HttpResponse> RestClient::request(const std::string &host, const
 
 				if (useSSL)
 				{
-					const auto &ssl = state->ssl;
+					const auto ssl = state->ssl;
 					auto policy = std::make_shared<trantor::TLSPolicy>();
 					policy->setValidate(ssl.m_verify_server)
 						.setUseOldTLS(false)

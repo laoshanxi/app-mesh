@@ -488,7 +488,7 @@ void DockerApiProcess::sweepOrphanContainers()
 		for (const auto &container : containers)
 		{
 			const auto labels = container["labels"];
-			const auto &appName = labels.isObject() ? GET_JSON_STR_VALUE(labels, DOCKER_LABEL_APP) : std::string();
+			const auto appName = labels.isObject() ? GET_JSON_STR_VALUE(labels, DOCKER_LABEL_APP) : std::string();
 			if (appName.empty())
 				continue;
 			// Another node's container on the shared engine is not ours to judge;

@@ -856,9 +856,9 @@ void AppMeshDaemon::initializeRestService()
 	}
 
 	const bool verifyClient = sslEnabled && config->getSslVerifyClient();
-	const auto &cert = sslEnabled ? Utility::resolveReadablePath(config->getSSLCertificateFile()) : std::string();
-	const auto &key = sslEnabled ? Utility::resolveReadablePath(config->getSSLCertificateKeyFile()) : std::string();
-	const auto &caPath = sslEnabled ? Utility::resolveReadablePath(config->getSSLCaPath()) : std::string();
+	const auto cert = sslEnabled ? Utility::resolveReadablePath(config->getSSLCertificateFile()) : std::string();
+	const auto key = sslEnabled ? Utility::resolveReadablePath(config->getSSLCertificateKeyFile()) : std::string();
+	const auto caPath = sslEnabled ? Utility::resolveReadablePath(config->getSSLCaPath()) : std::string();
 	const auto ca = verifyClient ? caPath : std::string();
 
 	// Start REST thread pool
@@ -963,7 +963,7 @@ void AppMeshDaemon::performHighAvailabilityRecovery()
 		else
 		{
 			auto snapfile = Utility::readFileCpp(Snapshot::filePath());
-			const auto &jsonData = snapfile.empty() ? std::string("{}") : std::move(snapfile);
+			const auto jsonData = snapfile.empty() ? std::string("{}") : std::move(snapfile);
 			snap = Snapshot::FromJson(JSON::parse(jsonData));
 			LOG_INF << fname << "Successfully loaded snapshot file";
 		}
