@@ -1,4 +1,4 @@
-name: "ci-dependency-review"
+name: "ci-dependency-review-legacy"
 
 on:
   pull_request:

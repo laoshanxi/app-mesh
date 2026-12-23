@@ -124,7 +124,7 @@ add_subdirectory(script/sbom)
 # =============================================================================
 # Usage:
 #   cmake -DAPPMESH_NO_TESTS=1 ..   # Disable tests
-#   make python_tests go_tests workflow_tests rust_tests
+#   make python_tests workflow_tests rust_tests
 # =============================================================================
 option(APPMESH_NO_TESTS "Disable test targets" OFF)
 

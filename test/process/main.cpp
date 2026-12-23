@@ -377,7 +377,12 @@ TEST_CASE("run instance exit fans out under the base app name", "[application][e
 			exitSeen.set_value(envelope.appName + ":" + envelope.eventType);
 			return true;
 		},
-		ConnectionKey::wss(1));
+		ConnectionKey::wss(1), "default", "subscribe",
+		[](const std::string &principalId, const std::string &, const std::string &, const std::string &,
+		   const std::string &ownerPrincipalId, int, bool concreteResource)
+		{
+			return concreteResource && !ownerPrincipalId.empty() && principalId == ownerPrincipalId;
+		});
 
 	REQUIRE_FALSE(app->runAsync(0).empty());
 	auto future = exitSeen.get_future();
@@ -388,6 +393,46 @@ TEST_CASE("run instance exit fans out under the base app name", "[application][e
 	app->destroy(); // cancels the exit-armed removal timer
 	// Let the timer thread settle the cancelled removal before the test ends.
 	std::this_thread::sleep_for(std::chrono::milliseconds(200));
+}
+
+// Delivery re-checks authorization per event: a revoked or mismatched grant
+// stops deliveries, and removed applications resolve through the removal hint.
+TEST_CASE("event delivery reauthorizes concrete resources and removed applications", "[application][events][security]")
+{
+	bool active = true;
+	int deliveries = 0;
+	std::string lastOwner;
+	const auto subId = EventDispatcher::instance()->subscribe(
+		"*", static_cast<uint32_t>(AppEventType::STATUS_CHANGE) | static_cast<uint32_t>(AppEventType::APP_REMOVED),
+		"oidc:owner",
+		[&deliveries](const EventEnvelope &)
+		{
+			++deliveries;
+			return true;
+		},
+		ConnectionKey::wss(2), "team-a", "subscribe",
+		[&active, &lastOwner](const std::string &, const std::string &action, const std::string &ns,
+							  const std::string &appName, const std::string &owner, int, bool concrete)
+		{
+			lastOwner = owner;
+			return active && concrete && action == "subscribe" && ns == "team-a" && appName != "denied-app" &&
+				   owner == "oidc:owner";
+		});
+
+	EventDispatcher::instance()->dispatch("allowed-app", AppEventType::STATUS_CHANGE, nlohmann::json::object(), "team-a", "oidc:owner", 11, true);
+	REQUIRE(deliveries == 1);
+	EventDispatcher::instance()->dispatch("denied-app", AppEventType::STATUS_CHANGE, nlohmann::json::object(), "team-a", "oidc:owner", 11, true);
+	REQUIRE(deliveries == 1);
+	active = false;
+	EventDispatcher::instance()->dispatch("allowed-app", AppEventType::STATUS_CHANGE, nlohmann::json::object(), "team-a", "oidc:owner", 11, true);
+	REQUIRE(deliveries == 1);
+	active = true;
+	EventDispatcher::instance()->dispatch("removed-app", AppEventType::APP_REMOVED, nlohmann::json::object(), "team-a", "oidc:owner", 11, true);
+	REQUIRE(deliveries == 2);
+	REQUIRE(lastOwner == "oidc:owner");
+	EventDispatcher::instance()->dispatch("unknown-app", AppEventType::APP_REMOVED, nlohmann::json::object(), "team-a", "", 11, false);
+	REQUIRE(deliveries == 2);
+	REQUIRE(EventDispatcher::instance()->unsubscribe(subId));
 }
 
 // A managed application reports its process events under its own name.

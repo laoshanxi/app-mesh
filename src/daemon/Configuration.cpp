@@ -19,7 +19,9 @@
 #include "rest/EventDispatcher.h"
 #include "rest/PrometheusRest.h"
 #include "rest/RestHandler.h"
+#include "security/AuthorizationEngine.h"
 #include "security/Security.h"
+#include "security/TenancyStore.h"
 
 #include "process/LinuxCgroup.h"
 
@@ -257,6 +259,17 @@ void Configuration::registerRecoveredApp(const std::shared_ptr<Application> &app
 {
 	const static char fname[] = "Configuration::registerRecoveredApp() ";
 	std::lock_guard<std::recursive_mutex> mutationGuard(m_appMutationMutex);
+	const bool systemApp = app->isSystemProtected() || app->getName() == SEPARATE_AGENT_APP_NAME;
+	if (systemApp && app->getNamespace() != "system")
+		throw std::invalid_argument("system application must use namespace system");
+	if (!systemApp && app->getNamespace() == "system")
+		throw std::invalid_argument("namespace system is reserved for system applications");
+	std::shared_ptr<Application> existing;
+	if (m_apps.find(app->getName(), existing) == 0 && existing && existing->getNamespace() != app->getNamespace())
+	{
+		throw std::invalid_argument(Utility::stringFormat("application <%s> already exists in namespace <%s>",
+														app->getName().c_str(), existing->getNamespace().c_str()));
+	}
 	if (m_apps.bind(app->getName(), app) == 1)
 	{
 		LOG_WAR << fname << "Application <" << app->getName() << "> already exists, keep the loaded definition";
@@ -329,16 +342,27 @@ int Configuration::getWebSocketPort()
 	return m_rest->m_webSocketPort;
 }
 
-nlohmann::json Configuration::serializeApplication(bool returnRuntimeInfo, const std::string &user, bool returnUnPersistApp) const
+nlohmann::json Configuration::serializeApplication(bool returnRuntimeInfo, const std::string &user, bool returnUnPersistApp,
+												   const std::string &namespaceName) const
 {
 	auto allApp = getApps();
 	std::vector<std::shared_ptr<Application>> apps;
 	std::copy_if(allApp.begin(), allApp.end(), std::back_inserter(apps),
-				 [this, &user, returnUnPersistApp](std::shared_ptr<Application> app)
+				 [&user, returnUnPersistApp, &namespaceName](std::shared_ptr<Application> app)
 				 {
-					 return (checkOwnerPermission(user, app->getOwnerPrincipalId(), app->getOwnerPermission(), false) && // access permission check
-							 ((returnUnPersistApp) || (!returnUnPersistApp && app->isPersistAble())) &&		  // status filter
-							 (app->getName() != SEPARATE_AGENT_APP_NAME));									  // not expose rest process
+					 if (app->getNamespace() != namespaceName)
+						 return false;
+					 AuthorizationEngine::Request request;
+					 request.principalId = user;
+					 request.action = "view";
+					 request.resourceType = "apps";
+					 request.namespaceName = app->getNamespace();
+					 request.resourceName = app->getName();
+					 request.ownerPrincipalId = app->getOwnerPrincipalId();
+					 request.legacyPermission = app->getOwnerPermission();
+					 return (AuthorizationEngine::instance().decide(request).allow && // access permission check
+							 ((returnUnPersistApp) || (!returnUnPersistApp && app->isPersistAble())) && // status filter
+							 (app->getName() != SEPARATE_AGENT_APP_NAME || namespaceName == "system")); // not expose rest process
 				 });
 
 	auto result = nlohmann::json::array();
@@ -388,6 +412,12 @@ void Configuration::loadApps(const boost::filesystem::path &appDir)
 				auto jsonObj = parseDefinition();
 				jsonObj[JSON_KEY_APP_from_recover] = true;
 				auto app = this->parseApp(jsonObj);
+				if (!app)
+				{
+					LOG_ERR << fname << "Quarantined application definition <" << path
+							<< ">; the definition file stays on disk";
+					return;
+				}
 				this->registerRecoveredApp(app);
 			}
 			catch (const std::exception &e)
@@ -440,11 +470,18 @@ void Configuration::validateRecoveredDependencies() const
 			LOG_WAR << fname << "depends_on ignored for recurring application <" << app->getName() << ">";
 		for (const auto &depName : dependsOn)
 		{
-			if (!getApp(depName, false))
+			auto dependency = getAppInNamespace(depName, app->getNamespace(), false);
+			if (!dependency && app->getNamespace() == "default")
+			{
+				dependency = getAppInNamespace(depName, "system", false);
+				if (dependency && !dependency->isSystemProtected())
+					dependency.reset();
+			}
+			if (!dependency)
 				LOG_WAR << fname << "Application <" << app->getName()
 						<< "> depends on unknown application <" << depName << ">";
 		}
-		if (dependencyCycleExists(dependsOn, app->getName()))
+		if (dependencyCycleExists(dependsOn, app->getName(), app->getNamespace()))
 		{
 			LOG_ERR << fname << "depends_on cycle detected through application <" << app->getName()
 					<< ">; edit its definition to break the cycle";
@@ -692,45 +729,15 @@ const std::string Configuration::getPosixTimezone() const
 bool Configuration::checkOwnerPermission(const std::string &principalId, const std::string &ownerPrincipalId,
 	int appPermission, bool requestWrite) const
 {
-	if (principalId.empty() || ownerPrincipalId.empty() || principalId == ownerPrincipalId || appPermission == 0)
-	{
-		return true;
-	}
-
-	// The Engine's workflow-controller identity holds only the daemon-issued
-	// control capability (view-all + subscribe), so read access matches that
-	// grant; it carries no write operation.
-	if (!requestWrite && principalId.compare(0, std::char_traits<char>::length(WORKFLOW_CONTROLLER_PRINCIPAL_PREFIX),
-											 WORKFLOW_CONTROLLER_PRINCIPAL_PREFIX) == 0)
-	{
-		return true;
-	}
-
-	// Explicit management permissions bypass the owner/other share bits:
-	// <app-manage-all> covers every operation, <app-view-all> only read access.
-	// Principals that are not provisioned fall through to the share bits below.
-	try
-	{
-		const auto granted = Security::instance()->permissions(principalId);
-		if (granted.count(PERMISSION_KEY_app_manage_all) != 0)
-			return true;
-		if (!requestWrite && granted.count(PERMISSION_KEY_view_all_app) != 0)
-			return true;
-	}
-	catch (const std::exception &)
-	{
-	}
-
-	const auto otherPerm = 10 * (appPermission / 10 % 10);
-	if (otherPerm <= static_cast<int>(PERMISSION::OTHER_DENY))
-		return false;
-	if (!requestWrite &&
-		(otherPerm == static_cast<int>(PERMISSION::OTHER_READ) ||
-		 otherPerm == static_cast<int>(PERMISSION::OTHER_WRITE)))
-	{
-		return true;
-	}
-	return requestWrite && otherPerm == static_cast<int>(PERMISSION::OTHER_WRITE);
+	// Compatibility wrapper: default-namespace app check through the single engine.
+	AuthorizationEngine::Request request;
+	request.principalId = principalId;
+	request.action = requestWrite ? "edit" : "view";
+	request.resourceType = "apps";
+	request.namespaceName = "default";
+	request.ownerPrincipalId = ownerPrincipalId;
+	request.legacyPermission = appPermission;
+	return AuthorizationEngine::instance().decide(request).allow;
 }
 
 void Configuration::dump()
@@ -756,19 +763,29 @@ void Configuration::validateDependencies(const std::shared_ptr<Application> &app
 		throw std::invalid_argument("depends_on is not supported for on-demand applications");
 	if (app->isRecurring())
 		throw std::invalid_argument("depends_on is only supported for continuously scheduled applications");
+	const auto &namespaceName = app->getNamespace();
 	for (const auto &depName : dependsOn)
 	{
-		if (!getApp(depName, false))
+		auto dependency = getAppInNamespace(depName, namespaceName, false);
+		if (!dependency && namespaceName == "default")
+		{
+			dependency = getAppInNamespace(depName, "system", false);
+			if (dependency && !dependency->isSystemProtected())
+				dependency.reset();
+		}
+		if (!dependency)
 			throw std::invalid_argument("depends_on references unknown application: " + depName);
 	}
-	if (dependencyCycleExists(dependsOn, app->getName()))
+	if (dependencyCycleExists(dependsOn, app->getName(), namespaceName))
 		throw std::invalid_argument("depends_on cycle detected through application: " + app->getName());
 }
 
-bool Configuration::dependencyCycleExists(const std::vector<std::string> &seedDeps, const std::string &targetName) const
+bool Configuration::dependencyCycleExists(const std::vector<std::string> &seedDeps, const std::string &targetName,
+										  const std::string &namespaceName) const
 {
-	// Walks depends_on edges from the candidate's own dependencies; registered
-	// graphs are cycle-free, so any cycle returns to the candidate name.
+	// Walks depends_on edges from the candidate's own dependencies within its
+	// namespace; registered graphs are cycle-free, so any cycle returns to the
+	// candidate name.
 	std::set<std::string> visited(seedDeps.begin(), seedDeps.end());
 	std::vector<std::string> pending(seedDeps.begin(), seedDeps.end());
 	while (!pending.empty())
@@ -778,7 +795,7 @@ bool Configuration::dependencyCycleExists(const std::vector<std::string> &seedDe
 		if (current == targetName)
 			return true;
 		const auto app = getApp(current, false);
-		if (!app)
+		if (!app || app->getNamespace() != namespaceName)
 			continue;
 		for (const auto &dep : app->dependsOn())
 		{
@@ -800,6 +817,11 @@ std::shared_ptr<Application> Configuration::addApp(const nlohmann::json &jsonApp
 		std::lock_guard<std::recursive_mutex> mutationGuard(m_appMutationMutex);
 		lockSentinel.acquired();
 		app = parseApp(jsonApp);
+		const bool systemApp = app->isSystemProtected() || app->getName() == SEPARATE_AGENT_APP_NAME;
+		if (systemApp && app->getNamespace() != "system")
+			throw std::invalid_argument("system application must use namespace system");
+		if (!systemApp && app->getNamespace() == "system")
+			throw std::invalid_argument("namespace system is reserved for system applications");
 		// Re-check the immutable owner binding while holding the same mutation lock
 		// used by Principal deletion. A request authenticated just before an
 		// administrator tombstones that Principal must not create a newly orphaned
@@ -808,6 +830,12 @@ std::shared_ptr<Application> Configuration::addApp(const nlohmann::json &jsonApp
 		// Reject unusable depends_on definitions before any state is replaced.
 		validateDependencies(app, persistable);
 		oldApp = getApp(app->getName(), false);
+		if (oldApp && oldApp->getNamespace() != app->getNamespace())
+		{
+			LOG_INF << fname << "Cross-namespace application name collision for <" << app->getName() << "> in <"
+					<< oldApp->getNamespace() << ">";
+			throw ConflictException("application name is already in use");
+		}
 		if (persistable && app->isSystemProtected())
 			throw AuthorizationException("system applications can only be loaded from the installed apps directory");
 		if (oldApp && oldApp->isSystemProtected())
@@ -851,7 +879,7 @@ std::shared_ptr<Application> Configuration::addApp(const nlohmann::json &jsonApp
 		// destroy() so destruction spares them and no late spawn sees the cleared path.
 		oldApp->destroy();
 		oldApp->releaseStdoutFiles();
-		app->initMetrics(oldApp);
+		app->initMetrics(std::move(oldApp));
 	}
 	else
 	{
@@ -900,7 +928,10 @@ bool Configuration::removeApp(const std::string &appName, const Application *exp
 	}
 	// Side effects run outside the mutation lock: destroy() may block for a
 	// slow Docker backend, and no other application management may depend on it.
-	EventDispatcher::instance()->dispatch(appName, AppEventType::APP_REMOVED, {});
+	EventDispatcher::instance()->dispatch(appName, AppEventType::APP_REMOVED, {},
+										app ? app->getNamespace() : std::string(),
+										app ? app->getOwnerPrincipalId() : std::string(),
+										app ? app->getOwnerPermission() : 11, app != nullptr);
 	if (app)
 	{
 		// Write to disk
@@ -1175,7 +1206,7 @@ bool Configuration::overrideConfigWithEnv(nlohmann::json &jsonConfig, bool repor
 			nlohmann::json *json = &jsonConfig;
 			for (size_t i = 1; i < keys.size(); i++)
 			{
-				auto jsonKey = keys[i];
+				const auto jsonKey = keys[i];
 				if (jsonKey.empty())
 					break;
 				// find the last level
@@ -1279,7 +1310,64 @@ std::shared_ptr<Application> Configuration::parseApp(const nlohmann::json &jsonA
 {
 	auto app = std::make_shared<Application>();
 	Application::FromJson(app, jsonApp);
+	const auto &namespaceName = app->getNamespace();
+	const bool recovering = GET_JSON_BOOL_VALUE(jsonApp, JSON_KEY_APP_from_recover);
+	if (namespaceName != "default" && namespaceName != "system")
+	{
+		const bool exists = TenancyStore::instance().namespaceExists(namespaceName);
+		const bool allowed = TenancyStore::instance().namespaceWorkloadsAllowed(namespaceName);
+		if (!exists || !allowed)
+		{
+			if (recovering)
+			{
+				LOG_ERR << "Configuration::parseApp() quarantining application <" << app->getName()
+						<< ">: its namespace is absent or waiting for the first owner sync: " << namespaceName;
+				return nullptr;
+			}
+			if (!exists)
+				throw std::invalid_argument("namespace does not exist: " + namespaceName);
+			throw AuthorizationException("namespace workloads are waiting for the first owner sync");
+		}
+		const auto namespaceDef = TenancyStore::instance().namespaceJson(namespaceName);
+		const auto currentUid = namespaceDef.value("uid", std::string());
+		const auto legacyUid =
+			Utility::sha256Hex(namespaceName + '\0' + namespaceDef.value("created_at", std::string())).substr(0, 16);
+		if (recovering && app->getNamespaceUid().empty() && currentUid != legacyUid)
+		{
+			LOG_ERR << "Configuration::parseApp() quarantining legacy application <" << app->getName()
+					<< ">: namespace generation is unknown";
+			return nullptr;
+		}
+		if (recovering && !app->getNamespaceUid().empty() && app->getNamespaceUid() != currentUid)
+		{
+			LOG_ERR << "Configuration::parseApp() quarantining application <" << app->getName()
+					<< ">: namespace was deleted and recreated";
+			return nullptr;
+		}
+		app->setNamespaceUid(currentUid);
+	}
 	return app;
+}
+
+void Configuration::reconcileTenancyNamespaces()
+{
+	const static char fname[] = "Configuration::reconcileTenancyNamespaces() ";
+	for (const auto &app : getApps())
+	{
+		if (!app || app->getNamespace() == "default" || app->getNamespace() == "system")
+			continue;
+		bool remove = !TenancyStore::instance().namespaceExists(app->getNamespace());
+		if (!remove)
+		{
+			const auto currentUid = TenancyStore::instance().namespaceJson(app->getNamespace()).value("uid", std::string());
+			remove = !app->getNamespaceUid().empty() && app->getNamespaceUid() != currentUid;
+		}
+		if (!remove)
+			continue;
+		LOG_WAR << fname << "removing application <" << app->getName() << "> from deleted or recreated namespace <"
+				<< app->getNamespace() << ">";
+		removeApp(app->getName(), app.get());
+	}
 }
 
 std::shared_ptr<Application> Configuration::getApp(const std::string &appName, bool throwOnNotFound) const
@@ -1292,6 +1380,23 @@ std::shared_ptr<Application> Configuration::getApp(const std::string &appName, b
 	if (throwOnNotFound)
 	{
 		LOG_WAR << fname << "No such application <" << appName << ">";
+		throw NotFoundException("No such application");
+	}
+	return nullptr;
+}
+
+std::shared_ptr<Application> Configuration::getAppInNamespace(const std::string &appName,
+															  const std::string &namespaceName,
+															  bool throwOnNotFound) const
+{
+	const auto requestedNamespace = namespaceName.empty() ? std::string("default") : namespaceName;
+	const auto app = getApp(appName, false);
+	if (app && app->getNamespace() == requestedNamespace)
+		return app;
+	if (throwOnNotFound)
+	{
+		LOG_WAR << "Configuration::getApp() No such application <" << appName << "> in namespace <" << requestedNamespace
+				<< ">";
 		throw NotFoundException("No such application");
 	}
 	return nullptr;

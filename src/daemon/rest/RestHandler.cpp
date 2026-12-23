@@ -22,10 +22,14 @@
 #include "../ResourceCollection.h"
 #include "../application/Application.h"
 #include "../process/DockerApiProcess.h"
+#include "../security/AuthorizationEngine.h"
 #include "../security/HMACVerifier.h"
 #include "../security/InternalCapability.h"
 #include "../security/SecretProtector.h"
 #include "../security/Security.h"
+#include "../security/TenancyStore.h"
+#include "../security/UploadTicket.h"
+#include "HandlerUtils.h"
 #include "../../common/lwsservice/WebSocketService.h"
 #include "EventDispatcher.h"
 #include "FileTransferHandler.h"
@@ -239,7 +243,16 @@ namespace
 
 	// Packaged workflow roles (authorization.yaml) admitted by the run_task gate.
 	constexpr auto WORKFLOW_RUNNER_ROLE = "appmesh-workflow-runner";
-	constexpr auto PERMISSION_workflow_admin = "workflow-admin";
+
+	// The workflow engine keeps its legacy default-namespace Task RPC for clients
+	// that do not send a namespace header.
+	std::shared_ptr<Application> findTaskTargetApp(const std::shared_ptr<Configuration> &config, const std::string &appName,
+												   const std::string &namespaceName)
+	{
+		if (appName == WORKFLOW_APP_NAME && namespaceName == "default")
+			return config->getApp(std::string(WORKFLOW_APP_NAME));
+		return config->getAppInNamespace(appName, namespaceName);
+	}
 
 	// Whether the caller holds a workflow role: the packaged runner role or the
 	// workflow-admin permission. Store lookups throw for an unprovisioned
@@ -251,7 +264,7 @@ namespace
 			const auto principal = Security::instance()->principal(principalId);
 			if (principal && principal->roles().count(WORKFLOW_RUNNER_ROLE) != 0)
 				return true;
-			return Security::instance()->permissions(principalId).count(PERMISSION_workflow_admin) != 0;
+			return Security::instance()->permissions(principalId).count(PERMISSION_KEY_workflow_admin) != 0;
 		}
 		catch (const std::exception &)
 		{
@@ -333,6 +346,11 @@ constexpr auto REST_PATH_APP_OUTPUT_STREAM = R"(/appmesh/apps/([^/\*]+)/output/s
 constexpr auto REST_PATH_FILE_DOWNLOAD = "/appmesh/files";
 constexpr auto REST_PATH_FILE_UPLOAD = "/appmesh/files";
 constexpr auto REST_PATH_FILE_DELETE = "/appmesh/files";
+// Signed one-time upload: the issue route mints an HMAC-signed ticket (bound to
+// path, overwrite, principal, jti; short TTL, single-use) that the redeem route
+// accepts in lieu of the bearer.
+constexpr auto REST_PATH_FILE_UPLOAD_URL = "/appmesh/files/upload-url";
+constexpr auto REST_PATH_FILE_REDEEM = "/appmesh/files/redeem";
 
 // 7. Label Management
 constexpr auto REST_PATH_LABEL_VIEW_ALL = "/appmesh/labels";
@@ -419,6 +437,10 @@ RestHandler::RestHandler() : m_metrics(std::make_shared<PrometheusRest>())
 	bindRestMethod(web::http::methods::GET, REST_PATH_FILE_DOWNLOAD, std::bind(&RestHandler::apiFileDownload, this, std::placeholders::_1));
 	bindRestMethod(web::http::methods::POST, REST_PATH_FILE_UPLOAD, std::bind(&RestHandler::apiFileUpload, this, std::placeholders::_1));
 	bindRestMethod(web::http::methods::DEL, REST_PATH_FILE_DELETE, std::bind(&RestHandler::apiFileDelete, this, std::placeholders::_1));
+	bindRestMethod(web::http::methods::POST, REST_PATH_FILE_UPLOAD_URL, std::bind(&RestHandler::apiFileUploadUrl, this, std::placeholders::_1));
+	// The redeem route enforces no bearer permission here: the upload ticket
+	// itself is the credential, validated by the handler in lieu of the bearer.
+	bindRestMethod(web::http::methods::POST, REST_PATH_FILE_REDEEM, std::bind(&RestHandler::apiFileRedeem, this, std::placeholders::_1));
 
 	// 7. Label Management
 	bindRestMethod(web::http::methods::GET, REST_PATH_LABEL_VIEW_ALL, std::bind(&RestHandler::apiLabelsView, this, std::placeholders::_1));
@@ -456,6 +478,9 @@ RestHandler::RestHandler() : m_metrics(std::make_shared<PrometheusRest>())
 	bindRestMethod(web::http::methods::POST, REST_PATH_APP_SUBSCRIBE_ALL, std::bind(&RestHandler::apiAppSubscribe, this, std::placeholders::_1));
 	bindRestMethod(web::http::methods::DEL, REST_PATH_APP_SUBSCRIBE, std::bind(&RestHandler::apiAppUnsubscribe, this, std::placeholders::_1));
 	bindRestMethod(web::http::methods::DEL, REST_PATH_APP_SUBSCRIBE_ALL, std::bind(&RestHandler::apiAppUnsubscribe, this, std::placeholders::_1));
+
+	// 12. Multi-tenancy (RestHandlerTenancy.cpp)
+	bindTenancyRoutes();
 }
 
 RestHandler::~RestHandler()
@@ -754,20 +779,6 @@ void RestHandler::apiIndex(const std::shared_ptr<HttpRequest> &message)
 	message->reply(web::http::status_codes::OK, content, headers, CONTENT_TYPE_HTML);
 }
 
-void RestHandler::checkAppAccessPermission(const std::shared_ptr<HttpRequest> &message, const std::shared_ptr<Application> &app, bool requestWrite)
-{
-	const auto tokenUser = permissionCheck(message, "");
-	const auto &appName = app->getName();
-	if (!Configuration::instance()->checkOwnerPermission(tokenUser, app->getOwnerPrincipalId(), app->getOwnerPermission(), requestWrite))
-	{
-		throw AuthorizationException(Utility::stringFormat("Principal <%s> is not allowed to <%s> app <%s>", tokenUser.c_str(), (requestWrite ? "EDIT" : "VIEW"), appName.c_str()));
-	}
-	if (requestWrite && appName == SEPARATE_AGENT_APP_NAME)
-	{
-		throw std::invalid_argument("REST service application is not allowed to <EDIT>");
-	}
-}
-
 long RestHandler::getHttpQueryValue(const HttpRequest &message, const std::string &key, long defaultValue, long min, long max)
 {
 	// const static char fname[] = "RestHandler::getHttpQueryValue() ";
@@ -859,12 +870,14 @@ std::string RestHandler::regexSearch(const std::string &value, const char *expr,
 
 void RestHandler::apiAppEnable(const std::shared_ptr<HttpRequest> &message)
 {
-	permissionCheck(message, PERMISSION_KEY_app_control);
+	const auto principalId = permissionCheck(message, "");
+	const auto namespaceName = resolveNamespace(message);
+	requireSystemNamespaceAdmin(principalId, namespaceName, "application control");
 	const auto path = (curlpp::unescape(message->m_relative_uri));
 	auto appName = regexSearch(path, REST_PATH_APP_ENABLE);
 	auto config = Configuration::instance();
-	const auto app = config->getApp(appName);
-	checkAppAccessPermission(message, app, true);
+	const auto app = config->getAppInNamespace(appName, namespaceName);
+	checkAppAccessPermission(message, app, "control", principalId);
 	// A run instance is a one-shot execution: enable/disable is a registration
 	// concept and would silently do nothing here.
 	if (app->isOneShot())
@@ -900,12 +913,14 @@ void RestHandler::apiAppEnable(const std::shared_ptr<HttpRequest> &message)
 
 void RestHandler::apiAppDisable(const std::shared_ptr<HttpRequest> &message)
 {
-	permissionCheck(message, PERMISSION_KEY_app_control);
+	const auto principalId = permissionCheck(message, "");
+	const auto namespaceName = resolveNamespace(message);
+	requireSystemNamespaceAdmin(principalId, namespaceName, "application control");
 	const auto path = (curlpp::unescape(message->m_relative_uri));
 	auto appName = regexSearch(path, REST_PATH_APP_DISABLE);
 	auto config = Configuration::instance();
-	const auto app = config->getApp(appName);
-	checkAppAccessPermission(message, app, true);
+	const auto app = config->getAppInNamespace(appName, namespaceName);
+	checkAppAccessPermission(message, app, "control", principalId);
 	// A run instance is a one-shot execution: enable/disable is a registration
 	// concept and would silently do nothing here.
 	if (app->isOneShot())
@@ -929,32 +944,30 @@ void RestHandler::apiAppDisable(const std::shared_ptr<HttpRequest> &message)
 
 void RestHandler::apiAppDelete(const std::shared_ptr<HttpRequest> &message)
 {
-	const auto path = (curlpp::unescape(message->m_relative_uri));
-	auto appName = regexSearch(path, REST_PATH_APP_DELETE);
-
+	const static char fname[] = "RestHandler::apiAppDelete() ";
 	// Authenticate before the existence lookup so an anonymous caller cannot tell 404 from 401.
 	const auto tokenUser = permissionCheck(message, "");
+	const auto path = (curlpp::unescape(message->m_relative_uri));
+	auto appName = regexSearch(path, REST_PATH_APP_DELETE);
+	const auto namespaceName = resolveNamespace(message);
+	requireSystemNamespaceAdmin(tokenUser, namespaceName, "application delete");
 
 	auto config = Configuration::instance();
-	auto app = config->getApp(appName, false);
+	auto app = config->getAppInNamespace(appName, namespaceName, false);
 	if (!app)
 	{
-		message->reply(web::http::status_codes::NotFound);
+		throw NotFoundException("No such application");
 	}
 	else
 	{
-		if (app->getOwnerPrincipalId() != tokenUser)
-		{
-			// only check delete permission for none-self app
-			permissionCheck(message, PERMISSION_KEY_app_delete);
-		}
-
+		if (app->isSystemProtected())
+			throw AuthorizationException("system applications cannot be removed through the application API");
 		// Deleting a dependency would silently release its dependents (a missing
 		// dependency counts as satisfied); refuse and name them instead.
 		std::string dependents;
 		for (const auto &other : config->getApps())
 		{
-			if (other && other->getName() != appName)
+			if (other && other->getName() != appName && other->getNamespace() == app->getNamespace())
 			{
 				for (const auto &dependency : other->dependsOn())
 				{
@@ -974,7 +987,7 @@ void RestHandler::apiAppDelete(const std::shared_ptr<HttpRequest> &message)
 										"; remove or update those applications first");
 		}
 
-		checkAppAccessPermission(message, app, true);
+		checkAppAccessPermission(message, app, "delete", tokenUser);
 		// The map update inside removeApp is atomic and the expected pointer
 		// makes the snapshot race-safe; a replacement with the same name is not
 		// removed. Destruction runs outside the mutation lock, so a slow Docker
@@ -986,7 +999,7 @@ void RestHandler::apiAppDelete(const std::shared_ptr<HttpRequest> &message)
 		}
 		// Cascade deletes base run instances; the base's delete permission governs it.
 		// -1 means instances re-registered faster than the resweep could drain them.
-		LOG_INF << "RestHandler::apiAppDelete() Principal <" << tokenUser << "> cascading run instances of <" << appName
+		LOG_INF << fname << "Principal <" << tokenUser << "> cascading run instances of <" << appName
 				<< ">";
 		const auto removedInstances = config->removeRunInstances(appName);
 		if (removedInstances < 0)
@@ -1098,8 +1111,95 @@ void RestHandler::apiFileDownload(const std::shared_ptr<HttpRequest> &message)
 
 void RestHandler::apiFileUpload(const std::shared_ptr<HttpRequest> &message)
 {
-	const static char fname[] = "RestHandler::apiFileUpload() ";
 	permissionCheck(message, PERMISSION_KEY_file_upload);
+	processFileUpload(message);
+}
+
+void RestHandler::apiFileUploadUrl(const std::shared_ptr<HttpRequest> &message)
+{
+	const static char fname[] = "RestHandler::apiFileUploadUrl() ";
+	// The route already enforced file-upload; this resolves the principal the
+	// ticket binds to (re-authentication is idempotent).
+	const auto principalId = permissionCheck(message, "");
+
+	if (!message->m_body || message->m_body->empty())
+		throw std::invalid_argument("request body is required");
+	const auto request = message->extractJsonObject();
+	// No trimming: the ticket must bind the exact path string the redeem
+	// request will carry (leading/trailing spaces are legal in POSIX names).
+	if (!request.contains("file_path") || !request["file_path"].is_string())
+		throw std::invalid_argument("file_path must be a non-empty string");
+	const auto file = request["file_path"].get<std::string>();
+	if (file.empty())
+		throw std::invalid_argument("file_path must be a non-empty string");
+	if (!FileUploadInfo::isPathLengthValid(file))
+		throw std::invalid_argument("File path or filename is too long");
+	// Issue-time jail check; the redeem endpoint re-runs the full path gate.
+	if (!Utility::validateFilePath(file, Configuration::instance()->getFileAllowedBaseDir()))
+	{
+		message->reply(web::http::status_codes::Forbidden,
+					   Utility::text2json(Configuration::instance()->filePathNotAllowedMessage()));
+		return;
+	}
+
+	bool overwrite = false;
+	if (request.contains("overwrite") && !request["overwrite"].is_null())
+	{
+		if (!request["overwrite"].is_boolean())
+			throw std::invalid_argument("overwrite must be a boolean");
+		overwrite = request["overwrite"].get<bool>();
+	}
+	std::int64_t ttlSeconds = 120;
+	if (request.contains("expires_in") && !request["expires_in"].is_null())
+	{
+		if (!request["expires_in"].is_number())
+			throw std::invalid_argument("expires_in must be an integer number of seconds");
+		ttlSeconds = request["expires_in"].get<std::int64_t>();
+	}
+
+	const auto issued = UploadTicket::instance().issue(file, overwrite, principalId, ttlSeconds);
+	const auto &ticket = issued.first;
+	const auto &claims = issued.second;
+	LOG_INF << fname << "Issued single-use upload ticket for <" << file << "> to <" << principalId << "> (ttl "
+			<< ttlSeconds << "s)";
+
+	nlohmann::json headers = nlohmann::json::object();
+	headers[HTTP_HEADER_KEY_file_path] = Utility::encodeURIComponent(file);
+	if (overwrite)
+		headers[HTTP_HEADER_KEY_file_overwrite] = "true";
+	headers[UPLOAD_TICKET_HTTP_HEADER] = ticket;
+
+	nlohmann::json response;
+	response["upload_url"] = REST_PATH_FILE_REDEEM;
+	response["method"] = "POST";
+	response["headers"] = headers;
+	response["expires_at"] = claims.expiresAt;
+	// A ticket is a credential: shown exactly once, never cacheable.
+	message->reply(web::http::status_codes::OK, response, {{"Cache-Control", "no-store"}});
+}
+
+void RestHandler::apiFileRedeem(const std::shared_ptr<HttpRequest> &message)
+{
+	const static char fname[] = "RestHandler::apiFileRedeem() ";
+	std::string file;
+	if (!requiredFilePath(message, file))
+		return;
+	// A bad, expired, mismatched or replayed ticket is an authentication
+	// failure: std::domain_error maps to 401 in the router dispatch.
+	const auto overwrite = message->m_headers.count(HTTP_HEADER_KEY_file_overwrite) != 0 &&
+						   message->m_headers.find(HTTP_HEADER_KEY_file_overwrite)->second == "true";
+	const auto claims =
+		UploadTicket::instance().redeem(message->m_headers.get(UPLOAD_TICKET_HTTP_HEADER), file, overwrite);
+	LOG_INF << fname << "Redeemed single-use upload ticket <" << claims.jti << "> issued to <" << claims.principalId
+			<< "> for <" << file << ">";
+	// Same upload surface as the bearer flow: the mode, symlink, overwrite and
+	// jail gates all re-run against the request itself.
+	processFileUpload(message);
+}
+
+void RestHandler::processFileUpload(const std::shared_ptr<HttpRequest> &message)
+{
+	const static char fname[] = "RestHandler::processFileUpload() ";
 	std::string file;
 	if (!requiredFilePath(message, file))
 		return;
@@ -1310,7 +1410,7 @@ void RestHandler::apiBasicConfigSet(const std::shared_ptr<HttpRequest> &message)
 	const static char fname[] = "RestHandler::apiBasicConfigSet() ";
 	const auto tokenUser = permissionCheck(message, PERMISSION_KEY_config_set);
 
-	auto json = message->extractJson();
+	auto json = message->extractJsonObject();
 	// A hot update never rebinds a listener; an unchanged value is the
 	// idempotent no-op of posting the GET document back.
 	if (json.is_object() && json.contains(JSON_KEY_REST) && json.at(JSON_KEY_REST).is_object() &&
@@ -1354,9 +1454,7 @@ void RestHandler::apiWorkflowCapability(const std::shared_ptr<HttpRequest> &mess
 	if (processUuid.empty())
 		throw std::domain_error("workflow process proof is invalid or superseded");
 
-	const auto request = message->extractJson();
-	if (!request.is_object())
-		throw std::invalid_argument("workflow capability request must be an object");
+	const auto request = message->extractJsonObject();
 	const auto audience = GET_JSON_STR_VALUE(request, "audience");
 	const auto ttlSeconds = request.contains("expires_in") ? request.at("expires_in").get<std::int64_t>() : 300;
 	if (ttlSeconds < 60 || ttlSeconds > 300)
@@ -1549,9 +1647,7 @@ void RestHandler::apiWorkflowSecret(const std::shared_ptr<HttpRequest> &message)
 	if (!Utility::startWith(principalId, WORKFLOW_CONTROLLER_PRINCIPAL_PREFIX))
 		throw AuthorizationException("workflow secret broker is available only to the managed Workflow controller");
 
-	const auto request = message->extractJson();
-	if (!request.is_object())
-		throw std::invalid_argument("workflow secret request must be an object");
+	const auto request = message->extractJsonObject();
 	const auto op = GET_JSON_STR_VALUE(request, "op");
 	if (op != "protect" && op != "unprotect")
 		throw std::invalid_argument("workflow secret op must be protect or unprotect");
@@ -1669,7 +1765,7 @@ void RestHandler::apiPrincipalUpdate(const std::shared_ptr<HttpRequest> &message
 	permissionCheck(message, PERMISSION_KEY_principal_update);
 	const auto path = curlpp::unescape(message->m_relative_uri);
 	const auto principalId = regexSearch(path, REST_PATH_PRINCIPAL);
-	const auto definition = message->extractJson();
+	const auto definition = message->extractJsonObject();
 	const auto unknown = unknownPrincipalFields(definition);
 	if (!unknown.empty())
 		throw std::invalid_argument("unknown principal field(s): " + unknown +
@@ -1788,11 +1884,13 @@ void RestHandler::apiPermissionsView(const std::shared_ptr<HttpRequest> &message
 
 void RestHandler::apiHealth(const std::shared_ptr<HttpRequest> &message)
 {
-	permissionCheck(message, PERMISSION_KEY_view_app);
+	const auto principalId = permissionCheck(message, "");
+	const auto namespaceName = resolveNamespace(message);
+	requireSystemNamespaceReadAccess(principalId, namespaceName);
 	const auto path = (curlpp::unescape(message->m_relative_uri));
 	auto appName = regexSearch(path, REST_PATH_APP_HEALTH);
-	const auto app = Configuration::instance()->getApp(appName);
-	checkAppAccessPermission(message, app, false);
+	const auto app = Configuration::instance()->getAppInNamespace(appName, namespaceName);
+	checkAppAccessPermission(message, app, "view", principalId);
 	auto health = app->health();
 	auto body = std::to_string(health);
 	message->reply(web::http::status_codes::OK, body);
@@ -1817,43 +1915,70 @@ void RestHandler::apiRestMetrics(const std::shared_ptr<HttpRequest> &message)
 
 void RestHandler::apiAppView(const std::shared_ptr<HttpRequest> &message)
 {
-	permissionCheck(message, PERMISSION_KEY_view_app);
+	const auto principalId = permissionCheck(message, "");
+	const auto namespaceName = resolveNamespace(message);
+	requireSystemNamespaceReadAccess(principalId, namespaceName);
 	const auto path = (curlpp::unescape(message->m_relative_uri));
 	auto appName = regexSearch(path, REST_PATH_APP_VIEW);
-	const auto app = Configuration::instance()->getApp(appName);
-	checkAppAccessPermission(message, app, false);
+	const auto app = Configuration::instance()->getAppInNamespace(appName, namespaceName);
+	checkAppAccessPermission(message, app, "view", principalId);
 	auto response = app->AsJson(true);
 	addOwnerDisplayName(response);
 	message->reply(web::http::status_codes::OK, response);
 }
 
-std::shared_ptr<Application> RestHandler::parseAndRegRunApp(const std::shared_ptr<HttpRequest> &message)
+std::shared_ptr<Application> RestHandler::parseAndRegRunApp(const std::shared_ptr<HttpRequest> &message, int &runTimeout,
+															const std::string &routePermission)
 {
 	const static char fname[] = "RestHandler::parseAndRegRunApp() ";
 
 	const auto callerPrincipalId = permissionCheck(message, "");
-	auto jsonApp = message->extractJson();
+	const auto requestNamespace = resolveNamespace(message);
+	requireSystemNamespaceAdmin(callerPrincipalId, requestNamespace, "application run");
+	auto jsonApp = message->extractJsonObject();
+	// The body timeout is a run-only knob, not an Application field: peel it off;
+	// an explicit query timeout below still takes precedence.
+	int bodyTimeout = DEFAULT_RUN_APP_TIMEOUT_SECONDS;
+	if (HAS_JSON_FIELD(jsonApp, HTTP_QUERY_KEY_timeout))
+	{
+		const auto &timeoutValue = jsonApp.at(HTTP_QUERY_KEY_timeout);
+		if (!timeoutValue.is_number_integer())
+			throw std::invalid_argument(std::string(HTTP_QUERY_KEY_timeout) + " must be an integer number of seconds");
+		bodyTimeout = timeoutValue.get<int>();
+		if (bodyTimeout < 0 || bodyTimeout > MAX_RUN_APP_TIMEOUT_SECONDS)
+			throw std::invalid_argument(Utility::stringFormat("%s must be an integer within 0-%d seconds",
+														  HTTP_QUERY_KEY_timeout, MAX_RUN_APP_TIMEOUT_SECONDS));
+		jsonApp.erase(HTTP_QUERY_KEY_timeout);
+	}
 	// from_recover is a server-internal flag; never trust it from REST input.
 	jsonApp.erase(JSON_KEY_APP_from_recover);
 	// run_base is an engine-injected marker; never trust a client-provided one.
 	jsonApp.erase(JSON_KEY_APP_run_base);
 	if (GET_JSON_BOOL_VALUE(jsonApp, JSON_KEY_APP_system))
 		throw AuthorizationException("system applications cannot be registered through the application API");
+	if (HAS_JSON_FIELD(jsonApp, JSON_KEY_APP_namespace))
+	{
+		if (!jsonApp.at(JSON_KEY_APP_namespace).is_string() ||
+			Utility::stdStringTrim(jsonApp.at(JSON_KEY_APP_namespace).get<std::string>()) != requestNamespace)
+			throw std::invalid_argument("application namespace must match the request namespace");
+	}
 	auto clientProvideAppName = GET_JSON_STR_VALUE(jsonApp, JSON_KEY_APP_name);
 	std::shared_ptr<Application> fromApp;
 	if (clientProvideAppName.length() > 0)
 	{
 		clientProvideAppName = normalizeAppName(clientProvideAppName);
 		jsonApp[JSON_KEY_APP_name] = clientProvideAppName;
-		fromApp = Configuration::instance()->getApp(clientProvideAppName, false);
+		fromApp = Configuration::instance()->getAppInNamespace(clientProvideAppName, requestNamespace, false);
 		if (fromApp)
 		{
 			if (fromApp->isSystemProtected())
 				throw AuthorizationException("system applications cannot be used as on-demand run templates");
 			// COPY from existing application
-			// require app read permission
-			checkAppAccessPermission(message, fromApp, false);
+			// require apps:run on the template
+			checkAppAccessPermission(message, fromApp, "run", callerPrincipalId);
 			auto existApp = fromApp->AsJson(false);
+			// Client env keys win at spawn, including over inherited secret_env keys.
+			std::set<std::string> clientEnvKeys;
 			// CASE: copy existing application and run
 			if (HAS_JSON_FIELD(jsonApp, JSON_KEY_APP_command))
 			{
@@ -1871,7 +1996,19 @@ std::shared_ptr<Application> RestHandler::parseAndRegRunApp(const std::shared_pt
 			}
 			if (HAS_JSON_FIELD(jsonApp, JSON_KEY_APP_env))
 			{
-				existApp[JSON_KEY_APP_env] = jsonApp[JSON_KEY_APP_env];
+				// Overlay client env on the template env; client keys win.
+				nlohmann::json mergedEnv = nlohmann::json::object();
+				if (HAS_JSON_FIELD(existApp, JSON_KEY_APP_env))
+				{
+					mergedEnv = existApp[JSON_KEY_APP_env];
+				}
+				const auto &clientEnv = jsonApp[JSON_KEY_APP_env];
+				for (auto it = clientEnv.begin(); it != clientEnv.end(); ++it)
+				{
+					mergedEnv[it.key()] = it.value();
+					clientEnvKeys.insert(it.key());
+				}
+				existApp[JSON_KEY_APP_env] = std::move(mergedEnv);
 			}
 			if (HAS_JSON_FIELD(jsonApp, JSON_KEY_APP_secret_env))
 			{
@@ -1884,6 +2021,8 @@ std::shared_ptr<Application> RestHandler::parseAndRegRunApp(const std::shared_pt
 				nlohmann::json decrypted = nlohmann::json::object();
 				for (auto &env : existApp[JSON_KEY_APP_secret_env].items())
 				{
+					if (clientEnvKeys.count(env.key()) != 0)
+						continue;
 					const std::string context = fromApp->getName() + '\0' + env.key();
 					decrypted[env.key()] = SecretProtector::instance().unprotect(
 						env.value().get<std::string>(), context);
@@ -1921,7 +2060,35 @@ std::shared_ptr<Application> RestHandler::parseAndRegRunApp(const std::shared_pt
 		}
 	}
 
-	int timeout = getHttpQueryValue(*message, HTTP_QUERY_KEY_timeout, DEFAULT_RUN_APP_TIMEOUT_SECONDS, 0, MAX_RUN_APP_TIMEOUT_SECONDS);
+	// New direct runs create a transient registration in the request namespace.
+	if (!fromApp)
+	{
+		bool allowed = false;
+		AuthorizationEngine::Request request;
+		request.principalId = callerPrincipalId;
+		request.action = "edit";
+		request.resourceType = "apps";
+		request.namespaceName = requestNamespace;
+		request.resourceName = GET_JSON_STR_VALUE(jsonApp, JSON_KEY_APP_name);
+		request.legacyPermission = 0;
+		request.legacyGlobalPermission = requestNamespace == "default" ? routePermission : "";
+		request.concreteResource = false;
+		allowed = AuthorizationEngine::instance().decide(request).allow;
+		if (!allowed)
+		{
+			request.action = "run";
+			allowed = AuthorizationEngine::instance().decide(request).allow;
+		}
+		if (!allowed)
+		{
+			throw AuthorizationException(Utility::stringFormat(
+				"Principal <%s> is not allowed to run applications in namespace <%s>", callerPrincipalId.c_str(),
+				requestNamespace.c_str()));
+		}
+	}
+
+	int timeout = getHttpQueryValue(*message, HTTP_QUERY_KEY_timeout, bodyTimeout, 0, MAX_RUN_APP_TIMEOUT_SECONDS);
+	runTimeout = timeout;
 	// An explicitly declared lifecycle pins the run instance's post-exit retention;
 	// the default keeps the daemon's fixed exit grace instead.
 	const bool lifecycleDeclared = message->m_query.count(HTTP_QUERY_KEY_lifecycle) != 0;
@@ -1931,6 +2098,11 @@ std::shared_ptr<Application> RestHandler::parseAndRegRunApp(const std::shared_pt
 
 	jsonApp[JSON_KEY_APP_enabled] = (static_cast<int>(STATUS::NOTAVAILABLE));
 	jsonApp[JSON_KEY_APP_owner_principal_id] = callerPrincipalId;
+	// Run instances inherit their template's namespace; direct runs use the
+	// request namespace.
+	jsonApp[JSON_KEY_APP_namespace] = fromApp ? fromApp->getNamespace() : requestNamespace;
+	// Run instances are caller-owned and ephemeral; never inherit or accept share bits.
+	jsonApp[JSON_KEY_APP_permission] = 11;
 	jsonApp.erase(JSON_KEY_APP_execution_user);
 	const auto executionUser = Security::instance()->principal(callerPrincipalId)->executionUser();
 	if (!executionUser.empty())
@@ -1949,10 +2121,11 @@ std::shared_ptr<Application> RestHandler::parseAndRegRunApp(const std::shared_pt
 	return app;
 }
 
-// ?sync=1 selects the blocking variant; without it the reply returns the process uuid immediately.
+// ?sync=1 selects the blocking variant; any other value (sync=0) or no
+// parameter returns the process uuid immediately.
 void RestHandler::apiRun(const std::shared_ptr<HttpRequest> &message)
 {
-	if (message->m_query.count("sync") != 0)
+	if (message->m_query.count("sync") != 0 && Utility::stdStringTrim(message->m_query.at("sync")) == "1")
 		apiRunSync(message);
 	else
 		apiRunAsync(message);
@@ -1962,10 +2135,8 @@ void RestHandler::apiRunAsync(const std::shared_ptr<HttpRequest> &message)
 {
 	const static char fname[] = "RestHandler::apiRunAsync() ";
 
-	permissionCheck(message, PERMISSION_KEY_run_app_async);
-
-	int timeout = getHttpQueryValue(*message, HTTP_QUERY_KEY_timeout, DEFAULT_RUN_APP_TIMEOUT_SECONDS, 0, MAX_RUN_APP_TIMEOUT_SECONDS);
-	auto appObj = parseAndRegRunApp(message);
+	int timeout = DEFAULT_RUN_APP_TIMEOUT_SECONDS;
+	auto appObj = parseAndRegRunApp(message, timeout, PERMISSION_KEY_run_app_async);
 
 	std::string processUuid;
 	try
@@ -1987,10 +2158,8 @@ void RestHandler::apiRunAsync(const std::shared_ptr<HttpRequest> &message)
 
 void RestHandler::apiRunSync(const std::shared_ptr<HttpRequest> &message)
 {
-	permissionCheck(message, PERMISSION_KEY_run_app_sync);
-
-	int timeout = getHttpQueryValue(*message, HTTP_QUERY_KEY_timeout, DEFAULT_RUN_APP_TIMEOUT_SECONDS, 0, MAX_RUN_APP_TIMEOUT_SECONDS);
-	auto appObj = parseAndRegRunApp(message);
+	int timeout = DEFAULT_RUN_APP_TIMEOUT_SECONDS;
+	auto appObj = parseAndRegRunApp(message, timeout, PERMISSION_KEY_run_app_sync);
 
 	// Use async reply here
 	auto asyncRequest = std::make_shared<HttpRequestSyncRun>(message, appObj);
@@ -2012,19 +2181,21 @@ void RestHandler::apiRunSync(const std::shared_ptr<HttpRequest> &message)
 
 void RestHandler::apiSendMessage(const std::shared_ptr<HttpRequest> &message)
 {
-	const auto principalId = permissionCheck(message, PERMISSION_KEY_run_task);
+	const auto principalId = permissionCheck(message, "");
 
 	// Short default so a stuck target can't hold the app's active slot for days; override via ?timeout=.
+	const auto namespaceName = resolveNamespace(message);
+	requireSystemNamespaceAdmin(principalId, namespaceName, "application task");
 	int timeout = getHttpQueryValue(*message, HTTP_QUERY_KEY_timeout, DEFAULT_RUN_TASK_TIMEOUT_SECONDS, 0, MAX_RUN_APP_TIMEOUT_SECONDS);
 	const auto path = (curlpp::unescape(message->m_relative_uri));
 	auto appName = regexSearch(path, REST_PATH_APP_TASK);
 
-	auto app = Configuration::instance()->getApp(appName);
+	auto app = findTaskTargetApp(Configuration::instance(), appName, namespaceName);
 	// Workflow actions enforce per-action owner/admin RBAC inside the Engine
 	// capability, so the system workflow App admits the workflow roles at this
 	// gate; every other App keeps the owner/EDIT gate.
 	if (appName != WORKFLOW_APP_NAME || !hasWorkflowTaskRole(principalId))
-		checkAppAccessPermission(message, app, true);
+		checkAppAccessPermission(message, app, "task", principalId);
 	auto asyncRequest = std::make_shared<HttpRequestWithTimeout>(message);
 	asyncRequest->initTimer(timeout);
 	app->sendTask(asyncRequest);
@@ -2032,13 +2203,15 @@ void RestHandler::apiSendMessage(const std::shared_ptr<HttpRequest> &message)
 
 void RestHandler::apiSendMessageStream(const std::shared_ptr<HttpRequest> &message)
 {
-	permissionCheck(message, PERMISSION_KEY_run_task);
+	const auto principalId = permissionCheck(message, "");
+	const auto namespaceName = resolveNamespace(message);
+	requireSystemNamespaceAdmin(principalId, namespaceName, "application task");
 
 	const auto path = (curlpp::unescape(message->m_relative_uri));
 	auto appName = regexSearch(path, REST_PATH_APP_TASK_STREAM);
 
-	auto app = Configuration::instance()->getApp(appName);
-	checkAppAccessPermission(message, app, true);
+	auto app = findTaskTargetApp(Configuration::instance(), appName, namespaceName);
+	checkAppAccessPermission(message, app, "task", principalId);
 
 	// Only the plain-HTTP lws entry attaches the sink marker; framed transports
 	// (TCP, WebSocket) cannot receive an SSE response.
@@ -2057,7 +2230,7 @@ void RestHandler::apiSendMessageStream(const std::shared_ptr<HttpRequest> &messa
 	// the target replies or the app stops. The stream id scopes the cancel to
 	// this request: a queued disconnect must not abort another client's
 	// in-flight task, and queued requests stay parked under the task timer.
-	sink->setOnClosed([appName, streamId = marker]()
+	sink->setOnClosed([appName = std::move(appName), streamId = marker]()
 	{
 		if (auto live = Configuration::instance()->getApp(appName))
 			live->deleteTask(streamId);
@@ -2098,13 +2271,15 @@ void RestHandler::apiSendMessagePartial(const std::shared_ptr<HttpRequest> &mess
 
 void RestHandler::apiAppInput(const std::shared_ptr<HttpRequest> &message)
 {
-	permissionCheck(message, PERMISSION_KEY_app_control);
+	const auto principalId = permissionCheck(message, "");
+	const auto namespaceName = resolveNamespace(message);
+	requireSystemNamespaceAdmin(principalId, namespaceName, "application input");
 
 	const auto path = (curlpp::unescape(message->m_relative_uri));
 	auto appName = regexSearch(path, REST_PATH_APP_INPUT);
 
-	auto app = Configuration::instance()->getApp(appName);
-	checkAppAccessPermission(message, app, true);
+	auto app = Configuration::instance()->getAppInNamespace(appName, namespaceName);
+	checkAppAccessPermission(message, app, "control", principalId);
 	const bool closePipe = Utility::stdStringTrim(message->m_headers.get(HTTP_HEADER_KEY_X_Input_Close)) == "true";
 	const auto processUuid = message->m_query.count(HTTP_QUERY_KEY_process_uuid) != 0
 								 ? message->m_query.at(HTTP_QUERY_KEY_process_uuid)
@@ -2119,13 +2294,15 @@ void RestHandler::apiAppInput(const std::shared_ptr<HttpRequest> &message)
 
 void RestHandler::apiRemoveMessage(const std::shared_ptr<HttpRequest> &message)
 {
-	permissionCheck(message, PERMISSION_KEY_run_task);
+	const auto principalId = permissionCheck(message, "");
+	const auto namespaceName = resolveNamespace(message);
+	requireSystemNamespaceAdmin(principalId, namespaceName, "application task");
 
 	const auto path = (curlpp::unescape(message->m_relative_uri));
 	auto appName = regexSearch(path, REST_PATH_APP_TASK);
 
-	auto app = Configuration::instance()->getApp(appName);
-	checkAppAccessPermission(message, app, true);
+	auto app = findTaskTargetApp(Configuration::instance(), appName, namespaceName);
+	checkAppAccessPermission(message, app, "task", principalId);
 	bool removed = app->deleteTask();
 	message->reply(removed ? web::http::status_codes::OK : web::http::status_codes::AlreadyReported);
 }
@@ -2170,19 +2347,30 @@ void RestHandler::apiSendMessageResponse(const std::shared_ptr<HttpRequest> &mes
 
 void RestHandler::apiAppOutputView(const std::shared_ptr<HttpRequest> &message)
 {
-	permissionCheck(message, PERMISSION_KEY_view_app_output);
+	const auto principalId = permissionCheck(message, "");
+	const auto namespaceName = resolveNamespace(message);
+	requireSystemNamespaceReadAccess(principalId, namespaceName);
 	const auto path = (curlpp::unescape(message->m_relative_uri));
 	auto appName = regexSearch(path, REST_PATH_APP_OUT_VIEW);
 
-	const auto app = Configuration::instance()->getApp(appName);
-	checkAppAccessPermission(message, app, false);
+	const auto app = Configuration::instance()->getAppInNamespace(appName, namespaceName);
+	checkAppAccessPermission(message, app, "output", principalId);
 	// System app logs are an administrative surface (issuer, ports, internal
 	// topology); reading them takes the manage grant viewer roles lack.
-	if (app->isSystemProtected() && !Configuration::instance()->checkOwnerPermission(
-									   permissionCheck(message, ""), app->getOwnerPrincipalId(), app->getOwnerPermission(),
-									   true))
-		throw AuthorizationException(Utility::stringFormat("Principal is not allowed to read system application <%s> output",
-														   appName.c_str()));
+	if (app->isSystemProtected())
+	{
+		AuthorizationEngine::Request request;
+		request.principalId = principalId;
+		request.action = "edit";
+		request.resourceType = "apps";
+		request.namespaceName = app->getNamespace();
+		request.resourceName = app->getName();
+		request.ownerPrincipalId = app->getOwnerPrincipalId();
+		request.legacyPermission = app->getOwnerPermission();
+		if (!AuthorizationEngine::instance().decide(request).allow)
+			throw AuthorizationException(
+				Utility::stringFormat("Principal is not allowed to read system application <%s> output", appName.c_str()));
+	}
 	auto delayRequest = std::make_shared<HttpRequestOutputView>(message, app);
 	delayRequest->init();
 }
@@ -2191,19 +2379,30 @@ void RestHandler::apiAppOutputStream(const std::shared_ptr<HttpRequest> &message
 {
 	const static char fname[] = "RestHandler::apiAppOutputStream() ";
 
-	const auto principalId = permissionCheck(message, PERMISSION_KEY_view_app_output);
+	const auto principalId = permissionCheck(message, "");
+	const auto namespaceName = resolveNamespace(message);
+	requireSystemNamespaceReadAccess(principalId, namespaceName);
 	const auto path = (curlpp::unescape(message->m_relative_uri));
 	auto appName = regexSearch(path, REST_PATH_APP_OUTPUT_STREAM);
 
-	const auto app = Configuration::instance()->getApp(appName);
-	checkAppAccessPermission(message, app, false);
+	const auto app = Configuration::instance()->getAppInNamespace(appName, namespaceName);
+	checkAppAccessPermission(message, app, "output", principalId);
 	// Same manage grant as the plain output view: system app logs stay an
 	// administrative surface on the SSE face too.
-	if (app->isSystemProtected() &&
-		!Configuration::instance()->checkOwnerPermission(principalId, app->getOwnerPrincipalId(), app->getOwnerPermission(),
-														 true))
-		throw AuthorizationException(Utility::stringFormat("Principal is not allowed to read system application <%s> output",
-														   appName.c_str()));
+	if (app->isSystemProtected())
+	{
+		AuthorizationEngine::Request request;
+		request.principalId = principalId;
+		request.action = "edit";
+		request.resourceType = "apps";
+		request.namespaceName = app->getNamespace();
+		request.resourceName = app->getName();
+		request.ownerPrincipalId = app->getOwnerPrincipalId();
+		request.legacyPermission = app->getOwnerPermission();
+		if (!AuthorizationEngine::instance().decide(request).allow)
+			throw AuthorizationException(
+				Utility::stringFormat("Principal is not allowed to read system application <%s> output", appName.c_str()));
+	}
 
 	// Only the plain-HTTP lws entry attaches the sink marker; framed transports
 	// (TCP, WebSocket) cannot receive an SSE response.
@@ -2323,7 +2522,7 @@ void RestHandler::apiAppOutputStream(const std::shared_ptr<HttpRequest> &message
 		appName,
 		static_cast<uint32_t>(AppEventType::STDOUT_OUTPUT) | static_cast<uint32_t>(AppEventType::PROCESS_EXIT) |
 			static_cast<uint32_t>(AppEventType::APP_REMOVED),
-		"", // owner policy already checked; subscriptions store the principal for unsubscribe only
+		principalId,
 		[state, deliverStdout, endFollow](const EventEnvelope &envelope) -> bool
 		{
 			if (envelope.eventType == "STDOUT")
@@ -2391,7 +2590,7 @@ void RestHandler::apiAppOutputStream(const std::shared_ptr<HttpRequest> &message
 			}
 			return true;
 		},
-		ConnectionKey::wss(nextSseConnectionKey()));
+		ConnectionKey::wss(nextSseConnectionKey()), app->getNamespace());
 	{
 		std::lock_guard<std::mutex> lock(state->mutex);
 		state->subId = subId;
@@ -2462,10 +2661,12 @@ void RestHandler::apiAppOutputStream(const std::shared_ptr<HttpRequest> &message
 
 void RestHandler::apiAppsView(const std::shared_ptr<HttpRequest> &message)
 {
-	// app-view suffices: serializeApplication filters the list by each app's owner share bits, so a plain viewer
-	// sees only owned and shared apps while app-view-all holders (whose grant expands to app-view) see every app.
-	const auto tokenUser = permissionCheck(message, PERMISSION_KEY_view_app);
-	auto response = Configuration::instance()->serializeApplication(true, tokenUser, true);
+	// serializeApplication filters the namespace's apps through the authorization
+	// engine, so any authenticated caller sees only the apps allowed by policy.
+	const auto tokenUser = permissionCheck(message, "");
+	const auto namespaceName = resolveNamespace(message);
+	requireSystemNamespaceReadAccess(tokenUser, namespaceName);
+	auto response = Configuration::instance()->serializeApplication(true, tokenUser, true, namespaceName);
 	addOwnerDisplayNames(response);
 	message->reply(web::http::status_codes::OK, response);
 }
@@ -2496,9 +2697,7 @@ void RestHandler::apiAgentContainerEvent(const std::shared_ptr<HttpRequest> &mes
 	if (agentProcess->currentProcessUuidForProof(message->m_uuid, message->m_headers.get(HMAC_HTTP_HEADER)).empty())
 		throw std::domain_error("agent process proof is invalid or superseded");
 
-	const auto event = message->extractJson();
-	if (!event.is_object())
-		throw std::invalid_argument("container event must be an object");
+	const auto event = message->extractJsonObject();
 	const auto type = GET_JSON_STR_VALUE(event, "type");
 	if (type != "die" && type != "sync")
 		throw std::invalid_argument("unknown container event type <" + type + ">");
@@ -2525,16 +2724,29 @@ void RestHandler::apiAppAdd(const std::shared_ptr<HttpRequest> &message)
 {
 	const static char fname[] = "RestHandler::apiAppAdd() ";
 
-	const auto tokenUser = permissionCheck(message, PERMISSION_KEY_app_reg);
-	auto jsonApp = message->extractJson();
-	if (jsonApp.is_null())
+	const auto tokenUser = permissionCheck(message, "");
+	const auto namespaceName = resolveNamespace(message);
+	requireSystemNamespaceAdmin(tokenUser, namespaceName, "application write");
+	// The TCP transports (Go agent, SDK) bypass the HTTP body's MAX_HTTP_BODY_SIZE
+	// gate, so bound the definition JSON at the registration surface itself.
+	if (message->m_body && message->m_body->size() > MAX_APP_DEFINITION_SIZE)
 	{
-		throw std::invalid_argument("Empty json input");
+		message->reply(web::http::status_codes::RequestEntityTooLarge,
+					   Utility::text2json("application definition exceeds the 4 MB size limit"));
+		return;
 	}
+	auto jsonApp = message->extractJsonObject();
 	// from_recover is a server-internal flag; never trust it from REST input.
 	jsonApp.erase(JSON_KEY_APP_from_recover);
 	// run_base is an engine-injected marker; never trust a client-provided one.
 	jsonApp.erase(JSON_KEY_APP_run_base);
+	if (HAS_JSON_FIELD(jsonApp, JSON_KEY_APP_namespace))
+	{
+		if (!jsonApp.at(JSON_KEY_APP_namespace).is_string() ||
+			Utility::stdStringTrim(jsonApp.at(JSON_KEY_APP_namespace).get<std::string>()) != namespaceName)
+			throw std::invalid_argument("application namespace must match the request namespace");
+	}
+	jsonApp[JSON_KEY_APP_namespace] = namespaceName;
 
 	// The body name is authoritative; a URL/body mismatch is a client bug that
 	// must not silently register a different application than the one addressed.
@@ -2550,20 +2762,39 @@ void RestHandler::apiAppAdd(const std::shared_ptr<HttpRequest> &message)
 	jsonApp[JSON_KEY_APP_name] = appName;
 	LOG_DBG << fname << "Registering application <" << appName << ">";
 	auto config = Configuration::instance();
-	const auto observed = config->getApp(appName, false);
+	const auto observed = config->getAppInNamespace(appName, namespaceName, false);
+	const bool manageAll = principalHasPermission(tokenUser, PERMISSION_KEY_app_manage_all);
 	if (observed)
 	{
-		checkAppAccessPermission(message, observed, true);
+		checkAppAccessPermission(message, observed, "edit", tokenUser);
 		// Overwriting another principal's application is an ownership transfer:
 		// it requires <app-manage-all>, never happens silently through the share
 		// bits, and keeps the current owner unless one is explicitly requested.
-		const bool manageAll = Security::instance()->permissions(tokenUser).count(PERMISSION_KEY_app_manage_all) != 0;
 		if (!observed->getOwnerPrincipalId().empty() && observed->getOwnerPrincipalId() != tokenUser && !manageAll)
 		{
 			throw AuthorizationException(
 				Utility::stringFormat("Principal <%s> is not allowed to EDIT app <%s>: "
 									  "overwriting another owner's application requires the %s permission",
 									  tokenUser.c_str(), appName.c_str(), PERMISSION_KEY_app_manage_all));
+		}
+	}
+	else
+	{
+		// Legacy app-reg is an allow candidate, never a shortcut around explicit deny.
+		AuthorizationEngine::Request request;
+		request.principalId = tokenUser;
+		request.action = "edit";
+		request.resourceType = "apps";
+		request.namespaceName = namespaceName;
+		request.resourceName = appName;
+		request.legacyPermission = 0;
+		request.legacyGlobalPermission = namespaceName == "default" ? PERMISSION_KEY_app_reg : "";
+		request.concreteResource = false;
+		if (!AuthorizationEngine::instance().decide(request).allow)
+		{
+			throw AuthorizationException(Utility::stringFormat(
+				"Principal <%s> is not allowed to create applications in namespace <%s>", tokenUser.c_str(),
+				namespaceName.c_str()));
 		}
 	}
 
@@ -2586,8 +2817,7 @@ void RestHandler::apiAppAdd(const std::shared_ptr<HttpRequest> &message)
 	// any other caller is always forced to itself.
 	auto ownerPrincipalId = tokenUser;
 	const auto requestedOwner = GET_JSON_STR_VALUE(jsonApp, JSON_KEY_APP_owner_principal_id);
-	if (!requestedOwner.empty() &&
-		Security::instance()->permissions(tokenUser).count(PERMISSION_KEY_app_manage_all) != 0)
+	if (!requestedOwner.empty() && manageAll)
 	{
 		// NotFoundException maps to 404 when the target principal does not exist.
 		const auto target = Security::instance()->principal(requestedOwner);
@@ -2604,6 +2834,11 @@ void RestHandler::apiAppAdd(const std::shared_ptr<HttpRequest> &message)
 		ownerPrincipalId = observed->getOwnerPrincipalId();
 	}
 	jsonApp[JSON_KEY_APP_owner_principal_id] = ownerPrincipalId;
+	if (eventMask != 0)
+	{
+		requireEngineDecision(tokenUser, "subscribe", "apps", namespaceName, appName, ownerPrincipalId,
+							  observed ? observed->getOwnerPermission() : 11, observed != nullptr);
+	}
 	jsonApp.erase(JSON_KEY_APP_execution_user);
 	const auto executionUser = Security::instance()->principal(ownerPrincipalId)->executionUser();
 	if (!executionUser.empty())
@@ -2625,12 +2860,16 @@ void RestHandler::apiAppAdd(const std::shared_ptr<HttpRequest> &message)
 				ConnectionKey connKey;
 				DeliveryCallback deliveryCb;
 				if (buildDeliveryCallback(message, connKey, deliveryCb))
-					subId = EventDispatcher::instance()->subscribe(appName, eventMask, tokenUser, std::move(deliveryCb), connKey);
+					subId = EventDispatcher::instance()->subscribe(appName, eventMask, tokenUser, std::move(deliveryCb), connKey,
+																   namespaceName);
 			}
 		}
 		if (stale)
 		{
-			message->reply(web::http::status_codes::Conflict);
+			// Generic reply on purpose: the name may live in another namespace, and
+			// the response must not reveal which one.
+			message->reply(web::http::status_codes::Conflict,
+						   Utility::text2json("application name is already in use"));
 			return;
 		}
 		{
@@ -2641,7 +2880,8 @@ void RestHandler::apiAppAdd(const std::shared_ptr<HttpRequest> &message)
 			{
 				if (!subId.empty())
 					EventDispatcher::instance()->unsubscribe(subId);
-				message->reply(web::http::status_codes::Conflict);
+				message->reply(web::http::status_codes::Conflict,
+							   Utility::text2json("application name is already in use"));
 				return;
 			}
 			// Use returnRuntimeInfo=true so the response strips encrypted secret_env.
@@ -2696,7 +2936,7 @@ bool RestHandler::buildDeliveryCallback(const std::shared_ptr<HttpRequest> &mess
 	{
 		auto lwsRef = message->lwsRef();
 		connKey = ConnectionKey::wss(lwsRef.sessionId);
-		deliveryCb = [lwsRef, forwardRoute = std::move(forwardRoute)](const EventEnvelope &envelope) -> bool
+		deliveryCb = [lwsRef = std::move(lwsRef), forwardRoute = std::move(forwardRoute)](const EventEnvelope &envelope) -> bool
 		{
 			try
 			{
@@ -2735,22 +2975,42 @@ bool RestHandler::buildDeliveryCallback(const std::shared_ptr<HttpRequest> &mess
 void RestHandler::apiAppSubscribe(const std::shared_ptr<HttpRequest> &message)
 {
 	REST_INFO_PRINT;
-	const auto userName = permissionCheck(message, PERMISSION_KEY_app_subscribe);
+	const auto userName = permissionCheck(message, "");
 	const auto path = curlpp::unescape(message->m_relative_uri);
 
 	std::string appName = "*";
+	std::string subscriptionNamespace;
 	auto config = Configuration::instance();
 	std::shared_ptr<Application> observed;
 	if (path != REST_PATH_APP_SUBSCRIBE_ALL)
 	{
+		const auto namespaceName = resolveNamespace(message);
+		requireSystemNamespaceReadAccess(userName, namespaceName);
 		appName = regexSearch(path, REST_PATH_APP_SUBSCRIBE);
-		observed = config->getApp(appName);
-		checkAppAccessPermission(message, observed, false);
+		observed = config->getAppInNamespace(appName, namespaceName);
+		checkAppAccessPermission(message, observed, "subscribe", userName);
+		subscriptionNamespace = observed->getNamespace();
 	}
 	else
 	{
-		// Wildcard subscribe requires view-all-app permission
-		permissionCheck(message, PERMISSION_KEY_view_all_app);
+		const auto header = Utility::stdStringTrim(message->m_headers.get(HTTP_HEADER_KEY_X_AppMesh_Namespace));
+		const auto query = message->m_query.count(HTTP_QUERY_KEY_namespace) != 0
+							   ? Utility::stdStringTrim(message->m_query.at(HTTP_QUERY_KEY_namespace))
+							   : std::string();
+		if (!header.empty() || !query.empty())
+		{
+			subscriptionNamespace = resolveNamespaceValue(header, query);
+			requireSystemNamespaceReadAccess(userName, subscriptionNamespace);
+		}
+		else if (principalHasPermission(userName, PERMISSION_KEY_view_all_app))
+		{
+			subscriptionNamespace.clear();
+		}
+		else
+		{
+			subscriptionNamespace = "default";
+		}
+		requireEngineDecision(userName, "subscribe", "apps", subscriptionNamespace, "", "", 11, false);
 	}
 
 	auto events = getHttpQueryString(*message, "events");
@@ -2782,7 +3042,8 @@ void RestHandler::apiAppSubscribe(const std::shared_ptr<HttpRequest> &message)
 			return;
 		}
 	}
-	auto subId = EventDispatcher::instance()->subscribe(appName, eventMask, userName, std::move(deliveryCb), connKey);
+	auto subId = EventDispatcher::instance()->subscribe(appName, eventMask, userName, std::move(deliveryCb), connKey,
+														subscriptionNamespace);
 	if (mutation.owns_lock())
 		mutation.unlock();
 
@@ -2802,7 +3063,7 @@ void RestHandler::apiAppSubscribe(const std::shared_ptr<HttpRequest> &message)
 void RestHandler::apiAppUnsubscribe(const std::shared_ptr<HttpRequest> &message)
 {
 	REST_INFO_PRINT;
-	const auto userName = permissionCheck(message, PERMISSION_KEY_app_subscribe);
+	const auto userName = permissionCheck(message, "");
 
 	auto subId = getHttpQueryString(*message, "subscription_id");
 	if (subId.empty())

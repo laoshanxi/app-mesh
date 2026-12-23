@@ -144,6 +144,9 @@ public:
 	/// Graph-wide depends_on validation of recovered apps; call once after all
 	/// loadApps calls. Cycles refuse partial recovery, dangling names only warn.
 	void validateRecoveredDependencies() const noexcept(false);
+	/// Removes applications whose custom namespace was deleted or recreated
+	/// (namespace uid mismatch). Called after a replicated tenancy apply.
+	void reconcileTenancyNamespaces();
 
 	int getScheduleInterval();
 	int getRestListenPort();
@@ -154,8 +157,12 @@ public:
 	std::string getRestListenAddress();
 	int getTcpApiPort();
 	int getWebSocketPort();
-	nlohmann::json serializeApplication(bool returnRuntimeInfo, const std::string &user, bool returnUnPersistApp) const;
+	nlohmann::json serializeApplication(bool returnRuntimeInfo, const std::string &user, bool returnUnPersistApp,
+										const std::string &namespaceName = "default") const;
 	std::shared_ptr<Application> getApp(const std::string &appName, bool throwOnNotFound = true) const noexcept(false);
+	/// Name lookup restricted to a namespace; an app in another namespace is treated as not found.
+	std::shared_ptr<Application> getAppInNamespace(const std::string &appName, const std::string &namespaceName,
+												   bool throwOnNotFound = true) const noexcept(false);
 	std::shared_ptr<Application> getApp(const void *app) const;
 	bool isAppExist(const std::string &appName);
 	std::string generateRunAppName(const std::string &provideAppName);
@@ -221,8 +228,9 @@ private:
 	friend class AuthorizationStore;
 	std::unique_lock<std::recursive_mutex> lockAppMutation() const;
 	bool isCurrentApp(const std::string &appName, const std::shared_ptr<Application> &expected) const;
-	/// True when depends_on edges reachable from `seedDeps` reach `targetName`.
-	bool dependencyCycleExists(const std::vector<std::string> &seedDeps, const std::string &targetName) const;
+	/// True when same-namespace depends_on edges reachable from `seedDeps` reach `targetName`.
+	bool dependencyCycleExists(const std::vector<std::string> &seedDeps, const std::string &targetName,
+							   const std::string &namespaceName) const;
 
 private:
 	mutable ACE_Map_Manager<std::string, std::shared_ptr<Application>, ACE_Recursive_Thread_Mutex> m_apps;

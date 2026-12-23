@@ -36,9 +36,15 @@ public:
 
 	virtual ~HttpRequest();
 
-	// Extracts and parses HTTP body as JSON
+	// Extracts and parses HTTP body as JSON; malformed input throws
+	// std::invalid_argument with a stable client-facing message. The root may
+	// be any JSON type (the role routes take an array).
 	// Always use this function to get HTTP body for consistent serialization
 	nlohmann::json extractJson() const;
+
+	// Same as extractJson(), but also rejects a non-object root with
+	// "request body must be a JSON object".
+	nlohmann::json extractJsonObject() const;
 
 	// Responds to this HTTP request with status only
 	bool reply(web::http::status_code status) const;

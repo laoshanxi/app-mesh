@@ -1,4 +1,4 @@
-name: "security-codeql"
+name: "security-codeql-legacy"
 
 on:
   workflow_dispatch:
@@ -8,7 +8,7 @@ on:
     # C++ is Coverity's lane, and ui/** stays out of scope for now. Packaged
     # prose (SDK READMEs) is not analysis input.
     paths: &codeql_paths
-      - .github/workflows/security-codeql.yml
+      - .github/workflows/security-codeql-legacy.yml
       - "**/go.mod"
       - "**/go.sum"
       - src/agent/**

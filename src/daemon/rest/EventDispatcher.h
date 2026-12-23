@@ -86,14 +86,20 @@ struct EventEnvelope
 };
 
 using DeliveryCallback = std::function<bool(const EventEnvelope &envelope)>;
+using DeliveryAuthorizer = std::function<bool(const std::string &principalId, const std::string &action,
+									 const std::string &namespaceName, const std::string &appName,
+									 const std::string &ownerPrincipalId, int legacyPermission, bool concreteResource)>;
 
 struct Subscription
 {
 	std::string subId;
 	std::string appName;
+	std::string namespaceName;
 	uint32_t eventMask;
 	std::string userName;
+	std::string authorizationAction = "subscribe";
 	DeliveryCallback deliveryCb;
+	DeliveryAuthorizer authorizer;
 	ConnectionKey connKey;
 };
 
@@ -104,12 +110,16 @@ public:
 	~EventDispatcher();
 
 	std::string subscribe(const std::string &appName, uint32_t eventMask,
-						  const std::string &userName, DeliveryCallback cb, ConnectionKey connKey);
+						  const std::string &userName, DeliveryCallback cb, ConnectionKey connKey,
+						  const std::string &namespaceName = "",
+						  const std::string &authorizationAction = "subscribe", DeliveryAuthorizer authorizer = {});
 
 	// Unsubscribe by ID; userName must match the subscription owner.
 	bool unsubscribe(const std::string &subId, const std::string &userName = "");
 
-	void dispatch(const std::string &appName, AppEventType type, const nlohmann::json &data);
+	void dispatch(const std::string &appName, AppEventType type, const nlohmann::json &data,
+				  const std::string &namespaceName = "", const std::string &removedOwnerPrincipalId = "",
+				  int removedLegacyPermission = 11, bool removedConcreteResource = false);
 
 	void removeByConnection(const ConnectionKey &connKey);
 	void removeByApp(const std::string &appName);

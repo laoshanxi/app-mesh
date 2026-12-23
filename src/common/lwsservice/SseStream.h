@@ -51,6 +51,8 @@ public:
 
 private:
 	bool sendFrameLocked(const std::string &frame);
+	bool flushOutLocked();
+	bool scheduleFlushLocked();
 	void closeLocked();
 
 	void *const m_wsi;
@@ -59,7 +61,9 @@ private:
 	const std::string m_id;
 	const long m_heartbeatMs;
 	mutable std::mutex m_mutex;
+	std::string m_outBuf; // frames waiting for the next flush window
 	bool m_closed{false};
 	std::function<void()> m_onClosed; // fired once by close(), outside m_mutex
 	std::atomic_long m_heartbeatTimerId{INVALID_TIMER_ID};
+	std::atomic_long m_flushTimerId{INVALID_TIMER_ID};
 };

@@ -113,16 +113,33 @@ void HttpRequest::notifyReply(int status) const
 
 nlohmann::json HttpRequest::extractJson() const
 {
+	const static char fname[] = "HttpRequest::extractJson() ";
 	// A malformed body is a client fault: rethrow as std::invalid_argument so
-	// RestBase::handleRest maps it to 400 instead of a parse_error -> 500.
+	// RestBase::handleRest maps it to 400. The parser's byte offsets are an
+	// implementation detail and stay in the server log.
 	try
 	{
 		return nlohmann::json::parse(*m_body);
 	}
 	catch (const nlohmann::json::parse_error &e)
 	{
-		throw std::invalid_argument(std::string("Invalid JSON request body: ") + e.what());
+		LOG_DBG << fname << "Invalid request body: " << e.what();
+		throw std::invalid_argument("request body is not valid JSON");
 	}
+}
+
+nlohmann::json HttpRequest::extractJsonObject() const
+{
+	const static char fname[] = "HttpRequest::extractJsonObject() ";
+	auto body = extractJson();
+	// Handlers read members; answer non-object roots consistently instead of
+	// leaking a type error from the member access.
+	if (!body.is_object())
+	{
+		LOG_DBG << fname << "Request body type <" << body.type_name() << "> is not an object";
+		throw std::invalid_argument("request body must be a JSON object");
+	}
+	return body;
 }
 
 bool HttpRequest::reply(web::http::status_code status) const

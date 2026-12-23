@@ -75,8 +75,8 @@ public:
 	void save() const;
 
 	/// Request-signing API keys. The secret is returned by issueApiKey exactly
-	/// once and is stored in the authorization file (0600) so an externally
-	/// copied policy stays verifiable on other nodes.
+	/// once and is stored in the authorization file (0600, like the bootstrap
+	/// shared token) so a replicated snapshot stays verifiable on followers.
 	nlohmann::json issueApiKey(const std::string &principalId);
 	nlohmann::json apiKeysJson(const std::string &principalId, bool all) const;
 	/// Owner or a manage-all caller (PERMISSION_KEY_principal_update) may revoke.
@@ -84,18 +84,60 @@ public:
 	bool deleteApiKey(const std::string &keyId, const std::string &requestingPrincipalId, bool manageAll);
 	bool apiKeySecret(const std::string &keyId, std::string &principalId, std::string &secret) const;
 
+	/// Serialize the policy for the cluster replication endpoint. The shape is
+	/// the on-disk one, but API key secrets are plaintext: a follower must verify
+	/// request HMACs, so it needs the usable secret and re-encrypts it under its
+	/// own master key when it persists the snapshot. The endpoint is
+	/// token-authenticated and cluster deployments serve it over TLS.
+	nlohmann::json replicationSnapshotJson() const;
+	/// Replace the whole policy from a replicated owner snapshot. API key secrets
+	/// arrive in the wire format (plaintext); only locally persisted policy (the
+	/// node's authorization file and its replica cache) must hold SecretProtector
+	/// ciphertext bound to this node's key. The snapshot is validated before
+	/// anything is committed: an invalid snapshot throws and leaves the current
+	/// policy untouched. Returns true when the policy changed.
+	bool applyReplicatedPolicy(const nlohmann::json &root);
+	void validateReplicatedPolicy(const nlohmann::json &root) const;
+
 	static const std::string &systemPrincipalId();
+	static bool migrateLegacyAdministratorPolicy(nlohmann::json &root);
 
 private:
 	friend struct AuthorizationStoreTestAccess;
-	/// A request-signing API key issued to one principal.
+	/// A parsed policy snapshot. parsePolicy() throws on invalid input without
+	/// touching member state, so callers can validate before committing.
 	struct ApiKey
 	{
 		std::string keyId;
 		std::string principalId;
 		std::string secret;
-		std::int64_t createdAt = 0;
+		std::int64_t createdAt;
+		ApiKey() : createdAt(0) {}
 	};
+	struct PolicyData
+	{
+		std::string provisioningMode;
+		std::string firstAdminRole;
+		std::string firstAdminSubject;
+		bool firstAdminEnrolled;
+		std::map<std::string, std::set<std::string>> roles;
+		std::map<std::string, std::shared_ptr<AuthorizationPrincipal>> principals;
+		std::map<std::string, ApiKey> apiKeys;
+		PolicyData() : firstAdminEnrolled(false) {}
+	};
+	/// Where the parsed document comes from, which decides how API key secrets
+	/// are encoded in it.
+	enum class ApiKeySecretEncoding
+	{
+		Protected, ///< At rest: SecretProtector ciphertext bound to this node's key.
+		Plaintext  ///< Replication wire snapshot: the usable secret.
+	};
+	static PolicyData parsePolicy(const nlohmann::json &root, ApiKeySecretEncoding encoding);
+	static nlohmann::json policyToJson(const PolicyData &data);
+	void commitPolicyLocked(const PolicyData &data);
+	/// Single-writer guard: a replica serves the owner's policy read-only.
+	void requireWritablePolicyLocked() const;
+
 	void load(const nlohmann::json &root);
 	void initializeFirstAdminEnrollment();
 	bool hasFirstAdminLocked() const;
@@ -121,4 +163,10 @@ private:
 	bool m_firstAdminEnrolled;
 	bool m_firstAdminEnrollmentEnabled;
 	bool m_builtinAuthentication;
+	/// Replica mode (APPMESH_AUTH_REPLICATION_FROM set): the store serves the
+	/// owner's replicated policy. It is cached under work/config/, the
+	/// node-local authorization.yaml stays untouched, and local policy edits are
+	/// rejected so the owner stays the single writer.
+	bool m_replicaMode;
+	std::string m_replicaCacheFile;
 };

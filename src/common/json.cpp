@@ -4,6 +4,24 @@
 #include "Utility.h"
 #include "json.h"
 
+// Optional string field: absent or null yields empty; a non-string field throws
+std::string JSON::optionalString(const nlohmann::json &obj, const char *field)
+{
+    if (!obj.contains(field) || obj.at(field).is_null())
+        return std::string();
+    if (!obj.at(field).is_string())
+        throw std::invalid_argument(std::string(field) + " must be a string");
+    return obj.at(field).get<std::string>();
+}
+
+// Reject members outside `allowed`, naming `context` in the error text
+void JSON::rejectUnknownFields(const nlohmann::json &obj, const std::set<std::string> &allowed, const char *context)
+{
+    for (const auto &entry : obj.items())
+        if (allowed.count(entry.key()) == 0)
+            throw std::invalid_argument(std::string("unknown ") + context + " field: " + entry.key());
+}
+
 // Dump JSON to UTF-8 string with fallback on invalid UTF-8
 std::string JSON::dump(const nlohmann::json &j, int indent, bool sanitizeUTF8)
 {

@@ -6,7 +6,7 @@ project(test_process)
 aux_source_directory(${CMAKE_SOURCE_DIR}/src/daemon SRC_DAEMON_MAIN)
 list(FILTER SRC_DAEMON_MAIN EXCLUDE REGEX "main\\.cpp$")
 
-add_executable(${PROJECT_NAME} main.cpp ${SRC_DAEMON_MAIN})
+add_executable(${PROJECT_NAME} main.cpp request_body.cpp ${SRC_DAEMON_MAIN})
 
 add_catch_test(${PROJECT_NAME})
 

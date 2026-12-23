@@ -44,7 +44,6 @@ protected:
 	std::string normalizedHttpRoute(const std::string &path,
 		const std::map<std::string, std::function<void(const std::shared_ptr<HttpRequest> &)>> *preferredFunctions = nullptr) const;
 
-	void checkAppAccessPermission(const std::shared_ptr<HttpRequest> &message, const std::shared_ptr<Application> &app, bool requestWrite);
 	// Client-facing error defaults to a neutral message; callers may pass a
 	// resource-specific one (regex internals never reach the reply).
 	std::string regexSearch(const std::string &value, const char *regex,
@@ -68,7 +67,8 @@ protected:
 	void apiAppOutputStream(const std::shared_ptr<HttpRequest> &message); // SSE stdout replay + live follow
 	void apiAppsView(const std::shared_ptr<HttpRequest> &message);
 
-	std::shared_ptr<Application> parseAndRegRunApp(const std::shared_ptr<HttpRequest> &message);
+	std::shared_ptr<Application> parseAndRegRunApp(const std::shared_ptr<HttpRequest> &message, int &runTimeout,
+												   const std::string &routePermission);
 	// Single POST /appmesh/apps/run endpoint: ?sync=1 selects the blocking variant.
 	void apiRun(const std::shared_ptr<HttpRequest> &message);
 	void apiRunAsync(const std::shared_ptr<HttpRequest> &message);
@@ -94,6 +94,12 @@ protected:
 	void apiFileDownload(const std::shared_ptr<HttpRequest> &message);
 	void apiFileUpload(const std::shared_ptr<HttpRequest> &message);
 	void apiFileDelete(const std::shared_ptr<HttpRequest> &message);
+	/// Issue a single-use signed upload ticket for the requested target path.
+	void apiFileUploadUrl(const std::shared_ptr<HttpRequest> &message);
+	/// Redeem the ticket in lieu of the bearer, then run the plain upload flow.
+	void apiFileRedeem(const std::shared_ptr<HttpRequest> &message);
+	/// Shared upload implementation of the bearer and ticket-redeem flows.
+	void processFileUpload(const std::shared_ptr<HttpRequest> &message);
 
 	void apiLabelsView(const std::shared_ptr<HttpRequest> &message);
 	void apiLabelAdd(const std::shared_ptr<HttpRequest> &message);
@@ -122,6 +128,40 @@ protected:
 
 	void apiAppSubscribe(const std::shared_ptr<HttpRequest> &message);
 	void apiAppUnsubscribe(const std::shared_ptr<HttpRequest> &message);
+
+	// 12. Multi-tenancy (implemented in RestHandlerTenancy.cpp): namespaces,
+	// namespace roles and bindings, groups, and the policy export/apply
+	// documents. Namespace app sub-resources rewrite the request to the legacy
+	// path and delegate to the app handlers with the namespace header pinned.
+	void bindTenancyRoutes();
+	void apiNamespacesView(const std::shared_ptr<HttpRequest> &message);
+	void apiNamespaceCreate(const std::shared_ptr<HttpRequest> &message);
+	void apiNamespaceView(const std::shared_ptr<HttpRequest> &message);
+	void apiNamespaceDelete(const std::shared_ptr<HttpRequest> &message);
+	void apiNamespaceAppsView(const std::shared_ptr<HttpRequest> &message);
+	void apiNamespaceAppView(const std::shared_ptr<HttpRequest> &message);
+	void apiNamespaceAppAdd(const std::shared_ptr<HttpRequest> &message);
+	void apiNamespaceAppDelete(const std::shared_ptr<HttpRequest> &message);
+	void apiNamespaceAppsAdd(const std::shared_ptr<HttpRequest> &message);
+	void apiNamespaceAppRun(const std::shared_ptr<HttpRequest> &message);
+	void apiNamespaceAppOutputView(const std::shared_ptr<HttpRequest> &message);
+	void apiNamespaceAppEnable(const std::shared_ptr<HttpRequest> &message);
+	void apiNamespaceAppDisable(const std::shared_ptr<HttpRequest> &message);
+	void apiNamespaceAppTask(const std::shared_ptr<HttpRequest> &message);
+	void apiNamespaceRolesView(const std::shared_ptr<HttpRequest> &message);
+	void apiNamespaceRoleView(const std::shared_ptr<HttpRequest> &message);
+	void apiNamespaceRolePut(const std::shared_ptr<HttpRequest> &message);
+	void apiNamespaceRoleDelete(const std::shared_ptr<HttpRequest> &message);
+	void apiNamespaceBindingsView(const std::shared_ptr<HttpRequest> &message);
+	void apiNamespaceBindingView(const std::shared_ptr<HttpRequest> &message);
+	void apiNamespaceBindingPut(const std::shared_ptr<HttpRequest> &message);
+	void apiNamespaceBindingDelete(const std::shared_ptr<HttpRequest> &message);
+	void apiGroupsView(const std::shared_ptr<HttpRequest> &message);
+	void apiGroupView(const std::shared_ptr<HttpRequest> &message);
+	void apiGroupPut(const std::shared_ptr<HttpRequest> &message);
+	void apiGroupDelete(const std::shared_ptr<HttpRequest> &message);
+	void apiPolicyExport(const std::shared_ptr<HttpRequest> &message);
+	void apiPolicyApply(const std::shared_ptr<HttpRequest> &message);
 
 	static bool buildDeliveryCallback(const std::shared_ptr<HttpRequest> &message, ConnectionKey &connKey, DeliveryCallback &deliveryCb);
 

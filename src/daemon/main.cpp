@@ -49,6 +49,7 @@
 #include "Configuration.h"
 #include "HealthCheckTask.h"
 #include "security/AuthorizationStore.h"
+#include "security/TenancyStore.h"
 #include "PersistManager.h"
 #include "ResourceCollection.h"
 #include "application/Application.h"
@@ -138,6 +139,18 @@ private:
 // Global daemon instance
 static std::unique_ptr<AppMeshDaemon> g_daemon;
 
+namespace
+{
+	void setProcessEnv(const char *name, const std::string &value)
+	{
+#if defined(_WIN32)
+		::_putenv_s(name, value.c_str());
+#else
+		::setenv(name, value.c_str(), 1);
+#endif
+	}
+}
+
 int main(int argc, char *argv[])
 {
 	const static char fname[] = "main() ";
@@ -186,6 +199,12 @@ int AppMeshDaemon::run(int argc, char *argv[])
 		initializeLogging();
 		logStartupEnvironment();
 		initializeConfiguration();
+		// Publish the resolved install/work roots so child processes and the
+		// ${APPMESH_HOME}/${APPMESH_WORK_DIR} token expansion agree with the
+		// daemon regardless of how it was launched.
+		Utility::setWorkDir(Configuration::instance()->getWorkDir());
+		setProcessEnv("APPMESH_HOME", Utility::getHomeDir());
+		setProcessEnv("APPMESH_WORK_DIR", Utility::getWorkDir());
 		LinuxCgroup::initializeApplicationCgroups();
 		initializeACE();
 		initializeSecurity();
@@ -299,6 +318,7 @@ void AppMeshDaemon::initializeSecurity()
 	const static char fname[] = "AppMeshDaemon::initializeSecurity() ";
 
 	Security::init();
+	TenancyStore::instance().initialize();
 
 	LOG_INF << fname << "Security initialized";
 }

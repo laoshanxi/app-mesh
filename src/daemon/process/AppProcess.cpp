@@ -810,6 +810,14 @@ pid_t AppProcess::startImpl(std::string cmd, std::string user, std::string workD
 
 	std::lock_guard<std::mutex> guard(m_processMutex);
 
+	// Resolve install-root tokens so command lines and health checks are
+	// prefix-independent; unknown ${...} sequences pass through to the shell.
+	cmd = Utility::expandPathTokens(cmd);
+	// Application already expanded its working_dir token; only direct callers
+	// (health checks, the agent app) pass an unexpanded path here.
+	if (m_owner.expired())
+		workDir = Utility::expandPathTokens(workDir);
+
 	if (validateCommand(cmd) != 0)
 		return ACE_INVALID_PID;
 
@@ -841,10 +849,14 @@ pid_t AppProcess::startImpl(std::string cmd, std::string user, std::string workD
 				setStartError(Utility::stringFormat("exec_user <%s> resolved to root (uid=0), which is not permitted", user.c_str()));
 				return ACE_INVALID_PID;
 			}
-			option.seteuid(uid);
-			option.setruid(uid);
-			option.setegid(gid);
-			option.setrgid(gid);
+			// Same user: keep the daemon identity and skip setgid/setuid.
+			if (uid != static_cast<unsigned int>(ACE_OS::getuid()))
+			{
+				option.seteuid(uid);
+				option.setruid(uid);
+				option.setegid(gid);
+				option.setrgid(gid);
+			}
 		}
 		else
 		{
@@ -1161,6 +1173,21 @@ int AppProcess::validateCommand(const std::string &cmd)
 
 void AppProcess::prepareEnvironment(std::map<std::string, std::string> &envMap)
 {
+	auto owner = m_owner.lock();
+	// getMergedEnvMap already expanded application env values; expand here only
+	// for direct callers (health checks, the agent app).
+	if (m_owner.expired())
+	{
+		for (auto &pair : envMap)
+		{
+			if (owner && owner->m_secEnvMap.count(pair.first) != 0)
+				continue;
+			pair.second = Utility::expandPathTokens(pair.second);
+		}
+	}
+
+	envMap.emplace("APPMESH_HOME", Utility::getHomeDir());
+	envMap.emplace("APPMESH_WORK_DIR", Utility::getWorkDir());
 
 	envMap[ENV_APPMESH_PROCESS_KEY] = m_key;
 	envMap[ENV_APPMESH_LAUNCH_TIME] = std::to_string(std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count());

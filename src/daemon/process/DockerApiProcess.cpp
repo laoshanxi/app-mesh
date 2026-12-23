@@ -916,7 +916,7 @@ void DockerApiProcess::startApiImagePull(std::map<std::string, std::string> envM
 	// The thread holds the only strong self reference until its request ends.
 	auto self = std::dynamic_pointer_cast<DockerApiProcess>(shared_from_this());
 	std::thread(
-		[self, envMap, pullTimeoutSeconds, stdoutFile]()
+		[self = std::move(self), envMap = std::move(envMap), pullTimeoutSeconds, stdoutFile]()
 		{
 			const static char pullName[] = "DockerApiProcess::imagePullThread ";
 

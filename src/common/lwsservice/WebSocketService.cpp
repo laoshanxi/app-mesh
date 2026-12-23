@@ -9,6 +9,10 @@
 #include <grp.h>
 #include <pwd.h>
 
+#include <arpa/inet.h>
+#include <netinet/in.h>
+#include <sys/socket.h>
+
 #include <libwebsockets.h>
 
 #include "../../daemon/Configuration.h"
@@ -19,6 +23,7 @@
 #include "../../daemon/rest/SseSink.h"
 #include "../../daemon/rest/Worker.h"
 #include "../../daemon/security/Security.h"
+#include "../../daemon/security/UploadTicket.h"
 #include "../Utility.h"
 #include "SseStream.h"
 #include "WebSocketService.h"
@@ -332,6 +337,8 @@ std::shared_ptr<WSSessionInfo> WebSocketService::getSessionInfo(struct lws *wsi)
     ssnInfo->ext_x_file_user = grabCustom("X-File-User");
     ssnInfo->ext_x_file_group = grabCustom("X-File-Group");
     ssnInfo->ext_x_file_overwrite = grabCustom("X-File-Overwrite");
+    // Single-use upload ticket of the signed-upload flow (redeem in lieu of the bearer).
+    ssnInfo->ext_x_file_upload_ticket = grabCustom(UPLOAD_TICKET_HTTP_HEADER);
     // Forwarding target of the shared worker pipeline; a /ws transfer with a
     // target host belongs to that node, not this one.
     ssnInfo->ext_target_host = grabCustom("X-Target-Host");
@@ -345,6 +352,19 @@ std::string WebSocketService::httpConnectionId(struct lws *wsi) const
     lws_get_peer_simple(wsi, peer, sizeof(peer));
     std::ostringstream id;
     id << m_addr.get_host_addr() << ":" << m_addr.get_port_number() << "->" << peer;
+    // The peer IP alone is shared by every connection from that host; pin the
+    // ephemeral port so a closed connection aborts only its own held sync runs
+    // and output views, never a concurrent neighbour's.
+    struct sockaddr_storage addr = {};
+    socklen_t addrLen = sizeof(addr);
+    const lws_sockfd_type fd = lws_get_socket_fd(wsi);
+    if (fd >= 0 && getpeername(fd, reinterpret_cast<struct sockaddr *>(&addr), &addrLen) == 0)
+    {
+        if (addr.ss_family == AF_INET)
+            id << ":" << ntohs(reinterpret_cast<struct sockaddr_in *>(&addr)->sin_port);
+        else if (addr.ss_family == AF_INET6)
+            id << "]:" << ntohs(reinterpret_cast<struct sockaddr_in6 *>(&addr)->sin6_port);
+    }
     return id.str();
 }
 
@@ -965,8 +985,10 @@ int WebSocketService::handleHttpCallback(struct lws *wsi, enum lws_callback_reas
             return 0;
         }
 
-        // 2. File upload setup
-        if (ssnInfo->method == "POST" && ssnInfo->path == "/appmesh/files/ws" && !ssnInfo->ext_x_file_path.empty())
+        // 2. File upload setup (the ticket redeem route shares the streaming
+        // surface; the ticket authenticates in lieu of the bearer below)
+        const bool ticketRedeem = ssnInfo->path == "/appmesh/files/redeem";
+        if (ssnInfo->method == "POST" && (ssnInfo->path == "/appmesh/files/ws" || ticketRedeem) && !ssnInfo->ext_x_file_path.empty())
         {
             // A forwarded transfer belongs to the target node: hand it to the
             // shared worker pipeline under the canonical path; the body arrives
@@ -975,7 +997,7 @@ int WebSocketService::handleHttpCallback(struct lws *wsi, enum lws_callback_reas
             if (!ssnInfo->ext_target_host.empty() && pss)
             {
                 pss->http_request = buildHttpRequest(wsi);
-                pss->http_request->request_uri = REST_PATH_FILES;
+                pss->http_request->request_uri = ticketRedeem ? "/appmesh/files/redeem" : REST_PATH_FILES;
                 if (!pss->http_request->contain_body())
                 {
                     auto serialized = pss->http_request->serialize();
@@ -991,18 +1013,35 @@ int WebSocketService::handleHttpCallback(struct lws *wsi, enum lws_callback_reas
                 pss->http_pending = true;
                 return 0;
             }
-            try
+            if (ticketRedeem)
             {
-                const auto principal = Security::authenticateBearerAuthorization(ssnInfo->authorization);
-                Security::requirePermission(principal.id(), PERMISSION_KEY_file_upload);
+                // Verifies signature, lifetime, the (path, overwrite) binding and
+                // consumes the jti atomically; a rejection is an authentication failure.
+                try
+                {
+                    UploadTicket::instance().redeem(ssnInfo->ext_x_file_upload_ticket, ssnInfo->ext_x_file_path,
+                                                    ssnInfo->ext_x_file_overwrite == "true");
+                }
+                catch (const std::domain_error &e)
+                {
+                    return returnHttpJsonError(wsi, HTTP_STATUS_UNAUTHORIZED, e.what());
+                }
             }
-            catch (const AuthorizationException &)
+            else
             {
-                return returnHttpJsonError(wsi, HTTP_STATUS_FORBIDDEN, "Permission denied");
-            }
-            catch (...)
-            {
-                return returnHttpJsonError(wsi, HTTP_STATUS_UNAUTHORIZED, "Authentication failed");
+                try
+                {
+                    const auto principal = Security::authenticateBearerAuthorization(ssnInfo->authorization);
+                    Security::requirePermission(principal.id(), PERMISSION_KEY_file_upload);
+                }
+                catch (const AuthorizationException &)
+                {
+                    return returnHttpJsonError(wsi, HTTP_STATUS_FORBIDDEN, "Permission denied");
+                }
+                catch (...)
+                {
+                    return returnHttpJsonError(wsi, HTTP_STATUS_UNAUTHORIZED, "Authentication failed");
+                }
             }
             const auto &allowedBaseDir = Configuration::instance()->getFileAllowedBaseDir();
             // Same prologue as the REST faces, all before any byte lands: length,

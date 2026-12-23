@@ -7,7 +7,7 @@ on:
     paths:
       # The deb packages the C++ core, the Go agent/helpers, and the bundled apps;
       # SDKs are not part of it. script/docker/ is consumed by no CI step.
-      - .github/workflows/release-linux.yml
+      - .github/workflows/release-linux-legacy.yml
       - CMakeLists.txt
       - cmake/**
       - "**/go.mod"

@@ -1,7 +1,9 @@
 // src/common/Utility.h
 #pragma once
 
+#include <algorithm>
 #include <chrono>
+#include <cstdint>
 #include <cstring>
 #include <iostream>
 #include <map>
@@ -138,6 +140,7 @@ constexpr size_t TCP_CHUNK_BLOCK_SIZE = 16 * 1024 - 256; // Chunk block size 16K
 constexpr size_t TCP_MAX_BLOCK_SIZE = 2UL * 1024 * 1024 * 1024; // Maximum allowed block size: 2 GB (file transfer)
 constexpr size_t TCP_MAX_RECV_MSG_SIZE = 200 * 1024 * 1024;    // Maximum single non-file TCP message: 200 MB (DoS protection)
 constexpr size_t MAX_HTTP_BODY_SIZE = 128 * 1024 * 1024;       // Maximum HTTP body size: 128 MB
+constexpr size_t MAX_APP_DEFINITION_SIZE = 4 * 1024 * 1024;    // Largest application definition JSON (registration surface)
 constexpr size_t MAX_UPLOAD_SIZE =
 	2ULL * 1024 * 1024 * 1024; // Largest file transfer (HTTPS streaming and TCP socket upload)
 constexpr auto TCP_SSL_VERSION_LIST = "tlsv1.2,tlsv1.3";
@@ -147,6 +150,43 @@ constexpr auto TCP_SSL_VERSION_LIST = "tlsv1.2,tlsv1.3";
 #define APPMESH_LOCAL_HOST_URL "https://127.0.0.1:6060"
 
 const nlohmann::json EMPTY_STR_JSON(nullptr);
+
+/// Namespace name as a DNS label: lowercase alphanumeric or '-', at most 63 characters.
+inline bool isValidNamespaceName(const std::string &name)
+{
+	if (name.empty() || name.size() > 63)
+		return false;
+	const auto lowerAlnum = [](unsigned char c) { return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'z'); };
+	if (!lowerAlnum(static_cast<unsigned char>(name.front())) || !lowerAlnum(static_cast<unsigned char>(name.back())))
+		return false;
+	for (const unsigned char c : name)
+		if (!lowerAlnum(c) && c != '-')
+			return false;
+	return true;
+}
+
+/// ASCII-only alphanumeric check. Matches std::isalnum under the global "C"
+/// locale, which this process never changes (no setlocale/std::locale::global).
+inline bool isAsciiAlnum(unsigned char c)
+{
+	return (c >= '0' && c <= '9') || (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z');
+}
+
+/// Role/group identifier: 1-128 characters of ASCII alphanumerics, '-' or '_'.
+inline bool isValidRoleName(const std::string &name)
+{
+	return !name.empty() && name.size() <= 128 &&
+		   std::all_of(name.begin(), name.end(), [](unsigned char c) { return isAsciiAlnum(c) || c == '-' || c == '_'; });
+}
+
+/// Binding identifier: the isValidRoleName charset plus '.', starting with an alphanumeric.
+inline bool isValidBindingId(const std::string &id)
+{
+	if (id.empty() || id.size() > 128 || !isAsciiAlnum(static_cast<unsigned char>(id.front())))
+		return false;
+	return std::all_of(id.begin(), id.end(),
+					   [](unsigned char c) { return isAsciiAlnum(c) || c == '-' || c == '_' || c == '.'; });
+}
 
 /// <summary>
 /// All common functions
@@ -158,6 +198,13 @@ public:
 	static const std::string getExecutablePath();
 	static const std::string &getBinDir();
 	static const std::string &getHomeDir();
+	// Writable work tree root: <home>/work unless setWorkDir() applied the
+	// configured BaseConfig.WorkingDirectory override.
+	static const std::string &getWorkDir();
+	static void setWorkDir(const std::string &workDir);
+	// Expands the ${APPMESH_HOME} and ${APPMESH_WORK_DIR} tokens; unknown
+	// ${...} sequences pass through unchanged for the shell to resolve.
+	static std::string expandPathTokens(const std::string &input);
 	static const std::string getWorkConfigFilePath(const std::string &configFile);
 	static const std::string getConfigFilePath(const std::string &configFile, bool write = false);
 	static bool isDirExist(const std::string &path);
@@ -200,6 +247,11 @@ public:
 	static bool createRecursiveDirectory(const std::string &path, fs::perms perms = fs::perms::owner_all | fs::perms::group_all | fs::perms::others_read | fs::perms::others_exe);
 	static bool removeDir(const std::string &path);
 	static void removeFile(const std::string &path);
+	// Atomically replace `path` with `content`: write a temporary sibling file
+	// with `mode`, rename it over `path`, and remove the temporary on failure.
+	// Throws std::runtime_error naming `what` (e.g. "tenancy configuration").
+	static void writeFileAtomic(const std::string &path, const std::string &content, uint16_t mode,
+								const std::string &what);
 	static bool runningInContainer();
 
 	// String functions
@@ -218,6 +270,8 @@ public:
 	static std::string shortID();
 	static std::string uuid();
 	static std::string stringFormat(const char *fmt_str, ...);
+	// Lowercase hex SHA-256 of `text` (OpenSSL EVP).
+	static std::string sha256Hex(const std::string &text);
 	static std::string strToupper(std::string s);
 	static std::string strTolower(std::string s);
 	static bool containsSpecialCharacters(const std::string &str);
@@ -366,6 +420,7 @@ public:
 #define JSON_KEY_Labels "Labels"
 #define JSON_KEY_VERSION "Version"
 #define JSON_KEY_APP_name "name"
+#define JSON_KEY_APP_namespace "namespace"
 #define JSON_KEY_APP_owner "owner"
 #define JSON_KEY_APP_owner_principal_id "owner_principal_id"
 #define JSON_KEY_APP_owner_display_name "owner_display_name"
@@ -488,6 +543,9 @@ public:
 // to resolve): links an SSE task-stream request to its live sink across the
 // msgpack worker boundary.
 #define HTTP_HEADER_KEY_X_AppMesh_Sse_Stream "X-AppMesh-Sse-Stream"
+// Namespace for legacy /appmesh/apps* routes; also accepted as the namespace query parameter.
+#define HTTP_HEADER_KEY_X_AppMesh_Namespace "X-AppMesh-Namespace"
+#define HTTP_QUERY_KEY_namespace "namespace"
 // stdin injection: "true" closes the pipe write end (the process reads EOF).
 #define HTTP_HEADER_KEY_X_Input_Close "X-Input-Close"
 
@@ -520,7 +578,6 @@ public:
 #define PERMISSION_KEY_app_manage_all "app-manage-all"
 #define PERMISSION_KEY_run_app_async "app-run-async"
 #define PERMISSION_KEY_run_app_sync "app-run-sync"
-#define PERMISSION_KEY_run_app_async_output "app-run-async-output"
 #define PERMISSION_KEY_run_task "app-run-task"
 #define PERMISSION_KEY_file_download "file-download"
 #define PERMISSION_KEY_file_upload "file-upload"
@@ -539,6 +596,10 @@ public:
 #define PERMISSION_KEY_role_view "role-view"
 #define PERMISSION_KEY_permission_list "permission-list"
 #define PERMISSION_KEY_app_subscribe "app-subscribe"
+#define PERMISSION_KEY_workflow_admin "workflow-admin"
+#define PERMISSION_KEY_namespace_set "namespace-set"
+#define PERMISSION_KEY_policy_view "policy-view"
+#define PERMISSION_KEY_policy_set "policy-set"
 // Internal Workflow-controller operation; not a role permission.
 #define PERMISSION_KEY_workflow_secret "workflow-secret"
 
@@ -613,6 +674,13 @@ class NotFoundException : public std::logic_error
 public:
 	explicit NotFoundException(const char *) noexcept;
 	explicit NotFoundException(const std::string &) noexcept;
+};
+
+class ConflictException : public std::runtime_error
+{
+public:
+	explicit ConflictException(const char *msg) noexcept : std::runtime_error(msg) {}
+	explicit ConflictException(const std::string &msg) noexcept : std::runtime_error(msg) {}
 };
 
 // cross-platform and safe last error

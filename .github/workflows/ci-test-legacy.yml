@@ -1,4 +1,4 @@
-name: "ci-test"
+name: "ci-test-legacy"
 
 on:
   schedule:
@@ -8,14 +8,14 @@ on:
     branches:
       - legacy
     paths:
-      - .github/workflows/ci-test.yml
+      - .github/workflows/ci-test-legacy.yml
       - "script/**"
       - "src/sdk/**"
       - "src/cli/**"
       # SDK READMEs are package content for the release workflows, not test input.
       - "!**/*.md"
   workflow_run:
-    workflows: ["release-linux"]
+    workflows: ["release-linux-legacy"]
     types: [completed]
     branches: [legacy]
 

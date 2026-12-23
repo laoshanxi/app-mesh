@@ -9,6 +9,7 @@
 #include "../../common/JwtHelper.h"
 #include "../../common/Utility.h"
 
+class Application;
 class HttpRequest;
 
 /// REST base class: routing, Dex bearer extraction, and permission checking.
@@ -37,6 +38,10 @@ protected:
     std::string permissionCheck(const std::shared_ptr<HttpRequest> &message, const std::string &permission);
     /// Extract and normalize the Dex bearer token from the Authorization header.
     std::string getBearerToken(const std::shared_ptr<HttpRequest> &message);
+    /// Resource-level application authorization through the AuthorizationEngine
+    /// (namespace, owner, bindings, and legacy share bits in one decision).
+    void checkAppAccessPermission(const std::shared_ptr<HttpRequest> &message, const std::shared_ptr<Application> &app,
+                                  const std::string &action, const std::string &authenticatedPrincipal = "");
 
 protected:
     // API functions

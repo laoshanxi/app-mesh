@@ -6,7 +6,7 @@ on:
     branches: [legacy]
     # cov-build compiles the daemon target (C/C++ only) — see the build step below.
     paths:
-      - .github/workflows/security-coverity.yml
+      - .github/workflows/security-coverity-legacy.yml
       - CMakeLists.txt
       - cmake/**
       - src/cli/**

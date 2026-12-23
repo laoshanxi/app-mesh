@@ -39,7 +39,7 @@ private:
 	struct Entry
 	{
 		std::chrono::steady_clock::time_point recordedAt;
-		std::uint64_t sequence;
+		std::uint64_t sequence = 0;
 	};
 
 	void sweepLocked(std::chrono::steady_clock::time_point now, std::chrono::seconds window);

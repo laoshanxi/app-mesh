@@ -81,7 +81,10 @@ Authorization:
       - label-delete
       - label-set
       - label-view
+      - namespace-set
       - permission-list
+      - policy-set
+      - policy-view
       - principal-delete
       - principal-list
       - principal-set

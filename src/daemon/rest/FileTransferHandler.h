@@ -207,7 +207,7 @@ struct FileUploadInfo
 		if (fd >= 0)
 		{
 			if (!resolvedTemp.empty())
-				m_tempPath = resolvedTemp; // cleanup and rename target the verified location
+				m_tempPath = std::move(resolvedTemp); // cleanup and rename target the verified location
 			m_file.attach(fd);
 		}
 	}

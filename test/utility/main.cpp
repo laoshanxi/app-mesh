@@ -446,6 +446,18 @@ TEST_CASE("fileBytesToUtf8", "[Utility]")
 		REQUIRE(Utility::utf8IncompleteTailBytes("abc\x96") == 0);		  // continuation byte without a lead
 		REQUIRE(Utility::utf8IncompleteTailBytes(std::string("\x80\x80", 2)) == 0);
 	}
+
+	SECTION("expandPathTokens replaces home/work tokens in a single pass and keeps unknown tokens")
+	{
+		const std::string home = Utility::getHomeDir();
+		const std::string work = Utility::getWorkDir();
+		REQUIRE(Utility::expandPathTokens("") == "");
+		REQUIRE(Utility::expandPathTokens("plain value") == "plain value");
+		REQUIRE(Utility::expandPathTokens("${APPMESH_HOME}/bin/agent --work ${APPMESH_WORK_DIR}/share ${OTHER}") ==
+				home + "/bin/agent --work " + work + "/share ${OTHER}");
+		REQUIRE(Utility::expandPathTokens("${APPMESH_HOME}:${APPMESH_HOME}:${APPMESH_WORK_DIR}") ==
+				home + ":" + home + ":" + work);
+	}
 }
 
 TEST_CASE("EventTypes - parseEventMask", "[EventTypes]")

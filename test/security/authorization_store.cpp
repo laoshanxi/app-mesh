@@ -2,9 +2,8 @@
 // Request-signing API key lifecycle invariants: the key's validity is bound
 // to its owner's principal status, the system principal never gets one, the
 // secret is encrypted at rest, and a plaintext leftover on disk is never
-// adopted. Policies install through the AuthorizationStoreTestAccess seam:
-// load() stays private, and the replication line's applyReplicatedPolicy has
-// no legacy counterpart.
+// adopted. Policies install through the AuthorizationStoreTestAccess seam
+// (load() stays private) or through the replication-line applyReplicatedPolicy.
 #include "../../src/common/Utility.h"
 #include "../../src/common/json.h"
 #include "../../src/daemon/Configuration.h"
@@ -222,4 +221,82 @@ TEST_CASE("the stored API key secret is encrypted at rest", "[security][authoriz
 	AuthorizationStore plaintextStore;
 	AuthorizationStoreTestAccess::install(plaintextStore, plaintextPolicy);
 	REQUIRE_FALSE(plaintextStore.apiKeySecret(keyId, owner, secret));
+}
+
+// The permission catalog is a fixed definition, not whatever roles happen to
+// exist; otherwise a catalog entry no role grants would vanish from the list
+// endpoint and could not be granted again through the role editor.
+TEST_CASE("the permission catalog is independent of role grants", "[security][authorization]")
+{
+	ConfigGuard guard;
+	AuthorizationStore store;
+	const auto adminId = Principal::stableId(ISSUER, "subject-packaged-admin");
+
+	nlohmann::json empty = policyRoot(adminId);
+	empty["Authorization"]["principals"][adminId]["subject"] = "subject-packaged-admin";
+	empty["Authorization"]["principals"][adminId]["roles"] = nlohmann::json::array();
+	store.applyReplicatedPolicy(empty);
+	REQUIRE(store.allPermissions().size() == 32);
+
+	// The packaged policy uses only known identifiers and the admin role grants
+	// the complete catalog; Authentication.md states the same 32-permission count.
+	nlohmann::json policy = Utility::yamlToJson(
+		YAML::LoadFile(std::string(APPMESH_SOURCE_ROOT) + "src/daemon/security/authorization.yaml"));
+	nlohmann::json admin;
+	admin["kind"] = "user";
+	admin["issuer"] = ISSUER;
+	admin["subject"] = "subject-packaged-admin";
+	admin["roles"] = nlohmann::json::array();
+	admin["roles"].push_back("appmesh-admin");
+	policy["Authorization"]["principals"][adminId] = admin;
+	store.applyReplicatedPolicy(policy);
+	const auto catalog = store.allPermissions();
+	REQUIRE(catalog.size() == 32);
+	REQUIRE(catalog.count("app-run-async-output") == 0);
+	REQUIRE(catalog.count("workflow-secret") == 0);
+	REQUIRE(store.permissions(adminId) == catalog);
+
+	store.applyReplicatedPolicy(policyRoot(Principal::stableId(ISSUER, SUBJECT)));
+}
+
+// An unknown permission identifier grants nothing and must fail at every entry
+// point, including policy load and replication, so typos cannot spread.
+TEST_CASE("unknown permission identifiers are rejected", "[security][authorization]")
+{
+	ConfigGuard guard;
+	AuthorizationStore store;
+	const auto principalId = Principal::stableId(ISSUER, SUBJECT);
+
+	nlohmann::json root = policyRoot(principalId);
+	root["Authorization"]["roles"]["appmesh-admin"].push_back("app-typo");
+	REQUIRE_THROWS_AS(store.applyReplicatedPolicy(root), std::invalid_argument);
+
+	nlohmann::json permissions = nlohmann::json::array();
+	permissions.push_back("app-typo");
+	REQUIRE_THROWS_AS(store.updateRole("custom-role", permissions), std::invalid_argument);
+}
+
+TEST_CASE("legacy built-in administrator upgrade is explicit and does not expand custom roles", "[security][authorization]")
+{
+	nlohmann::json root = policyRoot(Principal::stableId(ISSUER, SUBJECT));
+	for (const char *permission : {PERMISSION_KEY_app_manage_all, PERMISSION_KEY_role_update, PERMISSION_KEY_principal_update})
+		root["Authorization"]["roles"]["appmesh-admin"].push_back(permission);
+	REQUIRE(AuthorizationStore::migrateLegacyAdministratorPolicy(root));
+	const auto &upgraded = root["Authorization"]["roles"]["appmesh-admin"];
+	std::set<std::string> permissions;
+	for (const auto &permission : upgraded)
+		permissions.insert(permission.get<std::string>());
+	REQUIRE(permissions.count(PERMISSION_KEY_namespace_set) == 1);
+	REQUIRE(permissions.count(PERMISSION_KEY_policy_view) == 1);
+	REQUIRE(permissions.count(PERMISSION_KEY_policy_set) == 1);
+	REQUIRE_FALSE(AuthorizationStore::migrateLegacyAdministratorPolicy(root));
+
+	nlohmann::json custom = root;
+	custom["Authorization"]["first_admin_role"] = "custom-admin";
+	custom["Authorization"]["roles"]["custom-admin"] = custom["Authorization"]["roles"]["appmesh-admin"];
+	custom["Authorization"]["roles"].erase("appmesh-admin");
+	REQUIRE_FALSE(AuthorizationStore::migrateLegacyAdministratorPolicy(custom));
+	nlohmann::json reduced = policyRoot(Principal::stableId(ISSUER, SUBJECT));
+	reduced["Authorization"]["roles"]["appmesh-admin"].push_back(PERMISSION_KEY_app_manage_all);
+	REQUIRE_FALSE(AuthorizationStore::migrateLegacyAdministratorPolicy(reduced));
 }

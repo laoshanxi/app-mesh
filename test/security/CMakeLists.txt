@@ -10,9 +10,15 @@ aux_source_directory(${CMAKE_SOURCE_DIR}/src/daemon SRC_DAEMON_MAIN)
 list(FILTER SRC_DAEMON_MAIN EXCLUDE REGEX "main\\.cpp$")
 
 add_executable(${PROJECT_NAME} main.cpp configuration.cpp request_hardening.cpp authorization_store.cpp
+							   tenancy_acl.cpp replication_snapshot.cpp
 							   ${SRC_DAEMON_MAIN})
 
 add_catch_test(${PROJECT_NAME})
+
+# Locate packaged policy files (authorization.yaml) from the source tree in tests.
+target_compile_definitions(${PROJECT_NAME} PRIVATE
+  APPMESH_SOURCE_ROOT="${CMAKE_CURRENT_SOURCE_DIR}/../../"
+)
 
 # Configuration pulls in rest/application/process symbols; GNU ld resolves
 # static archives in a single left-to-right pass and the daemon libraries

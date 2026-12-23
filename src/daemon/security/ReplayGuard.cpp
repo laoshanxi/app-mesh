@@ -26,7 +26,10 @@ ReplayGuard::Verdict ReplayGuard::check(const std::string &namespaceKey, const s
 		return Verdict::Duplicate;
 	if (m_seen.size() >= MAX_ENTRIES)
 		sweepLocked(now, window);
-	m_seen[key] = Entry{now, ++m_insertCounter};
+	Entry entry;
+	entry.recordedAt = now;
+	entry.sequence = ++m_insertCounter;
+	m_seen[key] = entry;
 	return Verdict::First;
 }
 

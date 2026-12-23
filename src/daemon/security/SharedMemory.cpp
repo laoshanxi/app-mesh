@@ -10,6 +10,7 @@
 
 #include "../../common/Utility.h"
 #include "../../common/os/chown.h"
+#include "../../common/os/user.h"
 #include "SharedMemory.h"
 
 SharedMemory::SharedMemory()
@@ -174,6 +175,19 @@ bool SharedMemory::changeOwner(const std::string &user)
     {
         LOG_WAR << fname << "Shared memory is not created yet";
         return false;
+    }
+    unsigned int uid = 0;
+    unsigned int gid = 0;
+    if (!os::getUidByName(user, uid, gid))
+    {
+        LOG_WAR << fname << "Failed to resolve user <" << user << "> for shared memory ownership";
+        return false;
+    }
+    // Same user: the child inherits the owner-only segment.
+    if (uid == static_cast<unsigned int>(ACE_OS::getuid()))
+    {
+        LOG_DBG << fname << "Shared memory owner matches target user <" << user << ">";
+        return true;
     }
     if (!os::chown(m_shmPath, user))
     {

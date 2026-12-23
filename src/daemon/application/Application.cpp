@@ -138,7 +138,7 @@ struct Application::Runtime
 };
 
 Application::Application()
-	: m_kind(Kind::Managed), m_startupPhase(DEFAULT_STARTUP_PHASE), m_ownerPermission(0), m_metadata(EMPTY_STR_JSON),
+	: m_kind(Kind::Managed), m_namespace("default"), m_startupPhase(DEFAULT_STARTUP_PHASE), m_ownerPermission(0), m_metadata(EMPTY_STR_JSON),
 	  m_shellApp(false), m_sessionLogin(false), m_stdoutCacheNum(0),
 	  m_startTime(AppTimer::TIME_UNSET), m_endTime(std::chrono::system_clock::time_point::max()),
 	  m_startInterval(0), m_bufferTime(0), m_scheduleKind(ScheduleKind::Continuous),
@@ -178,7 +178,8 @@ void Application::health(bool newHealth)
 	bool oldHealth = m_health.exchange(newHealth);
 	if (oldHealth != newHealth)
 	{
-		EventDispatcher::instance()->dispatch(m_name, AppEventType::HEALTH_CHANGE, {{"health", newHealth ? 0 : 1}, {"previous_health", oldHealth ? 0 : 1}});
+		EventDispatcher::instance()->dispatch(m_name, AppEventType::HEALTH_CHANGE, {{"health", newHealth ? 0 : 1}, {"previous_health", oldHealth ? 0 : 1}},
+										  m_namespace, m_ownerPrincipalId, getOwnerPermission(), true);
 	}
 }
 
@@ -215,6 +216,12 @@ const std::string &Application::healthCheckCmd() const
 {
 	return m_healthCheckCmd;
 }
+
+const std::string &Application::getNamespace() const { return m_namespace; }
+
+const std::string &Application::getNamespaceUid() const { return m_namespaceUid; }
+
+void Application::setNamespaceUid(const std::string &uid) { m_namespaceUid = uid; }
 
 const std::string &Application::getOwnerPrincipalId() const
 {
@@ -274,11 +281,37 @@ void Application::FromJson(const std::shared_ptr<Application> &app, const nlohma
 {
 	const static char fname[] = "Application::FromJson() ";
 	app->m_name = normalizeAppName(GET_JSON_STR_VALUE(jsonObj, JSON_KEY_APP_name));
+	const bool systemProtected = GET_JSON_BOOL_VALUE(jsonObj, JSON_KEY_APP_system) ||
+								 app->m_name == SEPARATE_AGENT_APP_NAME;
+	std::string requestedNamespace = "default";
+	if (HAS_JSON_FIELD(jsonObj, JSON_KEY_APP_namespace))
+	{
+		const auto &namespaceValue = jsonObj.at(JSON_KEY_APP_namespace);
+		if (!namespaceValue.is_string())
+			throw std::invalid_argument("application namespace must be a string");
+		requestedNamespace = Utility::stdStringTrim(namespaceValue.get<std::string>());
+	}
+	if (systemProtected)
+	{
+		if (requestedNamespace.empty() || requestedNamespace == "default" || requestedNamespace == "system")
+			app->m_namespace = "system";
+		else
+			throw std::invalid_argument("system application must use namespace system");
+	}
+	else
+	{
+		if (!isValidNamespaceName(requestedNamespace))
+			throw std::invalid_argument("invalid application namespace: " + requestedNamespace);
+		if (requestedNamespace == "system")
+			throw std::invalid_argument("namespace system is reserved for system applications");
+		app->m_namespace = std::move(requestedNamespace);
+	}
 
 	if (HAS_JSON_FIELD(jsonObj, JSON_KEY_APP_owner))
 		throw std::invalid_argument(
 			"legacy application owner cannot be mapped safely to an immutable OIDC Principal; "
 			"provision the corresponding principal and replace owner with owner_principal_id");
+	app->m_namespaceUid = GET_JSON_STR_VALUE(jsonObj, "namespace_uid");
 	app->m_ownerPrincipalId = Utility::stdStringTrim(GET_JSON_STR_VALUE(jsonObj, JSON_KEY_APP_owner_principal_id));
 	// Engine-injected marker for on-demand run instances.
 	app->m_runBaseApp = GET_JSON_STR_VALUE(jsonObj, JSON_KEY_APP_run_base);
@@ -304,8 +337,9 @@ void Application::FromJson(const std::shared_ptr<Application> &app, const nlohma
 	}
 	// Share bits <other><group>: absent defaults to owner-only (11); 0 (everyone
 	// full access) must be requested explicitly, else the tens digit is 1-3.
+	app->m_ownerPermissionExplicit = HAS_JSON_FIELD(jsonObj, JSON_KEY_APP_permission);
 	app->m_ownerPermission =
-		HAS_JSON_FIELD(jsonObj, JSON_KEY_APP_permission) ? GET_JSON_INT_VALUE(jsonObj, JSON_KEY_APP_permission) : 11;
+		app->m_ownerPermissionExplicit ? GET_JSON_INT_VALUE(jsonObj, JSON_KEY_APP_permission) : 11;
 	if (app->m_ownerPermission < 0 || app->m_ownerPermission > 39 ||
 		(app->m_ownerPermission != 0 && app->m_ownerPermission / 10 < 1))
 	{
@@ -374,7 +408,8 @@ void Application::FromJson(const std::shared_ptr<Application> &app, const nlohma
 	if (!HAS_JSON_FIELD(jsonObj, JSON_KEY_APP_from_recover) && !app->m_workdir.empty() && GET_JSON_STR_VALUE(jsonObj, JSON_KEY_APP_docker_image).empty())
 	{
 		boost::system::error_code directoryError;
-		const auto isDirectory = fs::is_directory(app->m_workdir, directoryError);
+		const auto resolvedWorkDir = Utility::expandPathTokens(app->m_workdir);
+		const auto isDirectory = fs::is_directory(resolvedWorkDir, directoryError);
 		// A path the daemon cannot inspect may belong to another execution user.
 		const auto knownMissing = !directoryError ||
 								  directoryError == boost::system::errc::no_such_file_or_directory ||
@@ -866,8 +901,15 @@ bool Application::unmetDependencies(std::vector<std::string> &unmet) const
 		return true;
 	for (const auto &depName : m_dependsOn)
 	{
-		// getApp takes only the app map lock; safe under the config mutation lock.
-		const auto dep = Configuration::instance()->getApp(depName, false);
+		// Resolve within the tenant, with the same default-to-system exception used
+		// by registration and recovery validation.
+		auto dep = Configuration::instance()->getAppInNamespace(depName, m_namespace, false);
+		if (!dep && m_namespace == "default")
+		{
+			dep = Configuration::instance()->getAppInNamespace(depName, "system", false);
+			if (dep && !dep->isSystemProtected())
+				dep.reset();
+		}
 		// Unregistered names (deleted dependency) do not gate.
 		if (!dep)
 			continue;
@@ -1002,7 +1044,8 @@ void Application::disable()
 	}
 
 	LOG_INF << fname << "Application <" << m_name << "> disabled.";
-	EventDispatcher::instance()->dispatch(m_name, AppEventType::STATUS_CHANGE, {{"enabled", false}, {"previous_enabled", true}});
+	EventDispatcher::instance()->dispatch(m_name, AppEventType::STATUS_CHANGE, {{"enabled", false}, {"previous_enabled", true}},
+										  m_namespace, m_ownerPrincipalId, getOwnerPermission(), true);
 
 	// Callers stop the runs: disableApp stops them outside the mutation lock,
 	// destroy() stops by itself (it calls stopAllProcesses after this returns).
@@ -1018,7 +1061,8 @@ void Application::enable()
 		++m_runtime->lifecycleGeneration;
 		m_runtime->requireSchedulePlan();
 	}
-	EventDispatcher::instance()->dispatch(m_name, AppEventType::STATUS_CHANGE, {{"enabled", true}, {"previous_enabled", false}});
+	EventDispatcher::instance()->dispatch(m_name, AppEventType::STATUS_CHANGE, {{"enabled", true}, {"previous_enabled", false}},
+										  m_namespace, m_ownerPrincipalId, getOwnerPermission(), true);
 }
 
 std::string Application::runAsync(int timeoutSeconds)
@@ -1162,7 +1206,7 @@ std::string Application::startRun(bool onDemand, int timeoutSeconds, const std::
 	}
 
 	LOG_INF << fname << "Starting application <" << m_name << "> with user <" << execUser << ">";
-	auto result = process->start(getCmdLine(), std::move(spawnUser), m_workdir, std::move(envMap), m_resourceLimit,
+	auto result = process->start(getCmdLine(), std::move(spawnUser), Utility::expandPathTokens(m_workdir), std::move(envMap), m_resourceLimit,
 								 m_stdoutFile, m_metadata, APP_STD_OUT_MAX_FILE_SIZE, m_stdinPipe);
 
 	if (processProof)
@@ -1241,7 +1285,8 @@ void Application::onStartAccepted(const std::string &runId, pid_t pid)
 	// a custom probe become healthy only after HealthCheckTask observes success.
 	health(m_healthCheckCmd.empty());
 	EventDispatcher::instance()->dispatch(eventAppName(), AppEventType::PROCESS_START,
-										  {{"pid", pid}, {JSON_KEY_process_uuid, runId}});
+										  {{"pid", pid}, {JSON_KEY_process_uuid, runId}},
+										  m_namespace, m_ownerPrincipalId, getOwnerPermission(), true);
 }
 
 void Application::recordStartFailure(const std::string &runId, const std::string &error, bool onDemand)
@@ -1439,8 +1484,10 @@ const std::string Application::getExecUser() const
 		return "";
 	}
 
-	std::string executeUser = m_executionUser;
-	if (executeUser.empty() && !Configuration::instance()->getDisableExecUser())
+	const bool switchingDisabled = Configuration::instance()->getDisableExecUser();
+	std::string executeUser = switchingDisabled ? std::string() : m_executionUser;
+	// System Apps keep the daemon identity unless they select a user.
+	if (executeUser.empty() && !switchingDisabled && m_kind != Kind::System)
 	{
 		executeUser = Configuration::instance()->getDefaultExecUser();
 	}
@@ -1656,6 +1703,9 @@ nlohmann::json Application::AsJson(bool returnRuntimeInfo, void *ptree)
 
 	LOG_DBG << fname << "Application: " << m_name;
 	result[JSON_KEY_APP_name] = std::string(m_name);
+	result[JSON_KEY_APP_namespace] = m_namespace.empty() ? std::string("default") : m_namespace;
+	if (!m_namespaceUid.empty())
+		result["namespace_uid"] = m_namespaceUid;
 	if (!m_ownerPrincipalId.empty())
 	{
 		result[JSON_KEY_APP_owner_principal_id] = m_ownerPrincipalId;
@@ -1674,7 +1724,7 @@ nlohmann::json Application::AsJson(bool returnRuntimeInfo, void *ptree)
 	auto phaseName = phaseNames.find(m_startupPhase);
 	if (phaseName != phaseNames.end() && m_startupPhase != DEFAULT_STARTUP_PHASE)
 		result[JSON_KEY_APP_startup_phase] = phaseName->second;
-	if (m_ownerPermission)
+	if (m_ownerPermissionExplicit || m_ownerPermission != 0)
 	{
 		result[JSON_KEY_APP_permission] = (m_ownerPermission);
 	}
@@ -1975,7 +2025,7 @@ std::shared_ptr<AppProcess> Application::createProcess(const std::string &docker
 	if ((m_shellApp || m_sessionLogin) && (m_shellAppFile == nullptr || !Utility::isFileExist(m_shellAppFile->getShellFileName())))
 	{
 		m_shellAppFile.reset();
-		m_shellAppFile = std::make_shared<ShellAppFileGen>(appName, m_commandLine, getExecUser(), m_sessionLogin, m_workdir);
+		m_shellAppFile = std::make_shared<ShellAppFileGen>(appName, m_commandLine, getExecUser(), m_sessionLogin, Utility::expandPathTokens(m_workdir));
 	}
 
 	if (!dockerImage.empty())
@@ -2078,7 +2128,8 @@ void Application::recordProcessExit(int code, bool naturalExit, AppProcess *repo
 
 	EventDispatcher::instance()->flushStdout(m_name, reporter, stdoutDispatchedBytes);
 	EventDispatcher::instance()->dispatch(eventAppName(), AppEventType::PROCESS_EXIT,
-										  {{"exit_code", code}, {"pid", prevPid}, {"last_error", currentRun ? getLastError() : std::move(exitError)}});
+										  {{"exit_code", code}, {"pid", prevPid}, {"last_error", currentRun ? getLastError() : std::move(exitError)}},
+										  m_namespace, m_ownerPrincipalId, getOwnerPermission(), true);
 }
 
 void Application::completeRun(const std::string &runId)
@@ -2291,7 +2342,11 @@ void Application::setUnavailableError()
 
 std::map<std::string, std::string> Application::getMergedEnvMap() const
 {
-	auto envMap = m_envMap;
+	std::map<std::string, std::string> envMap;
+	for (const auto &pair : m_envMap)
+	{
+		envMap[pair.first] = Utility::expandPathTokens(pair.second);
+	}
 	for (const auto &pair : m_secEnvMap)
 	{
 		envMap[pair.first] = pair.second;

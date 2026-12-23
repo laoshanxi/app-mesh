@@ -54,6 +54,9 @@ public:
 	const std::string &healthCheckCmd() const;
 	const std::string &getOwnerPrincipalId() const;
 	int getOwnerPermission() const;
+	const std::string &getNamespace() const;
+	const std::string &getNamespaceUid() const;
+	void setNamespaceUid(const std::string &uid);
 	STATUS getStatus() const;
 	bool isPersistAble() const;
 	bool isManaged() const;
@@ -225,6 +228,12 @@ private:
 	int m_startupPhase;
 	std::vector<std::string> m_dependsOn;
 	int m_ownerPermission;
+	// True when the definition carried an explicit permission value: 0 (share
+	// with everyone) must survive a GET->PUT round trip instead of reading back
+	// as the absent-field default.
+	bool m_ownerPermissionExplicit{false};
+	std::string m_namespace;
+	std::string m_namespaceUid;
 	std::string m_workdir;
 	std::string m_stdoutFile;
 	nlohmann::json m_metadata;

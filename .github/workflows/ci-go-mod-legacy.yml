@@ -1,4 +1,4 @@
-name: "ci-go-mod"
+name: "ci-go-mod-legacy"
 
 on:
   pull_request:

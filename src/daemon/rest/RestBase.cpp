@@ -10,6 +10,7 @@
 #include "../Configuration.h"
 #include "../application/Application.h"
 #include "../application/AppUtils.h"
+#include "../security/AuthorizationEngine.h"
 #include "../security/InternalCapability.h"
 #include "../security/Security.h"
 #include "HttpRequest.h"
@@ -79,9 +80,7 @@ namespace
 		if (message->m_method == web::http::methods::POST &&
 			message->m_relative_uri == "/appmesh/apps/run")
 		{
-			const auto definition = message->extractJson();
-			if (!definition.is_object())
-				throw std::invalid_argument("workflow application run request must be an object");
+			const auto definition = message->extractJsonObject();
 			const auto suppliedName = Utility::stdStringTrim(
 				GET_JSON_STR_VALUE(definition, JSON_KEY_APP_name));
 			if (suppliedName.empty())
@@ -317,6 +316,29 @@ void RestBase::handleRest(const std::shared_ptr<HttpRequest> &message, const std
             message->reply(web::http::status_codes::NoContent);
             return;
         }
+        // A path served by another method is "405 Method Not Allowed", not "404":
+        // the resource exists, only the method is unsupported.
+        const auto matchesAnyRoute = [this, &path](const std::map<std::string, std::function<void(const std::shared_ptr<HttpRequest> &)>> &routes)
+        {
+            for (const auto &kvp : routes)
+            {
+                if (path == kvp.first)
+                    return true;
+                const auto regexIt = m_restRegexCache.find(kvp.first);
+                if (regexIt != m_restRegexCache.end() && boost::regex_match(path, regexIt->second))
+                    return true;
+            }
+            return false;
+        };
+        if (matchesAnyRoute(m_restGetFunctions) || matchesAnyRoute(m_restPutFunctions) ||
+            matchesAnyRoute(m_restPostFunctions) || matchesAnyRoute(m_restPatchFunctions) ||
+            matchesAnyRoute(m_restDelFunctions))
+        {
+            LOG_WAR << fname << "405 MethodNotAllowed " << message->m_method << ":" << path;
+            message->reply(web::http::status_codes::MethodNotAllowed,
+                           Utility::text2json("Method not allowed " + message->m_method + ":" + path));
+            return;
+        }
         LOG_WAR << fname << "404 NotFound " << message->m_method << ":" << path;
         message->reply(web::http::status_codes::NotFound, Utility::text2json("Path not found " + message->m_method + ":" + path));
         return;
@@ -341,6 +363,11 @@ void RestBase::handleRest(const std::shared_ptr<HttpRequest> &message, const std
     {
         LOG_WAR << fname << "403 Forbidden " << message->m_method << ":" << path << " - " << e.what();
         message->reply(web::http::status_codes::Forbidden, Utility::text2json(e.what()));
+    }
+    catch (const ConflictException &e)
+    {
+        LOG_WAR << fname << "409 Conflict " << message->m_method << ":" << path << " - " << e.what();
+        message->reply(web::http::status_codes::Conflict, Utility::text2json(e.what()));
     }
     catch (const std::domain_error &e)
     {
@@ -402,6 +429,34 @@ void RestBase::bindRestMethod(const web::http::method &method, const std::string
         m_restDelFunctions[path] = std::move(func);
     else
         LOG_ERR << fname << "Method <" << method << "> not supported for path <" << path << ">";
+}
+
+void RestBase::checkAppAccessPermission(const std::shared_ptr<HttpRequest> &message,
+										const std::shared_ptr<Application> &app, const std::string &action,
+										const std::string &authenticatedPrincipal)
+{
+	const auto tokenUser = authenticatedPrincipal.empty() ? permissionCheck(message, "") : authenticatedPrincipal;
+	if (!app)
+		throw NotFoundException("Application not found");
+	const auto &appName = app->getName();
+	AuthorizationEngine::Request request;
+	request.principalId = tokenUser;
+	request.action = action;
+	request.resourceType = "apps";
+	request.namespaceName = app->getNamespace();
+	request.resourceName = appName;
+	request.ownerPrincipalId = app->getOwnerPrincipalId();
+	request.legacyPermission = app->getOwnerPermission();
+	if (!AuthorizationEngine::instance().decide(request).allow)
+	{
+		throw AuthorizationException(Utility::stringFormat("Principal <%s> is not allowed to <%s> app <%s>",
+														   tokenUser.c_str(), action.c_str(), appName.c_str()));
+	}
+	const bool readAction = AuthorizationEngine::isLegacyReadAction(action);
+	if (!readAction && appName == SEPARATE_AGENT_APP_NAME)
+	{
+		throw std::invalid_argument("REST service application is not allowed to <EDIT>");
+	}
 }
 
 std::string RestBase::getBearerToken(const std::shared_ptr<HttpRequest> &message)

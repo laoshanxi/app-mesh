@@ -8,6 +8,7 @@
 #include <fstream>
 #include <list>
 #include <locale>
+#include <mutex>
 #include <random>
 #include <stdexcept>
 #include <string>
@@ -52,7 +53,10 @@
 #include "DateTime.h"
 #include "Utility.h"
 #include "os/chown.h"
+#include "os/filesystem.h"
 #include "os/linux.h"
+
+#include <openssl/evp.h>
 
 bool Utility::isNumber(const std::string &str)
 {
@@ -151,6 +155,73 @@ const std::string &Utility::getHomeDir()
 {
 	static const std::string homeDir = fs::path(getBinDir()).parent_path().string();
 	return homeDir;
+}
+
+namespace
+{
+	struct WorkDirState
+	{
+		std::mutex mutex;
+		std::string overrideDir;
+		const std::string defaultDir = (fs::path(Utility::getHomeDir()) / APPMESH_WORK_DIR).string();
+	};
+	WorkDirState &workDirState()
+	{
+		static WorkDirState state;
+		return state;
+	}
+}
+
+const std::string &Utility::getWorkDir()
+{
+	auto &state = workDirState();
+	std::lock_guard<std::mutex> guard(state.mutex);
+	return state.overrideDir.empty() ? state.defaultDir : state.overrideDir;
+}
+
+void Utility::setWorkDir(const std::string &workDir)
+{
+	auto &state = workDirState();
+	std::lock_guard<std::mutex> guard(state.mutex);
+	state.overrideDir = workDir;
+}
+
+std::string Utility::expandPathTokens(const std::string &input)
+{
+	static const std::string homeToken = "${APPMESH_HOME}";
+	static const std::string workToken = "${APPMESH_WORK_DIR}";
+	if (input.find("${") == std::string::npos)
+		return input;
+
+	std::string result;
+	result.reserve(input.size());
+	size_t pos = 0;
+	while (pos < input.size())
+	{
+		const size_t next = input.find("${", pos);
+		if (next == std::string::npos)
+		{
+			result.append(input, pos, std::string::npos);
+			break;
+		}
+		result.append(input, pos, next - pos);
+		if (input.compare(next, homeToken.size(), homeToken) == 0)
+		{
+			result.append(getHomeDir());
+			pos = next + homeToken.size();
+		}
+		else if (input.compare(next, workToken.size(), workToken) == 0)
+		{
+			result.append(getWorkDir());
+			pos = next + workToken.size();
+		}
+		else
+		{
+			result.append("${", 2);
+			pos = next + 2;
+		}
+	}
+	return result;
 }
 
 const std::string Utility::getWorkConfigFilePath(const std::string &configFile)
@@ -418,7 +489,7 @@ int Utility::openFileWithinJail(const std::string &filePath, bool forWrite, cons
 			::close(dirFd);
 		return -1;
 	}
-	resolvedOut = resolved;
+	resolvedOut = std::move(resolved);
 	if (dirFd >= 0)
 	{
 		// Hand the pinned parent to an upload commit; otherwise it has no further use.
@@ -517,6 +588,11 @@ bool Utility::createDirectoriesWithinJail(const std::string &dirPath, const std:
 	if (!target.is_absolute())
 		return false;
 	int dirFd = ::open("/", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+	if (dirFd < 0)
+	{
+		LOG_ERR << fname << "Failed to open root directory: " << last_error_msg();
+		return false;
+	}
 	for (const auto &component : target)
 	{
 		if (component == "/" || component.empty())
@@ -639,6 +715,38 @@ void Utility::removeFile(const std::string &path)
 			LOG_WAR << fname << "Failed to remove file <" << path << "> with error: " << last_error_msg();
 		}
 	}
+}
+
+void Utility::writeFileAtomic(const std::string &path, const std::string &content, uint16_t mode,
+							  const std::string &what)
+{
+	const auto tmp = os::createTmpFile(path, content, mode);
+	if (tmp.empty())
+		throw std::runtime_error("could not create temporary " + what);
+	boost::system::error_code renameError;
+	fs::rename(tmp, path, renameError);
+	if (renameError)
+	{
+		removeFile(tmp);
+		throw std::runtime_error("failed to replace " + what + ": " + renameError.message());
+	}
+}
+
+std::string Utility::sha256Hex(const std::string &text)
+{
+	unsigned char digest[EVP_MAX_MD_SIZE];
+	unsigned int digestLength = 0;
+	if (EVP_Digest(text.data(), text.size(), digest, &digestLength, EVP_sha256(), nullptr) != 1)
+		throw std::runtime_error("SHA-256 digest failed");
+	static const char hexdigits[] = "0123456789abcdef";
+	std::string out;
+	out.reserve(digestLength * 2);
+	for (unsigned int i = 0; i < digestLength; ++i)
+	{
+		out.push_back(hexdigits[digest[i] >> 4]);
+		out.push_back(hexdigits[digest[i] & 0x0F]);
+	}
+	return out;
 }
 
 bool Utility::runningInContainer()

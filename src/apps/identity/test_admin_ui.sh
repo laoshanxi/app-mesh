@@ -3,7 +3,7 @@
 # End-to-end verification for the dexuser administration UI (bin/dexuser, the
 # Dex fork's examples/example-app) and the add-user/delete-user launcher
 # actions that drive it. Runs against an installed package with the daemon
-# already up; see .github/workflows/ci-test.yml.
+# already up; see .github/workflows/ci-test-legacy.yml.
 ################################################################################
 set -euo pipefail
 
