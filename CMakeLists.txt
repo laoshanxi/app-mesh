@@ -151,13 +151,6 @@ if(NOT APPMESH_NO_TESTS)
         VERBATIM
     )
 
-    add_custom_target(go_tests
-        COMMAND go test "${CMAKE_SOURCE_DIR}/src/sdk/go/" -test.v
-        WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
-        COMMENT "Running Go tests..."
-        VERBATIM
-    )
-
     add_custom_target(workflow_tests
         COMMAND go test ./... -v -count=1 -tags=e2e
         WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}/src/apps/workflow"
