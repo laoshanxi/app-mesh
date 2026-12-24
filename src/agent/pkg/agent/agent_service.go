@@ -67,7 +67,8 @@ func isSubscriptionRequest(r *http.Request) bool {
 func stripInternalClientProof(r *http.Request) {
 	r.Header.Del(HTTPHeaderKeyAppmeshProcess)
 	r.Header.Del(cloud.HeaderHMAC)
-	r.Header.Del(HTTPHeaderKeyAppmeshForwarded)
+	// X-AppMesh-Forwarded stays: the target agent needs it to keep the
+	// entry-pinned X-Forwarded-Host for the CSRF check.
 	r.Header.Del(HTTPHeaderKeyAppmeshRoute)
 	query := r.URL.Query()
 	if _, supplied := query["process_key"]; supplied {
@@ -792,6 +793,10 @@ func HandleAppMeshRequest(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		r.Header.Set(HTTPHeaderKeyAppmeshForwarded, "1")
+		// Pin the browser-facing host; the early return bypasses newRequestFromHTTP.
+		if r.Host != "" {
+			r.Header.Set("X-Forwarded-Host", r.Host)
+		}
 
 		// If no port is provided, use HTTP forwarding
 		if forwardingURL.Port() == "" || forwardingURL.Port() == strconv.Itoa(config.ConfigData.REST.RESTListenPort) {
