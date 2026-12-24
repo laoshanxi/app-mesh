@@ -103,7 +103,9 @@ services:
       # fresh start no longer races the bootstrap into a misleading "dependency
       # failed to start" that would only self-heal via restart: always.
       test: ["CMD-SHELL", "test -f /vault-init-state/init.done"]
-      interval: 5s
+      # Fast probe during start_period, slow in steady state.
+      interval: 30s
+      start_interval: 1s
       timeout: 3s
       retries: 60
       start_period: 15s

@@ -90,7 +90,9 @@ services:
       # Gates follower startup on authentication readiness. The bootstrap itself
       # waits for Vault readiness, so restarts converge without crash loops.
       test: ["CMD", "/opt/appmesh/script/appmesh-auth.sh", "service-health"]
-      interval: 10s
+      # Fast probe during start_period, slow in steady state.
+      interval: 30s
+      start_interval: 1s
       timeout: 5s
       retries: 12
       start_period: 30s
@@ -173,6 +175,8 @@ services:
       - APPMESH_AUTH_REPLICATION_FROM=https://appmesh_master:6063
       - APPMESH_AUTH_REPLICATION_TOKEN_FILE=/opt/appmesh/work/auth/replication/appmesh_slave1.token
       - APPMESH_AUTH_REPLICATION_CA=/mnt/appmesh-tls/ca.pem
+      # Same CSRF allow-list as appmesh_llm (see below).
+      - APPMESH_REST_CsrfAllowedOrigins=https://localhost,https://127.0.0.1
     volumes:
       # Only this follower's own replication token, projected read-only out
       # of the shared volume (subpath mount; the owner bootstrap creates the
@@ -229,6 +233,8 @@ services:
       - APPMESH_AUTH_REPLICATION_FROM=https://appmesh_master:6063
       - APPMESH_AUTH_REPLICATION_TOKEN_FILE=/opt/appmesh/work/auth/replication/appmesh_llm.token
       - APPMESH_AUTH_REPLICATION_CA=/mnt/appmesh-tls/ca.pem
+      # Forwarded writes lose X-Forwarded-Host on the TCP hop; allow-list the UI origin.
+      - APPMESH_REST_CsrfAllowedOrigins=https://localhost,https://127.0.0.1
     volumes:
       # Own token + owner CA only, like appmesh_slave1 above.
       - type: volume
@@ -280,6 +286,8 @@ services:
       - APPMESH_AUTH_REPLICATION_FROM=https://appmesh_master:6063
       - APPMESH_AUTH_REPLICATION_TOKEN_FILE=/opt/appmesh/work/auth/replication/appmesh_slave2.token
       - APPMESH_AUTH_REPLICATION_CA=/mnt/appmesh-tls/ca.pem
+      # Same CSRF allow-list as appmesh_llm (see below).
+      - APPMESH_REST_CsrfAllowedOrigins=https://localhost,https://127.0.0.1
     volumes:
       # Own token + owner CA only, like appmesh_slave1 above.
       - type: volume

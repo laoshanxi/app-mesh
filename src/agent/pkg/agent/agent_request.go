@@ -44,9 +44,13 @@ func newRequestFromHTTP(req *http.Request) (*Request, error) {
 		}
 	}
 
-	// Set the browser-facing host for the daemon's CSRF Origin check. As the front proxy (trust
-	// boundary) the agent overwrites any client-supplied value so it cannot be forged.
-	if req.Host != "" {
+	// Set the browser-facing host for the daemon's CSRF Origin check. A direct client's
+	// value is overwritten; a peer agent's forward keeps the host pinned at entry.
+	// Read via req.Header because Go canonicalizes header keys.
+	forwarded := req.Header.Get(HTTPHeaderKeyAppmeshForwarded) == "1"
+	if forwarded && req.Header.Get("X-Forwarded-Host") != "" {
+		// keep entry-pinned host
+	} else if req.Host != "" {
 		r.Headers["X-Forwarded-Host"] = req.Host
 	} else {
 		delete(r.Headers, "X-Forwarded-Host")

@@ -36,7 +36,7 @@ api_up() {
         curl -s -o /dev/null --max-time 3 "$VAULT_ADDR/v1/sys/health"
     fi
 }
-while ! api_up; do sleep 2; done
+while ! api_up; do sleep 1; done
 if [ ! -f "$STATE" ]; then
     vault operator init -key-shares=1 -key-threshold=1 -format=json >"$STATE"
     chmod 600 "$STATE"
