@@ -39,7 +39,7 @@
         <el-table-column label="Type" min-width="120">
           <template #default="scope">
             <el-tag size="small" :type="isWorker(scope.row) ? 'warning' : 'primary'">
-              {{ isWorker(scope.row) ? 'Session (B)' : 'Batch (A)' }}
+              {{ isWorker(scope.row) ? 'Dedicated session (B)' : 'Shared agent (A)' }}
             </el-tag>
           </template>
         </el-table-column>
@@ -89,7 +89,7 @@
             <el-option label="Anthropic API (Claude)" value="anthropic" />
             <el-option label="Amazon Bedrock (Claude on Bedrock)" value="bedrock" />
             <el-option label="Google Vertex AI (Claude on Vertex)" value="vertex" />
-            <el-option label="Custom Gateway (Gemini / Nova / OpenAI / DeepSeek / Qwen / GLM / MiniMax …)" value="gateway" />
+            <el-option label="Custom Gateway (OpenAI / Gemini / Nova / other Anthropic-compatible endpoints)" value="gateway" />
           </el-select>
         </el-form-item>
         <el-form-item label="App Name" prop="name">
@@ -131,7 +131,7 @@
           <el-alert
             type="info" :closable="false" show-icon style="margin-bottom: 12px"
             title="Non-Claude models need an Anthropic-compatible endpoint"
-            description="Presets (DeepSeek / Qwen / GLM / MiniMax) ship one natively — pick one and just enter the auth token. For others (OpenAI/Gemini), choose Custom and point Base URL at a translating gateway (e.g. LiteLLM proxy). Picking a preset fills the Model field above, Base URL, and the subagent/quick-call model aliases in Advanced env below."
+            description="Presets (DeepSeek / Qwen / GLM / MiniMax) ship one natively — pick one and just enter the auth token. For others (OpenAI/Gemini), choose Custom and point Base URL at a translating gateway (e.g. LiteLLM proxy). Picking a preset fills the Model field above, Base URL, and the subagent and fast-model aliases in Advanced env below."
           />
           <el-form-item label="Base URL" prop="baseUrl">
             <el-input

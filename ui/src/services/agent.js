@@ -1,5 +1,9 @@
 import { getClient } from '@/utils/appmeshClient'
 import { ElMessage, ElMessageBox } from 'element-plus'
+import { ensureFreshToken } from '@/utils/oidc'
+import { NAMESPACE_HEADER } from '@/utils/namespaceScope'
+import { useTenancyStore } from '@/store/tenancy'
+import { useSettingsStore } from '@/store/settings'
 
 // LLM Agent service (UI ↔ llm-agent App). run_task is authorized by the daemon via the
 // session's RBAC (no token in the payload); workers are gated by owner-permission.
@@ -122,6 +126,80 @@ function isAgentRelated(app) {
   return name === 'llm-agent' || name.startsWith('llm-agent-')
 }
 
+// POST /appmesh/apps/<app>/task/stream read with fetch: the SDK's runTaskStream uses
+// axios XHR, which buffers the whole body in a browser (no incremental events).
+// SSE framing: blank line dispatches, event:/data: build a frame, ':' lines are
+// heartbeats. Returns the final frame's result string.
+async function streamTask(appName, payload, onToken, timeout = 300) {
+  const headers = { 'Content-Type': 'application/json', Accept: 'text/event-stream' }
+  const token = await ensureFreshToken()
+  if (token) headers.Authorization = `Bearer ${token}`
+  const namespace = useTenancyStore().activeNamespace
+  if (namespace) headers[NAMESPACE_HEADER] = namespace
+  const forwarding = useSettingsStore().forwarding
+  if (forwarding) headers['X-Target-Host'] = forwarding
+
+  const resp = await fetch(`/appmesh/apps/${encodeURIComponent(appName)}/task/stream?timeout=${timeout}`, {
+    method: 'POST', headers, body: JSON.stringify(payload)
+  })
+  if (resp.status !== 200) {
+    const detail = await resp.text().catch(() => '')
+    let message = `stream request failed (${resp.status})`
+    try { message = JSON.parse(detail).message || message } catch { if (detail) message = detail }
+    const err = new Error(message)
+    err.statusCode = resp.status
+    throw err
+  }
+
+  const reader = resp.body.getReader()
+  const decoder = new TextDecoder('utf-8')
+  let pending = '', eventName = 'message', dataLines = [], finalResult = null
+  const dispatch = () => {
+    const name = eventName
+    const data = dataLines.join('\n')
+    eventName = 'message'
+    dataLines = []
+    const frame = data ? JSON.parse(data) : {}
+    if (name === 'partial') {
+      const text = String(frame.data ?? '')
+      if (text) onToken(text)
+    } else if (name === 'final') {
+      finalResult = frame.result ?? null
+    } else if (name === 'end') {
+      if (frame.reason === 'error') {
+        const err = new Error(frame.message || 'stream failed with an error')
+        err.statusCode = frame.status ?? null
+        throw err
+      }
+      if (frame.reason === 'timeout') throw new Error(frame.message || 'stream timed out')
+      return true
+    }
+    return false
+  }
+
+  let ended = false
+  while (!ended) {
+    const { done, value } = await reader.read()
+    if (done) break
+    pending += decoder.decode(value, { stream: true })
+    let nl
+    while ((nl = pending.indexOf('\n')) >= 0) {
+      const line = pending.slice(0, nl).replace(/\r$/, '')
+      pending = pending.slice(nl + 1)
+      if (line === '') {
+        if (dispatch()) ended = true
+      } else if (line.startsWith(':')) {
+        // heartbeat comment
+      } else if (line.startsWith('event:')) {
+        eventName = line.slice('event:'.length).trim()
+      } else if (line.startsWith('data:')) {
+        dataLines.push(line.slice('data:'.length).trimStart())
+      }
+    }
+  }
+  return finalResult
+}
+
 // run_task; the engine returns 200 with status:"error" for auth problems — surfaced as a throw.
 async function call(appName, payload, timeout = 120) {
   const res = parseMaybeJson(await getClient().runTask(appName, payload, timeout))
@@ -186,11 +264,17 @@ export default {
     )
   },
 
-  // session_send -> data:{answer,iterations,turn_tokens}; unknown session ids get-or-created.
-  sendMessage(appName, sessionId, input, limits = {}) {
+  // session_send over the task SSE stream: partials are answer tokens; the final
+  // envelope is {status, data:{answer,iterations,turn_tokens}}. Unknown session ids
+  // get-or-created.
+  async sendMessageStream(appName, sessionId, input, onToken, limits = {}) {
     const payload = { action: 'session_send', session_id: sessionId, input }
     if (limits.max_iterations) payload.max_iterations = parseInt(limits.max_iterations, 10)
-    return call(appName, payload).then(res => res.data || {})
+    const res = parseMaybeJson(await streamTask(appName, payload, onToken))
+    if (!res || res.status === 'error') {
+      throw new Error((res && res.message) || 'Agent request failed')
+    }
+    return res.data || {}
   },
 
   // session_close -> best-effort; never throws so cleanup paths stay quiet.

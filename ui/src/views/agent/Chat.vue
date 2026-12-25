@@ -3,8 +3,8 @@
     <h1 class="page-title">Chat</h1>
     <div class="mode-bar">
       <el-radio-group v-model="mode" size="small">
-        <el-radio-button value="batch">Quick answer</el-radio-button>
-        <el-radio-button value="interactive">Live chat</el-radio-button>
+        <el-radio-button value="batch">Shared agent</el-radio-button>
+        <el-radio-button value="interactive">Dedicated session</el-radio-button>
       </el-radio-group>
     </div>
 
@@ -20,7 +20,7 @@
             <el-option v-for="a in agents" :key="a.name" :label="a.name" :value="a.name" />
           </el-select>
           <span class="spacer" />
-          <el-button size="small" :disabled="!selectedAgent" @click="newSession">New Session</el-button>
+          <el-button size="small" :disabled="!selectedAgent" @click="newSession">New session</el-button>
         </div>
       </template>
 
@@ -30,14 +30,11 @@
             <template v-if="!agentsLoading && !agents.length">
               No agents available yet — ask an admin to set one up in <b>Agents</b>.
             </template>
-            <template v-else>Pick an agent and send a message to get a full answer.</template>
+            <template v-else>Pick an agent and send a message — the shared agent replies using its stored credential.</template>
           </div>
           <div v-for="(m, i) in messages" :key="i" class="msg" :class="m.role">
             <div class="bubble">
               <pre>{{ m.content }}</pre>
-              <div v-if="m.meta" class="meta">
-                iterations: {{ m.meta.iterations }} · turn: {{ m.meta.turn_tokens }} tokens
-              </div>
             </div>
           </div>
         </div>
@@ -56,6 +53,7 @@
 </template>
 
 <script>
+import { reactive } from "vue";
 import { ElMessageBox } from "element-plus";
 import agentService from "@/services/agent";
 import Interactive from "./Interactive.vue";
@@ -138,17 +136,24 @@ export default {
       const text = this.input.trim();
       this.input = "";
       this.messages.push({ role: "user", content: text });
+      // reactive: mutating a raw object after pushing it into the reactive array
+      // does not re-render, so streamed tokens would only show up at the end.
+      const reply = reactive({ role: "assistant", content: "" });
+      this.messages.push(reply);
       this.scrollToBottom();
       this.sending = true;
       try {
         await this.ensureSession();
-        const data = await agentService.sendMessage(this.selectedAgent, this.sessionId, text);
-        this.messages.push({
-          role: "assistant",
-          content: data.answer || "",
-          meta: { iterations: data.iterations, turn_tokens: data.turn_tokens },
-        });
+        const data = await agentService.sendMessageStream(
+          this.selectedAgent, this.sessionId, text,
+          (chunk) => {
+            reply.content += chunk;
+            this.scrollToBottom();
+          }
+        );
+        if (!reply.content) reply.content = data.answer || "";
       } catch (e) {
+        if (!reply.content) this.messages.splice(this.messages.indexOf(reply), 1);
         const msg = e.message || "request failed";
         // daemon 404 (worker App removed) branches on the status code; the engine's
         // 200 error envelope has no code field, so its text stays the fallback
@@ -279,21 +284,18 @@ export default {
   font-size: 14px;
 }
 
-.bubble .meta {
-  margin-top: 4px;
-  font-size: 12px;
-  color: #606266;
-}
-
 .composer {
   display: flex;
-  /* the button keeps its fixed 32px height, so stretch degenerates to
-     top-align; pin both controls to the row bottom */
-  align-items: flex-end;
+  /* the button stretches to the textarea's 60px height */
+  align-items: stretch;
   gap: 10px;
   padding: 10px 16px;
   border-top: 1px solid #ebeef5;
   background-color: #fff;
+}
+
+.composer .el-button {
+  height: auto;
 }
 
 .input-area {

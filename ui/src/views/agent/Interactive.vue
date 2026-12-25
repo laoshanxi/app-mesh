@@ -11,13 +11,13 @@
         </el-select>
         <el-button
           v-if="$hasPermission('app-reg')" size="small" type="primary" :loading="creating"
-          :disabled="!template" @click="newSession"
+          :disabled="!template" title="New session" aria-label="New session" @click="newSession"
         >
           + New
         </el-button>
       </div>
       <div class="session-list">
-        <div v-if="!sessions.length" class="empty-side">No live chats yet.</div>
+        <div v-if="!sessions.length" class="empty-side">No dedicated sessions yet.</div>
         <div
           v-for="s in sessions" :key="s.sid" class="session-item"
           :class="{ active: s.sid === activeSid, ended: s.ended }"
@@ -28,12 +28,12 @@
           >
             <span class="s-title">
               <el-tag size="small" :type="s.ended ? 'info' : 'success'">
-                {{ s.ended ? "ended" : "active" }}
+                {{ s.ended ? "Ended" : "Active" }}
               </el-tag>
               <span class="s-name">{{ s.template }}</span>
             </span>
           </button>
-          <button type="button" class="s-close" title="End chat" aria-label="End chat" @click.stop="closeSession(s)">
+          <button type="button" class="s-close" title="End session" aria-label="End session" @click.stop="closeSession(s)">
             <el-icon><Close /></el-icon>
           </button>
         </div>
@@ -45,7 +45,7 @@
       <template v-if="active">
         <div class="conv-head">
           <span class="conv-name">{{ active.template }}</span>
-          <el-tag v-if="active.ended" size="small" type="info">ended</el-tag>
+          <el-tag v-if="active.ended" size="small" type="info">Ended</el-tag>
           <span class="spacer" />
         </div>
         <div ref="scroller" class="messages" role="log" aria-live="polite" aria-label="Conversation">
@@ -69,16 +69,20 @@
         <template v-else-if="!agentsLoading && !agents.length">
           No agents available yet — ask an admin to set one up in <b>Agents</b>.
         </template>
-        <template v-else>Choose an agent and click <b>+ New</b> to start a live, streaming chat.</template>
+        <template v-else-if="$hasPermission('app-reg')">
+          Choose an agent and click <b>+ New</b> to start a dedicated session with its own credential.
+        </template>
+        <template v-else>Ask an admin for the app-reg permission to start a dedicated session.</template>
       </div>
     </div>
 
     <!-- Credential prompt: secrets aren't cloned — each session re-enters its provider credential -->
     <el-dialog v-model="keyVisible" :title="`Enter your ${credLabel}`" width="460px" align-center>
       <p style="color: #606266; margin-top: 0">
-        Live chats run in a dedicated per-session worker that never inherits the
-        agent's stored secret, so re-enter your {{ credLabel }} for this conversation.
-        It's stored encrypted and used only here (Quick answer uses the stored one).
+        Dedicated sessions run in a separate per-session worker that never inherits
+        the agent's stored secret, so re-enter your {{ credLabel }} for this session.
+        It is stored encrypted and used only by this session (Shared agent uses the
+        agent's stored credential).
         <template v-if="templateProvider === 'vertex'">
           (Vertex uses ADC; leave blank if the host provides credentials.)
         </template>
@@ -101,6 +105,7 @@
 </template>
 
 <script>
+import { reactive } from "vue";
 import { Close } from "@element-plus/icons-vue";
 import { ElMessage } from "element-plus";
 import agentService from "@/services/agent";
@@ -110,7 +115,7 @@ export default {
   name: "AgentInteractive",
   components: { Close },
   props: {
-    // agent picked in Quick answer mode — carried over so switching modes
+    // agent picked in Shared agent mode — carried over so switching modes
     // doesn't reset the selection
     initialAgent: { type: String, default: "" }
   },
@@ -197,7 +202,7 @@ export default {
         });
         this.activeSid = built.sid;
       } catch (e) {
-        ElMessage.error("Create session failed: " + e.message);
+        ElMessage.error("Failed to create session: " + e.message);
       } finally {
         this.creating = false;
         this.pendingKey = "";
@@ -209,7 +214,8 @@ export default {
       const text = s.input.trim();
       s.input = "";
       s.messages.push({ role: "user", content: text });
-      const reply = { role: "assistant", content: "", streaming: true };
+      // reactive: raw objects pushed into the reactive array do not trigger updates.
+      const reply = reactive({ role: "assistant", content: "", streaming: true });
       s.messages.push(reply);
       s.sending = true;
       this.scrollToBottom();
@@ -228,7 +234,7 @@ export default {
         // 200 error envelope has no code field, so its text stays the fallback
         const ended = e.statusCode === 404 || /session not found|not found|no such app|404/i.test(msg);
         reply.content = (reply.content ? reply.content + "\n" : "") +
-          (ended ? "Session ended — close it and start a new chat." : "Failed: " + msg);
+          (ended ? "Session ended — close it and start a new session." : "Failed: " + msg);
         reply.role = "error";
         if (ended) s.ended = true;
       } finally {
