@@ -32,7 +32,7 @@
       </el-button>
 
       <template v-if="$hasPermission('host-forward')">
-        <span class="namespace-label">Forward</span>
+        <span class="namespace-label">Node</span>
         <span class="select-wrap forward-wrap">
           <span class="select-sizer" aria-hidden="true">
             <span v-for="text in forwardSizerTexts" :key="text">{{ text }}</span>
@@ -46,9 +46,9 @@
               allow-create
               default-first-option
               clearable
-              placeholder="Forward to host"
+              placeholder="Select node"
               :loading="clusterNodesLoading"
-              aria-label="Forward to host"
+              aria-label="Select node"
               @change="onForwardTargetChange"
             >
               <el-option v-for="item in restaurants" :key="item.value" :label="item.value" :value="item.value" />
@@ -149,7 +149,7 @@ export default {
       return [...new Set(texts.map(String).filter(Boolean))];
     },
     forwardSizerTexts() {
-      const texts = ["Forward to host"];
+      const texts = ["Select node"];
       if (this.forward) texts.push(String(this.forward));
       if (this.forwarding) texts.push(String(this.forwarding));
       for (const item of this.restaurants) {
@@ -163,8 +163,8 @@ export default {
       return '/security/users';
     },
     forwardHint() {
-      if (this.forwardEnabled) return `Forwarding to [${this.forwarding}]`;
-      return 'Select a cluster node to forward requests (port defaults to 6060)';
+      if (this.forwardEnabled) return `Routing requests to [${this.forwarding}]`;
+      return 'Select a cluster node to route requests (port defaults to 6060)';
     }
   },
   created() {
@@ -255,7 +255,7 @@ export default {
 
         this.forwardEnabled = true;
         this.rememberForwardTarget(this.forward);
-        ElMessage.success('Forward request successful');
+        ElMessage.success(`Switched to node ${this.forward}`);
         this.refresh();
 
       } catch (error) {
@@ -284,7 +284,7 @@ export default {
         // stay in the suggestions.
         this.forward = '';
         this.forwardEnabled = false;
-        ElMessage.success('Disable forward successful');
+        ElMessage.success('Switched back to local node');
         this.refresh();
       } catch (error) {
         client.forwardingHost = previousForwardingHost;

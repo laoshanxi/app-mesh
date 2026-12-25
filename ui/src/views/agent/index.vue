@@ -3,7 +3,7 @@
     <h1 class="page-title">
       Agents
       <el-tooltip
-        v-if="forwarding" content="Agent apps are registered per node — this list shows the apps on the forwarded node. Turn off 'Forward to host' to switch." placement="right"
+        v-if="forwarding" content="Agent apps are registered per node — this list shows the apps on the forwarded node. Clear the Node selector to switch." placement="right"
       >
         <el-tag size="small" type="warning" effect="plain" class="node-tag">node: {{ forwarding }}</el-tag>
       </el-tooltip>
