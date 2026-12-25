@@ -242,7 +242,7 @@ jobs:
           subject-path: "*.sbom.*.json"
 
       - name: Release Packages
-        uses: softprops/action-gh-release@v3.0.6
+        uses: softprops/action-gh-release@v3.1.0
         with:
           name: Drogon
           body_path: CHANGELOG.txt

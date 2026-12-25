@@ -256,7 +256,7 @@ jobs:
           }
 
       - name: Publish release
-        uses: softprops/action-gh-release@v3.0.6
+        uses: softprops/action-gh-release@v3.1.0
         with:
           name: Drogon
           tag_name: ${{ env.APPMESH_VERSION }}
