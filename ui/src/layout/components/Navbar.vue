@@ -11,18 +11,18 @@
       />
 
       <span class="namespace-label">Namespace</span>
-      <el-select
-        :model-value="activeNamespace" size="small" class="namespace-select" filterable allow-create
-        default-first-option :loading="namespacesLoading" :title="namespaceTitle"
-        aria-label="Active namespace" @change="onNamespaceChange"
-      >
-        <el-option v-for="ns in namespaceOptions" :key="ns" :label="ns" :value="ns" />
-      </el-select>
-      <el-button
-        v-if="$hasPermission('policy-view')" text size="small" :icon="Setting"
-        title="Manage namespaces" aria-label="Manage namespaces"
-        @click="$router.push('/namespaces')"
-      />
+      <span class="select-wrap namespace-wrap">
+        <span class="select-sizer" aria-hidden="true">
+          <span v-for="text in namespaceSizerTexts" :key="text">{{ text }}</span>
+        </span>
+        <el-select
+          :model-value="activeNamespace" size="small" class="namespace-select" filterable allow-create
+          default-first-option :loading="namespacesLoading" :title="namespaceTitle"
+          aria-label="Active namespace" @change="onNamespaceChange"
+        >
+          <el-option v-for="ns in namespaceOptions" :key="ns" :label="ns" :value="ns" />
+        </el-select>
+      </span>
       <el-button
         v-if="namespaceError" class="namespace-retry" type="danger" text size="small"
         :loading="namespacesLoading" :aria-label="`Namespace list failed: ${namespaceError}. Retry`"
@@ -32,28 +32,29 @@
       </el-button>
 
       <template v-if="$hasPermission('host-forward')">
-        <el-tooltip :content="forwardHint" placement="bottom">
-          <el-input
-            v-model="forward"
-            size="small"
-            class="forward-input"
-            :class="{ 'forward-idle': forwardIdle, 'forward-failed': forwardIdle && !!forwardFailed }"
-            placeholder="Forward to host"
-            clearable
-            list="forward-suggestions"
-            @input="forwardFailed = null"
-            @clear="forwardFailed = null"
-          >
-            <template #append>
-              <!-- model-value only: the toggle must not show the new state before
-                   the confirm dialog and probe succeed (the handlers commit it). -->
-              <el-switch :model-value="forwardEnabled" size="small" @change="handleSwitchChange" />
-            </template>
-          </el-input>
-        </el-tooltip>
-        <datalist id="forward-suggestions">
-          <option v-for="item in restaurants" :key="item.value" :value="item.value" />
-        </datalist>
+        <span class="namespace-label">Forward</span>
+        <span class="select-wrap forward-wrap">
+          <span class="select-sizer" aria-hidden="true">
+            <span v-for="text in forwardSizerTexts" :key="text">{{ text }}</span>
+          </span>
+          <el-tooltip :content="forwardHint" placement="bottom">
+            <el-select
+              v-model="forward"
+              size="small"
+              class="forward-select"
+              filterable
+              allow-create
+              default-first-option
+              clearable
+              placeholder="Forward to host"
+              :loading="clusterNodesLoading"
+              aria-label="Forward to host"
+              @change="onForwardTargetChange"
+            >
+              <el-option v-for="item in restaurants" :key="item.value" :label="item.value" :value="item.value" />
+            </el-select>
+          </el-tooltip>
+        </span>
       </template>
 
       <el-dropdown class="avatar-container" trigger="click">
@@ -83,12 +84,14 @@
 
 <script>
 import { mapState } from 'pinia'
-import { ElMessage, ElMessageBox } from 'element-plus'
+import { ElMessage } from 'element-plus'
 import { markRaw } from 'vue'
-import { Refresh, ArrowDown, User, Lock, SwitchButton, Setting } from '@element-plus/icons-vue'
+import { Refresh, ArrowDown, User, Lock, SwitchButton } from '@element-plus/icons-vue'
 import Breadcrumb from '@/components/Breadcrumb/index.vue'
 import Hamburger from '@/components/Hamburger/index.vue'
 import { getClient } from '@/utils/appmeshClient'
+import { listClusterNodes } from '@/services/cluster'
+import { mergeForwardSuggestions, normalizeClusterNodes } from '@/utils/clusterNodes'
 import { useAppStore } from '@/store/app'
 import { useSettingsStore } from '@/store/settings'
 import { useUserStore } from '@/store/user'
@@ -108,13 +111,12 @@ export default {
   data() {
     return {
       Refresh: markRaw(Refresh),
-      Setting: markRaw(Setting),
       restaurants: [],
+      forwardHistory: [],
+      clusterNodes: [],
+      clusterNodesLoading: false,
       forward: "",
       forwardEnabled: false,
-      // Last failed probe message (null = none): keeps the dead-target state
-      // visible after the transient toast fades.
-      forwardFailed: null,
       fullscreenLoading: false,
       namespacesLoading: false,
       namespaceError: ""
@@ -141,24 +143,28 @@ export default {
         ? `Active namespace (namespace list unavailable: ${this.namespaceError})`
         : "Active namespace";
     },
+    namespaceSizerTexts() {
+      const texts = [...(this.namespaceOptions || [])];
+      if (this.activeNamespace) texts.push(String(this.activeNamespace));
+      return [...new Set(texts.map(String).filter(Boolean))];
+    },
+    forwardSizerTexts() {
+      const texts = ["Forward to host"];
+      if (this.forward) texts.push(String(this.forward));
+      if (this.forwarding) texts.push(String(this.forwarding));
+      for (const item of this.restaurants) {
+        if (item?.value) texts.push(String(item.value));
+      }
+      return [...new Set(texts)];
+    },
     securityPath() {
       if (this.$hasPermission('principal-list')) return '/security/principals';
       if (this.$hasPermission('role-view')) return '/security/roles';
       return '/security/users';
     },
-    // A typed target with the switch off looks armed but requests stay local;
-    // the amber border and hint say forwarding is inactive.
-    forwardIdle() {
-      return !!this.forward.trim() && !this.forwardEnabled;
-    },
     forwardHint() {
-      if (this.forwardIdle) {
-        return this.forwardFailed
-          ? `Not forwarding — probing [${this.forward.trim()}] failed: ${this.forwardFailed}. ` +
-            'Fix the target (bare host, or host:6060 for the HTTPS API) and toggle again.'
-          : 'Not forwarding — requests go to this node. Toggle the switch to forward.';
-      }
-      return 'Request Forwarding (port defaults to 6060)';
+      if (this.forwardEnabled) return `Forwarding to [${this.forwarding}]`;
+      return 'Select a cluster node to forward requests (port defaults to 6060)';
     }
   },
   created() {
@@ -172,8 +178,23 @@ export default {
     }
     this.restaurants = this.mergeSuggestions(history);
     this.loadNamespaces();
+    this.loadClusterNodes();
   },
   methods: {
+    async loadClusterNodes() {
+      const permissions = useUserStore().permissions || [];
+      if (!permissions.includes("host-forward")) return;
+      this.clusterNodesLoading = true;
+      try {
+        this.clusterNodes = normalizeClusterNodes(await listClusterNodes());
+      } catch {
+        // Older daemon or unavailable discovery: keep the local history suggestions.
+        this.clusterNodes = [];
+      } finally {
+        this.clusterNodesLoading = false;
+      }
+      this.restaurants = this.mergeSuggestions(this.forwardHistory);
+    },
     async loadNamespaces() {
       const permissions = useUserStore().permissions || [];
       // GET /appmesh/namespaces requires policy-view; other users can still type
@@ -208,7 +229,7 @@ export default {
     },
 
     async enableForward() {
-      this.forward = this.forward.trim();
+      this.forward = String(this.forward || '').trim();
       if (!this.forward) {
         throw new Error('Forward target cannot be empty');
       }
@@ -222,16 +243,6 @@ export default {
       const previousForwardingHost = client.forwardingHost;
 
       try {
-        await ElMessageBox.confirm(
-          `Forward requests to [${this.forward}]?`,
-          'Confirm',
-          {
-            confirmButtonText: 'Yes',
-            cancelButtonText: 'No',
-            type: 'warning'
-          }
-        );
-
         this.fullscreenLoading = true;
 
         client.forwardingHost = this.forward;
@@ -250,7 +261,7 @@ export default {
       } catch (error) {
         // Undo the unverified forwarding target on the shared client
         client.forwardingHost = previousForwardingHost;
-        // Propagate so the switch handler resets the toggle; it owns the toast.
+        // Propagate so the caller resets the selection and shows the toast.
         throw error;
       } finally {
         this.fullscreenLoading = false;
@@ -258,43 +269,33 @@ export default {
     },
 
     async disableForward() {
+      const client = getClient();
+      const previousForwardingHost = client.forwardingHost;
       try {
-        await ElMessageBox.confirm(
-          'Disable request forwarding?',
-          'Confirm',
-          {
-            confirmButtonText: 'Yes',
-            cancelButtonText: 'No',
-            type: 'warning'
-          }
-        );
-
         this.fullscreenLoading = true;
-        getClient().forwardingHost = null;
+        client.forwardingHost = null;
 
         await useSettingsStore().changeSetting({
           key: "forwarding",
           value: ''
         });
 
-        // The remount from refresh() re-reads the cleared store, and the
-        // datalist (apiUrls) keeps the target one click away.
+        // The remount from refresh() re-reads the cleared store; saved targets
+        // stay in the suggestions.
         this.forward = '';
         this.forwardEnabled = false;
         ElMessage.success('Disable forward successful');
         this.refresh();
       } catch (error) {
-        if (error === 'cancel') { // element-plus rejects user cancel/close with exactly 'cancel'
-          throw 'cancel';
-        }
+        client.forwardingHost = previousForwardingHost;
         throw error;
       } finally {
         this.fullscreenLoading = false;
       }
     },
 
-    // The cluster has no node-registry API yet; remembered targets keep repeat
-    // forwards one click away until one exists.
+    // Remembered targets keep repeat forwards one click away when discovery is
+    // unavailable (standalone daemon without replication, or a 404 from an older one).
     rememberForwardTarget(target) {
       let history = [];
       try {
@@ -311,16 +312,12 @@ export default {
       this.restaurants = this.mergeSuggestions(history);
     },
     mergeSuggestions(history) {
-      const urls = useSettingsStore().apiUrls || [];
-      const seen = new Set();
-      const merged = [];
-      for (const item of [...history.map((value) => ({ value })), ...urls]) {
-        if (item.value && !seen.has(item.value)) {
-          seen.add(item.value);
-          merged.push(item);
-        }
-      }
-      return merged;
+      this.forwardHistory = history;
+      return mergeForwardSuggestions({
+        clusterNodes: this.clusterNodes,
+        history,
+        apiUrls: useSettingsStore().apiUrls || []
+      });
     },
 
     querySearch(queryString, callback) {
@@ -349,32 +346,28 @@ export default {
         // a concurrent navigation already moved the router; the session is cleared
       })
     },
-    async handleSwitchChange(value) {
-      const oldForward = this.forward;
-
-      try {
-        if (!value) {
+    async onForwardTargetChange(value) {
+      const previousForward = this.forwardEnabled ? this.forwarding : "";
+      const target = typeof value === "string" ? value.trim() : "";
+      if (!target) {
+        if (!this.forwardEnabled) return;
+        try {
           await this.disableForward();
-        } else {
-          if (oldForward) {
-            this.forward = oldForward;
-          }
-          await this.enableForward();
+        } catch (error) {
+          this.forward = previousForward;
+          ElMessage.error(`Failed to disable request forwarding: ${error?.message || String(error)}`);
         }
-        this.forwardFailed = null;
+        return;
+      }
+      if (this.forwardEnabled && target === this.forwarding) return;
+      // Picking a host applies it directly: probe, save and reload in one step.
+      try {
+        await this.enableForward();
       } catch (error) {
-        this.forward = oldForward;
-
-        if (error === 'cancel') { // element-plus rejects user cancel/close with exactly 'cancel'
-          // user cancelled — ignore; forwardEnabled was never flipped (model-value
-          // binding), so the switch already shows the still-active state.
-        } else {
-          // Keep the failure visible beyond the toast: a rejected target with the
-          // switch off otherwise reads as "forwarding on" while requests stay local.
-          this.forwardFailed = error?.message || String(error);
-          if (!error?._toasted) {
-            ElMessage.error(`Failed to forward request: ${this.forwardFailed}`);
-          }
+        this.forward = previousForward;
+        const message = error?.message || String(error);
+        if (!error?._toasted) {
+          ElMessage.error(`Failed to forward request: ${message}`);
         }
       }
     }
@@ -420,22 +413,35 @@ export default {
     white-space: nowrap;
   }
 
-  .namespace-select {
-    width: 170px;
+  .select-wrap {
+    position: relative;
+    display: inline-block;
     margin-right: 12px;
+    vertical-align: middle;
   }
 
-  .forward-input {
-    width: 260px;
-    margin-right: 12px;
+  .select-sizer {
+    display: grid;
+    visibility: hidden;
+    font-size: 12px;
+    line-height: 24px;
+    padding: 0 28px 0 8px;
+    pointer-events: none;
+  }
 
-    &.forward-idle :deep(.el-input__wrapper) {
-      box-shadow: 0 0 0 1px var(--el-color-warning) inset;
-    }
+  /* Stacked candidates: the widest rendered text sets the width. */
+  .select-sizer > span {
+    grid-area: 1 / 1;
+    white-space: nowrap;
+  }
 
-    &.forward-failed :deep(.el-input__wrapper) {
-      box-shadow: 0 0 0 1px var(--el-color-danger) inset;
-    }
+  /* Out of flow: the hidden sizer alone sets the width. */
+  .select-wrap .el-select {
+    position: absolute;
+    top: 0;
+    left: 0;
+    width: 100%;
+    height: 100%;
   }
 
   .right-menu {
@@ -451,13 +457,6 @@ export default {
         display: none;
       }
 
-      .namespace-select {
-        width: 130px;
-      }
-
-      .forward-input {
-        width: 180px;
-      }
     }
 
     .right-menu-item {
@@ -517,15 +516,7 @@ export default {
       padding: 4px 4px 4px 0;
       box-sizing: border-box;
 
-      .namespace-select {
-        width: 110px;
-        margin-right: 0;
-      }
-
-      .forward-input {
-        width: 140px;
-        min-width: 110px;
-        flex: 1 1 140px;
+      .select-wrap {
         margin-right: 0;
       }
 
@@ -541,18 +532,10 @@ export default {
 
   @media (max-width: 480px) {
     .right-menu {
-      .namespace-select {
-        width: 100px;
-      }
-
       .namespace-retry {
         width: 100%;
         justify-content: flex-end;
         font-size: 11px;
-      }
-
-      .forward-input {
-        flex-basis: 110px;
       }
     }
   }

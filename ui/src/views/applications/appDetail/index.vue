@@ -137,6 +137,7 @@ export default {
             { k: "Daily limitation", v: dl },
             { k: "Physical memory (Mi)", v: rl.memory_mb },
             { k: "Virtual memory (Mi)", v: rl.memory_virt_mb },
+            { k: "CPU cores", v: rl.cpu },
             { k: "CPU shares", v: rl.cpu_shares },
             { k: "Stdout file count", v: r.stdout_file_count },
           ],

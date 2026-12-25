@@ -1,6 +1,7 @@
 #include "AuthReplicator.h"
 
 #include "AuthReplicationTokens.h"
+#include "ClusterNodes.h"
 #include "VaultClient.h"
 
 #include <algorithm>
@@ -261,6 +262,13 @@ void AuthReplicator::pullOnce()
 		headers[HTTP_HEADER_JWT_Authorization] = HTTP_HEADER_JWT_BearerSpace + token;
 		if (!label.empty())
 			headers["X-Replication-Label"] = label;
+		const auto localNode = ClusterNodes::instance().localNode();
+		if (!localNode.host.empty())
+		{
+			headers[HTTP_HEADER_KEY_AppMesh_Node_Host] = localNode.host;
+			headers[HTTP_HEADER_KEY_AppMesh_Node_Port] = std::to_string(localNode.port);
+			headers[HTTP_HEADER_KEY_AppMesh_Node_Interval] = std::to_string(m_intervalSeconds);
+		}
 		const auto response = RestClient::request(m_source, web::http::methods::GET, REPLICATION_POLICY_PATH, "",
 												  std::move(headers), {}, PULL_TIMEOUT_SECONDS, sslConfig);
 		if (response->statusCode != web::http::status_codes::OK)
@@ -274,15 +282,26 @@ void AuthReplicator::pullOnce()
 			return;
 		}
 		std::string parseError;
-		const auto root = JSON::parse(response->text, &parseError);
+		auto root = JSON::parse(response->text, &parseError);
 		if (!parseError.empty())
 		{
 			LOG_WAR << fname << "replication response was not valid JSON (HTTP " << response->statusCode
 					<< "): " << Utility::stdStringTrim(response->text).substr(0, 160);
 			return;
 		}
-			if (Security::instance()->applyReplicatedPolicy(root))
-				LOG_INF << fname << "authorization and tenancy policy synced atomically from <" << m_source << ">";
+		// Cluster membership rides the snapshot but stays outside the replicated
+		// policy document and its content hash.
+		Json::Value clusterNodes;
+		const bool hasClusterNodes = root.isObject() && root.isMember("ClusterNodes");
+		if (hasClusterNodes)
+		{
+			clusterNodes = root["ClusterNodes"];
+			root.removeMember("ClusterNodes");
+		}
+		if (Security::instance()->applyReplicatedPolicy(root))
+			LOG_INF << fname << "authorization and tenancy policy synced atomically from <" << m_source << ">";
+		if (hasClusterNodes)
+			ClusterNodes::instance().applyOwnerSnapshot(clusterNodes);
 	}
 	catch (const std::exception &e)
 	{

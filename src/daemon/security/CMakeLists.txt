@@ -4,6 +4,7 @@
 set(SRC_LIST
   AuthReplicator.cpp
   AuthReplicationTokens.cpp
+  ClusterNodes.cpp
   AuthorizationEngine.cpp
   AuthorizationStore.cpp
   HMACVerifier.cpp

@@ -231,6 +231,23 @@ appm metric
 
 File transfers work only inside the file jail. With the packaged defaults the exchangeable area is `/opt/appmesh/work/share` (plus the reserved `work/workspaces`); every path outside it answers `403 File path is not allowed`. The full jail rules, including how `REST.FileAllowedBaseDir` widens the area, are in [REST API](RESTAPI.md#files-labels-and-configuration).
 
+## Docker applications
+
+Use `-I/--docker-image` to register a container application. The `command` then becomes the container command. The `--docker-port`, `--docker-volume`, and `--docker-network` options require `--docker-image`.
+
+```bash
+appm add -a myweb -I nginx:1.27 -c "nginx -g 'daemon off;'" \
+  --docker-port 8080:80 --docker-volume /data:/data --docker-network bridge --cpu-cores 0.5
+appm view -a myweb
+appm view -a myweb -o -f
+appm restart -a myweb
+appm run -I alpine:latest -c "sh -c 'echo hi; exit 3'"
+```
+
+`--cpu-cores` sets the fractional CPU core limit. Container applications map it to Docker NanoCPUs. Use `-z` for encrypted registry credentials: `APP_DOCKER_REGISTRY_SERVER`, `APP_DOCKER_REGISTRY_USER`, and `APP_DOCKER_REGISTRY_PASSWORD`.
+
+An on-demand Docker run starts a container from an image that already exists on the node. It does not pull the image. When `--app` names an existing application, the run copies that application and does not accept Docker options. For container fields and lifecycle behavior, see [Docker Applications](../engine/Docker.md).
+
 ## Namespaces and tenancy
 
 Use the global `-n/--namespace` option to select the namespace for namespaced commands and legacy application requests. Without `-n`, the CLI uses `default`.

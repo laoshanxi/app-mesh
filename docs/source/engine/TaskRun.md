@@ -9,7 +9,8 @@ This document specifies the two execution models that send work to a node on dem
 - an anonymous run takes the command from the request body; the `command` string is tokenized into argv with no shell involved — metacharacters (`;`, `|`, `&&`) are literal arguments, so wrap shell syntax as `sh -c '...'`;
 - a run naming a registered application uses a temporary copy of that definition (a managed application's normal launches stay with the scheduler);
 - every run instance is owner-private (`permission` 11), even when the template is shared; a client-provided `env` merges over the template `env`, and a client key replaces the template `env` or inherited `secret_env` key with the same name;
-- a run naming an application that is not registered on the node and carrying no command fails with `404 unknown application <name>` — it is never turned into a new definition by accident;
+- a run naming an application that is not registered on the node and carrying neither `command` nor `docker_image` fails with `404 unknown application <name>` — it is never turned into a new definition by accident;
+- a run naming a new application with `docker_image` and no `command` starts one temporary container run that uses the image default command;
 - the default reply carries `process_uuid`; follow the run with the output API or events;
 - the `sync=1` reply carries the exit code and the output;
 - the `lifecycle` query arms the run's removal hold for that many seconds when the request is accepted (the 60-second exit grace and the sync-reply retention only extend it); without it the run is removed after the default exit grace;

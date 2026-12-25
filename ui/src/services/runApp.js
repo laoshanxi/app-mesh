@@ -1,14 +1,24 @@
 import { getClient } from '@/utils/appmeshClient'
+import { buildRunDefinition, createRunToken, isRunAppTemplate, runLifecycleSeconds } from '@/utils/dockerApp'
+
+const MAX_DELETE_ATTEMPTS = 5
+
+function appendToConsole(vueComp, content) {
+  vueComp.output += typeof content === 'object' ? JSON.stringify(content, null, 2) : String(content)
+  vueComp.$nextTick(() => {
+    const el = vueComp.$refs.out
+    if (el) el.scrollTop = el.scrollHeight
+  })
+}
 
 export default {
   // Registered apps for the dropdown; auto-select a sensible default (prefer "ping").
   getRegisteredApps(vueComp) {
     vueComp.appsLoading = true
     getClient().listApps().then(data => {
-      // the daemon rejects system-protected apps as on-demand run templates, and a keepalive
-      // task worker (py-task) only waits for a payload until the timeout kills it — Run Task
-      // is its page; offer neither here (same rule as the CLI's `run -a`)
-      vueComp.apps = data.filter(app => !app.system && app.behavior?.exit !== 'keepalive')
+      // system apps are rejected as run templates; keepalive and restart
+      // behavior templates never finish on their own (same rule as CLI `run -a`)
+      vueComp.apps = data.filter(isRunAppTemplate)
       vueComp.appsLoading = false
       if (!vueComp.selectedApp && vueComp.apps.length) {
         const ping = vueComp.apps.find(a => a.name === 'ping')
@@ -19,32 +29,88 @@ export default {
     })
   },
 
-  // Run an existing app BY NAME (no command); sync or async streaming.
+  // Run a registered app by name or an ad-hoc Docker image. Sync buffers output
+  // until the run ends; both modes keep the run handle so Stop can delete it.
   runByName(vueComp) {
-    const app = { name: vueComp.selectedApp }
-    const append = (content) => {
-      vueComp.output += typeof content === 'object' ? JSON.stringify(content, null, 2) : String(content)
-      vueComp.$nextTick(() => {
-        const el = vueComp.$refs.out
-        if (el) el.scrollTop = el.scrollHeight
-      })
+    let definition
+    try {
+      definition = buildRunDefinition(vueComp.runMode, vueComp.selectedApp, vueComp.dockerForm)
+    } catch (e) {
+      appendToConsole(vueComp, `# Failed: ${e.message}\n`)
+      return
     }
+    const token = createRunToken()
+    vueComp.runToken = token
+    vueComp.stopped = false
+    vueComp.runningApp = ""
     vueComp.running = true
-    vueComp.output += `# run ${vueComp.selectedApp}\n`
+    const owned = () => vueComp.runToken === token
+    const label = vueComp.runMode === 'docker'
+      ? `docker ${vueComp.dockerForm.image.trim()}`
+      : vueComp.selectedApp
+    appendToConsole(vueComp, `# run ${label}\n`)
 
-    // Both run paths resolve the app's exit code (null when absent); show it
-    // as the run footer so a silent run still reports how it ended.
-    if (vueComp.isSync) {
-      getClient().runApp(app, append, vueComp.timeout)
-        .then(exitCode => { if (exitCode !== null) append(`# exit ${exitCode}\n`) })
-        .catch(e => append('# Failed: ' + e.message + '\n'))
-        .finally(() => { vueComp.running = false })
-    } else {
-      getClient().runAppNowait(app, vueComp.timeout)
-        .then(run => run.wait(append))
-        .then(exitCode => { if (exitCode !== null) append(`# exit ${exitCode}\n`) })
-        .catch(e => append('# Failed: ' + e.message + '\n'))
-        .finally(() => { vueComp.running = false })
+    const buffered = vueComp.isSync ? [] : null
+    const outputHandler = (content) => {
+      if (!owned()) return
+      if (buffered) {
+        buffered.push(String(content))
+        return
+      }
+      appendToConsole(vueComp, content)
     }
+    const flush = () => {
+      if (buffered && buffered.length) {
+        appendToConsole(vueComp, buffered.join(''))
+        buffered.length = 0
+      }
+    }
+
+    getClient().runAppNowait(definition, vueComp.timeout, runLifecycleSeconds(vueComp.timeout))
+      .then((run) => {
+        if (!owned()) {
+          // Stop clicked before the create response arrived.
+          getClient().deleteApp(run.appName).catch(() => {})
+          return null
+        }
+        vueComp.runningApp = run.appName
+        return run.wait(outputHandler).then((exitCode) => {
+          if (!owned()) return null
+          flush()
+          if (exitCode !== null) appendToConsole(vueComp, `# exit ${exitCode}\n`)
+          return exitCode
+        })
+      })
+      .catch((e) => {
+        if (!owned()) return
+        flush()
+        appendToConsole(vueComp, '# Failed: ' + e.message + '\n')
+      })
+      .finally(() => {
+        if (!owned()) return
+        flush()
+        vueComp.running = false
+        vueComp.runningApp = ""
+        vueComp.stopped = false
+        vueComp.runToken = null
+      })
+  },
+
+  stop(vueComp) {
+    if (!vueComp.running || vueComp.stopped) return
+    const appName = vueComp.runningApp
+    vueComp.stopped = true
+    vueComp.runToken = null
+    // A create response that lands after Stop deletes its run there; otherwise
+    // delete the known run name, retrying briefly if it is still registering.
+    const remove = (attempt) => {
+      getClient().deleteApp(appName).then((removed) => {
+        if (!removed && attempt < MAX_DELETE_ATTEMPTS) setTimeout(() => remove(attempt + 1), 120)
+      }).catch(() => {})
+    }
+    if (appName) remove(0)
+    appendToConsole(vueComp, '# Terminated\n')
+    vueComp.running = false
+    vueComp.runningApp = ""
   },
 }

@@ -521,9 +521,24 @@ impl ApplicationBuilder {
         self
     }
 
-    /// Set resource limits.
+    /// Set resource limits. A CPU core limit set earlier by [`Self::cpu_cores`] is preserved.
     pub fn resource_limits(mut self, cpu_shares: Option<i32>, memory_mb: Option<u64>, memory_total_mb: Option<u64>) -> Self {
-        self.app.resource_limits = Some(ResourceLimits { cpu_shares, cpu_cores: None, memory_mb, memory_total_mb });
+        let cpu_cores = self.app.resource_limits.as_ref().and_then(|limits| limits.cpu_cores);
+        self.app.resource_limits = Some(ResourceLimits { cpu_shares, cpu_cores, memory_mb, memory_total_mb });
+        self
+    }
+
+    /// Set the fractional CPU core limit (wire field `cpu`); containers map it to NanoCPUs.
+    pub fn cpu_cores(mut self, cpu_cores: f64) -> Self {
+        self.app
+            .resource_limits
+            .get_or_insert(ResourceLimits {
+                cpu_shares: None,
+                cpu_cores: None,
+                memory_mb: None,
+                memory_total_mb: None,
+            })
+            .cpu_cores = Some(cpu_cores);
         self
     }
 
@@ -638,5 +653,27 @@ mod resource_limits_tests {
         assert!(rl.get("memory_mb").is_none());
         assert!(rl.get("memory_virt_mb").is_none());
         assert!(rl.get("cpu").is_none());
+    }
+
+    #[test]
+    fn cpu_cores_builder_writes_the_cpu_wire_field() {
+        let app = Application::builder("web")
+            .docker_image("nginx:1.27")
+            .command("nginx -g 'daemon off;'")
+            .resource_limits(Some(1024), None, None)
+            .cpu_cores(0.5)
+            .build();
+        let json: serde_json::Value = serde_json::to_value(&app).unwrap();
+        assert_eq!(json["resource_limit"]["cpu"], 0.5);
+        assert_eq!(json["resource_limit"]["cpu_shares"], 1024);
+
+        // Builder call order must not silently drop the CPU core limit.
+        let reversed = Application::builder("web")
+            .cpu_cores(0.5)
+            .resource_limits(Some(1024), None, None)
+            .build();
+        let reversed_json: serde_json::Value = serde_json::to_value(&reversed).unwrap();
+        assert_eq!(reversed_json["resource_limit"]["cpu"], 0.5);
+        assert_eq!(reversed_json["resource_limit"]["cpu_shares"], 1024);
     }
 }

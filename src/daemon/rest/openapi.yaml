@@ -442,7 +442,10 @@ paths:
         ignored. When the request names an existing application, a
         client-provided env merges over the template env; a client key
         replaces the template env or inherited secret_env key with the same
-        name.
+        name. A new unnamed run requires command; a run that names a new
+        application requires command or docker_image. A Docker run starts the
+        container without pulling it, so the image must already exist on the
+        node.
       parameters:
         - $ref: "#/components/parameters/NamespaceHeader"
         - name: sync
@@ -1588,6 +1591,42 @@ paths:
                   replication_configured: { type: boolean }
                   initial_sync_complete: { type: boolean }
                   replication_source: { type: string }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+
+  /appmesh/cluster/nodes:
+    get:
+      tags: [Authorization]
+      summary: List cluster nodes
+      description: >-
+        Requires host-forward. Returns the node list learned from the
+        authorization replication pulls. Every node answers from its local
+        cache; a standalone node returns itself only. A follower announces
+        X-AppMesh-Node-Host, X-AppMesh-Node-Port and X-AppMesh-Node-Interval
+        on each pull, and the owner keys the announcement by the replication
+        token label. A node is offline after three missed pull intervals.
+      responses:
+        "200":
+          description: Cluster nodes known to this node.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  nodes:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        name: { type: string }
+                        host: { type: string }
+                        port: { type: integer }
+                        address: { type: string }
+                        role: { type: string, enum: [owner, follower, standalone] }
+                        online: { type: boolean }
+                        self: { type: boolean }
+                        interval_seconds: { type: integer }
+                        last_seen_seconds: { type: integer }
         "401": { $ref: "#/components/responses/Unauthorized" }
         "403": { $ref: "#/components/responses/Forbidden" }
 

@@ -31,6 +31,13 @@
         >
           Disable
         </el-button>
+        <el-button
+          v-if="canApp('app-control', 'control')"
+          :icon="Refresh" :disabled="!isSelected || !isEnabled"
+          @click="btnClick('restart')"
+        >
+          Restart
+        </el-button>
       </el-button-group>
     </el-row>
     <el-row class="fill-row">
@@ -210,7 +217,7 @@
 import applications from "@/services/applications";
 import { formatEmpty, formatMemory, formatCpu, formatDate } from "@/utils";
 import { markRaw } from 'vue'
-import { Plus, Edit, Delete, Open, TurnOff, View as ViewIcon, Document, Clock, SuccessFilled, WarningFilled } from "@element-plus/icons-vue";
+import { Plus, Edit, Delete, Open, TurnOff, Refresh, View as ViewIcon, Document, Clock, SuccessFilled, WarningFilled } from "@element-plus/icons-vue";
 import AppDetail from "./appDetail/index.vue";
 import AppLog from "./appLog/index.vue";
 import AppReg from "./appReg/index.vue";
@@ -230,6 +237,7 @@ export default {
   data() {
     return {
       Plus: markRaw(Plus), Edit: markRaw(Edit), Delete: markRaw(Delete), Open: markRaw(Open), TurnOff: markRaw(TurnOff),
+      Refresh: markRaw(Refresh),
       isShowLog: false,
       isLoadingLog: false,
       appLogInfo: null,
@@ -334,6 +342,10 @@ export default {
         }
         case "disable": {
           applications.disableApp(this);
+          return;
+        }
+        case "restart": {
+          applications.restartApp(this);
           return;
         }
       }

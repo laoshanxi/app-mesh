@@ -32,7 +32,7 @@ pub async fn run(cli: &Cli, args: &RunArgs) -> Result<i32> {
     let client = build_client_with_auth(cli).await?;
 
     if args.app.is_none() && args.cmd.is_none() {
-        bail!("The 'run' command requires either '--app' or '--cmd'.");
+        bail!("The 'run' command requires either '--app' or '--cmd' (also with '--docker-image').");
     }
 
     // Build Application — only set name if user specified -a (C++ behavior)
@@ -53,15 +53,15 @@ pub async fn run(cli: &Cli, args: &RunArgs) -> Result<i32> {
     }
     if let Some(ref image) = args.docker_image {
         app.docker_image = Some(image.clone());
-        if !args.docker_port.is_empty() {
-            app.docker_ports = Some(args.docker_port.clone());
-        }
-        if !args.docker_volume.is_empty() {
-            app.docker_volumes = Some(args.docker_volume.clone());
-        }
-        if let Some(ref network) = args.docker_network {
-            app.docker_network = Some(network.clone());
-        }
+    }
+    if !args.docker_port.is_empty() {
+        app.docker_ports = Some(args.docker_port.clone());
+    }
+    if !args.docker_volume.is_empty() {
+        app.docker_volumes = Some(args.docker_volume.clone());
+    }
+    if let Some(ref network) = args.docker_network {
+        app.docker_network = Some(network.clone());
     }
     app.shell = Some(args.shell);
     app.login_shell = Some(args.session_login);
@@ -92,6 +92,16 @@ pub async fn run(cli: &Cli, args: &RunArgs) -> Result<i32> {
         // `run` copies an existing app; a keepalive task app silently does nothing,
         // and a restart app's run copy restarts forever — only its timeout ends it.
         if let Ok(existing) = client.get_app(name).await {
+            if args.docker_image.is_some()
+                || !args.docker_port.is_empty()
+                || !args.docker_volume.is_empty()
+                || args.docker_network.is_some()
+            {
+                bail!(
+                    "'{}' already exists; Docker options apply only to a new on-demand run. Pass a new --app name or omit --app.",
+                    name
+                );
+            }
             let exit = existing.behavior.as_ref().and_then(|behavior| behavior.default_action.as_ref());
             if exit.is_some_and(|exit| *exit == ExitAction::Keepalive) {
                 bail!(

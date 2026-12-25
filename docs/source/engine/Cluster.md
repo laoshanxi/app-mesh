@@ -74,6 +74,17 @@ The sequence below describes `appm -H <gateway> -F <target> …` and the SDK equ
 
 Gateway validation is admission control; target validation is the authorization decision. The gateway and the target share no secret — they agree only on the issuer. Forwarded subscriptions require TCP or WSS (events need a persistent connection); the gateway keeps the subscription route and sends later event frames to the subscribing client.
 
+### 3.1 Cluster node discovery
+
+A node learns the cluster node list from the authorization replication pull. This mechanism uses the existing pull channel and adds no listener.
+
+- Each follower sends `X-AppMesh-Node-Host`, `X-AppMesh-Node-Port`, and `X-AppMesh-Node-Interval` on the policy pull. The default host is the local host name. The default port is `REST.RestListenPort` (6060). Set `APPMESH_CLUSTER_ADVERTISE_HOST` or `APPMESH_CLUSTER_ADVERTISE_PORT` to override them. The host must be resolvable and reachable from the gateway node.
+- The owner stores the announcement under the label of the replication token. A request body or header cannot set the label. The owner rejects an invalid host or port and keeps the previous record.
+- The owner adds the node list to the policy snapshot in the top-level `ClusterNodes` member. The follower applies the policy sections only and caches the node list in memory.
+- `GET /appmesh/cluster/nodes` (permission `host-forward`) returns the locally cached list on any node. The response contains `nodes` with `name`, `host`, `port`, `address`, `role`, `online`, `self`, `interval_seconds`, and `last_seen_seconds`.
+- A follower is online until it misses three pull intervals. An owner or follower restart clears the memory table; the next pull rebuilds it.
+- A standalone node returns itself only. A follower before its first owner snapshot returns itself and the owner from `APPMESH_AUTH_REPLICATION_FROM`; the owner is marked offline.
+
 ## 4. Authorization data consistency
 
 Authorization data is node-local: the principal, role, namespace, binding, and group APIs write the node that serves the request, and a forwarded change affects only the target node. The owner is the single writer for `authorization.yaml` and `tenancy.yaml` in a replicated cluster. Followers reject tenancy writes with a message that points to the owner.

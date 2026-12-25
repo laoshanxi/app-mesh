@@ -95,7 +95,10 @@ function makeHttpScriptedClient (script) {
   const client = new AppMeshClient('http://127.0.0.1:1')
   const log = []
   client._request = async (method, path, body, options) => {
-    log.push({ method: method.toUpperCase(), path, position: options?.params?.stdout_position, responseType: options?.config?.responseType })
+    log.push({
+      method: method.toUpperCase(), path, params: options?.params,
+      position: options?.params?.stdout_position, responseType: options?.config?.responseType
+    })
     const response = responses.shift()
     if (!response) throw new Error(`unexpected request ${method} ${path}`)
     // Like the real transport: a non-2xx reply rejects.
@@ -125,7 +128,10 @@ function makeScriptedTcpClient (script) {
     connect: async () => {},
     sendMessage: data => {
       const frame = msgpack.decode(data)
-      log.push({ method: frame.http_method, path: frame.request_uri, position: frame.query?.stdout_position })
+      log.push({
+        method: frame.http_method, path: frame.request_uri, params: frame.query,
+        position: frame.query?.stdout_position
+      })
     },
     receiveMessage: async () => msgpack.encode(frames.shift() || { http_status: 500, body: Buffer.from('{}') })
   }
@@ -163,6 +169,21 @@ for (const [label, make] of transports) {
     const { client } = make(plain)
     const exitCode = await client.runApp({ command: 'echo hello world', shell: true }, null, 10, 20)
     if (exitCode !== 3) throw new Error(`expected exit code 3, got ${exitCode}`)
+  })
+
+  // The daemon treats any lifecycle query as a client-committed retention hold and
+  // never shortens it, so an omitted lifecycle must stay off the wire; sending a
+  // default hold made short one-shot runs linger for the whole window.
+  await assert(`${label}: runApp without lifecycle leaves it off the wire`, async () => {
+    const { client, log } = make(plain)
+    await client.runApp({ command: 'who', shell: true }, null, 10)
+    if ('lifecycle' in (log[0].params || {})) {
+      throw new Error(`expected no lifecycle query, got ${JSON.stringify(log[0].params)}`)
+    }
+    await client.runApp({ command: 'who', shell: true }, null, 10, 25)
+    if (String(log[1].params?.lifecycle) !== '25') {
+      throw new Error(`expected explicit lifecycle 25, got ${JSON.stringify(log[1].params)}`)
+    }
   })
 
   // 4 UTF-8 chars, 12 raw bytes: ceiling must check raw byteLength, not string length.
@@ -363,6 +384,35 @@ for (const [label, make] of transports) {
     if (calls.length !== 1 || calls[0] !== 'café finé') throw new Error(`expected 'café finé', got ${JSON.stringify(calls)}`)
   })
 }
+
+// Async and streaming runs follow the same contract: the lifecycle query is sent
+// only when the caller pins a retention window.
+await assert('runAppNowait and runAppStream omit lifecycle unless the caller passes one', async () => {
+  const seen = []
+  let streamOptions = null
+  const client = new AppMeshClient('http://127.0.0.1:1')
+  client._request = async (method, path, body, options) => {
+    seen.push(options?.params || {})
+    return { status: 200, data: { name: 'run-async', process_uuid: 'proc-1' } }
+  }
+  client.deleteApp = async () => true
+  client.followOutput = async function * (name, opts) {
+    streamOptions = opts
+  }
+
+  await client.runAppNowait({ command: 'who', shell: true }, 10)
+  if ('lifecycle' in seen[0]) throw new Error(`expected no lifecycle in nowait, got ${JSON.stringify(seen[0])}`)
+  await client.runAppNowait({ command: 'who', shell: true }, 10, 25)
+  if (seen[1].lifecycle !== 25) throw new Error(`expected explicit lifecycle 25, got ${JSON.stringify(seen[1])}`)
+
+  for await (const _ of client.runAppStream('who', 10)) { /* drain */ }
+  if ('lifecycle' in seen[2]) throw new Error(`expected no lifecycle in stream, got ${JSON.stringify(seen[2])}`)
+  if (streamOptions.timeout !== 10) throw new Error(`expected stream timeout 10, got ${streamOptions.timeout}`)
+
+  for await (const _ of client.runAppStream('who', 10, 25)) { /* drain */ }
+  if (seen[3].lifecycle !== 25) throw new Error(`expected explicit stream lifecycle 25, got ${JSON.stringify(seen[3])}`)
+  if (streamOptions.timeout !== 25) throw new Error(`expected stream timeout 25, got ${streamOptions.timeout}`)
+})
 
 // The real HTTP transport against a loopback server: raw bytes on the wire and the
 // URL-encoded query.

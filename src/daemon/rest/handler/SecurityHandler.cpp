@@ -8,6 +8,7 @@
 
 #include "../../../common/Utility.h"
 #include "../../../common/json.h"
+#include "../../security/ClusterNodes.h"
 #include "../../security/Security.h"
 #include "../../security/TenancyStore.h"
 #include "../../security/VaultClient.h"
@@ -80,6 +81,8 @@ void SecurityHandler::registerRoutes(RestRouter &router)
 					std::bind(&SecurityHandler::apiAuthReplicationPolicy, this, _1, _2));
 	router.addRoute(web::http::methods::GET, REST_PATH_AUTH_REPLICATION_STATUS, PERMISSION_KEY_policy_view,
 					std::bind(&SecurityHandler::apiAuthReplicationStatus, this, _1, _2));
+	router.addRoute(web::http::methods::GET, REST_PATH_CLUSTER_NODES, PERMISSION_KEY_host_forward,
+					std::bind(&SecurityHandler::apiClusterNodes, this, _1, _2));
 }
 
 void SecurityHandler::apiAuthConfig(const std::shared_ptr<HttpRequest> &message, const RestPathParams &)
@@ -251,6 +254,11 @@ void SecurityHandler::apiAuthReplicationStatus(const std::shared_ptr<HttpRequest
 	message->reply(web::http::status_codes::OK, TenancyStore::instance().replicationStatusJson());
 }
 
+void SecurityHandler::apiClusterNodes(const std::shared_ptr<HttpRequest> &message, const RestPathParams &)
+{
+	message->reply(web::http::status_codes::OK, ClusterNodes::instance().nodesJson());
+}
+
 void SecurityHandler::apiAuthReplicationPolicy(const std::shared_ptr<HttpRequest> &message, const RestPathParams &)
 {
 	const static char fname[] = "SecurityHandler::apiAuthReplicationPolicy() ";
@@ -387,6 +395,10 @@ void SecurityHandler::apiAuthReplicationPolicy(const std::shared_ptr<HttpRequest
 	}
 	LOG_INF << fname << "served the replication policy snapshot to <" << matchedLabel << "> from <"
 			<< message->m_remote_address << ">";
+	ClusterNodes::instance().observeFollower(matchedLabel, message->m_headers.get(HTTP_HEADER_KEY_AppMesh_Node_Host),
+											 message->m_headers.get(HTTP_HEADER_KEY_AppMesh_Node_Port),
+											 message->m_headers.get(HTTP_HEADER_KEY_AppMesh_Node_Interval));
 	auto snapshot = m_context.security()->replicationPolicySnapshot();
+	snapshot["ClusterNodes"] = ClusterNodes::instance().ownerNodesJson();
 	message->reply(web::http::status_codes::OK, snapshot);
 }

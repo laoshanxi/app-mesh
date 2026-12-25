@@ -304,15 +304,15 @@ pub struct AddArgs {
 
     /// Publish a container port: [hostIp:]hostPort:containerPort[/protocol]
     /// (repeatable, docker run -p spelling; requires --docker-image)
-    #[arg(long = "docker-port")]
+    #[arg(long = "docker-port", requires = "docker_image")]
     pub docker_port: Vec<String>,
 
     /// Bind-mount a volume (repeatable, docker run -v spelling)
-    #[arg(long = "docker-volume")]
+    #[arg(long = "docker-volume", requires = "docker_image")]
     pub docker_volume: Vec<String>,
 
     /// Container network mode: host, bridge, none or a network name
-    #[arg(long = "docker-network")]
+    #[arg(long = "docker-network", requires = "docker_image")]
     pub docker_network: Option<String>,
 
     /// Attach to existing process ID
@@ -354,6 +354,10 @@ pub struct AddArgs {
     /// CPU shares (relative weight, 2-262144)
     #[arg(short = 'C', long = "cpu-shares")]
     pub cpu_shares: Option<i32>,
+
+    /// CPU core limit (fractional, e.g. 0.5); containers map it to NanoCPUs
+    #[arg(long = "cpu-cores", value_name = "CORES")]
+    pub cpu_cores: Option<f64>,
 
     /// Number of rotated stdout backup files
     #[arg(short = 'N', long = "stdout-backup-count")]
@@ -498,15 +502,15 @@ pub struct RunArgs {
 
     /// Publish a container port: [hostIp:]hostPort:containerPort[/protocol]
     /// (repeatable, docker run -p spelling; requires --docker-image)
-    #[arg(long = "docker-port")]
+    #[arg(long = "docker-port", requires = "docker_image")]
     pub docker_port: Vec<String>,
 
     /// Bind-mount a volume (repeatable, docker run -v spelling)
-    #[arg(long = "docker-volume")]
+    #[arg(long = "docker-volume", requires = "docker_image")]
     pub docker_volume: Vec<String>,
 
     /// Container network mode: host, bridge, none or a network name
-    #[arg(long = "docker-network")]
+    #[arg(long = "docker-network", requires = "docker_image")]
     pub docker_network: Option<String>,
 
     /// Metadata input (passed to stdin, '@' for file)

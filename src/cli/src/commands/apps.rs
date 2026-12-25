@@ -146,6 +146,9 @@ fn stdin_conflicts(args: &AddArgs) -> Vec<&'static str> {
     if args.cpu_shares.is_some() {
         conflicts.push("-C/--cpu-shares");
     }
+    if args.cpu_cores.is_some() {
+        conflicts.push("--cpu-cores");
+    }
     if args.stdout_backup_count.is_some() {
         conflicts.push("-N/--stdout-backup-count");
     }
@@ -295,8 +298,12 @@ fn build_app_from_args(args: &AddArgs) -> Result<Application> {
     }
 
     // Resource limits
-    if args.memory_limit.is_some() || args.virtual_memory.is_some() || args.cpu_shares.is_some() {
+    if args.memory_limit.is_some() || args.virtual_memory.is_some() || args.cpu_shares.is_some() || args.cpu_cores.is_some()
+    {
         builder = builder.resource_limits(args.cpu_shares, args.memory_limit, args.virtual_memory);
+        if let Some(cores) = args.cpu_cores {
+            builder = builder.cpu_cores(cores);
+        }
     }
 
     // Daily limitation (both required together)
@@ -714,6 +721,23 @@ mod tests {
         ])
         .unwrap();
         assert!(stdin_conflicts(&args).is_empty());
+    }
+
+    #[test]
+    fn cpu_cores_flag_sets_the_wire_cpu_limit() {
+        use clap::Parser;
+        let args = AddArgs::try_parse_from(["add", "-a", "web", "-I", "nginx:1.27", "--cpu-cores", "0.5"]).unwrap();
+        let app = build_app_from_args(&args).unwrap();
+        let limits = app.resource_limits.expect("resource limit present");
+        assert_eq!(limits.cpu_cores, Some(0.5));
+        assert_eq!(limits.cpu_shares, None);
+    }
+
+    #[test]
+    fn stdin_conflicts_report_cpu_cores() {
+        use clap::Parser;
+        let args = AddArgs::try_parse_from(["add", "-D", "app.yaml", "--cpu-cores", "0.5"]).unwrap();
+        assert!(stdin_conflicts(&args).contains(&"--cpu-cores"));
     }
 
     #[test]

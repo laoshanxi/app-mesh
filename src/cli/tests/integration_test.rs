@@ -189,6 +189,9 @@ fn test_help_add_all_flags() {
         "--health-check",
         "--depends-on",
         "--docker-image",
+        "--docker-port",
+        "--docker-volume",
+        "--docker-network",
         "--pid",
         "--begin-time",
         "--end-time",
@@ -199,6 +202,7 @@ fn test_help_add_all_flags() {
         "--memory-limit",
         "--virtual-memory",
         "--cpu-shares",
+        "--cpu-cores",
         "--stdout-backup-count",
         "--permission",
         "--metadata",
@@ -262,6 +266,10 @@ fn test_help_run_all_flags() {
         "--cmd",
         "--description",
         "--working-dir",
+        "--docker-image",
+        "--docker-port",
+        "--docker-volume",
+        "--docker-network",
         "--metadata",
         "--env",
         "--shell",
@@ -273,6 +281,23 @@ fn test_help_run_all_flags() {
     }
     // No CLI-pinned lifetime default: unset -T leaves run removal to daemon governance.
     assert!(!s.contains("216000"));
+}
+
+#[test]
+fn test_docker_wiring_flags_require_docker_image() {
+    for args in [
+        vec!["add", "-a", "web", "--docker-port", "8080:80"],
+        vec!["add", "-a", "web", "--docker-volume", "/a:/b"],
+        vec!["add", "-a", "web", "--docker-network", "host"],
+        vec!["run", "--cmd", "echo hi", "--docker-port", "8080:80"],
+        vec!["run", "--cmd", "echo hi", "--docker-volume", "/a:/b"],
+        vec!["run", "--cmd", "echo hi", "--docker-network", "host"],
+    ] {
+        let out = appm().args(&args).output().unwrap();
+        assert_eq!(out.status.code(), Some(2), "{:?} was accepted without --docker-image", args);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(stderr.contains("--docker-image"), "{:?} did not name the missing --docker-image: {}", args, stderr);
+    }
 }
 
 #[test]

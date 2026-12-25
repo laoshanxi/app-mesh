@@ -1283,7 +1283,7 @@ bool Configuration::overrideConfigWithEnv(Json::Value &jsonConfig, bool reportIg
 			// Namespaces consumed directly through getenv or service units — auth, Vault,
 			// replication, secrets, POSIX/daemon tuning — are not config.yaml sections.
 			static const std::set<std::string> nonConfigNamespaces = {
-				"AUTH", "VAULT", "REPLICATION", "SECRET", "POSIX", "SSL", "DAEMON", "CORE", "HOME", "WORK", "CA", "CLI"};
+				"AUTH", "VAULT", "REPLICATION", "CLUSTER", "SECRET", "POSIX", "SSL", "DAEMON", "CORE", "HOME", "WORK", "CA", "CLI"};
 			if (keys.size() > 1 && nonConfigNamespaces.count(keys[1]))
 				continue;
 			// A created leaf has no declared type to coerce against; take the

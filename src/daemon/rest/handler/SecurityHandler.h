@@ -33,6 +33,8 @@ constexpr auto REST_PATH_SEC_API_KEY = "/appmesh/security/apikeys/{key}";
 // followers authenticated by the shared replication token (no principal).
 constexpr auto REST_PATH_AUTH_REPLICATION_POLICY = "/appmesh/auth/replication/policy";
 constexpr auto REST_PATH_AUTH_REPLICATION_STATUS = "/appmesh/security/replication/status";
+// Cluster node list learned from replication pulls; served locally by every node.
+constexpr auto REST_PATH_CLUSTER_NODES = "/appmesh/cluster/nodes";
 
 /// Security domain routes: auth metadata, first-admin enrollment, principals,
 /// roles, permissions, API keys, and the cluster authorization replication
@@ -67,6 +69,7 @@ private:
 
 	void apiAuthReplicationPolicy(const std::shared_ptr<HttpRequest> &message, const RestPathParams &params);
 	void apiAuthReplicationStatus(const std::shared_ptr<HttpRequest> &message, const RestPathParams &params);
+	void apiClusterNodes(const std::shared_ptr<HttpRequest> &message, const RestPathParams &params);
 
 	/// Vault-sourced replication accept list (unlabeled set match) for
 	/// apiAuthReplicationPolicy; labeled reads pace in m_replicationLabelCache.

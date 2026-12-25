@@ -57,6 +57,17 @@ let app = AppMeshClient::builder("myweb")
 client.register_app(app).await?;
 ```
 
+### Web UI
+
+1. Open **Applications** and click **Add**.
+2. In the **Docker** section, enter the image, network, ports, and volumes.
+3. Set **Command line** to the container command when the image has no default command.
+4. Set **Enabled** to start the container after the save. Click **Save**.
+
+The application list shows a Docker icon for the container application. **Enable**, **Disable**, and **Restart** control the container lifecycle. The log view reads the container output. The **Configuration** page has the Docker section with `Docker.Enable` and `Docker.HostSecurityPolicy`.
+
+To run one container on demand, open **Compute → Run App**, select **Docker image**, enter the image, command, ports, volumes, and network, and click **Run**. The command is required. The image must exist on the node because an on-demand run does not pull it. Click **Stop** to end the run.
+
 ## Container wiring fields
 
 | Field | Meaning | Docker equivalent |

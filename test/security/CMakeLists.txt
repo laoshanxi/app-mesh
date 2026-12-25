@@ -4,8 +4,8 @@
 ##########################################################################
 project(test_security)
 
-add_executable(${PROJECT_NAME} main.cpp auth_replication_tokens.cpp authorization_store.cpp configuration.cpp
-                               replication_snapshot.cpp request_hardening.cpp tenancy_acl.cpp)
+add_executable(${PROJECT_NAME} main.cpp auth_replication_tokens.cpp authorization_store.cpp cluster_nodes.cpp
+                               configuration.cpp replication_snapshot.cpp request_hardening.cpp tenancy_acl.cpp)
 # RequestHardening reads Configuration, which only the daemon executable
 # compiles; pull the single source in directly instead of a library split.
 # Label.cpp comes with it (Configuration owns the label store).

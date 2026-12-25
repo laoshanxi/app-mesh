@@ -172,6 +172,16 @@ export default {
       });
     });
   },
+  restartApp: function (vueComp) {
+    confirmAppAction(`Do you want to restart the application <${vueComp.currentRow.name}>?`, () => {
+      const name = vueComp.currentRow.name;
+      getClient().disableApp(name).then(() => getClient().enableApp(name)).then(() => {
+        ElMessage.success('Application ' + name + ' restarted successfully.');
+        vueComp.fetchData();
+      }, () => {
+      });
+    });
+  },
   removeApp: function (vueComp) {
     confirmAppAction(`Do you want to remove the application <${vueComp.currentRow.name}>?`, () => {
       getClient().deleteApp(vueComp.currentRow.name).then(() => {

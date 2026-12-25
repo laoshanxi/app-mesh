@@ -63,6 +63,7 @@
         </el-form-item>
         <el-form-item label="Healthcheck cmd" prop="health_check_cmd">
           <el-input v-model="registerForm.health_check_cmd"></el-input>
+          <span class="hint">container apps: runs inside the container; an image HEALTHCHECK takes precedence</span>
         </el-form-item>
 
         <h3 class="sec-title">Scheduling</h3>
@@ -123,6 +124,11 @@
         </el-form-item>
         <h3 class="sec-title">Resource limits</h3>
 
+        <el-form-item label="CPU cores" prop="resource_limit.cpu">
+          <el-input-number
+            v-model="registerForm.resource_limit.cpu" :min="0" :max="1024" :step="0.1"
+          ></el-input-number><span class="hint">fractional cores (e.g. 0.5); containers map it to NanoCPUs</span>
+        </el-form-item>
         <el-form-item label="CPU shares" prop="resource_limit.cpu_shares">
           <el-input-number v-model="registerForm.resource_limit.cpu_shares" :min="0"></el-input-number>
         </el-form-item>
@@ -139,8 +145,13 @@
         </el-form-item>
 
         <h3 class="sec-title">Docker</h3>
+        <p class="section-hint">
+          Leave Docker image empty for a host command. With an image, Command line becomes the container
+          command; the application name must start with a letter or digit.
+        </p>
         <el-form-item label="Docker image" prop="docker_image">
-          <el-input v-model="registerForm.docker_image"></el-input>
+          <el-input v-model="registerForm.docker_image" placeholder="repo:tag or repo@sha256:..."></el-input>
+          <span class="hint">private registries: add secret env APP_DOCKER_REGISTRY_SERVER, APP_DOCKER_REGISTRY_USER and APP_DOCKER_REGISTRY_PASSWORD</span>
         </el-form-item>
         <el-form-item label="Docker network" prop="docker_network">
           <el-input v-model="registerForm.docker_network" placeholder="host | bridge | none | <network name>"></el-input>
@@ -233,6 +244,7 @@ import applications from "@/services/applications";
 import { getClient } from "@/utils/appmeshClient";
 import { ElMessage } from "element-plus";
 import { formatToLocal, formatToLocalDayTime, dayTimeToSeconds, localTimeToSeconds, deepClone } from "@/utils";
+import { readDockerPullTimeout, shouldWarnShellOperators } from "@/utils/dockerApp";
 import { markRaw } from 'vue'
 import { Delete } from "@element-plus/icons-vue";
 
@@ -289,8 +301,8 @@ export default {
     // Advisory only: passing shell operators as literal arguments is legitimate
     // for some commands, so warn instead of blocking the submit.
     shellOperatorsWithoutShellMode() {
-      const command = this.registerForm.command || "";
-      return !this.registerForm.shell && /[&&|;<>`$]/.test(command);
+      if (this.registerForm.shell) return false;
+      return shouldWarnShellOperators(this.registerForm.command, this.registerForm.docker_image);
     },
   },
   watch: {
@@ -352,6 +364,14 @@ export default {
               value: this.registerForm.env[env]
             });
           }
+          // The pull timeout is stored as an env entry on the wire; show it in
+          // its dedicated field instead of a duplicate env row.
+          const pullTimeout = readDockerPullTimeout(this.registerForm.env);
+          if (pullTimeout !== null) {
+            this.registerForm.APP_DOCKER_IMG_PULL_TIMEOUT = pullTimeout;
+            delete this.registerForm.env.APP_DOCKER_IMG_PULL_TIMEOUT;
+            this.registerForm.envs = this.registerForm.envs.filter((env) => env.name !== "APP_DOCKER_IMG_PULL_TIMEOUT");
+          }
         }
         // exit_code_actions object -> editable rows; secret_env is write-only, so it always starts empty on edit
         this.registerForm.exitCodeActions = [];
@@ -387,6 +407,7 @@ export default {
           daily_end_TEXT: ''
         },
         resource_limit: {
+          cpu: null,
           cpu_shares: null,
           memory_mb: null,
           memory_virt_mb: null
@@ -494,6 +515,18 @@ export default {
         await this.$refs.regForm.validate();
       } catch {
         return; // field errors are shown inline by the form
+      }
+      const dockerImage = (this.registerForm.docker_image || "").trim();
+      if (dockerImage && !/^[A-Za-z0-9]/.test(String(this.registerForm.name || "").trim())) {
+        ElMessage.error("A Docker application name must start with a letter or digit.");
+        return;
+      }
+      const hasDockerWiring = (this.registerForm.docker_ports || []).some((spec) => spec && spec.trim()) ||
+        (this.registerForm.docker_volumes || []).some((spec) => spec && spec.trim()) ||
+        !!(this.registerForm.docker_network || "").trim();
+      if (hasDockerWiring && !dockerImage) {
+        ElMessage.error("Docker ports, volumes and network require a Docker image.");
+        return;
       }
       let other = this.registerForm.otherPermission ? this.registerForm.otherPermission + "" : "3";
       let group = this.registerForm.groupPermission ? this.registerForm.groupPermission + "" : "3";
@@ -611,6 +644,13 @@ export default {
   margin-left: 10px;
   color: #606266;
   font-size: 12px;
+}
+
+.section-hint {
+  margin: -6px 0 12px;
+  color: #606266;
+  font-size: 12px;
+  line-height: 1.5;
 }
 
 .warning-hint {

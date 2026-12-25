@@ -15,7 +15,6 @@ const CONSTANTS = Object.freeze({
   HTTP_USER_AGENT_HEADER_NAME: "User-Agent",
   HTTP_USER_AGENT: "appmesh/javascript",
   DEFAULT_RUN_APP_TIMEOUT_SECONDS: "P2D",
-  DEFAULT_RUN_APP_LIFECYCLE_SECONDS: "P2DT12H",
   // A sync-run reply of this size is a full page; the daemon keeps that run for
   // SYNC_RUN_TRUNCATED_RETENTION_SECONDS so the client can read the rest.
   SYNC_RUN_OUTPUT_PAGE_BYTES: 5 * 1024 * 1024,
@@ -1114,21 +1113,24 @@ class AppMeshClient {
    * @param {Object} app - App configuration
    * @param {Function} [stdoutHandler=defaultOutputHandler] - Stdout handler callback(data, position)
    * @param {number|string} [maxTime] - Max runtime
-   * @param {number|string} [lifecycle] - Lifecycle time
+   * @param {number|string|null} [lifecycle=null] - Retention window for the temporary run app;
+   * omitted leaves the daemon's post-exit grace in charge of cleanup
    * @param {number|null} [maxOutputBytes=null] - Ceiling on the total output in bytes
    * (`null`: unlimited). Exceeding it rejects; the run instance is then left in place.
    * @returns {Promise<number|null>} Exit code parsed from `X-Exit-Code`, or `null` when absent
    * @throws {AppMeshRequestError} The output exceeds `maxOutputBytes`.
    */
   async runApp(app, stdoutHandler = defaultOutputHandler, maxTime = CONSTANTS.DEFAULT_RUN_APP_TIMEOUT_SECONDS,
-    lifecycle = CONSTANTS.DEFAULT_RUN_APP_LIFECYCLE_SECONDS, maxOutputBytes = null) {
+    lifecycle = null, maxOutputBytes = null) {
     const params = {
       timeout: parseDuration(maxTime),
-      lifecycle: parseDuration(lifecycle),
       // Blocking variant of the shared run endpoint: without it the daemon answers
       // immediately with the process uuid (runAppNowait).
       sync: 1
     };
+    if (lifecycle !== null && lifecycle !== undefined) {
+      params.lifecycle = parseDuration(lifecycle);
+    }
 
     // Raw bytes: pages are joined as bytes and decoded once (a character may span pages).
     const response = await this._request("post", "/appmesh/apps/run", app, {
@@ -1231,15 +1233,17 @@ class AppMeshClient {
    * Run an app asynchronously and return a handle for later polling.
    * @param {Object} app - App config
    * @param {string|number} [maxTime] - Max runtime
-   * @param {string|number} [lifecycle] - Lifecycle time
+   * @param {string|number|null} [lifecycle=null] - Retention window for the temporary run app;
+   * omitted leaves the daemon's post-exit grace in charge of cleanup
    * @returns {AppRun} Running app handle that also snapshots the current forwarding host
    */
-  async runAppNowait(app, maxTime = CONSTANTS.DEFAULT_RUN_APP_TIMEOUT_SECONDS,
-    lifecycle = CONSTANTS.DEFAULT_RUN_APP_LIFECYCLE_SECONDS) {
+  async runAppNowait(app, maxTime = CONSTANTS.DEFAULT_RUN_APP_TIMEOUT_SECONDS, lifecycle = null) {
     const params = {
-      timeout: parseDuration(maxTime),
-      lifecycle: parseDuration(lifecycle)
+      timeout: parseDuration(maxTime)
     };
+    if (lifecycle !== null && lifecycle !== undefined) {
+      params.lifecycle = parseDuration(lifecycle);
+    }
 
     const response = await this._request("post", "/appmesh/apps/run", app, { params });
     return new AppRun(this, response.data.name, response.data.process_uuid);
@@ -1419,13 +1423,13 @@ class AppMeshClient {
    *
    * @param {Object|string} app - App config, or a shell command string (runs with `shell: true`, daemon-generated name)
    * @param {string|number} [maxTime] - Maximum runtime for the remote process (seconds or ISO 8601 duration)
-   * @param {string|number} [lifecycle] - Retention window for the temporary run app (seconds or ISO 8601 duration)
+   * @param {string|number|null} [lifecycle=null] - Retention window for the temporary run app
+   * (seconds or ISO 8601 duration); omitted leaves the daemon's post-exit grace in charge of cleanup
    * @returns {AsyncGenerator<string>} Yields each stdout chunk; the return value is the run's
    *   {@link StreamEnd} (`exitCode` on a natural exit). The temporary app is always deleted on exit.
    * @throws {AppMeshRequestError} The stream ended with an error
    */
-  async *runAppStream(app, maxTime = CONSTANTS.DEFAULT_RUN_APP_TIMEOUT_SECONDS,
-    lifecycle = CONSTANTS.DEFAULT_RUN_APP_LIFECYCLE_SECONDS) {
+  async *runAppStream(app, maxTime = CONSTANTS.DEFAULT_RUN_APP_TIMEOUT_SECONDS, lifecycle = null) {
     const appConfig = typeof app === "string" ? { command: app, shell: true } : app;
     const run = await this.runAppNowait(appConfig, maxTime, lifecycle);
     let end;
@@ -1434,7 +1438,8 @@ class AppMeshClient {
       const stream = this.followOutput(run.appName, {
         processUuid: run.procUid,
         follow: true,
-        timeout: Math.max(parseDuration(maxTime), parseDuration(lifecycle))
+        timeout: Math.max(parseDuration(maxTime),
+          lifecycle === null || lifecycle === undefined ? 0 : parseDuration(lifecycle))
       });
       let next = await stream.next();
       while (!next.done) {
