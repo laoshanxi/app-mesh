@@ -86,6 +86,10 @@ services:
       # projects exactly its own token file out of the volume (see the
       # follower services); no follower mounts the volume itself.
       - appmesh_replication:/opt/appmesh/work/auth/replication
+      # Host Docker socket: enables the node's Docker capability.
+      - /var/run/docker.sock:/var/run/docker.sock
+    group_add:
+      - "0"
     healthcheck:
       # Gates follower startup on authentication readiness. The bootstrap itself
       # waits for Vault readiness, so restarts converge without crash loops.
@@ -191,6 +195,7 @@ services:
         read_only: true
         volume:
           subpath: appmesh_slave1.token
+      - /var/run/docker.sock:/var/run/docker.sock
       # Only the owner CA, never its private keys: the follower verifies the
       # owner's engine listener with it and serves TLS under its own
       # self-signed (or, under the Vault layer, centrally issued) identity.
@@ -200,6 +205,8 @@ services:
         read_only: true
         volume:
           subpath: ca.pem
+    group_add:
+      - "0"
     cap_drop:
       - ALL
     security_opt:
@@ -296,12 +303,15 @@ services:
         read_only: true
         volume:
           subpath: appmesh_slave2.token
+      - /var/run/docker.sock:/var/run/docker.sock
       - type: volume
         source: appmesh_tls
         target: /mnt/appmesh-tls/ca.pem
         read_only: true
         volume:
           subpath: ca.pem
+    group_add:
+      - "0"
     cap_drop:
       - ALL
     security_opt:
