@@ -80,7 +80,7 @@ Json::Value ReplicationSnapshot::recoveredSection(const char *section)
 
 bool ReplicationSnapshot::apply(AuthorizationStore &authorization, TenancyStore &tenancy, const Json::Value &root)
 {
-	std::lock_guard<std::recursive_mutex> guard(mutex());
+	std::unique_lock<std::recursive_mutex> guard(mutex());
 	if (!root.isObject())
 		throw std::invalid_argument("replication snapshot must be an object");
 	const auto version = root.get("snapshot_version", 1).asInt64();
@@ -152,6 +152,8 @@ bool ReplicationSnapshot::apply(AuthorizationStore &authorization, TenancyStore 
 		throw;
 	}
 	Utility::removeFile(transactionPath());
+	// Runs unlocked: removeApp takes the app-mutation lock (inverted order) and may block on I/O.
+	guard.unlock();
 	Configuration::instance()->reconcileTenancyNamespaces();
 	return tenancyChanged || authorizationChanged;
 }

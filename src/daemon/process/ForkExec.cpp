@@ -283,8 +283,8 @@ ForkExecResult forkExec(const ForkExecRequest &request)
 			::kill(pid, SIGKILL);
 			// A SIGKILLed child is reaped opportunistically; a kernel-stuck one
 			// may outlive this loop and stay a zombie until the daemon exits.
-			for (int i = 0; i < 50 && ::waitpid(pid, nullptr, WNOHANG) == 0; ++i)
-				::usleep(20000);
+			for (int i = 0; i < 20 && ::waitpid(pid, nullptr, WNOHANG) == 0; ++i)
+				::usleep(5000);
 			result.error = ETIMEDOUT;
 			result.stage = "exec";
 			break;
