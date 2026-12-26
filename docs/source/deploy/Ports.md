@@ -40,8 +40,8 @@ This specification applies to product listening ports only. Ports used only for 
 | 6064 | reserved | — | — | Next engine transport |
 | 6065 | identity | HTTP | `127.0.0.1` | OIDC issuer and token endpoint (`/auth`) |
 | 6066 | identity | HTTP | `127.0.0.1` | Health check (`/healthz`) |
-| 6067 | identity | gRPC | `127.0.0.1` | Dex gRPC |
-| 6068 | dexuser | HTTP | `127.0.0.1` | User administration UI |
+| 6067 | identity | gRPC | `127.0.0.1` | Dex gRPC; off by default, enabled with `APPMESH_AUTH_ADMIN_UI=on` |
+| 6068 | dexuser | HTTP | `127.0.0.1` | User administration UI; off by default, enabled with `APPMESH_AUTH_ADMIN_UI=on` |
 | 6069 | reserved | — | — | Next identity listener |
 | 6070 | mcp-server | HTTP, HTTPS | `0.0.0.0` | MCP Streamable HTTP |
 | 443 | UI (nginx) | HTTPS | `0.0.0.0` | Production entry |
@@ -61,6 +61,7 @@ The SSE side channel of a TCP client always uses 6063. When ports are shifted, a
 
 ## 4. Security baseline
 
-- 6060, 6061, 6065, 6066, 6067 and 6068 bind to `127.0.0.1` by default.
+- 6060, 6061, 6065 and 6066 bind to `127.0.0.1` by default.
+- 6067 and 6068 are off by default. When `APPMESH_AUTH_ADMIN_UI=on` enables them, both bind to `127.0.0.1`.
 - Publish only 443, 6060, 6062, 6063 and 6070 externally. The compose stacks also publish 6065, on `127.0.0.1` only, for local testing.
 - When 6061 is enabled, the metrics endpoints require a token, unless `REST.MetricsRequireAuth` is `false`.

@@ -64,7 +64,7 @@ bash setup.sh --team demo
 | `<team>-im-adapter` | IM 适配器。mock 收件箱 + 飞书事件格式 |
 | `<team>-daily-digest` | 示例 workflow |
 
-部署同时创建运行时账号（`dh-bot@<team>.local`，角色 `digital-human`，仅三项权限）。root 安装下创建账号需要 sudo。启用命令见 DESIGN.md 第 9 节。账号未启用时，运行时回退管理员 token（仅限开发）。
+部署同时创建运行时账号（`dh-bot@<team>.local`，角色 `digital-human`，仅三项权限）。root 安装下创建账号需要 sudo；用户管理 UI 默认关闭，`add-user` 前须在服务环境设 `APPMESH_AUTH_ADMIN_UI=on` 并重启。启用命令见 DESIGN.md 第 9 节。账号未启用时，运行时回退管理员 token（仅限开发）。
 
 **多节点 / 容器化部署注意**（用户视角实测结论）：
 

@@ -206,7 +206,7 @@ claude-agent-sdk 要求 Python ≥ 3.10。系统默认 Python 为 3.9。setup.sh
 1. 先执行 `appm logon` 一次。直接用密码流铸 token 调 API 时，admin principal 无角色（`Permission denied`）。logon 触发角色配置。
 2. 重装后删除 `runtime/<team>/dh-bot.env`。旧凭据与新身份库不匹配。重跑 setup.sh 会生成新密码。
 3. root daemon 下 Claude CLI 拒绝 `--dangerously-skip-permissions`。已在引擎层修复：`src/apps/llm-agent/llm_agent/claude_sdk.py` 检测 root + `bypassPermissions`，自动设置 `IS_SANDBOX=1`（不覆盖显式设置，输出警告日志）。
-4. root 安装下 `print-initial-password` 与 `add-user` 需要 sudo。
+4. root 安装下 `print-initial-password` 与 `add-user` 需要 sudo。用户管理 UI 默认关闭，`add-user` 前须在 `appmesh.default` 设 `APPMESH_AUTH_ADMIN_UI=on` 并重启 daemon，完成后改回 `off` 再重启。
 
 dh-bot 账号状态：全新安装后待启用。启用命令（密码见 `runtime/<team>/dh-bot.env`）：
 

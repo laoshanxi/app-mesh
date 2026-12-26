@@ -33,9 +33,10 @@ serves HTTPS REST and WSS. A missing or unreadable certificate stops a TLS
 listener; App Mesh never degrades it to plaintext.
 
 The authentication service is outside `REST.SSL`: the issuer listens over plain
-HTTP on `6065`, health on `6066`, the Dex gRPC administration listener on `6067`
-on loopback with mutual TLS when the administration UI is enabled, and the
-`dexuser` administration UI on `6068` on loopback. See
+HTTP on `6065` and health on `6066`. The administration UI and its listeners
+are off by default; when `APPMESH_AUTH_ADMIN_UI=on` enables them, the Dex gRPC
+administration listener listens on `6067` on loopback with mutual TLS, and the
+`dexuser` administration UI listens on `6068` on loopback. See
 [Authentication](Authentication.md).
 
 ## Certificates

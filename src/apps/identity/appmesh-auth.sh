@@ -1016,13 +1016,13 @@ admin_ui() {
         --grpc-client-key "${AUTH_GRPC_CLIENT_KEY}"
 }
 
-# The container entrypoint and the service environment file disable the UI
-# with APPMESH_AUTH_ADMIN_UI=off; the dexuser App then stays up but serves
-# nothing, like the identity App does in external authentication mode.
+# The administration UI and its Dex gRPC listener are off by default. Set
+# APPMESH_AUTH_ADMIN_UI=on in the service environment and restart to enable
+# them; the dexuser App then serves, otherwise it stays up and serves nothing.
 admin_ui_disabled() {
-    case "${APPMESH_AUTH_ADMIN_UI:-on}" in
-        off|OFF|false|0|disabled) return 0 ;;
-        *) return 1 ;;
+    case "${APPMESH_AUTH_ADMIN_UI:-off}" in
+        on|ON|true|1|enabled) return 1 ;;
+        *) return 0 ;;
     esac
 }
 
@@ -1185,7 +1185,7 @@ admin_ui_post() {
         --output /dev/null --dump-header - --write-out '\n%{http_code}' \
         ${token:+--header "Authorization: Bearer ${token}"} \
         "http://${listen}${path}" "$@"); then
-        echo "The administration UI is not reachable at http://${listen}; the dexuser System App must be running (see APPMESH_AUTH_ADMIN_UI)" >&2
+        echo "The administration UI is not reachable at http://${listen}; enable it with APPMESH_AUTH_ADMIN_UI=on and restart" >&2
         return 1
     fi
     status=${headers##*$'\n'}
@@ -1356,7 +1356,7 @@ delete_user() {
     if ! list_page=$(curl --fail --silent --show-error --max-time 10 \
         ${token:+--header "Authorization: Bearer ${token}"} \
         "http://${listen}/admin?section=passwords"); then
-        echo "The administration UI is not reachable at http://${listen}; the dexuser System App must be running (see APPMESH_AUTH_ADMIN_UI)" >&2
+        echo "The administration UI is not reachable at http://${listen}; enable it with APPMESH_AUTH_ADMIN_UI=on and restart" >&2
         return 1
     fi
     user_id=$(printf '%s\n' "${list_page}" |
@@ -1460,13 +1460,13 @@ render_dex_config() {
     password_hash=$(credential_value "${DEX_INITIAL_CREDENTIALS}" password_hash)
     guest_password_hash=$(credential_value "${DEX_GUEST_CREDENTIALS}" password_hash)
     automation_secret=$(automation_client_value secret)
-    # The administrative gRPC listener is optional. It is enabled only when the
-    # mutual-TLS material is present, because Dex refuses to start when a
-    # configured certificate file is missing and the authentication service
-    # gates every sign-in.
+    # The administrative gRPC listener is rendered only when the administration
+    # UI is enabled and the mutual-TLS material is present: the UI is its only
+    # caller, and Dex refuses to start when a configured certificate file is
+    # missing.
     local grpc_enabled=0 grpc_skip=0 grpc_listen
     grpc_listen=${APPMESH_AUTH_GRPC_LISTEN:-127.0.0.1:6067}
-    if [[ -f "${AUTH_GRPC_TLS_CERT}" && -f "${AUTH_GRPC_TLS_KEY}" && \
+    if ! admin_ui_disabled && [[ -f "${AUTH_GRPC_TLS_CERT}" && -f "${AUTH_GRPC_TLS_KEY}" && \
         -f "${AUTH_GRPC_TLS_CLIENT_CA}" ]]; then
         grpc_enabled=1
     fi

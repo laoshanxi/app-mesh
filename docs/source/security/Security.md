@@ -173,18 +173,18 @@ Use an external authentication deployment when you need user lifecycle managemen
 
 ## Administration interfaces
 
-The `dexuser` administration UI listens on `127.0.0.1:6068`. Its administration pages require a session or an access token that holds the App Mesh permission `principal-set`. The server asks the Engine for the permission of the caller's token. A token without the permission gets 403. If the Engine cannot answer, the request gets 503. The packaged automation client is exempt because the daemon's own user scripts use it. See [ADR 0015](https://github.com/laoshanxi/app-mesh/blob/main/docs/adr/0015-dexuser-principal-set.md).
+The `dexuser` administration UI and its Dex administrative gRPC API are off by default. Set `APPMESH_AUTH_ADMIN_UI=on` in the service environment and restart to enable them; a disabled UI starts neither listener. When enabled, the UI listens on `127.0.0.1:6068`. Its administration pages require a session or an access token that holds the App Mesh permission `principal-set`. The server asks the Engine for the permission of the caller's token. A token without the permission gets 403. If the Engine cannot answer, the request gets 503. The packaged automation client is exempt because the daemon's own user scripts use it. See [ADR 0015](https://github.com/laoshanxi/app-mesh/blob/main/docs/adr/0015-dexuser-principal-set.md).
 
 The loopback binding is still required. The administrative gRPC API behind the UI has a wider exposure model:
 
-- The gRPC listener (`127.0.0.1:6067`) is protected only by mutual TLS. A caller who can read the mTLS client certificate and key (`ssl/client.pem` and `ssl/client-key.pem` under the work directory) can invoke the gRPC administration API directly, without the UI.
+- The gRPC listener (`127.0.0.1:6067`, rendered only when the UI is enabled) is protected only by mutual TLS. A caller who can read the mTLS client certificate and key (`ssl/client.pem` and `ssl/client-key.pem` under the work directory) can invoke the gRPC administration API directly, without the UI.
 - A local process that can reach the UI and holds an access token with `principal-set` can reach the same administrative operations, so the UI grants no privilege beyond that token.
 
 Three rules follow from this model:
 
 1. Never bind the UI to a non-loopback interface (`APPMESH_AUTH_ADMIN_LISTEN`) and never place it behind a reverse proxy. Doing so exposes user and client management to every principal that holds `principal-set`, and to the automation client.
-2. When no operator needs the UI, disable it with `APPMESH_AUTH_ADMIN_UI=off`. The `dexuser` App is a system App, so a disabled UI cannot be re-enabled through the application API. See [Authentication](Authentication.md#disabling-the-administration-ui).
-3. A production deployment sets `APPMESH_AUTH_ADMIN_UI=off`. `add-user` needs the UI: set it to `on`, add the user, then set it back to `off`. A test deployment can keep the UI enabled for the web UI **Security > Users** page.
+2. Keep `APPMESH_AUTH_ADMIN_UI` unset or `off` (the default) unless an operator needs the UI. The `dexuser` App is a system App, so a disabled UI cannot be enabled through the application API. See [Authentication](Authentication.md#enabling-the-administration-ui).
+3. `add-user` needs the UI: set `APPMESH_AUTH_ADMIN_UI=on` in the service environment, restart, add the user, then set it back to `off` and restart. A test deployment can enable it for the web UI **Security > Users** page.
 
 ## Secret protection
 

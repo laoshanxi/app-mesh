@@ -71,6 +71,8 @@ jobs:
             # Tail server.log only on non-zero exit, for failed-run diagnostics.
             trap '"'"'rc=$?; [ $rc -ne 0 ] && { echo "===== EXIT TRAP (rc=$rc): server.log tail ====="; tail -200 /opt/appmesh/work/server.log 2>&1 || true; echo "===== END server.log tail ====="; }'"'"' EXIT
 
+            # The administration UI is off by default; the UI checks below opt in.
+            export APPMESH_AUTH_ADMIN_UI=on
             apt update
             apt install -y wget iputils-ping gdb curl python3 python3-pip
             wget --quiet --no-check-certificate https://github.com/laoshanxi/app-mesh/releases/download/${{ env.APPMESH_VERSION }}/appmesh_3.0.1_gcc_11_glibc_2.35_x86_64.deb
@@ -187,6 +189,8 @@ jobs:
             # Tail server.log only on non-zero exit, for failed-run diagnostics.
             trap '"'"'rc=$?; [ $rc -ne 0 ] && { echo "===== EXIT TRAP (rc=$rc): server.log tail ====="; tail -200 /opt/appmesh/work/server.log 2>&1 || true; echo "===== END server.log tail ====="; }'"'"' EXIT
 
+            # The administration UI is off by default; the UI checks below opt in.
+            export APPMESH_AUTH_ADMIN_UI=on
             apt update
             apt install -y wget iputils-ping gdb curl python3 python3-pip
             wget --quiet --no-check-certificate https://github.com/laoshanxi/app-mesh/releases/download/${{ env.APPMESH_VERSION }}/appmesh_3.0.1_gcc_13_glibc_2.39_x86_64.deb

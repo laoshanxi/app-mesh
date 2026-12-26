@@ -30,8 +30,9 @@ telemetry:
 # dexuser System App, bin/dexuser built from the fork's examples/example-app).
 # The Dex gRPC API has no authentication of its own, so the mutual-TLS client
 # certificate is the only access control and the listener stays on loopback.
-# The launcher renders this block only when the TLS material exists: a tlsCert
-# that points to a missing file would stop Dex from starting.
+# The launcher renders this block only when the administration UI is enabled
+# (APPMESH_AUTH_ADMIN_UI=on, off by default) and the TLS material exists: a
+# tlsCert that points to a missing file would stop Dex from starting.
 # __APPMESH_AUTH_GRPC_BEGIN__
 grpc:
   addr: __APPMESH_AUTH_GRPC_LISTEN__

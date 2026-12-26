@@ -1,0 +1,109 @@
+#!/usr/bin/env bash
+################################################################################
+# Unit tests for the administration UI gate in appmesh-auth.sh.
+#
+# The administration UI and its Dex gRPC listener are off by default. Only an
+# explicit APPMESH_AUTH_ADMIN_UI=on enables them, and the rendered Dex
+# configuration includes the gRPC listener only when the TLS material exists.
+# No daemon or network is needed.
+#
+# Run: bash test/identity/test_admin_ui_gate.sh
+################################################################################
+set -euo pipefail
+
+SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
+REPO_ROOT=$(cd -- "${SCRIPT_DIR}/../.." && pwd -P)
+AUTH_SCRIPT="${REPO_ROOT}/src/apps/identity/appmesh-auth.sh"
+
+fail() {
+    echo "FAIL: $*" >&2
+    exit 1
+}
+
+ok() {
+    echo "ok - $*"
+}
+
+CASE_DIR=$(mktemp -d "${TMPDIR:-/tmp}/appmesh-admin-ui.XXXXXX")
+trap 'rm -rf "${CASE_DIR}"' EXIT
+
+export APPMESH_HOME="${CASE_DIR}"
+export APPMESH_WORK_DIR="${CASE_DIR}/work"
+export APPMESH_AUTH_ISSUER="http://127.0.0.1:6065/auth"
+export APPMESH_AUTH_BROWSER_ENTRY="http://127.0.0.1:6060"
+export APPMESH_AUTH_LISTEN="127.0.0.1:6065"
+export APPMESH_AUTH_TELEMETRY_LISTEN="127.0.0.1:6066"
+mkdir -p "${APPMESH_HOME}/config" \
+    "${APPMESH_WORK_DIR}/auth/secrets" \
+    "${APPMESH_WORK_DIR}/auth/dex" \
+    "${APPMESH_WORK_DIR}/ssl"
+chmod 700 "${APPMESH_WORK_DIR}/auth" "${APPMESH_WORK_DIR}/auth/secrets" "${APPMESH_WORK_DIR}/auth/dex"
+cp "${REPO_ROOT}/src/apps/identity/dex.yaml" "${APPMESH_HOME}/config/dex.yaml"
+
+# shellcheck disable=SC1090
+. "${AUTH_SCRIPT}"
+
+password_hash=$(printf "\$2y\$10\$%053s" '' | tr ' ' 'A')
+
+write_credentials() {
+    local file=$1 email=$2 username=$3 user_id=$4
+    {
+        printf 'email=%s\n' "${email}"
+        printf 'username=%s\n' "${username}"
+        printf 'user_id=%s\n' "${user_id}"
+        printf 'password_hash=%s\n' "${password_hash}"
+    } >"${file}"
+    chmod 600 "${file}"
+}
+
+write_credentials "${APPMESH_WORK_DIR}/auth/secrets/initial-admin-credentials" \
+    "admin@appmesh.local" "admin" "2d1c8c38-3898-4c89-a78b-3caa42f203c1"
+write_credentials "${APPMESH_WORK_DIR}/auth/secrets/initial-viewer-credentials" \
+    "guest@appmesh.local" "guest" "93ad39b4-eb6f-4945-97a1-3366451867fb"
+{
+    printf 'client_id=appmesh-automation\n'
+    printf 'secret=%064s\n' '' | tr ' ' 'a'
+} >"${APPMESH_WORK_DIR}/auth/secrets/automation-client"
+chmod 600 "${APPMESH_WORK_DIR}/auth/secrets/automation-client"
+for leaf in server.pem server-key.pem ca.pem; do
+    : >"${APPMESH_WORK_DIR}/ssl/${leaf}"
+done
+
+DEX_RUNTIME="${APPMESH_WORK_DIR}/auth/dex/dex.yaml"
+
+unset APPMESH_AUTH_ADMIN_UI
+admin_ui_disabled || fail "the administration UI must be disabled when APPMESH_AUTH_ADMIN_UI is unset"
+ok "unset APPMESH_AUTH_ADMIN_UI disables the administration UI"
+
+APPMESH_AUTH_ADMIN_UI=off admin_ui_disabled || fail "APPMESH_AUTH_ADMIN_UI=off must disable the administration UI"
+ok "APPMESH_AUTH_ADMIN_UI=off disables the administration UI"
+
+if APPMESH_AUTH_ADMIN_UI=on admin_ui_disabled; then
+    fail "APPMESH_AUTH_ADMIN_UI=on must enable the administration UI"
+fi
+ok "APPMESH_AUTH_ADMIN_UI=on enables the administration UI"
+
+render_dex_config || fail "render_dex_config failed with the administration UI disabled"
+if grep -q '^grpc:' "${DEX_RUNTIME}"; then
+    fail "the default Dex configuration includes the gRPC administration listener"
+fi
+grep -q '127.0.0.1:6067' "${DEX_RUNTIME}" && fail "the default Dex configuration names the gRPC port"
+ok "the default Dex configuration omits the gRPC administration listener"
+
+APPMESH_AUTH_ADMIN_UI=off render_dex_config || fail "render_dex_config failed with APPMESH_AUTH_ADMIN_UI=off"
+grep -q '^grpc:' "${DEX_RUNTIME}" && fail "APPMESH_AUTH_ADMIN_UI=off still renders the gRPC administration listener"
+ok "APPMESH_AUTH_ADMIN_UI=off omits the gRPC administration listener"
+
+APPMESH_AUTH_ADMIN_UI=on render_dex_config || fail "render_dex_config failed with the administration UI enabled"
+grep -q '^grpc:' "${DEX_RUNTIME}" || fail "APPMESH_AUTH_ADMIN_UI=on did not render the gRPC administration listener"
+grep -Fq "addr: '127.0.0.1:6067'" "${DEX_RUNTIME}" || fail "the gRPC listener is not on 127.0.0.1:6067"
+grep -Fq "tlsCert: '${APPMESH_WORK_DIR}/ssl/server.pem'" "${DEX_RUNTIME}" ||
+    fail "the gRPC listener does not reference the mutual-TLS certificate"
+ok "APPMESH_AUTH_ADMIN_UI=on renders the loopback mutual-TLS gRPC listener"
+
+rm -f "${APPMESH_WORK_DIR}/ssl/server.pem"
+APPMESH_AUTH_ADMIN_UI=on render_dex_config || fail "render_dex_config failed without TLS material"
+grep -q '^grpc:' "${DEX_RUNTIME}" && fail "the gRPC listener was rendered without the TLS material"
+ok "the gRPC listener is omitted when the TLS material is incomplete"
+
+echo "PASS: administration UI gate verified"

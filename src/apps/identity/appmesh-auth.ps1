@@ -590,11 +590,13 @@ function Render-DexConfig {
         $content = $updated
     }
     # The administrative gRPC listener serves the dexuser administration UI and
-    # is optional: it is rendered only when the mutual-TLS material is present,
-    # because Dex refuses to start when a configured certificate file is missing
-    # and the authentication service gates every sign-in. A template change
-    # leaves a marker unresolved and fails the check below.
-    $grpcEnabled = (Test-Path -LiteralPath $GrpcTlsCert -PathType Leaf) -and
+    # is optional: it is rendered only when the administration UI is enabled and
+    # the mutual-TLS material is present, because Dex refuses to start when a
+    # configured certificate file is missing and the authentication service
+    # gates every sign-in. A template change leaves a marker unresolved and
+    # fails the check below.
+    $grpcEnabled = (-not (Test-AdminUiDisabled)) -and
+        (Test-Path -LiteralPath $GrpcTlsCert -PathType Leaf) -and
         (Test-Path -LiteralPath $GrpcTlsKey -PathType Leaf) -and
         (Test-Path -LiteralPath $GrpcTlsClientCA -PathType Leaf)
     if ($grpcEnabled) {
@@ -827,12 +829,12 @@ function Forget-InitialPassword {
 # in Render-DexConfig. A session or bearer is admitted only when the Engine
 # reports principal-set; the packaged automation client is exempt. It listens
 # on loopback only.
-# The container entrypoint and the service environment file disable the UI with
-# APPMESH_AUTH_ADMIN_UI=off; the dexuser App then stays up but serves nothing,
-# like the identity App in external mode.
+# The administration UI and its Dex gRPC listener are off by default. Set
+# APPMESH_AUTH_ADMIN_UI=on in the service environment and restart to enable
+# them; the dexuser App then serves, otherwise it stays up and serves nothing.
 function Test-AdminUiDisabled {
-    $flag = if ($env:APPMESH_AUTH_ADMIN_UI) { $env:APPMESH_AUTH_ADMIN_UI.ToLowerInvariant() } else { "on" }
-    return $flag -in @("off", "false", "0", "disabled")
+    $flag = if ($env:APPMESH_AUTH_ADMIN_UI) { $env:APPMESH_AUTH_ADMIN_UI.ToLowerInvariant() } else { "off" }
+    return $flag -notin @("on", "true", "1", "enabled")
 }
 
 function Start-AdminUi {
@@ -970,7 +972,7 @@ function Invoke-AdminUiPost {
     if ($token) { $curlArguments += @("--header", "Authorization: Bearer $token") }
     $headers = & curl.exe @curlArguments "http://$listen$Path"
     if ($LASTEXITCODE -ne 0) {
-        throw "The administration UI is not reachable at http://${listen}; the dexuser System App must be running (see APPMESH_AUTH_ADMIN_UI)"
+        throw "The administration UI is not reachable at http://${listen}; enable it with APPMESH_AUTH_ADMIN_UI=on and restart"
     }
     $status = @($headers)[-1].Trim()
     $location = ""
@@ -1072,7 +1074,7 @@ function Remove-User {
     if ($token) { $curlArguments += @("--header", "Authorization: Bearer $token") }
     $page = (& curl.exe @curlArguments "http://$listen/admin?section=passwords") -join "`n"
     if ($LASTEXITCODE -ne 0) {
-        throw "The administration UI is not reachable at http://${listen}; the dexuser System App must be running (see APPMESH_AUTH_ADMIN_UI)"
+        throw "The administration UI is not reachable at http://${listen}; enable it with APPMESH_AUTH_ADMIN_UI=on and restart"
     }
     $userId = ""
     $rowPattern = [regex]('(?s)<td class="mono">' + [regex]::Escape($Email) + '</td>\s*<td[^>]*>[^<]*</td>\s*<td class="mono small">([^<]+)</td>')

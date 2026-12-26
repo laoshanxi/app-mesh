@@ -10,4 +10,6 @@ add_subdirectory(utility)
 if(NOT WIN32)
     add_test(NAME test_seed_principals
              COMMAND bash ${CMAKE_CURRENT_SOURCE_DIR}/identity/test_seed_principals.sh)
+    add_test(NAME test_admin_ui_gate
+             COMMAND bash ${CMAKE_CURRENT_SOURCE_DIR}/identity/test_admin_ui_gate.sh)
 endif()

@@ -19,7 +19,7 @@ owner/follower design.
 | Set the password when a container starts | Mount a secret file and set `APPMESH_ADMIN_PASSWORD_FILE` | [Container first start](#container-first-start) |
 | Replace a leaked or lost password | `rotate-initial-password`, then restart | [Rotating and forgetting](#rotating-recovering-and-forgetting) |
 | Get a token for CI or an SDK | `automation-token` (machine), `user-token` (user), or `user-token --with-refresh` (token set for a built-in SDK refresh provider) | [Getting a token](#getting-a-token-for-sdk-and-ci) |
-| Manage users, clients, and sessions | Open the administration UI on `http://127.0.0.1:6068` | [Administration UI](#administration-ui) |
+| Manage users, clients, and sessions | Enable the administration UI with `APPMESH_AUTH_ADMIN_UI=on`, then open `http://127.0.0.1:6068` | [Administration UI](#administration-ui) |
 | Add another user | `add-user` with the password on standard input | [Adding a user](#adding-a-user) |
 | Delete a user | `delete-user` with the address | [Deleting a user](#deleting-a-user) |
 | Use a password from the Python SDK | Built-in `PasswordGrantProvider`, a custom `TokenProvider`, or exchange the token first | [Python SDK password sign-in](#using-a-password-from-the-python-sdk) |
@@ -167,10 +167,14 @@ the authentication-service objects: users, OAuth clients, and sessions.
 It does not manage App Mesh authorization records. Set those through
 `add-user` or the REST API.
 
-The UI listens on loopback only (`http://127.0.0.1:6068`). Its administration
-pages require a session or a bearer token that holds the `principal-set`
-permission; the web UI's **Security > Users** page opens that session. Without
-the web UI, manage users with `add-user` and `delete-user`.
+The administration UI and its Dex administrative gRPC listener are off by
+default. Set `APPMESH_AUTH_ADMIN_UI=on` in the service environment and restart
+to enable them. When enabled, the UI listens on loopback only
+(`http://127.0.0.1:6068`) and the gRPC API listens on `127.0.0.1:6067`
+(`APPMESH_AUTH_GRPC_LISTEN`). The administration pages require a session or a
+bearer token that holds the `principal-set` permission; the web UI's
+**Security > Users** page opens that session. Without the web UI, manage users
+with `add-user` and `delete-user`.
 
 Key facts:
 
@@ -183,40 +187,45 @@ Key facts:
   `{"roles": ["appmesh-viewer"]}`.
 - The UI's demonstration pages (Flows, Token tools) use an unregistered
   `example-app` OAuth client; only the administration pages are supported.
-- `APPMESH_AUTH_ADMIN_LISTEN` changes the UI listener; the underlying gRPC API
-  listens on `127.0.0.1:6067` (`APPMESH_AUTH_GRPC_LISTEN`). Keep both on
-  loopback: the UI admits every principal that holds `principal-set`, and the
-  automation client (see [Security](Security.md#administration-interfaces)).
+- `APPMESH_AUTH_ADMIN_LISTEN` changes the UI listener; `APPMESH_AUTH_GRPC_LISTEN`
+  changes the gRPC listener. Keep both on loopback: the UI admits every
+  principal that holds `principal-set`, and the automation client (see
+  [Security](Security.md#administration-interfaces)).
 
-### Disabling the administration UI
+### Enabling the administration UI
 
-Set `APPMESH_AUTH_ADMIN_UI=off` to disable the UI. In the container image the
-entrypoint rewrites the bundled `apps/dexuser.yaml` definition to
-`enabled: false` before the first start, so the daemon never starts the App.
-On a package installation the same variable makes the launcher's `admin-ui`
-action idle: the `dexuser` App stays up for health checks but serves nothing.
+The administration UI and the Dex gRPC listener are off by default.
+`APPMESH_AUTH_ADMIN_UI=off` (or an unset value) keeps them off: the launcher's
+`admin-ui` action stays idle, the `dexuser` App stays up but serves nothing,
+and the rendered Dex configuration omits the gRPC listener.
 
-The `dexuser` App is a **system** App: once disabled it cannot be re-enabled
-through the application REST API, so no remote caller can turn it back on.
-Re-enabling requires local access — set `APPMESH_AUTH_ADMIN_UI=on` (or remove
-the variable) and restart.
+Set `APPMESH_AUTH_ADMIN_UI=on` in the service environment (`appmesh.default` on
+Linux and macOS, the service environment on Windows, or the container
+environment) and restart to enable both listeners. On Linux and macOS, setup
+and package installation persist an exported `APPMESH_AUTH_ADMIN_UI` into
+`appmesh.default`, so the value survives service restarts.
 
-`add-user` and `delete-user` go through this UI, so they need it running.
+The `dexuser` App is a **system** App: a disabled UI cannot be enabled through
+the application REST API, so no remote caller can turn it on. Enabling requires
+local access to the service environment.
+
+`add-user` and `delete-user` go through this UI, so they need it enabled.
 
 ## Adding a user
 
 `add-user` creates the identity (through the administration UI, which must be
-running) and binds its authorization role in one step:
+enabled with `APPMESH_AUTH_ADMIN_UI=on` and running) and binds its
+authorization role in one step:
 
 ```shell
 printf '%s' 'Alice-Pw-2026' | sudo /opt/appmesh/script/appmesh-auth.sh add-user alice@corp.local appmesh-viewer
 ```
 
 The administration UI is the only management transport; there is no direct
-gRPC path. When the UI is disabled (`APPMESH_AUTH_ADMIN_UI=off`, see
-[Disabling the administration UI](#disabling-the-administration-ui)) the
-command fails with a reachability error — that coupling is deliberate, so
-disabling the UI disables user management with it.
+gRPC path. When the UI is disabled (the default, see
+[Enabling the administration UI](#enabling-the-administration-ui)) the command
+fails with a reachability error — that coupling is deliberate, so a disabled
+UI disables user management with it.
 
 The password comes from standard input so it never appears in `ps` or CI logs.
 The command prints the Principal ID to standard output; the role argument
@@ -594,8 +603,8 @@ processes must re-authenticate after the access token expires.
 | --- | --- | --- |
 | 6065 | authentication service | Issuer and token endpoint |
 | 6066 | authentication service | Telemetry (`/healthz`) |
-| 6067 | authentication service | Administrative gRPC API, mutual TLS, loopback only (drives the administration UI) |
-| 6068 | administration UI | `dexuser` System App web UI, loopback only |
+| 6067 | authentication service | Administrative gRPC API, mutual TLS, loopback only; off by default, enabled with `APPMESH_AUTH_ADMIN_UI=on` |
+| 6068 | administration UI | `dexuser` System App web UI, loopback only; off by default, enabled with `APPMESH_AUTH_ADMIN_UI=on` |
 
 Clients reach the issuer through the agent on 6060, which proxies the issuer path.
 
