@@ -268,9 +268,16 @@ export default {
     };
 
     if (vueComp.isSync) {
+      const runName = vueComp.shellApp.name;
       getClient().runApp(vueComp.shellApp, outputHandler, vueComp.timeout)
         .catch(failed)
-        .finally(settled);
+        .finally(() => {
+          // The sync reply carries the whole output; drop the temporary app now
+          // instead of waiting for the daemon exit grace. The grace stays the
+          // fallback when the page or connection disappears first.
+          getClient().deleteApp(runName).catch(() => {});
+          settled();
+        });
     } else {
       getClient().runAppNowait(vueComp.shellApp, vueComp.timeout)
         .then((run) => {

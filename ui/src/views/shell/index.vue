@@ -5,11 +5,17 @@
       <template #header>
         <div class="toolbar">
           <el-switch v-model="isSync" active-text="Sync" inactive-text="Async" />
-          <span class="t-label">Timeout</span>
-          <el-input-number
-            v-model="timeout" :min="5" :max="60" :step="5" controls-position="right" class="t-num"
-            aria-label="Timeout"
+          <el-tooltip content="Maximum runtime; the daemon stops the command at this limit" placement="top">
+            <span class="t-label">Timeout</span>
+          </el-tooltip>
+          <el-select v-model="timeoutChoice" class="t-preset" aria-label="Timeout preset" @change="onTimeoutChange">
+            <el-option v-for="item in timeoutPresets" :key="item.value" :label="item.label" :value="item.value" />
+          </el-select>
+          <el-input
+            v-if="timeoutChoice === 'custom'" v-model="timeoutCustom" class="t-custom"
+            placeholder="e.g. 90s, 10m, 2h" aria-label="Custom timeout"
           />
+          <span v-if="timeoutError" class="t-error">{{ timeoutError }}</span>
           <span class="spacer" />
           <el-button aria-label="Clear screen" title="Clear screen" @click="clearScreen">
             <el-icon><Delete /></el-icon>
@@ -53,7 +59,12 @@
 import shellService from "@/services/shell";
 import fileService from "@/services/file";
 import { Delete } from "@element-plus/icons-vue";
-import { ElMessageBox } from "element-plus";
+import { ElMessage, ElMessageBox } from "element-plus";
+import {
+  SHELL_TIMEOUT_PRESETS,
+  parseDurationInput,
+  validateShellTimeout,
+} from "@/utils/duration";
 
 export default {
   name: "Shell",
@@ -61,7 +72,10 @@ export default {
   data() {
     return {
       loading: false,
-      timeout: 10,
+      timeout: 300,
+      timeoutChoice: "5m",
+      timeoutCustom: "",
+      timeoutPresets: SHELL_TIMEOUT_PRESETS,
       runningApp: "",
       stopped: false,
       marks: {
@@ -87,6 +101,23 @@ export default {
       connected: 0, //0,not-connected；1，connecting；2，connected
     };
   },
+  computed: {
+    timeoutSeconds() {
+      if (this.timeoutChoice === "custom") return parseDurationInput(this.timeoutCustom);
+      return this.timeout;
+    },
+    timeoutError() {
+      if (this.timeoutSeconds === null) {
+        return "Enter a duration such as 90s, 10m, 1h, or 1d";
+      }
+      return validateShellTimeout(this.timeoutSeconds, this.isSync);
+    },
+  },
+  watch: {
+    timeoutSeconds(value) {
+      if (value !== null) this.timeout = value;
+    },
+  },
   created() { },
   unmounted() {
     if (this.timer) {
@@ -105,6 +136,14 @@ export default {
     clearScreen() {
       this.shellContents = [];
       this.input = "";
+    },
+    onTimeoutChange() {
+      if (this.timeoutChoice === "custom") {
+        if (!this.timeoutCustom) this.timeoutCustom = `${this.timeout}s`;
+        return;
+      }
+      const preset = this.timeoutPresets.find((item) => item.value === this.timeoutChoice);
+      if (preset) this.timeout = preset.seconds;
     },
     onKeyDown(e) {
       if (!e.ctrlKey || e.key.toLowerCase() !== "c") return;
@@ -170,6 +209,11 @@ export default {
         });
         return;
       }
+      if (this.timeoutError) {
+        ElMessage.warning(this.timeoutError);
+        return;
+      }
+      this.timeout = this.timeoutSeconds;
       this.commands.push(this.input);
       this.shellContents.push({
         content: "# " + this.input,
@@ -274,8 +318,17 @@ export default {
   gap: 10px;
 }
 
-.toolbar .t-num {
-  width: 120px;
+.toolbar .t-preset {
+  width: 110px;
+}
+
+.toolbar .t-custom {
+  width: 150px;
+}
+
+.toolbar .t-error {
+  color: #f56c6c;
+  font-size: 12px;
 }
 
 .spacer {
