@@ -113,36 +113,11 @@ namespace
 		return std::nullopt;
 	}
 
-	// An undecodable payload keeps its envelope: the correlation uuid is read
-	// straight from the map so the frame can still be answered.
-	std::string recoverRequestUuid(const std::string &data)
-	{
-		try
-		{
-			msgpack::unpacked result;
-			msgpack::unpack(result, data.data(), data.size());
-			const auto obj = result.get();
-			if (obj.type != msgpack::type::MAP)
-				return {};
-			for (std::uint32_t i = 0; i < obj.via.map.size; ++i)
-			{
-				const auto &entry = obj.via.map.ptr[i];
-				if (entry.key.type == msgpack::type::STR && entry.key.as<std::string>() == "uuid" &&
-					entry.val.type == msgpack::type::STR)
-					return entry.val.as<std::string>();
-			}
-		}
-		catch (...)
-		{
-		}
-		return {};
-	}
-
 	// Answer an undecodable request so the client fails at once instead of
 	// waiting for its own timeout. False when there is no uuid to reply with.
 	bool replyUndecodableRequest(const std::shared_ptr<WSS::ReplyContext> &ctx, const std::string &data)
 	{
-		const auto uuid = recoverRequestUuid(data);
+		const auto uuid = Request::peekStringField(data, "uuid");
 		if (uuid.empty())
 			return false;
 
@@ -152,7 +127,7 @@ namespace
 		response.body_msg_type = web::http::mime_types::application_json;
 		const auto text = JSON::dump(Utility::text2json("Unable to decode the request"));
 		response.body.assign(text.begin(), text.end());
-		ctx->replyWebSocket(response.serialize(), true, true);
+		ctx->replyWebSocket(response, true, true);
 		return true;
 	}
 }

@@ -32,7 +32,7 @@ func TestInjectToken(t *testing.T) {
 	}
 }
 
-func TestAppLevelError(t *testing.T) {
+func TestTaskEnvelopeAppError(t *testing.T) {
 	cases := []struct {
 		name, resp, wantMsg string
 		wantErr             bool
@@ -47,9 +47,9 @@ func TestAppLevelError(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			msg, isErr := appLevelError(c.resp)
+			msg, isErr := parseTaskEnvelope(c.resp).appError()
 			if isErr != c.wantErr || msg != c.wantMsg {
-				t.Errorf("appLevelError(%q) = (%q,%v), want (%q,%v)", c.resp, msg, isErr, c.wantMsg, c.wantErr)
+				t.Errorf("appError(%q) = (%q,%v), want (%q,%v)", c.resp, msg, isErr, c.wantMsg, c.wantErr)
 			}
 		})
 	}
@@ -124,7 +124,7 @@ func TestExecCommandMessageOutputsMissFailsBeforeShell(t *testing.T) {
 	}
 }
 
-func TestAppLevelAnswer(t *testing.T) {
+func TestTaskEnvelopeAnswer(t *testing.T) {
 	cases := []struct {
 		name, resp string
 		want       map[string]string
@@ -146,9 +146,9 @@ func TestAppLevelAnswer(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			got := appLevelAnswer(c.resp)
+			got := parseTaskEnvelope(c.resp).answer()
 			if !reflect.DeepEqual(got, c.want) {
-				t.Errorf("appLevelAnswer(%q) = %v, want %v", c.resp, got, c.want)
+				t.Errorf("answer(%q) = %v, want %v", c.resp, got, c.want)
 			}
 		})
 	}

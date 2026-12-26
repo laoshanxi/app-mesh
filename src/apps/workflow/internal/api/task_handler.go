@@ -189,7 +189,7 @@ func (h *TaskHandler) Run() {
 			logger.Error("response marshal error: " + err.Error())
 			data = []byte(`{"status":"error","message":"internal marshal error"}`)
 		}
-		if err := h.server.SendTaskResult(string(data)); err != nil {
+		if err := h.server.SendTaskResultBytes(data); err != nil {
 			logger.Error("send_task_result error: " + err.Error())
 		}
 	}

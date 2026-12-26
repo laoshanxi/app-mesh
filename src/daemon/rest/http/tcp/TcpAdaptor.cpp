@@ -31,6 +31,21 @@ namespace
 		tcpframe::appendFrame(frame, payload.data(), payload.size());
 		conn->send(std::move(frame));
 	}
+
+	// Serializes the Response straight into its frame buffer.
+	void sendFramedResponse(const trantor::TcpConnectionPtr &conn, const Response &response)
+	{
+		trantor::MsgBuffer frame;
+		tcpframe::beginFrame(frame);
+		struct MsgBufferSink
+		{
+			trantor::MsgBuffer &buf;
+			void write(const char *data, std::size_t len) { buf.append(data, len); }
+		} sink{frame};
+		response.serializeTo(sink);
+		tcpframe::finishFrame(frame);
+		conn->send(std::move(frame));
+	}
 }
 
 TcpAdaptor::~TcpAdaptor() = default;
@@ -253,9 +268,7 @@ void TcpAdaptor::dispatch(const trantor::TcpConnectionPtr &conn, const std::shar
 	try
 	{
 		auto replyCtx = std::make_shared<WSS::ReplyContext>(
-			WSS::ReplyContext::ProtocolType::Framed,
-			[conn, session](std::string &&data, const std::string &, const WSS::ReplyContext::Headers &, const std::string &,
-							bool /*isLast*/, bool /*isBinary*/)
+			[conn, session](const Response &response, bool /*isLast*/, bool /*isBinary*/)
 			{
 				const static char fname[] = "TcpAdaptor::dispatch() ";
 				// Worker thread: do not let an exception escape the reply path.
@@ -264,7 +277,7 @@ void TcpAdaptor::dispatch(const trantor::TcpConnectionPtr &conn, const std::shar
 					// send() is thread-safe; header and body share one buffer.
 					if (!conn || !conn->connected())
 						return;
-					sendFramed(conn, data);
+					sendFramedResponse(conn, response);
 					// An armed socket download streams after this frame.
 					std::lock_guard lock(session->fileTransfer.transfer_mutex());
 					session->fileTransfer.startDownload(conn,
@@ -297,10 +310,7 @@ void TcpAdaptor::dispatch(const trantor::TcpConnectionPtr &conn, const std::shar
 		// response) before it is serialized, arming upload/download state. The
 		// shared file route is method-addressed, so the request's HTTP method is
 		// captured here (the observer only sees the response).
-		Request request;
-		if (!request.deserialize(data))
-			request.http_method.clear();
-		const auto requestMethod = std::move(request.http_method);
+		const auto requestMethod = Request::peekStringField(data, "http_method");
 		replyCtx->setResponseObserver(
 			[weakConn = std::weak_ptr<trantor::TcpConnection>(conn), session, requestMethod](Response &resp)
 			{

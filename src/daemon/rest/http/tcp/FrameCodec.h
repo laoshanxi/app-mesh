@@ -75,6 +75,18 @@ namespace tcpframe
 		std::memcpy(dst, header.peek(), TCP_MESSAGE_HEADER_LENGTH);
 	}
 
+	// Reserves the header for a body appended directly to buf; finishFrame backfills its length.
+	inline void beginFrame(trantor::MsgBuffer &buf)
+	{
+		buf.appendInt32(TCP_MESSAGE_MAGIC);
+		buf.appendInt32(0);
+	}
+
+	inline void finishFrame(trantor::MsgBuffer &buf)
+	{
+		writeHeader(&buf[0], buf.readableBytes() - TCP_MESSAGE_HEADER_LENGTH);
+	}
+
 	// Drains every complete frame from buf, invoking cb(payload, len) per
 	// frame. Returns false on a protocol violation (bad magic or oversize
 	// declared length); the caller must close the connection.

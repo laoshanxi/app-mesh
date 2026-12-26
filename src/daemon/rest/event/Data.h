@@ -2,6 +2,7 @@
 #pragma once
 #include <cstdint>
 #include <string>
+#include <string_view>
 #include <tuple>
 #include <vector>
 
@@ -15,6 +16,9 @@ public:
 	Response();
 	virtual ~Response();
 	std::string serialize() const;
+	// Packs the response into a sink with write(const char *, std::size_t), so a
+	// transport can serialize straight into its send buffer.
+	template <typename Sink> void serializeTo(Sink &sink) const { msgpack::pack(sink, *this); }
 	bool deserialize(const std::uint8_t *data, std::size_t dataSize);
 
 	void applyCorsHeaders(const std::string &origin);
@@ -40,6 +44,9 @@ public:
 
 	std::string serialize() const;
 	bool deserialize(const std::string &data);
+	// Reads one top-level string field from a serialized frame without copying
+	// the rest of it (empty when the frame is malformed or the field is absent).
+	static std::string peekStringField(const std::string &data, std::string_view key);
 
 public:
 	std::string uuid;

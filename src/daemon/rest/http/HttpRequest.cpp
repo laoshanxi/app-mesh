@@ -81,7 +81,7 @@ Json::Value HttpRequest::extractJson() const
 	// implementation detail and stays in the server log.
 	try
 	{
-		return JSON::parse(std::string(m_body->begin(), m_body->end()));
+		return JSON::parse(reinterpret_cast<const char *>(m_body->data()), m_body->size());
 	}
 	catch (const std::invalid_argument &e)
 	{
@@ -245,7 +245,6 @@ bool HttpRequest::reply(const std::string &requestUri, const std::string &uuid, 
 	// Fill response data
 	response->uuid = uuid;
 	response->request_uri = requestUri;
-	response->body = body;
 	response->headers = headers;
 	response->http_status = status;
 	response->body_msg_type = bodyType;
@@ -268,9 +267,10 @@ bool HttpRequest::reply(const std::string &requestUri, const std::string &uuid, 
 		}
 		else if (m_wsReplyContext->getProtocolType() == WSS::ReplyContext::ProtocolType::Framed)
 		{
-			// WebSocket protocol
+			// Framed protocol serializes the whole Response, including its body
+			response->body = body;
 			m_wsReplyContext->notifyResponse(*response);
-			m_wsReplyContext->replyWebSocket(response->serialize(), false, true);
+			m_wsReplyContext->replyWebSocket(*response, false, true);
 			notifyReply(status);
 			return true;
 		}
@@ -748,12 +748,13 @@ HttpRequestTaskStream::HttpRequestTaskStream(const std::shared_ptr<HttpRequest> 
 {
 }
 
-bool HttpRequestTaskStream::sendPartial(const std::string &payload)
+bool HttpRequestTaskStream::sendPartial(std::string_view payload)
 {
 	if (!m_sink || !m_sink->isOpen())
 		return false;
+	const char *begin = payload.empty() ? "" : payload.data();
 	Json::Value data;
-	data["data"] = payload;
+	data["data"] = Json::Value(begin, begin + payload.size());
 	return m_sink->sendEvent("partial", JSON::dump(data));
 }
 
@@ -842,7 +843,7 @@ void TaskRequest::verifyProcessKeyLocked(const std::string &processKey) const
 		throw std::runtime_error("Process key mismatch");
 }
 
-void TaskRequest::partialReply(const std::string &processKey, const std::string &payload, bool &delivered)
+void TaskRequest::partialReply(const std::string &processKey, std::string_view payload, bool &delivered)
 {
 	const static char fname[] = "TaskRequest::partialReply() ";
 	std::shared_ptr<HttpRequestWithTimeout> active;

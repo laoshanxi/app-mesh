@@ -63,3 +63,38 @@ TEST_CASE("role permission arrays stay valid request bodies", "[rest][json]")
 							"request body must be a JSON object");
 	}
 }
+
+TEST_CASE("request frame peek reads string fields without decoding the body", "[rest][msgpack]")
+{
+	Request req;
+	req.uuid = "frame-1";
+	req.http_method = "POST";
+	req.body = {0x00, 0x01, 0xff};
+	const auto frame = req.serialize();
+
+	REQUIRE(Request::peekStringField(frame, "http_method") == "POST");
+	REQUIRE(Request::peekStringField(frame, "uuid") == "frame-1");
+	// A non-string field is not returned as text, and missing or malformed frames
+	// yield empty instead of throwing.
+	REQUIRE(Request::peekStringField(frame, "body").empty());
+	REQUIRE(Request::peekStringField(frame, "missing").empty());
+	REQUIRE(Request::peekStringField("{", "uuid").empty());
+}
+
+TEST_CASE("response packs to a caller-provided sink", "[rest][msgpack]")
+{
+	Response resp;
+	resp.uuid = "u1";
+	resp.request_uri = "/appmesh/apps";
+	resp.http_status = 200;
+	resp.body_msg_type = "application/json";
+	resp.body = {1, 2, 3};
+	std::string packed;
+	struct Sink
+	{
+		std::string &out;
+		void write(const char *data, std::size_t len) { out.append(data, len); }
+	} sink{packed};
+	resp.serializeTo(sink);
+	REQUIRE(packed == resp.serialize());
+}

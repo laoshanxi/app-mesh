@@ -3,6 +3,7 @@
 #define REPLY_CONTEXT_H
 
 #include <atomic>
+#include <cassert>
 #include <functional>
 #include <map>
 #include <mutex>
@@ -20,6 +21,7 @@ namespace WSS
 		using Headers = std::map<std::string, std::string>;
 		using ReplyCallback = std::function<void(std::string &&data, const std::string &status, const Headers &headers,
 												 const std::string &contentType, bool isLast, bool isBinary)>;
+		using FramedReplyCallback = std::function<void(const Response &response, bool isLast, bool isBinary)>;
 		// Framed covers every binary message-session transport: WSS and the TCP API.
 		enum class ProtocolType
 		{
@@ -27,10 +29,21 @@ namespace WSS
 			Framed
 		};
 
+		// HTTP reply context (status/body/headers callback).
 		explicit ReplyContext(ProtocolType protocolType, ReplyCallback callback, std::string connectionId = "",
 							  uint64_t numericId = 0, std::string peerAddress = "", std::string principalId = "")
 			: m_protocolType(protocolType), m_callback(std::move(callback)), m_connectionId(std::move(connectionId)),
 			  m_numericId(numericId), m_peerAddress(std::move(peerAddress)), m_principalId(std::move(principalId))
+		{
+			assert(protocolType == ProtocolType::Http);
+		}
+
+		// Framed transports serialize the Response into their own send buffer.
+		explicit ReplyContext(FramedReplyCallback callback, std::string connectionId = "", uint64_t numericId = 0,
+							  std::string peerAddress = "", std::string principalId = "")
+			: m_protocolType(ProtocolType::Framed), m_framedCallback(std::move(callback)),
+			  m_connectionId(std::move(connectionId)), m_numericId(numericId), m_peerAddress(std::move(peerAddress)),
+			  m_principalId(std::move(principalId))
 		{
 		}
 
@@ -43,11 +56,11 @@ namespace WSS
 			invokeCallback(std::move(body), httpStatus, headers, contentType, true, false);
 		}
 
-		// Send WebSocket response: the transport takes ownership of the payload.
-		void replyWebSocket(std::string &&data, bool isLast = false, bool isBinary = true)
+		// Send a framed (WebSocket/TCP) response: the transport serializes the
+		// Response into its own send buffer.
+		void replyWebSocket(const Response &response, bool isLast = false, bool isBinary = true)
 		{
-			static const Headers emptyHeaders;
-			invokeCallback(std::move(data), "200 OK", emptyHeaders, "text/plain", isLast, isBinary);
+			invokeFramedCallback(response, isLast, isBinary);
 		}
 
 		bool isCompleted() const
@@ -66,6 +79,7 @@ namespace WSS
 				m_aborted.store(true, std::memory_order_release);
 				m_completed = true;
 				m_callback = nullptr;
+				m_framedCallback = nullptr;
 				// Explicit: a moved-from hook can stay callable under the SBO.
 				hook = std::exchange(m_abortHook, nullptr);
 			}
@@ -83,7 +97,7 @@ namespace WSS
 		const std::string &getPrincipalId() const { return m_principalId; }
 
 		// Optional hook invoked with the Response just before it is serialized
-		// for a WebSocket reply. A transport that must inspect or amend the
+		// for a framed reply. A transport that must inspect or amend the
 		// response headers (e.g. to arm a socket file transfer) sets this when
 		// the context is created; it runs on the replying worker thread.
 		void setResponseObserver(std::function<void(Response &)> observer) { m_responseObserver = std::move(observer); }
@@ -121,8 +135,31 @@ namespace WSS
 				cb(std::move(data), status, headers, contentType, isLast, isBinary);
 		}
 
+		void invokeFramedCallback(const Response &response, bool isLast, bool isBinary)
+		{
+			FramedReplyCallback cb = nullptr;
+			{
+				std::lock_guard lock(m_mutex);
+				if (!m_completed && m_framedCallback)
+				{
+					if (isLast)
+					{
+						m_completed = true;
+						cb = std::move(m_framedCallback); // Move out to destroy
+					}
+					else
+					{
+						cb = m_framedCallback;
+					}
+				}
+			}
+			if (cb)
+				cb(response, isLast, isBinary);
+		}
+
 		ProtocolType m_protocolType;
 		ReplyCallback m_callback;
+		FramedReplyCallback m_framedCallback;
 		std::string m_connectionId;
 		uint64_t m_numericId{0};
 		std::string m_peerAddress;

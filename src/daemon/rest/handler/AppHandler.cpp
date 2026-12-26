@@ -926,7 +926,7 @@ bool AppHandler::buildDeliveryCallback(const std::shared_ptr<HttpRequest> &messa
 				if (!forwardRoute.empty())
 					resp->headers[HTTP_HEADER_KEY_APPMESH_FORWARD_ROUTE] = forwardRoute;
 
-				wsCtx->replyWebSocket(resp->serialize(), false, true);
+				wsCtx->replyWebSocket(*resp, false, true);
 				return true;
 			}
 			catch (...)

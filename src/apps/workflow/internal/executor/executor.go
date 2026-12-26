@@ -224,7 +224,8 @@ func (e *StepExecutor) execMessage(step *models.Step) models.StepResult {
 		// reports a logical failure with a transport-success RPC. Surface it as a failed
 		// step so downstream `if:`/`needs` see it, instead of silently treating it as
 		// success. Non-conforming responses (other JSON, plain text) are unaffected.
-		if msg, isErr := appLevelError(r.resp); isErr {
+		env := parseTaskEnvelope(r.resp)
+		if msg, isErr := env.appError(); isErr {
 			res := fail(1, msg, dur)
 			res.Response = r.resp // keep the full body for ${{ steps.<name>.response }}
 			return res
@@ -235,7 +236,7 @@ func (e *StepExecutor) execMessage(step *models.Step) models.StepResult {
 			ExitCode: &code,
 			Stdout:   truncate(r.resp, maxStdoutCapture),
 			Response: r.resp,
-			Outputs:  appLevelAnswer(r.resp),
+			Outputs:  env.answer(),
 			Duration: dur,
 		}
 	case <-ctx.Done():
@@ -255,44 +256,67 @@ func (e *StepExecutor) execMessage(step *models.Step) models.StepResult {
 	}
 }
 
-// appLevelError reports whether a message-step response is the platform error envelope
-// {"status":"error", ...} and returns its message. Only a JSON object whose "status" is
-// exactly "error" counts; non-JSON, arrays, or other statuses are not failures.
-func appLevelError(resp string) (string, bool) {
-	var env struct {
-		Status  string `json:"status"`
-		Message string `json:"message"`
-	}
-	if err := json.Unmarshal([]byte(resp), &env); err != nil || env.Status != "error" {
-		return "", false
-	}
-	if env.Message == "" {
-		return "app returned status=error", true
-	}
-	return env.Message, true
+// taskEnvelope is the platform task-response convention used by llm-agent and
+// the engine itself: {"status":"ok","data":{"answer":...}} or
+// {"status":"error","message":...}. One parse per message-step response.
+type taskEnvelope struct {
+	Status  json.RawMessage `json:"status"`
+	Message json.RawMessage `json:"message"`
+	Data    json.RawMessage `json:"data"`
 }
 
-// appLevelAnswer extracts the platform task-response convention's answer field
+func parseTaskEnvelope(resp string) taskEnvelope {
+	var env taskEnvelope
+	if err := json.Unmarshal([]byte(resp), &env); err != nil {
+		return taskEnvelope{}
+	}
+	return env
+}
+
+// appError reports whether the envelope carries status "error" and returns its
+// message. Non-JSON, arrays, or other statuses are not failures.
+func (e taskEnvelope) appError() (string, bool) {
+	if len(e.Status) == 0 {
+		return "", false
+	}
+	var status string
+	if err := json.Unmarshal(e.Status, &status); err != nil || status != "error" {
+		return "", false
+	}
+	var msg string
+	if len(e.Message) > 0 {
+		if err := json.Unmarshal(e.Message, &msg); err != nil {
+			return "", false
+		}
+	}
+	if msg == "" {
+		return "app returned status=error", true
+	}
+	return msg, true
+}
+
+// answer extracts the platform task-response convention's answer field
 // ({"status":"ok","data":{"answer":...}}, used by llm-agent) so pipelines can use
 // ${{ steps.<name>.outputs.answer }} instead of parsing the JSON envelope in shell.
 // Scalar answers (string/number/bool) become their text form; nil when the
 // response carries no answer, an empty string, or a non-scalar (object/array/null).
-func appLevelAnswer(resp string) map[string]string {
-	var env struct {
-		Data struct {
-			Answer json.RawMessage `json:"answer"`
-		} `json:"data"`
+func (e taskEnvelope) answer() map[string]string {
+	if len(e.Data) == 0 {
+		return nil
 	}
-	if err := json.Unmarshal([]byte(resp), &env); err != nil || len(env.Data.Answer) == 0 {
+	var data struct {
+		Answer json.RawMessage `json:"answer"`
+	}
+	if err := json.Unmarshal(e.Data, &data); err != nil || len(data.Answer) == 0 {
 		return nil
 	}
 	var val any
-	if err := json.Unmarshal(env.Data.Answer, &val); err != nil {
+	if err := json.Unmarshal(data.Answer, &val); err != nil {
 		return nil
 	}
 	switch val.(type) {
 	case string, bool, float64:
-		text := strings.TrimSpace(string(env.Data.Answer))
+		text := strings.TrimSpace(string(data.Answer))
 		// A string scalar keeps only its content, without the JSON quotes.
 		if s, ok := val.(string); ok {
 			text = s

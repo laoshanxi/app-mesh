@@ -10,6 +10,7 @@
 #include <mutex>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <tuple>
 #include <vector>
 
@@ -136,7 +137,7 @@ public:
 	void fetchTask(const std::string &processKey, std::shared_ptr<HttpRequest> asyncHttpRequest);
 	void replyTask(const std::string &processKey, std::shared_ptr<HttpRequest> asyncHttpRequest);
 	// Worker incremental result: delivered when the in-flight caller streams.
-	void partialTask(const std::string &processKey, const std::string &payload, bool &delivered);
+	void partialTask(const std::string &processKey, std::string_view payload, bool &delivered);
 	std::tuple<int, std::string> taskStatus();
 
 	// Interactive stdin (apps registered with "stdin": "pipe"): injects bytes

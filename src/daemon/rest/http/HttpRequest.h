@@ -10,6 +10,7 @@
 #include <mutex>
 #include <queue>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include <json/json.h>
@@ -216,7 +217,7 @@ public:
 	~HttpRequestTaskStream() override = default;
 
 	// Emits one "partial" event. Returns false when the stream is gone.
-	bool sendPartial(const std::string &payload);
+	bool sendPartial(std::string_view payload);
 	std::string sseStreamId() const override { return m_sseStreamId; }
 
 private:
@@ -250,7 +251,7 @@ public:
 	void replyTask(const std::string &processKey, std::shared_ptr<void> &serverRequest);
 	// Worker incremental result (X-Appmesh-Process-Key auth): delivers to the
 	// in-flight caller when it parked an SSE stream, otherwise ignored.
-	void partialReply(const std::string &processKey, const std::string &payload, bool &delivered);
+	void partialReply(const std::string &processKey, std::string_view payload, bool &delivered);
 	std::tuple<int, std::string> taskStatus();
 
 private:

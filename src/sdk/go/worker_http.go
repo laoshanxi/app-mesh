@@ -146,8 +146,14 @@ func (r *WorkerHTTPContext) SendTaskPartial(partial string) (bool, error) {
 	return resp.Delivered, nil
 }
 
-// SendTaskResult sends the processed result bytes back to the original invoking client via App Mesh.
+// SendTaskResult sends the processed result string back to the original invoking client via App Mesh.
 func (r *WorkerHTTPContext) SendTaskResult(result string) error {
+	return r.SendTaskResultBytes([]byte(result))
+}
+
+// SendTaskResultBytes is SendTaskResult for an already-serialized result, avoiding
+// a string conversion copy.
+func (r *WorkerHTTPContext) SendTaskResultBytes(result []byte) error {
 	processKey, appName, err := r.getRuntimeEnv()
 	if err != nil {
 		return err
@@ -159,7 +165,7 @@ func (r *WorkerHTTPContext) SendTaskResult(result string) error {
 		headerProcessKey: processKey,
 	}
 
-	status, body, err := r.client.put(path, nil, headers, []byte(result))
+	status, body, err := r.client.put(path, nil, headers, result)
 	if err != nil {
 		return err
 	}

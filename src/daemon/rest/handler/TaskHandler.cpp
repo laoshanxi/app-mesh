@@ -212,7 +212,8 @@ void TaskHandler::apiSendTaskPartial(const std::shared_ptr<HttpRequest> &message
 	const auto &appName = params.at("app");
 
 	auto app = m_context.configuration()->getApp(appName);
-	const std::string payload(message->m_body->begin(), message->m_body->end());
+	const auto &body = *message->m_body;
+	const std::string_view payload(body.empty() ? "" : reinterpret_cast<const char *>(body.data()), body.size());
 	bool delivered = false;
 	app->partialTask(processKey, payload, delivered);
 	Json::Value result;

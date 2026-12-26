@@ -802,15 +802,13 @@ std::shared_ptr<WSS::ReplyContext> DrogonAdaptor::createWebSocketReplyContext(co
 																			  const std::shared_ptr<dgn::WsSession> &session)
 {
 	auto ctx = std::make_shared<WSS::ReplyContext>(
-		WSS::ReplyContext::ProtocolType::Framed,
-		[conn](std::string &&data, const std::string &, const WSS::ReplyContext::Headers &, const std::string &,
-			   bool /*isLast*/, bool isBinary)
+		[conn](const Response &response, bool /*isLast*/, bool isBinary)
 		{
 			// WebSocketConnectionPtr is a shared_ptr and send() is safe from
 			// any thread; a dead connection is simply skipped.
 			if (conn && conn->connected())
 			{
-				conn->send(std::move(data),
+				conn->send(response.serialize(),
 						   isBinary ? drogon::WebSocketMessageType::Binary : drogon::WebSocketMessageType::Text);
 			}
 		},

@@ -11,10 +11,10 @@ namespace
 	// surrogates and values above U+10FFFF are rejected. This is deliberately
 	// stricter than Utility::isValidUTF8, which also feeds the stdout encoding
 	// detection and accepts C0/C1 leads.
-	bool isValidUtf8Strict(const std::string &text)
+	bool isValidUtf8Strict(const char *data, std::size_t size)
 	{
-		const auto *p = reinterpret_cast<const unsigned char *>(text.data());
-		const size_t n = text.size();
+		const auto *p = reinterpret_cast<const unsigned char *>(data);
+		const size_t n = size;
 		size_t i = 0;
 		while (i < n)
 		{
@@ -104,6 +104,56 @@ std::string JSON::dump(const Json::Value &j, int indent)
 	return sanitizeUtf8(Json::writeString(builder, j));
 }
 
+namespace
+{
+	Json::Value parseBytes(const char *data, std::size_t size, std::string *error)
+	{
+		if (error != nullptr)
+			error->clear();
+		if (data == nullptr)
+		{
+			data = "";
+			size = 0;
+		}
+		if (!isValidUtf8Strict(data, size))
+		{
+			if (error != nullptr)
+				*error = "invalid UTF-8 byte in input";
+			return Json::Value();
+		}
+
+		Json::CharReaderBuilder builder;
+		// No comments, no trailing commas, no extra content after the root value,
+		// no NaN/Infinity: malformed request bodies stay a client fault (400).
+		builder["collectComments"] = false;
+		builder["allowComments"] = false;
+		builder["allowTrailingCommas"] = false;
+		builder["allowSpecialFloats"] = false;
+		builder["failIfExtra"] = true;
+
+		Json::Value root;
+		std::string errs;
+		std::unique_ptr<Json::CharReader> reader(builder.newCharReader());
+		// stackLimit exhaustion throws (Json::RuntimeError) instead of returning false
+		bool ok = false;
+		try
+		{
+			ok = reader->parse(data, data + size, &root, &errs);
+		}
+		catch (const Json::Exception &e)
+		{
+			errs = e.what();
+		}
+		if (!ok)
+		{
+			if (error != nullptr)
+				*error = std::move(errs);
+			return Json::Value();
+		}
+		return root;
+	}
+} // namespace
+
 // Strict parse: rejects malformed JSON and invalid UTF-8
 Json::Value JSON::parse(const std::string &text)
 {
@@ -114,47 +164,19 @@ Json::Value JSON::parse(const std::string &text)
 	return result;
 }
 
+Json::Value JSON::parse(const char *data, std::size_t size)
+{
+	std::string error;
+	const auto result = parseBytes(data, size, &error);
+	if (!error.empty())
+		throw std::invalid_argument("Invalid JSON: " + error);
+	return result;
+}
+
 // Non-throwing parse: null value on failure, error text in *error
 Json::Value JSON::parse(const std::string &text, std::string *error)
 {
-	if (error != nullptr)
-		error->clear();
-	if (!isValidUtf8Strict(text))
-	{
-		if (error != nullptr)
-			*error = "invalid UTF-8 byte in input";
-		return Json::Value();
-	}
-
-	Json::CharReaderBuilder builder;
-	// No comments, no trailing commas, no extra content after the root value,
-	// no NaN/Infinity: malformed request bodies stay a client fault (400).
-	builder["collectComments"] = false;
-	builder["allowComments"] = false;
-	builder["allowTrailingCommas"] = false;
-	builder["allowSpecialFloats"] = false;
-	builder["failIfExtra"] = true;
-
-	Json::Value root;
-	std::string errs;
-	std::unique_ptr<Json::CharReader> reader(builder.newCharReader());
-	// stackLimit exhaustion throws (Json::RuntimeError) instead of returning false
-	bool ok = false;
-	try
-	{
-		ok = reader->parse(text.data(), text.data() + text.size(), &root, &errs);
-	}
-	catch (const Json::Exception &e)
-	{
-		errs = e.what();
-	}
-	if (!ok)
-	{
-		if (error != nullptr)
-			*error = std::move(errs);
-		return Json::Value();
-	}
-	return root;
+	return parseBytes(text.data(), text.size(), error);
 }
 
 // Optional string field: absent or null yields empty; a non-string field throws

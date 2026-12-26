@@ -1,4 +1,6 @@
 // src/daemon/rest/event/Data.cpp
+#include <cstring>
+
 #include <json/json.h>
 #include <msgpack.hpp>
 
@@ -24,7 +26,7 @@ std::string Response::serialize() const
 {
 	std::string out;
 	StringWriteStream stream{out};
-	msgpack::pack(stream, *this);
+	serializeTo(stream);
 	return out;
 }
 
@@ -85,4 +87,29 @@ std::string Request::serialize() const
 bool Request::deserialize(const std::string &data)
 {
 	return msgpackUnpack(data.data(), data.size(), *this, "Request::deserialize() ", "request");
+}
+
+std::string Request::peekStringField(const std::string &data, std::string_view key)
+{
+	try
+	{
+		msgpack::unpacked result;
+		msgpack::unpack(result, data.data(), data.size());
+		const auto obj = result.get();
+		if (obj.type != msgpack::type::MAP)
+			return {};
+		for (std::uint32_t i = 0; i < obj.via.map.size; ++i)
+		{
+			const auto &entry = obj.via.map.ptr[i];
+			if (entry.key.type != msgpack::type::STR || entry.val.type != msgpack::type::STR)
+				continue;
+			if (entry.key.via.str.size == key.size() &&
+				std::memcmp(entry.key.via.str.ptr, key.data(), key.size()) == 0)
+				return std::string(entry.val.via.str.ptr, entry.val.via.str.size);
+		}
+	}
+	catch (...)
+	{
+	}
+	return {};
 }

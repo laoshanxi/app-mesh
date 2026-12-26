@@ -96,16 +96,32 @@ void SseStream::attachStream(drogon::ResponseStreamPtr stream)
 		closeLocked();
 }
 
+namespace
+{
+	void appendEventFrame(std::string &out, const std::string &eventName, const std::string &dataJson)
+	{
+		out += "event: ";
+		out += eventName;
+		out += "\ndata: ";
+		out += dataJson;
+		out += "\n\n";
+	}
+} // namespace
+
 bool SseStream::sendEvent(const std::string &eventName, const std::string &dataJson)
 {
 	// dataJson arrives pre-serialized; jsoncpp escapes newlines, so a frame never splits.
 	std::lock_guard lock(m_mutex);
 	if (m_closed)
 		return false;
-	const auto frame = "event: " + eventName + "\ndata: " + dataJson + "\n\n";
 	if (!m_stream)
+	{
+		std::string frame;
+		frame.reserve(eventName.size() + dataJson.size() + 16);
+		appendEventFrame(frame, eventName, dataJson);
 		return sendFrameLocked(frame);
-	m_outBuf += frame;
+	}
+	appendEventFrame(m_outBuf, eventName, dataJson);
 	// The terminal frame flushes at once; data frames share the next flush window.
 	if (eventName == "end" || m_outBuf.size() >= FLUSH_BYTES || !scheduleFlushLocked())
 		return flushOutLocked();
@@ -117,10 +133,11 @@ bool SseStream::sendComment(const std::string &text)
 	std::lock_guard lock(m_mutex);
 	if (m_closed)
 		return false;
-	const auto frame = ": " + text + "\n\n";
 	if (!m_stream)
-		return sendFrameLocked(frame);
-	m_outBuf += frame;
+		return sendFrameLocked(": " + text + "\n\n");
+	m_outBuf += ": ";
+	m_outBuf += text;
+	m_outBuf += "\n\n";
 	return flushOutLocked();
 }
 

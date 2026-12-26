@@ -1950,7 +1950,7 @@ void Application::replyTask(const std::string &processKey, std::shared_ptr<HttpR
 	m_task.replyTask(processKey, req);
 }
 
-void Application::partialTask(const std::string &processKey, const std::string &payload, bool &delivered)
+void Application::partialTask(const std::string &processKey, std::string_view payload, bool &delivered)
 {
 	m_task.partialReply(processKey, payload, delivered);
 }

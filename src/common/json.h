@@ -1,6 +1,7 @@
 // src/common/json.h
 #pragma once
 
+#include <cstddef>
 #include <json/json.h>
 #include <set>
 #include <stdexcept>
@@ -15,6 +16,8 @@ public:
 	// Strict parse: rejects malformed JSON, invalid UTF-8 and number overflow
 	// with std::invalid_argument (mapped to HTTP 400 by the request layer)
 	static Json::Value parse(const std::string &text);
+	// Same as parse(text), over a raw byte range (no intermediate string copy)
+	static Json::Value parse(const char *data, std::size_t size);
 
 	// Non-throwing parse: returns a null value on failure, error text in *error
 	static Json::Value parse(const std::string &text, std::string *error);
