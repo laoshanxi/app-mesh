@@ -47,13 +47,13 @@ type Option struct {
 	SSLClientCertificateKeyFile string
 
 	// SSLTrustedCA controls server certificate verification:
-	//   - nil: auto-discover CA (APPMESH_CA, APPMESH_WORK_DIR, APPMESH_HOME, platform defaults), else system trust store
+	//   - nil or empty/whitespace: auto-discover CA (APPMESH_CA, APPMESH_WORK_DIR, APPMESH_HOME, platform defaults), else system trust store
 	//   - File path: custom CA file or directory; a missing/unreadable path is a hard error
-	//   - Empty string (""): disables verification (legacy form of InsecureSkipVerify)
+	// An empty path never disables verification; use InsecureSkipVerify for that.
 	// When a CA file/dir is used, system CAs are not included; combine bundles if needed.
 	SSLTrustedCA *string
 
-	// InsecureSkipVerify disables server certificate verification (testing only; same as SSLTrustedCA = "").
+	// InsecureSkipVerify disables server certificate verification (testing only).
 	InsecureSkipVerify bool
 
 	// PlainTransport dials the TCP frame port without TLS (daemon SSL.SSLEnabled=false).
@@ -108,12 +108,11 @@ func newHTTPClientWithRequester(options Option, r Requester) (*AppMeshClient, er
 	clientCertKeyFile := options.SSLClientCertificateKeyFile
 	var caFile string
 	if options.InsecureSkipVerify {
-		// Explicit insecure mode: an empty CA path signals skip-verify to the transports.
-		caFile = ""
-	} else if options.SSLTrustedCA != nil {
-		// Legacy form: an explicit empty CA path ("") also disables verification.
+		caFile = InsecureCAPath
+	} else if options.SSLTrustedCA != nil && strings.TrimSpace(*options.SSLTrustedCA) != "" {
 		caFile = *options.SSLTrustedCA
 	} else {
+		// nil or an empty/whitespace path means "not configured": auto-discovery.
 		caFile = resolveDefaultCAFile()
 	}
 

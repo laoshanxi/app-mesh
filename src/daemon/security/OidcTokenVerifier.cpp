@@ -18,6 +18,7 @@
 
 #include "../../common/JwtHelper.h"
 #include "../../common/RestClient.h"
+#include "../../common/TlsConfig.h"
 #include "../../common/UriParser.hpp"
 #include "../../common/Utility.h"
 #include "../../common/json.h"
@@ -236,6 +237,12 @@ void OidcTokenVerifier::loadConfig()
 	if (!m_dexSslConfig.m_ca_location.empty() && !Utility::isFileExist(m_dexSslConfig.m_ca_location) &&
 		!Utility::isDirExist(m_dexSslConfig.m_ca_location))
 		throw std::invalid_argument("OIDC ca_path does not exist");
+	if (!m_dexSslConfig.m_ca_location.empty() && m_dexSslConfig.m_verify_server)
+	{
+		if (auto config = Configuration::instance())
+			m_dexSslConfig.m_ca_location =
+				TlsConfig::resolveCaFile(m_dexSslConfig.m_ca_location, config->getRuntimeDir());
+	}
 }
 
 Principal OidcTokenVerifier::verify(const std::string &token)

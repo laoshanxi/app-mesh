@@ -52,6 +52,45 @@ TEST_CASE("CorsAllowOrigins defaults to empty and hot-reloads", "[security][conf
 	Configuration::instance(std::make_shared<Configuration>());
 }
 
+TEST_CASE("TLS verification defaults to on and listener SSL paths are startup-only", "[security][config]")
+{
+	SECTION("an absent key verifies outgoing server certificates")
+	{
+		Json::Value root;
+		root["REST"] = Json::objectValue;
+		REQUIRE(Configuration::FromJson(root)->getSslVerifyServer());
+	}
+	SECTION("a reload applies VerifyServer and client paths but ignores listener TLS settings")
+	{
+		Configuration::instance(std::make_shared<Configuration>());
+		const auto originalCertFile = Configuration::instance()->getSSLCertificateFile();
+		const auto originalKeyFile = Configuration::instance()->getSSLCertificateKeyFile();
+		const auto originalCaPath = Configuration::instance()->getSSLCaPath();
+		const bool originalEnabled = Configuration::instance()->getSslEnabled();
+		const bool originalVerifyClient = Configuration::instance()->getSslVerifyClient();
+		Json::Value update;
+		auto &ssl = update["REST"]["SSL"];
+		ssl["SSLEnabled"] = !originalEnabled;
+		ssl["SSLCertificateFile"] = "other.pem";
+		ssl["SSLCertificateKeyFile"] = "other-key.pem";
+		ssl["SSLCaPath"] = "other-ca.pem";
+		ssl["VerifyClient"] = !originalVerifyClient;
+		ssl["VerifyServer"] = false;
+		ssl["SSLClientCertificateFile"] = "client.pem";
+		ssl["SSLClientCertificateKeyFile"] = "client-key.pem";
+		Configuration::instance()->hotUpdate(update);
+		REQUIRE(Configuration::instance()->getSslEnabled() == originalEnabled);
+		REQUIRE(Configuration::instance()->getSSLCertificateFile() == originalCertFile);
+		REQUIRE(Configuration::instance()->getSSLCertificateKeyFile() == originalKeyFile);
+		REQUIRE(Configuration::instance()->getSSLCaPath() == originalCaPath);
+		REQUIRE(Configuration::instance()->getSslVerifyClient() == originalVerifyClient);
+		REQUIRE_FALSE(Configuration::instance()->getSslVerifyServer());
+		REQUIRE(Configuration::instance()->getSSLClientCertificateFile() == "client.pem");
+		REQUIRE(Configuration::instance()->getSSLClientCertificateKeyFile() == "client-key.pem");
+		Configuration::instance(std::make_shared<Configuration>());
+	}
+}
+
 // The metrics endpoints expose host internals (host name, PID, fd counts,
 // per-route counters); an unauthenticated default would leak them to anyone
 // who can reach the port (S-4).

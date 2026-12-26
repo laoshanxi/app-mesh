@@ -14,13 +14,13 @@ If the file does not exist there, App Mesh falls back to `<InstallDir>` (for exa
 | Key | Packaged default | Description |
 | --- | --- | --- |
 | `SSLEnabled` | `true` | `false` makes every listener accept plaintext and ignores the certificate paths. An absent key keeps TLS on. |
-| `SSLCaPath` | `ssl/ca.pem` | CA bundle used to verify peers. The value can be a file or a directory of PEM files. |
+| `SSLCaPath` | `ssl/ca.pem` | CA bundle used to verify peers. The value can be a file or a directory of PEM files. The daemon concatenates the PEM files in the directory into a hashed `tls-ca-bundle-*.pem` file under `<WorkDir>/runtime/` for OpenSSL. |
 | `SSLCertificateFile` | `ssl/server.pem` | Server certificate chain. |
 | `SSLCertificateKeyFile` | `ssl/server-key.pem` | Server private key. |
 | `SSLClientCertificateFile` | `ssl/client.pem` | Client certificate presented to peers. |
 | `SSLClientCertificateKeyFile` | `ssl/client-key.pem` | Client private key. |
 | `VerifyClient` | `false` | `true` requires a valid client certificate on incoming connections (mTLS). |
-| `VerifyServer` | `false` | `true` verifies the peer certificate on outgoing connections. The packaged value is `false` because the generated certificates are self-signed. |
+| `VerifyServer` | `true` | `true` verifies the peer certificate on outgoing connections. The packaged CA signs the generated server certificate, so the default works for a self-signed installation. `false` accepts invalid certificates and logs a startup warning. |
 
 Override a key with `APPMESH_REST_SSL_<Key>`, for example
 `APPMESH_REST_SSL_VerifyServer=true`. `SSLEnabled` must stay a bare YAML
@@ -31,6 +31,16 @@ Listeners: `6060` is the Go agent entry (same `REST.SSL` settings; the daemon
 does not bind this port), `6062` serves the TCP frame API over TLS, and `6063`
 serves HTTPS REST and WSS. A missing or unreadable certificate stops a TLS
 listener; App Mesh never degrades it to plaintext.
+
+The listeners read the certificate and key files at startup. The following
+settings are startup-only: `SSLEnabled`, `SSLCertificateFile`,
+`SSLCertificateKeyFile`, `SSLCaPath`, and `VerifyClient`. A SIGHUP reload does
+not reload certificate contents or these settings; the daemon ignores a change
+and logs a startup-only warning. `PUT /appmesh/config` rejects a change to
+these settings. To rotate certificates or change these settings, replace the
+files and restart the node. `VerifyServer` and the client certificate paths
+(`SSLClientCertificateFile`, `SSLClientCertificateKeyFile`) are read when an
+outbound connection is created.
 
 The authentication service is outside `REST.SSL`: the issuer listens over plain
 HTTP on `6065` and health on `6066`. The administration UI and its listeners
@@ -99,12 +109,12 @@ disable verification, or to select plaintext.
 
 | Interface | Verify peer | Pin a CA | Client certificate (mTLS) | Plaintext |
 | --- | --- | --- | --- | --- |
-| CLI | Local Engine configuration; `--no-verify` for any endpoint | `--ca-cert PATH` | Local Engine configuration only | `-H ws://host:6063` or `-H http://host:6063` |
+| CLI | Local Engine configuration; `--no-verify` for any endpoint | `--ca-cert PATH` | `--client-cert PATH` and `--client-key PATH` for any endpoint; local Engine configuration when no flags are given | `-H ws://host:6063` or `-H http://host:6063` |
 | Python SDK | `ssl_verify=None` (auto), `True`, `False` | `ssl_verify="<path>"` | `ssl_client_cert` | `plain_transport=True` (framed); a REST base URL can use `http://` |
 | Rust SDK | Default; `danger_accept_invalid_certs(true)` | `ssl_ca_cert(path)` | `ssl_client_auth(cert, key)` | `plain_transport(true)` |
 | Go SDK | Default; `Option{InsecureSkipVerify: true}` | `Option{SSLTrustedCA: &path}` | `Option{SSLClientCertificateFile, SSLClientCertificateKeyFile}` | `TCPConnection.ConnectPlain`, `ws://` URL |
-| Java SDK | Default; `Builder.disableSSLVerify()` | `Builder.caCert(path)` | `Builder.clientCert(cert, key)` | Framed transports are TLS-only; a REST base URL can use `http://` |
-| JavaScript SDK | `sslConfig.rejectUnauthorized`; `sslConfig: false` disables | `sslConfig.ca` | `sslConfig.cert`, `sslConfig.key` | Framed transports are TLS-only; a REST base URL can use `http://` |
+| Java SDK | Default; `Builder.disableSSLVerify()` | `Builder.caCert(path)` | `Builder.clientCert(cert, key)` | `Builder.plainTransport(true)` on the TCP and WSS builders; a REST base URL can use `http://` |
+| JavaScript SDK | `sslConfig.rejectUnauthorized`; `sslConfig: false` disables | `sslConfig.ca` | `sslConfig.cert`, `sslConfig.key` | `plainTransport: true` in the `AppMeshClientTCP` options, or the third `TCPTransport` argument; a REST base URL can use `http://` |
 
 When no explicit CA path is passed, the five SDKs discover the default CA bundle in this order:
 
@@ -114,11 +124,18 @@ When no explicit CA path is passed, the five SDKs discover the default CA bundle
 4. Platform defaults: `/opt/appmesh/work/ssl/ca.pem`, then `/opt/appmesh/ssl/ca.pem` on Linux and macOS (`C:\local\appmesh\work\ssl\ca.pem`, then `C:\local\appmesh\ssl\ca.pem` on Windows).
 5. The operating system trust store when none of those files exist.
 
-A configured CA path that does not exist is a hard error. In the Python, Rust, and Go SDKs, an empty CA path disables certificate verification.
+A configured CA path that does not exist is a hard error. An empty or
+whitespace-only CA path means that no custom CA is set: the Python, Rust, and Go
+SDKs apply the default discovery order and keep verification on. To disable
+certificate verification, use the explicit insecure option
+(`ssl_verify=False`, `danger_accept_invalid_certs(true)`,
+`Option{InsecureSkipVerify: true}`).
 
-The CLI does not read `APPMESH_CA`; for a local Engine it resolves the CA from its
-`config.yaml` and, when that is absent, checks `<WorkDir>/ssl/ca.pem` and then
-`<InstallDir>/ssl/ca.pem`.
+The CLI does not resolve `APPMESH_CA` itself. When the CLI has no explicit CA
+(`--ca-cert`, a remembered endpoint CA, or the local Engine configuration), the
+Rust SDK applies `APPMESH_CA` and the default discovery order. For a local
+Engine the CLI resolves the CA from its `config.yaml`; when that is absent, it
+checks `<WorkDir>/ssl/ca.pem` and then `<InstallDir>/ssl/ca.pem`.
 
 ### CLI endpoint memory
 
@@ -136,6 +153,8 @@ is verified. A later command reuses those settings.
   current command. A symlink stays unresolved, so a certificate rotation behind
   the link keeps working.
 - `--no-verify` is an explicit insecure choice and conflicts with `--ca-cert`.
+- `--client-cert` and `--client-key` apply to that command only. They are not
+  stored in the endpoint memory.
 - A plaintext endpoint (`ws://` or `http://`) is remembered with its scheme.
 - A configuration file from an older CLI is upgraded on the first read. If a
   remembered CA path is relative or missing, the CLI discards the remembered

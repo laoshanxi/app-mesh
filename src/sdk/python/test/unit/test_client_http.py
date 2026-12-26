@@ -10,6 +10,8 @@ import requests
 from requests.structures import CaseInsensitiveDict
 
 from appmesh.client_http import AppMeshClient, _error_detail
+from appmesh.client_tcp import AppMeshClientTCP
+from appmesh.client_wss import AppMeshClientWSS
 from appmesh.exceptions import AppMeshAuthError, AppMeshRequestError
 
 
@@ -197,6 +199,43 @@ class TestDefaultCADiscovery(unittest.TestCase):
                 self.assertIs(AppMeshClient._resolve_ssl_verify(False), False)
                 self.assertIs(AppMeshClient._resolve_ssl_verify(True), True)
                 self.assertEqual(AppMeshClient._resolve_ssl_verify(str(ca1)), str(ca1))
+
+
+class TestEmptySSLVerifyUsesAutoDiscovery(unittest.TestCase):
+    def test_empty_or_whitespace_path_matches_auto_and_never_disables(self):
+        # An empty CA path means "not configured": it must use the default CA
+        # discovery and never silently disable TLS verification.
+        with tempfile.TemporaryDirectory() as tmp:
+            env_ca = Path(tmp) / "ca.pem"
+            env_ca.write_text("dummy-ca", encoding="utf-8")
+            with mock.patch.dict(os.environ, {"APPMESH_CA": str(env_ca)}, clear=True):
+                for value in ("", "   ", "\t\n"):
+                    with self.subTest(ssl_verify=value):
+                        self.assertEqual(AppMeshClient._resolve_ssl_verify(value), str(env_ca))
+                        client = AppMeshClient("https://127.0.0.1:6060", ssl_verify=value, bearer_token="tok")
+                        try:
+                            self.assertEqual(client.ssl_verify, str(env_ca))
+                        finally:
+                            client.close()
+
+    def test_explicit_false_still_disables_verification(self):
+        client = AppMeshClient("https://127.0.0.1:6060", ssl_verify=False, bearer_token="tok")
+        try:
+            self.assertIs(client.ssl_verify, False)
+        finally:
+            client.close()
+
+    def test_plain_transport_ignores_empty_ca_path(self):
+        with mock.patch.dict(os.environ, {}, clear=True):
+            for factory in (
+                lambda: AppMeshClientTCP(("127.0.0.1", 6062), ssl_verify="", plain_transport=True, bearer_token="tok"),
+                lambda: AppMeshClientWSS(("127.0.0.1", 6063), ssl_verify="  ", plain_transport=True, bearer_token="tok"),
+            ):
+                client = factory()
+                try:
+                    self.assertIs(client.ssl_verify, False)
+                finally:
+                    client.close()
 
 
 if __name__ == "__main__":

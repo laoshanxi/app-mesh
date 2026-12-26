@@ -10,7 +10,7 @@ No repository or credential setup is needed.
 <dependency>
     <groupId>io.github.laoshanxi</groupId>
     <artifactId>appmesh</artifactId>
-    <version>3.2.5</version>
+    <version>3.2.7</version>
 </dependency>
 ```
 
@@ -61,7 +61,7 @@ The repository `id` and the server `id` must both be `github`.
 <dependency>
     <groupId>io.github.laoshanxi</groupId>
     <artifactId>appmesh</artifactId>
-    <version>3.2.5</version>
+    <version>3.2.7</version>
 </dependency>
 ```
 
@@ -103,3 +103,19 @@ try {
 ```
 
 `AppMeshClientTCP` and `AppMeshClientWSS` speak the TCP (port 6062) and WebSocket (port 6063) transports. See the `appmesh` package javadoc for the full API.
+
+When the daemon runs with `REST.SSL.SSLEnabled=false` (TLS terminated upstream), opt in to plaintext on the framed transports with `.plainTransport(true)`:
+
+```java
+AppMeshClientTCP tcp = new AppMeshClientTCP.Builder()
+        .host("127.0.0.1").port(6062)
+        .plainTransport(true)
+        .build();
+
+AppMeshClientWSS wss = new AppMeshClientWSS.Builder()
+        .host("127.0.0.1").port(6063)
+        .plainTransport(true)
+        .build();
+```
+
+This dials plaintext TCP/WebSocket (`ws://`) and uses `http://` side channels instead of TLS; TLS remains the default.

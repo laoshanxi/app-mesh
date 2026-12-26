@@ -3,9 +3,8 @@
 // implemented on top of trantor (drogon's network library) running on a
 // dedicated event loop thread, so callers stay blocking as before.
 //
-// drogon::HttpClient is intentionally not used: it cannot bind a custom CA
-// bundle or client certificate to a request, while trantor::TLSPolicy covers
-// the full ClientSSLConfig surface (CA path, mTLS cert/key, peer validation).
+// drogon::HttpClient is intentionally not used: trantor::TLSPolicy covers the
+// ClientSSLConfig surface (CA path and peer validation) through TlsConfig.
 #include <atomic>
 #include <charconv>
 #include <chrono>
@@ -26,6 +25,7 @@
 #include <trantor/utils/MsgBuffer.h>
 
 #include "RestClient.h"
+#include "TlsConfig.h"
 #include "UriParser.hpp"
 #include "Utility.h"
 
@@ -350,21 +350,7 @@ std::shared_ptr<HttpResponse> RestClient::request(const std::string &host, const
 				if (useSSL)
 				{
 					const auto ssl = state->ssl;
-					auto policy = std::make_shared<trantor::TLSPolicy>();
-					policy->setValidate(ssl.m_verify_server)
-						.setUseOldTLS(false)
-						.setUseSystemCertStore(ssl.m_verify_server && ssl.m_ca_location.empty())
-						.setHostname(hostName);
-					if (ssl.m_verify_server && !ssl.m_ca_location.empty())
-						policy->setCaPath(ssl.m_ca_location);
-					if (ssl.m_verify_client && !ssl.m_certificate.empty() && !ssl.m_private_key.empty())
-					{
-						policy->setCertPath(ssl.m_certificate).setKeyPath(ssl.m_private_key);
-						if (!ssl.m_private_key_passwd.empty())
-							LOG_WAR << fname
-									<< "trantor does not support password-protected client keys; the password is ignored";
-					}
-					client->enableSSL(std::move(policy));
+					client->enableSSL(TlsConfig::clientPolicy(ssl.m_verify_server, hostName, ssl.m_ca_location));
 				}
 
 				state->client = client;

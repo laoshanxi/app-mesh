@@ -30,6 +30,16 @@ pub struct Cli {
     #[arg(long = "ca-cert", global = true, value_name = "PATH")]
     pub ca_cert: Option<PathBuf>,
 
+    /// Client certificate (PEM) for mutual TLS; applies to any endpoint, including
+    /// an explicit remote -H; requires --client-key and is not remembered
+    #[arg(long = "client-cert", global = true, value_name = "PATH", requires = "client_key")]
+    pub client_cert: Option<PathBuf>,
+
+    /// Client private key (PEM) for mutual TLS; applies to any endpoint, including
+    /// an explicit remote -H; requires --client-cert and is not remembered
+    #[arg(long = "client-key", global = true, value_name = "PATH", requires = "client_cert")]
+    pub client_key: Option<PathBuf>,
+
     /// Skip Engine TLS certificate verification (insecure; remembered at logon)
     #[arg(long = "no-verify", global = true, conflicts_with = "ca_cert")]
     pub no_verify: bool,
@@ -105,6 +115,8 @@ where
                     | "-F"
                     | "--forward-to"
                     | "--ca-cert"
+                    | "--client-cert"
+                    | "--client-key"
                     | "--api-key"
                     | "--api-secret"
                     | "-n"

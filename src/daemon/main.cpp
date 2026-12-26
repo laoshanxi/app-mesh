@@ -36,6 +36,7 @@
 #include "../common/QuitHandler.h"
 #include "../common/RestClient.h"
 #include "../common/TimerHandler.h"
+#include "../common/TlsConfig.h"
 #include "../common/Utility.h"
 #include "../common/json.h"
 #include "../common/os/chown.h"
@@ -44,11 +45,10 @@
 #include "../common/os/pstree.h"
 #include "Configuration.h"
 #include "DaemonContext.h"
-#include "application/HealthCheckTask.h"
-#include "security/AuthorizationStore.h"
 #include "PersistManager.h"
 #include "ResourceCollection.h"
 #include "application/Application.h"
+#include "application/HealthCheckTask.h"
 #include "process/AppProcess.h"
 #include "process/DockerApiProcess.h"
 #include "process/ForkExec.h"
@@ -57,8 +57,9 @@
 #include "rest/http/drogon/Adaptor.h"
 #include "rest/http/tcp/TcpAdaptor.h"
 #include "security/AuthReplicator.h"
-#include "security/TenancyStore.h"
+#include "security/AuthorizationStore.h"
 #include "security/Security.h"
+#include "security/TenancyStore.h"
 #if !defined(NDEBUG) && !defined(_WIN32)
 #include "../common/Valgrind.h"
 #endif
@@ -159,7 +160,8 @@ namespace
 		}
 		// Anchor relative --config/--work-dir before initializeEnvironment() changes cwd;
 		// only config.yaml relative WorkingDirectory values resolve against HomeDir.
-		const auto anchorCwd = [](std::string &path) {
+		const auto anchorCwd = [](std::string &path)
+		{
 			if (!path.empty() && fs::path(path).is_relative())
 			{
 				std::error_code ec;
@@ -464,11 +466,12 @@ void AppMeshDaemon::initializeDaemonContext()
 
 // One-shot upgrade from the pre-split layout (work/{tmp,stdout,stdin,shell}).
 // The throwing renames abort startup: dropping user data silently is worse.
-static void migrateLegacyDirectories(const std::string &workDir, const std::string &runtimeDir,
-									 const std::string &stdoutDir, const std::string &shareDir)
+static void migrateLegacyDirectories(const std::string &workDir, const std::string &runtimeDir, const std::string &stdoutDir,
+									 const std::string &shareDir)
 {
 	const static char fname[] = "migrateLegacyDirectories() ";
-	const auto moveEntry = [](const fs::path &from, const fs::path &to) {
+	const auto moveEntry = [](const fs::path &from, const fs::path &to)
+	{
 		std::error_code ec;
 		if (!fs::exists(from, ec))
 			return;
@@ -489,8 +492,7 @@ static void migrateLegacyDirectories(const std::string &workDir, const std::stri
 		// rename keeps the legacy modes; re-pin the daemon-private ones.
 		std::error_code permsEc;
 		fs::permissions(fs::path(runtimeDir) / APPMESH_WORK_UPLOAD_DIR, fs::perms::owner_all, permsEc);
-		fs::permissions(fs::path(runtimeDir) / SNAPSHOT_FILE_NAME,
-						fs::perms::owner_read | fs::perms::owner_write, permsEc);
+		fs::permissions(fs::path(runtimeDir) / SNAPSHOT_FILE_NAME, fs::perms::owner_read | fs::perms::owner_write, permsEc);
 		for (const auto &entry : fs::directory_iterator(legacyTmp))
 			moveEntry(entry.path(), fs::path(shareDir) / entry.path().filename());
 		fs::remove(legacyTmp); // fails loudly on anything left behind
@@ -560,12 +562,13 @@ void AppMeshDaemon::initializeDirectories()
 	Utility::createDirectory(shellDir, traverseOnly);
 	Utility::createDirectory(uploadDir, fs::perms::owner_all);
 	Utility::createDirectory(shareDir,
-							  fs::perms::owner_all | fs::perms::group_all | fs::perms::others_all | fs::perms::sticky_bit);
+							 fs::perms::owner_all | fs::perms::group_all | fs::perms::others_all | fs::perms::sticky_bit);
 	// createDirectory only chmods on first create; re-apply in case the agent
 	// pre-created share/ with a private mode before the daemon ever ran.
 	std::error_code sharePermsEc;
 	fs::permissions(fs::path(shareDir),
-					 fs::perms::owner_all | fs::perms::group_all | fs::perms::others_all | fs::perms::sticky_bit, sharePermsEc);
+					fs::perms::owner_all | fs::perms::group_all | fs::perms::others_all | fs::perms::sticky_bit,
+					sharePermsEc);
 	Utility::createDirectory(workspacesDir, traverseOnly);
 	fs::permissions(fs::path(workspacesDir), traverseOnly, sharePermsEc);
 
@@ -680,8 +683,7 @@ void AppMeshDaemon::recoverApplications()
 			if (renameEc)
 			{
 				Utility::removeFile(tmpFile);
-				LOG_WAR << fname << "Failed to update seed marker <" << seededMarker.string()
-						<< ">: " << renameEc.message();
+				LOG_WAR << fname << "Failed to update seed marker <" << seededMarker.string() << ">: " << renameEc.message();
 			}
 		}
 	}
@@ -757,13 +759,13 @@ void AppMeshDaemon::provisionTlsMaterial()
 	const bool defaultPair = fs::path(certRel).lexically_normal() == "ssl/server.pem" &&
 							 fs::path(keyRel).lexically_normal() == "ssl/server-key.pem";
 	const bool certPresent = defaultPair && (Utility::isFileExist((workDirPath / certRel).string()) ||
-												 Utility::isFileExist((homeDirPath / certRel).string()));
+											 Utility::isFileExist((homeDirPath / certRel).string()));
 	const bool keyPresent = defaultPair && (Utility::isFileExist((workDirPath / keyRel).string()) ||
-												Utility::isFileExist((homeDirPath / keyRel).string()));
+											Utility::isFileExist((homeDirPath / keyRel).string()));
 	if (defaultPair && (certPresent ^ keyPresent))
 	{
-		LOG_WAR << fname << "Partial TLS material: certificate present=<" << certPresent << "> key present=<"
-				<< keyPresent << "> under <" << workDirPath.string() << "> or <" << homeDirPath.string()
+		LOG_WAR << fname << "Partial TLS material: certificate present=<" << certPresent << "> key present=<" << keyPresent
+				<< "> under <" << workDirPath.string() << "> or <" << homeDirPath.string()
 				<< ">; TLS startup will fail closed until the set is completed";
 		return;
 	}
@@ -780,9 +782,9 @@ void AppMeshDaemon::provisionTlsMaterial()
 		const auto powershell = bp2::environment::find_executable("powershell");
 		if (powershell.empty())
 			throw std::runtime_error("powershell not found for SSL certificate auto-provisioning");
-		bp2::process proc(io, powershell,
-						  {"-NoProfile", "-ExecutionPolicy", "Bypass", "-File", certScript.string(), "-WorkingDir",
-						   workSslDir});
+		bp2::process proc(
+			io, powershell,
+			{"-NoProfile", "-ExecutionPolicy", "Bypass", "-File", certScript.string(), "-WorkingDir", workSslDir});
 		const int exitCode = proc.wait();
 		if (exitCode != 0)
 			throw std::runtime_error(Utility::stringFormat("SSL certificate generator <%s> failed with exit code %d",
@@ -800,10 +802,9 @@ void AppMeshDaemon::provisionTlsMaterial()
 		const auto spawned = forkExec(request);
 		if (spawned.pid <= 0)
 		{
-			throw std::runtime_error(Utility::stringFormat("Failed to launch SSL certificate generator <%s> (%s): %s",
-														   certScript.string().c_str(),
-														   spawned.stage ? spawned.stage : "exec",
-														   std::strerror(spawned.error)));
+			throw std::runtime_error(Utility::stringFormat(
+				"Failed to launch SSL certificate generator <%s> (%s): %s", certScript.string().c_str(),
+				spawned.stage ? spawned.stage : "exec", std::strerror(spawned.error)));
 		}
 		int status = 0;
 		pid_t waited = -1;
@@ -826,11 +827,11 @@ void AppMeshDaemon::provisionTlsMaterial()
 
 	// Children (identity, workflow, py-task, ...) inherit the effective CA;
 	// an operator-provided APPMESH_CA always wins. CA directories count too.
-	const auto caPath = Utility::resolveReadablePath(config->getSSLCaPath());
-	if (Utility::getenvTrimmed("APPMESH_CA").empty() &&
-		(Utility::isFileExist(caPath) || Utility::isDirExist(caPath)))
+	if (Utility::getenvTrimmed("APPMESH_CA").empty())
 	{
-		setProcessEnv("APPMESH_CA", caPath);
+		const auto caPath = Utility::resolveReadablePath(config->getSSLCaPath());
+		if (Utility::isFileExist(caPath) || Utility::isDirExist(caPath))
+			setProcessEnv("APPMESH_CA", TlsConfig::resolveCaFile(config->getSSLCaPath(), config->getRuntimeDir()));
 	}
 }
 
@@ -850,16 +851,31 @@ void AppMeshDaemon::initializeRestService()
 	const bool sslEnabled = config->getSslEnabled();
 	if (!sslEnabled)
 	{
-		LOG_WAR << fname << "SSL is disabled: the REST, WebSocket and TCP listeners accept PLAINTEXT. This is only "
-						 "for deployments where TLS terminates at an upstream gateway on a trusted network; keep "
-						 "the listeners bound to a private interface.";
+		LOG_WAR << fname
+				<< "SSL is disabled: the REST, WebSocket and TCP listeners accept PLAINTEXT. This is only "
+				   "for deployments where TLS terminates at an upstream gateway on a trusted network; keep "
+				   "the listeners bound to a private interface.";
+	}
+
+	if (sslEnabled && !config->getSslVerifyServer())
+	{
+		LOG_WAR << fname << "REST.SSL.VerifyServer is false: outgoing TLS connections accept any server certificate";
 	}
 
 	const bool verifyClient = sslEnabled && config->getSslVerifyClient();
 	const auto cert = sslEnabled ? Utility::resolveReadablePath(config->getSSLCertificateFile()) : std::string();
 	const auto key = sslEnabled ? Utility::resolveReadablePath(config->getSSLCertificateKeyFile()) : std::string();
-	const auto caPath = sslEnabled ? Utility::resolveReadablePath(config->getSSLCaPath()) : std::string();
-	const auto ca = verifyClient ? caPath : std::string();
+	std::string ca;
+	if (sslEnabled)
+	{
+		TlsConfig::validateKeyPair(cert, key);
+		if (verifyClient)
+		{
+			ca = TlsConfig::resolveCaFile(config->getSSLCaPath(), config->getRuntimeDir());
+			if (ca.empty())
+				throw std::runtime_error("REST.SSL.VerifyClient requires REST.SSL.SSLCaPath");
+		}
+	}
 
 	// Start REST thread pool
 	startWorkerThreadPool();

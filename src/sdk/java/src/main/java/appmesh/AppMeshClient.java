@@ -84,6 +84,7 @@ public class AppMeshClient implements Closeable {
     // Per-instance SSL (avoids modifying JVM global defaults)
     private final SSLSocketFactory sslSocketFactory;
     private final boolean disableHostnameVerification;
+    private final boolean plainTransport;
 
     // Timeout settings
     private final int connectTimeoutMs;
@@ -97,6 +98,7 @@ public class AppMeshClient implements Closeable {
         this.connectTimeoutMs = builder.connectTimeoutMs;
         this.readTimeoutMs = builder.readTimeoutMs;
         this.disableHostnameVerification = builder.disableSSLVerification;
+        this.plainTransport = builder.plainTransport;
         setNamespace(builder.namespace);
 
         if (builder.tokenProvider != null) {
@@ -109,16 +111,19 @@ public class AppMeshClient implements Closeable {
         }
 
         String caCertPath = builder.caCertFilePath;
-        if (!builder.caCertExplicitlySet && !builder.disableSSLVerification) {
-            boolean isWindows = System.getProperty("os.name", "").toLowerCase(Locale.ROOT).contains("win");
-            caCertPath = resolveDefaultCA(System::getenv, isWindows);
-        } else if (builder.caCertExplicitlySet && !builder.disableSSLVerification && caCertPath != null
-                && !caCertPath.isEmpty() && !isReadableFile(caCertPath)) {
-            throw new IllegalArgumentException("CA certificate file not found or unreadable: " + caCertPath);
+        if (!plainTransport) {
+            if (!builder.caCertExplicitlySet && !builder.disableSSLVerification) {
+                boolean isWindows = System.getProperty("os.name", "").toLowerCase(Locale.ROOT).contains("win");
+                caCertPath = resolveDefaultCA(System::getenv, isWindows);
+            } else if (builder.caCertExplicitlySet && !builder.disableSSLVerification && caCertPath != null
+                    && !caCertPath.isEmpty() && !isReadableFile(caCertPath)) {
+                throw new IllegalArgumentException("CA certificate file not found or unreadable: " + caCertPath);
+            }
         }
-        // Build per-instance SSLContext
+        // Build per-instance SSLContext (none for plaintext transport)
         SSLSocketFactory factory = null;
-        if (caCertPath != null || builder.clientCertFilePath != null || builder.disableSSLVerification) {
+        if (!plainTransport
+                && (caCertPath != null || builder.clientCertFilePath != null || builder.disableSSLVerification)) {
             try {
                 javax.net.ssl.SSLContext sc = Utils.createSSLContext(
                         caCertPath, builder.clientCertFilePath,
@@ -206,6 +211,7 @@ public class AppMeshClient implements Closeable {
         private TokenProvider tokenProvider;
         private RequestSigner requestSignature;
         private boolean disableSSLVerification = false;
+        private boolean plainTransport = false;
         private int connectTimeoutMs = DEFAULT_CONNECT_TIMEOUT_MS;
         private int readTimeoutMs = DEFAULT_READ_TIMEOUT_MS;
         private boolean sslPathsExplicitlySet = false;
@@ -300,6 +306,12 @@ public class AppMeshClient implements Closeable {
         /** Read timeout in milliseconds (default: 300000 = 5 min). */
         public Builder readTimeoutMs(int ms) {
             this.readTimeoutMs = ms;
+            return this;
+        }
+
+        /** Internal: switch framed-transport clients to plaintext without TLS. */
+        Builder plainTransport(boolean plainTransport) {
+            this.plainTransport = plainTransport;
             return this;
         }
 
@@ -1877,6 +1889,11 @@ public class AppMeshClient implements Closeable {
      */
     protected SSLSocketFactory getSSLSocketFactory() {
         return this.sslSocketFactory;
+    }
+
+    /** Whether this client uses plaintext framed transport without TLS. */
+    protected boolean isPlainTransport() {
+        return this.plainTransport;
     }
 
     /** Apply per-instance SSL configuration to a connection (if configured). */

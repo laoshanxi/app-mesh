@@ -1,11 +1,13 @@
 // test/utility/main.cpp
 #define CATCH_CONFIG_MAIN // This tells Catch to provide a main() - only do this in one cpp file
 #include "../../src/common/DateTime.h"
+#include "../../src/common/TlsConfig.h"
 #include "../../src/common/UriParser.hpp"
 #include "../../src/common/Utility.h"
 #include "../../src/common/json.h"
 #include "../../src/common/os/proc.h"
 #include "../../src/daemon/rest/event/EventTypes.h"
+#include <algorithm>
 #include <atomic>
 #include <boost/algorithm/string_regex.hpp>
 #include <catch.hpp>
@@ -13,10 +15,17 @@
 #include <cstdio>
 #include <fstream>
 #include <iostream>
+#include <memory>
 #include <set>
 #include <string>
 #include <thread>
 #include <time.h>
+
+#include <openssl/evp.h>
+#include <openssl/pem.h>
+#include <openssl/rsa.h>
+#include <openssl/x509.h>
+#include <trantor/net/TLSPolicy.h>
 #if defined(_WIN32)
 #include <ws2tcpip.h>
 #else
@@ -1455,4 +1464,150 @@ TEST_CASE("initPaths, path tokens, resolveReadablePath, and split-tree validateF
 		REQUIRE(Utility::validateFilePath((fs::path(extCanon) / "report.txt").string(), ""));
 		REQUIRE(Utility::validateFilePath((fs::path(extCanon) / "report.txt").string(), "/"));
 	}
+}
+
+TEST_CASE("TlsConfig bundles a CA directory and validates listener material", "[TlsConfig]")
+{
+	const std::string pem = R"(-----BEGIN CERTIFICATE-----
+MIICqjCCAZICCQC872+NKjTnPjANBgkqhkiG9w0BAQsFADAXMRUwEwYDVQQDDAxh
+cHBtZXNoLXRlc3QwHhcNMjYxMjI2MTI0NDMxWhcNMjcwMTI1MTI0NDMxWjAXMRUw
+EwYDVQQDDAxhcHBtZXNoLXRlc3QwggEiMA0GCSqGSIb3DQEBAQUAA4IBDwAwggEK
+AoIBAQDjS74NJfeB7sojXD5fC0MRqDf1qWOpwAmSYfrkDBE12TTvTKf7+4r5bUEC
+LMESQUBhSTYamfp2t2kumGGQP+YWXkglOuJpz5LvbgRlsv28qtItsp7SzNBbQoJr
+XvyEoHYHLzbJB9/+K7ggpxSczr/HerWiyIk4vS3RA2B9mTCm5JX97X6a3M/6psYx
+usm7GlTyzPnsN3llbZ9VGnl+IgfWbiHmn8OpmTtd6fRAD80TqQoA6heuq0JYNZne
+UQIRr2GpuEk1qBiQkdXgwEB6GimJrtgMrLR2HiO6QPpjLRDaOS7OWKdtAqB9OcVB
+TNwQ803Xd8AWnXA0DCzSKAY82SjHAgMBAAEwDQYJKoZIhvcNAQELBQADggEBAElD
+Zk91RseyKOGSDA3wHtu6S8J7WuACPQiYfHTuzldGFcsPjJ/VrkJYALUt5nTdQuCC
+8fnMW5kIGuHLlKzbG6N5yA452nb5uXrpgU/lxxD33PbTFOe7/A8ZSmM/Wr0HG8Kz
+SPQPCdq7rew+yXjQI738GvCAyOC2e1TmKCutf1HC/tN3GAZ/eg7kuXwiEW7Zc++B
+zixnsBuen8/JdQuSiveir/Azy2BGBggn6IV58P1pMv4gZ4L/ayxdw7pQqR2Cv7ho
+DxxhdgSe9+6wBUYpWh7EqPY/Xb/jdhgLvIuxEAypuftYhHKIxHBaHH2ttL1+XLBC
+O8oAxNfrZDKwsJvFD+c=
+-----END CERTIFICATE-----
+)";
+	const fs::path root = fs::temp_directory_path() / ("appmesh-tls-test-" + Utility::shortID());
+	struct Cleanup
+	{
+		fs::path path;
+		~Cleanup() { fs::remove_all(path); }
+	} cleanup{root};
+	const fs::path caDir = root / "ca";
+	const fs::path runtime = root / "runtime";
+	fs::create_directories(caDir / "nested");
+	{
+		std::ofstream(caDir / "a.pem") << pem;
+		std::ofstream(caDir / "b.pem") << pem;
+		std::ofstream(caDir / "nested" / "ignored.pem") << pem;
+		std::ofstream(caDir / "ignore.txt") << "not a certificate";
+	}
+
+	const auto bundle = TlsConfig::resolveCaFile(caDir.string(), runtime.string());
+	REQUIRE(fs::path(bundle).parent_path() == runtime);
+	const auto bundleName = fs::path(bundle).filename().string();
+	REQUIRE(bundleName.rfind("tls-ca-bundle-", 0) == 0);
+	REQUIRE(bundleName.size() > std::string("tls-ca-bundle-.pem").size());
+	{
+		std::ifstream in(bundle);
+		const std::string content((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+		const auto countCertificates = [&content]()
+		{
+			std::size_t count = 0;
+			for (auto pos = content.find("BEGIN CERTIFICATE"); pos != std::string::npos;
+				 pos = content.find("BEGIN CERTIFICATE", pos + 1))
+				++count;
+			return count;
+		};
+		REQUIRE(countCertificates() == 2);
+		REQUIRE(content.find("not a certificate") == std::string::npos);
+	}
+
+	const fs::path otherDir = root / "other";
+	fs::create_directories(otherDir);
+	std::ofstream(otherDir / "ca.pem") << pem;
+	const auto otherBundle = TlsConfig::resolveCaFile(otherDir.string(), runtime.string());
+	REQUIRE(otherBundle != bundle);
+
+	const fs::path single = root / "single.pem";
+	std::ofstream(single) << pem;
+	REQUIRE(TlsConfig::resolveCaFile(single.string(), runtime.string()) == single.string());
+	REQUIRE(TlsConfig::resolveCaFile("", runtime.string()).empty());
+	REQUIRE_THROWS_AS(TlsConfig::resolveCaFile((root / "missing.pem").string(), runtime.string()), std::runtime_error);
+
+	const fs::path emptyDir = root / "empty";
+	fs::create_directories(emptyDir);
+	REQUIRE_THROWS_AS(TlsConfig::resolveCaFile(emptyDir.string(), runtime.string()), std::runtime_error);
+	const fs::path nonPemDir = root / "non-pem";
+	fs::create_directories(nonPemDir);
+	std::ofstream(nonPemDir / "notes.txt") << "not a certificate";
+	REQUIRE_THROWS_AS(TlsConfig::resolveCaFile(nonPemDir.string(), runtime.string()), std::runtime_error);
+	REQUIRE_THROWS_AS(TlsConfig::resolveCaFile(caDir.string(), ""), std::runtime_error);
+
+	const auto writeKeyPair = [](const fs::path &certPath, const fs::path &keyPath, const char *cn)
+	{
+		std::unique_ptr<EVP_PKEY_CTX, decltype(&EVP_PKEY_CTX_free)> ctx(EVP_PKEY_CTX_new_id(EVP_PKEY_RSA, nullptr),
+																	 EVP_PKEY_CTX_free);
+		EVP_PKEY *rawKey = nullptr;
+		if (!ctx || EVP_PKEY_keygen_init(ctx.get()) <= 0 || EVP_PKEY_CTX_set_rsa_keygen_bits(ctx.get(), 2048) <= 0 ||
+			EVP_PKEY_keygen(ctx.get(), &rawKey) <= 0)
+			return false;
+		std::unique_ptr<EVP_PKEY, decltype(&EVP_PKEY_free)> key(rawKey, EVP_PKEY_free);
+		std::unique_ptr<X509, decltype(&X509_free)> cert(X509_new(), X509_free);
+		if (!cert)
+			return false;
+		X509_set_version(cert.get(), 2);
+		ASN1_INTEGER_set(X509_get_serialNumber(cert.get()), 1);
+		X509_gmtime_adj(X509_get_notBefore(cert.get()), 0);
+		X509_gmtime_adj(X509_get_notAfter(cert.get()), 3600);
+		if (X509_set_pubkey(cert.get(), key.get()) != 1)
+			return false;
+		std::unique_ptr<X509_NAME, decltype(&X509_NAME_free)> name(X509_NAME_new(), X509_NAME_free);
+		if (!name ||
+			!X509_NAME_add_entry_by_txt(name.get(), "CN", MBSTRING_ASC, reinterpret_cast<const unsigned char *>(cn), -1,
+										-1, 0) ||
+			X509_set_subject_name(cert.get(), name.get()) != 1 || X509_set_issuer_name(cert.get(), name.get()) != 1 ||
+			X509_sign(cert.get(), key.get(), EVP_sha256()) <= 0)
+			return false;
+		std::unique_ptr<BIO, decltype(&BIO_free)> certBio(BIO_new_file(certPath.string().c_str(), "w"), BIO_free);
+		std::unique_ptr<BIO, decltype(&BIO_free)> keyBio(BIO_new_file(keyPath.string().c_str(), "w"), BIO_free);
+		return certBio && keyBio && PEM_write_bio_X509(certBio.get(), cert.get()) == 1 &&
+			   PEM_write_bio_PrivateKey(keyBio.get(), key.get(), nullptr, nullptr, 0, nullptr, nullptr) == 1;
+	};
+	const fs::path cert1 = root / "pair1.pem";
+	const fs::path key1 = root / "pair1-key.pem";
+	const fs::path cert2 = root / "pair2.pem";
+	const fs::path key2 = root / "pair2-key.pem";
+	REQUIRE(writeKeyPair(cert1, key1, "pair-1"));
+	REQUIRE(writeKeyPair(cert2, key2, "pair-2"));
+	REQUIRE_NOTHROW(TlsConfig::validateKeyPair(cert1.string(), key1.string()));
+	REQUIRE_THROWS_AS(TlsConfig::validateKeyPair(cert1.string(), key2.string()), std::runtime_error);
+	REQUIRE_THROWS_AS(TlsConfig::validateKeyPair((root / "missing-cert.pem").string(), key1.string()), std::runtime_error);
+	REQUIRE_THROWS_AS(TlsConfig::validateKeyPair(cert1.string(), (root / "missing-key.pem").string()), std::runtime_error);
+
+	const auto cipherConf = TlsConfig::cipherConf();
+	REQUIRE(std::find(cipherConf.begin(), cipherConf.end(), std::make_pair(std::string("MinProtocol"), std::string("TLSv1.2"))) !=
+			cipherConf.end());
+	const auto serverConf = TlsConfig::serverConf("/tmp/ca.pem");
+	REQUIRE(std::find(serverConf.begin(), serverConf.end(), std::make_pair(std::string("VerifyCAFile"), std::string("/tmp/ca.pem"))) !=
+			serverConf.end());
+	REQUIRE(std::find(serverConf.begin(), serverConf.end(), std::make_pair(std::string("VerifyMode"), std::string("require"))) !=
+			serverConf.end());
+	const auto plainConf = TlsConfig::serverConf("");
+	REQUIRE(std::find(plainConf.begin(), plainConf.end(), std::make_pair(std::string("VerifyMode"), std::string("require"))) ==
+			plainConf.end());
+
+	const auto serverPolicy = TlsConfig::serverPolicy(cert1.string(), key1.string(), single.string());
+	REQUIRE(serverPolicy->getCertPath() == cert1.string());
+	REQUIRE(serverPolicy->getKeyPath() == key1.string());
+	REQUIRE(serverPolicy->getCaPath() == single.string());
+	REQUIRE(serverPolicy->getValidate());
+	REQUIRE_FALSE(TlsConfig::serverPolicy(cert1.string(), key1.string(), "")->getValidate());
+	const auto verifyPolicy = TlsConfig::clientPolicy(true, "engine.example", "", cert1.string(), key1.string());
+	REQUIRE(verifyPolicy->getValidate());
+	REQUIRE(verifyPolicy->getUseSystemCertStore());
+	REQUIRE(verifyPolicy->getHostname() == "engine.example");
+	REQUIRE(verifyPolicy->getCertPath() == cert1.string());
+	const auto insecurePolicy = TlsConfig::clientPolicy(false, "engine.example", "/tmp/ca.pem");
+	REQUIRE_FALSE(insecurePolicy->getValidate());
+	REQUIRE(insecurePolicy->getCaPath().empty());
 }

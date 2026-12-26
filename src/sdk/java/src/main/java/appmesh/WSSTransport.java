@@ -21,7 +21,8 @@ import org.java_websocket.protocols.IProtocol;
 import org.java_websocket.protocols.Protocol;
 
 /**
- * WebSocket Secure (WSS) Transport layer with TLS support.
+ * WebSocket Secure (WSS) transport layer with TLS support, or plaintext
+ * WebSocket (ws://) when plaintext transport is opted in.
  * This implementation uses blocking-style operations with configurable
  * timeouts.
  */
@@ -35,6 +36,7 @@ public class WSSTransport implements AutoCloseable {
     private final String host;
     private final int port;
     private final SSLSocketFactory sslSocketFactory;
+    private final boolean plainTransport;
     private final Draft_6455 draft;
 
     private volatile WebSocketClient client;
@@ -52,13 +54,26 @@ public class WSSTransport implements AutoCloseable {
     }
 
     public WSSTransport(String host, int port) {
-        this(host, port, null);
+        this(host, port, null, false);
     }
 
     public WSSTransport(String host, int port, SSLSocketFactory sslSocketFactory) {
+        this(host, port, sslSocketFactory, false);
+    }
+
+    /**
+     * Create a WebSocket transport, optionally dialing plaintext ws:// instead of wss://.
+     *
+     * @param host server host
+     * @param port server port
+     * @param sslSocketFactory TLS socket factory (ignored when {@code plainTransport} is true)
+     * @param plainTransport true to dial plaintext WebSocket
+     */
+    public WSSTransport(String host, int port, SSLSocketFactory sslSocketFactory, boolean plainTransport) {
         this.host = host;
         this.port = port;
         this.sslSocketFactory = sslSocketFactory;
+        this.plainTransport = plainTransport;
         this.draft = new Draft_6455(
                 Collections.<IExtension>emptyList(),
                 Collections.<IProtocol>singletonList(new Protocol("appmesh-ws")));
@@ -140,8 +155,8 @@ public class WSSTransport implements AutoCloseable {
             }
         };
 
-        // Configure SSL
-        if (sslSocketFactory != null) {
+        // Configure SSL only for TLS transport
+        if (!plainTransport && sslSocketFactory != null) {
             client.setSocketFactory(sslSocketFactory);
         }
 
@@ -230,11 +245,11 @@ public class WSSTransport implements AutoCloseable {
     }
 
     /**
-     * Return WSS URI representation.
+     * Return the WebSocket URI representation (ws:// for plaintext, wss:// for TLS).
      */
     @Override
     public String toString() {
-        return "wss://" + host + ":" + port;
+        return (plainTransport ? "ws://" : "wss://") + host + ":" + port;
     }
 
     /**

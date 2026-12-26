@@ -17,13 +17,13 @@ pub enum SslVerify {
 
 /// Resolve the constructor-level CA option to an [`SslVerify`] mode.
 /// `Some(path)` pins a CA file/dir (missing path is a hard error in the transports);
-/// `None` (auto) discovers CA via env/platform defaults or falls back to system/webpki roots;
-/// `Some("")` is the legacy explicit-disable form.
+/// `None` or an empty/whitespace-only path (auto) discovers CA via env/platform
+/// defaults or falls back to system/webpki roots. Use
+/// `danger_accept_invalid_certs(true)` to disable verification explicitly.
 pub(crate) fn resolve_ssl_verify(ssl_verify: Option<String>) -> Result<SslVerify, crate::error::AppMeshError> {
     match ssl_verify {
-        Some(s) if s.is_empty() => Ok(SslVerify::False),
-        Some(path) => Ok(SslVerify::Path(path)),
-        None => Ok(resolve_default_ssl_verify()),
+        Some(s) if !s.trim().is_empty() => Ok(SslVerify::Path(s)),
+        _ => Ok(resolve_default_ssl_verify()),
     }
 }
 
@@ -270,9 +270,28 @@ fn load_private_key(pem: &[u8]) -> Result<rustls::pki_types::PrivateKeyDer<'stat
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    fn assert_same_verify_mode(a: &SslVerify, b: &SslVerify) {
+        match (a, b) {
+            (SslVerify::True, SslVerify::True) | (SslVerify::False, SslVerify::False) => {}
+            (SslVerify::Path(left), SslVerify::Path(right)) => assert_eq!(left, right),
+            _ => panic!("verification modes differ: {:?} vs {:?}", a, b),
+        }
+    }
+
     #[test]
-    fn empty_ca_path_is_legacy_explicit_disable() {
-        assert!(matches!(resolve_ssl_verify(Some(String::new())), Ok(SslVerify::False)));
+    fn empty_or_whitespace_ca_path_uses_auto_discovery() {
+        // An empty CA path means "not configured": it must use the same default
+        // CA discovery as None and never silently disable verification.
+        let _guard = ENV_LOCK.lock().unwrap();
+        let auto = resolve_ssl_verify(None).unwrap();
+        assert!(matches!(auto, SslVerify::Path(_) | SslVerify::True));
+        for value in ["", "   ", "\t\n"] {
+            let got = resolve_ssl_verify(Some(value.to_string())).unwrap();
+            assert_same_verify_mode(&got, &auto);
+        }
     }
     #[test]
     fn load_private_key_reads_pkcs8_and_sec1() {
@@ -371,7 +390,6 @@ DE9P7P5rlVu89rAqBsSa4s1150Vyfyk8sg==
 
     #[test]
     fn real_env_appmesh_ca_is_dynamic_and_fail_closed() {
-        static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
         let _guard = ENV_LOCK.lock().unwrap();
 
         let prev_ca = std::env::var_os("APPMESH_CA");

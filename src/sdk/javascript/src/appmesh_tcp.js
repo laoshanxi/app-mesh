@@ -2,6 +2,7 @@
 // This module provides TCP-based communication for improved performance with large file transfers
 
 import tls from 'tls'
+import net from 'net'
 import fs from 'fs'
 import os from 'os'
 import { once } from 'events'
@@ -9,7 +10,7 @@ import { v1 as uuidv1 } from 'uuid'
 import msgpack from 'msgpack-lite'
 import AppMeshClient, {
   AppMeshError, AppMeshRequestError, AppRemovedError, TransportDisconnectedError, CONSTANTS,
-  _resolveUid, _resolveGid, _resolveUserName, _resolveGroupName, _resolveDefaultCAFile,
+  _resolveUid, _resolveGid, _resolveUserName, _resolveGroupName, _resolveSslOptions,
 } from './appmesh.js'
 import { canonicalQuery } from './request_signature.js'
 
@@ -43,25 +44,27 @@ const HTTP_HEADER_KEY_X_FILE_USER = CONSTANTS.HTTP_HEADER_KEY_X_FILE_USER
 const HTTP_HEADER_KEY_X_FILE_GROUP = CONSTANTS.HTTP_HEADER_KEY_X_FILE_GROUP
 
 /**
- * TCP transport for secure TLS connections and framed App Mesh messages.
+ * TCP transport for TLS or plaintext framed App Mesh messages.
  *
  * @param {Object|false|null} [sslConfig=null] - TLS config; same tri-state as AppMeshClient
- * (null=default CA, object=custom ca/cert/key, false=insecure).
+ * (null=default CA, object=custom ca/cert/key, false=insecure). Ignored when plainTransport is true.
  */
 class TCPTransport {
   /**
    * @param {Array<string, number>} [address=['127.0.0.1', 6062]] - Server address [host, port]
    * @param {Object|false|null} [sslConfig=null] - TLS tri-state (see class doc)
+   * @param {boolean} [plainTransport=false] - Dial plaintext TCP instead of TLS
    */
-  constructor (address = ['127.0.0.1', 6062], sslConfig = null) {
+  constructor (address = ['127.0.0.1', 6062], sslConfig = null, plainTransport = false) {
     this.address = address
     this.sslConfig = sslConfig
+    this.plainTransport = plainTransport === true
     this.socket = null
     this.receiveBuffer = Buffer.alloc(0)
   }
 
   /**
-   * Establish a TLS connection to the server if one is not already open.
+   * Establish a TLS or plaintext TCP connection to the server if one is not already open.
    * @returns {Promise<void>} Always a Promise, resolved immediately when already connected.
    */
   connect () {
@@ -69,56 +72,25 @@ class TCPTransport {
       return Promise.resolve()
     }
 
-    const options = {
-      host: this.address[0],
-      port: this.address[1],
-      rejectUnauthorized: true
-    }
-
-    // Handle SSL configuration
-    if (this.sslConfig === false) {
-      // Explicit insecure mode
-      options.rejectUnauthorized = false
-    } else if (this.sslConfig) {
-      // Handle rejectUnauthorized
-      if (typeof this.sslConfig.rejectUnauthorized === 'boolean') {
-        options.rejectUnauthorized = this.sslConfig.rejectUnauthorized
-      }
-
-      // Handle CA certificate
-      if (this.sslConfig.ca) {
-        options.ca = Buffer.isBuffer(this.sslConfig.ca)
-          ? this.sslConfig.ca
-          : fs.readFileSync(this.sslConfig.ca)
-      }
-
-      // Handle client certificate
-      if (this.sslConfig.cert) {
-        options.cert = Buffer.isBuffer(this.sslConfig.cert)
-          ? this.sslConfig.cert
-          : fs.readFileSync(this.sslConfig.cert)
-      }
-
-      // Handle client key
-      if (this.sslConfig.key) {
-        options.key = Buffer.isBuffer(this.sslConfig.key)
-          ? this.sslConfig.key
-          : fs.readFileSync(this.sslConfig.key)
-      }
+    if (this.plainTransport) {
+      this.socket = net.connect({
+        host: this.address[0],
+        port: this.address[1]
+      })
     } else {
-      // Auto default: discover App Mesh CA; absent -> system CAs, verification stays on
-      const caFile = _resolveDefaultCAFile(fs)
-      if (caFile) {
-        options.ca = fs.readFileSync(caFile)
+      const options = {
+        ..._resolveSslOptions(this.sslConfig, fs),
+        host: this.address[0],
+        port: this.address[1]
       }
+      this.socket = tls.connect(options)
     }
-
-    this.socket = tls.connect(options)
     this.socket.setKeepAlive(true)
 
     // Handle connection errors
+    const readyEvent = this.plainTransport ? 'connect' : 'secureConnect'
     return new Promise((resolve, reject) => {
-      this.socket.once('secureConnect', () => {
+      this.socket.once(readyEvent, () => {
         this.socket.removeListener('error', reject)
         resolve()
       })
@@ -558,7 +530,9 @@ class AppMeshClientTCP extends AppMeshClient {
    * @param {number} [agentPort=6060] - Agent REST port on the same host for the streaming side channel when
    * `forwardingHost` is set (the engine listener does not stream through node forwarding, the agent relays it);
    * also honored as an `agentPort` key on the `{host, port}` address object
-   * @param {Object|string} [options={}] - Optional `{ namespace }` (or a namespace string)
+   * @param {Object|string} [options={}] - Optional `{ namespace, plainTransport }` (or a namespace
+   * string). `plainTransport: true` dials plaintext TCP and uses `http://` side channels for a daemon
+   * with `REST.SSL.SSLEnabled=false` (TLS terminated upstream).
    */
   constructor (sslConfig = null, tcpAddress = ['127.0.0.1', 6062], restPort = null, agentPort = null, options = {}) {
     // Accept the address-first object form: new AppMeshClientTCP({host, port}, sslConfig)
@@ -572,10 +546,11 @@ class AppMeshClientTCP extends AppMeshClient {
       if (agentPort == null) agentPort = tcpAddress.agentPort
     }
     tcpAddress = _normalizeTcpAddress(tcpAddress)
+    const plainTransport = Boolean(options && typeof options === 'object' && options.plainTransport === true)
 
     // Pass dummy baseURL to parent - not used for TCP communication
-    super('https://127.0.0.1:6060', sslConfig, null, options)
-    this.tcpTransport = new TCPTransport(tcpAddress, sslConfig)
+    super(`${plainTransport ? 'http' : 'https'}://127.0.0.1:6060`, sslConfig, null, options)
+    this.tcpTransport = new TCPTransport(tcpAddress, sslConfig, plainTransport)
     this._demuxer = null
     this._demuxerEnablePromise = null
     // Upgrading from a legacy direct read to the demuxer must not put two
@@ -857,8 +832,8 @@ class AppMeshClientTCP extends AppMeshClient {
   }
 
   /**
-   * Lazily build the direct-HTTPS client the streaming side channel uses, and keep its token
-   * provider, signer and forward target in step with this client.
+   * Lazily build the direct REST side-channel client the streaming side channel uses, and keep
+   * its token provider, signer and forward target in step with this client.
    * @private
    */
   _syncSideChannel (client) {
@@ -885,7 +860,12 @@ class AppMeshClientTCP extends AppMeshClient {
    */
   _ensureRestChannel () {
     if (!this._restChannelClient) {
-      this._restChannelClient = new AppMeshClient(`https://${this._restHost}:${this._restPort}`, this._sslConfig)
+      const scheme = this._plainTransport ? 'http' : 'https'
+      const sslConfig = this._plainTransport ? null : this._sslConfig
+      this._restChannelClient = new AppMeshClient(
+        `${scheme}://${this._restHost}:${this._restPort}`, sslConfig, null,
+        { plainTransport: this._plainTransport }
+      )
     }
     return this._syncSideChannel(this._restChannelClient)
   }
@@ -898,16 +878,22 @@ class AppMeshClientTCP extends AppMeshClient {
    */
   _ensureAgentChannel () {
     if (!this._agentChannelClient) {
-      this._agentChannelClient = new AppMeshClient(`https://${this._restHost}:${this._agentPort}`, this._sslConfig)
+      const scheme = this._plainTransport ? 'http' : 'https'
+      const sslConfig = this._plainTransport ? null : this._sslConfig
+      this._agentChannelClient = new AppMeshClient(
+        `${scheme}://${this._restHost}:${this._agentPort}`, sslConfig, null,
+        { plainTransport: this._plainTransport }
+      )
     }
     return this._syncSideChannel(this._agentChannelClient)
   }
 
   /**
-   * Open an SSE stream over direct HTTPS: the framed transport answers one buffered frame and
-   * cannot carry a chunked event stream (bypassed like the WSS file data channel); plain
-   * request/response routes stay on the framed transport. A forwarded stream (`forwardingHost`
-   * set) goes to the agent REST listener with X-Target-Host, a local one to the engine listener.
+   * Open an SSE stream over the direct REST side channel: the framed transport answers one
+   * buffered frame and cannot carry a chunked event stream (bypassed like the WSS file data
+   * channel); plain request/response routes stay on the framed transport. A forwarded stream
+   * (`forwardingHost` set) goes to the agent REST listener with X-Target-Host, a local one to
+   * the engine listener.
    * @private
    * @override
    */
@@ -1194,7 +1180,7 @@ class AppMeshClientTCP extends AppMeshClient {
   }
 
   _newFileTransport () {
-    return new TCPTransport(this.tcpTransport.address, this.tcpTransport.sslConfig)
+    return new TCPTransport(this.tcpTransport.address, this.tcpTransport.sslConfig, this._plainTransport)
   }
 
   /**

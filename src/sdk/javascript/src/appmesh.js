@@ -466,8 +466,8 @@ function _extractBearerToken(headers) {
 
 // PEM material: Buffers/inline PEM pass through; any other string is a file path —
 // a missing path is a hard error, never a silent no-verify fallback.
-function _loadPem(value) {
-  return (typeof value === 'string' && !value.includes('-----BEGIN')) ? _fs.readFileSync(value) : value;
+function _loadPem(value, fsMod = _fs) {
+  return (typeof value === 'string' && !value.includes('-----BEGIN')) ? fsMod.readFileSync(value) : value;
 }
 
 // Dynamically discover default CA path (Node.js only; no Node 'path' import to keep browser bundle clean).
@@ -506,16 +506,16 @@ function _resolveDefaultCAFile(fsMod = _fs, env, platform) {
 // Resolve the sslConfig tri-state into https.Agent TLS options (Node.js only):
 // null/undefined = auto-discovered CA if installed else system CAs; false = explicit
 // insecure; object = custom ca/cert/key (rejectUnauthorized defaults to true).
-function _resolveSslOptions(sslConfig) {
+function _resolveSslOptions(sslConfig, fsMod = _fs) {
   if (sslConfig === false) return { rejectUnauthorized: false };
   if (!sslConfig) {
-    const caFile = _resolveDefaultCAFile(_fs);
+    const caFile = _resolveDefaultCAFile(fsMod);
     return caFile
-      ? { ca: _fs.readFileSync(caFile), rejectUnauthorized: true }
+      ? { ca: fsMod.readFileSync(caFile), rejectUnauthorized: true }
       : { rejectUnauthorized: true }; // fall back to system trust roots, verification stays on
   }
   const opts = { ...sslConfig };
-  for (const k of ['ca', 'cert', 'key']) if (opts[k]) opts[k] = _loadPem(opts[k]);
+  for (const k of ['ca', 'cert', 'key']) if (opts[k]) opts[k] = _loadPem(opts[k], fsMod);
   if (typeof opts.rejectUnauthorized !== 'boolean') opts.rejectUnauthorized = true;
   return opts;
 }
@@ -662,6 +662,8 @@ class AppMeshClient {
     } else if (options && typeof options === 'object') {
       this.setNamespace(options.namespace);
     }
+    // Plaintext side channels skip TLS agent setup entirely.
+    this._plainTransport = Boolean(options && typeof options === 'object' && options.plainTransport === true);
 
     // Host to forward requests to
     this.forwardingHost = null;
@@ -2050,6 +2052,7 @@ class AppMeshClient {
    * @private
    */
   async _ensureHttpsAgent() {
+    if (this._plainTransport) return;
     if (ENV.isNode && _httpsReady && !this._client.defaults.httpsAgent) {
       await _httpsReady;
       if (_https) {

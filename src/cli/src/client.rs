@@ -497,6 +497,11 @@ fn resolve_address_and_tls(cli: &Cli) -> Result<(String, u16, config::DaemonTlsC
         tls.ca_cert = None;
         tls.verify_server = false;
     }
+    // Client identity flags apply to any endpoint and are never remembered.
+    if let (Some(cert), Some(key)) = (&cli.client_cert, &cli.client_key) {
+        tls.client_cert = Some(cert.clone());
+        tls.client_key = Some(key.clone());
+    }
     Ok((host, port, tls))
 }
 
@@ -615,6 +620,18 @@ mod tests {
     fn parse_cli(args: &[&str]) -> Cli {
         use clap::Parser;
         Cli::parse_from(std::iter::once("appm").chain(args.iter().copied()))
+    }
+
+    fn prepare_tls_env(
+        env: &mut config::test_env::EnvGuard,
+        cli_state: &tempfile::TempDir,
+        install: &tempfile::TempDir,
+    ) {
+        env.set(config::ENV_CLI_HOME, cli_state.path());
+        env.set(config::ENV_INSTALL_HOME, install.path());
+        env.remove(config::ENV_WORK_DIR);
+        env.remove(config::ENV_BASE_WORK_DIR);
+        env.remove(config::ENV_REST_SSL_ENABLED);
     }
 
     #[tokio::test]
@@ -752,5 +769,89 @@ mod tests {
         let remembered = config::load_last_endpoint().unwrap();
         assert!(!remembered.verify_server);
         assert_eq!(remembered.ca_cert, None);
+    }
+
+    #[test]
+    fn explicit_client_cert_and_key_apply_to_remote_and_override_daemon_config() {
+        let mut env = config::test_env::EnvGuard::lock();
+        let cli_state = tempfile::tempdir().unwrap();
+        let install = tempfile::tempdir().unwrap();
+        prepare_tls_env(&mut env, &cli_state, &install);
+
+        let cert = cli_state.path().join("client.pem");
+        let key = cli_state.path().join("client-key.pem");
+        std::fs::write(&cert, "cert").unwrap();
+        std::fs::write(&key, "key").unwrap();
+
+        let remote = parse_cli(&[
+            "--client-cert",
+            cert.to_str().unwrap(),
+            "--client-key",
+            key.to_str().unwrap(),
+            "-H",
+            "wss://remote.example:6063",
+            "view",
+        ]);
+        let (host, _, tls) = resolve_address_and_tls(&remote).unwrap();
+        assert_eq!(host, "remote.example");
+        assert_eq!(tls.client_cert, Some(cert.clone()));
+        assert_eq!(tls.client_key, Some(key.clone()));
+
+        let daemon_cert = install.path().join("daemon-client.pem");
+        let daemon_key = install.path().join("daemon-client-key.pem");
+        std::fs::write(&daemon_cert, "cert").unwrap();
+        std::fs::write(&daemon_key, "key").unwrap();
+        std::fs::create_dir_all(install.path().join("config")).unwrap();
+        std::fs::write(
+            install.path().join("config/config.yaml"),
+            "REST:\n  RestListenAddress: 127.0.0.1\n  WebSocketPort: 6063\n  SSL:\n    SSLEnabled: true\n    SSLClientCertificateFile: daemon-client.pem\n    SSLClientCertificateKeyFile: daemon-client-key.pem\n",
+        )
+        .unwrap();
+        let local = parse_cli(&["view"]);
+        let (_, _, tls) = resolve_address_and_tls(&local).unwrap();
+        assert_eq!(tls.client_cert, Some(daemon_cert));
+        assert_eq!(tls.client_key, Some(daemon_key));
+
+        let local_explicit = parse_cli(&[
+            "--client-cert",
+            cert.to_str().unwrap(),
+            "--client-key",
+            key.to_str().unwrap(),
+            "view",
+        ]);
+        let (host, _, tls) = resolve_address_and_tls(&local_explicit).unwrap();
+        assert_eq!(host, "127.0.0.1");
+        assert_eq!(tls.client_cert, Some(cert));
+        assert_eq!(tls.client_key, Some(key));
+    }
+
+    #[test]
+    fn client_cert_requires_client_key() {
+        use clap::Parser;
+        let missing_key = Cli::try_parse_from([
+            "appm",
+            "--client-cert",
+            "client.pem",
+            "-H",
+            "wss://remote.example:6063",
+            "view",
+        ])
+        .err()
+        .expect("missing --client-key must fail")
+        .to_string();
+        assert!(missing_key.contains("--client-key"), "{missing_key}");
+
+        let missing_cert = Cli::try_parse_from([
+            "appm",
+            "--client-key",
+            "client-key.pem",
+            "-H",
+            "wss://remote.example:6063",
+            "view",
+        ])
+        .err()
+        .expect("missing --client-cert must fail")
+        .to_string();
+        assert!(missing_cert.contains("--client-cert"), "{missing_cert}");
     }
 }

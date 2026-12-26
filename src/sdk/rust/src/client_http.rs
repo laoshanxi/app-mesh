@@ -75,7 +75,7 @@ impl HTTPRequester {
         let timeout = timeout.unwrap_or(Duration::from_secs(60));
         // Engine SDK sessions deliberately have no cookie store. Browser application
         // state is a separate concern; SDK authentication is RFC 6750 Bearer-only.
-        let verify = if danger_accept_invalid_certs || ssl_verify.as_deref() == Some("") {
+        let verify = if danger_accept_invalid_certs {
             crate::tls_config::SslVerify::False
         } else {
             crate::tls_config::resolve_ssl_verify(ssl_verify)?

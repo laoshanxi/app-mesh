@@ -2,7 +2,6 @@ package appmesh
 
 import (
 	"context"
-	"crypto/tls"
 	"fmt"
 	"net"
 	"net/http"
@@ -46,30 +45,12 @@ func ensureWScheme(u *url.URL) {
 }
 
 // Connect establishes a WSS connection to the given address (url.URL expected).
-// sslClientCert and sslClientCertKey may be empty. sslCAPath may be empty to skip verification.
+// sslClientCert and sslClientCertKey may be empty. An empty sslCAPath uses the
+// default CA discovery; pass InsecureCAPath to skip verification.
 func (w *WSSConnection) Connect(u *url.URL, sslClientCert, sslClientCertKey, sslCAPath, bearerToken string) error {
-	tlsConf := &tls.Config{
-		MinVersion: tls.VersionTLS12,
-	}
-	switch sslCAPath {
-	case caSystemTrust:
-		// Verify against the system trust store (RootCAs left nil); see caSystemTrust.
-	case "":
-		tlsConf.InsecureSkipVerify = true
-	default:
-		caPool, err := LoadCA(sslCAPath)
-		if err != nil {
-			return fmt.Errorf("failed to load CA: %w", err)
-		}
-		tlsConf.RootCAs = caPool
-	}
-
-	if sslClientCert != "" && sslClientCertKey != "" {
-		cert, err := LoadCertificatePair(sslClientCert, sslClientCertKey)
-		if err != nil {
-			return fmt.Errorf("failed to load client cert: %w", err)
-		}
-		tlsConf.Certificates = []tls.Certificate{cert}
+	tlsConf, err := newClientTLSConfig(sslCAPath, sslClientCert, sslClientCertKey)
+	if err != nil {
+		return fmt.Errorf("failed to configure TLS: %w", err)
 	}
 
 	// coder/websocket keeps the dialed socket private; record the local

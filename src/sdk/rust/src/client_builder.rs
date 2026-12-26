@@ -55,8 +55,9 @@ impl ClientBuilder {
     }
 
     /// Set the SSL CA certificate path (default: auto — App Mesh CA bundle
-    /// `/opt/appmesh/ssl/ca.pem` if installed, else system CAs). An empty path
-    /// is the legacy disable form, same as [`Self::danger_accept_invalid_certs`].
+    /// `/opt/appmesh/ssl/ca.pem` if installed, else system CAs). An empty or
+    /// whitespace-only path counts as unset (auto discovery); use
+    /// [`Self::danger_accept_invalid_certs`] to disable verification explicitly.
     pub fn ssl_ca_cert(mut self, path: impl Into<String>) -> Self {
         self.ssl_ca_cert = Some(path.into());
         self
@@ -320,8 +321,8 @@ pub fn build(self)
 	let address = Some((self.host.unwrap_or_else(|| DEFAULT_TCP_HOST.to_string()), self.port.unwrap_or($default_port), ));
 	let ssl_client_cert = cert_pair_to_strings(self.ssl_client_cert, self.ssl_client_key);
 
-	// Insecure mode is the explicit SslVerify::False flag; the
-	// legacy empty CA path form resolves to the same disable.
+	// Insecure mode is the explicit SslVerify::False flag; an empty CA path
+	// counts as unset and uses auto discovery.
 	// Plain transport applies no TLS material at all, so a leftover CA path
 	// must not fail the build.
 	let verify = if self.danger_accept_invalid_certs || self.plain_transport { crate::tls_config::SslVerify::False }

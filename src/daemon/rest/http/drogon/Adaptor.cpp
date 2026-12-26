@@ -25,6 +25,7 @@
 
 #include "../../../../common/DurationParse.h"
 #include "../../../../common/StreamLogger.h"
+#include "../../../../common/TlsConfig.h"
 #include "../../../../common/Utility.h"
 #include "../../../../common/json.h"
 #include "../../../Configuration.h"
@@ -612,7 +613,7 @@ void DrogonAdaptor::setupRoutes()
 	// useTLS=false serves plaintext HTTP and WebSocket for the TLS-at-gateway
 	// deployment shape; the certificate paths are then empty by contract.
 	app.addListener(m_host, static_cast<uint16_t>(m_port), m_useTLS, m_certFile, m_keyFile, false,
-					m_useTLS ? dgn::tlsHardeningConf(m_caFile) : std::vector<std::pair<std::string, std::string>>{});
+					m_useTLS ? TlsConfig::serverConf(m_caFile) : std::vector<std::pair<std::string, std::string>>{});
 
 	// Streaming file endpoints (exact routes take precedence over the regex
 	// catch-all below). One canonical path addressed by the X-File-Path header;

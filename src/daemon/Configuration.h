@@ -132,6 +132,8 @@ public:
 	void saveConfigToDisk();
 	void hotUpdateAndSave(Json::Value &config);
 	void hotUpdate(Json::Value &config);
+	/// REST.SSL keys read only at startup and rejected by hot update.
+	static const std::vector<std::string> &startupOnlySslKeys();
 	/// `reportIgnored` is false for a side document: its variables belong to the main configuration.
 	static bool overrideConfigWithEnv(Json::Value &jsonConfig, bool reportIgnored = true);
 	void registerPrometheus();

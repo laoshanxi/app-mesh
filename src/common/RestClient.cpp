@@ -12,16 +12,7 @@ void HttpResponse::raiseForStatus()
 								 " response: " + text);
 }
 
-ClientSSLConfig::ClientSSLConfig() : m_verify_client(false), m_verify_server(false) {}
-
-std::string ClientSSLConfig::resolveAbsolutePath(const std::string &workingHome, std::string filePath)
-{
-	if (!workingHome.empty() && !filePath.empty() && !Utility::startWith(filePath, workingHome))
-	{
-		return (fs::path(workingHome) / filePath).lexically_normal().string();
-	}
-	return filePath;
-}
+ClientSSLConfig::ClientSSLConfig() : m_verify_server(false) {}
 
 bool RestClient::parseRequestTarget(const std::string &host, const std::string &path,
 									const std::map<std::string, std::string> &query, RequestTarget &out, std::string &error)

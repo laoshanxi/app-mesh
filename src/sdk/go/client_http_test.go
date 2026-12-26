@@ -585,17 +585,27 @@ func TestDefaultCADiscoveryDynamicAndFailClosed(t *testing.T) {
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "CA path not found")
 
-	// Explicit InsecureSkipVerify and SSLTrustedCA override APPMESH_CA.
+	// Explicit InsecureSkipVerify overrides APPMESH_CA.
 	c1, err := NewHTTPClient(Option{InsecureSkipVerify: true})
 	require.NoError(t, err)
 	defer c1.Close()
-	assert.Equal(t, "", c1.sslCAFile)
+	assert.Equal(t, InsecureCAPath, c1.sslCAFile)
 
+	// An empty SSLTrustedCA path means "not configured": it falls through to
+	// auto-discovery (here the missing APPMESH_CA fails closed) and never skips
+	// verification. Explicit InsecureSkipVerify still overrides it.
 	empty := ""
-	c2, err := NewHTTPClient(Option{SSLTrustedCA: &empty})
+	_, err = NewHTTPClient(Option{SSLTrustedCA: &empty})
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "CA path not found")
+	blank := "   "
+	_, err = NewHTTPClient(Option{SSLTrustedCA: &blank})
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "CA path not found")
+	c2, err := NewHTTPClient(Option{SSLTrustedCA: &empty, InsecureSkipVerify: true})
 	require.NoError(t, err)
 	defer c2.Close()
-	assert.Equal(t, "", c2.sslCAFile)
+	assert.Equal(t, InsecureCAPath, c2.sslCAFile)
 
 	// Dynamic env change: switching APPMESH_CA to a new path is picked up immediately.
 	otherMissing := filepath.Join(t.TempDir(), "other-missing.pem")
@@ -603,3 +613,36 @@ func TestDefaultCADiscoveryDynamicAndFailClosed(t *testing.T) {
 	assert.Equal(t, otherMissing, resolveDefaultCAFile())
 }
 
+func TestEmptySSLTrustedCAFallsBackToAutoDiscovery(t *testing.T) {
+	t.Setenv("APPMESH_CA", "")
+	t.Setenv("APPMESH_WORK_DIR", "")
+	t.Setenv("APPMESH_HOME", "")
+	for _, ca := range []string{"", "  "} {
+		value := ca
+		c, err := NewHTTPClient(Option{SSLTrustedCA: &value})
+		require.NoError(t, err)
+		assert.Equal(t, resolveDefaultCAFile(), c.sslCAFile)
+		assert.NotEqual(t, "", c.sslCAFile, "empty CA must not disable verification")
+		c.Close()
+	}
+}
+
+func TestExplicitSSLTrustedCAOutranksDefaultDiscovery(t *testing.T) {
+	t.Setenv("APPMESH_CA", filepath.Join(t.TempDir(), "env-missing.pem"))
+	explicit := filepath.Join(t.TempDir(), "explicit-missing.pem")
+	_, err := NewHTTPClient(Option{SSLTrustedCA: &explicit})
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "CA path not found: "+explicit)
+}
+
+func TestLowLevelEmptyCAPathUsesAutoDiscoveryAndSentinelSkips(t *testing.T) {
+	t.Setenv("APPMESH_CA", filepath.Join(t.TempDir(), "missing.pem"))
+	t.Setenv("APPMESH_WORK_DIR", "")
+	t.Setenv("APPMESH_HOME", "")
+	_, err := newClientTLSConfig("", "", "")
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "CA path not found")
+	conf, err := newClientTLSConfig(InsecureCAPath, "", "")
+	require.NoError(t, err)
+	assert.True(t, conf.InsecureSkipVerify)
+}
