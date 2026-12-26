@@ -156,6 +156,8 @@ Options:
   -F, --forward-to <FORWARD_TO>  Forward request to target host
       --home <PATH>              Local App Mesh installation directory (env: APPMESH_HOME; separate from APPMESH_CLI_HOME)
       --ca-cert <PATH>           CA bundle (PEM) trusted for the Engine's TLS certificate; applies to any endpoint, including an explicit remote -H, and is remembered at logon
+      --client-cert <PATH>       Client certificate (PEM) for mutual TLS; applies to any endpoint, including an explicit remote -H; requires --client-key and is not remembered
+      --client-key <PATH>        Client private key (PEM) for mutual TLS; applies to any endpoint, including an explicit remote -H; requires --client-cert and is not remembered
       --no-verify                Skip Engine TLS certificate verification (insecure; remembered at logon)
       --api-key <KEY_ID>         API key id for HMAC request signing (env: APPMESH_API_KEY); requires --api-secret
       --api-secret <SECRET>      API key secret for HMAC request signing (env: APPMESH_API_SECRET); never stored. Use `-` to read one line from stdin and keep the secret out of argv; with `logon --password-stdin` the secret line comes first, the password second

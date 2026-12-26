@@ -7,13 +7,14 @@
 #include <vector>
 
 #include "../../../common/RestClient.h"
+#include "../../../common/TlsConfig.h"
 #include "../../../common/Utility.h"
 #include "../../../common/json.h"
 #include "../../Configuration.h"
-#include "Data.h"
-#include "ForwardingStream.h"
 #include "../http/HttpRequest.h"
 #include "../http/tcp/TcpClientStream.h"
+#include "Data.h"
+#include "ForwardingStream.h"
 
 namespace
 {
@@ -534,7 +535,9 @@ std::shared_ptr<ForwardingConnection> ForwardingManager::getOrCreateConnection(c
 	options.port = port;
 	// One transport mode cluster-wide: a plaintext node forwards plaintext.
 	options.useTLS = forwardConfig->getSslEnabled();
-	options.ca = verifyServer ? Utility::resolveReadablePath(forwardConfig->getSSLCaPath()) : std::string();
+	options.ca = options.useTLS && verifyServer
+					 ? TlsConfig::resolveCaFile(forwardConfig->getSSLCaPath(), forwardConfig->getRuntimeDir())
+					 : std::string();
 	options.verifyPeer = verifyServer;
 	options.bearer = bearer;
 	// A peer that requires client certificates cannot be reached without them.

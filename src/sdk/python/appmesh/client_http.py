@@ -223,11 +223,14 @@ class AppMeshClient:
         POST_STREAM = "POST_STREAM"
 
     @classmethod
-    def _resolve_ssl_verify(cls, ssl_verify: Union[bool, str, None]) -> Union[bool, str]:
+    def _resolve_ssl_verify(cls, ssl_verify: Union[bool, str, None], plain_transport: bool = False) -> Union[bool, str]:
         """Resolve ``ssl_verify``: ``None`` auto-discovers CA via env/platform defaults or falls back
-        to system CAs. A configured missing CA path (explicit or ``APPMESH_CA``) is a hard error.
+        to system CAs. An empty or whitespace-only path counts as unset and uses the same auto
+        discovery. A configured missing CA path (explicit or ``APPMESH_CA``) is a hard error.
         """
-        if ssl_verify is None:
+        if plain_transport:
+            return False
+        if ssl_verify is None or (isinstance(ssl_verify, str) and not ssl_verify.strip()):
             env_ca = os.environ.get("APPMESH_CA", "").strip()
             if env_ca:
                 if not os.path.exists(env_ca):
@@ -251,8 +254,6 @@ class AppMeshClient:
                 if os.path.exists(candidate):
                     return candidate
             return True
-        if ssl_verify == "":  # legacy empty-path form: explicit disable
-            return False
         if isinstance(ssl_verify, str) and not os.path.exists(ssl_verify):
             raise ValueError(f"ssl_verify path '{ssl_verify}' does not exist")
         return ssl_verify
@@ -278,8 +279,8 @@ class AppMeshClient:
               - None (default): Auto — use the App Mesh CA bundle if installed, otherwise system CAs.
               - True: Use system CAs.
               - False: Disable verification (insecure, must be requested explicitly).
-              - str: Path to custom CA or directory (must exist). To include system CAs, combine them into one file (e.g.,
-                  cat custom_ca.pem /etc/ssl/certs/ca-certificates.crt > combined_ca.pem).
+              - str: Path to custom CA or directory (must exist); empty/whitespace counts as unset (auto). To include
+                  system CAs, combine them into one file (e.g., cat custom_ca.pem /etc/ssl/certs/ca-certificates.crt > combined_ca.pem).
             ssl_client_cert: SSL client certificate file(s):
               - str: Single PEM file with cert+key
               - tuple: (cert_path, key_path)

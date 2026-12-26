@@ -115,7 +115,6 @@ constexpr size_t MAX_HTTP_BODY_SIZE = 128 * 1024 * 1024;    // Maximum HTTP body
 constexpr size_t MAX_APP_DEFINITION_SIZE = 4 * 1024 * 1024; // Largest application definition JSON (registration surface)
 constexpr size_t MAX_UPLOAD_SIZE =
 	2ULL * 1024 * 1024 * 1024; // Largest file transfer (HTTPS streaming and TCP socket upload)
-constexpr auto TCP_SSL_VERSION_LIST = "tlsv1.2,tlsv1.3";
 
 #define DEFAULT_LABEL_HOST_NAME "HOST_NAME"
 #define SNAPSHOT_FILE_NAME ".snapshot"

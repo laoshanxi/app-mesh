@@ -20,6 +20,7 @@ import java.util.UUID;
 
 /**
  * Client SDK for interacting with the App Mesh service over WebSocket Secure
+ * (plaintext WebSocket when opted in).
  */
 public class AppMeshClientWSS extends AppMeshClient {
     private static final int WSS_BLOCK_SIZE = 64 * 1024;
@@ -41,9 +42,9 @@ public class AppMeshClientWSS extends AppMeshClient {
     /**
      * Create a WSS transport client that reuses the standard App Mesh client API.
      *
-     * <p>Control requests go over WebSocket, while file transfers use an HTTPS side channel
+     * <p>Control requests go over WebSocket, while file transfers use a REST side channel
      * authorized by the WSS control response. The SSL settings configure both the base
-     * client (HTTPS side channel) and the WSS transport, so one configuration is authoritative.
+     * client (REST side channel) and the WSS transport, so one configuration is authoritative.
      */
     public AppMeshClientWSS(String host, int port, boolean disableSSLVerification,
             String caCertPath, String clientCertPath, String clientKeyPath) {
@@ -68,7 +69,7 @@ public class AppMeshClientWSS extends AppMeshClient {
         Objects.requireNonNull(host, "host cannot be null");
         this.host = host;
         this.agentPort = agentPort;
-        this.wssTransport = new WSSTransport(host, port, getSSLSocketFactory());
+        this.wssTransport = new WSSTransport(host, port, getSSLSocketFactory(), isPlainTransport());
     }
 
     /**
@@ -81,6 +82,7 @@ public class AppMeshClientWSS extends AppMeshClient {
         private int agentPort = DEFAULT_AGENT_PORT;
         private int connectTimeout = WSSTransport.WSS_CONNECT_TIMEOUT;
         private Integer connectionLostTimeout;
+        private boolean plainTransport = false;
 
         public Builder() {
         }
@@ -101,6 +103,16 @@ public class AppMeshClientWSS extends AppMeshClient {
          */
         public Builder agentPort(int agentPort) {
             this.agentPort = agentPort;
+            return this;
+        }
+
+        /**
+         * Dial plaintext WebSocket ({@code ws://}) and use {@code http://} side channels instead
+         * of TLS (daemon {@code REST.SSL.SSLEnabled=false} with TLS terminated upstream).
+         * Defaults to false (TLS).
+         */
+        public Builder plainTransport(boolean plainTransport) {
+            this.plainTransport = plainTransport;
             return this;
         }
 
@@ -150,13 +162,13 @@ public class AppMeshClientWSS extends AppMeshClient {
             return this;
         }
 
-        /** Connection timeout in milliseconds for HTTPS side-channel requests. */
+        /** Connection timeout in milliseconds for side-channel requests. */
         public Builder connectTimeoutMs(int ms) {
             base.connectTimeoutMs(ms);
             return this;
         }
 
-        /** Read timeout in milliseconds for HTTPS side-channel requests. */
+        /** Read timeout in milliseconds for side-channel requests. */
         public Builder readTimeoutMs(int ms) {
             base.readTimeoutMs(ms);
             return this;
@@ -176,7 +188,8 @@ public class AppMeshClientWSS extends AppMeshClient {
 
         public AppMeshClientWSS build() {
             Objects.requireNonNull(host, "host cannot be null");
-            base.baseURL("https://" + host + ":" + port);
+            base.plainTransport(plainTransport);
+            base.baseURL((plainTransport ? "http" : "https") + "://" + host + ":" + port);
             AppMeshClientWSS client = new AppMeshClientWSS(base, host, port, agentPort);
             client.wssTransport.setConnectTimeout(connectTimeout);
             if (connectionLostTimeout != null) {
@@ -192,7 +205,7 @@ public class AppMeshClientWSS extends AppMeshClient {
     protected String sseRequestBaseURL() {
         String target = getForwardTo();
         if (target != null && !target.isEmpty()) {
-            return "https://" + host + ":" + agentPort;
+            return (isPlainTransport() ? "http" : "https") + "://" + host + ":" + agentPort;
         }
         return directRequestBaseURL();
     }
@@ -310,7 +323,7 @@ public class AppMeshClientWSS extends AppMeshClient {
             }
 
             // Create simulated HTTP connection
-            URL fakeUrl = new java.net.URI("https", null, wssTransport.getHost(),
+            URL fakeUrl = new java.net.URI(isPlainTransport() ? "http" : "https", null, wssTransport.getHost(),
                     wssTransport.getPort(), path, null, null).toURL();
             return new TransportHttpURLConnection(fakeUrl, resp);
 
@@ -348,7 +361,7 @@ public class AppMeshClientWSS extends AppMeshClient {
     }
 
     /**
-     * Download a file through WSS control messages plus an HTTPS data side channel.
+     * Download a file through WSS control messages plus a REST data side channel.
      *
      * <p>When {@code applyFileAttributes} is true, returned POSIX metadata is applied locally on a
      * best-effort basis.
@@ -370,7 +383,7 @@ public class AppMeshClientWSS extends AppMeshClient {
             throw new IOException("File transfer requires a bearer token");
         }
 
-        // Step 2: Perform HTTPS GET for the file stream
+        // Step 2: Perform the HTTP(S) GET for the file stream
         URL url = new URL(getBaseURL() + "/appmesh/files/ws");
         HttpURLConnection conn = createSecureConnection(url);
         conn.setRequestMethod("GET");
@@ -395,7 +408,7 @@ public class AppMeshClientWSS extends AppMeshClient {
         // while the REST path answers 200. The other SDKs accept the whole range.
         if (responseCode < HttpURLConnection.HTTP_OK || responseCode >= HttpURLConnection.HTTP_MULT_CHOICE) {
             String errorMsg = readErrorStream(conn);
-            throw new IOException("HTTPS download failed: " + responseCode + " " + errorMsg);
+            throw new IOException("File download failed: " + responseCode + " " + errorMsg);
         }
 
         // Write file in chunks
@@ -418,7 +431,7 @@ public class AppMeshClientWSS extends AppMeshClient {
     }
 
     /**
-     * Download a file through WSS control messages plus an HTTPS data side channel. Uses the remote
+     * Download a file through WSS control messages plus a REST data side channel. Uses the remote
      * file's name as the local file name.
      */
     @Override
@@ -432,7 +445,7 @@ public class AppMeshClientWSS extends AppMeshClient {
     }
 
     /**
-     * Upload a file through WSS control messages plus an HTTPS data side channel.
+     * Upload a file through WSS control messages plus a REST data side channel.
      *
      * <p>When {@code applyFileAttributes} is true, local file metadata is sent so the server can
      * recreate permissions and ownership when supported. When {@code overwrite} is true, an
@@ -465,7 +478,7 @@ public class AppMeshClientWSS extends AppMeshClient {
             throw new IOException("File transfer requires a bearer token");
         }
 
-        // Step 2: Perform HTTPS POST for the file stream
+        // Step 2: Perform the HTTP(S) POST for the file stream
         URL url = new URL(getBaseURL() + "/appmesh/files/ws");
         HttpURLConnection conn = createSecureConnection(url);
         conn.setDoOutput(true);
@@ -518,7 +531,7 @@ public class AppMeshClientWSS extends AppMeshClient {
         // while the REST path answers 200. The other SDKs accept the whole range.
         if (responseCode < HttpURLConnection.HTTP_OK || responseCode >= HttpURLConnection.HTTP_MULT_CHOICE) {
             String errorMsg = readErrorStream(conn);
-            throw new IOException("HTTPS upload failed: " + responseCode + " " + errorMsg);
+            throw new IOException("File upload failed: " + responseCode + " " + errorMsg);
         }
 
         return true;
@@ -604,7 +617,7 @@ public class AppMeshClientWSS extends AppMeshClient {
     }
 
     /**
-     * Create an HTTPS connection reusing the base client's SSL configuration.
+     * Create a REST connection reusing the base client's SSL configuration.
      */
     private HttpURLConnection createSecureConnection(URL url) throws IOException {
         HttpURLConnection conn = (HttpURLConnection) url.openConnection();

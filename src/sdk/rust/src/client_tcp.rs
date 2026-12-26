@@ -307,8 +307,9 @@ impl AppMeshClientTCP {
     /// Create a TCP transport client. Defaults to `127.0.0.1:6062` with the
     /// SSE side channel on the standard REST port 6063 (the agent REST port 6060 for a
     /// forwarded stream).
-    /// An empty `ssl_verify` path is the legacy verification-disable form; prefer
-    /// [`crate::ClientBuilderTCP`]'s explicit `danger_accept_invalid_certs(true)`.
+    /// An empty or whitespace-only `ssl_verify` path counts as unset (auto
+    /// discovery); use [`crate::ClientBuilderTCP`]'s explicit
+    /// `danger_accept_invalid_certs(true)` to disable verification.
     pub fn new(
         tcp_address: Option<(String, u16)>,
         ssl_verify: Option<String>,

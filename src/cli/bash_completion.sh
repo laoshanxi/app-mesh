@@ -1,6 +1,6 @@
 # bash/zsh completion for appmesh CLI (appm) -*- shell-script -*-
 
-_appm_global_flags="-H --host-url --home -F --forward-to --ca-cert --no-verify --api-key --api-secret -n --namespace -v --verbose -h --help -V --version"
+_appm_global_flags="-H --host-url --home -F --forward-to --ca-cert --client-cert --client-key --no-verify --api-key --api-secret -n --namespace -v --verbose -h --help -V --version"
 
 _appm() {
     local cur prev words cword
@@ -57,11 +57,11 @@ _appm() {
     while [[ $i -lt $cword ]]; do
         token="${words[i]}"
         case "${token}" in
-            -H|--host-url|--home|-F|--forward-to|--ca-cert|--api-key|--api-secret|-n|--namespace)
+            -H|--host-url|--home|-F|--forward-to|--ca-cert|--client-cert|--client-key|--api-key|--api-secret|-n|--namespace)
                 i=$((i + 2))
                 continue
                 ;;
-            --host-url=*|--home=*|--forward-to=*|--ca-cert=*|--api-key=*|--api-secret=*|--namespace=*)
+            --host-url=*|--home=*|--forward-to=*|--ca-cert=*|--client-cert=*|--client-key=*|--api-key=*|--api-secret=*|--namespace=*)
                 i=$((i + 1))
                 continue
                 ;;

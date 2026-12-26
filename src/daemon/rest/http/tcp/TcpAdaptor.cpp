@@ -7,6 +7,7 @@
 #include <trantor/utils/MsgBuffer.h>
 
 #include "../../../../common/StreamLogger.h"
+#include "../../../../common/TlsConfig.h"
 #include "../../../../common/Utility.h"
 #include "../../event/Data.h"
 #include "../../../DaemonContext.h"
@@ -85,16 +86,10 @@ void TcpAdaptor::start()
 	// A vanished peer without a FIN must still release its session.
 	m_server->setAfterAcceptSockOptCallback([](int fd) { tcpframe::enableKeepAlive(fd); });
 
-	// TLS: PEM files, cipher hardening, and client-certificate verification
-	// when a CA is configured. "require" also rejects a client without a cert.
-	// useTLS=false serves plaintext frames for the TLS-at-gateway deployment
-	// shape; the certificate paths are then empty by contract.
+	// TLS: cipher hardening and, when a CA is configured, mandatory client
+	// certificates. Plaintext uses useTLS=false with empty certificate paths.
 	if (m_useTLS)
-	{
-		auto policy = trantor::TLSPolicy::defaultServerPolicy(m_certFile, m_keyFile);
-		policy->setConfCmds(dgn::tlsHardeningConf(m_caFile));
-		m_server->enableSSL(std::move(policy));
-	}
+		m_server->enableSSL(TlsConfig::serverPolicy(m_certFile, m_keyFile, m_caFile));
 
 	// A bind/listen failure aborts the process (trantor logs and exits),
 	// keeping startup fail-fast.

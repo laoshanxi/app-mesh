@@ -29,6 +29,8 @@ client.setBearerToken(process.env.APPMESH_BEARER_TOKEN);
 
 The client verifies the Engine's TLS certificate. On a self-signed deployment pass the CA: `new AppMeshClient("https://127.0.0.1:6060", { ca: fs.readFileSync("ca.pem") })`.
 
+When the daemon runs with `REST.SSL.SSLEnabled=false` (TLS terminated upstream), pass `{ plainTransport: true }` in the `AppMeshClientTCP` options: `new AppMeshClientTCP(null, ["127.0.0.1", 6062], null, null, { plainTransport: true })`. It dials plaintext TCP and uses `http://` for its REST/SSE side channels instead of TLS.
+
 #### Run an app synchronously
 
 ```js
@@ -53,7 +55,8 @@ partial result; the instance is left in place for the daemon to clean up.
 ones included (`runTaskStream`, `followOutput`, `runAppStream`): the task runs on the target
 node and its stream is served from there, and a target the gateway cannot reach rejects
 the call with 502 like any other forwarded request. `AppMeshClientTCP` streams over a
-direct HTTPS side channel: a forwarded stream on it dials the agent REST listener on the
+direct REST side channel (`https://` by default, `http://` with `plainTransport: true`):
+a forwarded stream on it dials the agent REST listener on the
 same host (`agentPort`, default 6060), because the engine listener itself answers a
 forwarded stream with 400. An `AppMeshClient` whose base URL points at the engine listener
 (default port 6063) therefore cannot forward a stream: the call rejects with a 400 whose

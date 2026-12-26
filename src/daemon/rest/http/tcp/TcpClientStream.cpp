@@ -8,6 +8,7 @@
 #include <trantor/net/EventLoopThreadPool.h>
 
 #include "../../../../common/StreamLogger.h"
+#include "../../../../common/TlsConfig.h"
 #include "../../../../common/Utility.h"
 #include "../../../Configuration.h"
 #include "FrameCodec.h"
@@ -105,13 +106,8 @@ bool TcpClientStream::connect(const ForwardingConnectOptions &options)
 
 		if (options.useTLS)
 		{
-			auto policy = std::make_shared<trantor::TLSPolicy>();
-			policy->setValidate(verifyPeer).setUseOldTLS(false).setUseSystemCertStore(false).setHostname(host);
-			if (verifyPeer && !ca.empty())
-				policy->setCaPath(ca);
-			if (!options.clientCert.empty() && !options.clientKey.empty())
-				policy->setCertPath(options.clientCert).setKeyPath(options.clientKey);
-			m_client->enableSSL(std::move(policy));
+			m_client->enableSSL(
+				TlsConfig::clientPolicy(verifyPeer, host, ca, options.clientCert, options.clientKey));
 		}
 		m_client->setSockOptCallback([](int fd) { tcpframe::enableKeepAlive(fd); });
 	}

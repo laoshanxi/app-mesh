@@ -73,7 +73,7 @@ class AppMeshClientTCP(TransportClientMixin, AppMeshClient):
               - None (default): Auto — use the App Mesh CA bundle if installed, otherwise system CAs
               - True: Use system CA certificates (e.g., /etc/ssl/certs/ on Linux)
               - False:  Disable verification (insecure, must be requested explicitly)
-              - str: Path to custom CA bundle or directory (must exist)
+              - str: Path to custom CA bundle or directory (must exist); empty/whitespace counts as unset (auto)
             ssl_client_cert: SSL client certificate:
               - str: Path to single PEM with cert+key
               - tuple: (cert_path, key_path)
@@ -95,9 +95,7 @@ class AppMeshClientTCP(TransportClientMixin, AppMeshClient):
             TCP connections require an explicit full-chain CA specification for certificate validation,
             unlike HTTP, which can retrieve intermediate certificates automatically.
         """
-        if plain_transport and ssl_verify is None:
-            ssl_verify = False  # plaintext dials no CA, like the Go/Rust transports
-        ssl_verify = AppMeshClient._resolve_ssl_verify(ssl_verify)
+        ssl_verify = AppMeshClient._resolve_ssl_verify(ssl_verify, plain_transport=plain_transport)
         self.tcp_transport = TCPTransport(
             address=tcp_address, ssl_verify=ssl_verify, ssl_client_cert=ssl_client_cert, plain_transport=plain_transport
         )

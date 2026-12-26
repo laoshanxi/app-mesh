@@ -15,19 +15,24 @@ import (
 
 const tcpConnectTimeoutSeconds = 10
 
+// InsecureCAPath is the low-level Connect CA-path sentinel that disables server
+// certificate verification. The high-level Option uses InsecureSkipVerify instead.
+const InsecureCAPath = "<insecure>"
+
 // newClientTLSConfig builds the shared client TLS policy: a TLS 1.2+ floor,
-// the caSystemTrust/""/path CA resolution, and an optional mutual-TLS
-// certificate pair.
+// CA resolution (empty = default discovery, InsecureCAPath = skip verification),
+// and an optional mutual-TLS certificate pair.
 func newClientTLSConfig(sslCAPath, sslClientCert, sslClientCertKey string) (*tls.Config, error) {
 	tlsConfig := &tls.Config{MinVersion: tls.VersionTLS12}
 
-	// Server verification: a configured but missing/unreadable CA is a hard error;
-	// an empty CA path (InsecureSkipVerify or legacy SSLTrustedCA = "") disables it.
-	switch sslCAPath {
+	// Server verification: a configured but missing/unreadable CA is a hard error.
+	switch strings.TrimSpace(sslCAPath) {
 	case caSystemTrust:
 		// Verify against the system trust store (RootCAs left nil); see caSystemTrust.
-	case "":
+	case InsecureCAPath:
 		tlsConfig.InsecureSkipVerify = true
+	case "":
+		return newClientTLSConfig(resolveDefaultCAFile(), sslClientCert, sslClientCertKey)
 	default:
 		caCert, err := LoadCA(sslCAPath)
 		if err != nil {
@@ -49,7 +54,7 @@ func newClientTLSConfig(sslCAPath, sslClientCert, sslClientCertKey string) (*tls
 
 // caSystemTrust is an internal CA-path sentinel meaning "verify against the
 // system trust store" (tls.Config.RootCAs left nil). Produced when SSLTrustedCA
-// is nil and no default App Mesh CA exists. Distinct from "" (skip-verify).
+// is nil and no default App Mesh CA exists.
 const caSystemTrust = "<system>"
 
 // resolveDefaultCAFile dynamically discovers the default CA path at client construction.

@@ -125,7 +125,7 @@ REST:
     VerifyClient: false
 
     # Verify certificates when App Mesh connects to a server; false accepts invalid/self-signed certificates.
-    VerifyServer: false
+    VerifyServer: true
 
 # Node labels. The daemon adds the automatic host name, arch, and (on Linux)
 # os_version labels at startup; list only custom labels here, e.g.

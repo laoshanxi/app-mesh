@@ -15,6 +15,7 @@
  */
 
 import http from 'http'
+import net from 'net'
 import nodeCrypto from 'node:crypto'
 import { inspect as utilInspect } from 'node:util'
 import msgpack from 'msgpack-lite'
@@ -25,7 +26,7 @@ import {
   AppMeshClient, AppMeshError, StaticAccessTokenProvider, RefreshTokenProvider,
   _resolveUserName, _resolveGroupName, _resolveDefaultCAFile, _resolveSslOptions
 } from '../src/appmesh.js'
-import { AppMeshClientTCP } from '../src/appmesh_tcp.js'
+import { AppMeshClientTCP, TCPTransport } from '../src/appmesh_tcp.js'
 import {
   RequestSigner, canonicalString, canonicalQuery, canonicalQueryFromEncoded, bodySha256Hex,
   canonicalSigningPath, isEmptyBodyExemptPath, EMPTY_BODY_SHA256
@@ -1497,6 +1498,102 @@ await assert('_resolveSslOptions and TCPTransport.connect fail closed on missing
     if (prevWork === undefined) delete process.env.APPMESH_WORK_DIR; else process.env.APPMESH_WORK_DIR = prevWork
     if (prevHome === undefined) delete process.env.APPMESH_HOME; else process.env.APPMESH_HOME = prevHome
   }
+})
+
+// ---- Plaintext framed transport (REST.SSL.SSLEnabled=false) ----
+
+await assert('TCP plaintext transport dials without TLS and TLS remains the default', async () => {
+  const frames = []
+  const plainServer = net.createServer(socket => {
+    let buf = Buffer.alloc(0)
+    socket.on('data', chunk => {
+      buf = Buffer.concat([buf, chunk])
+      if (buf.length < 8) return
+      const length = buf.readUInt32BE(4)
+      if (buf.length < 8 + length) return
+      frames.push(buf.subarray(0, 8 + length))
+      socket.write(buf.subarray(0, 8 + length))
+      buf = buf.subarray(8 + length)
+    })
+  })
+  await new Promise(resolve => plainServer.listen(0, '127.0.0.1', resolve))
+  const port = plainServer.address().port
+  try {
+    const transport = new TCPTransport(['127.0.0.1', port], null, true)
+    if (transport.plainTransport !== true) throw new Error('plainTransport flag must be set')
+    await transport.connect()
+    transport.sendMessage(Buffer.from('ping'))
+    const echoed = await transport.receiveMessage()
+    if (!echoed || echoed.toString() !== 'ping') {
+      throw new Error(`expected plaintext echo "ping", got ${echoed}`)
+    }
+    transport.close()
+    if (frames.length !== 1) throw new Error(`expected one framed plaintext message, got ${frames.length}`)
+
+    const tlsRejectServer = net.createServer(socket => {
+      socket.write('not tls\n', () => socket.destroy())
+    })
+    await new Promise(resolve => tlsRejectServer.listen(0, '127.0.0.1', resolve))
+    try {
+      const tlsTransport = new TCPTransport(['127.0.0.1', tlsRejectServer.address().port])
+      if (tlsTransport.plainTransport !== false) throw new Error('TLS must remain the default')
+      let tlsError = null
+      try {
+        await tlsTransport.connect()
+      } catch (err) {
+        tlsError = err
+      } finally {
+        tlsTransport.close()
+      }
+      if (!tlsError) throw new Error('default transport must refuse a plaintext server')
+    } finally {
+      await new Promise(resolve => tlsRejectServer.close(resolve))
+    }
+  } finally {
+    await new Promise(resolve => plainServer.close(resolve))
+  }
+})
+
+await assert('AppMeshClientTCP plainTransport selects plaintext transport and side-channel schemes', async () => {
+  const plain = new AppMeshClientTCP(null, ['plain.example', 6062], 7063, 7060,
+    { namespace: 'plain-ns', plainTransport: true })
+  if (plain.tcpTransport.plainTransport !== true) throw new Error('plaintext TCP transport not selected')
+  if (plain.namespace !== 'plain-ns') throw new Error(`namespace lost: ${plain.namespace}`)
+  const plainRest = plain._ensureRestChannel()
+  if (plainRest.baseURL !== 'http://plain.example:7063') {
+    throw new Error(`expected plaintext REST side channel, got ${plainRest.baseURL}`)
+  }
+  const plainAgent = plain._ensureAgentChannel()
+  if (plainAgent.baseURL !== 'http://plain.example:7060') {
+    throw new Error(`expected plaintext agent side channel, got ${plainAgent.baseURL}`)
+  }
+  await plainRest._ensureHttpsAgent()
+  if (plainRest._client.defaults.httpsAgent) {
+    throw new Error('plaintext side channel must not install an https agent')
+  }
+  if (plain._newFileTransport().plainTransport !== true) {
+    throw new Error('file side-channel transport must inherit plaintext')
+  }
+  plain.close()
+
+  const secure = new AppMeshClientTCP(null, ['secure.example', 6062], 7063, 7060, { namespace: 'secure-ns' })
+  if (secure.tcpTransport.plainTransport !== false) throw new Error('TLS must remain the default')
+  if (secure.namespace !== 'secure-ns') throw new Error(`namespace lost: ${secure.namespace}`)
+  if (secure._ensureRestChannel().baseURL !== 'https://secure.example:7063') {
+    throw new Error('TLS REST side channel must stay https')
+  }
+  if (secure._ensureAgentChannel().baseURL !== 'https://secure.example:7060') {
+    throw new Error('TLS agent side channel must stay https')
+  }
+  if (secure._newFileTransport().plainTransport !== false) {
+    throw new Error('TLS file side channel must stay TLS')
+  }
+  secure.close()
+
+  const shorthand = new AppMeshClientTCP(null, ['shorthand.example', 6062], null, null, 'shorthand-ns')
+  if (shorthand.namespace !== 'shorthand-ns') throw new Error('namespace string shorthand must survive')
+  if (shorthand.tcpTransport.plainTransport !== false) throw new Error('shorthand must keep TLS default')
+  shorthand.close()
 })
 
 server.close()

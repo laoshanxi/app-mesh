@@ -19,8 +19,9 @@ public class TCPTransport implements AutoCloseable {
     private final String host;
     private final int port;
     private final SSLSocketFactory socketFactory;
+    private final boolean plainTransport;
 
-    private SSLSocket socket;
+    private Socket socket;
     private DataInputStream inputStream;
     private DataOutputStream outputStream;
     // TLS sockets are full-duplex. Serialize readers and writers independently so
@@ -34,9 +35,22 @@ public class TCPTransport implements AutoCloseable {
     public static final int TCP_MAX_BLOCK_SIZE = 1024 * 1024 * 1024; // 1GB
 
     public TCPTransport(String host, int port, SSLSocketFactory socketFactory) {
+        this(host, port, socketFactory, false);
+    }
+
+    /**
+     * Create a TCP transport, optionally dialing plaintext instead of TLS.
+     *
+     * @param host server host
+     * @param port server port
+     * @param socketFactory TLS socket factory (ignored when {@code plainTransport} is true)
+     * @param plainTransport true to dial plaintext TCP (daemon {@code REST.SSL.SSLEnabled=false})
+     */
+    public TCPTransport(String host, int port, SSLSocketFactory socketFactory, boolean plainTransport) {
         this.host = host;
         this.port = port;
         this.socketFactory = socketFactory != null ? socketFactory : (SSLSocketFactory) SSLSocketFactory.getDefault();
+        this.plainTransport = plainTransport;
     }
 
     public synchronized void connect() throws IOException {
@@ -50,16 +64,21 @@ public class TCPTransport implements AutoCloseable {
             rawSocket = new Socket();
             rawSocket.connect(new InetSocketAddress(host, port), 30000); // 30 sec connection timeout
 
-            // Wrap the socket with SSL/TLS
-            this.socket = (SSLSocket) socketFactory.createSocket(
-                    rawSocket,
-                    host,
-                    port,
-                    true // autoClose: close underlying socket when SSLSocket is closed
-            );
+            if (plainTransport) {
+                this.socket = rawSocket;
+            } else {
+                // Wrap the socket with SSL/TLS
+                SSLSocket sslSocket = (SSLSocket) socketFactory.createSocket(
+                        rawSocket,
+                        host,
+                        port,
+                        true // autoClose: close underlying socket when SSLSocket is closed
+                );
+                this.socket = sslSocket;
 
-            // Start TLS handshake
-            this.socket.startHandshake();
+                // Start TLS handshake
+                sslSocket.startHandshake();
+            }
 
             // Disable Nagle's algorithm (matches Python: socket.TCP_NODELAY)
             this.socket.setTcpNoDelay(true);
@@ -203,6 +222,6 @@ public class TCPTransport implements AutoCloseable {
 
     @Override
     public String toString() {
-        return "tcps://" + host + ":" + port;
+        return (plainTransport ? "tcp://" : "tcps://") + host + ":" + port;
     }
 }

@@ -606,6 +606,9 @@ func StartHTTPSServer(ctx context.Context, restAgentAddr string, handler http.Ha
 		}
 		return servePlain(ctx, restAgentAddr, server)
 	}
+	if !config.ConfigData.REST.SSL.VerifyServer {
+		logger.Warnf("<App Mesh Agent> REST.SSL.VerifyServer is false: outgoing TLS connections accept any server certificate")
+	}
 	// Load server certificate and key
 	serverCA, err := appmesh.LoadCertificatePair(config.ConfigData.REST.SSL.SSLCertificateFile,
 		config.ConfigData.REST.SSL.SSLCertificateKeyFile)
@@ -1005,7 +1008,7 @@ func newStreamRelayClient() (*http.Client, error) {
 	verifyServer := config.ConfigData.REST.SSL.VerifyServer
 	clientCert, clientCertKey, caPath := resolveTLSMaterial(verifyServer)
 	tlsConfig.InsecureSkipVerify = !verifyServer
-	if caPath != "" {
+	if verifyServer && caPath != "" {
 		ca, err := appmesh.LoadCA(caPath)
 		if err != nil {
 			return nil, fmt.Errorf("load the stream relay CA %q: %w", caPath, err)

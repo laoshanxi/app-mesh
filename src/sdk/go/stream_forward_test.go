@@ -161,10 +161,10 @@ func TestFramedSseSideChannelDialsAgentPortWhenForwarded(t *testing.T) {
 	}
 	requesters := map[string]forwarder{}
 	tcp := &TCPRequester{TCPConnection: NewTCPConnection(), baseURL: *engineURL, restBase: *engineURL,
-		agentBase: *agentURL}
+		agentBase: *agentURL, sslCAFile: InsecureCAPath}
 	tcp.setToken("token")
 	requesters["tcp"] = tcp
-	wss := &WSSRequester{WSSConnection: NewWSSConnection(), baseURL: *engineURL, agentBase: *agentURL}
+	wss := &WSSRequester{WSSConnection: NewWSSConnection(), baseURL: *engineURL, agentBase: *agentURL, sslCAFile: InsecureCAPath}
 	wss.setToken("token")
 	requesters["wss"] = wss
 
@@ -214,7 +214,7 @@ func TestFramedSseSideChannelHeaderOverride(t *testing.T) {
 	srv := httptest.NewTLSServer(agent)
 	defer srv.Close()
 	u, _ := url.Parse(srv.URL)
-	req := &TCPRequester{TCPConnection: NewTCPConnection(), baseURL: *u, restBase: *u, agentBase: *u}
+	req := &TCPRequester{TCPConnection: NewTCPConnection(), baseURL: *u, restBase: *u, agentBase: *u, sslCAFile: InsecureCAPath}
 	req.setToken("token")
 	req.setForwardTo("appmesh_slave1")
 
@@ -238,7 +238,7 @@ func TestForwardedStreamWithoutAgentBaseFailsLoudly(t *testing.T) {
 	srv := httptest.NewTLSServer(engine)
 	defer srv.Close()
 	u, _ := url.Parse(srv.URL)
-	req := &TCPRequester{TCPConnection: NewTCPConnection(), baseURL: *u, restBase: *u}
+	req := &TCPRequester{TCPConnection: NewTCPConnection(), baseURL: *u, restBase: *u, sslCAFile: InsecureCAPath}
 	req.setToken("token")
 	req.setForwardTo("appmesh_slave1")
 
@@ -258,7 +258,7 @@ func TestForwardedSseSideChannelIsSigned(t *testing.T) {
 	srv := httptest.NewTLSServer(agent)
 	defer srv.Close()
 	u, _ := url.Parse(srv.URL)
-	req := &TCPRequester{TCPConnection: NewTCPConnection(), baseURL: *u, restBase: *u, agentBase: *u}
+	req := &TCPRequester{TCPConnection: NewTCPConnection(), baseURL: *u, restBase: *u, agentBase: *u, sslCAFile: InsecureCAPath}
 	req.setToken("token")
 	req.setForwardTo("appmesh_slave1")
 	signer, err := newRequestSigner("key-id", "key-secret")

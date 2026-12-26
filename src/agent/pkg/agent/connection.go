@@ -102,13 +102,13 @@ func getOrCreateConnection(tcpAddress net.Addr, verifyServer, allowError bool) (
 }
 
 // resolveTLSMaterial picks the client certificate and CA files for a daemon
-// dial. Disabled server verification drops the CA so the transport skips it.
+// dial. Disabled server verification uses the transport's explicit skip sentinel.
 func resolveTLSMaterial(verifyServer bool) (clientCert, clientCertKey, caPath string) {
 	clientCert = config.ConfigData.REST.SSL.SSLClientCertificateFile
 	clientCertKey = config.ConfigData.REST.SSL.SSLClientCertificateKeyFile
 	caPath = config.ConfigData.REST.SSL.SSLCAPath
 	if !verifyServer {
-		caPath = ""
+		caPath = appmesh.InsecureCAPath
 	}
 	return clientCert, clientCertKey, caPath
 }

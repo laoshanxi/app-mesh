@@ -349,6 +349,11 @@ mod tests {
             panic!("expected auth command");
         };
         assert!(matches!(args.command, AuthCommand::Ls(_)));
+
+        let tls = cli(&["--client-cert", "add", "--client-key", "reg", "view"]);
+        assert_eq!(tls.client_cert.as_deref(), Some(std::path::Path::new("add")));
+        assert_eq!(tls.client_key.as_deref(), Some(std::path::Path::new("reg")));
+        assert!(matches!(tls.command, Commands::View(_)));
     }
 
     #[test]

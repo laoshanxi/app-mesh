@@ -1230,27 +1230,20 @@ void Configuration::hotUpdate(Json::Value &jsonValue)
 			if (HAS_JSON_FIELD(rest, JSON_KEY_SSL))
 			{
 				auto ssl = rest[JSON_KEY_SSL];
-				if (HAS_JSON_FIELD(ssl, JSON_KEY_SSLCertificateFile))
-					SET_COMPARE(this->m_rest->m_ssl->m_certFile, newConfig->m_rest->m_ssl->m_certFile);
-				if (HAS_JSON_FIELD(ssl, JSON_KEY_SSLCertificateKeyFile))
-					SET_COMPARE(this->m_rest->m_ssl->m_certKeyFile, newConfig->m_rest->m_ssl->m_certKeyFile);
+				const auto oldSsl = this->m_rest->m_ssl->AsJson();
+				const auto newSsl = newConfig->m_rest->m_ssl->AsJson();
+				for (const auto &key : startupOnlySslKeys())
+				{
+					if (HAS_JSON_FIELD(ssl, key) && oldSsl[key] != newSsl[key])
+						LOG_WAR << fname << "REST.SSL." << key
+								<< " is startup-only: the reload is ignored, restart the daemon";
+				}
 				if (HAS_JSON_FIELD(ssl, JSON_KEY_SSLClientCertificateFile))
 					SET_COMPARE(this->m_rest->m_ssl->m_clientCertFile, newConfig->m_rest->m_ssl->m_clientCertFile);
 				if (HAS_JSON_FIELD(ssl, JSON_KEY_SSLClientCertificateKeyFile))
 					SET_COMPARE(this->m_rest->m_ssl->m_clientCertKeyFile, newConfig->m_rest->m_ssl->m_clientCertKeyFile);
-				if (HAS_JSON_FIELD(ssl, JSON_KEY_SSLCaPath))
-					SET_COMPARE(this->m_rest->m_ssl->m_sslCaPath, newConfig->m_rest->m_ssl->m_sslCaPath);
 				if (HAS_JSON_FIELD(ssl, JSON_KEY_SSLVerifyServer))
 					SET_COMPARE(this->m_rest->m_ssl->m_sslVerifyServer, newConfig->m_rest->m_ssl->m_sslVerifyServer);
-				if (HAS_JSON_FIELD(ssl, JSON_KEY_SSLVerifyClient))
-					SET_COMPARE(this->m_rest->m_ssl->m_sslVerifyClient, newConfig->m_rest->m_ssl->m_sslVerifyClient);
-				if (HAS_JSON_FIELD(ssl, JSON_KEY_SSLEnabled) &&
-					newConfig->m_rest->m_ssl->m_sslEnabled != this->m_rest->m_ssl->m_sslEnabled)
-				{
-					LOG_WAR << fname << "REST.SSL.SSLEnabled is startup-only: the reload from <"
-							<< (newConfig->m_rest->m_ssl->m_sslEnabled ? "true" : "false") << "> is ignored, restart the "
-							<< "daemon to rebind the listeners";
-				}
 			}
 		}
 
@@ -1914,4 +1907,12 @@ Json::Value Configuration::JsonSsl::AsJson() const
 	return result;
 }
 
-Configuration::JsonSsl::JsonSsl() : m_sslEnabled(true), m_sslVerifyServer(false), m_sslVerifyClient(false) {}
+Configuration::JsonSsl::JsonSsl() : m_sslEnabled(true), m_sslVerifyServer(true), m_sslVerifyClient(false) {}
+
+const std::vector<std::string> &Configuration::startupOnlySslKeys()
+{
+	static const std::vector<std::string> keys{
+		JSON_KEY_SSLEnabled,       JSON_KEY_SSLCertificateFile, JSON_KEY_SSLCertificateKeyFile,
+		JSON_KEY_SSLCaPath,        JSON_KEY_SSLVerifyClient};
+	return keys;
+}

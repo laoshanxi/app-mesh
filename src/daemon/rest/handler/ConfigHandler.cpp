@@ -116,12 +116,22 @@ void ConfigHandler::apiBasicConfigSet(const std::shared_ptr<HttpRequest> &messag
 			throw std::invalid_argument("unknown configuration field(s): " + unknown);
 		// A hot update never rebinds a listener; an unchanged value is the
 		// idempotent no-op of posting the GET document back.
-		if (json.get(JSON_KEY_REST, Json::Value()).get(JSON_KEY_SSL, Json::Value()).isMember(JSON_KEY_SSLEnabled))
+		const Json::Value ssl = json.get(JSON_KEY_REST, Json::Value()).get(JSON_KEY_SSL, Json::Value());
+		if (ssl.isObject())
 		{
-			const auto &requested = json[JSON_KEY_REST][JSON_KEY_SSL][JSON_KEY_SSLEnabled];
-			if (!(requested.isBool() && requested.asBool() == m_context.configuration()->getSslEnabled()))
-				throw std::invalid_argument(
-					"REST.SSL.SSLEnabled is startup-only: set it in config.yaml and restart the daemon");
+			for (const auto &key : Configuration::startupOnlySslKeys())
+			{
+				if (!ssl.isMember(key))
+					continue;
+				const auto &requested = ssl[key];
+				const auto &existing = current[JSON_KEY_REST][JSON_KEY_SSL][key];
+				const bool same = key == JSON_KEY_SSLEnabled
+									  ? (requested.isBool() && requested.asBool() == m_context.configuration()->getSslEnabled())
+									  : requested == existing;
+				if (!same)
+					throw std::invalid_argument("REST.SSL." + key +
+												" is startup-only: set it in config.yaml and restart the daemon");
+			}
 		}
 	}
 	m_context.configuration()->hotUpdateAndSave(json);

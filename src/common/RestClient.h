@@ -21,14 +21,8 @@ struct HttpResponse
 struct ClientSSLConfig
 {
 	ClientSSLConfig();
-	// Convert relative paths to absolute paths if necessary
-	static std::string resolveAbsolutePath(const std::string &workingHome, std::string filePath);
-	bool m_verify_client;             // present a client certificate (mTLS)
-	bool m_verify_server;             // verify the server certificate and host name
-	std::string m_certificate;        // certificate file (PEM format)
-	std::string m_private_key;        // private key file (PEM format)
-	std::string m_private_key_passwd; // private key password
-	std::string m_ca_location;        // trusted CA file or directory
+	bool m_verify_server;      // verify the server certificate and host name
+	std::string m_ca_location; // trusted CA file or directory
 };
 
 /**

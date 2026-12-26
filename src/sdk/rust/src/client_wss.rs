@@ -320,8 +320,9 @@ pub struct AppMeshClientWSS {
 
 impl AppMeshClientWSS {
     /// Create a WSS transport client. Defaults to `127.0.0.1:6063`.
-    /// An empty `ssl_verify` path is the legacy verification-disable form; prefer
-    /// [`crate::ClientBuilderWSS`]'s explicit `danger_accept_invalid_certs(true)`.
+    /// An empty or whitespace-only `ssl_verify` path counts as unset (auto
+    /// discovery); use [`crate::ClientBuilderWSS`]'s explicit
+    /// `danger_accept_invalid_certs(true)` to disable verification.
     pub fn new(
         address: Option<(String, u16)>,
         ssl_verify: Option<String>,

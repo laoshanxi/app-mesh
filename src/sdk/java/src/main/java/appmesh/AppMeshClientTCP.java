@@ -19,7 +19,10 @@ import java.util.logging.Logger;
 import java.util.Objects;
 
 
-/** App Mesh client over TCP (TLS). Control requests go over TCP; file transfers use a TCP side channel. */
+/**
+ * App Mesh client over TCP (TLS by default, plaintext when opted in). Control requests go over
+ * TCP; file transfers use a TCP side channel.
+ */
 public class AppMeshClientTCP extends AppMeshClient {
     private static final Logger LOGGER = Logger.getLogger(AppMeshClientTCP.class.getName());
     private static final int TCP_BLOCK_SIZE = 16 * 1024 - 128; // TLS-optimized chunk size
@@ -44,7 +47,7 @@ public class AppMeshClientTCP extends AppMeshClient {
      *
      * <p>Control requests use the normal SDK surface, while file transfers switch to the TCP
      * file-socket side channel for larger payloads. The SSL settings configure both the base
-     * client (HTTPS paths) and the TCP transport, so one configuration is authoritative.
+     * client (REST paths) and the TCP transport, so one configuration is authoritative.
      */
     public AppMeshClientTCP(String host, int port, boolean disableSSLVerification, String caCertPath,
             String clientCertPath, String clientKeyPath) {
@@ -80,7 +83,7 @@ public class AppMeshClientTCP extends AppMeshClient {
         this.port = port;
         this.restPort = restPort;
         this.agentPort = agentPort;
-        this.tcpTransport = new TCPTransport(host, port, getSSLSocketFactory());
+        this.tcpTransport = new TCPTransport(host, port, getSSLSocketFactory(), isPlainTransport());
     }
 
     /** Builder for {@link AppMeshClientTCP} to allow fluent configuration. */
@@ -90,6 +93,7 @@ public class AppMeshClientTCP extends AppMeshClient {
         private int port = 6062;
         private int restPort = DEFAULT_REST_PORT;
         private int agentPort = DEFAULT_AGENT_PORT;
+        private boolean plainTransport = false;
 
         public Builder() {
         }
@@ -119,6 +123,16 @@ public class AppMeshClientTCP extends AppMeshClient {
          */
         public Builder agentPort(int agentPort) {
             this.agentPort = agentPort;
+            return this;
+        }
+
+        /**
+         * Dial plaintext TCP and use {@code http://} side channels instead of TLS
+         * (daemon {@code REST.SSL.SSLEnabled=false} with TLS terminated upstream).
+         * Defaults to false (TLS).
+         */
+        public Builder plainTransport(boolean plainTransport) {
+            this.plainTransport = plainTransport;
             return this;
         }
 
@@ -168,13 +182,13 @@ public class AppMeshClientTCP extends AppMeshClient {
             return this;
         }
 
-        /** Connection timeout in milliseconds for HTTPS side-channel requests. */
+        /** Connection timeout in milliseconds for side-channel requests. */
         public Builder connectTimeoutMs(int ms) {
             base.connectTimeoutMs(ms);
             return this;
         }
 
-        /** Read timeout in milliseconds for HTTPS side-channel requests. */
+        /** Read timeout in milliseconds for side-channel requests. */
         public Builder readTimeoutMs(int ms) {
             base.readTimeoutMs(ms);
             return this;
@@ -182,19 +196,20 @@ public class AppMeshClientTCP extends AppMeshClient {
 
         public AppMeshClientTCP build() {
             Objects.requireNonNull(host, "host");
-            base.baseURL("https://" + host + ":" + port);
+            base.plainTransport(plainTransport);
+            base.baseURL((plainTransport ? "http" : "https") + "://" + host + ":" + port);
             return new AppMeshClientTCP(base, host, port, restPort, agentPort);
         }
     }
 
     /**
      * SSE side channel base URL: the framed TCP transport cannot carry a chunked event
-     * stream, so the streaming APIs dial the daemon's plain HTTPS REST listener directly
+     * stream, so the streaming APIs dial the daemon's plain REST listener directly
      * (default 6063, override with {@code Builder.restPort}; the file-transfer side-channel shape).
      */
     @Override
     protected String directRequestBaseURL() {
-        return "https://" + host + ":" + restPort;
+        return (isPlainTransport() ? "http" : "https") + "://" + host + ":" + restPort;
     }
 
     /** A forwarded side channel dials the agent REST listener ({@code Builder.agentPort});
@@ -203,7 +218,7 @@ public class AppMeshClientTCP extends AppMeshClient {
     protected String sseRequestBaseURL() {
         String target = getForwardTo();
         if (target != null && !target.isEmpty()) {
-            return "https://" + host + ":" + agentPort;
+            return (isPlainTransport() ? "http" : "https") + "://" + host + ":" + agentPort;
         }
         return directRequestBaseURL();
     }
@@ -409,7 +424,8 @@ public class AppMeshClientTCP extends AppMeshClient {
         headers.put(X_FILE_PATH_HEADER, encodeURIComponent(filePath));
         headers.put(X_RECV_FILE_SOCKET_HEADER, "true");
 
-        TCPTransport ephemeral = hasActiveDemuxer() ? new TCPTransport(host, port, getSSLSocketFactory()) : null;
+        TCPTransport ephemeral = hasActiveDemuxer()
+                ? new TCPTransport(host, port, getSSLSocketFactory(), isPlainTransport()) : null;
         try {
             TCPTransport dataTransport = ephemeral != null ? ephemeral : tcpTransport;
             HttpURLConnection conn = ephemeral != null
@@ -496,7 +512,8 @@ public class AppMeshClientTCP extends AppMeshClient {
             headers.putAll(Utils.getFileAttributes(file));
         }
 
-        TCPTransport ephemeral = hasActiveDemuxer() ? new TCPTransport(host, port, getSSLSocketFactory()) : null;
+        TCPTransport ephemeral = hasActiveDemuxer()
+                ? new TCPTransport(host, port, getSSLSocketFactory(), isPlainTransport()) : null;
         try {
             TCPTransport dataTransport = ephemeral != null ? ephemeral : tcpTransport;
             HttpURLConnection conn = ephemeral != null

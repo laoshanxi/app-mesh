@@ -45,6 +45,13 @@ cp "${REPO_ROOT}/src/apps/identity/dex.yaml" "${APPMESH_HOME}/config/dex.yaml"
 
 password_hash=$(printf "\$2y\$10\$%053s" '' | tr ' ' 'A')
 
+# Out-of-box Dex must bind loopback only; the agent/UI proxy is the public entry.
+grep -Eq '^  listen: 127\.0\.0\.1:6065$' "${REPO_ROOT}/src/daemon/security/auth-stack.yaml" ||
+    fail "packaged auth-stack.yaml must bind the Dex web listener on loopback"
+grep -Eq '^  telemetry_listen: 127\.0\.0\.1:6066$' "${REPO_ROOT}/src/daemon/security/auth-stack.yaml" ||
+    fail "packaged auth-stack.yaml must bind Dex telemetry on loopback"
+ok "packaged auth-stack defaults bind Dex on loopback"
+
 write_credentials() {
     local file=$1 email=$2 username=$3 user_id=$4
     {
@@ -74,6 +81,14 @@ DEX_RUNTIME="${APPMESH_WORK_DIR}/auth/dex/dex.yaml"
 unset APPMESH_AUTH_ADMIN_UI
 admin_ui_disabled || fail "the administration UI must be disabled when APPMESH_AUTH_ADMIN_UI is unset"
 ok "unset APPMESH_AUTH_ADMIN_UI disables the administration UI"
+
+(
+    unset APPMESH_AUTH_LISTEN APPMESH_AUTH_TELEMETRY_LISTEN
+    render_dex_config || exit 1
+    grep -Fq "http: '127.0.0.1:6065'" "${DEX_RUNTIME}" || exit 1
+    grep -Fq "http: '127.0.0.1:6066'" "${DEX_RUNTIME}" || exit 1
+) || fail "default Dex configuration must bind loopback when APPMESH_AUTH_LISTEN is unset"
+ok "default Dex configuration binds loopback without APPMESH_AUTH_LISTEN"
 
 APPMESH_AUTH_ADMIN_UI=off admin_ui_disabled || fail "APPMESH_AUTH_ADMIN_UI=off must disable the administration UI"
 ok "APPMESH_AUTH_ADMIN_UI=off disables the administration UI"

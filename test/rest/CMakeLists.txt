@@ -4,7 +4,7 @@
 ##########################################################################
 project(test_rest)
 
-add_executable(${PROJECT_NAME} main.cpp rest_router.cpp rest_params.cpp handler_utils.cpp)
+add_executable(${PROJECT_NAME} main.cpp rest_router.cpp rest_params.cpp handler_utils.cpp config_handler.cpp)
 
 # HttpRequest/Application reach Configuration, which only the daemon executable
 # compiles; pull the same daemon sources in directly (pattern of test_process).
