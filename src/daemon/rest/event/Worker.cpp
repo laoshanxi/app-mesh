@@ -505,9 +505,7 @@ bool Worker::forward(std::string forwardTo, const std::shared_ptr<HttpRequest> &
 		return reject();
 	if (!uri.scheme.empty())
 	{
-		std::string scheme = uri.scheme;
-		std::transform(scheme.begin(), scheme.end(), scheme.begin(),
-					   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+		const auto scheme = Utility::strTolower(uri.scheme);
 		const char *expectedScheme = m_configuration->getSslEnabled() ? "https" : "http";
 		if (scheme != expectedScheme)
 			return reject();

@@ -7,7 +7,6 @@
 // bundle or client certificate to a request, while trantor::TLSPolicy covers
 // the full ClientSSLConfig surface (CA path, mTLS cert/key, peer validation).
 #include <atomic>
-#include <cctype>
 #include <charconv>
 #include <chrono>
 #include <cstdlib>
@@ -165,10 +164,7 @@ namespace
 			state.headersParsed = true;
 
 			const auto transferEncoding = state.response->header.get("transfer-encoding");
-			std::string teLower;
-			teLower.reserve(transferEncoding.size());
-			for (char c : transferEncoding)
-				teLower.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(c))));
+			const auto teLower = Utility::strTolower(transferEncoding);
 			if (teLower.find("chunked") != std::string::npos)
 			{
 				state.chunked = true;
@@ -217,14 +213,8 @@ namespace
 		for (const auto &[key, value] : header)
 		{
 			os << key << ": " << value << "\r\n";
-			if (key.size() == std::strlen("Content-Type"))
-			{
-				std::string lower;
-				lower.reserve(key.size());
-				for (char c : key)
-					lower.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(c))));
-				hasContentType = hasContentType || lower == "content-type";
-			}
+			if (key.size() == std::strlen("Content-Type") && Utility::strTolower(key) == "content-type")
+				hasContentType = true;
 		}
 		if (sendBody)
 		{

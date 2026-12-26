@@ -3,8 +3,6 @@
 #include <stdexcept>
 #include <utility>
 
-#include <openssl/evp.h>
-
 #include "../../common/Utility.h"
 
 Principal::Principal(std::string issuer, std::string subject, Kind kind)
@@ -46,12 +44,14 @@ std::string Principal::stableId(const std::string &issuer, const std::string &su
 		throw std::invalid_argument("OIDC principal requires non-empty issuer and subject");
 
 	const std::string identity = issuer + '\0' + subject;
-	unsigned char digest[EVP_MAX_MD_SIZE];
-	unsigned int digestLength = 0;
-	if (EVP_Digest(identity.data(), identity.size(), digest, &digestLength, EVP_sha256(), nullptr) != 1)
+	try
+	{
+		return "oidc:" + Utility::sha256Hex(identity);
+	}
+	catch (const std::runtime_error &)
+	{
 		throw std::runtime_error("Failed to derive OIDC principal identifier");
-
-	return "oidc:" + Utility::toHex(digest, digestLength);
+	}
 }
 
 const char *Principal::kindName(Kind kind)

@@ -4,11 +4,7 @@
 #include <algorithm>
 #include <charconv>
 #include <chrono>
-#include <iomanip>
-#include <sstream>
 #include <vector>
-
-#include <openssl/evp.h>
 
 #include "../../../common/RestClient.h"
 #include "../../../common/Utility.h"
@@ -49,17 +45,14 @@ namespace
 	{
 		if (bearer.empty())
 			return {};
-
-		unsigned char digest[EVP_MAX_MD_SIZE];
-		unsigned int length = 0;
-		if (EVP_Digest(bearer.data(), bearer.size(), digest, &length, EVP_sha256(), nullptr) != 1)
+		try
+		{
+			return Utility::sha256Hex(bearer);
+		}
+		catch (const std::exception &)
+		{
 			throw std::runtime_error("cannot fingerprint the forwarding bearer");
-
-		std::ostringstream encoded;
-		encoded << std::hex << std::setfill('0');
-		for (unsigned int i = 0; i < length; ++i)
-			encoded << std::setw(2) << static_cast<unsigned int>(digest[i]);
-		return encoded.str();
+		}
 	}
 
 	/// A target without a port uses this node's TCP API port; an explicit port is

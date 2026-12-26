@@ -331,8 +331,7 @@ std::shared_ptr<JsonDocker> JsonDocker::FromJson(const Json::Value &jsonValue)
 	// Only an explicit false disables; a typo cannot strand container applications.
 	if (HAS_JSON_FIELD(jsonValue, JSON_KEY_Docker_Enable) && jsonValue[JSON_KEY_Docker_Enable].isBool())
 		docker->m_enable = jsonValue[JSON_KEY_Docker_Enable].asBool();
-	auto mode = GET_JSON_STR_VALUE(jsonValue, JSON_KEY_Docker_HostSecurityPolicy);
-	std::transform(mode.begin(), mode.end(), mode.begin(), [](unsigned char c) { return std::tolower(c); });
+	auto mode = Utility::strTolower(GET_JSON_STR_VALUE(jsonValue, JSON_KEY_Docker_HostSecurityPolicy));
 	if (mode == "off" || mode == "audit" || mode == "enforce")
 		docker->m_hostSecurityPolicy = mode;
 	else if (!mode.empty())
@@ -373,8 +372,7 @@ std::shared_ptr<JsonSandbox> JsonSandbox::FromJson(const Json::Value &jsonValue,
 	}
 	if (previous)
 		sandbox->m_mode = previous->m_mode;
-	auto mode = GET_JSON_STR_VALUE(jsonValue, JSON_KEY_Sandbox_Mode);
-	std::transform(mode.begin(), mode.end(), mode.begin(), [](unsigned char c) { return std::tolower(c); });
+	auto mode = Utility::strTolower(GET_JSON_STR_VALUE(jsonValue, JSON_KEY_Sandbox_Mode));
 	if (mode == "off" || mode == "write" || mode == "strict")
 		sandbox->m_mode = mode;
 	else if (!mode.empty())
@@ -1738,8 +1736,7 @@ std::shared_ptr<Configuration::JsonRest> Configuration::JsonRest::FromJson(const
 	// invalid value keeps the previous setting (off at boot) with a warning,
 	// the same keep-previous rule the neighboring keys use.
 	const auto normalizeMode = [&jsonValue](const char *key, std::string &field) {
-		auto mode = GET_JSON_STR_VALUE(jsonValue, key);
-		std::transform(mode.begin(), mode.end(), mode.begin(), [](unsigned char c) { return std::tolower(c); });
+		auto mode = Utility::strTolower(GET_JSON_STR_VALUE(jsonValue, key));
 		if (mode == "off" || mode == "audit" || mode == "enforce")
 			field = mode;
 		else if (!mode.empty())
@@ -1860,12 +1857,8 @@ Json::Value Configuration::JsonRest::AsJson() const
 	result[JSON_KEY_WebSocketPort] = (m_webSocketPort);
 	result[JSON_KEY_CorsDisabled] = (m_corsDisabled);
 	result[JSON_KEY_MetricsRequireAuth] = (m_metricsRequireAuth);
-	result[JSON_KEY_CorsAllowOrigins] = Json::Value(Json::arrayValue);
-	for (const auto &origin : m_corsAllowOrigins)
-		result[JSON_KEY_CorsAllowOrigins].append(origin);
-	result[JSON_KEY_CsrfAllowedOrigins] = Json::Value(Json::arrayValue);
-	for (const auto &origin : m_csrfAllowedOrigins)
-		result[JSON_KEY_CsrfAllowedOrigins].append(origin);
+	result[JSON_KEY_CorsAllowOrigins] = JSON::toJsonArray(m_corsAllowOrigins);
+	result[JSON_KEY_CsrfAllowedOrigins] = JSON::toJsonArray(m_csrfAllowedOrigins);
 	result[JSON_KEY_FileAllowedBaseDir] = std::string(m_fileAllowedBaseDir);
 	result[JSON_KEY_RequestReplayProtection] = std::string(m_requestReplayProtection);
 	result[JSON_KEY_RequestSignature] = std::string(m_requestSignature);

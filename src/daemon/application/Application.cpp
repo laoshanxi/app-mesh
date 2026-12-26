@@ -79,23 +79,39 @@ namespace
 #endif
 
 	// "[hostIp:]hostPort:containerPort[/proto]" — the docker run -p spelling.
-	void validateDockerPortSpec(const std::string &spec)
+	struct DockerPortSpec
+	{
+		std::string hostIp;
+		std::string hostPort;
+		std::string containerPort; // port[/protocol]
+	};
+
+	DockerPortSpec parseDockerPortSpec(const std::string &spec)
 	{
 		const auto parts = Utility::splitString(spec, ":");
 		if (parts.size() < 2 || parts.size() > 3)
 			throw std::invalid_argument("docker_ports entry <" + spec +
 										"> must be [hostIp:]hostPort:containerPort[/protocol]");
-		const auto container = parts[parts.size() - 1];
-		const auto hostPort = parts[parts.size() - 2];
-		auto containerPort = container;
-		if (const auto slash = container.find('/'); slash != std::string::npos)
+		DockerPortSpec parsed;
+		if (parts.size() == 3)
+			parsed.hostIp = parts[0];
+		parsed.hostPort = parts[parts.size() - 2];
+		parsed.containerPort = parts[parts.size() - 1];
+		return parsed;
+	}
+
+	void validateDockerPortSpec(const std::string &spec)
+	{
+		const auto parsed = parseDockerPortSpec(spec);
+		auto containerPort = parsed.containerPort;
+		if (const auto slash = containerPort.find('/'); slash != std::string::npos)
 		{
-			containerPort = container.substr(0, slash);
-			const auto proto = container.substr(slash + 1);
+			const auto proto = containerPort.substr(slash + 1);
+			containerPort.resize(slash);
 			if (proto != "tcp" && proto != "udp" && proto != "sctp")
 				throw std::invalid_argument("docker_ports entry <" + spec + "> has an unknown protocol <" + proto + ">");
 		}
-		if (!isAllDigits(hostPort) || !isAllDigits(containerPort))
+		if (!isAllDigits(parsed.hostPort) || !isAllDigits(containerPort))
 			throw std::invalid_argument("docker_ports entry <" + spec + "> must carry numeric ports");
 	}
 } // namespace
@@ -549,14 +565,10 @@ void Application::FromJson(const std::shared_ptr<Application> &app, const Json::
 	if (HAS_JSON_FIELD(jsonObj, JSON_KEY_APP_docker_volumes))
 	{
 		const auto &volumes = jsonObj[JSON_KEY_APP_docker_volumes];
+		// Keep the bind-specific message for a non-array value.
 		if (!volumes.isArray())
 			throw std::invalid_argument(std::string(JSON_KEY_APP_docker_volumes) + " must be an array of bind strings");
-		for (const auto &bind : volumes)
-		{
-			if (!bind.isString() || bind.asString().empty())
-				throw std::invalid_argument(std::string(JSON_KEY_APP_docker_volumes) + " entries must be non-empty strings");
-			app->m_dockerVolumes.push_back(bind.asString());
-		}
+		app->m_dockerVolumes = JSON::readStringArray<std::vector<std::string>>(volumes, JSON_KEY_APP_docker_volumes);
 	}
 	app->m_dockerNetwork = Utility::stdStringTrim(GET_JSON_STR_VALUE(jsonObj, JSON_KEY_APP_docker_network));
 	// Docker network name rules: an alphanumeric lead-in, then alnum/underscore/dot/dash.
@@ -1045,12 +1057,7 @@ Json::Value Application::AsJson(bool returnRuntimeInfo, void *ptree)
 		}
 		const auto waitingFor = this->waitingFor();
 		if (!waitingFor.empty())
-		{
-			Json::Value waiting(Json::arrayValue);
-			for (const auto &dependency : waitingFor)
-				waiting.append(dependency);
-			result[JSON_KEY_APP_waiting_for] = waiting;
-		}
+			result[JSON_KEY_APP_waiting_for] = JSON::toJsonArray(waitingFor);
 		result[JSON_KEY_APP_starts] = static_cast<Json::Int64>(starts);
 		auto nextLaunch = run.nextLaunch;
 		if (nextLaunch)
@@ -2549,10 +2556,10 @@ void Application::compileDockerContainerFields(Json::Value &createBody) const
 	{
 		if (!hostConfig["Binds"].isArray())
 			hostConfig["Binds"] = Json::Value(Json::arrayValue);
-		bool already = false;
-		for (const auto &bind : hostConfig["Binds"])
-			if (bind.isString() && bind.asString().rfind(shellBind, 0) == 0)
-				already = true;
+		const auto &binds = hostConfig["Binds"];
+		const bool already = std::any_of(binds.begin(), binds.end(), [&shellBind](const Json::Value &bind) {
+			return bind.isString() && Utility::startWith(bind.asString(), shellBind);
+		});
 		if (!already)
 			hostConfig["Binds"].append(shellBind);
 	}
@@ -2562,18 +2569,14 @@ void Application::compileDockerContainerFields(Json::Value &createBody) const
 		auto bindings = Json::Value(Json::objectValue);
 		for (const auto &spec : m_dockerPorts)
 		{
-			const auto parts = Utility::splitString(spec, ":");
-			const auto &container = parts[parts.size() - 1]; // port[/protocol]
-			const auto &hostPort = parts[parts.size() - 2];
-			const auto &hostIp = parts.size() == 3 ? parts[0] : "";
-
+			const auto parsed = parseDockerPortSpec(spec);
 			auto binding = Json::Value(Json::objectValue);
-			binding["HostPort"] = hostPort;
-			if (!hostIp.empty())
-				binding["HostIp"] = hostIp;
-			if (!bindings[container].isArray())
-				bindings[container] = Json::Value(Json::arrayValue);
-			bindings[container].append(std::move(binding));
+			binding["HostPort"] = parsed.hostPort;
+			if (!parsed.hostIp.empty())
+				binding["HostIp"] = parsed.hostIp;
+			if (!bindings[parsed.containerPort].isArray())
+				bindings[parsed.containerPort] = Json::Value(Json::arrayValue);
+			bindings[parsed.containerPort].append(std::move(binding));
 		}
 		hostConfig["PortBindings"] = std::move(bindings);
 	}

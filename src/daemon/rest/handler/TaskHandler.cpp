@@ -27,6 +27,19 @@ namespace
 		return config->getAppInNamespace(appName, namespaceName);
 	}
 
+	// Managed worker RPC gate for the task endpoints; returns the trimmed process proof.
+	std::string requireManagedProcessKey(const std::shared_ptr<HttpRequest> &message)
+	{
+		if (!message->isManagedPrivateTransport() || !message->transportPrincipalId().empty())
+			throw AuthorizationException("worker task RPC is available only to a managed local process");
+		if (message->m_query.count("process_key") != 0)
+			throw std::invalid_argument("process_key query authentication is not supported");
+		const auto processKey = Utility::stdStringTrim(message->m_headers.get(HTTP_HEADER_KEY_X_APPMESH_PROCESS_KEY));
+		if (processKey.empty())
+			throw AuthorizationException("managed process proof is required");
+		return processKey;
+	}
+
 	// Whether the caller holds a workflow role: the packaged runner role or the
 	// workflow-admin permission. Store lookups throw for an unprovisioned
 	// principal; such a caller simply falls back to the owner/EDIT gate.
@@ -109,13 +122,7 @@ void TaskHandler::apiDeleteTask(const std::shared_ptr<HttpRequest> &message, con
 
 void TaskHandler::apiFetchTask(const std::shared_ptr<HttpRequest> &message, const RestPathParams &params)
 {
-	if (!message->isManagedPrivateTransport() || !message->transportPrincipalId().empty())
-		throw AuthorizationException("worker task RPC is available only to a managed local process");
-	if (message->m_query.count("process_key") != 0)
-		throw std::invalid_argument("process_key query authentication is not supported");
-	const std::string processKey = Utility::stdStringTrim(message->m_headers.get(HTTP_HEADER_KEY_X_APPMESH_PROCESS_KEY));
-	if (processKey.empty())
-		throw AuthorizationException("managed process proof is required");
+	const auto processKey = requireManagedProcessKey(message);
 	const auto &appName = params.at("app");
 	auto app = m_context.configuration()->getApp(appName);
 
@@ -134,13 +141,7 @@ void TaskHandler::apiFetchTask(const std::shared_ptr<HttpRequest> &message, cons
 
 void TaskHandler::apiReplyTask(const std::shared_ptr<HttpRequest> &message, const RestPathParams &params)
 {
-	if (!message->isManagedPrivateTransport() || !message->transportPrincipalId().empty())
-		throw AuthorizationException("worker task RPC is available only to a managed local process");
-	if (message->m_query.count("process_key") != 0)
-		throw std::invalid_argument("process_key query authentication is not supported");
-	const std::string processKey = Utility::stdStringTrim(message->m_headers.get(HTTP_HEADER_KEY_X_APPMESH_PROCESS_KEY));
-	if (processKey.empty())
-		throw AuthorizationException("managed process proof is required");
+	const auto processKey = requireManagedProcessKey(message);
 	const auto &appName = params.at("app");
 
 	auto app = m_context.configuration()->getApp(appName);
@@ -202,13 +203,7 @@ void TaskHandler::apiSendTaskStream(const std::shared_ptr<HttpRequest> &message,
 
 void TaskHandler::apiSendTaskPartial(const std::shared_ptr<HttpRequest> &message, const RestPathParams &params)
 {
-	if (!message->isManagedPrivateTransport() || !message->transportPrincipalId().empty())
-		throw AuthorizationException("worker task RPC is available only to a managed local process");
-	if (message->m_query.count("process_key") != 0)
-		throw std::invalid_argument("process_key query authentication is not supported");
-	const std::string processKey = Utility::stdStringTrim(message->m_headers.get(HTTP_HEADER_KEY_X_APPMESH_PROCESS_KEY));
-	if (processKey.empty())
-		throw AuthorizationException("managed process proof is required");
+	const auto processKey = requireManagedProcessKey(message);
 	const auto &appName = params.at("app");
 
 	auto app = m_context.configuration()->getApp(appName);

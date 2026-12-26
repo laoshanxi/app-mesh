@@ -2,9 +2,7 @@
 #include "DockerApiProcess.h"
 #include "ShellScriptLaunch.h"
 
-#include <algorithm>
 #include <atomic>
-#include <cctype>
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
@@ -67,16 +65,10 @@ namespace
 			   std::to_string(Configuration::instance()->getRestListenPort());
 	}
 
-	std::string upperCase(std::string text)
+	void appendToFile(const std::string &path, const std::string &content)
 	{
-		std::transform(text.begin(), text.end(), text.begin(), [](unsigned char c) { return static_cast<char>(std::toupper(c)); });
-		return text;
-	}
-
-	std::string lowerCase(std::string text)
-	{
-		std::transform(text.begin(), text.end(), text.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-		return text;
+		std::ofstream out(path, std::ios::app);
+		out << content;
 	}
 } // namespace
 
@@ -91,14 +83,14 @@ std::vector<std::string> dockerHostSecurityFindings(const Json::Value &createBod
 		return findings;
 	if (hostConfig["Privileged"].isBool() && hostConfig["Privileged"].asBool())
 		findings.push_back("privileged container");
-	const auto pidMode = upperCase(GET_JSON_STR_VALUE(hostConfig, "PidMode"));
+	const auto pidMode = Utility::strToupper(GET_JSON_STR_VALUE(hostConfig, "PidMode"));
 	if (pidMode == "HOST")
 		findings.push_back("host PID namespace (pid=host)");
-	const auto ipcMode = upperCase(GET_JSON_STR_VALUE(hostConfig, "IpcMode"));
+	const auto ipcMode = Utility::strToupper(GET_JSON_STR_VALUE(hostConfig, "IpcMode"));
 	if (ipcMode == "HOST" || ipcMode == "SHAREABLE")
-		findings.push_back("shared host IPC namespace (ipc=" + lowerCase(ipcMode) + ")");
+		findings.push_back("shared host IPC namespace (ipc=" + Utility::strTolower(ipcMode) + ")");
 	// docker network semantics: host/none/container:<id> bypass the bridge.
-	const auto networkMode = lowerCase(GET_JSON_STR_VALUE(hostConfig, "NetworkMode"));
+	const auto networkMode = Utility::strTolower(GET_JSON_STR_VALUE(hostConfig, "NetworkMode"));
 	if (networkMode == "host")
 		findings.push_back("host network namespace (network=host)");
 	// Binds and Mounts are two spellings of the same host-path exposure; normalize so '//' and '/./' cannot disguise '/'.
@@ -136,7 +128,7 @@ std::vector<std::string> dockerHostSecurityFindings(const Json::Value &createBod
 		for (const auto &mount : hostConfig["Mounts"])
 		{
 			// Read-only mounts still expose host content; every bind type counts.
-			if (!mount.isObject() || lowerCase(GET_JSON_STR_VALUE(mount, "Type")) != "bind")
+			if (!mount.isObject() || Utility::strTolower(GET_JSON_STR_VALUE(mount, "Type")) != "bind")
 				continue;
 			const auto source = GET_JSON_STR_VALUE(mount, "Source");
 			if (riskyBindSource(source))
@@ -155,7 +147,7 @@ std::vector<std::string> dockerHostSecurityFindings(const Json::Value &createBod
 			// apparmor/seccomp/systempaths "unconfined" and label disabling are the profile-escape spellings.
 			if (opt.isString())
 			{
-				const auto text = lowerCase(opt.asString());
+				const auto text = Utility::strTolower(opt.asString());
 				if (text.find("unconfined") != std::string::npos || text.find("label=disable") == 0 ||
 					text.find("label:disable") != std::string::npos)
 					findings.push_back("security opt <" + opt.asString() + ">");
@@ -168,7 +160,7 @@ std::vector<std::string> dockerHostSecurityFindings(const Json::Value &createBod
 		{
 			if (!cap.isString())
 				continue;
-			const auto name = upperCase(cap.asString());
+			const auto name = Utility::strToupper(cap.asString());
 			if (name == "ALL" || name == "SYS_ADMIN" || name == "SYS_PTRACE")
 				findings.push_back("CapAdd " + cap.asString());
 		}
@@ -445,8 +437,7 @@ void DockerApiProcess::archiveContainerLogs(const std::string &containerId)
 			const auto output = joinLogLines(JSON::parse(resp->text, nullptr));
 			if (!output.empty())
 			{
-				std::ofstream out(stdoutFile, std::ios::app);
-				out << output;
+				appendToFile(stdoutFile, output);
 			}
 		}
 		else
@@ -729,13 +720,7 @@ pid_t DockerApiProcess::startImpl(std::string cmd, std::string execUser, std::st
 	// Set command
 	if (cmd.length())
 	{
-		auto argv = Utility::str2argv(cmd);
-		auto array = Json::Value(Json::arrayValue);
-		for (size_t i = 0; i < argv.size(); i++)
-		{
-			array.append(std::string(argv[i]));
-		}
-		createBody["Cmd"] = std::move(array);
+		createBody["Cmd"] = JSON::toJsonArray(Utility::str2argv(cmd));
 	}
 
 	// Set image
@@ -852,8 +837,7 @@ pid_t DockerApiProcess::startImpl(std::string cmd, std::string execUser, std::st
 	const auto replacedLogs = GET_JSON_STR_VALUE(runResponse, "replacedLogs");
 	if (!stdoutFile.empty() && !replacedLogs.empty())
 	{
-		std::ofstream out(stdoutFile, std::ios::app);
-		out << replacedLogs;
+		appendToFile(stdoutFile, replacedLogs);
 	}
 
 	const auto containerId = GET_JSON_STR_VALUE(runResponse, "id");
@@ -968,8 +952,7 @@ void DockerApiProcess::startApiImagePull(std::map<std::string, std::string> envM
 
 			if (!stdoutFile.empty() && !progressDump.empty() && !self->m_pullCancelled.load(std::memory_order_acquire))
 			{
-				std::ofstream out(stdoutFile, std::ios::app);
-				out << progressDump;
+				appendToFile(stdoutFile, progressDump);
 			}
 
 			const int exitCode = pullError.empty() ? 0 : 1;

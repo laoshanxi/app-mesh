@@ -15,6 +15,24 @@
 
 namespace os
 {
+	namespace
+	{
+		bool readProcFileContent(const char *fname, const std::string &path, std::istream &stream, std::string &content)
+		{
+			try
+			{
+				content.assign(std::istreambuf_iterator<char>(stream), std::istreambuf_iterator<char>());
+			}
+			catch (const std::exception &e)
+			{
+				// The process can be reaped between open and read, which fails the read
+				// with ESRCH ("basic_filebuf::underflow"): same answer as an absent file.
+				LOG_DBG << fname << "Process gone while reading <" << path << ">: " << e.what();
+				return false;
+			}
+			return true;
+		}
+	} // namespace
 
 	size_t pagesize()
 	{
@@ -40,17 +58,8 @@ namespace os
 
 		std::string content;
 		content.reserve(512);
-		try
-		{
-			content.assign(std::istreambuf_iterator<char>(statFile), std::istreambuf_iterator<char>());
-		}
-		catch (const std::exception &e)
-		{
-			// The process can be reaped between open and read, which fails the read
-			// with ESRCH ("basic_filebuf::underflow"): same answer as an absent file.
-			LOG_DBG << fname << "Process gone while reading <" << path << ">: " << e.what();
+		if (!readProcFileContent(fname, path, statFile, content))
 			return nullptr;
-		}
 		if (content.empty())
 		{
 			LOG_DBG << fname << "Process does not exist or file is empty: " << path;
@@ -131,17 +140,8 @@ namespace os
 		}
 
 		std::string raw;
-		try
-		{
-			raw.assign(std::istreambuf_iterator<char>(ifs), std::istreambuf_iterator<char>());
-		}
-		catch (const std::exception &e)
-		{
-			// The process can be reaped between open and read, which fails the read
-			// with ESRCH ("basic_filebuf::underflow"): same answer as an absent file.
-			LOG_DBG << fname << "Process gone while reading <" << path << ">: " << e.what();
+		if (!readProcFileContent(fname, path, ifs, raw))
 			return {};
-		}
 
 		if (raw.empty())
 			return {};

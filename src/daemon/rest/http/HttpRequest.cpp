@@ -297,56 +297,64 @@ void HttpRequest::verifyHMAC() const
 ////////////////////////////////////////////////////////////////////////////////
 // HttpRequestAutoCleanup - automatically removes app from global map on cleanup
 ////////////////////////////////////////////////////////////////////////////////
-// Registry of sync-run requests pinned to a plain HTTP connection, so a client
-// disconnect can stop the on-demand run it waited on (mirrors HeldOutputViews).
-class HeldRunRequests
+namespace
 {
-public:
-	static HeldRunRequests &instance()
+	// Requests held on a plain HTTP connection, indexed by that connection so its
+	// close can stop or answer them. Multiplexed transports register nothing.
+	template <typename RequestType> class ConnectionRequestRegistry
 	{
-		static HeldRunRequests registry;
-		return registry;
-	}
+	public:
+		static ConnectionRequestRegistry &instance()
+		{
+			static ConnectionRequestRegistry registry;
+			return registry;
+		}
 
-	void add(const std::string &connectionId, const std::shared_ptr<HttpRequestAutoCleanup> &request)
-	{
-		std::lock_guard lock(m_mutex);
-		m_requests[connectionId].emplace_back(request.get(), request);
-	}
+		void add(const std::string &connectionId, const std::shared_ptr<RequestType> &request)
+		{
+			std::lock_guard lock(m_mutex);
+			m_requests[connectionId].emplace_back(request.get(), request);
+		}
 
-	void remove(const std::string &connectionId, const HttpRequestAutoCleanup *request)
-	{
-		std::lock_guard lock(m_mutex);
-		const auto it = m_requests.find(connectionId);
-		if (it == m_requests.end())
-			return;
-		auto &requests = it->second;
-		requests.erase(std::remove_if(requests.begin(), requests.end(),
-									  [request](const auto &entry) { return entry.first == request; }),
-					   requests.end());
-		if (requests.empty())
+		void remove(const std::string &connectionId, const RequestType *request)
+		{
+			std::lock_guard lock(m_mutex);
+			const auto it = m_requests.find(connectionId);
+			if (it == m_requests.end())
+				return;
+			auto &requests = it->second;
+			requests.erase(std::remove_if(requests.begin(), requests.end(),
+										  [request](const auto &entry) { return entry.first == request; }),
+						   requests.end());
+			if (requests.empty())
+				m_requests.erase(it);
+		}
+
+		std::vector<std::shared_ptr<RequestType>> take(const std::string &connectionId)
+		{
+			std::vector<std::shared_ptr<RequestType>> alive;
+			std::lock_guard lock(m_mutex);
+			const auto it = m_requests.find(connectionId);
+			if (it == m_requests.end())
+				return alive;
+			for (const auto &entry : it->second)
+				if (auto request = entry.second.lock())
+					alive.push_back(std::move(request));
 			m_requests.erase(it);
-	}
-
-	std::vector<std::shared_ptr<HttpRequestAutoCleanup>> take(const std::string &connectionId)
-	{
-		std::vector<std::shared_ptr<HttpRequestAutoCleanup>> alive;
-		std::lock_guard lock(m_mutex);
-		const auto it = m_requests.find(connectionId);
-		if (it == m_requests.end())
 			return alive;
-		for (const auto &entry : it->second)
-			if (auto request = entry.second.lock())
-				alive.push_back(std::move(request));
-		m_requests.erase(it);
-		return alive;
-	}
+		}
 
-private:
-	std::mutex m_mutex;
-	std::map<std::string, std::vector<std::pair<const HttpRequestAutoCleanup *, std::weak_ptr<HttpRequestAutoCleanup>>>>
-		m_requests;
-};
+	private:
+		std::mutex m_mutex;
+		std::map<std::string, std::vector<std::pair<const RequestType *, std::weak_ptr<RequestType>>>> m_requests;
+	};
+
+	// Registry of sync-run requests pinned to a plain HTTP connection, so a client
+	// disconnect can stop the on-demand run it waited on.
+	using ConnectionRunRequests = ConnectionRequestRegistry<HttpRequestAutoCleanup>;
+	// Output views held on a plain HTTP connection, so its close can answer them at once.
+	using ConnectionOutputViews = ConnectionRequestRegistry<HttpRequestOutputView>;
+} // namespace
 
 HttpRequestAutoCleanup::HttpRequestAutoCleanup(const std::shared_ptr<HttpRequest> &message,
 											   const std::shared_ptr<Application> &appObj)
@@ -357,7 +365,7 @@ HttpRequestAutoCleanup::HttpRequestAutoCleanup(const std::shared_ptr<HttpRequest
 void HttpRequestAutoCleanup::holdForDisconnect(const std::shared_ptr<HttpRequestAutoCleanup> &request)
 {
 	if (request && !request->m_connection_id.empty())
-		HeldRunRequests::instance().add(request->m_connection_id, request);
+		ConnectionRunRequests::instance().add(request->m_connection_id, request);
 }
 
 void HttpRequestAutoCleanup::setRunRetention(int seconds)
@@ -368,7 +376,7 @@ void HttpRequestAutoCleanup::setRunRetention(int seconds)
 HttpRequestAutoCleanup::~HttpRequestAutoCleanup()
 {
 	if (!m_connection_id.empty())
-		HeldRunRequests::instance().remove(m_connection_id, this);
+		ConnectionRunRequests::instance().remove(m_connection_id, this);
 	// Destructors must not throw: shutdown may already have torn down the timer service.
 	try
 	{
@@ -385,7 +393,7 @@ HttpRequestAutoCleanup::~HttpRequestAutoCleanup()
 
 void HttpRequestAutoCleanup::onConnectionClosed(const std::string &connectionId)
 {
-	for (const auto &request : HeldRunRequests::instance().take(connectionId))
+	for (const auto &request : ConnectionRunRequests::instance().take(connectionId))
 		request->abortDisconnectedRun();
 }
 
@@ -480,60 +488,6 @@ bool HttpRequestWithTimeout::reply(const std::string &requestUri, const std::str
 ////////////////////////////////////////////////////////////////////////////////
 // HttpRequestOutputView - handles viewing application output with async response
 ////////////////////////////////////////////////////////////////////////////////
-namespace
-{
-	// Output views held on a plain HTTP connection, indexed by that connection so its
-	// close can answer them at once. Multiplexed transports register nothing.
-	class HeldOutputViews
-	{
-	public:
-		static HeldOutputViews &instance()
-		{
-			static HeldOutputViews registry;
-			return registry;
-		}
-
-		void add(const std::string &connectionId, const std::shared_ptr<HttpRequestOutputView> &view)
-		{
-			std::lock_guard lock(m_mutex);
-			m_views[connectionId].emplace_back(view.get(), view);
-		}
-
-		void remove(const std::string &connectionId, const HttpRequestOutputView *view)
-		{
-			std::lock_guard lock(m_mutex);
-			const auto it = m_views.find(connectionId);
-			if (it == m_views.end())
-				return;
-			auto &views = it->second;
-			views.erase(
-				std::remove_if(views.begin(), views.end(), [view](const auto &entry) { return entry.first == view; }),
-				views.end());
-			if (views.empty())
-				m_views.erase(it);
-		}
-
-		std::vector<std::shared_ptr<HttpRequestOutputView>> take(const std::string &connectionId)
-		{
-			std::vector<std::shared_ptr<HttpRequestOutputView>> alive;
-			std::lock_guard lock(m_mutex);
-			const auto it = m_views.find(connectionId);
-			if (it == m_views.end())
-				return alive;
-			for (const auto &entry : it->second)
-				if (auto view = entry.second.lock())
-					alive.push_back(std::move(view));
-			m_views.erase(it);
-			return alive;
-		}
-
-	private:
-		std::mutex m_mutex;
-		std::map<std::string, std::vector<std::pair<const HttpRequestOutputView *, std::weak_ptr<HttpRequestOutputView>>>>
-			m_views;
-	};
-} // namespace
-
 HttpRequestOutputView::HttpRequestOutputView(const std::shared_ptr<HttpRequest> &message,
 											 const std::shared_ptr<Application> &appObj)
 	: HttpRequest(*message), m_timerResponseId(INVALID_TIMER_ID), m_app(appObj)
@@ -543,14 +497,14 @@ HttpRequestOutputView::HttpRequestOutputView(const std::shared_ptr<HttpRequest> 
 HttpRequestOutputView::~HttpRequestOutputView()
 {
 	if (!m_connection_id.empty())
-		HeldOutputViews::instance().remove(m_connection_id, this);
+		ConnectionOutputViews::instance().remove(m_connection_id, this);
 	unsubscribeRunCompletion();
 }
 
 void HttpRequestOutputView::onConnectionClosed(const std::string &connectionId)
 {
 	const static char fname[] = "HttpRequestOutputView::onConnectionClosed() ";
-	const auto views = HeldOutputViews::instance().take(connectionId);
+	const auto views = ConnectionOutputViews::instance().take(connectionId);
 	if (views.empty())
 		return;
 	LOG_DBG << fname << "connection <" << connectionId << "> closed, answering " << views.size() << " held output views";
@@ -621,7 +575,7 @@ void HttpRequestOutputView::init()
 			return;
 		}
 		if (!m_connection_id.empty())
-			HeldOutputViews::instance().add(m_connection_id,
+			ConnectionOutputViews::instance().add(m_connection_id,
 											std::static_pointer_cast<HttpRequestOutputView>(shared_from_this()));
 		if (m_responseStarted.load(std::memory_order_acquire))
 			this->cancelTimer(m_timerResponseId);

@@ -8,27 +8,15 @@
 #include "InternalCapability.h"
 #include "RequestSignature.h"
 #include "Security.h"
+#include "SecurityCrypto.h"
 
 namespace
 {
-	std::int64_t nowSeconds()
-	{
-		return std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch())
-			.count();
-	}
-
 	bool isInternalCapabilityBearer(const std::string &bearer)
 	{
 		const auto capability = Utility::bearerCredential(bearer);
 		return capability.size() > std::char_traits<char>::length(InternalCapability::PREFIX) &&
-			   capability.compare(0, std::char_traits<char>::length(InternalCapability::PREFIX),
-								  InternalCapability::PREFIX) == 0;
-	}
-
-	bool isDigits(const std::string &value)
-	{
-		return !value.empty() && value.size() <= 12 &&
-			   std::all_of(value.begin(), value.end(), [](unsigned char c) { return c >= '0' && c <= '9'; });
+			   Utility::startWith(capability, InternalCapability::PREFIX);
 	}
 
 	// Cluster-internal policy replication: the follower's pull carries the
@@ -177,10 +165,10 @@ RequestHardening::Decision RequestHardening::evaluate(const Input &input)
 			// grace as the signature verifier keeps the two layers from
 			// disagreeing on a timestamp at the window edge.
 			const auto acceptance = window + 30;
-			if (isDigits(input.timestamp))
+			if (SecurityCrypto::isDigits(input.timestamp))
 			{
 				const auto claimed = std::stoll(input.timestamp);
-				const auto now = nowSeconds();
+				const auto now = SecurityCrypto::nowSeconds();
 				if (claimed < now - acceptance || claimed > now + acceptance)
 				{
 					if (replayMode == "enforce")

@@ -33,12 +33,12 @@ namespace
 	std::optional<std::string> requiredFilePath(const std::shared_ptr<HttpRequest> &message,
 												const std::shared_ptr<Configuration> &config)
 	{
-		if (0 == message->m_headers.count(HTTP_HEADER_KEY_file_path))
+		if (!message->m_headers.contains(HTTP_HEADER_KEY_file_path))
 		{
 			message->reply(web::http::status_codes::BadRequest, Utility::text2json("header 'X-File-Path' not found"));
 			return std::nullopt;
 		}
-		const auto file = Utility::decodeHeaderFilePath(message->m_headers.find(HTTP_HEADER_KEY_file_path)->second);
+		const auto file = Utility::decodeHeaderFilePath(message->m_headers.get(HTTP_HEADER_KEY_file_path));
 		if (!FileUploadInfo::isPathLengthValid(file))
 		{
 			message->reply(web::http::status_codes::BadRequest, Utility::text2json("File path or filename is too long"));
@@ -98,8 +98,7 @@ void FileHandler::apiFileDownload(const std::shared_ptr<HttpRequest> &message, c
 
 	auto headers = Utility::fileAttributeHeaders(file);
 	auto body = HttpRequest::emptyJsonMessage();
-	if (message->m_headers.count(HTTP_HEADER_KEY_X_Recv_File_Socket) &&
-		message->m_headers.find(HTTP_HEADER_KEY_X_Recv_File_Socket)->second == "true")
+	if (message->m_headers.get(HTTP_HEADER_KEY_X_Recv_File_Socket) == "true")
 	{
 		LOG_DBG << fname << "Download file from socket";
 		headers[HTTP_HEADER_KEY_X_Recv_File_Socket] = Utility::encode64(file);
@@ -194,8 +193,7 @@ void FileHandler::apiFileUpload(const std::shared_ptr<HttpRequest> &message, con
 		return;
 	}
 
-	const auto overwrite = message->m_headers.count(HTTP_HEADER_KEY_file_overwrite) != 0 &&
-						   message->m_headers.find(HTTP_HEADER_KEY_file_overwrite)->second == "true";
+	const auto overwrite = message->m_headers.get(HTTP_HEADER_KEY_file_overwrite) == "true";
 	if (!overwrite && Utility::isFileExist(file))
 	{
 		message->reply(web::http::status_codes::Conflict, Utility::text2json("file already exist"));
@@ -206,8 +204,7 @@ void FileHandler::apiFileUpload(const std::shared_ptr<HttpRequest> &message, con
 
 	std::map<std::string, std::string> headers;
 	auto body = HttpRequest::emptyJsonMessage();
-	if (message->m_headers.count(HTTP_HEADER_KEY_X_Send_File_Socket) &&
-		message->m_headers.find(HTTP_HEADER_KEY_X_Send_File_Socket)->second == "true")
+	if (message->m_headers.get(HTTP_HEADER_KEY_X_Send_File_Socket) == "true")
 	{
 		LOG_DBG << fname << "Upload file from socket";
 		headers[HTTP_HEADER_KEY_X_Send_File_Socket] = Utility::encode64(file);
@@ -334,8 +331,7 @@ void FileHandler::apiFileRedeem(const std::shared_ptr<HttpRequest> &message, con
 		return;
 	// A bad, expired, mismatched or replayed ticket is an authentication
 	// failure: std::domain_error maps to 401 in the router dispatch.
-	const auto overwrite = message->m_headers.count(HTTP_HEADER_KEY_file_overwrite) != 0 &&
-						   message->m_headers.find(HTTP_HEADER_KEY_file_overwrite)->second == "true";
+	const auto overwrite = message->m_headers.get(HTTP_HEADER_KEY_file_overwrite) == "true";
 	const auto claims =
 		UploadTicket::instance().redeem(message->m_headers.get(UPLOAD_TICKET_HTTP_HEADER), *filePath, overwrite);
 	LOG_INF << fname << "Redeemed single-use upload ticket <" << claims.jti << "> issued to <" << claims.principalId

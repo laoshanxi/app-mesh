@@ -3,8 +3,12 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cerrno>
+#include <cstdlib>
 #include <cstring>
 #include <fstream>
+#include <iterator>
+#include <optional>
 #include <limits>
 #include <mutex>
 #include <sstream>
@@ -34,56 +38,57 @@ namespace
 	std::once_flag cgroupV2MountOnce;
 #endif // defined(__linux__)
 
+	/// Parse a decimal CPU index; nullopt when it does not fit in int.
+	std::optional<int> parseCpuIndex(const std::string &text)
+	{
+		char *end = nullptr;
+		errno = 0;
+		const long value = std::strtol(text.c_str(), &end, 10);
+		if (errno == ERANGE || end != text.c_str() + text.size() || value < std::numeric_limits<int>::min() ||
+			value > std::numeric_limits<int>::max())
+			return std::nullopt;
+		return static_cast<int>(value);
+	}
+
 	/// Parse CPU set string like "0-3,5,7-9" and count CPUs
 	int parseCpuSetString(const std::string &cpuSetStr)
 	{
 		int cpuCount = 0;
-		std::istringstream stream(cpuSetStr);
-		std::string token;
-
-		while (std::getline(stream, token, ','))
+		for (const auto &token : Utility::splitString(cpuSetStr, ","))
 		{
-			// Trim whitespace
-			token.erase(0, token.find_first_not_of(" \t\r\n"));
-			token.erase(token.find_last_not_of(" \t\r\n") + 1);
-
-			if (token.empty())
-				continue;
-
-			size_t dashPos = token.find('-');
+			const auto dashPos = token.find('-');
 			if (dashPos != std::string::npos)
 			{
 				// Range like "0-3"
-				std::string startStr = token.substr(0, dashPos);
-				std::string endStr = token.substr(dashPos + 1);
-
+				const auto startStr = token.substr(0, dashPos);
+				const auto endStr = token.substr(dashPos + 1);
 				if (Utility::isNumber(startStr) && Utility::isNumber(endStr))
 				{
-					int start = std::atoi(startStr.c_str());
-					int end = std::atoi(endStr.c_str());
-					if (start >= 0 && end >= start)
-						cpuCount += (end - start + 1);
+					const auto start = parseCpuIndex(startStr);
+					const auto end = parseCpuIndex(endStr);
+					if (start && end && *start >= 0 && *end >= *start)
+						cpuCount += (*end - *start + 1);
 				}
 			}
-			else
+			else if (Utility::isNumber(token))
 			{
 				// Single CPU like "5"
-				if (Utility::isNumber(token) && std::atoi(token.c_str()) >= 0)
-				{
+				const auto cpu = parseCpuIndex(token);
+				if (cpu && *cpu >= 0)
 					cpuCount++;
-				}
 			}
 		}
-
 		return cpuCount;
 	}
 
 #if defined(__linux__)
 	std::string currentCgroupPath(const std::string &controller)
 	{
-		std::ifstream input("/proc/self/cgroup");
-		std::string line;
-		while (std::getline(input, line))
+		std::ifstream file("/proc/self/cgroup");
+		if (!file)
+			return {};
+		const std::string content((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+		for (const auto &line : Utility::splitString(content, "\n"))
 		{
 			const auto firstColon = line.find(':');
 			const auto secondColon = firstColon == std::string::npos ? std::string::npos : line.find(':', firstColon + 1);
@@ -193,6 +198,33 @@ namespace
 		return result;
 	}
 
+	template <typename ReadQuota>
+	std::optional<int> readCgroupHostCpuCount(const std::string &cgroupRootDir, const std::string &mountRootDir,
+											  const std::string &effectiveCpusFileName, const char *fname,
+											  const ReadQuota &readQuotaCores)
+	{
+		int cpuCount = 0;
+		for (const auto &path : cgroupHierarchy(cgroupRootDir, mountRootDir))
+		{
+			std::string cpusetFile = path + "/" + effectiveCpusFileName;
+			if (!Utility::isFileExist(cpusetFile))
+				cpusetFile = path + "/cpuset.cpus";
+			const auto pathCpuCount = parseCpuSetString(Utility::readFile(cpusetFile));
+			if (pathCpuCount > 0)
+				cpuCount = cpuCount > 0 ? std::min(cpuCount, pathCpuCount) : pathCpuCount;
+		}
+		const auto quotaCores = readQuotaCores();
+		if (quotaCores && *quotaCores > 0)
+		{
+			const int quotaCount = static_cast<int>(std::ceil(*quotaCores));
+			cpuCount = cpuCount > 0 ? std::min(cpuCount, quotaCount) : quotaCount;
+		}
+		LOG_DBG << fname << "CPU count: " << cpuCount;
+		if (cpuCount == 0 && !quotaCores)
+			return std::nullopt;
+		return cpuCount;
+	}
+
 	bool isFiniteV1Limit(long long value) { return value > 0 && value < CGROUP_V1_UNLIMITED_THRESHOLD; }
 
 	bool hasWhitespaceToken(const std::string &value, const std::string &token)
@@ -214,6 +246,27 @@ namespace
 														(ch >= '0' && ch <= '9') || ch == '_' || ch == '-';
 											 });
 	}
+
+#if defined(__linux__)
+	// Iterates /proc/mounts entries; the visitor returns false to stop early.
+	template <typename Visitor>
+	bool forEachMountEntry(const Visitor &visitor)
+	{
+		std::unique_ptr<FILE, int (*)(FILE *)> file(fopen("/proc/mounts", "r"), fclose);
+		if (!file)
+			return false;
+
+		struct mntent entryBuffer;
+		char lineBuffer[4096] = {0};
+		struct mntent *entry = nullptr;
+		while ((entry = getmntent_r(file.get(), &entryBuffer, lineBuffer, sizeof(lineBuffer))) != nullptr)
+		{
+			if (!visitor(entry))
+				break;
+		}
+		return true;
+	}
+#endif
 } // anonymous namespace
 
 //=============================================================================
@@ -245,34 +298,17 @@ CgroupVersion LinuxCgroup::detectCgroupVersion()
 	}
 
 	// Fallback: parse /proc/mounts to detect cgroup type
-	std::unique_ptr<FILE, void (*)(FILE *)> fp(fopen("/proc/mounts", "r"),
-											   [](FILE *f)
-											   {
-												   if (f)
-													   fclose(f);
-											   });
-	if (!fp)
-	{
-		return CgroupVersion::None;
-	}
-
-	struct mntent *entry = nullptr;
-	struct mntent entryBuffer;
-	char lineBuffer[4096] = {0};
-
-	while (nullptr != (entry = getmntent_r(fp.get(), &entryBuffer, lineBuffer, sizeof(lineBuffer))))
-	{
-		if (std::string(entry->mnt_type) == "cgroup2")
+	CgroupVersion version = CgroupVersion::None;
+	forEachMountEntry(
+		[&version](const struct mntent *entry)
 		{
-			return CgroupVersion::V2;
-		}
-		if (std::string(entry->mnt_type) == "cgroup")
-		{
-			return CgroupVersion::V1;
-		}
-	}
-
-	return CgroupVersion::None;
+			if (std::string(entry->mnt_type) == "cgroup2")
+				version = CgroupVersion::V2;
+			else if (std::string(entry->mnt_type) == "cgroup")
+				version = CgroupVersion::V1;
+			return version == CgroupVersion::None;
+		});
+	return version;
 #endif
 }
 
@@ -509,50 +545,39 @@ void LinuxCgroupV1::discoverMountPoints()
 #if defined(__linux__)
 	const static char fname[] = "LinuxCgroupV1::discoverMountPoints() ";
 
-	std::unique_ptr<FILE, void (*)(FILE *)> fp(fopen("/proc/mounts", "r"),
-											   [](FILE *f)
-											   {
-												   if (f)
-													   fclose(f);
-											   });
-	if (!fp)
+	const bool mountsOpened = forEachMountEntry(
+		[](const struct mntent *entry)
+		{
+			if (std::string(entry->mnt_type) != "cgroup")
+				return true;
+
+			// Check for memory controller
+			if (hasmntopt(entry, "memory"))
+			{
+				s_memoryRootDir = s_memoryMountRootDir = entry->mnt_dir;
+				LOG_DBG << fname << "Memory cgroup mount: " << s_memoryRootDir;
+			}
+
+			// Check for cpuset controller
+			if (hasmntopt(entry, "cpuset"))
+			{
+				s_cpusetRootDir = s_cpusetMountRootDir = entry->mnt_dir;
+				LOG_DBG << fname << "Cpuset cgroup mount: " << s_cpusetRootDir;
+			}
+
+			// Check for cpu controller
+			if (hasmntopt(entry, "cpu"))
+			{
+				// Keep the actual combined-controller mount path.
+				s_cpuRootDir = s_cpuMountRootDir = entry->mnt_dir;
+				LOG_DBG << fname << "CPU cgroup mount: " << s_cpuRootDir;
+			}
+			return true;
+		});
+	if (!mountsOpened)
 	{
 		LOG_ERR << fname << "Failed to open /proc/mounts: " << std::strerror(errno);
 		return;
-	}
-
-	struct mntent *entry = nullptr;
-	struct mntent entryBuffer;
-	char lineBuffer[4096] = {0};
-
-	while (nullptr != (entry = getmntent_r(fp.get(), &entryBuffer, lineBuffer, sizeof(lineBuffer))))
-	{
-		if (std::string(entry->mnt_type) != "cgroup")
-		{
-			continue;
-		}
-
-		// Check for memory controller
-		if (hasmntopt(entry, "memory"))
-		{
-			s_memoryRootDir = s_memoryMountRootDir = entry->mnt_dir;
-			LOG_DBG << fname << "Memory cgroup mount: " << s_memoryRootDir;
-		}
-
-		// Check for cpuset controller
-		if (hasmntopt(entry, "cpuset"))
-		{
-			s_cpusetRootDir = s_cpusetMountRootDir = entry->mnt_dir;
-			LOG_DBG << fname << "Cpuset cgroup mount: " << s_cpusetRootDir;
-		}
-
-		// Check for cpu controller
-		if (hasmntopt(entry, "cpu"))
-		{
-			// Keep the actual combined-controller mount path.
-			s_cpuRootDir = s_cpuMountRootDir = entry->mnt_dir;
-			LOG_DBG << fname << "CPU cgroup mount: " << s_cpuRootDir;
-		}
 	}
 
 	const auto memoryCandidate =
@@ -738,33 +763,10 @@ std::optional<int> LinuxCgroupV1::readHostCpuCount()
 {
 	const static char fname[] = "LinuxCgroupV1::readHostCpuCount() ";
 
-	int cpuCount = 0;
-	if (!s_cpusetRootDir.empty())
-	{
-		for (const auto &path : cgroupHierarchy(s_cpusetRootDir, s_cpusetMountRootDir))
-		{
-			std::string cpusetFile = path + "/cpuset.effective_cpus";
-			if (!Utility::isFileExist(cpusetFile))
-				cpusetFile = path + "/cpuset.cpus";
-			const auto pathCpuCount = parseCpuSetString(Utility::readFile(cpusetFile));
-			if (pathCpuCount > 0)
-				cpuCount = cpuCount > 0 ? std::min(cpuCount, pathCpuCount) : pathCpuCount;
-		}
-	}
-	else
-	{
+	if (s_cpusetRootDir.empty())
 		LOG_WAR << fname << "Cpuset root directory not discovered; using CPU quota if available";
-	}
-	const auto quotaCores = readHostCpuQuotaCores();
-	if (quotaCores && *quotaCores > 0)
-	{
-		const int quotaCount = static_cast<int>(std::ceil(*quotaCores));
-		cpuCount = cpuCount > 0 ? std::min(cpuCount, quotaCount) : quotaCount;
-	}
-	LOG_DBG << fname << "CPU count: " << cpuCount;
-	if (cpuCount == 0 && !quotaCores)
-		return std::nullopt;
-	return cpuCount;
+	return readCgroupHostCpuCount(s_cpusetRootDir, s_cpusetMountRootDir, "cpuset.effective_cpus", fname,
+								  [this]() { return readHostCpuQuotaCores(); });
 }
 
 std::optional<double> LinuxCgroupV1::readHostCpuQuotaCores()
@@ -875,29 +877,18 @@ void LinuxCgroupV2::discoverMountPoint()
 	else
 	{
 		// Parse /proc/mounts as fallback
-		std::unique_ptr<FILE, void (*)(FILE *)> fp(fopen("/proc/mounts", "r"),
-												   [](FILE *f)
-												   {
-													   if (f)
-														   fclose(f);
-												   });
-		if (!fp)
+		const bool mountsOpened = forEachMountEntry(
+			[](const struct mntent *entry)
+			{
+				if (std::string(entry->mnt_type) != "cgroup2")
+					return true;
+				s_cgroupRootDir = s_cgroupMountRootDir = entry->mnt_dir;
+				return false;
+			});
+		if (!mountsOpened)
 		{
 			LOG_ERR << fname << "Failed to open /proc/mounts: " << std::strerror(errno);
 			return;
-		}
-
-		struct mntent *entry = nullptr;
-		struct mntent entryBuffer;
-		char lineBuffer[4096] = {0};
-
-		while (nullptr != (entry = getmntent_r(fp.get(), &entryBuffer, lineBuffer, sizeof(lineBuffer))))
-		{
-			if (std::string(entry->mnt_type) == "cgroup2")
-			{
-				s_cgroupRootDir = s_cgroupMountRootDir = entry->mnt_dir;
-				break;
-			}
 		}
 	}
 
@@ -1191,29 +1182,9 @@ std::optional<int> LinuxCgroupV2::readHostCpuCount()
 		LOG_WAR << fname << "Cgroup root directory not discovered";
 		return std::nullopt;
 	}
-
 	// In cgroup v2, cpuset is unified
-	int cpuCount = 0;
-	for (const auto &path : cgroupHierarchy(s_cgroupRootDir, s_cgroupMountRootDir))
-	{
-		std::string cpusetFile = path + "/cpuset.cpus.effective";
-		if (!Utility::isFileExist(cpusetFile))
-			cpusetFile = path + "/cpuset.cpus";
-		const auto pathCpuCount = parseCpuSetString(Utility::readFile(cpusetFile));
-		if (pathCpuCount > 0)
-			cpuCount = cpuCount > 0 ? std::min(cpuCount, pathCpuCount) : pathCpuCount;
-	}
-	const auto quotaCores = readHostCpuQuotaCores();
-	if (quotaCores && *quotaCores > 0)
-	{
-		const int quotaCount = static_cast<int>(std::ceil(*quotaCores));
-		cpuCount = cpuCount > 0 ? std::min(cpuCount, quotaCount) : quotaCount;
-	}
-
-	LOG_DBG << fname << "CPU count: " << cpuCount;
-	if (cpuCount == 0 && !quotaCores)
-		return std::nullopt;
-	return cpuCount;
+	return readCgroupHostCpuCount(s_cgroupRootDir, s_cgroupMountRootDir, "cpuset.cpus.effective", fname,
+								  [this]() { return readHostCpuQuotaCores(); });
 }
 
 std::optional<double> LinuxCgroupV2::readHostCpuQuotaCores()

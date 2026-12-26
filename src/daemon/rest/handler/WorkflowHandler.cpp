@@ -20,14 +20,7 @@
 
 namespace
 {
-	// Workflow identifiers and secret_env keys share the schema's safe patterns.
-	bool validWorkflowSecretIdentifier(const std::string &value)
-	{
-		return !value.empty() && value.size() <= 128 &&
-			   std::all_of(value.begin(), value.end(),
-						   [](unsigned char c) { return std::isalnum(c) || c == '-' || c == '_'; });
-	}
-
+	// Workflow secret_env keys follow the schema's safe pattern.
 	bool validWorkflowSecretKey(const std::string &value)
 	{
 		if (value.empty() || value.size() > 255)
@@ -120,13 +113,7 @@ void WorkflowHandler::apiWorkflowCapability(const std::shared_ptr<HttpRequest> &
 		capabilityAudience = InternalCapability::Audience::WorkflowRun;
 		workflowId = GET_JSON_STR_VALUE(request, "workflow_id");
 		runId = GET_JSON_STR_VALUE(request, "run_id");
-		auto validIdentifier = [](const std::string &value)
-		{
-			return !value.empty() && value.size() <= 128 &&
-				   std::all_of(value.begin(), value.end(),
-							   [](unsigned char c) { return std::isalnum(c) || c == '-' || c == '_'; });
-		};
-		if (!validIdentifier(workflowId) || !validIdentifier(runId))
+		if (!isValidRoleName(workflowId) || !isValidRoleName(runId))
 			throw std::invalid_argument("workflow_id and run_id must be safe identifiers");
 
 		const auto workflow = m_context.configuration()->getApp(WORKFLOW_DEFINITION_PREFIX + workflowId, false);
@@ -195,13 +182,6 @@ void WorkflowHandler::apiWorkflowCleanupOrphans(const std::shared_ptr<HttpReques
 
 	constexpr const char *stepPrefix = WORKFLOW_STEP_PREFIX;
 	const auto prefixLength = std::char_traits<char>::length(stepPrefix);
-	auto validIdentifier = [](const std::string &value)
-	{
-		return !value.empty() && value.size() <= 128 &&
-			   std::all_of(value.begin(), value.end(),
-						   [](unsigned char c) { return std::isalnum(c) || c == '-' || c == '_'; });
-	};
-
 	std::size_t removed = 0;
 	auto config = m_context.configuration();
 	for (const auto &app : config->getApps())
@@ -223,7 +203,7 @@ void WorkflowHandler::apiWorkflowCleanupOrphans(const std::shared_ptr<HttpReques
 		const auto workflowId = metadata["workflow_id"].asString();
 		const auto runId = metadata["run_id"].asString();
 		const auto creatorProcessUuid = metadata[JSON_KEY_process_uuid].asString();
-		if (!validIdentifier(workflowId) || !validIdentifier(runId) || creatorProcessUuid.empty() ||
+		if (!isValidRoleName(workflowId) || !isValidRoleName(runId) || creatorProcessUuid.empty() ||
 			creatorProcessUuid == processUuid)
 			continue;
 
@@ -280,7 +260,7 @@ void WorkflowHandler::apiWorkflowSecret(const std::shared_ptr<HttpRequest> &mess
 	if (op != "protect" && op != "unprotect")
 		throw std::invalid_argument("workflow secret op must be protect or unprotect");
 	const auto workflow = GET_JSON_STR_VALUE(request, "workflow");
-	if (!validWorkflowSecretIdentifier(workflow))
+	if (!isValidRoleName(workflow))
 		throw std::invalid_argument("workflow must be a safe identifier");
 	if (!request.isMember("secrets") || !request["secrets"].isArray())
 		throw std::invalid_argument("workflow secret request must carry a secrets array");

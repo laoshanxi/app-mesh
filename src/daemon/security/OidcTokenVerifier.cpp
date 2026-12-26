@@ -1,7 +1,6 @@
 #include "OidcTokenVerifier.h"
 
 #include <algorithm>
-#include <cctype>
 #include <cstdlib>
 #include <vector>
 
@@ -147,9 +146,7 @@ void OidcTokenVerifier::loadConfig()
 	const char *tlsVerify = environment("APPMESH_AUTH_TLS_VERIFY");
 	if (tlsVerify != nullptr && tlsVerify[0] != '\0')
 	{
-		std::string value(tlsVerify);
-		std::transform(value.begin(), value.end(), value.begin(),
-					   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+		const auto value = Utility::strTolower(tlsVerify);
 		if (value == "1" || value == "true")
 			m_config.dexTlsVerify = true;
 		else if (value == "0" || value == "false")
@@ -160,9 +157,7 @@ void OidcTokenVerifier::loadConfig()
 	const char *passwordFlow = environment("APPMESH_AUTH_PASSWORD_FLOW");
 	if (passwordFlow != nullptr && passwordFlow[0] != '\0')
 	{
-		std::string value(passwordFlow);
-		std::transform(value.begin(), value.end(), value.begin(),
-					   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+		const auto value = Utility::strTolower(passwordFlow);
 		// Keep this value set identical to the launchers (appmesh-auth.sh and
 		// appmesh-auth.ps1): they render the Dex grant types from the same
 		// setting, and a value one side rejects would leave the two out of step.
@@ -176,9 +171,7 @@ void OidcTokenVerifier::loadConfig()
 	const char *refreshToken = environment("APPMESH_AUTH_REFRESH_TOKEN");
 	if (refreshToken != nullptr && refreshToken[0] != '\0')
 	{
-		std::string value(refreshToken);
-		std::transform(value.begin(), value.end(), value.begin(),
-					   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+		const auto value = Utility::strTolower(refreshToken);
 		// Keep this value set identical to the launchers (appmesh-auth.sh and
 		// appmesh-auth.ps1): they render the Dex grant types from the same
 		// setting, and a value one side rejects would leave the two out of step.
@@ -197,25 +190,14 @@ void OidcTokenVerifier::loadConfig()
 
 	if (oidc.isMember("scopes"))
 	{
-		if (!oidc["scopes"].isArray())
-			throw std::invalid_argument("OIDC scopes must be an array");
-		for (const auto &scope : oidc["scopes"])
-		{
-			if (!scope.isString() || scope.asString().empty())
-				throw std::invalid_argument("OIDC scopes entries must be non-empty strings");
-			m_config.scopes.insert(scope.asString());
-		}
+		const auto scopes = JSON::readStringArray<std::set<std::string>>(oidc["scopes"], "OIDC scopes");
+		m_config.scopes.insert(scopes.begin(), scopes.end());
 	}
 	if (oidc.isMember("allowed_algorithms"))
 	{
-		if (!oidc["allowed_algorithms"].isArray())
-			throw std::invalid_argument("OIDC allowed_algorithms must be an array");
-		for (const auto &algorithm : oidc["allowed_algorithms"])
-		{
-			if (!algorithm.isString() || algorithm.asString().empty())
-				throw std::invalid_argument("OIDC allowed_algorithms entries must be non-empty strings");
-			m_config.allowedAlgorithms.insert(algorithm.asString());
-		}
+		const auto algorithms =
+			JSON::readStringArray<std::set<std::string>>(oidc["allowed_algorithms"], "OIDC allowed_algorithms");
+		m_config.allowedAlgorithms.insert(algorithms.begin(), algorithms.end());
 	}
 
 	if (m_config.issuer.empty())
@@ -341,12 +323,7 @@ Json::Value OidcTokenVerifier::publicConfig() const
 	result["resource"] = m_config.resourceUrl;
 	result["audience"] = m_config.resourceAudience;
 	result["public_client_id"] = m_config.publicClientId;
-	{
-		Json::Value scopes(Json::arrayValue);
-		for (const auto &scope : m_config.scopes)
-			scopes.append(scope);
-		result["scopes"] = scopes;
-	}
+	result["scopes"] = JSON::toJsonArray(m_config.scopes);
 	// An unconfigured entry defaults to this daemon's own REST listener, so
 	// bare deployments and dev servers need no manual redirect registration.
 	// The scheme follows the listener's own TLS mode: the plaintext
@@ -371,12 +348,7 @@ Json::Value OidcTokenVerifier::protectedResourceMetadata() const
 	Json::Value servers(Json::arrayValue);
 	servers.append(m_config.issuer);
 	result["authorization_servers"] = servers;
-	{
-		Json::Value scopes(Json::arrayValue);
-		for (const auto &scope : m_config.scopes)
-			scopes.append(scope);
-		result["scopes_supported"] = scopes;
-	}
+	result["scopes_supported"] = JSON::toJsonArray(m_config.scopes);
 	Json::Value methods(Json::arrayValue);
 	methods.append("header");
 	result["bearer_methods_supported"] = methods;

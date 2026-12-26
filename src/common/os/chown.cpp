@@ -2,7 +2,6 @@
 #include "chown.h"
 
 #if !defined(_WIN32)
-#include <algorithm>
 #include <cstring>
 #include <fts.h>
 #include <grp.h>
@@ -61,24 +60,16 @@ namespace
 			{
 				// Mirror getUidByName: a purely numeric group name is accepted as a literal GID, since containers
 				// often lack a passwd/group entry for the host UID/GID but chown(2) still takes the raw value.
-				if (!group.empty() && std::all_of(group.begin(), group.end(), [](char c) { return c >= '0' && c <= '9'; }))
+				if (const auto numeric = os::parseNumericId(group))
 				{
-					try
+					if (*numeric > std::numeric_limits<gid_t>::max())
 					{
-						const unsigned long numeric = std::stoul(group);
-						if (numeric > std::numeric_limits<gid_t>::max())
-						{
-							LOG_WAR << "os::resolveOwnership() Numeric GID out of range: " << group;
-						}
-						else
-						{
-							gid = static_cast<gid_t>(numeric);
-							LOG_DBG << "os::resolveOwnership() Group not in passwd db, accepting numeric GID: " << group;
-						}
+						LOG_WAR << "os::resolveOwnership() Numeric GID out of range: " << group;
 					}
-					catch (const std::exception &)
+					else
 					{
-						LOG_WAR << "os::resolveOwnership() Group '" << group << "' not found";
+						gid = static_cast<gid_t>(*numeric);
+						LOG_DBG << "os::resolveOwnership() Group not in passwd db, accepting numeric GID: " << group;
 					}
 				}
 				else

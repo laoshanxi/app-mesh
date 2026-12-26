@@ -66,22 +66,12 @@ int DurationParse::parse(const std::string &duration)
 		7:5M
 		8:6S
 		*/
-		for (size_t i = 0; i < what.size(); i++)
-		{
-			if (i == 2)
-				totalSeconds += parsePart("date", what[i]);
-			if (i == 3)
-				totalSeconds += parsePart("date", what[i]);
-			if (i == 4)
-				totalSeconds += parsePart("date", what[i]);
-
-			if (i == 6)
-				totalSeconds += parsePart("time", what[i]);
-			if (i == 7)
-				totalSeconds += parsePart("time", what[i]);
-			if (i == 8)
-				totalSeconds += parsePart("time", what[i]);
-		}
+		totalSeconds += parsePart("date", what[2]);
+		totalSeconds += parsePart("date", what[3]);
+		totalSeconds += parsePart("date", what[4]);
+		totalSeconds += parsePart("time", what[6]);
+		totalSeconds += parsePart("time", what[7]);
+		totalSeconds += parsePart("time", what[8]);
 		LOG_DBG << fname << "Date-time duration: <" << duration << "> = <" << totalSeconds << "> seconds";
 		return totalSeconds;
 	}
@@ -118,7 +108,7 @@ int DurationParse::parsePart(const std::string &mode, const std::string &regexPa
 
 	if (regexPart.length() == 0)
 		return 0;
-	auto n = extractInt(regexPart);
+	const auto n = extractInt(regexPart);
 	if (0 == n)
 		return 0;
 

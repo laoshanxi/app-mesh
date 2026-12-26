@@ -2,7 +2,6 @@
 #include "LandlockPolicy.h"
 
 #include <algorithm>
-#include <cctype>
 #include <cstring>
 
 #include "../../common/Utility.h"
@@ -68,8 +67,7 @@ namespace
 
 SandboxMode parseSandboxMode(const std::string &text, SandboxMode fallback)
 {
-	auto mode = Utility::stdStringTrim(text);
-	std::transform(mode.begin(), mode.end(), mode.begin(), [](unsigned char c) { return std::tolower(c); });
+	const auto mode = Utility::strTolower(Utility::stdStringTrim(text));
 	if (mode == "write")
 		return SandboxMode::Write;
 	if (mode == "strict")

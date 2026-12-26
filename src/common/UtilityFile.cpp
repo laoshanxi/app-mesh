@@ -1,7 +1,8 @@
 // src/common/UtilityFile.cpp
 #include <algorithm>
+#include <array>
 #include <atomic>
-#include <cctype>
+#include <charconv>
 #include <chrono>
 #include <cstdarg>
 #include <cstdlib>
@@ -462,24 +463,23 @@ std::string Utility::readFile(const std::string &path)
 	// NOTE: We aren't able to use fseek() / ftell() here
 	// to find the file size because these functions don't
 	// work properly for in-memory files like /proc/*/stat.
-	char *buffer = new char[BUFSIZ];
+	std::array<char, BUFSIZ> buffer;
 	std::string result;
 
 	while (true)
 	{
-		std::size_t read = ::fread(buffer, 1, BUFSIZ, file);
+		std::size_t read = ::fread(buffer.data(), 1, BUFSIZ, file);
 
 		if (::ferror(file))
 		{
 			// NOTE: ferror() will not modify errno if the stream
 			// is valid, which is the case here since it is open.
 			LOG_ERR << fname << "Failed to read file <" << path << "> with error: " << last_error_msg();
-			delete[] buffer;
 			::fclose(file);
 			return "";
 		}
 
-		result.append(buffer, read);
+		result.append(buffer.data(), read);
 
 		if (read != BUFSIZ)
 		{
@@ -489,7 +489,6 @@ std::string Utility::readFile(const std::string &path)
 	};
 
 	::fclose(file);
-	delete[] buffer;
 	return result;
 }
 
@@ -703,12 +702,11 @@ std::map<std::string, std::string> Utility::fileAttributeHeaders(const std::stri
 
 std::optional<int> Utility::parseFilePermission(const std::string &mode)
 {
-	if (mode.empty() || mode.size() > 10 || mode.find_first_not_of("0123456789") != std::string::npos)
+	if (mode.empty() || mode.size() > 10)
 		return std::nullopt;
-	unsigned long long value = 0;
-	for (const char digit : mode)
-		value = value * 10 + static_cast<unsigned long long>(digit - '0');
-	if (value > 0777)
+	unsigned int value = 0;
+	const auto parsed = std::from_chars(mode.data(), mode.data() + mode.size(), value);
+	if (parsed.ec != std::errc{} || parsed.ptr != mode.data() + mode.size() || value > 0777)
 		return std::nullopt;
 	return static_cast<int>(value);
 }
@@ -780,12 +778,7 @@ namespace
 		const auto equalWithin = [&path](size_t length, const std::string &prefix)
 		{
 #if defined(__APPLE__) || defined(_WIN32)
-			for (size_t i = 0; i < length; i++)
-			{
-				if (std::tolower(static_cast<unsigned char>(path[i])) != std::tolower(static_cast<unsigned char>(prefix[i])))
-					return false;
-			}
-			return true;
+			return boost::iequals(std::string_view(path.data(), length), std::string_view(prefix.data(), length));
 #else
 			return path.compare(0, length, prefix) == 0;
 #endif

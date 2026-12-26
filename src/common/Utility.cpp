@@ -583,10 +583,8 @@ std::string Utility::bearerCredential(const std::string &authorization)
 	const auto separator = value.find(' ');
 	if (separator == std::string::npos)
 		return {};
-	auto scheme = value.substr(0, separator);
-	std::transform(scheme.begin(), scheme.end(), scheme.begin(),
-				   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-	if (scheme != "bearer")
+	const auto scheme = value.substr(0, separator);
+	if (strTolower(scheme) != "bearer")
 		return {};
 	return stdStringTrim(value.substr(separator + 1));
 }

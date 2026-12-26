@@ -3,7 +3,6 @@
 
 #include "user.h"
 
-#include <algorithm>
 #include <limits>
 #include <memory>
 #include <pwd.h>
@@ -43,36 +42,28 @@ namespace os
 		// container's passwd db). chown(2) accepts arbitrary numeric UIDs, so
 		// honoring the digit-form lets the upload succeed even when no user
 		// with that UID is registered locally.
-		if (std::all_of(userName.begin(), userName.end(), [](char c) { return c >= '0' && c <= '9'; }))
+		if (const auto numeric = parseNumericId(userName))
 		{
-			try
+			// Range-check before static_cast<uid_t> so that an oversized
+			// value (e.g. "4294967296" on a 32-bit uid_t platform) does
+			// not silently truncate to 0 / root.
+			if (*numeric > std::numeric_limits<uid_t>::max())
 			{
-				const unsigned long numeric = std::stoul(userName);
-				// Range-check before static_cast<uid_t> so that an oversized
-				// value (e.g. "4294967296" on a 32-bit uid_t platform) does
-				// not silently truncate to 0 / root.
-				if (numeric > std::numeric_limits<uid_t>::max())
-				{
-					LOG_ERR << fname << "Numeric UID out of range: " << userName;
-					return std::nullopt;
-				}
-				// Try getpwuid first to also resolve the matching primary group;
-				// if that fails too, accept the UID and reuse it as the GID
-				// (Linux UPG convention — caller can still override gid via a
-				// separate group lookup).
-				::getpwuid_r(static_cast<uid_t>(numeric), &pwd, buff.get(), bufsize, &result);
-				if (result)
-				{
-					return std::make_pair(static_cast<unsigned int>(pwd.pw_uid), static_cast<unsigned int>(pwd.pw_gid));
-				}
-				const auto numericUid = static_cast<unsigned int>(numeric);
-				LOG_DBG << fname << "User name not in passwd db, accepting numeric UID: " << userName;
-				return std::make_pair(numericUid, numericUid);
+				LOG_ERR << fname << "Numeric UID out of range: " << userName;
+				return std::nullopt;
 			}
-			catch (const std::exception &)
+			// Try getpwuid first to also resolve the matching primary group;
+			// if that fails too, accept the UID and reuse it as the GID
+			// (Linux UPG convention — caller can still override gid via a
+			// separate group lookup).
+			::getpwuid_r(static_cast<uid_t>(*numeric), &pwd, buff.get(), bufsize, &result);
+			if (result)
 			{
-				// fall through to the not-found error
+				return std::make_pair(static_cast<unsigned int>(pwd.pw_uid), static_cast<unsigned int>(pwd.pw_gid));
 			}
+			const auto numericUid = static_cast<unsigned int>(*numeric);
+			LOG_DBG << fname << "User name not in passwd db, accepting numeric UID: " << userName;
+			return std::make_pair(numericUid, numericUid);
 		}
 
 		LOG_ERR << fname << "User does not exist: " << userName;

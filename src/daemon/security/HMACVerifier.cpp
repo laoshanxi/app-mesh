@@ -3,10 +3,9 @@
 
 #include <chrono>
 
-#include <openssl/hmac.h>
-
 #include "../../common/Password.h"
 #include "../../common/Utility.h"
+#include "SecurityCrypto.h"
 #include "SharedMemory.h"
 
 HMACVerifier::HMACVerifier() : m_psk(generatePassword(PSK_MSG_LENGTH, true, true, true, true)) {}
@@ -15,13 +14,9 @@ HMACVerifier::~HMACVerifier() {}
 
 std::string HMACVerifier::generateHMAC(const std::string &message) const
 {
-	unsigned char hmac[EVP_MAX_MD_SIZE] = {0};
-	unsigned int hmac_len = 0;
-
-	HMAC(EVP_sha256(), m_psk.data(), m_psk.length(), reinterpret_cast<const unsigned char *>(message.data()),
-		 message.length(), hmac, &hmac_len);
-
-	return Utility::toHex(hmac, hmac_len);
+	std::string signature;
+	SecurityCrypto::hmacSha256Hex(m_psk, message.data(), message.size(), signature);
+	return signature;
 }
 
 bool HMACVerifier::verifyHMAC(const std::string &message, const std::string &receivedHmac) const

@@ -380,24 +380,12 @@ std::string DateTime::reducePosixZone(const std::string &strTime)
 
 	// Recursively remove trailing ":00" from timezone portion
 	std::string result = strTime;
-	while (result.length() >= 3)
+	while (result.length() >= 3 && Utility::endWith(result, ":00"))
 	{
-		if (result.substr(result.length() - 3) == ":00")
-		{
-			// Don't remove if it would leave just the sign
-			if (result.length() - 3 > tzPos + 1)
-			{
-				result = result.substr(0, result.length() - 3);
-			}
-			else
-			{
-				break;
-			}
-		}
-		else
-		{
+		// Don't remove if it would leave just the sign
+		if (result.length() - 3 <= tzPos + 1)
 			break;
-		}
+		result.resize(result.length() - 3);
 	}
 	return result;
 }

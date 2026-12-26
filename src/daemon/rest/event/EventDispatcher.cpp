@@ -7,6 +7,23 @@
 #include "../../process/AppProcess.h"
 #include "../../security/AuthorizationEngine.h"
 
+namespace
+{
+	// Caller holds m_mutex.
+	template <typename IndexKey>
+	void removeFromIndex(std::multimap<IndexKey, std::string> &index, const IndexKey &key, const std::string &subId)
+	{
+		auto [first, last] = index.equal_range(key);
+		for (auto it = first; it != last;)
+		{
+			if (it->second == subId)
+				it = index.erase(it);
+			else
+				++it;
+		}
+	}
+}
+
 EventDispatcher::EventDispatcher(std::shared_ptr<Configuration> configuration) : m_configuration(std::move(configuration))
 {
 }
@@ -215,14 +232,7 @@ void EventDispatcher::removeByConnection(const ConnectionKey &connKey)
 			auto appName = std::move(subIt->second.appName);
 
 			// Remove from app index
-			auto [appFirst, appLast] = m_appIndex.equal_range(appName);
-			for (auto ait = appFirst; ait != appLast;)
-			{
-				if (ait->second == subId)
-					ait = m_appIndex.erase(ait);
-				else
-					++ait;
-			}
+			removeFromIndex(m_appIndex, appName, subId);
 			m_subscriptions.erase(subIt);
 		}
 	}
@@ -252,14 +262,7 @@ void EventDispatcher::removeByApp(const std::string &appName)
 		if (auto subIt = m_subscriptions.find(subId); subIt != m_subscriptions.end())
 		{
 			// Remove from connection index
-			auto [connFirst, connLast] = m_connectionIndex.equal_range(subIt->second.connKey);
-			for (auto cit = connFirst; cit != connLast;)
-			{
-				if (cit->second == subId)
-					cit = m_connectionIndex.erase(cit);
-				else
-					++cit;
-			}
+			removeFromIndex(m_connectionIndex, subIt->second.connKey, subId);
 			m_subscriptions.erase(subIt);
 		}
 	}
@@ -296,23 +299,8 @@ void EventDispatcher::removeSubscriptionLocked(const std::string &subId)
 
 	const auto &sub = it->second;
 
-	auto [appFirst, appLast] = m_appIndex.equal_range(sub.appName);
-	for (auto ait = appFirst; ait != appLast;)
-	{
-		if (ait->second == subId)
-			ait = m_appIndex.erase(ait);
-		else
-			++ait;
-	}
-
-	auto [connFirst, connLast] = m_connectionIndex.equal_range(sub.connKey);
-	for (auto cit = connFirst; cit != connLast;)
-	{
-		if (cit->second == subId)
-			cit = m_connectionIndex.erase(cit);
-		else
-			++cit;
-	}
+	removeFromIndex(m_appIndex, sub.appName, subId);
+	removeFromIndex(m_connectionIndex, sub.connKey, subId);
 
 	m_subscriptions.erase(it);
 }

@@ -211,9 +211,7 @@ namespace
 
 	std::string upperMethod(const drogon::HttpRequestPtr &req)
 	{
-		std::string m{req->methodString()};
-		std::transform(m.begin(), m.end(), m.begin(), [](unsigned char c) { return static_cast<char>(std::toupper(c)); });
-		return m;
+		return Utility::strToupper(req->methodString());
 	}
 
 	/// Request hardening shared by the file routes and the SSE stream routes;
@@ -279,19 +277,9 @@ namespace
 	// Query parameters with the same %XX-only decoding as the worker path.
 	std::string streamQueryParam(const drogon::HttpRequestPtr &req, const std::string &key)
 	{
-		const auto &rawQuery = req->query();
-		for (size_t pos = 0; pos < rawQuery.size();)
-		{
-			const auto amp = rawQuery.find('&', pos);
-			const auto pair = rawQuery.substr(pos, amp == std::string::npos ? std::string::npos : amp - pos);
-			const auto eq = pair.find('=');
-			if (decodeQueryComponent(pair.substr(0, eq)) == key)
-				return eq == std::string::npos ? std::string() : decodeQueryComponent(pair.substr(eq + 1));
-			if (amp == std::string::npos)
-				break;
-			pos = amp + 1;
-		}
-		return {};
+		const auto query = parseRawQuery(req->query());
+		const auto it = query.find(key);
+		return it == query.end() ? std::string() : it->second;
 	}
 
 	std::string streamRequestNamespace(const drogon::HttpRequestPtr &req)
@@ -1079,9 +1067,7 @@ void DrogonAdaptor::handleUpload(const drogon::HttpRequestPtr &req, drogon::Requ
 
 	// Raw body only; multipart belongs to the agent proxy surface.
 	{
-		auto contentType = req->getHeader(web::http::header_names::content_type);
-		std::transform(contentType.begin(), contentType.end(), contentType.begin(),
-					   [](unsigned char c) { return static_cast<char>(std::toupper(c)); });
+		const auto contentType = Utility::strToupper(req->getHeader(web::http::header_names::content_type));
 		if (contentType.rfind("MULTIPART/FORM-DATA", 0) == 0)
 		{
 			callback(plainResponse(drogon::k400BadRequest,

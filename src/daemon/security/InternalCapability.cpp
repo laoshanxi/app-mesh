@@ -1,10 +1,7 @@
 #include "InternalCapability.h"
 
 #include <algorithm>
-#include <chrono>
 #include <stdexcept>
-
-#include <openssl/hmac.h>
 
 #include <drogon/utils/Utilities.h>
 #include <json/json.h>
@@ -12,6 +9,7 @@
 #include "../../common/Password.h"
 #include "../../common/Utility.h"
 #include "../../common/json.h"
+#include "SecurityCrypto.h"
 
 namespace
 {
@@ -20,11 +18,6 @@ namespace
 	constexpr std::int64_t MAX_CAPABILITY_TTL_SECONDS = 300;
 	constexpr std::int64_t MAX_CLOCK_SKEW_SECONDS = 30;
 	constexpr std::size_t MAX_OPERATIONS = 16;
-
-	std::int64_t nowSeconds()
-	{
-		return std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count();
-	}
 
 	InternalCapability::Audience parseAudience(const std::string &value)
 	{
@@ -67,7 +60,7 @@ std::string InternalCapability::issue(Audience audience, const std::string &work
 	if (ttlSeconds <= 0 || ttlSeconds > MAX_CAPABILITY_TTL_SECONDS)
 		throw std::invalid_argument("internal capability lifetime must be between 1 and 300 seconds");
 
-	const auto issuedAt = nowSeconds();
+	const auto issuedAt = SecurityCrypto::nowSeconds();
 	Json::Value payload;
 	payload["v"] = 1;
 	payload["aud"] = audienceName(audience);
@@ -75,10 +68,7 @@ std::string InternalCapability::issue(Audience audience, const std::string &work
 	payload["run_id"] = runId;
 	payload["owner_principal_id"] = ownerPrincipalId;
 	payload[JSON_KEY_process_uuid] = processUuid;
-	Json::Value operationsArray(Json::arrayValue);
-	for (const auto &operation : operations)
-		operationsArray.append(operation);
-	payload["operations"] = operationsArray;
+	payload["operations"] = JSON::toJsonArray(operations);
 	payload["iat"] = issuedAt;
 	payload["exp"] = issuedAt + ttlSeconds;
 
@@ -90,12 +80,13 @@ std::string InternalCapability::issue(Audience audience, const std::string &work
 InternalCapability::Claims InternalCapability::verify(const std::string &capability,
 													  const std::string &requiredOperation) const
 {
-	if (capability.size() <= std::char_traits<char>::length(CAPABILITY_PREFIX) || capability.size() > MAX_CAPABILITY_SIZE ||
-		capability.compare(0, std::char_traits<char>::length(CAPABILITY_PREFIX), CAPABILITY_PREFIX) != 0)
+	const auto prefixLength = std::char_traits<char>::length(CAPABILITY_PREFIX);
+	if (capability.size() <= prefixLength || capability.size() > MAX_CAPABILITY_SIZE ||
+		!Utility::startWith(capability, CAPABILITY_PREFIX))
 		throw std::domain_error("internal capability format is invalid");
 
 	const auto signatureSeparator = capability.rfind('.');
-	if (signatureSeparator == std::string::npos || signatureSeparator <= std::char_traits<char>::length(CAPABILITY_PREFIX) ||
+	if (signatureSeparator == std::string::npos || signatureSeparator <= prefixLength ||
 		signatureSeparator + 1 >= capability.size())
 		throw std::domain_error("internal capability format is invalid");
 
@@ -106,7 +97,7 @@ InternalCapability::Claims InternalCapability::verify(const std::string &capabil
 
 	try
 	{
-		const auto encodedPayload = signingInput.substr(std::char_traits<char>::length(CAPABILITY_PREFIX));
+		const auto encodedPayload = signingInput.substr(prefixLength);
 		const auto payload = JSON::parse(base64UrlDecode(encodedPayload));
 		if (!payload.isObject() || payload["v"].asInt() != 1)
 			throw std::domain_error("internal capability version is invalid");
@@ -133,7 +124,7 @@ InternalCapability::Claims InternalCapability::verify(const std::string &capabil
 		if (claims.workflowId.empty() || claims.runId.empty() || claims.ownerPrincipalId.empty() ||
 			claims.processUuid.empty())
 			throw std::domain_error("internal capability binding is invalid");
-		const auto now = nowSeconds();
+		const auto now = SecurityCrypto::nowSeconds();
 		if (claims.issuedAt > now + MAX_CLOCK_SKEW_SECONDS || claims.expiresAt <= now ||
 			claims.expiresAt <= claims.issuedAt || claims.expiresAt - claims.issuedAt > MAX_CAPABILITY_TTL_SECONDS)
 			throw std::domain_error("internal capability is expired or has an invalid lifetime");
@@ -153,12 +144,10 @@ InternalCapability::Claims InternalCapability::verify(const std::string &capabil
 
 std::string InternalCapability::sign(const std::string &message) const
 {
-	unsigned char output[EVP_MAX_MD_SIZE] = {0};
-	unsigned int outputLength = 0;
-	if (HMAC(EVP_sha256(), m_signingKey.data(), static_cast<int>(m_signingKey.size()),
-			 reinterpret_cast<const unsigned char *>(message.data()), message.size(), output, &outputLength) == nullptr)
+	std::string signature;
+	if (!SecurityCrypto::hmacSha256Hex(m_signingKey, message.data(), message.size(), signature))
 		throw std::runtime_error("could not sign internal capability");
-	return Utility::toHex(output, outputLength);
+	return signature;
 }
 
 std::string InternalCapability::base64UrlEncode(const std::string &value)

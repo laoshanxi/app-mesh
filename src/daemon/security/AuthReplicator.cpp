@@ -247,13 +247,13 @@ void AuthReplicator::pullOnce()
 
 		ClientSSLConfig ssl;
 		const ClientSSLConfig *sslConfig = nullptr;
-		if (m_source.rfind("https://", 0) == 0)
+		if (Utility::startWith(m_source, "https://"))
 		{
 			ssl.m_verify_server = true;
 			ssl.m_ca_location = m_caPath;
 			sslConfig = &ssl;
 		}
-		else if (m_source.rfind("http://", 0) != 0)
+		else if (!Utility::startWith(m_source, "http://"))
 		{
 			LOG_WAR << fname << "replication source <" << m_source << "> must start with http:// or https://";
 			return;
