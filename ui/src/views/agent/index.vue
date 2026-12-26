@@ -2,11 +2,6 @@
   <div class="app-container">
     <h1 class="page-title">
       Agents
-      <el-tooltip
-        v-if="forwarding" content="Agent apps are registered per node — this list shows the apps on the forwarded node. Clear the Node selector to switch." placement="right"
-      >
-        <el-tag size="small" type="warning" effect="plain" class="node-tag">node: {{ forwarding }}</el-tag>
-      </el-tooltip>
     </h1>
     <el-row>
       <el-button-group>
@@ -367,17 +362,6 @@ export default {
 <style scoped>
 .el-row {
   margin-bottom: 8px;
-}
-
-/* title + node tag on one line (same treatment as the Workflows page) */
-.page-title {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-}
-
-.node-tag {
-  cursor: help;
 }
 
 /* Flex-fill: page fills app-main; the table row fills the rest — no pixel heights. */

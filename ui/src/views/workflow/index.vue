@@ -2,11 +2,6 @@
   <div class="app-container">
     <h1 class="page-title">
       Workflows
-      <el-tooltip
-        v-if="forwarding" content="Workflows are stored per node — this list shows the registry on the forwarded node. Clear the Node selector to switch." placement="right"
-      >
-        <el-tag size="small" type="warning" effect="plain" class="node-tag">node: {{ forwarding }}</el-tag>
-      </el-tooltip>
     </h1>
     <el-row>
       <el-button-group>
@@ -226,7 +221,6 @@ import workflow from "@/services/workflow";
 import { formatEmpty, formatToLocalIso } from "@/utils";
 import ListEmpty from "@/components/ListEmpty/index.vue";
 import RunDetail from "./RunDetail.vue";
-import { useSettingsStore } from "@/store/settings";
 
 export default {
   components: { Document, List, Monitor, RunDetail, ListEmpty },
@@ -267,12 +261,6 @@ export default {
       monitorRunId: "",
       monitorLoading: false
     };
-  },
-  computed: {
-    // active forward target ("host:port") or "" — workflows are stored per node
-    forwarding() {
-      return useSettingsStore().forwarding || "";
-    }
   },
   created() {
     this.fetchData();
@@ -546,16 +534,6 @@ export default {
 <style lang="scss" scoped>
 .el-row {
   margin-bottom: 8px;
-}
-
-.page-title {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-}
-
-.node-tag {
-  cursor: help;
 }
 
 /* keep table links (Name, Run ID) on one line; the cell handles ellipsis */

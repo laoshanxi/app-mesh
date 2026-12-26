@@ -2,7 +2,6 @@
   <div class="app-container">
     <h1 class="page-title">
       Namespaces
-      <el-tag size="small" type="warning" effect="plain" class="title-tag">active: {{ activeNamespace }}</el-tag>
     </h1>
     <el-row class="toolbar">
       <el-button-group>
@@ -357,7 +356,6 @@ export default {
   margin-bottom: 10px;
 }
 
-.title-tag,
 .inline-tag {
   margin-left: 6px;
   vertical-align: middle;

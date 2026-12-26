@@ -5,57 +5,76 @@
     <breadcrumb class="breadcrumb-container" />
 
     <div class="right-menu">
-      <el-button
-        :icon="Refresh" text :loading="loading" title="Refresh" aria-label="Refresh"
-        @click="refresh()"
-      />
-
-      <span class="namespace-label">Namespace</span>
-      <span class="select-wrap namespace-wrap">
-        <span class="select-sizer" aria-hidden="true">
-          <span v-for="text in namespaceSizerTexts" :key="text">{{ text }}</span>
-        </span>
-        <el-select
-          :model-value="activeNamespace" size="small" class="namespace-select" filterable allow-create
-          default-first-option :loading="namespacesLoading" :title="namespaceTitle"
-          aria-label="Active namespace" @change="onNamespaceChange"
-        >
-          <el-option v-for="ns in namespaceOptions" :key="ns" :label="ns" :value="ns" />
-        </el-select>
-      </span>
-      <el-button
-        v-if="namespaceError" class="namespace-retry" type="danger" text size="small"
-        :loading="namespacesLoading" :aria-label="`Namespace list failed: ${namespaceError}. Retry`"
-        @click="loadNamespaces"
-      >
-        Namespace list failed — Retry
-      </el-button>
-
-      <template v-if="$hasPermission('host-forward')">
-        <span class="namespace-label">Node</span>
-        <span class="select-wrap forward-wrap">
-          <span class="select-sizer" aria-hidden="true">
-            <span v-for="text in forwardSizerTexts" :key="text">{{ text }}</span>
-          </span>
-          <el-tooltip :content="forwardHint" placement="bottom">
-            <el-select
-              v-model="forward"
-              size="small"
-              class="forward-select"
-              filterable
-              allow-create
-              default-first-option
-              clearable
-              placeholder="Select node"
-              :loading="clusterNodesLoading"
-              aria-label="Select node"
-              @change="onForwardTargetChange"
-            >
-              <el-option v-for="item in restaurants" :key="item.value" :label="item.value" :value="item.value" />
-            </el-select>
+      <div class="scope-group" role="group" aria-label="Scope">
+        <span class="select-wrap namespace-wrap" :class="{ 'is-invalid': !!namespaceError }">
+          <el-tooltip :content="namespaceHint" placement="bottom">
+            <span class="select-box">
+              <span class="select-sizer" aria-hidden="true">{{ activeNamespace || "default" }}</span>
+              <el-select
+                :model-value="activeNamespace" class="namespace-select" filterable allow-create
+                default-first-option :loading="namespacesLoading"
+                aria-label="Active namespace" @change="onNamespaceChange"
+              >
+                <template #prefix>
+                  <el-icon><FolderOpened /></el-icon>
+                </template>
+                <el-option v-for="ns in namespaceOptions" :key="ns" :label="ns" :value="ns" />
+              </el-select>
+            </span>
+          </el-tooltip>
+          <el-tooltip
+            v-if="namespaceError" content="Namespace list failed — Retry" placement="bottom"
+          >
+            <el-button
+              class="namespace-retry" type="danger" text circle :icon="RefreshRight"
+              :loading="namespacesLoading" :aria-label="`Namespace list failed: ${namespaceError}. Retry`"
+              @click="loadNamespaces"
+            />
           </el-tooltip>
         </span>
-      </template>
+
+        <el-tooltip v-if="$hasPermission('host-forward')" placement="bottom">
+          <template #content>
+            <span class="forward-hint">
+              <el-icon><component :is="forwardEnabled ? Connection : Monitor" /></el-icon>
+              {{ forwardHint }}
+            </span>
+          </template>
+          <span class="select-wrap forward-wrap" :class="{ 'is-forwarding': forwardEnabled }">
+            <span class="select-box">
+              <span class="select-sizer" aria-hidden="true">{{ displayNode(forward) || "Local" }}</span>
+              <el-select
+                v-model="forward"
+                class="forward-select"
+                filterable
+                allow-create
+                default-first-option
+                clearable
+                placeholder="Local"
+                :loading="clusterNodesLoading"
+                aria-label="Select node"
+                @change="onForwardTargetChange"
+              >
+                <template #prefix>
+                  <el-icon><Monitor /></el-icon>
+                </template>
+                <el-option v-for="item in restaurants" :key="item.value" :label="displayNode(item.value)" :value="item.value" />
+              </el-select>
+            </span>
+          </span>
+        </el-tooltip>
+      </div>
+
+      <span class="nav-divider" aria-hidden="true" />
+
+      <el-tooltip content="Refresh current view" placement="bottom">
+        <el-button
+          class="navbar-refresh" :icon="Refresh" text circle :loading="loading"
+          aria-label="Refresh current view" @click="refresh()"
+        />
+      </el-tooltip>
+
+      <span class="nav-divider" aria-hidden="true" />
 
       <el-dropdown class="avatar-container" trigger="click">
         <div class="avatar-wrapper">
@@ -86,7 +105,17 @@
 import { mapState } from 'pinia'
 import { ElMessage } from 'element-plus'
 import { markRaw } from 'vue'
-import { Refresh, ArrowDown, User, Lock, SwitchButton } from '@element-plus/icons-vue'
+import {
+  Refresh,
+  RefreshRight,
+  ArrowDown,
+  User,
+  Lock,
+  SwitchButton,
+  FolderOpened,
+  Monitor,
+  Connection
+} from '@element-plus/icons-vue'
 import Breadcrumb from '@/components/Breadcrumb/index.vue'
 import Hamburger from '@/components/Hamburger/index.vue'
 import { getClient } from '@/utils/appmeshClient'
@@ -106,11 +135,15 @@ export default {
     ArrowDown,
     User,
     Lock,
-    SwitchButton
+    SwitchButton,
+    FolderOpened,
+    Monitor,
+    Connection
   },
   data() {
     return {
       Refresh: markRaw(Refresh),
+      RefreshRight: markRaw(RefreshRight),
       restaurants: [],
       forwardHistory: [],
       clusterNodes: [],
@@ -138,24 +171,12 @@ export default {
         a === "default" ? -1 : b === "default" ? 1 : a.localeCompare(b)
       );
     },
-    namespaceTitle() {
-      return this.namespaceError
-        ? `Active namespace (namespace list unavailable: ${this.namespaceError})`
-        : "Active namespace";
-    },
-    namespaceSizerTexts() {
-      const texts = [...(this.namespaceOptions || [])];
-      if (this.activeNamespace) texts.push(String(this.activeNamespace));
-      return [...new Set(texts.map(String).filter(Boolean))];
-    },
-    forwardSizerTexts() {
-      const texts = ["Select node"];
-      if (this.forward) texts.push(String(this.forward));
-      if (this.forwarding) texts.push(String(this.forwarding));
-      for (const item of this.restaurants) {
-        if (item?.value) texts.push(String(item.value));
+    namespaceHint() {
+      const ns = this.activeNamespace || "default";
+      if (this.namespaceError) {
+        return `Active namespace [${ns}] (namespace list unavailable: ${this.namespaceError})`;
       }
-      return [...new Set(texts)];
+      return `Active namespace [${ns}]`;
     },
     securityPath() {
       if (this.$hasPermission('principal-list')) return '/security/principals';
@@ -163,8 +184,8 @@ export default {
       return '/security/users';
     },
     forwardHint() {
-      if (this.forwardEnabled) return `Routing requests to [${this.forwarding}]`;
-      return 'Select a cluster node to route requests (port defaults to 6060)';
+      if (this.forwardEnabled) return `Connected to node ${this.displayNode(this.forwarding)}`;
+      return 'Local node';
     }
   },
   created() {
@@ -181,6 +202,9 @@ export default {
     this.loadClusterNodes();
   },
   methods: {
+    displayNode(target) {
+      return String(target || '').replace(/:\d+$/, '');
+    },
     async loadClusterNodes() {
       const permissions = useUserStore().permissions || [];
       if (!permissions.includes("host-forward")) return;
@@ -255,7 +279,7 @@ export default {
 
         this.forwardEnabled = true;
         this.rememberForwardTarget(this.forward);
-        ElMessage.success(`Switched to node ${this.forward}`);
+        ElMessage.success(`Switched to node ${this.displayNode(this.forward)}`);
         this.refresh();
 
       } catch (error) {
@@ -374,11 +398,6 @@ export default {
   }
 }
 </script>
-<style>
-.el-button--text {
-  color: #606266;
-}
-</style>
 <style lang="scss" scoped>
 .navbar {
   height: 50px;
@@ -406,44 +425,6 @@ export default {
     float: left;
   }
 
-  .namespace-label {
-    color: #606266;
-    font-size: 12px;
-    margin-right: 6px;
-    white-space: nowrap;
-  }
-
-  .select-wrap {
-    position: relative;
-    display: inline-block;
-    margin-right: 12px;
-    vertical-align: middle;
-  }
-
-  .select-sizer {
-    display: grid;
-    visibility: hidden;
-    font-size: 12px;
-    line-height: 24px;
-    padding: 0 28px 0 8px;
-    pointer-events: none;
-  }
-
-  /* Stacked candidates: the widest rendered text sets the width. */
-  .select-sizer > span {
-    grid-area: 1 / 1;
-    white-space: nowrap;
-  }
-
-  /* Out of flow: the hidden sizer alone sets the width. */
-  .select-wrap .el-select {
-    position: absolute;
-    top: 0;
-    left: 0;
-    width: 100%;
-    height: 100%;
-  }
-
   .right-menu {
     float: none;
     margin-left: auto;
@@ -451,13 +432,7 @@ export default {
     height: 50px;
     display: flex;
     align-items: center;
-
-    @media (max-width: 1200px) {
-      .namespace-label {
-        display: none;
-      }
-
-    }
+    padding-right: 16px;
 
     .right-menu-item {
       display: inline-block;
@@ -478,7 +453,6 @@ export default {
     }
 
     .avatar-container {
-      margin-right: 30px;
       vertical-align: middle;
 
       .avatar-wrapper {
@@ -490,12 +464,98 @@ export default {
 
         .UserName-avatar {
           white-space: nowrap;
+          font-size: 14px;
         }
 
         .arrow-down {
           font-size: 12px;
         }
       }
+    }
+  }
+
+  .scope-group {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+
+  .select-wrap {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    flex: none;
+  }
+
+  .select-box {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+  }
+
+  /* Hidden copy of the current value sets the select width; padding mirrors
+     the wrapper's horizontal padding, prefix icon and suffix arrow. */
+  .select-sizer {
+    visibility: hidden;
+    padding: 4px 32px 4px 32px;
+    font-size: 14px;
+    line-height: 24px;
+    white-space: nowrap;
+    pointer-events: none;
+  }
+
+  .select-box .el-select {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+  }
+
+  .namespace-select :deep(.el-select__prefix),
+  .forward-select :deep(.el-select__prefix) {
+    color: #909399;
+  }
+
+  .namespace-wrap.is-invalid .namespace-select :deep(.el-select__wrapper) {
+    box-shadow: 0 0 0 1px var(--el-color-danger) inset;
+  }
+
+  .namespace-retry {
+    width: 24px;
+    height: 24px;
+    padding: 0;
+  }
+
+  .forward-hint {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+  }
+
+  .forward-wrap.is-forwarding .forward-select :deep(.el-select__wrapper) {
+    background: var(--el-color-primary-light-9);
+    box-shadow: 0 0 0 1px var(--el-color-primary) inset;
+  }
+
+  .forward-select :deep(.el-select__placeholder) {
+    color: #606266;
+  }
+
+  .nav-divider {
+    flex: none;
+    width: 1px;
+    height: 20px;
+    margin: 0 12px;
+    background: var(--el-border-color);
+  }
+
+  .navbar-refresh {
+    color: #606266;
+  }
+
+  @media (max-width: 1200px) {
+    .nav-divider {
+      margin: 0 8px;
     }
   }
 
@@ -510,33 +570,17 @@ export default {
     .right-menu {
       height: auto;
       min-height: 50px;
-      flex-wrap: wrap;
-      justify-content: flex-end;
       gap: 4px;
-      padding: 4px 4px 4px 0;
+      padding: 4px 8px 4px 0;
       box-sizing: border-box;
-
-      .select-wrap {
-        margin-right: 0;
-      }
-
-      .avatar-container {
-        margin-right: 4px;
-      }
 
       .UserName-avatar {
         display: none;
       }
     }
-  }
 
-  @media (max-width: 480px) {
-    .right-menu {
-      .namespace-retry {
-        width: 100%;
-        justify-content: flex-end;
-        font-size: 11px;
-      }
+    .nav-divider {
+      display: none;
     }
   }
 }

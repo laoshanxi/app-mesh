@@ -2,7 +2,6 @@
   <div class="app-container access-page">
     <h1 class="page-title">
       Access Control
-      <el-tag size="small" type="warning" effect="plain" class="title-tag">namespace: {{ activeNamespace }}</el-tag>
     </h1>
 
     <el-tabs v-model="activeTab" class="access-tabs">
@@ -1127,11 +1126,6 @@ export default {
 </script>
 
 <style scoped>
-.title-tag {
-  margin-left: 6px;
-  vertical-align: middle;
-}
-
 .toolbar {
   margin-bottom: 8px;
   display: flex;

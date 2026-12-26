@@ -2,9 +2,6 @@
   <div class="app-container">
     <h1 class="page-title">
       Applications
-      <el-tag size="small" type="warning" effect="plain" class="namespace-tag">
-        namespace: {{ activeNamespace }}
-      </el-tag>
     </h1>
     <el-row>
       <el-button-group>
@@ -33,7 +30,7 @@
         </el-button>
         <el-button
           v-if="canApp('app-control', 'control')"
-          :icon="Refresh" :disabled="!isSelected || !isEnabled"
+          type="primary" :icon="Refresh" :disabled="!isSelected || !isEnabled"
           @click="btnClick('restart')"
         >
           Restart
@@ -376,11 +373,6 @@ export default {
 <style lang="scss" scoped>
 .el-row {
   margin-bottom: 8px;
-}
-
-.namespace-tag {
-  margin-left: 8px;
-  vertical-align: middle;
 }
 
 /* Flex-fill: page fills app-main; the table row fills the rest. No pixel heights. */
