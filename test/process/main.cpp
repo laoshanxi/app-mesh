@@ -775,6 +775,10 @@ namespace
 		Utility::initPaths("", g_runWorkTree.path);
 		Json::Value root;
 		root["BaseConfig"]["WorkingDirectory"] = g_runWorkTree.path;
+		// These routing tests do not exercise Landlock; keep the sandbox off on
+		// platforms without it.
+		root["Sandbox"]["Enable"] = false;
+		root["Sandbox"]["Mode"] = "off";
 		Configuration::instance(Configuration::FromJson(root));
 	}
 

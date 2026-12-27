@@ -24,6 +24,7 @@
 #include "../DailyLimitation.h"
 #include "../ResourceLimitation.h"
 #include "../process/AppProcess.h"
+#include "../process/LandlockPolicy.h"
 #include "../process/LinuxCgroup.h"
 #if !defined(_WIN32)
 #include "../process/DockerApiProcess.h"
@@ -57,12 +58,16 @@ namespace
 	}
 
 	// The administrator's sandbox.mode of a Principal; the node default when it is unset.
-	SandboxMode principalSandboxMode(const std::string &principalId, SandboxMode nodeDefault)
+	SandboxMode principalSandboxMode(const std::string &principalId, SandboxMode nodeDefault, bool &explicitMode)
 	{
+		explicitMode = false;
 		try
 		{
 			if (const auto principal = Security::instance()->principal(principalId); !principal->sandboxMode().empty())
+			{
+				explicitMode = true;
 				return parseSandboxMode(principal->sandboxMode(), nodeDefault);
+			}
 		}
 		catch (const std::exception &)
 		{
@@ -2073,12 +2078,33 @@ SandboxMode Application::effectiveSandboxMode() const
 	if (!config || !config->sandboxEnabled() || !sandboxApplies())
 		return SandboxMode::Off;
 	const auto nodeDefault = parseSandboxMode(config->getSandboxMode(), SandboxMode::Off);
-	auto mode = principalSandboxMode(m_ownerPrincipalId, nodeDefault);
+	bool explicitMode = false;
+	auto mode = principalSandboxMode(m_ownerPrincipalId, nodeDefault, explicitMode);
 	// An on-demand run executes the base application's definition: the stricter owner policy wins.
 	if (!m_runBaseApp.empty())
 	{
 		if (const auto base = config->getApp(m_runBaseApp, false))
-			mode = stricterSandboxMode(mode, principalSandboxMode(base->getOwnerPrincipalId(), nodeDefault));
+		{
+			bool baseExplicit = false;
+			mode = stricterSandboxMode(mode, principalSandboxMode(base->getOwnerPrincipalId(), nodeDefault, baseExplicit));
+			explicitMode = explicitMode || baseExplicit;
+		}
+	}
+	if (mode != SandboxMode::Off && !explicitMode)
+	{
+		// The node default degrades to off where the sandbox cannot apply: a
+		// platform or kernel without Landlock, or a root daemon that has no
+		// non-root execution user. An explicit Principal mode still fails closed.
+		if (LandlockPolicy::detectAbi() <= 0)
+			return SandboxMode::Off;
+#if !defined(_WIN32)
+		if (os::getUid() == 0)
+		{
+			const auto execUser = getExecUser();
+			if (execUser.empty() || execUser == "root")
+				return SandboxMode::Off;
+		}
+#endif
 	}
 	return mode;
 }

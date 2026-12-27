@@ -1156,6 +1156,8 @@ setup_ssl_certificates() {
         fi
         [ -f "${ssl_dir}/server.pem" ] || [ -f "${legacy_ssl_dir}/server.pem" ] ||
             die "The Vault PKI source is selected but no TLS material was issued; run ${AUTH_LAUNCHER} bootstrap"
+        # The CA private key stays in Vault; drop any legacy local copy.
+        rm -f "${ssl_dir}/ca-key.pem" "${legacy_ssl_dir}/ca-key.pem"
         return
     fi
 
@@ -1164,7 +1166,7 @@ setup_ssl_certificates() {
         if [ -f "$generator" ]; then
             mkdir -p "$ssl_dir"
             APPMESH_SSL_OUTPUT_DIR="$ssl_dir" bash "$generator"
-            chmod 600 "${ssl_dir}/ca-key.pem" "${ssl_dir}/server-key.pem" "${ssl_dir}/client-key.pem" 2>/dev/null || true
+            chmod 600 "${ssl_dir}/server-key.pem" "${ssl_dir}/client-key.pem" 2>/dev/null || true
             chmod 644 "${ssl_dir}/ca.pem" "${ssl_dir}/server.pem" "${ssl_dir}/client.pem" 2>/dev/null || true
         else
             die "SSL certificate generation script not found: $generator"
@@ -1172,6 +1174,8 @@ setup_ssl_certificates() {
     else
         info "Preserving existing SSL certificates"
     fi
+    # The CA private key is not runtime material; drop a legacy copy.
+    rm -f "${ssl_dir}/ca-key.pem" "${legacy_ssl_dir}/ca-key.pem"
 }
 
 # User-facing introduction written to stdout and NEXT_STEPS_FILE without timestamps.
@@ -1229,11 +1233,11 @@ print_startup_instructions() {
                 echo "  ${sudo_prefix}${auth_env}${PROG_HOME}/script/appmesh-auth.sh print-initial-password"
                 echo "  Optional: echo 'your-password' | ${sudo_prefix}${auth_env}${PROG_HOME}/script/appmesh-auth.sh set-initial-password, then restart appmesh"
             else
-                echo "  The initial password was removed on this host. Set a new one:"
-                echo "  ${sudo_prefix}${auth_env}${PROG_HOME}/script/appmesh-auth.sh rotate-initial-password, then restart appmesh"
-                echo "  or: echo 'your-password' | ${sudo_prefix}${auth_env}${PROG_HOME}/script/appmesh-auth.sh set-initial-password, then restart appmesh"
+                echo "  No initial password is stored on disk. Set one before signing in:"
+                echo "  echo 'your-password' | ${sudo_prefix}${auth_env}${PROG_HOME}/script/appmesh-auth.sh set-initial-password"
+                echo "  then start (or restart) appmesh."
             fi
-            echo "  ${auth_env}${appm_cmd} logon --username admin@appmesh.local"
+            echo "  ${auth_env}${appm_cmd} logon --device    # --username needs APPMESH_AUTH_PASSWORD_FLOW=true"
         else
             echo "  ${auth_env}${appm_cmd} logon --browser"
         fi
@@ -1319,9 +1323,17 @@ main() {
     # Setup
     setup_env_file
     provision_secret_master_key
-    configure_authentication
+    # The file source must sign certificates before the authentication
+    # bootstrap renders a non-loopback Dex TLS configuration. The Vault source
+    # issues TLS inside the bootstrap itself, so it validates afterwards.
+    if [ "${APPMESH_SSL_SOURCE:-file}" != "vault" ]; then
+        setup_ssl_certificates
+        configure_authentication
+    else
+        configure_authentication
+        setup_ssl_certificates
+    fi
     setup_service
-    setup_ssl_certificates
     setup_permissions
 
     # Print instructions

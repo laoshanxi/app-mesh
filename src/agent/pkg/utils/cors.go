@@ -41,6 +41,8 @@ var allowedHeaders = []string{
 	"DNT",
 	"Cache-Control",
 	"Authorization",
+	// Replay-protection nonce sent by the SDKs on every request
+	"X-Nonce",
 	// File headers
 	"X-File-Path",
 	"X-File-Mode",

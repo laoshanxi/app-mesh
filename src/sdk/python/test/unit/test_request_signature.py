@@ -330,8 +330,11 @@ class TestHeadersAttached(unittest.TestCase):
         with mock.patch.object(client.session, "get", return_value=resp) as get:
             client._request_http(AppMeshClient._Method.GET, path="/appmesh/apps")
         headers = get.call_args.kwargs["headers"]
-        for header in ("X-Request-Key", "X-Timestamp", "X-Nonce", "X-Signature"):
+        for header in ("X-Request-Key", "X-Timestamp", "X-Signature"):
             self.assertNotIn(header, headers)
+        # Replay protection is enforced by default, so unsigned HTTP requests
+        # still carry a fresh nonce.
+        self.assertIn("X-Nonce", headers)
 
     def test_http_get_stream_signs_as_get(self):
         # GET_STREAM is a client-only pseudo-method; the wire method GET is signed.

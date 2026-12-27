@@ -12,7 +12,7 @@ The CLI supports three sign-in methods. Without flags, `appm logon` picks one fr
 | Device authorization | `appm logon` or `appm logon --device` | Default on a headless computer. Complete the approval on a second device. |
 | Built-in password | `appm logon --password` | Use this method for the packaged administrator or viewer. The CLI reads the password from the terminal, or from standard input with `--password-stdin`. |
 
-Built-in password login is an explicit choice: pass `--password`, `--username`, or `--password-stdin` to select it. You can supply the non-secret username with `--username`. The CLI reads the password from the terminal prompt without echoing it. Add `--password-stdin` to read the password from standard input instead. Use this option in a pipeline that has no terminal.
+Built-in password login is an explicit choice: pass `--password`, `--username`, or `--password-stdin` to select it. It also requires the deployment to enable the password grant (`password_flow: true` or `APPMESH_AUTH_PASSWORD_FLOW=true`); the default is off. You can supply the non-secret username with `--username`. The CLI reads the password from the terminal prompt without echoing it. Add `--password-stdin` to read the password from standard input instead. Use this option in a pipeline that has no terminal.
 
 ```bash
 appm logon --username admin@appmesh.local
@@ -21,8 +21,7 @@ appm ls
 appm logoff
 
 # Sign in without a terminal (Docker or CI)
-sudo /opt/appmesh/script/appmesh-auth.sh print-initial-password \
-  | appm logon --username admin@appmesh.local --password-stdin
+printf '%s\n' 'your-password' | appm logon --username admin@appmesh.local --password-stdin
 ```
 
 Use `--auth-access-url` only when the client needs a different network route to the same authentication service. You can also set `APPMESH_AUTH_ACCESS_URL`.
@@ -40,7 +39,8 @@ The CLI gets the issuer, audience, client ID, scopes, and supported flows from t
 A new built-in installation has no active administrator role. Complete one sign-in on the authentication owner host:
 
 ```bash
-appm logon --username admin@appmesh.local
+appm logon --device
+# With the optional password grant enabled: appm logon --username admin@appmesh.local
 ```
 
 This command assigns the first administrator role when all security checks pass. The assignment is automatic and can occur only once.

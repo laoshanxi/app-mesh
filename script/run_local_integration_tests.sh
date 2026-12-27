@@ -36,10 +36,19 @@ wait_ready() { # name wss_port
     die "daemon in ${name} not ready after 120s"
 }
 
+password_file() { # name
+    printf '%s/appmesh-it-%s-admin-password' "${ENV_DIR}" "$1"
+}
+
 mint_token() { # name
     local name="$1" pw token
-    pw=$(docker exec "${name}" sed -n 's/^password=//p' /opt/appmesh/work/auth/secrets/initial-admin-credentials) \
-        || return 1
+    if [ -r "$(password_file "${name}")" ]; then
+        pw=$(cat "$(password_file "${name}")")
+    else
+        # Legacy container created before the password file was mounted.
+        pw=$(docker exec "${name}" sed -n 's/^password=//p' /opt/appmesh/work/auth/secrets/initial-admin-credentials)
+    fi
+    [ -n "${pw}" ] || return 1
     # Enroll the first admin from inside the container; the loopback via the agent
     # port is rejected, and the CLI window check auto-enrolls a fresh daemon.
     printf '%s' "${pw}" | docker exec -i "${name}" appm \
@@ -58,10 +67,26 @@ start_daemon() { # name [port-base]
     local name="$1" base="${2:-7000}"
     local rest=$((base)) tcp=$((base + 2)) wss=$((base + 3)) ca token
     if ! docker inspect "${name}" >/dev/null 2>&1; then
+        local pw_file pw_dir
+        pw_file="$(password_file "${name}")"
+        pw_dir="$(dirname "${pw_file}")"
+        if [ ! -r "${pw_file}" ]; then
+            umask 077
+            openssl rand -hex 24 > "${pw_file}" || die "cannot create ${pw_file}"
+        fi
         docker run -d --name "${name}" --hostname appmesh-master \
             -p "127.0.0.1:${rest}:6060" -p "127.0.0.1:${tcp}:6062" \
-            -p "127.0.0.1:${wss}:6063" "${IMAGE}" >/dev/null \
+            -p "127.0.0.1:${wss}:6063" \
+            -e APPMESH_AUTH_PASSWORD_FLOW=true \
+            -e APPMESH_AUTH_GUEST=on \
+            "${IMAGE}" >/dev/null \
             || die "cannot start ${name} from ${IMAGE}"
+        wait_ready "${name}" "${wss}"
+        # Seed through docker exec so the host secret file stays mode 600 and
+        # the container UID never reads a host path. Restart applies the hash.
+        docker exec -i "${name}" /opt/appmesh/script/appmesh-auth.sh set-initial-password < "${pw_file}" \
+            || die "cannot seed the initial administrator password in ${name}"
+        docker restart "${name}" >/dev/null || die "cannot restart ${name}"
     elif [ "$(docker inspect -f '{{.State.Running}}' "${name}")" != "true" ]; then
         docker start "${name}" >/dev/null || die "cannot restart ${name}"
     fi
@@ -85,7 +110,7 @@ start_daemon() { # name [port-base]
 
 stop_daemon() {
     docker rm -f "$1" >/dev/null 2>&1 || true
-    rm -f "$(env_file "$1")" "${ENV_DIR}/appmesh-it-$1-ca.pem"
+    rm -f "$(env_file "$1")" "${ENV_DIR}/appmesh-it-$1-ca.pem" "$(password_file "$1")"
 }
 
 stop_all() {

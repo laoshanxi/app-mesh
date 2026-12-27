@@ -35,7 +35,7 @@ USER nginx
 # echo back with its port (default: a reserved, never-resolvable placeholder,
 # so only loopback hosts are whitelisted); set it when the UI is published
 # behind a real hostname. Any value must be plain hostname[:port] characters.
-ENV VUE_APP_TITLE="App Mesh" APP_MESH_API_URL="https://127.0.0.1:6060" APP_MESH_AUTH_URL="http://127.0.0.1:6065" APP_MESH_ADMIN_UI_URL="http://127.0.0.1:6068" PROXY_SSL_VERIFY="off" UI_PUBLIC_HOST="unset.invalid"
+ENV VUE_APP_TITLE="App Mesh" APP_MESH_API_URL="https://127.0.0.1:6060" APP_MESH_AUTH_URL="http://127.0.0.1:6065" PROXY_SSL_VERIFY="off" UI_PUBLIC_HOST="unset.invalid"
 HEALTHCHECK --interval=30s --timeout=3s --start-period=65s --retries=3 \
     CMD curl -fsk https://localhost:443/health >/dev/null 2>&1 || exit 1
 EXPOSE 443

@@ -44,13 +44,21 @@ Think serverless, on your own machines.
 
 ## ⚡ Quick Start
 
-Start the daemon in Docker:
+Start the daemon in Docker, set a known administrator password through `docker exec` (no plaintext password is stored on disk), and restart so the stored hash takes effect:
 
 ```shell
-docker run -d --restart=always --name=appmesh --net=host -v appmesh-work:/opt/appmesh/work -v /var/run/docker.sock:/var/run/docker.sock laoshanxi/appmesh:latest
+docker run -d --restart=always --name=appmesh --net=host \
+  -v appmesh-work:/opt/appmesh/work \
+  -e APPMESH_AUTH_PASSWORD_FLOW=true \
+  -v /var/run/docker.sock:/var/run/docker.sock laoshanxi/appmesh:latest
+
+# Wait for the daemon to answer, then set the administrator password and apply it.
+until docker exec appmesh curl -sfk https://127.0.0.1:6060/appmesh/auth/config >/dev/null; do sleep 1; done
+printf '%s\n' 'your-password' | docker exec -i appmesh /opt/appmesh/script/appmesh-auth.sh set-initial-password
+docker restart appmesh
 ```
 
-The `appmesh-work` volume persists authentication state and application definitions. The container runs as UID 482 — grant that identity access to the Docker socket to manage Docker apps.
+The `appmesh-work` volume persists authentication state and application definitions. The container runs as UID 482 — grant that identity access to the Docker socket to manage Docker apps. This quick start enables the password grant for `appm logon`; production installations leave it off and use device or browser sign-in.
 
 Host your first app with the `appm` CLI — open a shell in the daemon container:
 
@@ -58,7 +66,7 @@ Host your first app with the `appm` CLI — open a shell in the daemon container
 $ docker exec -ti appmesh bash
 
 # Sign in once (non-interactive; add --auth-allow-http when the issuer runs plain HTTP off loopback)
-$ /opt/appmesh/script/appmesh-auth.sh print-initial-password | appm logon -u admin@appmesh.local --password-stdin
+$ printf '%s\n' 'your-password' | appm logon -u admin@appmesh.local --password-stdin
 
 # List registered applications
 $ appm ls
@@ -77,11 +85,10 @@ $ appm ls -a myapp -o
 2 Wed Sep 16 10:56:14 2026
 ```
 
-Send a task message to a running app through the SDK. Mint an admin token first (see the [authentication guide](https://app-mesh.readthedocs.io/en/latest/security/Authentication.html)):
+Send a task message to a running app through the SDK. Mint an administrator token first (password grant enabled above; see the [authentication guide](https://app-mesh.readthedocs.io/en/latest/security/Authentication.html)):
 
 ```shell
-$ export APPMESH_BEARER_TOKEN=$(/opt/appmesh/script/appmesh-auth.sh print-initial-password \
-    | /opt/appmesh/script/appmesh-auth.sh user-token)
+$ export APPMESH_BEARER_TOKEN=$(printf '%s\n' 'your-password' | /opt/appmesh/script/appmesh-auth.sh user-token)
 ```
 
 ```python

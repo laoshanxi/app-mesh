@@ -389,6 +389,7 @@ public class AppMeshClientWSS extends AppMeshClient {
         conn.setRequestMethod("GET");
         conn.setRequestProperty(X_FILE_PATH_HEADER, encodeURIComponent(remoteFile));
         conn.setRequestProperty(AUTHORIZATION_HEADER, authToken);
+        conn.setRequestProperty(RequestSigner.NONCE_HEADER, UUID.randomUUID().toString());
         String namespace = commonHeaders.get(X_NAMESPACE_HEADER);
         if (namespace != null) {
             conn.setRequestProperty(X_NAMESPACE_HEADER, namespace);
@@ -484,6 +485,7 @@ public class AppMeshClientWSS extends AppMeshClient {
         conn.setDoOutput(true);
         conn.setRequestMethod("POST");
         conn.setRequestProperty(AUTHORIZATION_HEADER, authToken);
+        conn.setRequestProperty(RequestSigner.NONCE_HEADER, UUID.randomUUID().toString());
         conn.setRequestProperty(X_FILE_PATH_HEADER, encodeURIComponent(remoteFile));
         conn.setRequestProperty("Content-Type", "application/octet-stream");
         if (overwrite) {

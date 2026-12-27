@@ -543,12 +543,16 @@ main() {
         create_certs_openssl "$hosts"
     fi
 
+    # The CA private key signs the leaf certificates and must not stay on the
+    # runtime node: any reader could otherwise mint a node trusted by every peer.
+    cleanup_file ca-key.pem
+
     if ! verify_certificates; then
         die "Certificate verification failed"
     fi
 
     log "Generated files:"
-    log "  CA:     ca.pem, ca-key.pem"
+    log "  CA:     ca.pem (private key not retained)"
     log "  Server: server.pem, server-key.pem"
     log "  Client: client.pem, client-key.pem"
     log ""

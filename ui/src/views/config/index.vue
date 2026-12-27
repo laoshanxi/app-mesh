@@ -353,7 +353,7 @@ export default {
           CorsDisabled: false,
           CorsAllowOrigins: [],
           CsrfAllowedOrigins: [],
-          RequestReplayProtection: "off",
+          RequestReplayProtection: "enforce",
           RequestSignature: "off",
           RequestReplayWindowSeconds: 300,
           FileAllowedBaseDir: "",
@@ -371,11 +371,11 @@ export default {
         },
         Docker: {
           Enable: true,
-          HostSecurityPolicy: "off",
+          HostSecurityPolicy: "enforce",
         },
         Sandbox: {
-          Enable: false,
-          Mode: "off",
+          Enable: true,
+          Mode: "write",
         },
       },
       configData: null,

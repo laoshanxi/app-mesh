@@ -14,16 +14,16 @@ owner/follower design.
 
 | I want to ... | Do this | Details |
 | --- | --- | --- |
-| Sign in for the first time | Read the generated password with `print-initial-password` | [First sign-in](#first-sign-in) |
+| Sign in for the first time | Set a password with `set-initial-password` (or `APPMESH_ADMIN_PASSWORD_FILE` in a container), then sign in | [First sign-in](#first-sign-in) |
 | Choose my own administrator password | Pipe it to `set-initial-password`, then restart | [Choosing your own password](#choosing-your-own-administrator-password) |
 | Set the password when a container starts | Mount a secret file and set `APPMESH_ADMIN_PASSWORD_FILE` | [Container first start](#container-first-start) |
-| Replace a leaked or lost password | `rotate-initial-password`, then restart | [Rotating and forgetting](#rotating-recovering-and-forgetting) |
-| Get a token for CI or an SDK | `automation-token` (machine), `user-token` (user), or `user-token --with-refresh` (token set for a built-in SDK refresh provider) | [Getting a token](#getting-a-token-for-sdk-and-ci) |
-| Manage users, clients, and sessions | Enable the administration UI with `APPMESH_AUTH_ADMIN_UI=on`, then open `http://127.0.0.1:6068` | [Administration UI](#administration-ui) |
+| Replace a leaked or lost password | `rotate-initial-password` (prints the new password once), then restart | [Rotating and forgetting](#rotating-recovering-and-forgetting) |
+| Get a token for CI or an SDK | `automation-token` (machine), or enable the password grant and use `user-token` / `user-token --with-refresh` | [Getting a token](#getting-a-token-for-sdk-and-ci) |
+| Manage users, clients, and sessions | Enable the administration UI with `APPMESH_AUTH_ADMIN_UI=on`, then open `http://127.0.0.1:6068` over a local SSH tunnel | [Administration UI](#administration-ui) |
 | Add another user | `add-user` with the password on standard input | [Adding a user](#adding-a-user) |
 | Delete a user | `delete-user` with the address | [Deleting a user](#deleting-a-user) |
-| Use a password from the Python SDK | Built-in `PasswordGrantProvider`, a custom `TokenProvider`, or exchange the token first | [Python SDK password sign-in](#using-a-password-from-the-python-sdk) |
-| Turn off the password grant (pure PKCE) | `password_flow: false` in `oidc.yaml` | [Disabling the password grant](#disabling-the-password-grant) |
+| Use a password from the Python SDK | Enable the password grant, then use built-in `PasswordGrantProvider`, a custom `TokenProvider`, or exchange the token first | [Python SDK password sign-in](#using-a-password-from-the-python-sdk) |
+| Enable the password grant (optional) | `password_flow: true` in `oidc.yaml` | [Enabling the password grant](#enabling-the-password-grant) |
 | Turn off refresh tokens (short sessions) | `refresh_token: false` in `oidc.yaml` | [Disabling refresh tokens](#disabling-refresh-tokens) |
 | Manage users on Windows | Static admin/guest only; dynamic users need an external IdP | [Windows user management](#windows-user-management) |
 
@@ -33,20 +33,21 @@ actions are Linux-only) and the Linux install root `/opt/appmesh`.
 
 ## First sign-in
 
-The first bootstrap generates a random administrator password
-(`openssl rand -hex 24`, 48 hex characters). There is intentionally no
-command-line argument or environment variable to preset it: environment values
-leak into `docker inspect`, compose files, CI logs, and `/proc/<pid>/environ`.
-
-Read the password on the authentication owner host:
+No initial password is stored on disk. Bootstrap writes only the administrator
+password hash. Set a known password on the authentication owner host before
+first sign-in, or mount `APPMESH_ADMIN_PASSWORD_FILE` in a container:
 
 ```shell
-sudo /opt/appmesh/script/appmesh-auth.sh print-initial-password
-
-# Without a terminal, pipe it straight into the CLI:
-sudo /opt/appmesh/script/appmesh-auth.sh print-initial-password \
-  | appm logon --username admin@appmesh.local --password-stdin
+echo 'your-password' | sudo /opt/appmesh/script/appmesh-auth.sh set-initial-password
+# For a fresh native install, start the service after this command.
+# Use browser/device sign-in by default; --username needs password_flow: true.
+appm logon --device
 ```
+
+`rotate-initial-password` generates a random password, prints it one time to
+standard output, and stores only its hash. `print-initial-password` remains for
+upgraded installations that still have a legacy plaintext `password=` line; a
+new installation has no plaintext to print.
 
 Bootstrap state lives in `work/auth/secrets/`. Every file is mode `600`, owned
 by the directory owner, and single-linked. The `appmesh-auth.sh` launcher
@@ -55,13 +56,20 @@ owner-only regular-file check to the `secret-master-key` file at startup.
 
 | File | Content |
 | --- | --- |
-| `initial-admin-credentials` | Administrator `username` / `email` / `user_id` / `password_hash` / `password` |
-| `initial-viewer-credentials` | Read-only viewer (`guest@appmesh.local`), same format |
+| `initial-admin-credentials` | Administrator `username` / `email` / `user_id` / `password_hash` |
+| `initial-viewer-credentials` | Optional read-only viewer (`guest@appmesh.local`), same format. Created only when `APPMESH_AUTH_GUEST=on` |
 | `automation-client` | Secret of the `appmesh-automation` confidential client |
 | `secret-master-key` | Encryption key for protected environment values. Include it in every backup of the work directory. |
 
-The `password=` line (plaintext) exists only so that `print-initial-password`
-can display it. The authentication service reads only `password_hash=`.
+The authentication service reads only `password_hash=`. The files do not
+separate applications from the daemon when they share an OS user. The container
+runs the daemon and its native applications as UID 482, and a non-root native
+daemon runs applications as its own user; an application in that node can read
+`work/auth` and `work/ssl`. Treat such a node as one trust domain. Use a root
+daemon with a non-root `DefaultExecUser` and per-Principal `execution_user`, or
+an external identity and secret service, when untrusted applications share a
+node. The bootstrap plaintext password and the CA private key are not kept on
+disk.
 
 ## Choosing your own administrator password
 
@@ -94,8 +102,8 @@ Rules:
   credential file at every startup, so the old password stays valid until the
   restart. Editing `work/auth/dex/dex.yaml` directly never works — it is
   overwritten.
-- The helper keeps the plaintext `password=` line, so
-  `print-initial-password` still works afterwards.
+- The helper stores only the password hash. It does not write the plaintext
+  password to disk.
 
 ### Container first start
 
@@ -115,8 +123,10 @@ docker run -d --name appmesh \
 
 The entrypoint applies the file only while no administrator credential exists —
 the first boot. Later `set-initial-password` and `rotate-initial-password`
-changes survive container restarts even when the variable stays set. In
-`external` authentication mode the variable is ignored.
+changes survive container restarts even when the variable stays set. Without
+this variable the container starts with an unrecoverable random password; run
+`set-initial-password` with `docker exec` and restart the container to choose
+one. In `external` authentication mode the variable is ignored.
 
 An equivalent pre-seed alternative runs the helper against the volume before
 the first start; bootstrap then keeps the credential instead of generating a
@@ -147,16 +157,14 @@ preserve ownership.
 
 | Command | Semantics |
 | --- | --- |
-| `rotate-initial-password` | Generates a new random password and writes hash and plaintext. **Until the restart the old password still works and the new one does not;** after the restart they switch. This is the only recovery path for a lost password. |
-| `forget-initial-password` | Removes only the plaintext line. The hash is unchanged, so the existing password keeps working; `print-initial-password` stops working. |
+| `rotate-initial-password` | Generates a new random password, prints it one time to standard output, and stores only its hash. **Until the restart the old password still works and the new one does not;** after the restart they switch. This is the only recovery path for a lost password. |
+| `forget-initial-password` | Removes a legacy plaintext `password=` line from an upgraded installation. The hash is unchanged, so the existing password keeps working; `print-initial-password` stops working. |
 
 Two points are easy to get backwards:
 
-- `forget` does **not** change the password. It only makes the plaintext
-  unrecoverable. Use `rotate` (or `set-initial-password`) to change it.
-- The leftover hash is not a credential. Using it as a password returns `401`,
-  although it corresponds to the same password. Plaintext and hash are not
-  cross-validated, so if they disagree only `print-initial-password` lies.
+- `forget` does **not** change the password. It only removes legacy plaintext.
+  Use `rotate` (or `set-initial-password`) to change it.
+- The stored hash is not a credential. Using it as a password returns `401`.
 
 ## Administration UI
 
@@ -171,15 +179,18 @@ The administration UI and its Dex administrative gRPC listener are off by
 default. Set `APPMESH_AUTH_ADMIN_UI=on` in the service environment and restart
 to enable them. When enabled, the UI listens on loopback only
 (`http://127.0.0.1:6068`) and the gRPC API listens on `127.0.0.1:6067`
-(`APPMESH_AUTH_GRPC_LISTEN`). The administration pages require a session or a
-bearer token that holds the `principal-set` permission; the web UI's
-**Security > Users** page opens that session. Without the web UI, manage users
-with `add-user` and `delete-user`.
+(`APPMESH_AUTH_GRPC_LISTEN`). The launcher rejects non-loopback listen values.
+The administration pages require a session or a bearer token that holds the
+`principal-set` permission. The packaged web UI does not proxy the admin UI;
+its **Security > Users** page shows the SSH port-forward instructions.
+`add-user` and `delete-user` also call this loopback service, so the
+administration UI must be enabled for them too. The web page shows how to
+reach the UI through an SSH tunnel without a proxy.
 
 Key facts:
 
 - Users are created under **Passwords → Create a password** and can sign in
-  immediately. The packaged `admin@appmesh.local` and `guest@appmesh.local`
+  immediately. The packaged `admin@appmesh.local` and optional `guest@appmesh.local`
   identities are static and cannot be changed here.
 - A user created in the UI has no App Mesh role. Use
   [`add-user`](#adding-a-user) to create and bind in one step, or set the role
@@ -264,32 +275,31 @@ through the pure-Go `modernc.org/sqlite` driver. Identities created with
 the database lives in `work\auth\dex\dex.db` under the App Mesh root, and the
 `add-user` / `delete-user` commands work as documented above.
 
-## Disabling the password grant
+## Enabling the password grant
 
-Pure PKCE deployments can turn off the OAuth resource-owner password grant in
-built-in mode:
+The OAuth resource-owner password grant is disabled by default. Enable it in
+built-in mode only when a deployment needs `user-token`, direct CLI/SDK
+password login, `PasswordGrantProvider`, or the container agent:
 
 ```yaml
 # config/oidc.yaml
 OIDC:
-  password_flow: false
+  password_flow: true
 ```
 
-or with `APPMESH_AUTH_PASSWORD_FLOW=false`. The setting takes effect in two
+or with `APPMESH_AUTH_PASSWORD_FLOW=true`. The setting takes effect in two
 places:
 
-- The Engine stops advertising `password` in the `flows` list of
-  `/appmesh/auth/config`, so the CLI automatically picks PKCE or device
-  sign-in instead.
-- `appmesh-auth.sh` / `appmesh-auth.ps1` render the Dex `grantTypes` without
-  `"password"`, so the token endpoint rejects `grant_type=password`:
-  `user-token` and direct password grants (including the
-  [Python SDK example](#using-a-password-from-the-python-sdk)) stop working.
+- The Engine advertises `password` in the `flows` list of
+  `/appmesh/auth/config`, so the CLI can select password login when requested.
+- `appmesh-auth.sh` / `appmesh-auth.ps1` render the Dex `grantTypes` with
+  `"password"`.
 
-Browser sign-in of local password users still works — the Dex password
-database and `passwordConnector: local` stay enabled — and `automation-token`
-(`client_credentials`) is unaffected. In `external` mode the Engine never
-advertises the password flow and this setting has no effect.
+With the default `false`, `user-token` and direct password grants fail fast
+with a clear message. Browser sign-in of local password users still works —
+the Dex password database and `passwordConnector: local` stay enabled — and
+`automation-token` (`client_credentials`) is unaffected. In `external` mode
+the Engine never advertises the password flow and this setting has no effect.
 
 ## Disabling refresh tokens
 
@@ -350,7 +360,8 @@ echo 'your-password' | sudo /opt/appmesh/script/appmesh-auth.sh user-token
 export APPMESH_BEARER_TOKEN=$(echo 'your-password' | sudo /opt/appmesh/script/appmesh-auth.sh user-token)
 
 # Another built-in identity, or a container:
-echo 'guest-password' | sudo /opt/appmesh/script/appmesh-auth.sh user-token guest@appmesh.local
+# Optional guest identity (APPMESH_AUTH_GUEST=on):
+# echo 'guest-password' | sudo /opt/appmesh/script/appmesh-auth.sh user-token guest@appmesh.local
 echo 'your-password' | docker exec -i appmesh /opt/appmesh/script/appmesh-auth.sh user-token
 ```
 
@@ -370,6 +381,7 @@ export APPMESH_BEARER_TOKEN=$(curl -s -u "appmesh-cli:" -X POST \
   | python3 -c 'import sys,json;print(json.load(sys.stdin)["access_token"])')
 ```
 
+- The password grant must be enabled for this command (`password_flow: true` or `APPMESH_AUTH_PASSWORD_FLOW=true`); it is off by default.
 - Port 6065 is the loopback authentication service; remote clients use the
   agent port 6060 instead.
 - The audience scope is colon-separated: `audience:server:client_id:appmesh-api`.
@@ -491,11 +503,14 @@ and reports the principal and expiry from that token.
 
 ## Using a password from the Python SDK
 
-`AppMeshClient` accepts a `bearer_token` or a `token_provider`. The built-in
-`PasswordGrantProvider` runs the password grant inside the SDK: it mints an
-access token on first use, re-mints shortly before expiry (the access token
-lives only 30 minutes), and re-authenticates once after an Engine 401. With
-`password_file` the file is re-read on every grant, so a password rotation
+`AppMeshClient` accepts a `bearer_token` or a `token_provider`. The password
+grant must be enabled (`password_flow: true` or
+`APPMESH_AUTH_PASSWORD_FLOW=true`); it is off by default.
+
+The built-in `PasswordGrantProvider` runs the password grant inside the SDK: it
+mints an access token on first use, re-mints shortly before expiry (the access
+token lives only 30 minutes), and re-authenticates once after an Engine 401.
+With `password_file` the file is re-read on every grant, so a password rotation
 takes effect without a process restart:
 
 ```python
@@ -535,7 +550,7 @@ example above.
 
 ### Request signatures and replay protection
 
-An access token authenticates the caller. A deployment that also needs per-request integrity or replay rejection enables the request hardening layers. These are independent of OAuth: issue a signing API key, then enable `REST.RequestReplayProtection` and `REST.RequestSignature`. See the Security guide, section "Request replay protection and signatures".
+An access token authenticates the caller. Request replay rejection is on by default (`REST.RequestReplayProtection: enforce`); the packaged SDKs send a fresh `X-Nonce` on each HTTP request and use the frame UUID on TCP/WSS. A deployment that terminates TLS at a proxy also enables `REST.RequestSignature` after it issues a signing API key. See the Security guide, section "Request replay protection and signatures".
 
 The order matters: with `REST.RequestSignature: enforce` every authenticated route, including `POST /appmesh/security/apikeys`, requires a valid signature. A fresh deployment that enforces from the first boot cannot issue a key over the API, and a principal that revokes its last key cannot issue itself a new one.
 
@@ -552,7 +567,7 @@ A principal without any key can also be re-keyed by an administrator who still h
 | Item | Value |
 | --- | --- |
 | Administrator | `admin@appmesh.local` / username `admin` / user ID `2d1c8c38-3898-4c89-a78b-3caa42f203c1` |
-| Read-only viewer | `guest@appmesh.local` / username `guest` / user ID `93ad39b4-eb6f-4945-97a1-3366451867fb` |
+| Read-only viewer (optional, `APPMESH_AUTH_GUEST=on`) | `guest@appmesh.local` / username `guest` / user ID `93ad39b4-eb6f-4945-97a1-3366451867fb` |
 | Automation client | `appmesh-automation` (confidential; the principal is derived from the client ID and stays stable across secret regeneration) |
 
 OAuth clients defined in `src/apps/identity/dex.yaml`:

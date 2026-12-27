@@ -151,6 +151,8 @@ func TestCorsPreflightFromListedOrigin(t *testing.T) {
 	}
 	if got := recorder.Header().Get("Access-Control-Allow-Headers"); got == "" {
 		t.Fatal("preflight must carry Allow-Headers")
+	} else if !containsToken(got, "X-Nonce") {
+		t.Fatalf("preflight Allow-Headers must include X-Nonce, got %q", got)
 	}
 	if got := recorder.Header().Get("Access-Control-Max-Age"); got == "" {
 		t.Fatal("preflight must carry Max-Age")

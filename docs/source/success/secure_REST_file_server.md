@@ -89,7 +89,6 @@ services:
     volumes:
       - ./data/:/data/
       - ./ca.pem:/opt/appmesh/work/ssl/ca.pem
-      - ./ca-key.pem:/opt/appmesh/work/ssl/ca-key.pem
       - ./server.pem:/opt/appmesh/work/ssl/server.pem
       - ./server-key.pem:/opt/appmesh/work/ssl/server-key.pem
       - ./client.pem:/opt/appmesh/work/ssl/client.pem

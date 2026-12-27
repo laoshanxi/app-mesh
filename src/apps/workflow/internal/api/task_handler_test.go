@@ -6,6 +6,8 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -353,5 +355,34 @@ func TestHandleWorkflowAdd_RejectsOversizedYAML(t *testing.T) {
 	resp := h.handleWorkflowAdd(Request{Workflow: "big", Content: oversized}, "", "admin", true)
 	if resp.Status != "error" || !strings.Contains(resp.Message, "exceeds maximum size") {
 		t.Fatalf("expected oversized YAML error, got %+v", resp)
+	}
+}
+
+// The Engine enforces X-Nonce on authenticated HTTP requests by default; the
+// principal lookup must carry a fresh nonce on every attempt or every
+// workflow action fails authentication.
+func TestAuthenticateSendsFreshNonce(t *testing.T) {
+	nonces := make(chan string, 2)
+	engine := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer token-a" {
+			t.Errorf("Authorization = %q", r.Header.Get("Authorization"))
+		}
+		nonces <- r.Header.Get("X-Nonce")
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"principal_id":"oidc:test","permissions":["app-view"]}`))
+	}))
+	defer engine.Close()
+	h := &TaskHandler{engineURL: engine.URL, principalHTTP: engine.Client()}
+	for i := 0; i < 2; i++ {
+		if _, err := h.authenticate("token-a"); err != nil {
+			t.Fatalf("authenticate: %v", err)
+		}
+	}
+	first, second := <-nonces, <-nonces
+	if len(first) != 32 || len(second) != 32 {
+		t.Fatalf("X-Nonce values = %q, %q; want 32 hex characters", first, second)
+	}
+	if first == second {
+		t.Fatalf("X-Nonce was reused across requests: %q", first)
 	}
 }

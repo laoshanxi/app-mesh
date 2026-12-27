@@ -147,6 +147,7 @@ func (c *AppMeshClientWSS) DownloadFileContext(ctx context.Context, remoteFile, 
 	}
 	req = req.WithContext(ctx)
 	req.Header.Set(headerAuthorization, auth)
+	req.Header.Set(headerNonce, newRequestNonce())
 	req.Header.Set(headerFilePath, escapeRemoteFilePath(remoteFile))
 	if namespace := c.Namespace(); namespace != "" {
 		req.Header.Set(headerNamespace, namespace)
@@ -263,6 +264,7 @@ func (c *AppMeshClientWSS) UploadFileContext(ctx context.Context, localFile, rem
 	}
 	req = req.WithContext(ctx)
 	req.Header.Set(headerAuthorization, auth)
+	req.Header.Set(headerNonce, newRequestNonce())
 	req.Header.Set("Content-Type", "application/octet-stream")
 	if namespace := c.Namespace(); namespace != "" {
 		req.Header.Set(headerNamespace, namespace)

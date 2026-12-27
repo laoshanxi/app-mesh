@@ -53,7 +53,7 @@ Var SERVICE_EXISTS
 ; and unindented, least important last, so a long install path can only clip the
 ; file pointer. MUI_FINISHPAGE_TEXT_LARGE enlarges the text area so the lines fit
 ; above the checkboxes. The complete text, ready to copy, is NEXT_STEPS.txt.
-!define MUI_FINISHPAGE_TEXT "Print admin password: powershell -ExecutionPolicy Bypass -File $INSTDIR\script\appmesh-auth.ps1 print-initial-password$\r$\nSign in: appm logon -u admin@appmesh.local$\r$\nFull steps: $INSTDIR\NEXT_STEPS.txt"
+!define MUI_FINISHPAGE_TEXT "First sign-in: see $INSTDIR\NEXT_STEPS.txt (set a password), then appm logon --device$\r$\nFull steps: $INSTDIR\NEXT_STEPS.txt"
 !define MUI_FINISHPAGE_TEXT_LARGE
 !define MUI_FINISHPAGE_LINK "Documentation: https://app-mesh.readthedocs.io"
 !define MUI_FINISHPAGE_LINK_LOCATION "https://app-mesh.readthedocs.io"
@@ -139,10 +139,11 @@ Section "Install"
     !insertmacro NextStep "Next steps:"
     !insertmacro NextStep "1. Start the service"
     !insertmacro NextStep "  $INSTDIR\bin\nssm.exe start AppMeshService"
-    !insertmacro NextStep "2. Print the initial administrator password"
-    !insertmacro NextStep "  powershell -ExecutionPolicy Bypass -File $INSTDIR\script\appmesh-auth.ps1 print-initial-password"
-    !insertmacro NextStep "3. Sign in"
-    !insertmacro NextStep "  appm logon --username admin@appmesh.local"
+    !insertmacro NextStep "2. Set the administrator password (no plaintext is stored on disk)"
+    !insertmacro NextStep "  echo your-password | powershell -ExecutionPolicy Bypass -File $INSTDIR\script\appmesh-auth.ps1 set-initial-password"
+    !insertmacro NextStep "   Restart-Service AppMeshService"
+    !insertmacro NextStep "3. Sign in (browser/device flow; enable password_flow for --username)"
+    !insertmacro NextStep "  appm logon --device"
     !insertmacro NextStep ""
     !insertmacro NextStep "Optional external issuer configuration:"
     !insertmacro NextStep "  powershell -ExecutionPolicy Bypass -File $INSTDIR\script\setup.ps1 -Issuer https://auth.example.com/oidc"

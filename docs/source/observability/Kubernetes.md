@@ -26,13 +26,14 @@ Each host runs its own App Mesh with its own built-in authentication, so a Job s
 | Static bearer | `APPMESH_BEARER_TOKEN` environment variable | 30 minutes — short jobs only |
 | Node-local credentials (recommended) | A `hostPath`-mounted password file; the agent container exchanges it for a token at startup and re-authenticates on expiry; the host-side cleanup monitor re-authenticates the same way | Unattended, any container lifetime |
 
-One-time setup on each node — create a least-privilege role, then a dedicated user bound to it. `add-user` needs the administration UI, which is off by default: set `APPMESH_AUTH_ADMIN_UI=on` in the service environment, restart, add the user, then set it back to `off` and restart. The agent runs applications through `POST /appmesh/apps/run`, which needs `app-run-async` — not `app-reg`. Without the second argument, `add-user` binds the read-only `appmesh-viewer` role and every run fails with 403:
+One-time setup on each node — enable the password grant for node-local credentials (`APPMESH_AUTH_PASSWORD_FLOW=true` in the service environment; it is off by default), create a least-privilege role, then create a dedicated user bound to it. `add-user` needs the administration UI, which is off by default: set `APPMESH_AUTH_ADMIN_UI=on` in the service environment, restart, add the user, then set it back to `off` and restart. The administration UI stays loopback-only; use `add-user` on the host. The agent runs applications through `POST /appmesh/apps/run`, which needs `app-run-async` — not `app-reg`. Without the second argument, `add-user` binds the read-only `appmesh-viewer` role and every run fails with 403:
 
 ```shell
 # Requires an administrator token; see Authentication, "Password grant".
 export APPMESH_BEARER_TOKEN=$(echo 'admin-password' | sudo /opt/appmesh/script/appmesh-auth.sh user-token)
 curl -k -X PUT https://127.0.0.1:6060/appmesh/roles/appmesh-agent \
   -H "Authorization: Bearer $APPMESH_BEARER_TOKEN" \
+  -H "X-Nonce: $(openssl rand -hex 16)" \
   -H "Content-Type: application/json" \
   -d '["app-run-async", "app-output-view", "app-delete", "app-view"]'
 unset APPMESH_BEARER_TOKEN
@@ -56,6 +57,7 @@ The agent container reads these environment variables:
 
 Security notes:
 
+- The agent exchanges the password with the password grant. Enable `password_flow` / `APPMESH_AUTH_PASSWORD_FLOW=true` on the host daemon, or provide `APPMESH_BEARER_TOKEN` instead.
 - The password never appears in the Job manifest, in a Kubernetes Secret, or in an environment variable, so it cannot leak through `kubectl describe pod`, `docker inspect`, or CI logs.
 - Restrict with RBAC and PodSecurity who can create pods with this `hostPath` + `hostNetwork` combination: such a pod can run commands on the node — that is the purpose of this image.
 

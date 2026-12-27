@@ -2,7 +2,7 @@
 
 This document is the single specification of the App Mesh application sandbox. The daemon, the REST API, the SDKs and the other documentation must agree with it.
 
-The sandbox limits the file access of a native application process with Linux Landlock. The sandbox is disabled by default. A container application (`docker_image`) is isolated by Docker and does not use the sandbox.
+The sandbox limits the file access of a native application process with Linux Landlock. The sandbox is enabled by default in mode `write`. A container application (`docker_image`) is isolated by Docker and does not use the sandbox.
 
 ## 1. Modes
 
@@ -22,14 +22,14 @@ Node level in `config.yaml`:
 
 ```yaml
 Sandbox:
-  Enable: false
-  Mode: "off"
+  Enable: true
+  Mode: "write"
 ```
 
 | Key | Default | Meaning |
 |---|---|---|
-| `Sandbox.Enable` | `false` | Master switch. The value must be a boolean. `false` sets every application to mode `off`. |
-| `Sandbox.Mode` | `off` | Node default mode for applications whose owner sets no mode: `off`, `write`, or `strict`. An unknown value keeps the previous mode and logs a warning. |
+| `Sandbox.Enable` | `true` | Master switch. The value must be a boolean. `false` sets every application to mode `off`. |
+| `Sandbox.Mode` | `write` | Node default mode for applications whose owner sets no mode: `off`, `write`, or `strict`. An unknown value keeps the previous mode and logs a warning; at boot it uses `write`. |
 
 Principal level in `authorization.yaml` or through `PATCH /appmesh/principals/{principal_id}`:
 
@@ -97,7 +97,7 @@ The workspace is deleted after the application stopped and outside the applicati
 A sandboxed application starts only when all these conditions are true. A rejected start sets `last_error` of the application. An on-demand run answers `400` with the reason.
 
 1. The kernel supports Landlock. See section 6.
-2. The application process runs as a non-root user. A root daemon requires a non-root `execution_user` or `BaseConfig.DefaultExecUser`.
+2. The application process runs as a non-root user. A root daemon requires a non-root `execution_user` or `BaseConfig.DefaultExecUser`. When the node default applies and this is not satisfied, the effective mode degrades to `off`; an explicit Principal `sandbox.mode` fails closed.
 3. `working_dir` is empty. Registration rejects a definition that sets `working_dir`. A recovered definition with `working_dir` stays registered and refuses to start.
 4. Mode `strict` is not combined with a `session_login` user switch. `sudo` cannot read its configuration under the read baseline.
 5. An unprivileged daemon does not combine any mode with a `session_login` user switch. See `no_new_privs` below.
@@ -131,14 +131,14 @@ Every mode permits writes to `/dev/null`.
 | 5.19 and later | 2 | A rename or link between the workspace and `work/share` is permitted. |
 | 6.2 and later | 3 | `truncate` is confined also. |
 
-On Landlock ABI 1 and 2, `truncate` is controlled by file permissions only. On a kernel without Landlock, and on macOS and Windows, an application with a mode other than `off` does not start.
+On Landlock ABI 1 and 2, `truncate` is controlled by file permissions only. On a kernel without Landlock, and on macOS and Windows, an application with an explicit Principal mode other than `off` does not start. The node default (`Sandbox.Enable` / `Sandbox.Mode`) degrades to `off` where Landlock is unavailable, so a default installation still runs native applications. The same degradation applies to a root daemon that has no non-root execution user.
 
 ## 7. Visibility
 
 `GET /appmesh/resources` returns the capability of the host:
 
 ```json
-"sandbox": {"enabled": false, "mode": "off", "supported": true, "abi": 3}
+"sandbox": {"enabled": true, "mode": "write", "supported": true, "abi": 3}
 ```
 
 - `enabled` is `Sandbox.Enable`; `mode` is the node default.

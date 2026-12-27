@@ -106,12 +106,17 @@ jobs:
           wget --quiet --no-check-certificate "https://github.com/laoshanxi/app-mesh/releases/download/${{ env.APPMESH_VERSION }}/appmesh_${{ env.APPMESH_VERSION }}_gcc_13_glibc_2.39_${DEB_ARCH}.deb"
           sudo apt update
           sudo apt install -y ./appmesh_*.deb
+          # Seed a known administrator password (no plaintext is stored on disk)
+          # and opt in to the password grant for this test deployment.
+          ADMIN_PW="ci-admin-password"
+          printf '%s\n' "${ADMIN_PW}" | sudo /opt/appmesh/script/appmesh-auth.sh set-initial-password
+          printf '%s\n' 'APPMESH_AUTH_PASSWORD_FLOW=true' | sudo tee -a /opt/appmesh/appmesh.default >/dev/null
+          sudo chmod 600 /opt/appmesh/appmesh.default
           sudo /opt/appmesh/script/appmesh.initd.sh start
           sleep 3
           # The agent needs app-run-async and app-delete, which the automation
           # Principal lacks. The CLI logon does the one-time first-admin
           # enrollment; the password grant then yields an admin bearer.
-          ADMIN_PW=$(sudo /opt/appmesh/script/appmesh-auth.sh print-initial-password)
           # Retry the idempotent logon until enrollment lands: a slow Dex start
           # otherwise leaves the admin Principal role-less (arm64 flake).
           ENROLLED=""

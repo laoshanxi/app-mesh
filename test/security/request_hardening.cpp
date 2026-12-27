@@ -288,6 +288,17 @@ TEST_CASE("RequestHardening enforces replay protection per mode", "[security][ha
 		REQUIRE(RequestHardening::instance().evaluate(input).action == RequestHardening::Decision::Action::Allow);
 	}
 
+	SECTION("a nonce-only public request is not treated as a signature attempt")
+	{
+		HardeningConfigGuard guard("enforce", "enforce");
+		auto input = makeInput();
+		input.bearer.clear();
+		input.nonce = freshNonce("public-nonce");
+		const auto decision = RequestHardening::instance().evaluate(input);
+		REQUIRE(decision.action == RequestHardening::Decision::Action::Allow);
+		REQUIRE_FALSE(decision.audit);
+	}
+
 	SECTION("internal capability bearers are exempt")
 	{
 		HardeningConfigGuard guard("enforce", "enforce");

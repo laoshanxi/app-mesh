@@ -25,6 +25,8 @@ import time
 import unittest
 from unittest import TestCase
 
+import uuid
+
 import requests
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
@@ -96,6 +98,7 @@ def _auth(method, path, token=None, **kw):
     """One raw REST call carrying the test bearer."""
     headers = kw.pop("headers", None) or {}
     headers["Authorization"] = "Bearer " + (token or os.environ[config.ACCESS_TOKEN_ENV])
+    headers.setdefault("X-Nonce", uuid.uuid4().hex)
     return _raw(method, path, headers=headers, **kw)
 
 

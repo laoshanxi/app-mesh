@@ -75,6 +75,7 @@ the live frames.
 
 ```
 $ curl -N -H "Authorization: Bearer $TOKEN" \
+    -H "X-Nonce: $(openssl rand -hex 16)" \
     "https://127.0.0.1:6063/appmesh/apps/inference/output/stream?follow=true"
 event: stdout
 data: {"position":0,"output":"token1 token2 "}

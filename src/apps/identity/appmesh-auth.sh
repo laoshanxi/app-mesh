@@ -134,6 +134,24 @@ oidc_auth_value() {
     fi
 }
 
+# True only for a listen value bound to a loopback address, never 0.0.0.0 or
+# a routable interface. The administration UI and its gRPC API must stay
+# local-only so no proxy or published port can reach them.
+listen_is_loopback() {
+    case "$1" in
+        127.0.0.1:*|localhost:*|\[::1\]:*) return 0 ;;
+        *) return 1 ;;
+    esac
+}
+
+require_loopback_listen() {
+    local name=$1 value=$2
+    if ! listen_is_loopback "${value}"; then
+        echo "${name} must bind to loopback (127.0.0.1, localhost, or [::1]): ${value}" >&2
+        return 1
+    fi
+}
+
 AUTH_ROLE=${APPMESH_AUTH_ROLE:-$(config_value role standalone)}
 case "${AUTH_ROLE}" in
     standalone|owner|follower) ;;
@@ -306,8 +324,15 @@ seed_builtin_principals() {
     }
 
     local issuer issuer_yaml automation_id guest_id guest_name guest_name_yaml guest_email guest_email_yaml
-    local source temporary retired_id="" stripped=""
-    local add_automation=1 add_guest=1 add_role=1
+    local source temporary retired_id="" retired_list="" stripped=""
+    local add_automation=1 add_guest=0 add_role=1
+    local guest_enabled_flag=0
+    guest_enabled || guest_enabled_flag=$?
+    case ${guest_enabled_flag} in
+        0) guest_enabled_flag=1 ;;
+        1) guest_enabled_flag=0 ;;
+        *) return 1 ;;
+    esac
     issuer=${APPMESH_AUTH_ISSUER:-$(oidc_value issuer http://127.0.0.1:6065/auth)}
     issuer_yaml=$(yaml_quote "${issuer}") || return 1
     guest_name=${DEX_INITIAL_GUEST_USERNAME}
@@ -333,25 +358,39 @@ seed_builtin_principals() {
     fi
 
     grep -Fqx "    ${automation_id}:" "${source}" && add_automation=0
-    grep -Fqx "    ${guest_id}:" "${source}" && add_guest=0
+    if [[ ${guest_enabled_flag} -eq 1 ]]; then
+        grep -Fqx "    ${guest_id}:" "${source}" || add_guest=1
+    fi
     grep -Fqx "    ${DEX_AUTOMATION_ROLE}:" "${source}" && add_role=0
-    # A policy from an older template can carry the guest bound to the factory
-    # default issuer. With a different configured issuer that binding can never
-    # authenticate and only duplicates the identity in the principal list.
+    # Retire the guest binding when guest is disabled, and a binding from an
+    # older template pinned to the factory-default issuer (that one can never
+    # authenticate and only duplicates the identity in the principal list).
+    retired_list=""
+    if [[ ${guest_enabled_flag} -eq 0 ]] && grep -Fqx "    ${guest_id}:" "${source}"; then
+        retired_list+=" ${guest_id}"
+    fi
     if [[ "${issuer}" != "${DEX_FACTORY_DEFAULT_ISSUER}" ]]; then
         retired_id=$(stable_principal_id "${DEX_FACTORY_DEFAULT_ISSUER}" "${DEX_INITIAL_GUEST_SUBJECT}") || return 1
-        grep -Fqx "    ${retired_id}:" "${source}" || retired_id=""
+        if grep -Fqx "    ${retired_id}:" "${source}"; then
+            retired_list+=" ${retired_id}"
+        fi
     fi
 
-    if [[ -n "${retired_id}" ]]; then
+    if [[ -n "${retired_list}" ]]; then
         stripped=$(mktemp "${AUTHORIZATION_RUNTIME}.XXXXXX") || return 1
         chmod 600 "${stripped}"
-        # Drop the retired entry and the comment lines describing it.
-        if ! awk -v retired_id="${retired_id}" '
-            $0 == "    " retired_id ":" { dropping = 1; n = 0; next }
+        # Drop the retired entries and the comment lines describing them.
+        if ! awk -v retired_list="${retired_list}" '
+            function retired(id) { return index(" " retired_list " ", " " id " ") > 0 }
             dropping {
                 if ($0 ~ /^      / || $0 == "") next
                 dropping = 0
+            }
+            /^    [^ ]+:$/ {
+                id = $0
+                sub(/^    /, "", id)
+                sub(/:$/, "", id)
+                if (retired(id)) { dropping = 1; n = 0; next }
             }
             /^    #/ { comments[n++] = $0; next }
             {
@@ -362,7 +401,7 @@ seed_builtin_principals() {
             END { for (i = 0; i < n; i++) print comments[i] }
         ' "${source}" >"${stripped}"; then
             rm -f "${stripped}"
-            echo "failed to retire the factory-default guest binding" >&2
+            echo "failed to retire the guest binding" >&2
             return 1
         fi
         source=${stripped}
@@ -373,6 +412,7 @@ seed_builtin_principals() {
     if ! awk \
         -v add_automation="${add_automation}" \
         -v add_guest="${add_guest}" \
+        -v guest_enabled="${guest_enabled_flag}" \
         -v add_role="${add_role}" \
         -v automation_id="${automation_id}" \
         -v guest_id="${guest_id}" \
@@ -446,7 +486,7 @@ seed_builtin_principals() {
                 }
                 in_guest = 0
             }
-            in_guest == 0 && $0 == "    " guest_id ":" {
+            in_guest == 0 && guest_enabled == 1 && $0 == "    " guest_id ":" {
                 in_guest = 1
                 guest_header = $0
                 block_count = 0
@@ -603,6 +643,35 @@ refresh_tokens_disabled() {
     esac
 }
 
+# Deployments without the password grant reject user-token before reading the
+# password (render_dex_config drops the grant; the Engine stops advertising it).
+password_flow_disabled() {
+    local password_flow_value
+    password_flow_value="${APPMESH_AUTH_PASSWORD_FLOW:-$(oidc_value password_flow false)}"
+    password_flow_value="$(printf '%s' "${password_flow_value}" | tr '[:upper:]' '[:lower:]')"
+    case "${password_flow_value}" in
+        0|false|off|disabled) return 0 ;;
+        1|true) return 1 ;;
+        *)
+            echo "APPMESH_AUTH_PASSWORD_FLOW must be true or false" >&2
+            return 2
+            ;;
+    esac
+}
+
+# The packaged read-only viewer is opt-in. Fresh installations create only the
+# administrator; set APPMESH_AUTH_GUEST=on to provision guest@appmesh.local.
+guest_enabled() {
+    case "${APPMESH_AUTH_GUEST:-off}" in
+        on|ON|true|1|enabled) return 0 ;;
+        off|OFF|false|0|disabled|"") return 1 ;;
+        *)
+            echo "APPMESH_AUTH_GUEST must be on or off" >&2
+            return 2
+            ;;
+    esac
+}
+
 request_automation_token() {
     is_builtin_auth && is_auth_owner || {
         echo "the automation token is available only from the built-in auth owner" >&2
@@ -614,6 +683,9 @@ request_automation_token() {
     access_url=${APPMESH_AUTH_ACCESS_URL:-$(oidc_auth_value access_url http://127.0.0.1:6065/auth)}
     tls_verify=${APPMESH_AUTH_TLS_VERIFY:-$(oidc_auth_value tls_verify true)}
     ca_path=${APPMESH_AUTH_CA_PATH:-$(oidc_auth_value ca_path '')}
+    if [[ -z "${ca_path}" && "${access_url}" == https://* && -f "${AUTH_GRPC_TLS_CLIENT_CA}" ]]; then
+        ca_path="${AUTH_GRPC_TLS_CLIENT_CA}"
+    fi
     client_secret=$(automation_client_value secret)
 
     local curl_args=(--fail --silent --show-error --connect-timeout 2 --max-time 8 --request POST)
@@ -656,6 +728,16 @@ request_user_token() {
     }
     local username=${1:-${DEX_INITIAL_ADMIN_EMAIL}}
     local with_refresh=${2:-0}
+    local password_status=0
+    password_flow_disabled || password_status=$?
+    case ${password_status} in
+        0)
+            echo "The password grant is disabled for this deployment (APPMESH_AUTH_PASSWORD_FLOW / oidc.yaml password_flow: false); enable it or use browser/device sign-in" >&2
+            return 1
+            ;;
+        1) ;;
+        *) return 1 ;;
+    esac
     local scope="openid audience:server:client_id:appmesh-api"
     if [[ "${with_refresh}" == 1 ]]; then
         # Fail fast (before the password read) when the deployment issues no
@@ -690,6 +772,9 @@ request_user_token() {
     access_url=${APPMESH_AUTH_ACCESS_URL:-$(oidc_auth_value access_url http://127.0.0.1:6065/auth)}
     tls_verify=${APPMESH_AUTH_TLS_VERIFY:-$(oidc_auth_value tls_verify true)}
     ca_path=${APPMESH_AUTH_CA_PATH:-$(oidc_auth_value ca_path '')}
+    if [[ -z "${ca_path}" && "${access_url}" == https://* && -f "${AUTH_GRPC_TLS_CLIENT_CA}" ]]; then
+        ca_path="${AUTH_GRPC_TLS_CLIENT_CA}"
+    fi
 
     local curl_args=(--fail --silent --show-error --connect-timeout 2 --max-time 8 --request POST)
     case "${tls_verify}" in false|FALSE|False|0) curl_args+=(--insecure) ;; esac
@@ -807,7 +892,6 @@ write_initial_credentials() {
     local user_id=$4
     local label=$5
     local password=$6
-    local include_password=${7:-yes}
     local temporary hash_file password_hash owner
 
     [[ ! -L "${PASSHASH_HELPER}" && -f "${PASSHASH_HELPER}" && -x "${PASSHASH_HELPER}" ]] || {
@@ -840,9 +924,6 @@ write_initial_credentials() {
         printf 'email=%s\n' "${email}"
         printf 'user_id=%s\n' "${user_id}"
         printf 'password_hash=%s\n' "${password_hash}"
-        if [[ "${include_password}" == "yes" ]]; then
-            printf 'password=%s\n' "${password}"
-        fi
     } >"${temporary}"
     [[ ! -L "${file}" ]] || {
         rm -f "${temporary}"
@@ -878,7 +959,7 @@ ensure_initial_credentials() {
         echo "failed to generate the initial ${label} password" >&2
         return 1
     }
-    write_initial_credentials "${file}" "${email}" "${username}" "${user_id}" "${label}" "${password}" yes
+    write_initial_credentials "${file}" "${email}" "${username}" "${user_id}" "${label}" "${password}"
     publish_initial_credential_marker "${marker_file}" "${temporary_name}"
     password=""
 }
@@ -895,6 +976,17 @@ ensure_guest_credentials() {
         "${DEX_INITIAL_GUEST_USER_ID}" guest .dex-guest-initialized
 }
 
+# Guest is opt-in. Disabling it removes any legacy guest credential file
+# (including an upgraded plaintext password line) and its marker.
+retire_guest_credentials() {
+    local path
+    for path in "${DEX_GUEST_CREDENTIALS}" "${DEX_GUEST_CREDENTIAL_MARKER}"; do
+        if [[ -L "${path}" || -e "${path}" ]]; then
+            rm -f "${path}" || return 1
+        fi
+    done
+}
+
 rotate_initial_credentials() {
     prepare_owner_directories
     local password
@@ -904,10 +996,11 @@ rotate_initial_credentials() {
     }
     write_initial_credentials "${DEX_INITIAL_CREDENTIALS}" \
         "${DEX_INITIAL_ADMIN_EMAIL}" "${DEX_INITIAL_ADMIN_USERNAME}" \
-        "${DEX_INITIAL_ADMIN_USER_ID}" administrator "${password}" yes
+        "${DEX_INITIAL_ADMIN_USER_ID}" administrator "${password}"
     publish_initial_credential_marker "${DEX_INITIAL_CREDENTIAL_MARKER}" .dex-initialized
+    printf '%s\n' "${password}"
     password=""
-    echo "The initial administrator password was rotated. Run print-initial-password to read it, then restart App Mesh." >&2
+    echo "The initial administrator password was rotated. The password is printed once above and is not stored on disk; restart App Mesh to apply it." >&2
 }
 
 # Administrator-chosen password instead of a generated one. The password comes
@@ -936,7 +1029,7 @@ set_initial_password() {
     prepare_owner_directories
     write_initial_credentials "${DEX_INITIAL_CREDENTIALS}" \
         "${DEX_INITIAL_ADMIN_EMAIL}" "${DEX_INITIAL_ADMIN_USERNAME}" \
-        "${DEX_INITIAL_ADMIN_USER_ID}" administrator "${password}" yes
+        "${DEX_INITIAL_ADMIN_USER_ID}" administrator "${password}"
     publish_initial_credential_marker "${DEX_INITIAL_CREDENTIAL_MARKER}" .dex-initialized
     password=""
     echo "The initial administrator password was updated. Restart App Mesh to apply it." >&2
@@ -948,7 +1041,7 @@ print_initial_password() {
     validate_admin_credentials || return 1
     local password
     if ! password=$(credential_value "${DEX_INITIAL_CREDENTIALS}" password); then
-        echo "The initial administrator password is not recoverable. rotate-initial-password can create a new one." >&2
+        echo "The initial administrator password is not stored on disk. Set one with set-initial-password or generate one with rotate-initial-password." >&2
         return 1
     fi
     printf '%s\n' "${password}"
@@ -996,6 +1089,8 @@ admin_ui() {
     listen=${APPMESH_AUTH_ADMIN_LISTEN:-127.0.0.1:6068}
     issuer=${APPMESH_AUTH_ISSUER:-$(oidc_value issuer http://127.0.0.1:6065/auth)}
     grpc_listen=${APPMESH_AUTH_GRPC_LISTEN:-127.0.0.1:6067}
+    require_loopback_listen APPMESH_AUTH_ADMIN_LISTEN "${listen}" || return 1
+    require_loopback_listen APPMESH_AUTH_GRPC_LISTEN "${grpc_listen}" || return 1
     # dexuser authentication contract: the runtime issuer it must validate
     # sessions against, the same value rendered into dex.yaml above, and the
     # engine it asks for the bearer's permissions. A valid token alone does not
@@ -1451,14 +1546,45 @@ render_dex_config() {
     local issuer=${APPMESH_AUTH_ISSUER:-$(oidc_value issuer http://127.0.0.1:6065/auth)}
     local listen=${APPMESH_AUTH_LISTEN:-$(config_value listen 127.0.0.1:6065)}
     local telemetry_listen=${APPMESH_AUTH_TELEMETRY_LISTEN:-$(config_value telemetry_listen 127.0.0.1:6066)}
+    # A non-loopback Dex listener must speak TLS: the shared credential files
+    # are the listener certificate and key. Loopback stays plain HTTP so the
+    # local agent/UI proxy path needs no certificate.
+    local web_tls=0
+    if ! listen_is_loopback "${listen}"; then
+        web_tls=1
+        if [[ ! -f "${AUTH_GRPC_TLS_CERT}" || ! -f "${AUTH_GRPC_TLS_KEY}" || \
+            -L "${AUTH_GRPC_TLS_CERT}" || -L "${AUTH_GRPC_TLS_KEY}" ]]; then
+            echo "A non-loopback APPMESH_AUTH_LISTEN requires TLS material: ${AUTH_GRPC_TLS_CERT} and ${AUTH_GRPC_TLS_KEY}" >&2
+            return 1
+        fi
+        case "${issuer}" in
+            http://127.0.0.1:*|http://localhost:*|http://\[::1\]:*) ;;
+            http://*)
+                echo "The OIDC issuer must use https when Dex listens on a non-loopback address: ${issuer}" >&2
+                return 1
+                ;;
+        esac
+    fi
     local web_redirect_uri
     web_redirect_uri=$(derive_web_redirect_uri) || return 1
     validate_admin_credentials
-    validate_guest_credentials
+    local guest_render_flag=0 guest_status=0
+    guest_enabled || guest_status=$?
+    case ${guest_status} in
+        0) guest_render_flag=1 ;;
+        1) ;;
+        *) return 1 ;;
+    esac
+    if [[ ${guest_render_flag} -eq 1 ]]; then
+        validate_guest_credentials
+    fi
     ensure_automation_client
     local password_hash guest_password_hash automation_secret
     password_hash=$(credential_value "${DEX_INITIAL_CREDENTIALS}" password_hash)
-    guest_password_hash=$(credential_value "${DEX_GUEST_CREDENTIALS}" password_hash)
+    guest_password_hash=""
+    if [[ ${guest_render_flag} -eq 1 ]]; then
+        guest_password_hash=$(credential_value "${DEX_GUEST_CREDENTIALS}" password_hash)
+    fi
     automation_secret=$(automation_client_value secret)
     # The administrative gRPC listener is rendered only when the administration
     # UI is enabled and the mutual-TLS material is present: the UI is its only
@@ -1468,13 +1594,14 @@ render_dex_config() {
     grpc_listen=${APPMESH_AUTH_GRPC_LISTEN:-127.0.0.1:6067}
     if ! admin_ui_disabled && [[ -f "${AUTH_GRPC_TLS_CERT}" && -f "${AUTH_GRPC_TLS_KEY}" && \
         -f "${AUTH_GRPC_TLS_CLIENT_CA}" ]]; then
+        require_loopback_listen APPMESH_AUTH_GRPC_LISTEN "${grpc_listen}" || return 1
         grpc_enabled=1
     fi
     # Pure PKCE deployments drop the resource-owner password grant from the Dex
     # grant types; the Engine reads the same setting to advertise the flows.
     # The password database stays enabled, so browser sign-in keeps working.
     local password_flow_disabled=0 grant_types_rendered=0 password_flow_value
-    password_flow_value="${APPMESH_AUTH_PASSWORD_FLOW:-$(oidc_value password_flow true)}"
+    password_flow_value="${APPMESH_AUTH_PASSWORD_FLOW:-$(oidc_value password_flow false)}"
     # Lowercase first: the Engine compares case-insensitively, so a mixed-case
     # value would otherwise disable the advertised flow on one side only.
     password_flow_value="$(printf '%s' "${password_flow_value}" | tr '[:upper:]' '[:lower:]')"
@@ -1516,7 +1643,7 @@ render_dex_config() {
         "${AUTH_STATE_DIR}/dex/dex.db"; do
         yaml_quote "${public_value}" >/dev/null
     done
-    if [[ ${grpc_enabled} -eq 1 ]]; then
+    if [[ ${grpc_enabled} -eq 1 || ${web_tls} -eq 1 ]]; then
         for public_value in \
             "${AUTH_GRPC_TLS_CERT}" "${AUTH_GRPC_TLS_KEY}" "${AUTH_GRPC_TLS_CLIENT_CA}"; do
             yaml_quote "${public_value}" >/dev/null
@@ -1526,7 +1653,7 @@ render_dex_config() {
     temporary=$(mktemp "${DEX_RUNTIME_CONFIG}.XXXXXX")
     chmod 600 "${temporary}"
 
-    local line
+    local line guest_skip=0
     while IFS= read -r line || [[ -n "${line}" ]]; do
         case "${line}" in
             "# __APPMESH_AUTH_GRPC_BEGIN__")
@@ -1539,8 +1666,16 @@ render_dex_config() {
                 grpc_skip=0
                 continue
                 ;;
+            "# __APPMESH_AUTH_GUEST_BEGIN__")
+                [[ ${guest_render_flag} -eq 1 ]] || guest_skip=1
+                continue
+                ;;
+            "# __APPMESH_AUTH_GUEST_END__")
+                guest_skip=0
+                continue
+                ;;
         esac
-        [[ ${grpc_skip} -eq 0 ]] || continue
+        [[ ${grpc_skip} -eq 0 && ${guest_skip} -eq 0 ]] || continue
         case "${line}" in
             "issuer: __APPMESH_AUTH_ISSUER__")
                 printf 'issuer: %s\n' "$(yaml_quote "${issuer}")"
@@ -1549,7 +1684,13 @@ render_dex_config() {
                 printf '    file: %s\n' "$(yaml_quote "${AUTH_STATE_DIR}/dex/dex.db")"
                 ;;
             "  http: __APPMESH_AUTH_LISTEN__")
-                printf '  http: %s\n' "$(yaml_quote "${listen}")"
+                if [[ ${web_tls} -eq 1 ]]; then
+                    printf '  https: %s\n' "$(yaml_quote "${listen}")"
+                    printf '  tlsCert: %s\n' "$(yaml_quote "${AUTH_GRPC_TLS_CERT}")"
+                    printf '  tlsKey: %s\n' "$(yaml_quote "${AUTH_GRPC_TLS_KEY}")"
+                else
+                    printf '  http: %s\n' "$(yaml_quote "${listen}")"
+                fi
                 ;;
             "  http: __APPMESH_AUTH_TELEMETRY_LISTEN__")
                 printf '  http: %s\n' "$(yaml_quote "${telemetry_listen}")"
@@ -1663,7 +1804,13 @@ prepare_owner_directories() {
 bootstrap_owner() {
     prepare_owner_directories
     ensure_admin_credentials
-    ensure_guest_credentials
+    local guest_status=0
+    guest_enabled || guest_status=$?
+    case ${guest_status} in
+        0) ensure_guest_credentials ;;
+        1) retire_guest_credentials || return 1 ;;
+        *) return 1 ;;
+    esac
     ensure_automation_client
     seed_builtin_principals
     ensure_replication_follower_tokens
@@ -2205,6 +2352,7 @@ provision_tls_vault() {
         >"${temporary}" || { rm -f "${temporary}"; return 1; }
     if [ "${force}" -eq 0 ] && tls_trusts_vault_ca "${temporary}"; then
         rm -f "${temporary}"
+        rm -f "${AUTH_TLS_DIR}/ca-key.pem"
         return 0
     fi
 
@@ -2304,14 +2452,16 @@ case "${action}" in
         # The `dex` subcommand re-runs both steps idempotently on every start,
         # so this only pre-creates the credentials and runtime configuration.
         wait_vault_ready
+        # Every node — owner and followers — provisions its TLS material
+        # before anything reads it: a non-loopback Dex listener renders TLS
+        # paths that must already exist. The file source self-signs in the
+        # docker entrypoint / setup.
+        ensure_tls_material
         if is_builtin_auth && is_auth_owner; then
             bootstrap_owner
             prepare_dex_config
             echo "App Mesh authentication state initialized" >&2
         fi
-        # Every node — owner and followers — provisions its TLS material
-        # before the daemon starts; the file source self-signs instead.
-        ensure_tls_material
         ;;
     service|dex)
         if ! is_builtin_auth || ! is_auth_owner; then

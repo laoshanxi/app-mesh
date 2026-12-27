@@ -168,10 +168,26 @@ pub async fn logon(cli: &Cli, args: &LogonArgs) -> Result<i32> {
         .filter(|value| !value.trim().is_empty())
         .unwrap_or_else(|| issuer.clone());
 
-    let oauth_config = OAuthConfig::new(issuer, access_url, advertised.public_client_id)
+    let oauth_ca = config::engine_ca_path(cli.home.as_deref(), cli.ca_cert.as_deref());
+    let engine_host = url::Url::parse(&engine_endpoint).ok().and_then(|u| u.host_str().map(str::to_string));
+    let auth_host = url::Url::parse(&access_url).ok().and_then(|u| u.host_str().map(str::to_string));
+    let local_auth = auth_host
+        .as_deref()
+        .map(|host| {
+            let bare = host.trim_start_matches('[').trim_end_matches(']');
+            bare.eq_ignore_ascii_case("localhost")
+                || bare == "127.0.0.1"
+                || bare == "::1"
+                || engine_host.as_deref().is_some_and(|engine| engine.trim_start_matches('[').trim_end_matches(']').eq_ignore_ascii_case(bare))
+        })
+        .unwrap_or(false);
+    let mut oauth_config = OAuthConfig::new(issuer, access_url, advertised.public_client_id)
         .audience(advertised.audience)
         .scopes(login_scopes(&advertised.scopes, advertised.refresh_token))
         .allow_plain_http(args.auth_allow_http || env_allows_plain_http());
+    if (cli.ca_cert.is_some() || local_auth) && std::path::Path::new(&oauth_ca).is_file() {
+        oauth_config = oauth_config.ca_cert(oauth_ca);
+    }
     // The advertised browser entry is a front-channel origin only: the SDK maps
     // login and device verification URLs onto it so the browser gets the entry
     // that serves the login assets and the callback relay. Discovery and token

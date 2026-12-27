@@ -487,6 +487,9 @@ func (c sseSideChannel) open(ctx context.Context, method string, apiPath string,
 	for k, v := range headers {
 		req.Header.Set(k, v)
 	}
+	if req.Header.Get(headerNonce) == "" {
+		req.Header.Set(headerNonce, newRequestNonce())
+	}
 	if c.forwardTarget != "" {
 		req.Header.Set(headerTargetHost, c.forwardTarget)
 	}

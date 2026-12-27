@@ -71,8 +71,10 @@ RequestHardening::Decision RequestHardening::evaluate(const Input &input)
 		return decision;
 
 	const auto window = std::clamp(config->getRequestReplayWindowSeconds(), 10, 3600);
-	const bool hasSignatureHeaders = !input.keyId.empty() || !input.timestamp.empty() || !input.nonce.empty() ||
-									 !input.signature.empty();
+	// X-Nonce is also sent on every ordinary request for replay protection; a
+	// nonce alone is not an attempt to use the signature layer.
+	const bool hasSignatureHeaders =
+		!input.keyId.empty() || !input.timestamp.empty() || !input.signature.empty();
 	// Signature enforcement targets authenticated client traffic. Internal
 	// workflow capabilities are loopback-only and TTL-bound; public routes
 	// (no credential at all) stay reachable for browsers and probes.

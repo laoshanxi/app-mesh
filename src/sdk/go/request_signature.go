@@ -208,6 +208,11 @@ func applyRequestSignature(request *Request, signer *requestSigner) {
 	request.Headers[headerSignature] = signature
 }
 
+// newRequestNonce returns a fresh per-request value for replay protection.
+func newRequestNonce() string {
+	return xid.New().String()
+}
+
 // signHTTPRequest attaches the four signature headers to a plain HTTP request.
 // query carries the decoded parameter values the daemon will see (the caller
 // must have encoded the wire query with encodeQueryPercentOnly). The request

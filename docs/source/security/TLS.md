@@ -43,10 +43,13 @@ files and restart the node. `VerifyServer` and the client certificate paths
 outbound connection is created.
 
 The authentication service is outside `REST.SSL`: the issuer listens over plain
-HTTP on `6065` and health on `6066`. The administration UI and its listeners
+HTTP on loopback `6065` and health on `6066`. A non-loopback issuer listener
+(`APPMESH_AUTH_LISTEN`) uses TLS with the node server certificate; the launcher
+rejects a non-loopback listener without TLS material. The administration UI and its listeners
 are off by default; when `APPMESH_AUTH_ADMIN_UI=on` enables them, the Dex gRPC
 administration listener listens on `6067` on loopback with mutual TLS, and the
-`dexuser` administration UI listens on `6068` on loopback. See
+`dexuser` administration UI listens on `6068` on loopback. The launcher rejects
+non-loopback listen values, and the web gateway never proxies the UI. See
 [Authentication](Authentication.md).
 
 ## Certificates
@@ -59,7 +62,7 @@ mode.
 
 With the file source, the installation generates certificates into `<WorkDir>/ssl`
 when neither `<WorkDir>/ssl/server.pem` nor `<InstallDir>/ssl/server.pem` exists.
-The container entry point stops when the set is incomplete. The
+The container entry point stops when the five runtime files are incomplete. The
 generator `script/ssl/generate_ssl_cert.sh` (`.ps1` on Windows) uses ECDSA
 prime256v1, leaves valid for 825 days (the Apple TLS limit), CA valid for 10
 years. The server certificate covers `localhost`, `127.0.0.1`, the host name,
@@ -69,9 +72,13 @@ reuse an existing CA with `APPMESH_SSL_CA_CERT` and `APPMESH_SSL_CA_KEY`.
 | File | Use |
 | --- | --- |
 | `ca.pem` | CA certificate. |
-| `ca-key.pem` | CA private key. File source only. Keep it private. |
 | `server.pem`, `server-key.pem` | Server certificate and key. |
 | `client.pem`, `client-key.pem` | Client certificate and key for mTLS. |
+
+The generator removes `ca-key.pem` after it signs the leaf certificates. Keep
+a CA private key off runtime nodes; use Vault PKI or an external CA for new
+issuance. An upgraded installation removes a legacy `ca-key.pem` on setup or
+container start.
 
 ### Vault PKI source
 

@@ -4,6 +4,7 @@ import { ensureFreshToken } from '@/utils/oidc'
 import { NAMESPACE_HEADER } from '@/utils/namespaceScope'
 import { useTenancyStore } from '@/store/tenancy'
 import { useSettingsStore } from '@/store/settings'
+import { requestNonce } from '@/utils/requestNonce'
 
 // LLM Agent service (UI ↔ llm-agent App). run_task is authorized by the daemon via the
 // session's RBAC (no token in the payload); workers are gated by owner-permission.
@@ -131,7 +132,7 @@ function isAgentRelated(app) {
 // SSE framing: blank line dispatches, event:/data: build a frame, ':' lines are
 // heartbeats. Returns the final frame's result string.
 async function streamTask(appName, payload, onToken, timeout = 300) {
-  const headers = { 'Content-Type': 'application/json', Accept: 'text/event-stream' }
+  const headers = { 'Content-Type': 'application/json', Accept: 'text/event-stream', 'X-Nonce': requestNonce() }
   const token = await ensureFreshToken()
   if (token) headers.Authorization = `Bearer ${token}`
   const namespace = useTenancyStore().activeNamespace

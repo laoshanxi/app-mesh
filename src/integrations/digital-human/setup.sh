@@ -60,8 +60,8 @@ if [ -z "${APPMESH_BEARER_TOKEN:-}" ]; then
 	export APPMESH_BEARER_TOKEN
 fi
 if [ -z "${APPMESH_BEARER_TOKEN:-}" ]; then
-	echo "error: 无法取得管理员 token — root 安装时标准流程需要 sudo（见 ${APPMESH_HOME}/NEXT_STEPS.txt）。" >&2
-	echo "       请先 export APPMESH_BEARER_TOKEN=<有效管理员 token> 再运行本脚本。" >&2
+	echo "error: 无法取得管理员 token — 新安装不再保存明文初始口令，且默认关闭 password grant。" >&2
+	echo "       请先 export APPMESH_BEARER_TOKEN=<有效管理员 token>；或启用 APPMESH_AUTH_PASSWORD_FLOW=true 并用 set-initial-password 设置口令后再用 user-token。" >&2
 	exit 1
 fi
 
@@ -81,7 +81,7 @@ fi
 BOT_PW_FILE="$TEAM_RT/dh-bot.password"
 printf '%s' "$DH_BOT_PASSWORD" > "$BOT_PW_FILE"
 chmod 600 "$BOT_PW_FILE"
-role_code=$(curl -s --cacert "$APPMESH_CA" -X PUT -H "Authorization: Bearer $APPMESH_BEARER_TOKEN" -H "Content-Type: application/json" \
+role_code=$(curl -s --cacert "$APPMESH_CA" -X PUT -H "Authorization: Bearer $APPMESH_BEARER_TOKEN" -H "X-Nonce: $(openssl rand -hex 16)" -H "Content-Type: application/json" \
 	-d '["app-run-task","app-view","app-output-view"]' -o /dev/null -w '%{http_code}' "${APPMESH_URL}/appmesh/roles/digital-human")
 case "$role_code" in 200|201|204) ;; *) echo "警告: 角色 digital-human 创建失败 (HTTP $role_code) — dh-bot 将无法通过密码流认证" >&2 ;; esac
 if add_out=$(printf '%s' "$DH_BOT_PASSWORD" | bash "$AUTH_SCRIPT" add-user "$DH_BOT_USER" digital-human 2>&1); then

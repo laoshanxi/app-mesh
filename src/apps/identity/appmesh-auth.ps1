@@ -246,8 +246,7 @@ function Write-InitialCredential {
         [string]$Email,
         [string]$Username,
         [string]$UserId,
-        [string]$Password,
-        [bool]$IncludePassword
+        [string]$Password
     )
     $hash = Get-PasswordHash $Password
     $lines = @(
@@ -256,7 +255,6 @@ function Write-InitialCredential {
         "user_id=$UserId",
         "password_hash=$hash"
     )
-    if ($IncludePassword) { $lines += "password=$Password" }
     Write-PrivateText -Path $Path -Content (($lines -join "`n") + "`n")
     $hash = $null
 }
@@ -282,7 +280,7 @@ function Ensure-InitialCredential {
     }
     $password = New-SecureHex 24
     try {
-        Write-InitialCredential $Path $Email $Username $UserId $password $true
+        Write-InitialCredential $Path $Email $Username $UserId $password
         Write-PrivateText $Marker "initialized`n"
     } finally {
         $password = $null
@@ -448,15 +446,19 @@ function Seed-BuiltinPrincipals {
     $issuer = Get-AuthEnvironmentOrYaml "APPMESH_AUTH_ISSUER" $OidcConfig "issuer" "http://127.0.0.1:6065/auth"
     $automationId = Get-StablePrincipalId $issuer $AutomationSubject
     $guestId = Get-StablePrincipalId $issuer $GuestSubject
+    $guestEnabled = Test-GuestEnabled
     $source = if (Test-Path -LiteralPath $AuthorizationRuntime) { $AuthorizationRuntime } else { $AuthorizationTemplate }
     Assert-PlainFile $source "authorization policy"
     $lines = [System.Collections.Generic.List[string]]::new()
     $lines.AddRange([System.IO.File]::ReadAllLines($source))
-    # A policy from an older template can carry the guest bound to the factory
-    # default issuer. With a different configured issuer that binding can never
-    # authenticate and only duplicates the identity in the principal list.
+    # Retire the guest binding when guest is disabled, and a binding from an
+    # older template pinned to the factory-default issuer.
+    $retiredIds = [System.Collections.Generic.List[string]]::new()
+    if (-not $guestEnabled) { $retiredIds.Add($guestId) }
     if ($issuer -ne "http://127.0.0.1:6065/auth") {
-        $retiredId = Get-StablePrincipalId "http://127.0.0.1:6065/auth" $GuestSubject
+        $retiredIds.Add((Get-StablePrincipalId "http://127.0.0.1:6065/auth" $GuestSubject))
+    }
+    foreach ($retiredId in $retiredIds) {
         $retiredIndex = $lines.IndexOf("    ${retiredId}:")
         if ($retiredIndex -ge 0) {
             $end = $retiredIndex + 1
@@ -480,19 +482,21 @@ function Seed-BuiltinPrincipals {
         $lines.InsertRange($index + 1, $block)
     }
     $text = $lines -join "`n"
-    if ($text -notmatch ('(?m)^\s{4}' + [regex]::Escape($guestId) + ':\s*$')) {
-        $index = $lines.IndexOf("  principals:")
-        $guestNameYaml = ConvertTo-YamlSingleQuotedScalar $GuestUsername
-        $guestEmailYaml = ConvertTo-YamlSingleQuotedScalar $GuestEmail
-        $block = [string[]]@(
-            "    ${guestId}:", "      kind: user", "      issuer: $issuerYaml",
-            "      subject: $GuestSubject", "      display_name: $guestNameYaml", "      email: $guestEmailYaml",
-            "      status: active", "      execution_user: `"`"",
-            "      roles: [appmesh-viewer]", ""
-        )
-        $lines.InsertRange($index + 1, $block)
-    } else {
-        Repair-GuestPrincipal -Lines $lines -GuestId $guestId -Issuer $issuer -IssuerYaml $issuerYaml
+    if ($guestEnabled) {
+        if ($text -notmatch ('(?m)^\s{4}' + [regex]::Escape($guestId) + ':\s*$')) {
+            $index = $lines.IndexOf("  principals:")
+            $guestNameYaml = ConvertTo-YamlSingleQuotedScalar $GuestUsername
+            $guestEmailYaml = ConvertTo-YamlSingleQuotedScalar $GuestEmail
+            $block = [string[]]@(
+                "    ${guestId}:", "      kind: user", "      issuer: $issuerYaml",
+                "      subject: $GuestSubject", "      display_name: $guestNameYaml", "      email: $guestEmailYaml",
+                "      status: active", "      execution_user: `"`"",
+                "      roles: [appmesh-viewer]", ""
+            )
+            $lines.InsertRange($index + 1, $block)
+        } else {
+            Repair-GuestPrincipal -Lines $lines -GuestId $guestId -Issuer $issuer -IssuerYaml $issuerYaml
+        }
     }
     Write-PrivateText $AuthorizationRuntime (($lines -join "`n") + "`n")
 }
@@ -502,7 +506,15 @@ function Initialize-AuthState {
     Ensure-PrivateDirectory $AuthSecretDir
     Ensure-PrivateDirectory $DexRuntimeDir
     Ensure-InitialCredential $AdminCredentials $AdminMarker $AdminEmail $AdminUsername $AdminUserId "administrator"
-    Ensure-InitialCredential $GuestCredentials $GuestMarker $GuestEmail $GuestUsername $GuestUserId "guest"
+    if (Test-GuestEnabled) {
+        Ensure-InitialCredential $GuestCredentials $GuestMarker $GuestEmail $GuestUsername $GuestUserId "guest"
+    } else {
+        # Guest is opt-in. Disabling it removes a legacy guest credential file
+        # (including a plaintext password line) and its marker.
+        foreach ($path in @($GuestCredentials, $GuestMarker)) {
+            if (Test-Path -LiteralPath $path) { Remove-Item -LiteralPath $path -Force }
+        }
+    }
     Ensure-AutomationClient
     Seed-BuiltinPrincipals
     $ready = Join-Path $AuthStateDir "bootstrap.ready"
@@ -533,7 +545,8 @@ function Get-WebRedirectUri {
 function Render-DexConfig {
     Assert-PlainFile $DexConfigTemplate "authentication configuration template"
     $admin = Read-KeyValueFile $AdminCredentials
-    $guest = Read-KeyValueFile $GuestCredentials
+    $guestEnabled = Test-GuestEnabled
+    $guest = if ($guestEnabled) { Read-KeyValueFile $GuestCredentials } else { @{ password_hash = "" } }
     $automation = Read-KeyValueFile $AutomationClientFile
     $issuer = Get-AuthEnvironmentOrYaml "APPMESH_AUTH_ISSUER" $OidcConfig "issuer" "http://127.0.0.1:6065/auth"
     $listen = Get-EnvironmentOrYaml "APPMESH_AUTH_LISTEN" $AuthStackConfig "listen" "127.0.0.1:6065"
@@ -541,11 +554,25 @@ function Render-DexConfig {
     $webRedirectUri = Get-WebRedirectUri
 
     $content = [System.IO.File]::ReadAllText($DexConfigTemplate)
+    # A non-loopback Dex listener must speak TLS with the shared credential
+    # files; loopback keeps plain HTTP for the local agent/UI proxy path.
+    $webTls = $listen -notmatch '^(127\.0\.0\.1|localhost|\[::1\]):'
+    if ($webTls) {
+        foreach ($file in @($GrpcTlsCert, $GrpcTlsKey)) {
+            if (-not (Test-Path -LiteralPath $file -PathType Leaf)) {
+                throw "A non-loopback APPMESH_AUTH_LISTEN requires TLS material: $file"
+            }
+        }
+        if ($issuer -match '^http://' -and $issuer -notmatch '^http://(127\.0\.0\.1|localhost|\[::1\]):') {
+            throw "The OIDC issuer must use https when Dex listens on a non-loopback address: $issuer"
+        }
+        $content = $content.Replace("  http: __APPMESH_AUTH_LISTEN__", "  https: __APPMESH_AUTH_LISTEN__`r`n  tlsCert: __APPMESH_AUTH_TLS_CERT__`r`n  tlsKey: __APPMESH_AUTH_TLS_KEY__")
+    }
     # Pure PKCE deployments drop the resource-owner password grant from the Dex
     # grant types; the Engine reads the same setting to advertise the flows.
     # The password database stays enabled, so browser sign-in keeps working.
     # Keep this in sync with the grantTypes rewrite in appmesh-auth.sh.
-    $passwordFlow = Get-AuthEnvironmentOrYaml "APPMESH_AUTH_PASSWORD_FLOW" $OidcConfig "password_flow" "true"
+    $passwordFlow = Get-AuthEnvironmentOrYaml "APPMESH_AUTH_PASSWORD_FLOW" $OidcConfig "password_flow" "false"
     $passwordFlowDisabled = $false
     if ($passwordFlow -match '^(?i)(0|false|off|disabled)$') {
         $passwordFlowDisabled = $true
@@ -589,6 +616,14 @@ function Render-DexConfig {
         if ($updated -eq $content) { throw "The authentication configuration template absoluteLifetime line does not match; cannot set the refresh-token maximum lifetime" }
         $content = $updated
     }
+    # The packaged guest account is opt-in; remove its static password block
+    # from the rendered Dex configuration unless APPMESH_AUTH_GUEST enables it.
+    if ($guestEnabled) {
+        $content = $content -replace "(?m)^# __APPMESH_AUTH_GUEST_BEGIN__\r?\n", ""
+        $content = $content -replace "(?m)^# __APPMESH_AUTH_GUEST_END__\r?\n", ""
+    } else {
+        $content = $content -replace "(?ms)^# __APPMESH_AUTH_GUEST_BEGIN__\r?\n.*?^# __APPMESH_AUTH_GUEST_END__\r?\n", ""
+    }
     # The administrative gRPC listener serves the dexuser administration UI and
     # is optional: it is rendered only when the administration UI is enabled and
     # the mutual-TLS material is present, because Dex refuses to start when a
@@ -608,6 +643,9 @@ function Render-DexConfig {
         $content = $content -replace "(?ms)^# __APPMESH_AUTH_GRPC_BEGIN__\r?\n.*?^# __APPMESH_AUTH_GRPC_END__\r?\n", ""
     }
     $grpcListen = if ($env:APPMESH_AUTH_GRPC_LISTEN) { $env:APPMESH_AUTH_GRPC_LISTEN } else { "127.0.0.1:6067" }
+    if ($grpcEnabled -and $grpcListen -notmatch '^(127\.0\.0\.1|localhost|\[::1\]):') {
+        throw "APPMESH_AUTH_GRPC_LISTEN must bind to loopback (127.0.0.1, localhost, or [::1]): $grpcListen"
+    }
     $replacements = [ordered]@{
         "__APPMESH_AUTH_ISSUER__" = $issuer
         "__APPMESH_AUTH_LISTEN__" = $listen
@@ -626,6 +664,10 @@ function Render-DexConfig {
         "__APPMESH_AUTH_INITIAL_GUEST_USERNAME__" = $GuestUsername
         "__APPMESH_AUTH_INITIAL_GUEST_USER_ID__" = $GuestUserId
         "__APPMESH_AUTH_AUTOMATION_SECRET__" = $automation.secret
+    }
+    if ($webTls) {
+        $replacements["__APPMESH_AUTH_TLS_CERT__"] = $GrpcTlsCert
+        $replacements["__APPMESH_AUTH_TLS_KEY__"] = $GrpcTlsKey
     }
     if ($grpcEnabled) {
         $replacements["__APPMESH_AUTH_GRPC_LISTEN__"] = $grpcListen
@@ -669,6 +711,9 @@ function Request-AutomationToken {
     $accessUrl = Get-AuthEnvironmentOrYaml "APPMESH_AUTH_ACCESS_URL" $OidcConfig "access_url" "http://127.0.0.1:6065/auth"
     $tlsVerify = Get-AuthEnvironmentOrYaml "APPMESH_AUTH_TLS_VERIFY" $OidcConfig "tls_verify" "true"
     $caPath = Get-AuthEnvironmentOrYaml "APPMESH_AUTH_CA_PATH" $OidcConfig "ca_path" ""
+    if (-not $caPath -and $accessUrl -like "https://*" -and (Test-Path -LiteralPath $GrpcTlsClientCA -PathType Leaf)) {
+        $caPath = $GrpcTlsClientCA
+    }
     $curlArguments = @("--fail", "--silent", "--show-error", "--connect-timeout", "2", "--max-time", "8", "--request", "POST")
     if ($tlsVerify -in @("false", "False", "FALSE", "0")) { $curlArguments += "--insecure" }
     if ($caPath) {
@@ -697,6 +742,13 @@ function Request-UserToken {
     param([string]$User, [switch]$WithRefresh)
     Assert-BuiltinOwner
     if (-not $User) { $User = $AdminEmail }
+    $passwordFlowSetting = Get-AuthEnvironmentOrYaml "APPMESH_AUTH_PASSWORD_FLOW" $OidcConfig "password_flow" "false"
+    if ($passwordFlowSetting -match '^(?i)(0|false|off|disabled)$') {
+        throw "The password grant is disabled for this deployment (APPMESH_AUTH_PASSWORD_FLOW / oidc.yaml password_flow: false); enable it or use browser/device sign-in"
+    }
+    elseif ($passwordFlowSetting -notmatch '^(?i)(1|true)$') {
+        throw "APPMESH_AUTH_PASSWORD_FLOW must be true or false"
+    }
     $scope = "openid audience:server:client_id:appmesh-api"
     if ($WithRefresh) {
         # Fail fast (before the password read) when the deployment issues no
@@ -720,6 +772,9 @@ function Request-UserToken {
     $accessUrl = Get-AuthEnvironmentOrYaml "APPMESH_AUTH_ACCESS_URL" $OidcConfig "access_url" "http://127.0.0.1:6065/auth"
     $tlsVerify = Get-AuthEnvironmentOrYaml "APPMESH_AUTH_TLS_VERIFY" $OidcConfig "tls_verify" "true"
     $caPath = Get-AuthEnvironmentOrYaml "APPMESH_AUTH_CA_PATH" $OidcConfig "ca_path" ""
+    if (-not $caPath -and $accessUrl -like "https://*" -and (Test-Path -LiteralPath $GrpcTlsClientCA -PathType Leaf)) {
+        $caPath = $GrpcTlsClientCA
+    }
     $curlArguments = @("--fail", "--silent", "--show-error", "--connect-timeout", "2", "--max-time", "8", "--request", "POST")
     if ($tlsVerify -in @("false", "False", "FALSE", "0")) { $curlArguments += "--insecure" }
     if ($caPath) {
@@ -781,12 +836,13 @@ function Rotate-InitialPassword {
     Ensure-PrivateDirectory $AuthSecretDir
     $password = New-SecureHex 24
     try {
-        Write-InitialCredential $AdminCredentials $AdminEmail $AdminUsername $AdminUserId $password $true
+        Write-InitialCredential $AdminCredentials $AdminEmail $AdminUsername $AdminUserId $password
         if (-not (Test-Path -LiteralPath $AdminMarker)) { Write-PrivateText $AdminMarker "initialized`n" }
+        [Console]::Out.WriteLine($password)
     } finally {
         $password = $null
     }
-    [Console]::Error.WriteLine("The initial administrator password was rotated. Run print-initial-password to read it, then restart App Mesh.")
+    [Console]::Error.WriteLine("The initial administrator password was rotated. The password is printed once above and is not stored on disk; restart App Mesh to apply it.")
 }
 
 function Set-InitialPassword {
@@ -806,7 +862,7 @@ function Set-InitialPassword {
     }
     Ensure-PrivateDirectory $AuthSecretDir
     try {
-        Write-InitialCredential $AdminCredentials $AdminEmail $AdminUsername $AdminUserId $password $true
+        Write-InitialCredential $AdminCredentials $AdminEmail $AdminUsername $AdminUserId $password
         if (-not (Test-Path -LiteralPath $AdminMarker)) { Write-PrivateText $AdminMarker "initialized`n" }
     } finally {
         $password = $null
@@ -837,6 +893,13 @@ function Test-AdminUiDisabled {
     return $flag -notin @("on", "true", "1", "enabled")
 }
 
+function Test-GuestEnabled {
+    $value = if ($env:APPMESH_AUTH_GUEST) { $env:APPMESH_AUTH_GUEST.ToLowerInvariant() } else { "off" }
+    if ($value -in @("off", "false", "0", "disabled", "")) { return $false }
+    if ($value -in @("on", "true", "1", "enabled")) { return $true }
+    throw "APPMESH_AUTH_GUEST must be on or off"
+}
+
 function Start-AdminUi {
     Assert-PlainFile $AdminUiExecutable "administration UI executable"
     foreach ($file in @($GrpcTlsCert, $GrpcTlsKey, $GrpcTlsClientCA, $GrpcClientCert, $GrpcClientKey)) {
@@ -847,6 +910,11 @@ function Start-AdminUi {
     $listen = if ($env:APPMESH_AUTH_ADMIN_LISTEN) { $env:APPMESH_AUTH_ADMIN_LISTEN } else { "127.0.0.1:6068" }
     $issuer = Get-AuthEnvironmentOrYaml "APPMESH_AUTH_ISSUER" $OidcConfig "issuer" "http://127.0.0.1:6065/auth"
     $grpcListen = if ($env:APPMESH_AUTH_GRPC_LISTEN) { $env:APPMESH_AUTH_GRPC_LISTEN } else { "127.0.0.1:6067" }
+    foreach ($entry in @(@("APPMESH_AUTH_ADMIN_LISTEN", $listen), @("APPMESH_AUTH_GRPC_LISTEN", $grpcListen))) {
+        if ($entry[1] -notmatch '^(127\.0\.0\.1|localhost|\[::1\]):') {
+            throw "$($entry[0]) must bind to loopback (127.0.0.1, localhost, or [::1]): $($entry[1])"
+        }
+    }
     # dexuser authentication contract: the runtime issuer it must validate
     # sessions against, the same value rendered into dex.yaml above, and the
     # engine it asks for the bearer's permissions. A valid token alone does not

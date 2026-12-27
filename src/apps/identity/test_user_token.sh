@@ -17,6 +17,8 @@ trap 'rm -rf "${TMP}"' EXIT
 
 export APPMESH_HOME="${TMP}/root"
 mkdir -p "${APPMESH_HOME}/work/config"
+# The launcher rejects user-token unless the password grant is opted in.
+export APPMESH_AUTH_PASSWORD_FLOW=true
 
 STUB_BIN="${TMP}/bin"
 mkdir -p "${STUB_BIN}"
@@ -59,6 +61,14 @@ OUTPUT=$(run_user_token someone@appmesh.local --with-refresh)
 [ "${OUTPUT}" = "${EXPECTED}" ] || { echo "FAIL: reordered arguments broke --with-refresh"; exit 1; }
 grep -F 'username=someone@appmesh.local' "${CURL_STUB_ARGS}" >/dev/null \
     || { echo "FAIL: username was not forwarded"; exit 1; }
+
+echo "== disabled password grant rejects user-token =="
+if printf '%s' "${PASSWORD}" | APPMESH_AUTH_PASSWORD_FLOW=false bash "${LAUNCHER}" user-token 2>"${TMP}/err"; then
+    echo "FAIL: user-token succeeded with the password grant disabled"
+    exit 1
+fi
+grep -F 'password grant is disabled' "${TMP}/err" >/dev/null \
+    || { echo "FAIL: password-grant guard message unclear: $(cat "${TMP}/err")"; exit 1; }
 
 echo "== disabled refresh tokens reject --with-refresh (environment) =="
 if printf '%s' "${PASSWORD}" | APPMESH_AUTH_REFRESH_TOKEN=off bash "${LAUNCHER}" user-token --with-refresh 2>"${TMP}/err"; then

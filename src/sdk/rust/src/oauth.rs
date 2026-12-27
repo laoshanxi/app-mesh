@@ -22,6 +22,7 @@ use uuid::Uuid;
 
 use crate::client_http::AppMeshClient;
 use crate::error::AppMeshError;
+use crate::tls_config::SslVerify;
 
 type Result<T> = std::result::Result<T, AppMeshError>;
 
@@ -80,6 +81,10 @@ pub struct OAuthConfig {
     /// from the scopes requested for authorization and device grants.
     #[serde(default = "default_refresh_token_supported")]
     pub refresh_token: bool,
+    /// Optional CA bundle used to verify the issuer over HTTPS. Empty: use the
+    /// SDK default CA discovery.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ca_cert: Option<String>,
 }
 
 impl OAuthConfig {
@@ -94,6 +99,7 @@ impl OAuthConfig {
             allow_plain_http: false,
             browser_entry: None,
             refresh_token: true,
+            ca_cert: None,
         }
     }
 
@@ -106,6 +112,12 @@ impl OAuthConfig {
     /// Overrides the URL the browser opens first (front-channel entry).
     pub fn browser_entry(mut self, entry: impl Into<String>) -> Self {
         self.browser_entry = Some(entry.into());
+        self
+    }
+
+    /// Sets the CA bundle (file or directory) used to verify the issuer TLS.
+    pub fn ca_cert(mut self, path: impl Into<String>) -> Self {
+        self.ca_cert = Some(path.into());
         self
     }
 
@@ -422,7 +434,14 @@ impl OAuthClient {
     /// Discover the authentication service with system trust roots and a bounded HTTP timeout.
     pub async fn discover(config: OAuthConfig) -> Result<Self> {
         crate::tls_config::ensure_crypto_provider();
-        let http = reqwest::Client::builder().timeout(Duration::from_secs(60)).build()?;
+        let verify = match config.ca_cert.as_deref().map(str::trim).filter(|p| !p.is_empty()) {
+            Some(path) => SslVerify::Path(path.to_string()),
+            None => SslVerify::True,
+        };
+        let builder = reqwest::Client::builder().timeout(Duration::from_secs(60));
+        let http = crate::tls_config::configure_reqwest_tls(builder, &verify, None)
+            .map_err(AppMeshError::ConfigurationError)?
+            .build()?;
         Self::with_http_client(config, http).await
     }
 

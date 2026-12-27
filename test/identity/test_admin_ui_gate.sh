@@ -14,6 +14,7 @@ set -euo pipefail
 SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
 REPO_ROOT=$(cd -- "${SCRIPT_DIR}/../.." && pwd -P)
 AUTH_SCRIPT="${REPO_ROOT}/src/apps/identity/appmesh-auth.sh"
+UI_REPO_ROOT="${REPO_ROOT}"
 
 fail() {
     echo "FAIL: $*" >&2
@@ -120,5 +121,62 @@ rm -f "${APPMESH_WORK_DIR}/ssl/server.pem"
 APPMESH_AUTH_ADMIN_UI=on render_dex_config || fail "render_dex_config failed without TLS material"
 grep -q '^grpc:' "${DEX_RUNTIME}" && fail "the gRPC listener was rendered without the TLS material"
 ok "the gRPC listener is omitted when the TLS material is incomplete"
+
+echo "== loopback-only listener enforcement =="
+for listen in 127.0.0.1:6068 localhost:6068 "[::1]:6068"; do
+    listen_is_loopback "${listen}" || fail "loopback listener rejected: ${listen}"
+done
+for listen in 0.0.0.0:6068 ":6068" 192.0.2.10:6068 example.com:6068; do
+    if listen_is_loopback "${listen}"; then
+        fail "non-loopback listener accepted: ${listen}"
+    fi
+done
+if require_loopback_listen APPMESH_AUTH_ADMIN_LISTEN 0.0.0.0:6068 2>/dev/null; then
+    fail "require_loopback_listen accepted a non-loopback value"
+fi
+ok "administration UI listeners must be loopback"
+
+echo "== the web gateway never forwards the administration UI =="
+if grep -Fq "/dexuser/" "${UI_REPO_ROOT}/ui/nginx/default.conf.template" ||
+    grep -Fq "APP_MESH_ADMIN_UI_URL" "${UI_REPO_ROOT}/ui/nginx/default.conf.template" ||
+    grep -Fq "APP_MESH_ADMIN_UI_URL" "${UI_REPO_ROOT}/ui/Dockerfile"; then
+    fail "the UI image still exposes an administration proxy"
+fi
+if grep -Eq "^[[:space:]]*-[[:space:]]*APPMESH_AUTH_ADMIN_UI=on" "${UI_REPO_ROOT}/script/docker/docker-compose.yaml"; then
+    fail "the compose sample enables the administration UI"
+fi
+ok "no product proxy or sample enables the administration UI"
+
+echo "== default configuration omits the password grant and guest identity =="
+rm -f "${DEX_RUNTIME}"
+export APPMESH_AUTH_LISTEN="127.0.0.1:6065"
+export APPMESH_AUTH_TELEMETRY_LISTEN="127.0.0.1:6066"
+export APPMESH_AUTH_ISSUER="http://127.0.0.1:6065/auth"
+unset APPMESH_AUTH_PASSWORD_FLOW APPMESH_AUTH_GUEST
+render_dex_config || fail "render_dex_config failed with secure defaults"
+grep -Fq 'grantTypes: ["authorization_code", "refresh_token", "urn:ietf:params:oauth:grant-type:device_code", "client_credentials"]' "${DEX_RUNTIME}" ||
+    fail "the password grant is enabled by default"
+if grep -Fq "__APPMESH_AUTH_INITIAL_GUEST_EMAIL__" "${DEX_RUNTIME}" || grep -Fq "guest@appmesh.local" "${DEX_RUNTIME}"; then
+    fail "the guest identity is rendered by default"
+fi
+grep -Fq "__APPMESH_AUTH_INITIAL_ADMIN_EMAIL__" "${DEX_RUNTIME}" && fail "the admin email placeholder was not rendered"
+ok "default Dex configuration disables the password grant and guest"
+
+echo "== non-loopback Dex listener uses TLS =="
+: > "${APPMESH_WORK_DIR}/ssl/server.pem"
+APPMESH_AUTH_LISTEN="0.0.0.0:6065" APPMESH_AUTH_ISSUER="https://appmesh_master:6065/auth"     render_dex_config || fail "non-loopback Dex render failed"
+grep -Fq "https: '0.0.0.0:6065'" "${DEX_RUNTIME}" || fail "non-loopback Dex listener is not HTTPS"
+grep -Fq "tlsCert:" "${DEX_RUNTIME}" || fail "Dex HTTPS lacks tlsCert"
+grep -Fq "tlsKey:" "${DEX_RUNTIME}" || fail "Dex HTTPS lacks tlsKey"
+if APPMESH_AUTH_LISTEN="0.0.0.0:6065" APPMESH_AUTH_ISSUER="http://appmesh_master:6065/auth" render_dex_config 2>/dev/null; then
+    fail "non-loopback Dex listener accepted an http issuer"
+fi
+ok "non-loopback Dex listener requires TLS"
+
+echo "== guest and password grants are explicit opt-ins =="
+APPMESH_AUTH_GUEST=on APPMESH_AUTH_PASSWORD_FLOW=true render_dex_config || fail "opt-in render failed"
+grep -Fq "guest@appmesh.local" "${DEX_RUNTIME}" || fail "APPMESH_AUTH_GUEST=on did not render the guest"
+grep -Fq '"password"' "${DEX_RUNTIME}" || fail "APPMESH_AUTH_PASSWORD_FLOW=true did not render the password grant"
+ok "guest and password grant require explicit opt-in"
 
 echo "PASS: administration UI gate verified"

@@ -9,6 +9,7 @@ import logging
 import os
 import re
 import sys
+import uuid
 import warnings
 from contextlib import suppress
 from datetime import datetime
@@ -468,13 +469,16 @@ class AppMeshClient:
         return "invalid_token" in resp.headers.get("WWW-Authenticate", "")
 
     def _append_signature_headers(self, headers: dict, method: str, path: str, query: Optional[dict] = None) -> None:
-        """Attach the four signature headers to a caller-built request that does
-        not funnel through ``_request_http`` (e.g. a WSS/TCP file side-channel
-        request). No-op when signing is not enabled. Streamed file endpoints
-        sign the empty-string body hash — the streamed content is exempt."""
+        """Attach the replay nonce and, when enabled, the four signature headers
+        to a caller-built request that does not funnel through
+        ``_request_http`` (e.g. a WSS/TCP file or SSE side-channel request).
+        Streamed file endpoints sign the empty-string body hash — the streamed
+        content is exempt."""
         if self._request_signature_enabled():
             key_id, secret = self._api_credentials or ("", "")
             headers.update(request_signature.signed_headers(key_id, secret, method, path, query, None))
+        else:
+            headers.setdefault("X-Nonce", uuid.uuid4().hex)
 
     def close(self) -> None:
         """Close the client and release resources."""
@@ -1589,6 +1593,10 @@ class AppMeshClient:
                     if bearer_token:
                         headers[self._HTTP_HEADER_KEY_AUTH] = f"Bearer {bearer_token}"
 
+                # Every authenticated HTTP request carries a fresh nonce so the
+                # daemon's replay protection (enforce by default) never rejects
+                # callers that do not enable request signing.
+                headers.setdefault("X-Nonce", uuid.uuid4().hex)
                 if signing:
                     # Fresh timestamp and nonce per attempt: a retried request
                     # must not reuse a nonce the daemon may have already seen.

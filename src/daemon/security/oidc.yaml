@@ -20,10 +20,13 @@ OIDC:
   ca_path: ""
 
   # Whether the deployment allows the OAuth resource-owner password grant
-  # (built-in mode only). When false, /appmesh/auth/config stops advertising
-  # "password" and the launchers drop it from the Dex grant types; browser
-  # sign-in of local users still works. Env override: APPMESH_AUTH_PASSWORD_FLOW.
-  password_flow: true
+  # (built-in mode only). Disabled by default: it is an online password entry
+  # point without MFA. Enable only for deployments that use user-token,
+  # PasswordGrantProvider, or CLI/user password login directly. When false,
+  # /appmesh/auth/config stops advertising "password" and the launchers drop
+  # it from the Dex grant types; browser sign-in of local users still works.
+  # Env override: APPMESH_AUTH_PASSWORD_FLOW.
+  password_flow: false
 
   # Whether the deployment issues refresh tokens (offline_access). When false,
   # /appmesh/auth/config advertises "refresh_token": false and the launchers

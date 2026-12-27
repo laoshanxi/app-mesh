@@ -188,7 +188,15 @@ jobs:
           image: ${{ env.DOCKER_REGISTRY }}/${{ env.DOCKER_IMAGE }}:${{ env.APPMESH_VERSION }}
           shell: bash
           run: |
-            timeout 60s /opt/appmesh/script/docker-entrypoint.sh &
+            # No plaintext bootstrap password is written to disk. Seed a known
+            # password through the mounted secret file and opt in to the password
+            # grant for this verification only.
+            ADMIN_PW="ci-admin-password"
+            printf '%s' "$ADMIN_PW" > /tmp/appmesh-admin-password
+            chmod 600 /tmp/appmesh-admin-password
+            APPMESH_AUTH_PASSWORD_FLOW=true \
+            APPMESH_ADMIN_PASSWORD_FILE=/tmp/appmesh-admin-password \
+              timeout 60s /opt/appmesh/script/docker-entrypoint.sh &
             sleep 5
             # Dex-only image: every request needs a bearer. Use the launcher as
             # the single owner of machine-credential location and token exchange.
@@ -199,15 +207,22 @@ jobs:
             done
             [ -n "$TOKEN" ] || { echo "failed to obtain the client_credentials token"; exit 1; }
             APPMESH_BEARER_TOKEN="$TOKEN" appm ls
-            # Password grant through bundled Dex verifies bootstrap credentials
-            # and the pre-seeded viewer RBAC.
-            GUEST_PW=$(awk -F= '$1=="password"{print $2}' /opt/appmesh/work/auth/secrets/initial-viewer-credentials)
-            GUEST_JWT=$(curl -s -X POST \
-              -d "grant_type=password&client_id=appmesh-cli&username=guest@appmesh.local&password=${GUEST_PW}&scope=openid%20audience:server:client_id:appmesh-api" \
+            # Password grant through bundled Dex verifies the seeded bootstrap
+            # credential; enroll the first administrator from loopback.
+            for _ in $(seq 1 15); do
+              printf '%s\n' "$ADMIN_PW" | appm -H wss://127.0.0.1:6063 logon \
+                --username admin@appmesh.local --password-stdin \
+                --auth-access-url http://127.0.0.1:6065/auth --auth-allow-http >/dev/null 2>&1 || true
+              curl -sk https://127.0.0.1:6060/appmesh/auth/config |
+                grep -q '"first_admin_enrollment":{"available":false' && break
+              sleep 2
+            done
+            ADMIN_JWT=$(curl -s -X POST \
+              -d "grant_type=password&client_id=appmesh-cli&username=admin@appmesh.local&password=${ADMIN_PW}&scope=openid%20audience:server:client_id:appmesh-api" \
               http://127.0.0.1:6065/auth/token |
               sed -n 's/.*"access_token"[[:space:]]*:[[:space:]]*"\([A-Za-z0-9._~-]*\)".*/\1/p')
-            [ -n "$GUEST_JWT" ] || { echo "failed to obtain the password-grant token"; exit 1; }
-            APPMESH_BEARER_TOKEN="$GUEST_JWT" appm ls >/dev/null
+            [ -n "$ADMIN_JWT" ] || { echo "failed to obtain the password-grant token"; exit 1; }
+            APPMESH_BEARER_TOKEN="$ADMIN_JWT" appm ls >/dev/null
 
       - name: Verify LLM Image
         uses: addnab/docker-run-action@v3

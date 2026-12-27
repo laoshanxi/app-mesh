@@ -351,7 +351,7 @@ Json::Value JsonDocker::AsJson() const
 std::string Configuration::getDockerHostSecurityPolicy()
 {
 	std::lock_guard guard(m_hotupdateMutex);
-	return m_docker ? m_docker->m_hostSecurityPolicy : std::string("off");
+	return m_docker ? m_docker->m_hostSecurityPolicy : std::string("enforce");
 }
 
 bool Configuration::getDockerEnabled()
@@ -1726,8 +1726,9 @@ std::shared_ptr<Configuration::JsonRest> Configuration::JsonRest::FromJson(const
 	}
 	rest->m_fileAllowedBaseDir = GET_JSON_STR_VALUE(jsonValue, JSON_KEY_FileAllowedBaseDir);
 	// Request hardening modes: case-insensitive off | audit | enforce; an
-	// invalid value keeps the previous setting (off at boot) with a warning,
-	// the same keep-previous rule the neighboring keys use.
+	// invalid value keeps the previous setting (enforce for replay, off for
+	// signature at boot) with a warning, the same keep-previous rule the
+	// neighboring keys use.
 	const auto normalizeMode = [&jsonValue](const char *key, std::string &field) {
 		auto mode = Utility::strTolower(GET_JSON_STR_VALUE(jsonValue, key));
 		if (mode == "off" || mode == "audit" || mode == "enforce")
@@ -1866,7 +1867,7 @@ Configuration::JsonRest::JsonRest()
 	// Every REST default mirrors the shipped config.yaml: a minimal config that
 	// only tunes ports must still serve, not come up silently listener-less.
 	: m_restEnabled(true), m_corsDisabled(false), m_metricsRequireAuth(true),
-	  m_requestReplayProtection("off"), m_requestSignature("off"),
+	  m_requestReplayProtection("enforce"), m_requestSignature("off"),
 	  m_requestReplayWindowSeconds(DEFAULT_REQUEST_REPLAY_WINDOW_SECONDS),
 	  m_workerThreads(DEFAULT_WORKER_THREADS), m_transportIoThreads(DEFAULT_TRANSPORT_IO_THREADS),
 	  m_restListenPort(DEFAULT_REST_LISTEN_PORT), m_promListenPort(DEFAULT_PROM_LISTEN_PORT),

@@ -16,7 +16,7 @@ docker run -d -p 6060:6060 --restart=always --name appmesh \
 
 The image runs as UID and GID `482`. A bind-mounted work directory must be writable by this identity. A named volume needs no additional permission setup.
 
-To choose the administrator password at the first start, mount it as a file and point `APPMESH_ADMIN_PASSWORD_FILE` at the path. The variable carries a path, not the password, so the secret stays out of `docker inspect`:
+The container writes only the administrator password hash; it does not keep a plaintext password. Set the first password by mounting a secret file and pointing `APPMESH_ADMIN_PASSWORD_FILE` at the path. The variable carries a path, not the password, so the secret stays out of `docker inspect`:
 
 ```shell
 docker run -d -p 6060:6060 --restart=always --name appmesh \
@@ -30,7 +30,7 @@ The file applies only on the first boot. See [Authentication](../security/Authen
 
 Persist `/opt/appmesh/work`. Back up this directory as one unit. It contains authentication state, authorization data, application definitions, and the master key for secured environment values. The directory layout is specified in [WorkDir.md](WorkDir.md).
 
-Mount `/var/run/docker.sock` only when App Mesh must manage Docker applications. Docker operations (including image pulls) go through the Docker Engine API via the built-in agent, so the daemon needs no docker CLI — only the socket. Grant the minimum required group access.
+Mount `/var/run/docker.sock` only when App Mesh must manage Docker applications. Docker operations (including image pulls) go through the Docker Engine API via the built-in agent, so the daemon needs no docker CLI — only the socket. Grant the minimum required group access. The mounted socket is consumed only by the Go agent's Docker SDK service; do not mount it in the UI or other containers, and treat the node container as one trust domain because native apps share its UID.
 
 ## Linux installation
 
@@ -71,10 +71,12 @@ sudo installer -pkg "$pkg" -target /
 sudo launchctl load -w /Library/LaunchDaemons/com.laoshanxi.appmesh.plist
 ```
 
-Sign in as the administrator:
+Set the administrator password and sign in (the password grant must be enabled for password login; the default is off):
 
 ```shell
-sudo /opt/appmesh/script/appmesh-auth.sh print-initial-password | appm logon -u admin@appmesh.local --password-stdin
+echo 'your-password' | sudo /opt/appmesh/script/appmesh-auth.sh set-initial-password
+sudo launchctl kickstart -k system/com.laoshanxi.appmesh 2>/dev/null || true
+appm logon --device
 ```
 
 Next steps: `/opt/appmesh/NEXT_STEPS.txt`.
@@ -148,24 +150,19 @@ sudo systemctl status appmesh
 
 ## First sign-in
 
-The first start creates two built-in identities.
+The first start creates one packaged administrator identity, `admin@appmesh.local`. It stores only the password hash; no plaintext password is kept on disk. The optional read-only viewer `guest@appmesh.local` is created only when `APPMESH_AUTH_GUEST=on`.
 
-| Identity | Username | Credential file |
-| --- | --- | --- |
-| Packaged administrator | `admin@appmesh.local` | `work/auth/secrets/initial-admin-credentials` |
-| Read-only viewer | `guest@appmesh.local` | `work/auth/secrets/initial-viewer-credentials` |
-
-The credential file is owner-only. Read its `password=` value on the authentication owner host, or print it with `sudo /opt/appmesh/script/appmesh-auth.sh print-initial-password`.
-
-Run this command on the authentication owner host:
+Set a password on the authentication owner host before first sign-in:
 
 ```shell
-appm logon --username admin@appmesh.local
+echo 'your-password' | sudo /opt/appmesh/script/appmesh-auth.sh set-initial-password
+sudo systemctl start appmesh
+appm logon --device    # or --browser; --username needs password_flow: true
 ```
 
-The command uses the built-in password method. The CLI assigns the first administrator role when the one-time checks pass. After the assignment, remote and forwarded sign-in work.
+For a container, mount a password file and set `APPMESH_ADMIN_PASSWORD_FILE` as shown in "Container installation". The CLI assigns the first administrator role when the one-time checks pass. After the assignment, remote and forwarded sign-in work.
 
-Choosing your own password, rotating, and removing the recoverable plaintext are specified in [Authentication](../security/Authentication.md#choosing-your-own-administrator-password), together with container examples, token procedures, and troubleshooting.
+Choosing your own password, rotating, and recovery are specified in [Authentication](../security/Authentication.md#choosing-your-own-administrator-password), together with container examples, token procedures, and troubleshooting.
 
 ## Cluster authentication service
 
@@ -220,9 +217,10 @@ network. Do the first sign-in inside the master container over the loopback
 WSS listener. Then copy the authorization data of the owner to every
 follower. The `appmesh_ui` service serves the web UI on port 443. See
 [Cluster](../engine/Cluster.md) for the exact commands
-and the UI entry. The compose cluster is a test environment and enables the
-user administration UI explicitly with `APPMESH_AUTH_ADMIN_UI=on`. Package and
-production deployments leave the UI disabled (the default); see
+and the UI entry. The compose cluster is a test environment. It leaves the user
+administration UI disabled and uses the password grant only for its documented
+test sign-in. Package and production deployments keep the administration UI
+disabled (the default) and do not proxy it; see
 [Security](../security/Security.md#administration-interfaces).
 
 ## External authentication service
@@ -267,8 +265,9 @@ The main files are:
 - `authorization.yaml` for principals, roles, and bindings;
 - `auth-stack.yaml` for built-in service ownership and ports.
 
-The application file system sandbox is disabled by default. It needs a Linux kernel
-with Landlock (5.13 or later). See [Application sandbox](../engine/Sandbox.md).
+The application file system sandbox is enabled by default in mode `write` and
+needs a Linux kernel with Landlock (5.13 or later). See
+[Application sandbox](../engine/Sandbox.md).
 
 Use these environment variables for non-interactive setup and path overrides:
 

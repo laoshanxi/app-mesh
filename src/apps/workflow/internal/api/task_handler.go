@@ -14,8 +14,10 @@ package api
 
 import (
 	"context"
+	"crypto/rand"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -275,6 +277,11 @@ func (h *TaskHandler) authenticate(token string) (callerPrincipal, error) {
 		return callerPrincipal{}, err
 	}
 	req.Header.Set("Authorization", "Bearer "+token)
+	nonce := make([]byte, 16)
+	if _, err := rand.Read(nonce); err != nil {
+		return callerPrincipal{}, fmt.Errorf("cannot create request nonce: %w", err)
+	}
+	req.Header.Set("X-Nonce", hex.EncodeToString(nonce))
 	resp, err := h.principalHTTP.Do(req)
 	if err != nil {
 		return callerPrincipal{}, fmt.Errorf("bearer validation is temporarily unavailable (%v) — "+

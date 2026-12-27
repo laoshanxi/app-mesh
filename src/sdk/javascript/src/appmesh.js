@@ -5,6 +5,17 @@ import {
   RequestSigner, canonicalQueryFromEncoded, serializeQueryPurePercent, isEmptyBodyExemptPath,
 } from './request_signature.js';
 
+async function randomNonceHex() {
+  const bytes = new Uint8Array(16);
+  const webCrypto = typeof globalThis !== 'undefined' ? globalThis.crypto : undefined;
+  if (webCrypto && typeof webCrypto.getRandomValues === 'function') {
+    webCrypto.getRandomValues(bytes);
+  } else {
+    for (let i = 0; i < bytes.length; i += 1) bytes[i] = Math.floor(Math.random() * 256);
+  }
+  return Array.from(bytes, b => b.toString(16).padStart(2, '0')).join('');
+}
+
 // Lazy-resolved Node.js https/fs modules (null in browser)
 let _https = null;
 let _fs = null;
@@ -707,6 +718,12 @@ class AppMeshClient {
         const common = await this._commonHeaders();
         if (_getHeader(config.headers, CONSTANTS.HTTP_HEADER_KEY_X_NAMESPACE) !== undefined) {
           delete common[CONSTANTS.HTTP_HEADER_KEY_X_NAMESPACE];
+        }
+        // Fresh per-request nonce for daemon replay protection (enforce by
+        // default), including every refresh retry. A signed request already
+        // carries the nonce it signed.
+        if (_getHeader(config.headers, 'X-Signature') === undefined) {
+          common['X-Nonce'] = await randomNonceHex();
         }
         config.headers = { ...config.headers, ...common };
         return config;

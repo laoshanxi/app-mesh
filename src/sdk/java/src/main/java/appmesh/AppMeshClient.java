@@ -23,6 +23,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.UUID;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Function;
 import java.util.logging.Level;
@@ -596,6 +597,9 @@ public class AppMeshClient implements Closeable {
         // commonHeaders() carries the client-wide forward target: a forwarded stream runs
         // on the target node when the base URL is the agent REST listener (default 6060).
         Map<String, String> headers = commonHeaders(token);
+        if (headers.keySet().stream().noneMatch(k -> k.equalsIgnoreCase(RequestSigner.NONCE_HEADER))) {
+            headers.put(RequestSigner.NONCE_HEADER, UUID.randomUUID().toString());
+        }
 
         byte[] bodyBytes = null;
         if (body instanceof byte[]) {
@@ -1840,6 +1844,8 @@ public class AppMeshClient implements Closeable {
         headers.put(HTTP_USER_AGENT_HEADER_NAME, HTTP_USER_AGENT);
         if (token != null && !token.isEmpty()) {
             headers.put(AUTHORIZATION_HEADER, BEARER_PREFIX + token);
+            // Fresh per-request nonce for daemon replay protection (enforce by default).
+            headers.put(RequestSigner.NONCE_HEADER, UUID.randomUUID().toString());
         }
         if (this.forwardTo != null && !this.forwardTo.isEmpty()) {
             headers.put(X_TARGET_HOST_HEADER, this.forwardTo);
@@ -2001,6 +2007,9 @@ public class AppMeshClient implements Closeable {
         Map<String, String> allHeaders = new HashMap<>(commonHeaders(token));
         if (headers != null) {
             allHeaders.putAll(headers);
+        }
+        if (allHeaders.keySet().stream().noneMatch(k -> k.equalsIgnoreCase(RequestSigner.NONCE_HEADER))) {
+            allHeaders.put(RequestSigner.NONCE_HEADER, UUID.randomUUID().toString());
         }
 
         // The body bytes are computed once: the signature must hash exactly the bytes written.

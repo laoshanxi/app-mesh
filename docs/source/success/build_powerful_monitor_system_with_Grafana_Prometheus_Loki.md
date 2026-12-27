@@ -29,18 +29,19 @@ cd app-mesh/script/docker
 docker compose -f docker-compose-all-in-one.yaml up -d
 ```
 
-Then you can access App Mesh UI (<https://localhost/>). Sign in with the user `admin@appmesh.local`. Setup generates the initial password and stores it in a credential file. Read the password from the `appmesh_node` container:
+Then you can access App Mesh UI (<https://localhost/>). Sign in with the user `admin@appmesh.local`. No plaintext password is stored on disk; choose one before the first sign-in and restart the node:
 
 ```shell
-docker compose -f docker-compose-all-in-one.yaml exec appmesh_node \
-  sh -c 'grep "^password=" /opt/appmesh/work/auth/secrets/initial-admin-credentials'
+printf '%s\n' 'your-password' | docker compose -f docker-compose-all-in-one.yaml \
+  exec -T appmesh_node /opt/appmesh/script/appmesh-auth.sh set-initial-password
+docker compose -f docker-compose-all-in-one.yaml restart appmesh_node
 ```
 
-On a fresh stack, the first sign-in claims the administrator role. Enrollment accepts a loopback client only, so do it once from the node container:
+On a fresh stack, the first sign-in claims the administrator role. Enrollment accepts a loopback client only, so do it once from the node container. The demo stack enables the password grant for this step:
 
 ```shell
-docker compose -f docker-compose-all-in-one.yaml exec appmesh_node sh -c \
-  'printf "%s\n" "$(grep "^password=" /opt/appmesh/work/auth/secrets/initial-admin-credentials | cut -d= -f2-)" \
+docker compose -f docker-compose-all-in-one.yaml exec -T appmesh_node sh -c \
+  'printf "%s\n" "your-password" \
    | /opt/appmesh/bin/appm -H wss://127.0.0.1:6063 logon --username admin@appmesh.local --password-stdin --auth-allow-http'
 ```
 

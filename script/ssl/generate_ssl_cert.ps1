@@ -483,7 +483,11 @@ function Main {
     Write-Log "Using hosts: $hosts"
     
     New-Certificates -Hosts $hosts
-    
+
+    # The CA private key signs the leaf certificates and must not stay on the
+    # runtime node: any reader could otherwise mint a node trusted by every peer.
+    Remove-Item -LiteralPath (Join-Path $script:WorkingDir "ca-key.pem") -Force -ErrorAction SilentlyContinue
+
     if (Test-Certificates) {
         Write-Log "All certificates verified successfully"
     }
@@ -495,7 +499,7 @@ function Main {
     Remove-TempFiles
     
     Write-Log "Certificate generation completed successfully"
-    Write-Log "Generated files: ca.pem, ca-key.pem, server.pem, server-key.pem, client.pem, client-key.pem"
+    Write-Log "Generated files: ca.pem (private key not retained), server.pem, server-key.pem, client.pem, client-key.pem"
     
     Write-Log "To test the certificates, you can use these commands:"
     Write-Log "Server test:"

@@ -2,6 +2,7 @@ import { AppMeshClient } from "appmesh";
 import { ElMessage, ElMessageBox } from "element-plus";
 import { HttpStatus } from "./constants";
 import { REQUEST_TIMEOUT_MS, getAccessToken, hasSession, refreshSession, ensureFreshToken } from "./oidc";
+import { requestNonce } from "./requestNonce";
 import { namespaceScopedOptions } from "./namespaceScope";
 import { useTenancyStore } from "@/store/tenancy";
 import { useUserStore } from "@/store/user";
@@ -18,6 +19,20 @@ function scopedOptions(path, options) {
 export class VueAppMeshClient extends AppMeshClient {
   constructor(options = {}) {
     super(options.baseURL, options.sslConfig);
+    // The pinned npm SDK predates the X-Nonce replay header; attach a fresh
+    // nonce to every unsigned attempt (including the 401 retry). A signed
+    // request already carries the nonce its signature covers.
+    this._client.interceptors.request.use(config => {
+      const headers = config.headers;
+      const signed = headers && (typeof headers.get === "function"
+        ? headers.get("X-Signature") !== undefined
+        : Object.keys(headers).some(k => k.toLowerCase() === "x-signature" && headers[k] !== undefined));
+      if (!signed) {
+        if (headers && typeof headers.set === "function") headers.set("X-Nonce", requestNonce());
+        else config.headers = { ...headers, "X-Nonce": requestNonce() };
+      }
+      return config;
+    });
   }
 
   async _sseRequest(method, path, options = {}) {

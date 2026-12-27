@@ -191,7 +191,7 @@ namespace
 			return;
 		resp->addHeader(web::http::header_names::access_control_allow_origin, origin);
 		resp->addHeader(web::http::header_names::access_control_allow_methods, "GET, POST, PUT, PATCH, DELETE, OPTIONS");
-		resp->addHeader(web::http::header_names::access_control_allow_headers, "Authorization, Content-Type, X-File-Path, X-AppMesh-Namespace");
+		resp->addHeader(web::http::header_names::access_control_allow_headers, "Authorization, Content-Type, X-Nonce, X-File-Path, X-AppMesh-Namespace");
 		resp->addHeader(web::http::header_names::vary, "Origin");
 	}
 

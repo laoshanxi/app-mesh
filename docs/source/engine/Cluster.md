@@ -27,7 +27,7 @@ Two routes give followers access to the owner:
 | Route | issuer / access_url | When to use |
 | --- | --- | --- |
 | A. Agent proxy (default) | `https://owner.example.com:6060/auth` | TLS front door. The issuer listener stays on loopback; the Agent is the only public proxy |
-| B. Protected network | `http://<owner-cluster-address>:6065/auth` with `APPMESH_AUTH_LISTEN` bound to the cluster interface | Container or compose networks and private networks only. Do not expose the plaintext listener publicly |
+| B. Protected network | `https://<owner-cluster-address>:6065/auth` with `APPMESH_AUTH_LISTEN` bound to the cluster interface | Container or compose networks and private networks only. A non-loopback Dex listener requires TLS with the node certificate |
 
 ## 2. Owner and follower setup
 
@@ -49,7 +49,7 @@ sudo /opt/appmesh/script/setup.sh --auth-mode builtin --auth-role follower \
 | --- | --- | --- |
 | `AuthStack.role` / `APPMESH_AUTH_ROLE` | `owner` | `follower` |
 | `OIDC.issuer` / `APPMESH_AUTH_ISSUER` | canonical issuer | identical string |
-| `OIDC.access_url` / `APPMESH_AUTH_ACCESS_URL` | loopback `http://127.0.0.1:6065/auth` is valid | a route that reaches the owner's Dex |
+| `OIDC.access_url` / `APPMESH_AUTH_ACCESS_URL` | loopback `http://127.0.0.1:6065/auth` is valid | a route that reaches the owner's Dex; use `https://` with the cluster CA for a non-loopback listener |
 | `OIDC.tls_verify`, `OIDC.ca_path` | as the route requires | as the route requires |
 | Dex process | runs as `identity` System App | never runs |
 | first-admin enrollment window | open until claimed, loopback only | none |
@@ -154,7 +154,7 @@ Listeners of `appmesh_master`:
 | 6060 → 6060 | Go agent REST front | REST clients and SDKs; applies its own `X-Target-Host` forwarding |
 | 6062 → 6062 | engine TCP API | SDK TCP transport: event subscriptions and task workers |
 | 6063 → 6063 | engine WSS/HTTPS listener | the CLI (`appm` speaks WSS) and SDK WSS clients |
-| 6065 → 127.0.0.1:6065 | Dex authentication listener | followers in-network; host loopback only, for password and device flows |
+| 6065 → 127.0.0.1:6065 | Dex authentication listener (TLS on the non-loopback listener) | followers in-network; host loopback only, for password and device flows |
 | 443 → 443 | web UI | browsers; the UI shares the master network namespace |
 
 The engine listeners 6062 and 6063 are TLS and bearer-authenticated. Environment variables:
@@ -162,8 +162,9 @@ The engine listeners 6062 and 6063 are TLS and bearer-authenticated. Environment
 | Variable | Master | Follower |
 | --- | --- | --- |
 | `APPMESH_AUTH_ROLE` | `owner` — runs Dex and owns the SQLite identity state | `follower` — no local Dex |
-| `APPMESH_AUTH_ISSUER` | `http://appmesh_master:6065/auth` — one identical string on every node and client | same |
-| `APPMESH_AUTH_ACCESS_URL` | unset — discovery defaults to the issuer | the issuer string (the packaged default points at loopback and is wrong on a follower) |
+| `APPMESH_AUTH_ISSUER` | `https://appmesh_master:6065/auth` — one identical string on every node and client | same |
+| `APPMESH_AUTH_ACCESS_URL` | `https://127.0.0.1:6065/auth` — local TLS discovery | the issuer string (the packaged default points at loopback and is wrong on a follower) |
+| `APPMESH_AUTH_CA_PATH` | `/opt/appmesh/work/ssl/ca.pem` | `/mnt/appmesh-tls/ca.pem` (the owner CA) |
 | `APPMESH_AUTH_BROWSER_ENTRY` | `https://127.0.0.1/auth` — the published UI that fronts the issuer path | the owner value; a follower cannot derive the entry itself |
 | `APPMESH_AUTH_LISTEN` | `0.0.0.0:6065` — reachable on the compose network only, never publish it publicly | unset — a follower starts no listener |
 
@@ -173,10 +174,11 @@ A container healthcheck calls `appmesh-auth.sh service-health`; followers gate o
 
 The `appmesh_mcp` service runs the MCP server from the published `laoshanxi/appmesh:mcp` image: an OAuth resource server that validates caller tokens against the master's Dex and forwards the same token to the engine, which enforces RBAC. The master's TLS material lives in the `appmesh_tls` named volume; the MCP service and the followers mount exactly its `ca.pem` (a read-only subpath mount) to verify the engine — the master's private keys never cross a service boundary. Followers serve TLS under their own identities; only verification trust is shared.
 
-The OAuth metadata advertises the in-network issuer, which a host client cannot resolve. A host client passes a token from the password flow instead of running the browser flow:
+The OAuth metadata advertises the in-network issuer, which a host client cannot resolve. A host client passes a token from the password flow instead of running the browser flow. The sample enables that grant explicitly for its test sign-in; the TLS issuer uses the copied master CA:
 
 ```shell
-curl -s -u "appmesh-mcp-user:" -X POST http://127.0.0.1:6065/auth/token \
+docker cp appmesh_master:/opt/appmesh/work/ssl/ca.pem ./master-ca.pem
+curl -s --cacert ./master-ca.pem -u "appmesh-mcp-user:" -X POST https://127.0.0.1:6065/auth/token \
     --data-urlencode grant_type=password \
     --data-urlencode "username=admin@appmesh.local" \
     --data-urlencode "password=<password>" \
@@ -187,24 +189,27 @@ Point the MCP client at `http://127.0.0.1:6070/mcp` with the returned access tok
 
 ### 5.2 First sign-in in the compose cluster
 
-The compose network runs the issuer over plain HTTP and enrollment accepts a loopback client only. Do the first sign-in inside the master container:
+The compose cluster has no stored plaintext password, so choose the administrator password first and restart the master to render it. Enrollment accepts a loopback client only; do the first sign-in inside the master container:
 
 ```shell
-docker exec appmesh_master sh -c 'printf "%s\n" "$(grep "^password=" /opt/appmesh/work/auth/secrets/initial-admin-credentials | cut -d= -f2-)" | /opt/appmesh/bin/appm -H wss://127.0.0.1:6063 logon --username admin@appmesh.local --password-stdin --auth-allow-http'
+printf '%s\n' '<password>' | docker exec -i appmesh_master /opt/appmesh/script/appmesh-auth.sh set-initial-password
+docker restart appmesh_master
+docker exec appmesh_master sh -c 'printf "%s\n" "<password>" | /opt/appmesh/bin/appm -H wss://127.0.0.1:6063 --ca-cert /opt/appmesh/work/ssl/ca.pem logon --username admin@appmesh.local --password-stdin --auth-access-url https://127.0.0.1:6065/auth'
 ```
 
-- `--auth-allow-http` is necessary: the issuer uses plain HTTP on the protected compose network.
-- The master's server certificate covers `127.0.0.1`, the container address, `localhost`, and the hyphenated alias `appmesh-master` (underscore hostnames stay out of the SAN list).
+- The test compose file enables the password grant explicitly. The issuer listener is TLS; the node CA verifies both the engine and the authentication service.
+- The master's server certificate covers `127.0.0.1`, the container address, `localhost`, and the underlined hostname `appmesh_master` (the Vault overlay uses the hyphenated `appmesh-master` alias).
 - After enrollment, host-side CLI work uses the published WSS port. The issuer hostname does not resolve on the host, so point the CLI at the published Dex route:
 
   ```shell
   docker cp appmesh_master:/opt/appmesh/work/ssl/ca.pem ./master-ca.pem
   appm -H wss://127.0.0.1:6063 --ca-cert ./master-ca.pem logon \
-      --auth-access-url http://127.0.0.1:6065/auth --auth-allow-http
+      --auth-access-url https://127.0.0.1:6065/auth
   appm view
   ```
 
   The CLI remembers the CA with the endpoint at logon, pinned to an absolute path, so later commands need neither `-H` nor `--ca-cert`.
+- The administration UI stays disabled in the sample. It is loopback-only and the web gateway never proxies it.
 - The packaged compose cluster configures replication. The owner's authorization policy and tenancy policy reach every follower automatically; do not copy files between containers. Without replication (manual cluster), distribute the owner's `work/config/authorization.yaml` and `work/config/tenancy.yaml` to every follower (see "Authorization data consistency"). A fresh follower has no `work/config` directory; create it before the first copy.
 
 ### 5.3 Cluster TLS trust
@@ -221,7 +226,7 @@ Pattern 2 — share one CA across the cluster:
 
 1. On the owner, run `script/ssl/generate_ssl_cert.sh` once with `APPMESH_SSL_EXTRA_SAN` set to the comma-separated names of every peer (for example `appmesh_slave1,appmesh_slave2`). The server certificate then covers every node name.
 2. Copy the whole runtime `ssl` directory (`<WorkDir>/ssl`) from the owner to every follower.
-3. To add a node later, keep the existing CA and sign fresh leaf certificates: set `APPMESH_SSL_CA_CERT` and `APPMESH_SSL_CA_KEY` to the existing CA files, set `APPMESH_SSL_EXTRA_SAN` to the new node name, and copy the new leaf files and `ca.pem` into the new node's `<WorkDir>/ssl`. Never distribute `ca-key.pem`.
+3. To add a node later, keep the existing CA private key off the runtime nodes and sign fresh leaf certificates with it: set `APPMESH_SSL_CA_CERT` and `APPMESH_SSL_CA_KEY` to the existing CA files during generation, set `APPMESH_SSL_EXTRA_SAN` to the new node name, and copy the new leaf files and `ca.pem` into the new node's `<WorkDir>/ssl`. The generator removes `ca-key.pem` afterwards; never distribute it to a node.
 
 Pattern 3 — central issuance (Vault PKI, one trust domain):
 

@@ -79,7 +79,7 @@ users (or their group). Running an existing template by name needs no `app-reg` 
 
 ```shell
 curl -sk -X PUT https://<host>:6060/appmesh/namespaces/default/roles/llm-chat-runner \
-  -H "Authorization: Bearer <admin-token>" -H "Content-Type: application/json" \
+  -H "Authorization: Bearer <admin-token>" -H "X-Nonce: $(openssl rand -hex 16)" -H "Content-Type: application/json" \
   -d '{"rules":[{"resources":["apps"],"actions":["view","output","subscribe","run","task"],"resourceNames":["llm-agent-worker-template"]}]}'
 appm auth grant --role llm-chat-runner --group chat-users
 ```

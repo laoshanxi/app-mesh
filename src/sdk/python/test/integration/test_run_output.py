@@ -249,6 +249,13 @@ class RunOutputContractTest(TestCase):
     def test_19_working_dir_with_space_shell_cd_quoting(self):
         """A working_dir with spaces must survive the generated script's quoted cd."""
         work_dir = "/tmp/IT_OP_wd space"
+        # working_dir is rejected while the node sandbox is active; turn it off
+        # for this legacy working-directory contract and restore it afterwards.
+        original_sandbox = self.client.get_config().get("Sandbox") or {}
+        self.addCleanup(lambda: self.client.set_config({
+            "Sandbox": {"Enable": bool(original_sandbox.get("Enable", True)),
+                        "Mode": original_sandbox.get("Mode") or "write"}}))
+        self.client.set_config({"Sandbox": {"Enable": False, "Mode": "off"}})
         self.assertEqual(0, self._run_shell("mkdir -p '%s'" % work_dir)[0])
         name = "IT_OP_WD_SPACE"
         try:

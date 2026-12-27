@@ -19,6 +19,7 @@ import os
 import sys
 import time
 import unittest
+import uuid
 
 import requests
 
@@ -48,7 +49,7 @@ def _bearer_headers():
     token = os.environ.get(config.ACCESS_TOKEN_ENV)
     if not token:
         raise RuntimeError("{} must contain a Dex access token".format(config.ACCESS_TOKEN_ENV))
-    return {"Authorization": "Bearer " + token}
+    return {"Authorization": "Bearer " + token, "X-Nonce": uuid.uuid4().hex}
 
 
 def _raw_request(method, path, body=None):
@@ -121,8 +122,8 @@ class SandboxTestBase(unittest.TestCase):
 
     def _restore_sandbox_state(self, state):
         node_config, principal_mode = state
-        self.client.set_config({"Sandbox": {"Enable": bool(node_config.get("Enable", False)),
-                                            "Mode": node_config.get("Mode") or "off"}})
+        self.client.set_config({"Sandbox": {"Enable": bool(node_config.get("Enable", True)),
+                                            "Mode": node_config.get("Mode") or "write"}})
         # An empty mode removes the Principal override (Sandbox.md section 2).
         self._patch_principal_sandbox(principal_mode or "")
 
@@ -178,8 +179,8 @@ class TestSandboxConfigContract(SandboxTestBase):
 
     def test_00_defaults_and_resources_view(self):
         node = self.client.get_config()["Sandbox"]
-        self.assertFalse(node["Enable"], "Sandbox.Enable must default to false; a previous run leaked it")
-        self.assertEqual("off", node["Mode"], "Sandbox.Mode must default to off; a previous run leaked it")
+        self.assertTrue(node["Enable"], "Sandbox.Enable must default to true; a previous run leaked it")
+        self.assertEqual("write", node["Mode"], "Sandbox.Mode must default to write; a previous run leaked it")
         sandbox = self.client.get_host_resources()["sandbox"]
         self.assertEqual(node["Enable"], sandbox["enabled"])
         self.assertEqual(node["Mode"], sandbox["mode"])
@@ -198,8 +199,8 @@ class TestSandboxConfigContract(SandboxTestBase):
         finally:
             self._restore_sandbox_state(original)
         restored = self.client.get_config()["Sandbox"]
-        self.assertFalse(restored["Enable"])
-        self.assertEqual("off", restored["Mode"])
+        self.assertTrue(restored["Enable"])
+        self.assertEqual("write", restored["Mode"])
 
     def test_02_mode_normalization_and_unknown_value_kept(self):
         original = self._capture_sandbox_state()
@@ -219,7 +220,7 @@ class TestSandboxConfigContract(SandboxTestBase):
                 self.client.set_config({"Sandbox": {"Enable": "true"}})
             self.assertEqual(400, ctx.exception.status_code)
             self.assertIn("boolean", str(ctx.exception))
-            self.assertFalse(self.client.get_config()["Sandbox"]["Enable"])
+            self.assertTrue(self.client.get_config()["Sandbox"]["Enable"])
         finally:
             self._restore_sandbox_state(original)
 

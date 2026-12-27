@@ -24,8 +24,11 @@ Other installs: start the daemon, then `appm enable -a llm-agent` after step 2.
 ## 2. Register the credential (admin, one time)
 
 ```bash
-/opt/appmesh/script/appmesh-auth.sh print-initial-password   # first-time admin password
-appm logon --username admin
+# No plaintext password is stored on disk; set one first (or mount APPMESH_ADMIN_PASSWORD_FILE)
+echo 'your-password' | /opt/appmesh/script/appmesh-auth.sh set-initial-password
+# Restart the service (or container) so the Dex runtime config renders the new hash.
+sudo systemctl restart appmesh    # or: docker restart appmesh
+appm logon --device    # enable password_flow / APPMESH_AUTH_PASSWORD_FLOW=true for --username admin
 
 # GLM example (more providers: README "Models & providers"):
 appm add -D @/opt/appmesh/apps/llm-agent.yaml --force \
@@ -47,7 +50,7 @@ Check: `appm ls` shows `llm-agent` as `enabled`, health `OK`.
 
 ## 3. Get an access token
 
-CLI-only users skip this (`appm logon` did it). SDK calls need the raw token:
+CLI-only users skip this (`appm logon` did it). SDK calls need the raw token. The password grant must be enabled (`password_flow: true` or `APPMESH_AUTH_PASSWORD_FLOW=true`):
 
 ```bash
 TOKEN=$(curl -s -u "appmesh-cli:" -X POST http://127.0.0.1:6065/auth/token \

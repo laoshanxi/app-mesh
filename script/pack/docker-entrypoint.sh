@@ -86,12 +86,13 @@ prepare_tls() {
         done
         chmod 644 "$TLS_DIR/ca.pem" "$TLS_DIR/server.pem" "$TLS_DIR/client.pem"
         chmod 600 "$TLS_DIR/server-key.pem" "$TLS_DIR/client-key.pem"
+        # The CA private key stays in Vault; drop a legacy local copy.
+        rm -f "$TLS_DIR/ca-key.pem"
         return
     fi
 
     for path in \
-        "$TLS_DIR/ca.pem" "$TLS_DIR/ca-key.pem" \
-        "$TLS_DIR/server.pem" "$TLS_DIR/server-key.pem" \
+        "$TLS_DIR/ca.pem" "$TLS_DIR/server.pem" "$TLS_DIR/server-key.pem" \
         "$TLS_DIR/client.pem" "$TLS_DIR/client-key.pem"; do
         [ ! -L "$path" ] || die "Refusing symbolic-link TLS material: $path"
         if [ -e "$path" ]; then
@@ -103,11 +104,13 @@ prepare_tls() {
     if [ "$existing" -eq 0 ]; then
         [ -x "$TLS_GENERATOR" ] || die "TLS generator is unavailable: $TLS_GENERATOR"
         APPMESH_SSL_OUTPUT_DIR="$TLS_DIR" "$TLS_GENERATOR"
-    elif [ "$existing" -ne 6 ]; then
-        die "TLS state is incomplete; restore all six files or an empty ssl directory"
+    elif [ "$existing" -ne 5 ]; then
+        die "TLS state is incomplete; restore all five files or an empty ssl directory"
     fi
 
-    chmod 600 "$TLS_DIR/ca-key.pem" "$TLS_DIR/server-key.pem" "$TLS_DIR/client-key.pem"
+    # The CA private key is not runtime material; drop a legacy copy.
+    rm -f "$TLS_DIR/ca-key.pem"
+    chmod 600 "$TLS_DIR/server-key.pem" "$TLS_DIR/client-key.pem"
     chmod 644 "$TLS_DIR/ca.pem" "$TLS_DIR/server.pem" "$TLS_DIR/client.pem"
 }
 
@@ -139,12 +142,28 @@ initialize_runtime() {
     export APPMESH_AUTH_MODE="${APPMESH_AUTH_MODE:-builtin}"
     ensure_private_directory "$WORK_DIR"
     [ -x "$AUTH_LAUNCHER" ] || die "Authentication bootstrap is unavailable"
+    local credentials_existed=0
+    if [ -e "${WORK_DIR}/auth/secrets/initial-admin-credentials" ]; then
+        credentials_existed=1
+    fi
+    # The file source self-signs before authentication bootstrap renders the
+    # Dex configuration; the Vault source issues TLS during bootstrap, so it
+    # validates the material afterwards.
+    if [ "${APPMESH_SSL_SOURCE:-file}" != "vault" ]; then
+        prepare_tls
+    fi
     if [ "${APPMESH_AUTH_MODE}" = "builtin" ]; then
         seed_admin_password
     fi
     "$AUTH_LAUNCHER" bootstrap || die "Authentication bootstrap failed"
+    if [ "${APPMESH_AUTH_MODE}" = "builtin" ] && [ "${credentials_existed}" -eq 0 ] &&
+        [ -z "${APPMESH_ADMIN_PASSWORD_FILE:-}" ]; then
+        log "No administrator password is stored. Run 'docker exec <name> /opt/appmesh/script/appmesh-auth.sh set-initial-password' and restart, or set APPMESH_ADMIN_PASSWORD_FILE on first boot."
+    fi
     validate_admin_ui_setting
-    prepare_tls
+    if [ "${APPMESH_SSL_SOURCE:-file}" = "vault" ]; then
+        prepare_tls
+    fi
 }
 
 # The administration UI and its Dex gRPC listener are off by default; the auth

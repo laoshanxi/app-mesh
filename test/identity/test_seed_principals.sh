@@ -72,6 +72,8 @@ new_case() {
     export APPMESH_HOME="${CASE_DIR}"
     export APPMESH_WORK_DIR="${CASE_DIR}/work"
     export APPMESH_AUTH_ISSUER="${ISSUER}"
+    # Guest seeding is opt-in; these cases exercise the enabled path.
+    export APPMESH_AUTH_GUEST=on
     # shellcheck disable=SC1090
     . "${AUTH_SCRIPT}"
     GUEST_ID=$(stable_principal_id "${ISSUER}" "${GUEST_SUBJECT}")
@@ -297,10 +299,52 @@ case_viewerless_guest() {
     ok "${CASE_NAME}"
 }
 
+# A default deployment does not add the guest identity.
+case_guest_off() {
+    new_case "guest is not added by default"
+    APPMESH_AUTH_GUEST=off
+    write_template
+    cp "${CASE_DIR}/config/authorization.yaml" "${POLICY}"
+    seed_builtin_principals
+    if grep -Fqx "    ${GUEST_ID}:" "${POLICY}"; then
+        fail "guest was added while APPMESH_AUTH_GUEST is off"
+    fi
+    ok "${CASE_NAME}"
+}
+
+# Turning guest off retires an existing guest binding.
+case_guest_disabled_retires() {
+    new_case "disabling guest retires the existing binding"
+    APPMESH_AUTH_GUEST=off
+    write_policy 1 complete 0
+    seed_builtin_principals
+    if grep -Fqx "    ${GUEST_ID}:" "${POLICY}"; then
+        fail "existing guest binding survived APPMESH_AUTH_GUEST=off"
+    fi
+    block_of "${POLICY}" "system:appmesh" | grep -Fq "kind: system" || fail "system principal was lost"
+    ok "${CASE_NAME}"
+}
+
 ( case_missing_guest )
 ( case_stale_guest )
 ( case_complete_guest )
 ( case_other_principals )
 ( case_factory_retirement )
 ( case_viewerless_guest )
+# Disabling guest removes its legacy credential file and marker.
+case_guest_credentials_retired() {
+    new_case "disabling guest removes legacy viewer credentials"
+    local secret_dir="${APPMESH_WORK_DIR}/auth/secrets"
+    mkdir -p "${secret_dir}"
+    printf 'password=legacy\n' > "${DEX_GUEST_CREDENTIALS}"
+    printf 'ready\n' > "${DEX_GUEST_CREDENTIAL_MARKER}"
+    retire_guest_credentials
+    [[ ! -e "${DEX_GUEST_CREDENTIALS}" ]] || fail "guest credential file survived retirement"
+    [[ ! -e "${DEX_GUEST_CREDENTIAL_MARKER}" ]] || fail "guest credential marker survived retirement"
+    ok "${CASE_NAME}"
+}
+
+( case_guest_off )
+( case_guest_disabled_retires )
+( case_guest_credentials_retired )
 echo "PASS: guest principal seeding and repair verified"

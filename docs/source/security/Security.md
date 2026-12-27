@@ -84,9 +84,10 @@ Requirements for this shape:
   interface, a container overlay network, or a pod network). The gateway owns
   the public surface and the certificate lifecycle.
 - The gateway must pass the `Authorization` header, the WebSocket upgrade, and
-  — once request signatures are enabled — the `X-Request-Key`, `X-Timestamp`,
-  `X-Nonce` and `X-Signature` headers through unchanged. Session affinity is
-  not required: every request carries its own bearer.
+  the `X-Nonce` replay-protection header through unchanged. When request
+  signatures are enabled, it must also pass `X-Request-Key`, `X-Timestamp` and
+  `X-Signature`. Session affinity is not required: every request carries its
+  own bearer.
 - The framed TCP port is a custom protocol, not HTTP. A typical HTTP gateway
   does not forward it; reach it directly on the trusted network (each SDK has
   an explicit plaintext transport option), or front it with a plain TCP proxy.
@@ -138,7 +139,7 @@ The Engine refuses to delete a principal that owns an application. A deleted pri
 
 ## Application file system sandbox
 
-The [application sandbox](../engine/Sandbox.md) confines the file access of native application processes with Linux Landlock. The sandbox is disabled by default. An application definition has no sandbox field: the node (`Sandbox.Enable`, `Sandbox.Mode`) and the Principal (`sandbox.mode`) define the mode, and an application cannot weaken it. [Sandbox.md](../engine/Sandbox.md) is the single specification of the modes, the workspace, the requirements, and the limits.
+The [application sandbox](../engine/Sandbox.md) confines the file access of native application processes with Linux Landlock. The sandbox is enabled by default in mode `write`. The node default degrades to `off` where Landlock is unavailable or a root daemon has no non-root execution user; an explicit Principal mode fails closed. An application definition has no sandbox field: the node (`Sandbox.Enable`, `Sandbox.Mode`) and the Principal (`sandbox.mode`) define the mode, and an application cannot weaken it. [Sandbox.md](../engine/Sandbox.md) is the single specification of the modes, the workspace, the requirements, and the limits.
 
 ## First administrator
 
@@ -165,7 +166,7 @@ Enrollment guidance for operators:
 
 ## Built-in credentials
 
-The built-in profile creates an administrator and a read-only viewer. Setup generates random passwords. It stores each initial password in a private credential file. It stores only the password hash in the authentication-service runtime configuration.
+The built-in profile creates one administrator. The optional read-only viewer is enabled only when `APPMESH_AUTH_GUEST=on` is set. Setup stores only the password hash in the authentication-service runtime configuration; it does not keep the initial password in plaintext on disk. Set a known password with `set-initial-password` (or mount it through `APPMESH_ADMIN_PASSWORD_FILE` in a container) before first sign-in. `rotate-initial-password` prints a generated password one time.
 
 The launcher does not put a password in a command argument or environment variable. It does not write a password to a log.
 
@@ -173,7 +174,7 @@ Use an external authentication deployment when you need user lifecycle managemen
 
 ## Administration interfaces
 
-The `dexuser` administration UI and its Dex administrative gRPC API are off by default. Set `APPMESH_AUTH_ADMIN_UI=on` in the service environment and restart to enable them; a disabled UI starts neither listener. When enabled, the UI listens on `127.0.0.1:6068`. Its administration pages require a session or an access token that holds the App Mesh permission `principal-set`. The server asks the Engine for the permission of the caller's token. A token without the permission gets 403. If the Engine cannot answer, the request gets 503. The packaged automation client is exempt because the daemon's own user scripts use it. See [ADR 0015](https://github.com/laoshanxi/app-mesh/blob/main/docs/adr/0015-dexuser-principal-set.md).
+The `dexuser` administration UI and its Dex administrative gRPC API are off by default. Set `APPMESH_AUTH_ADMIN_UI=on` in the service environment and restart to enable them; a disabled UI starts neither listener. When enabled, the UI listens on `127.0.0.1:6068` and the launcher rejects a non-loopback listen value. Its administration pages require a session or an access token that holds the App Mesh permission `principal-set`. The server asks the Engine for the permission of the caller's token. A token without the permission gets 403. If the Engine cannot answer, the request gets 503. The packaged automation client is exempt because the daemon's own user scripts use it. The packaged web gateway does not proxy this UI. See [ADR 0015](https://github.com/laoshanxi/app-mesh/blob/main/docs/adr/0015-dexuser-principal-set.md).
 
 The loopback binding is still required. The administrative gRPC API behind the UI has a wider exposure model:
 
@@ -182,9 +183,9 @@ The loopback binding is still required. The administrative gRPC API behind the U
 
 Three rules follow from this model:
 
-1. Never bind the UI to a non-loopback interface (`APPMESH_AUTH_ADMIN_LISTEN`) and never place it behind a reverse proxy. Doing so exposes user and client management to every principal that holds `principal-set`, and to the automation client.
+1. The launcher accepts only a loopback listener (`APPMESH_AUTH_ADMIN_LISTEN` and `APPMESH_AUTH_GRPC_LISTEN`) and fails on a non-loopback value. Do not add a reverse proxy in front of it. A proxy would expose user and client management to every principal that holds `principal-set`, and to the automation client.
 2. Keep `APPMESH_AUTH_ADMIN_UI` unset or `off` (the default) unless an operator needs the UI. The `dexuser` App is a system App, so a disabled UI cannot be enabled through the application API. See [Authentication](Authentication.md#enabling-the-administration-ui).
-3. `add-user` needs the UI: set `APPMESH_AUTH_ADMIN_UI=on` in the service environment, restart, add the user, then set it back to `off` and restart. A test deployment can enable it for the web UI **Security > Users** page.
+3. `add-user` needs the UI: set `APPMESH_AUTH_ADMIN_UI=on` in the service environment, restart, add the user, then set it back to `off` and restart. Access the UI with an SSH port-forward to `127.0.0.1:6068`. The web UI **Security > Users** page shows these instructions and does not proxy the UI.
 
 ## Secret protection
 
@@ -238,14 +239,14 @@ An internal proof does not create a principal. It does not replace a user bearer
 
 ## Request replay protection and signatures
 
-Two independent hardening layers can be enabled per deployment. Both default to `off`. Both accept `off`, `audit`, or `enforce`:
+Two independent hardening layers can be enabled per deployment. Both accept `off`, `audit`, or `enforce`:
 
-- `REST.RequestReplayProtection` rejects a repeated request nonce.
-- `REST.RequestSignature` requires a valid HMAC request signature.
+- `REST.RequestReplayProtection` rejects a repeated request nonce. It defaults to `enforce`.
+- `REST.RequestSignature` requires a valid HMAC request signature. It defaults to `off` so a fresh deployment can issue its first API key. Enable `enforce` when TLS terminates at an untrusted proxy.
 
 `REST.RequestReplayWindowSeconds` (10 to 3600, default 300) bounds both layers. It defines how long a nonce is remembered and how far an `X-Timestamp` value may drift from the daemon clock (the signature and replay checks add a fixed 30-second grace on top of the window). Reload the daemon configuration (SIGHUP) to change a mode without a restart.
 
-Replay protection works without client changes on TCP and WSS transports. Each framed request already carries a unique `uuid`, and the daemon uses it as the nonce. HTTP clients send the nonce in the `X-Nonce` header. In `enforce` mode an authenticated HTTP request without a nonce is rejected with `401`. A repeated nonce is rejected with `409`.
+Replay protection works without client changes on TCP and WSS transports. Each framed request already carries a unique `uuid`, and the daemon uses it as the nonce. HTTP clients send the nonce in the `X-Nonce` header. The packaged SDKs send a fresh `X-Nonce` on every authenticated HTTP request; a custom HTTP client must send it when replay protection is in `enforce` mode. An authenticated HTTP request without a nonce is rejected with `401`. A repeated nonce is rejected with `409`.
 
 ### API keys
 

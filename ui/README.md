@@ -17,7 +17,6 @@ docker run -d --restart=always --name=appmesh-ui -p 443:443 \
   --add-host=host.docker.internal:host-gateway \
   -e APP_MESH_API_URL=https://host.docker.internal:6060 \
   -e APP_MESH_AUTH_URL=http://host.docker.internal:6065 \
-  -e APP_MESH_ADMIN_UI_URL=http://host.docker.internal:6068 \
   laoshanxi/appmesh:ui
 ```
 

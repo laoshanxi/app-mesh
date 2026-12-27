@@ -132,6 +132,10 @@ impl HTTPRequester {
         if let Some(forward_to) = self.forward_to.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
             headers.insert(HTTP_HEADER_KEY_FORWARDING_HOST.to_string(), forward_to.clone());
         }
+        // Fresh per-request nonce for the daemon's replay protection (enforce by
+        // default), even when request signing is not enabled. An explicit signer
+        // rewrites the same header with the nonce it signs.
+        headers.entry(HTTP_HEADER_KEY_X_NONCE.to_string()).or_insert_with(new_nonce);
     }
 
     /// The body hash to sign with, or `None` when no signer is configured.
@@ -2008,6 +2012,8 @@ pub(crate) async fn open_sse_side_channel(
         for (key, value) in signer.sign_request(method.as_str(), path, query, None) {
             req = req.header(key, value);
         }
+    } else {
+        req = req.header(HTTP_HEADER_KEY_X_NONCE, new_nonce());
     }
     if let Some(body) = body {
         req = req.body(body.to_vec());

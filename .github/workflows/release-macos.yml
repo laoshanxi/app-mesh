@@ -155,6 +155,9 @@ jobs:
           '
           echo "seeded authorization principal $PRINCIPAL_ID"
 
+          # Integration tests expect the packaged opt-in guest principal.
+          printf '%s\n' 'APPMESH_AUTH_GUEST=on' | sudo tee -a /opt/appmesh/appmesh.default >/dev/null
+          sudo chmod 600 /opt/appmesh/appmesh.default
           sudo bash /opt/appmesh/script/appmesh.initd.sh start
 
           # Check

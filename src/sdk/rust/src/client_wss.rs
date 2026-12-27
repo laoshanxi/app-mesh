@@ -407,7 +407,9 @@ impl AppMeshClientWSS {
         path: &str,
     ) -> reqwest::RequestBuilder {
         let guard = self.signer.read().unwrap_or_else(|e| e.into_inner());
-        let Some(signer) = guard.as_ref() else { return request };
+        let Some(signer) = guard.as_ref() else {
+            return request.header(HTTP_HEADER_KEY_X_NONCE, crate::request_signature::new_nonce());
+        };
         let mut request = request;
         for (key, value) in signer.sign_request(method, path, None, None) {
             request = request.header(key, value);

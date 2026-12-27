@@ -32,7 +32,7 @@ public:
 		/// Whether the deployment allows the OAuth resource-owner password grant.
 		/// When false the auth config stops advertising "password" and the
 		/// launchers drop it from the Dex grant types.
-		bool passwordFlow{true};
+		bool passwordFlow{false};
 		/// Whether the deployment issues refresh tokens (offline_access). When
 		/// false the auth config advertises "refresh_token": false and the
 		/// launchers drop the refresh_token grant from the Dex grant types.

@@ -769,10 +769,11 @@ paths:
       tags: [Configuration]
       summary: Update runtime configuration
       description: >-
-        REST.RequestSignature and REST.RequestReplayProtection (off | audit |
-        enforce) and REST.RequestReplayWindowSeconds (10-3600, default 300)
-        govern request signing and replay protection; all three reload with
-        SIGHUP, and an invalid mode value keeps the previous setting.
+        REST.RequestSignature (default off) and REST.RequestReplayProtection
+        (default enforce; off | audit | enforce) and
+        REST.RequestReplayWindowSeconds (10-3600, default 300) govern request
+        signing and replay protection; all three reload with SIGHUP, and an
+        invalid mode value keeps the previous setting.
         REST.SSL.SSLEnabled is startup-only: putting it back unchanged is an
         accepted no-op, changing it is rejected with 400 (set it in
         config.yaml and restart).

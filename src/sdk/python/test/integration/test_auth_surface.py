@@ -19,6 +19,8 @@ import os
 import sys
 import unittest
 
+import uuid
+
 import requests
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
@@ -62,6 +64,7 @@ def _request(method, path, bearer=None, headers=None, **kwargs):
     merged = dict(headers or {})
     if bearer is not None:
         merged["Authorization"] = "Bearer " + bearer
+        merged.setdefault("X-Nonce", uuid.uuid4().hex)
     return requests.request(
         method, BASE_URL + path, verify=SSL_VERIFY, timeout=REQUEST_TIMEOUT, headers=merged, **kwargs
     )

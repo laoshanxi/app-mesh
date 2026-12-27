@@ -8,7 +8,7 @@ map $cors_origin $cors_allow_methods {
     ''      '';
 }
 map $cors_origin $cors_allow_headers {
-    default 'Authorization,Content-Type,X-Permission,X-Expire-Seconds,X-Audience,X-Totp-Code,X-Set-Cookie,X-Target-Host,X-File-Path,X-File-Mode,X-File-User,X-File-Group,X-Send-File-Socket,X-Recv-File-Socket,X-Request-HMAC';
+    default 'Authorization,Content-Type,X-Permission,X-Expire-Seconds,X-Audience,X-Totp-Code,X-Set-Cookie,X-Target-Host,X-File-Path,X-File-Mode,X-File-User,X-File-Group,X-Send-File-Socket,X-Recv-File-Socket,X-Request-HMAC,X-Nonce';
     ''      '';
 }
 map $cors_origin $cors_expose_headers {
@@ -107,45 +107,6 @@ server {
         proxy_hide_header Content-Security-Policy;
         proxy_pass ${APP_MESH_AUTH_URL};
         proxy_redirect ~^(https?://[^/]+)(/auth/.*)$ $2;
-    }
-
-    # dexuser administration UI (Dex users/clients/sessions): loopback-only, embedded under
-    # /dexuser/ with sub_filter. A session or bearer needs Engine permission principal-set
-    # (the automation client is exempt); keep APP_MESH_ADMIN_UI_URL unreachable in untrusted
-    # deployments.
-    # Serve the App Mesh logo in place of the Dex glyph.
-    location = /dexuser/static/dex-glyph-color.svg {
-        rewrite ^ /appmesh/logo.svg last;
-    }
-
-    location /dexuser/ {
-        # nginx sets these at server level; hide the upstream copy.
-        proxy_hide_header X-Frame-Options;
-        proxy_hide_header X-Content-Type-Options;
-        proxy_hide_header Strict-Transport-Security;
-        proxy_hide_header Content-Security-Policy;
-        proxy_set_header Host $http_host;
-        proxy_set_header X-Forwarded-Host $http_host;
-        proxy_set_header X-Forwarded-Proto $scheme;
-        # sub_filter needs an uncompressed body.
-        proxy_set_header Accept-Encoding "";
-        proxy_redirect ~^/(.*)$ /dexuser/$1;
-        # Rewrite absolute /auth URLs built from the in-network issuer back to this origin.
-        proxy_redirect ~^(https?://[^/]+)(/auth/.*)$ $2;
-        sub_filter_once off;
-        # text/html is already a default type; re-listing it warns at startup.
-        sub_filter_types text/css;
-        sub_filter 'href="/' 'href="/dexuser/';
-        sub_filter 'src="/' 'src="/dexuser/';
-        sub_filter 'action="/' 'action="/dexuser/';
-        sub_filter 'alt="Dex"' 'alt="App Mesh"';
-        # Hide the nav: its demo pages use an unregistered OAuth client; the admin tabs remain.
-        sub_filter '</head>' '<style>.nav{display:none !important}</style></head>';
-        sub_filter 'url(/' 'url(/dexuser/';
-        # The demo home is unsupported; land it on /admin.
-        sub_filter 'href="/dexuser/"' 'href="/dexuser/admin"';
-        # Strip the /dexuser/ prefix.
-        proxy_pass ${APP_MESH_ADMIN_UI_URL}/;
     }
 
     # App Mesh API proxy.

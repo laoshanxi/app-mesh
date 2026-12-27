@@ -119,6 +119,32 @@ TEST_CASE("MetricsRequireAuth defaults to true and hot-reloads", "[security][con
 	Configuration::instance(std::make_shared<Configuration>());
 }
 
+TEST_CASE("Request hardening defaults to replay enforcement with signatures off", "[security][config]")
+{
+	Configuration::instance(std::make_shared<Configuration>());
+	REQUIRE(Configuration::instance()->getRequestReplayProtection() == "enforce");
+	REQUIRE(Configuration::instance()->getRequestSignature() == "off");
+	Configuration::instance(std::make_shared<Configuration>());
+}
+
+TEST_CASE("Docker HostSecurityPolicy defaults to enforce and accepts explicit opt-outs", "[security][config]")
+{
+	Configuration::instance(std::make_shared<Configuration>());
+	REQUIRE(Configuration::instance()->getDockerHostSecurityPolicy() == "enforce");
+	Json::Value docker;
+	docker["HostSecurityPolicy"] = "off";
+	Json::Value root;
+	root["Docker"] = docker;
+	Configuration::instance()->hotUpdate(root);
+	REQUIRE(Configuration::instance()->getDockerHostSecurityPolicy() == "off");
+	// A typo must not weaken the gate: an invalid value falls back to enforce.
+	docker["HostSecurityPolicy"] = "relaxed";
+	root["Docker"] = docker;
+	Configuration::instance()->hotUpdate(root);
+	REQUIRE(Configuration::instance()->getDockerHostSecurityPolicy() == "enforce");
+	Configuration::instance(std::make_shared<Configuration>());
+}
+
 // A SIGHUP reload with a typo in a hardening mode must keep the running
 // setting; resetting a hardened daemon to the boot default (off) would
 // silently drop the protection the operator configured.
@@ -204,22 +230,22 @@ TEST_CASE("Environment overrides create a missing scalar leaf", "[security][conf
 	REQUIRE_FALSE(root.isMember("MISSING"));
 }
 
-// The sandbox is opt-in: a default installation never confines applications.
-TEST_CASE("Sandbox is off by default and hot-reloads", "[security][config]")
+// A default installation confines writes to each application workspace.
+TEST_CASE("Sandbox is enabled in write mode by default and hot-reloads", "[security][config]")
 {
 	Configuration::instance(std::make_shared<Configuration>());
-	REQUIRE_FALSE(Configuration::instance()->sandboxEnabled());
-	REQUIRE(Configuration::instance()->getSandboxMode() == "off");
+	REQUIRE(Configuration::instance()->sandboxEnabled());
+	REQUIRE(Configuration::instance()->getSandboxMode() == "write");
 
 	Json::Value sandbox;
-	sandbox["Enable"] = true;
-	sandbox["Mode"] = "Write";
+	sandbox["Enable"] = false;
+	sandbox["Mode"] = "strict";
 	Json::Value root;
 	root["Sandbox"] = sandbox;
 	Configuration::instance()->hotUpdate(root);
-	REQUIRE(Configuration::instance()->sandboxEnabled());
-	REQUIRE(Configuration::instance()->getSandboxMode() == "write");
-	REQUIRE(Configuration::instance()->AsJson()["Sandbox"]["Mode"].asString() == "write");
+	REQUIRE_FALSE(Configuration::instance()->sandboxEnabled());
+	REQUIRE(Configuration::instance()->getSandboxMode() == "strict");
+	REQUIRE(Configuration::instance()->AsJson()["Sandbox"]["Mode"].asString() == "strict");
 	Configuration::instance(std::make_shared<Configuration>());
 }
 
@@ -237,13 +263,13 @@ TEST_CASE("An unknown sandbox mode keeps the running setting", "[security][confi
 	Configuration::instance()->hotUpdate(root);
 	REQUIRE(Configuration::instance()->getSandboxMode() == "strict");
 
-	// At boot an unknown mode falls back to off.
+	// At boot an unknown mode falls back to the safe default (write).
 	Json::Value boot;
 	boot["Sandbox"]["Enable"] = true;
 	boot["Sandbox"]["Mode"] = "enforce";
 	Configuration::instance(Configuration::FromJson(boot));
 	REQUIRE(Configuration::instance()->sandboxEnabled());
-	REQUIRE(Configuration::instance()->getSandboxMode() == "off");
+	REQUIRE(Configuration::instance()->getSandboxMode() == "write");
 	Configuration::instance(std::make_shared<Configuration>());
 }
 
@@ -279,8 +305,9 @@ TEST_CASE("A non-boolean Sandbox.Enable is rejected and changes nothing", "[secu
 	Json::Value root;
 	root["Sandbox"] = sandbox;
 	REQUIRE_THROWS_AS(Configuration::instance()->hotUpdate(root), std::invalid_argument);
-	REQUIRE_FALSE(Configuration::instance()->sandboxEnabled());
-	REQUIRE(Configuration::instance()->getSandboxMode() == "off");
+	// The failed update changes nothing: the defaults stay enabled in write mode.
+	REQUIRE(Configuration::instance()->sandboxEnabled());
+	REQUIRE(Configuration::instance()->getSandboxMode() == "write");
 
 	Json::Value boot;
 	boot["Sandbox"]["Enable"] = 1;

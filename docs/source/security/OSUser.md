@@ -166,6 +166,6 @@ The [application sandbox](../engine/Sandbox.md) confines a native process to its
 | `BaseConfig.DefaultExecUser` | `config.yaml` | `""` | fallback native child user |
 | `BaseConfig.DisableExecUser` | `config.yaml` | `false` | disable native child-user switching |
 | `execution_user` | Principal in `authorization.yaml` | `""` | native child user materialized for that Principal's applications |
-| `Sandbox.Enable` | `config.yaml` | `false` | master switch of the application file system sandbox |
-| `Sandbox.Mode` | `config.yaml` | `off` | node default sandbox mode: `off`, `write`, or `strict` |
+| `Sandbox.Enable` | `config.yaml` | `true` | master switch of the application file system sandbox |
+| `Sandbox.Mode` | `config.yaml` | `write` | node default sandbox mode: `off`, `write`, or `strict` |
 | `sandbox.mode` | Principal in `authorization.yaml` | unset | sandbox mode of that Principal's applications; replaces the node default |

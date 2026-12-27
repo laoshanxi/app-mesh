@@ -388,6 +388,11 @@ func (h *HTTPRequester) buildRequest(ctx context.Context, method string, apiPath
 		}
 		req.Header.Set(k, v)
 	}
+	// Fresh per-request nonce for the daemon's replay protection (enforce by
+	// default), even when request signing is not enabled.
+	if req.Header.Get(headerNonce) == "" {
+		req.Header.Set(headerNonce, newRequestNonce())
+	}
 
 	// Opt-in request signature (X-Request-Key/X-Timestamp/X-Nonce/X-Signature),
 	// applied last so it signs the request exactly as it goes on the wire.

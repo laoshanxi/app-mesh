@@ -16,6 +16,8 @@ services:
       # Metrics endpoints require config-view by default; this demo stack scrapes
       # over the trusted Docker network instead (keep the published 6061 firewalled).
       - APPMESH_REST_MetricsRequireAuth=false
+      # Demo stack only: the password grant is off by default in the product.
+      - APPMESH_AUTH_PASSWORD_FLOW=true
     volumes:
       - /opt/appmesh/work # mount this to enable configuration persist
     cap_drop:

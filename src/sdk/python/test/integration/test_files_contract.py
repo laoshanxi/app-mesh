@@ -25,6 +25,7 @@ import shutil
 import sys
 import tempfile
 import unittest
+import uuid
 from urllib.parse import quote
 
 import requests
@@ -66,7 +67,9 @@ def _bearer_headers():
     token = os.environ.get(config.ACCESS_TOKEN_ENV)
     if not token:
         raise RuntimeError("{} must contain a Dex access token".format(config.ACCESS_TOKEN_ENV))
-    return {"Authorization": "Bearer " + token}
+    # Replay protection is enforced by default; each direct engine request needs
+    # a fresh nonce.
+    return {"Authorization": "Bearer " + token, "X-Nonce": uuid.uuid4().hex}
 
 
 class FilesContractBase(unittest.TestCase):
@@ -114,7 +117,7 @@ class FilesContractBase(unittest.TestCase):
         return self.engine.run_app(App({"command": command, "shell": True}), max_time=30)
 
     def _engine_request(self, method, remote=None, data=None, extra=None):
-        headers = dict(self._headers)
+        headers = _bearer_headers()
         if remote is not None:
             headers["X-File-Path"] = quote(remote)
         if extra:
@@ -136,7 +139,7 @@ class TestFilesRouteContract(FilesContractBase):
             self.assertEqual(404, r.status_code, method)
             self.assertIn("Route not found", r.text)
         for method in ("PUT", "DELETE"):
-            r = requests.request(method, ENGINE_URL + FILES_ROUTE + "/ws", headers=self._headers,
+            r = requests.request(method, ENGINE_URL + FILES_ROUTE + "/ws", headers=_bearer_headers(),
                                  data=b"x", verify=_ssl_verify(), timeout=30)
             self.assertEqual(404, r.status_code, method + " /ws")
 
@@ -144,7 +147,7 @@ class TestFilesRouteContract(FilesContractBase):
         """The file is addressed only by the X-File-Path header; path-addressed URLs miss."""
         for method in ("GET", "POST"):
             r = requests.request(method, ENGINE_URL + FILES_ROUTE + "/nested.txt",
-                                 headers=self._headers, data=b"x", verify=_ssl_verify(), timeout=30)
+                                 headers=_bearer_headers(), data=b"x", verify=_ssl_verify(), timeout=30)
             self.assertEqual(404, r.status_code, method)
             self.assertIn("Path not found", r.text)
 
@@ -158,7 +161,7 @@ class TestFilesRouteContract(FilesContractBase):
     def test_04_options_preflight_answers_204(self):
         """The daemon's own CORS preflight for the file routes answers 204."""
         for url in (FILES_ROUTE, FILES_ROUTE + "/ws"):
-            r = requests.options(ENGINE_URL + url, headers=self._headers, verify=_ssl_verify(), timeout=30)
+            r = requests.options(ENGINE_URL + url, headers=_bearer_headers(), verify=_ssl_verify(), timeout=30)
             self.assertEqual(204, r.status_code, url)
 
     def test_05_multipart_rejected_raw_body_only(self):
@@ -306,11 +309,11 @@ class TestFilesAgentProxyFace(FilesContractBase):
         remote = self._remote("mp.txt")
         payload = b"multipart-bytes"
         r = requests.post(AGENT_URL + FILES_ROUTE,
-                          headers={"Authorization": self._headers["Authorization"], "X-File-Path": quote(remote)},
+                          headers={**_bearer_headers(), "X-File-Path": quote(remote)},
                           files={"file": ("part.txt", payload)}, verify=_ssl_verify(), timeout=60)
         self.assertEqual(200, r.status_code, r.text[:200])
         downloaded = requests.get(AGENT_URL + FILES_ROUTE,
-                                  headers={"Authorization": self._headers["Authorization"], "X-File-Path": quote(remote)},
+                                  headers={**_bearer_headers(), "X-File-Path": quote(remote)},
                                   verify=_ssl_verify(), timeout=30)
         self.assertEqual(payload, downloaded.content)
 
@@ -361,12 +364,12 @@ class TestFilesAgentProxyFace(FilesContractBase):
         self.assertIsNone(self.agent.upload_file(
             local_file=self._write_local(b"bye"), remote_file=remote))
         r = requests.delete(AGENT_URL + FILES_ROUTE,
-                            headers={"Authorization": self._headers["Authorization"], "X-File-Path": quote(remote)},
+                            headers={**_bearer_headers(), "X-File-Path": quote(remote)},
                             verify=_ssl_verify(), timeout=30)
         self.assertEqual(200, r.status_code)
         for path in (remote, self._remote_dir(), self._remote("never.txt")):
             r = requests.delete(AGENT_URL + FILES_ROUTE,
-                                headers={"Authorization": self._headers["Authorization"], "X-File-Path": quote(path)},
+                                headers={**_bearer_headers(), "X-File-Path": quote(path)},
                                 verify=_ssl_verify(), timeout=30)
             self.assertEqual(404, r.status_code, path)
 
@@ -392,7 +395,7 @@ class TestFilesAgentProxyFace(FilesContractBase):
         uuid-named staging file must never surface in the share.
         """
         before = self._share_entries()
-        headers = {"Authorization": self._headers["Authorization"],
+        headers = {**_bearer_headers(),
                    "X-File-Path": quote(self._remote("bad.txt")),
                    "Content-Type": "multipart/form-data; boundary=itfl"}
         r = requests.post(AGENT_URL + FILES_ROUTE, headers=headers, data=b"junk",

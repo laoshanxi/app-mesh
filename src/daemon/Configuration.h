@@ -25,8 +25,8 @@ struct JsonDocker
 	// Docker container support master switch; absent key keeps true so an
 	// upgrade never silently strands existing container applications.
 	bool m_enable = true;
-	// off | audit | enforce; anything else keeps off so a typo cannot weaken it.
-	std::string m_hostSecurityPolicy = "off";
+	// off | audit | enforce; anything else keeps the safe default.
+	std::string m_hostSecurityPolicy = "enforce";
 	static std::shared_ptr<JsonDocker> FromJson(const Json::Value &jsonValue);
 	Json::Value AsJson() const;
 };
@@ -34,8 +34,8 @@ struct JsonDocker
 /// Node-level sandbox switch and default mode (config.yaml `Sandbox`).
 struct JsonSandbox
 {
-	bool m_enable = false;
-	std::string m_mode = "off";
+	bool m_enable = true;
+	std::string m_mode = "write";
 	/// `previous` seeds the invalid-value fallback on reload.
 	static std::shared_ptr<JsonSandbox> FromJson(const Json::Value &jsonValue, const JsonSandbox *previous = nullptr);
 	Json::Value AsJson() const;
@@ -159,7 +159,7 @@ public:
 
 	int getScheduleInterval();
 	int getRestListenPort();
-	// Docker.HostSecurityPolicy: off (default) | audit | enforce, hot-reloaded.
+	// Docker.HostSecurityPolicy: off | audit | enforce (default), hot-reloaded.
 	std::string getDockerHostSecurityPolicy();
 	bool getDockerEnabled();
 	/// Sandbox.Enable; false ignores every Principal sandbox.mode.

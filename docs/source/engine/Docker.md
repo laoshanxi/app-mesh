@@ -208,7 +208,8 @@ with `docker_image` runs its command in a container of that image.
 - `resource_limit` maps to `Memory` / `MemorySwap` / `CpuShares` / `NanoCPUs`
   (`resource_limit.cpu`, fractional cores); for other knobs use
   `metadata.HostConfig`.
-- `Docker.HostSecurityPolicy` (daemon config, hot-reloaded): `off`
-  (default) / `audit` (log) / `enforce` (reject) for high-risk container
+- `Docker.HostSecurityPolicy` (daemon config, hot-reloaded): `enforce`
+  (default, reject) / `audit` (log) / `off` for high-risk container
   settings — privileged, `pid=host`, binds of `/` or the Docker socket,
-  `CapAdd SYS_ADMIN`/`SYS_PTRACE`.
+  `CapAdd SYS_ADMIN`/`SYS_PTRACE`. Set `off` or `audit` explicitly only for a
+  trusted deployment that needs those settings.

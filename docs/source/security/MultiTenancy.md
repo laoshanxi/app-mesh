@@ -118,37 +118,37 @@ Use the canonical namespace paths for new clients. The legacy `/appmesh/apps/{na
 
 ```bash
 # Create a namespace (requires namespace-set)
-curl -H "Authorization: Bearer $TOKEN" -X POST \
+curl -H "Authorization: Bearer $TOKEN" -H "X-Nonce: $(openssl rand -hex 16)" -X POST \
   https://127.0.0.1:6060/appmesh/namespaces \
   -d '{"name":"team-a","description":"Team A"}'
 
 # List applications in a namespace
-curl -H "Authorization: Bearer $TOKEN" \
+curl -H "Authorization: Bearer $TOKEN" -H "X-Nonce: $(openssl rand -hex 16)" \
   https://127.0.0.1:6060/appmesh/namespaces/team-a/apps
 
 # Use the legacy path with a namespace header
-curl -H "Authorization: Bearer $TOKEN" \
+curl -H "Authorization: Bearer $TOKEN" -H "X-Nonce: $(openssl rand -hex 16)" \
   -H "X-AppMesh-Namespace: team-a" \
   https://127.0.0.1:6060/appmesh/apps
 
 # Register an application in a namespace
-curl -H "Authorization: Bearer $TOKEN" -X PUT \
+curl -H "Authorization: Bearer $TOKEN" -H "X-Nonce: $(openssl rand -hex 16)" -X PUT \
   https://127.0.0.1:6060/appmesh/namespaces/team-a/apps/orders-api \
   -d '{"name":"orders-api","command":"/usr/local/bin/orders-api"}'
 
 # Create an allow binding
-curl -H "Authorization: Bearer $TOKEN" -X PUT \
+curl -H "Authorization: Bearer $TOKEN" -H "X-Nonce: $(openssl rand -hex 16)" -X PUT \
   https://127.0.0.1:6060/appmesh/namespaces/team-a/bindings/b-team-a-operator \
   -d '{"id":"b-team-a-operator","namespace":"team-a","effect":"allow","role":"app-operator","subjects":[{"kind":"group","name":"team-a"}]}'
 
 # Explain effective permissions
-curl -H "Authorization: Bearer $TOKEN" \
+curl -H "Authorization: Bearer $TOKEN" -H "X-Nonce: $(openssl rand -hex 16)" \
   'https://127.0.0.1:6060/appmesh/namespaces/team-a/bindings/effective?subject=<principal-id>&resource=apps/orders-api'
 
 # Export the policy and apply a policy document set
-curl -H "Authorization: Bearer $TOKEN" \
+curl -H "Authorization: Bearer $TOKEN" -H "X-Nonce: $(openssl rand -hex 16)" \
   https://127.0.0.1:6060/appmesh/security/policy
-curl -H "Authorization: Bearer $TOKEN" -X POST \
+curl -H "Authorization: Bearer $TOKEN" -H "X-Nonce: $(openssl rand -hex 16)" -X POST \
   https://127.0.0.1:6060/appmesh/security/policy/apply \
   -d '{"documents":[...],"dry_run":true}'
 ```

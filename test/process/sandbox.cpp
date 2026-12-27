@@ -44,6 +44,8 @@ namespace
 		Utility::initPaths("", workDir);
 		Json::Value root;
 		root["BaseConfig"]["WorkingDirectory"] = workDir;
+		if (::geteuid() == 0)
+			root["BaseConfig"]["DefaultExecUser"] = "nobody";
 		root["Sandbox"]["Enable"] = enabled;
 		root["Sandbox"]["Mode"] = mode;
 		Configuration::instance(Configuration::FromJson(root));
@@ -163,6 +165,12 @@ TEST_CASE("The application sandbox follows the node policy", "[process][sandbox]
 	{
 		configure(dir.path, "strict");
 		const auto app = define();
+		if (LandlockPolicy::detectAbi() <= 0)
+		{
+			// The node default degrades to off where Landlock is unavailable.
+			REQUIRE(app->effectiveSandboxMode() == SandboxMode::Off);
+			return;
+		}
 		REQUIRE(app->effectiveSandboxMode() == SandboxMode::Strict);
 		const auto view = app->AsJson(true);
 		REQUIRE(view["sandbox_mode"].asString() == "strict");
@@ -191,6 +199,8 @@ TEST_CASE("The application sandbox follows the node policy", "[process][sandbox]
 	SECTION("a run instance works in a workspace named after its base application")
 	{
 		configure(dir.path, "write");
+		if (LandlockPolicy::detectAbi() <= 0)
+			return;
 		const auto instance = define(object({"run_base", "base-app"}));
 		REQUIRE(instance->AsJson(true)["sandbox_workdir"].asString() == workspaceOf("base-app"));
 	}
@@ -271,11 +281,8 @@ TEST_CASE("A sandboxed run gets a private workspace", "[process][sandbox]")
 
 	if (LandlockPolicy::detectAbi() <= 0)
 	{
-		REQUIRE_THROWS_WITH(app->runAsync(0), Catch::Contains("cannot be applied"));
-		// The scratch workspace still goes with the anonymous run.
-		REQUIRE(fs::exists(workspace));
-		app->removeScratchWorkspace();
-		REQUIRE_FALSE(fs::exists(workspace));
+		// The node default degrades to off where Landlock is unavailable.
+		REQUIRE(app->effectiveSandboxMode() == SandboxMode::Off);
 		return;
 	}
 
@@ -309,6 +316,8 @@ TEST_CASE("Only an anonymous sandboxed run takes its workspace along", "[process
 {
 	const auto &dir = g_workTree;
 	configure(dir.path, "write");
+	if (LandlockPolicy::detectAbi() <= 0)
+		return;
 	const auto instance = define(object({"run_base", "base-app"}));
 	instance->setUnPersistable();
 	REQUIRE(instance->effectiveSandboxMode() == SandboxMode::Write);
@@ -411,9 +420,8 @@ TEST_CASE("A sandboxed application is probed inside its sandbox", "[process][san
 
 	if (LandlockPolicy::detectAbi() <= 0)
 	{
-		const auto refused = app->startHealthCheck();
-		REQUIRE(refused->getpid() == INVALID_PID);
-		REQUIRE(refused->startError().find("cannot be applied") != std::string::npos);
+		// The node default degrades to off where Landlock is unavailable.
+		REQUIRE(app->effectiveSandboxMode() == SandboxMode::Off);
 		return;
 	}
 	const auto probe = app->startHealthCheck();
@@ -534,6 +542,8 @@ TEST_CASE("Execution user switching keeps the daemon identity when disabled", "[
 		root["BaseConfig"]["WorkingDirectory"] = dir.path;
 		root["BaseConfig"]["DisableExecUser"] = true;
 		root["BaseConfig"]["DefaultExecUser"] = "nobody";
+		root["Sandbox"]["Enable"] = false;
+		root["Sandbox"]["Mode"] = "off";
 		Configuration::instance(Configuration::FromJson(root));
 		const auto output = runOutput(object({"command", "id -un"}, {"execution_user", "nobody"}));
 		REQUIRE(output.find(currentUser) != std::string::npos);
@@ -547,6 +557,8 @@ TEST_CASE("Execution user switching keeps the daemon identity when disabled", "[
 			root["BaseConfig"]["WorkingDirectory"] = dir.path;
 			root["BaseConfig"]["DisableExecUser"] = false;
 			root["BaseConfig"]["DefaultExecUser"] = "nobody";
+			root["Sandbox"]["Enable"] = false;
+			root["Sandbox"]["Mode"] = "off";
 			Configuration::instance(Configuration::FromJson(root));
 			const auto output = runOutput(object({"command", "id -un"}, {"execution_user", "nobody"}));
 			REQUIRE(output.find(currentUser) != std::string::npos);

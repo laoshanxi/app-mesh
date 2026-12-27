@@ -8,10 +8,12 @@
 <h2>App Mesh is installed</h2>
 <p>To start the service:</p>
 <p>sudo launchctl load -w /Library/LaunchDaemons/com.laoshanxi.appmesh.plist</p>
-<p>To get the initial administrator password:</p>
-<p>sudo /opt/appmesh/script/appmesh-auth.sh print-initial-password</p>
-<p>To sign in:</p>
-<p>appm logon --username admin@appmesh.local</p>
+<p>To set the administrator password (pipe it on standard input):</p>
+<p>echo 'your-password' | sudo /opt/appmesh/script/appmesh-auth.sh set-initial-password</p>
+<p>Restart the service so the new password hash takes effect:</p>
+<p>sudo launchctl kickstart -k system/com.laoshanxi.appmesh</p>
+<p>To sign in (browser/device flow; enable password_flow for --username):</p>
+<p>appm logon --device</p>
 <p>The complete next steps are in /opt/appmesh/NEXT_STEPS.txt.</p>
 <p>Documentation: https://app-mesh.readthedocs.io</p>
 </body>

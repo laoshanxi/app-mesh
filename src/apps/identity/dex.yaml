@@ -122,8 +122,11 @@ staticPasswords:
     hash: __APPMESH_AUTH_INITIAL_ADMIN_PASSWORD_HASH__
     username: __APPMESH_AUTH_INITIAL_ADMIN_USERNAME__
     userID: __APPMESH_AUTH_INITIAL_ADMIN_USER_ID__
-  # Read-only viewer identity; bootstrap seeds its Principal for the configured issuer.
+  # Read-only viewer identity; opt-in with APPMESH_AUTH_GUEST=on. Bootstrap
+  # seeds its Principal for the configured issuer only when enabled.
+# __APPMESH_AUTH_GUEST_BEGIN__
   - email: __APPMESH_AUTH_INITIAL_GUEST_EMAIL__
     hash: __APPMESH_AUTH_INITIAL_GUEST_PASSWORD_HASH__
     username: __APPMESH_AUTH_INITIAL_GUEST_USERNAME__
     userID: __APPMESH_AUTH_INITIAL_GUEST_USER_ID__
+# __APPMESH_AUTH_GUEST_END__
