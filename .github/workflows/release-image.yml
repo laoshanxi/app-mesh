@@ -210,7 +210,8 @@ jobs:
             # Password grant through bundled Dex verifies the seeded bootstrap
             # credential; enroll the first administrator from loopback.
             for _ in $(seq 1 15); do
-              printf '%s\n' "$ADMIN_PW" | appm -H wss://127.0.0.1:6063 logon \
+              # echo, not printf with a newline escape: docker-run-action rewrites it to ';'.
+              echo "$ADMIN_PW" | appm -H wss://127.0.0.1:6063 logon \
                 --username admin@appmesh.local --password-stdin \
                 --auth-access-url http://127.0.0.1:6065/auth --auth-allow-http >/dev/null 2>&1 || true
               curl -sk https://127.0.0.1:6060/appmesh/auth/config |
