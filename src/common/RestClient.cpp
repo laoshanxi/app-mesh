@@ -25,6 +25,9 @@ bool RestClient::parseRequestTarget(const std::string &host, const std::string &
 		return false;
 	}
 	out.host = uri.host;
+	// IPv6 literal brackets belong to the URI/Host header, not resolution or TLS hostname checks.
+	if (out.host.size() >= 2 && out.host.front() == '[' && out.host.back() == ']')
+		out.host = out.host.substr(1, out.host.size() - 2);
 	out.port = uri.port >= 0 ? uri.port : (out.useSSL ? 443 : 80);
 
 	// Request target: path plus percent-encoded query string.
@@ -45,6 +48,8 @@ bool RestClient::parseRequestTarget(const std::string &host, const std::string &
 	}
 
 	out.hostHeader = uri.host;
+	if (out.host.find(':') != std::string::npos && (out.hostHeader.empty() || out.hostHeader.front() != '['))
+		out.hostHeader = "[" + out.hostHeader + "]";
 	if ((out.useSSL && out.port != 443) || (!out.useSSL && out.port != 80))
 		out.hostHeader += ":" + std::to_string(out.port);
 	return true;

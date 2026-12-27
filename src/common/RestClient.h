@@ -21,8 +21,10 @@ struct HttpResponse
 struct ClientSSLConfig
 {
 	ClientSSLConfig();
-	bool m_verify_server;      // verify the server certificate and host name
-	std::string m_ca_location; // trusted CA file or directory
+	bool m_verify_server;               // verify the server certificate and host name
+	std::string m_ca_location;          // trusted CA file or directory
+	std::string m_client_cert_location; // client certificate PEM file
+	std::string m_client_key_location;  // client private key PEM file
 };
 
 /**

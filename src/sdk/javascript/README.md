@@ -285,7 +285,7 @@ new AppMeshWorkerTCP(sslConfig, tcpAddress, options);
 
 - `sslConfig` (object, optional) - SSL configuration (same as AppMeshWorker)
 - `tcpAddress` (array or object, optional) - `[host, port]` or `{host, port}`. Default: `['127.0.0.1', 6062]`. The `{host, port}` object form is also accepted as the first argument: `new AppMeshWorkerTCP({host, port}, sslConfig)`
-- `options` (object, optional) - Same as AppMeshWorker
+- `options` (object, optional) - Same as AppMeshWorker, plus `plainTransport` (boolean, default `false`) to dial plaintext TCP and use `http://` side channels, forwarded to the lazy `AppMeshClientTCP`.
 
 ##### Methods
 

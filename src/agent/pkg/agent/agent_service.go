@@ -152,6 +152,7 @@ var (
 	delegateClient     *http.Client
 	delegateLongClient *http.Client
 	delegateClientOnce sync.Once
+	delegateClientErr  error
 
 	uploadAckTimeout        = 30 * time.Second
 	errBlockedForwardTarget = errors.New("forwarding to loopback, link-local, or unspecified addresses is not allowed")
@@ -356,20 +357,12 @@ func newForwardTransport(tlsCfg *tls.Config, responseHeaderTimeout time.Duration
 	return tr
 }
 
-func getDelegateClient(longRunning bool) *http.Client {
+func getDelegateClient(longRunning bool) (*http.Client, error) {
 	delegateClientOnce.Do(func() {
-		// Load custom CA if server verification is enabled
-		var serverCA *x509.CertPool
-		if config.ConfigData.REST.SSL.VerifyServer {
-			var err error
-			if serverCA, err = appmesh.LoadCA(config.ConfigData.REST.SSL.SSLCAPath); err != nil {
-				logger.Warnf("Failed to load delegate CA from %q: %v", config.ConfigData.REST.SSL.SSLCAPath, err)
-			}
-		}
-
-		tlsCfg := &tls.Config{
-			InsecureSkipVerify: !config.ConfigData.REST.SSL.VerifyServer,
-			RootCAs:            serverCA,
+		tlsCfg, err := daemonTLSConfig()
+		if err != nil {
+			delegateClientErr = err
+			return
 		}
 		delegateClient = &http.Client{
 			Transport: newForwardTransport(tlsCfg, delegateControlHeaderTimeout),
@@ -378,10 +371,44 @@ func getDelegateClient(longRunning bool) *http.Client {
 			Transport: newForwardTransport(tlsCfg.Clone(), 0),
 		}
 	})
-	if longRunning {
-		return delegateLongClient
+	if delegateClientErr != nil {
+		return nil, delegateClientErr
 	}
-	return delegateClient
+	if longRunning {
+		return delegateLongClient, nil
+	}
+	return delegateClient, nil
+}
+
+// daemonTLSConfig builds the outbound TLS config toward a daemon: the
+// configured client certificate and CA, with server verification on unless
+// disabled by config. Plaintext deployments carry no TLS material.
+func daemonTLSConfig() (*tls.Config, error) {
+	ssl := &config.ConfigData.REST.SSL
+	tlsCfg := &tls.Config{
+		MinVersion:         tls.VersionTLS12,
+		InsecureSkipVerify: !ssl.VerifyServer,
+	}
+	if !ssl.Enabled() {
+		return tlsCfg, nil
+	}
+	verifyServer := ssl.VerifyServer
+	clientCert, clientCertKey, caPath := resolveTLSMaterial(verifyServer)
+	if verifyServer && caPath != "" {
+		ca, err := appmesh.LoadCA(caPath)
+		if err != nil {
+			return nil, fmt.Errorf("load CA %q: %w", caPath, err)
+		}
+		tlsCfg.RootCAs = ca
+	}
+	if clientCert != "" && clientCertKey != "" {
+		cert, err := appmesh.LoadCertificatePair(clientCert, clientCertKey)
+		if err != nil {
+			return nil, fmt.Errorf("load client certificate: %w", err)
+		}
+		tlsCfg.Certificates = []tls.Certificate{cert}
+	}
+	return tlsCfg, nil
 }
 
 // MonitorConnectionResponse continuously reads messages from a connection and forwards responses
@@ -983,9 +1010,8 @@ func relayStreamRequest(w http.ResponseWriter, r *http.Request) {
 	}
 	target := &url.URL{Scheme: scheme, Host: localWSSAddr, Path: r.URL.Path, RawPath: r.URL.RawPath,
 		RawQuery: r.URL.RawQuery}
-	// The daemon's REST listener enforces the same mutual TLS as its frame
-	// ports; the shared delegate client carries no client certificate, so with
-	// REST.SSL.VerifyClient the relay handshake would be rejected.
+	// The forward client's dial guard blocks loopback targets; the relay builds
+	// its own client carrying the configured client certificate.
 	client, err := newStreamRelayClient()
 	if err != nil {
 		logger.Errorf("Failed to prepare the stream relay client: %v", err)
@@ -1001,26 +1027,9 @@ func relayStreamRequest(w http.ResponseWriter, r *http.Request) {
 // material (configured client certificate plus CA when server verification is
 // on). A plaintext deployment has no certificate material to present.
 func newStreamRelayClient() (*http.Client, error) {
-	tlsConfig := &tls.Config{MinVersion: tls.VersionTLS12}
-	if !config.ConfigData.REST.SSL.Enabled() {
-		return &http.Client{Transport: newAgentTransport(tlsConfig)}, nil
-	}
-	verifyServer := config.ConfigData.REST.SSL.VerifyServer
-	clientCert, clientCertKey, caPath := resolveTLSMaterial(verifyServer)
-	tlsConfig.InsecureSkipVerify = !verifyServer
-	if verifyServer && caPath != "" {
-		ca, err := appmesh.LoadCA(caPath)
-		if err != nil {
-			return nil, fmt.Errorf("load the stream relay CA %q: %w", caPath, err)
-		}
-		tlsConfig.RootCAs = ca
-	}
-	if clientCert != "" && clientCertKey != "" {
-		cert, err := appmesh.LoadCertificatePair(clientCert, clientCertKey)
-		if err != nil {
-			return nil, fmt.Errorf("load the stream relay client certificate: %w", err)
-		}
-		tlsConfig.Certificates = []tls.Certificate{cert}
+	tlsConfig, err := daemonTLSConfig()
+	if err != nil {
+		return nil, fmt.Errorf("stream relay TLS: %w", err)
 	}
 	return &http.Client{Transport: newAgentTransport(tlsConfig)}, nil
 }
@@ -1041,7 +1050,13 @@ func isLongRunningForwardRequest(r *http.Request) bool {
 
 // ForwardAppMeshRequest forwards the incoming request to another host and copies the response back.
 func ForwardAppMeshRequest(w http.ResponseWriter, r *http.Request, forwardingHost *url.URL) {
-	forwardWithClient(w, r, forwardingHost, getDelegateClient(isLongRunningForwardRequest(r)))
+	client, err := getDelegateClient(isLongRunningForwardRequest(r))
+	if err != nil {
+		logger.Errorf("Failed to prepare the forward client: %v", err)
+		utils.HTTPJSONError(w, "failed to forward request", http.StatusBadGateway)
+		return
+	}
+	forwardWithClient(w, r, forwardingHost, client)
 }
 
 // forwardWithClient forwards the request through the given HTTP client.

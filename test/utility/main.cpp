@@ -1,6 +1,7 @@
 // test/utility/main.cpp
 #define CATCH_CONFIG_MAIN // This tells Catch to provide a main() - only do this in one cpp file
 #include "../../src/common/DateTime.h"
+#include "../../src/common/RestClient.h"
 #include "../../src/common/TlsConfig.h"
 #include "../../src/common/UriParser.hpp"
 #include "../../src/common/Utility.h"
@@ -31,6 +32,9 @@
 #else
 #include <arpa/inet.h>
 #include <fcntl.h>
+#include <netinet/in.h>
+#include <poll.h>
+#include <sys/socket.h>
 #include <sys/stat.h>
 #include <unistd.h>
 #endif
@@ -736,6 +740,76 @@ TEST_CASE("resolveHostAddress", "[Utility]")
 		}
 	}
 }
+
+#if !defined(_WIN32)
+TEST_CASE("RestClient requests IPv6 literal URLs without bracketed hosts", "[RestClient]")
+{
+	init();
+	const int listenFd = ::socket(AF_INET6, SOCK_STREAM, 0);
+	if (listenFd < 0)
+		return;
+	int reuse = 1;
+	::setsockopt(listenFd, SOL_SOCKET, SO_REUSEADDR, &reuse, sizeof(reuse));
+	struct sockaddr_in6 address
+	{
+	};
+	address.sin6_family = AF_INET6;
+	address.sin6_addr = in6addr_loopback;
+	if (::bind(listenFd, reinterpret_cast<struct sockaddr *>(&address), sizeof(address)) != 0 ||
+		::listen(listenFd, 4) != 0)
+	{
+		::close(listenFd);
+		return;
+	}
+	socklen_t length = sizeof(address);
+	REQUIRE(::getsockname(listenFd, reinterpret_cast<struct sockaddr *>(&address), &length) == 0);
+	const int port = ntohs(address.sin6_port);
+	std::string received;
+	std::thread server(
+		[&]()
+		{
+			struct pollfd pfd
+			{
+				listenFd, POLLIN, 0
+			};
+			if (::poll(&pfd, 1, 5000) <= 0)
+				return;
+			const int client = ::accept(listenFd, nullptr, nullptr);
+			if (client < 0)
+				return;
+			char buffer[2048];
+			while (received.find("\r\n\r\n") == std::string::npos)
+			{
+				const auto bytes = ::read(client, buffer, sizeof(buffer));
+				if (bytes <= 0)
+					break;
+				received.append(buffer, static_cast<size_t>(bytes));
+			}
+			const std::string body = "ok";
+			const std::string response =
+				"HTTP/1.1 200 OK\r\nContent-Length: " + std::to_string(body.size()) + "\r\nConnection: close\r\n\r\n" + body;
+			size_t sent = 0;
+			while (sent < response.size())
+			{
+				const auto bytes = ::send(client, response.data() + sent, response.size() - sent, 0);
+				if (bytes <= 0)
+					break;
+				sent += static_cast<size_t>(bytes);
+			}
+			::close(client);
+		});
+	const auto response =
+		RestClient::request("http://[::1]:" + std::to_string(port), web::http::methods::GET, "/ping", "", {}, {}, 5);
+	REQUIRE(response->statusCode == 200);
+	REQUIRE(response->text == "ok");
+	::shutdown(listenFd, SHUT_RDWR);
+	::close(listenFd);
+	if (server.joinable())
+		server.join();
+	REQUIRE(received.find("GET /ping HTTP/1.1\r\n") == 0);
+	REQUIRE(received.find("Host: [::1]:" + std::to_string(port) + "\r\n") != std::string::npos);
+}
+#endif
 
 TEST_CASE("json", "[Utility]")
 {
@@ -1607,7 +1681,27 @@ O8oAxNfrZDKwsJvFD+c=
 	REQUIRE(verifyPolicy->getUseSystemCertStore());
 	REQUIRE(verifyPolicy->getHostname() == "engine.example");
 	REQUIRE(verifyPolicy->getCertPath() == cert1.string());
+	REQUIRE(verifyPolicy->getKeyPath() == key1.string());
 	const auto insecurePolicy = TlsConfig::clientPolicy(false, "engine.example", "/tmp/ca.pem");
 	REQUIRE_FALSE(insecurePolicy->getValidate());
 	REQUIRE(insecurePolicy->getCaPath().empty());
+}
+
+TEST_CASE("TlsConfig resolves outbound client certificates from config", "[TlsConfig]")
+{
+	const std::string configCert = "/tmp/config-cert.pem";
+	const std::string configKey = "/tmp/config-key.pem";
+	std::string resolvedCert, resolvedKey;
+	TlsConfig::resolveClientCertificate("", "", resolvedCert, resolvedKey);
+	REQUIRE(resolvedCert.empty());
+	REQUIRE(resolvedKey.empty());
+
+	TlsConfig::resolveClientCertificate(configCert, configKey, resolvedCert, resolvedKey);
+	REQUIRE(resolvedCert == configCert);
+	REQUIRE(resolvedKey == configKey);
+
+	REQUIRE_THROWS_AS(TlsConfig::resolveClientCertificate(configCert, "", resolvedCert, resolvedKey),
+					  std::invalid_argument);
+	REQUIRE_THROWS_AS(TlsConfig::resolveClientCertificate("", configKey, resolvedCert, resolvedKey),
+					  std::invalid_argument);
 }

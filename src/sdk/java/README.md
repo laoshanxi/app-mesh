@@ -10,7 +10,7 @@ No repository or credential setup is needed.
 <dependency>
     <groupId>io.github.laoshanxi</groupId>
     <artifactId>appmesh</artifactId>
-    <version>3.2.7</version>
+    <version>3.2.9</version>
 </dependency>
 ```
 
@@ -61,7 +61,7 @@ The repository `id` and the server `id` must both be `github`.
 <dependency>
     <groupId>io.github.laoshanxi</groupId>
     <artifactId>appmesh</artifactId>
-    <version>3.2.7</version>
+    <version>3.2.9</version>
 </dependency>
 ```
 

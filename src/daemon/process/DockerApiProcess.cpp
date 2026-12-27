@@ -23,6 +23,7 @@
 #include <json/json.h>
 
 #include "../../common/RestClient.h"
+#include "../../common/TlsConfig.h"
 #include "../../common/Utility.h"
 #include "../../common/json.h"
 #include "../Configuration.h"
@@ -57,12 +58,40 @@ namespace
 			header[HMAC_HTTP_HEADER] = agent->signProcessProof(uuid);
 	}
 
+	std::string dockerAgentDialAddress()
+	{
+		auto address = Configuration::instance()->getRestListenAddress();
+		// A wildcard listener is not a peer name for certificate verification.
+		if (address == "0.0.0.0")
+			return "127.0.0.1";
+		if (address == "::" || address == "[::]")
+			return "[::1]";
+		if (address.find(':') != std::string::npos && address.front() != '[')
+			return "[" + address + "]";
+		return address;
+	}
+
 	std::string dockerAgentBaseUrl()
 	{
 		// The agent shares the REST listener and serves plaintext when SSL is off; no hardcoded https://.
 		const auto scheme = Configuration::instance()->getSslEnabled() ? "https://" : "http://";
-		return std::string(scheme) + Configuration::instance()->getRestListenAddress() + ":" +
+		return std::string(scheme) + dockerAgentDialAddress() + ":" +
 			   std::to_string(Configuration::instance()->getRestListenPort());
+	}
+
+	std::optional<ClientSSLConfig> dockerAgentSslConfig()
+	{
+		auto config = Configuration::instance();
+		if (!config->getSslEnabled())
+			return std::nullopt;
+		ClientSSLConfig ssl;
+		ssl.m_verify_server = config->getSslVerifyServer();
+		if (ssl.m_verify_server)
+			ssl.m_ca_location = TlsConfig::resolveCaFile(config->getSSLCaPath(), config->getRuntimeDir());
+		TlsConfig::resolveClientCertificate(config->getSSLClientCertificateFile(),
+											config->getSSLClientCertificateKeyFile(),
+											ssl.m_client_cert_location, ssl.m_client_key_location);
+		return ssl;
 	}
 
 	void appendToFile(const std::string &path, const std::string &content)
@@ -465,8 +494,10 @@ void DockerApiProcess::sweepOrphanContainers()
 	{
 		std::map<std::string, std::string> header;
 		signContainerRequest(header);
+		const auto ssl = dockerAgentSslConfig();
 		const auto resp = RestClient::request(dockerAgentBaseUrl(), web::http::methods::GET,
-											  std::string(CONTAINER_SERVICE_BASE) + "/list", "", header, {}, 15);
+											  std::string(CONTAINER_SERVICE_BASE) + "/list", "", header, {}, 15,
+											  ssl ? &*ssl : nullptr);
 		if (resp->statusCode != web::http::status_codes::OK)
 		{
 			LOG_WAR << fname << "labeled container list failed <" << resp->statusCode << ">, skipping sweep";
@@ -499,7 +530,8 @@ void DockerApiProcess::sweepOrphanContainers()
 				signContainerRequest(deleteHeader);
 				const auto deleted = RestClient::request(dockerAgentBaseUrl(), web::http::methods::DEL,
 														 Utility::stringFormat("%s/%s", CONTAINER_SERVICE_BASE, containerId.c_str()),
-														 "", deleteHeader, {{"force", "1"}}, 15);
+														 "", deleteHeader, {{"force", "1"}}, 15,
+														 ssl ? &*ssl : nullptr);
 				if (deleted->statusCode >= web::http::status_codes::BadRequest &&
 					deleted->statusCode != web::http::status_codes::NotFound)
 					LOG_WAR << fname << "delete of orphan container <" << containerId << "> failed <" << deleted->text
@@ -529,8 +561,10 @@ void DockerApiProcess::selfCheckDockerAgent()
 		{
 			std::map<std::string, std::string> header;
 			signContainerRequest(header);
+			const auto ssl = dockerAgentSslConfig();
 			const auto resp = RestClient::request(dockerAgentBaseUrl(), web::http::methods::GET,
-												  std::string(CONTAINER_SERVICE_BASE) + "/ping", "", header, {}, 10);
+												  std::string(CONTAINER_SERVICE_BASE) + "/ping", "", header, {}, 10,
+												  ssl ? &*ssl : nullptr);
 			if (resp->statusCode == web::http::status_codes::OK)
 			{
 				LOG_INF << fname << "Docker agent channel verified";
@@ -1112,7 +1146,9 @@ const std::shared_ptr<HttpResponse> DockerApiProcess::requestContainer(const web
 	{
 		try
 		{
-			response = RestClient::request(restURL, mtd, wrapperPath, bodyContent, header, query, effectiveTimeout);
+			const auto ssl = dockerAgentSslConfig();
+			response = RestClient::request(restURL, mtd, wrapperPath, bodyContent, header, query, effectiveTimeout,
+										   ssl ? &*ssl : nullptr);
 			// A transport failure returns normally with status 0 (the error callback never raises); retry like the exception path.
 			if (response->statusCode != 0 || attempt == maxAttempts)
 				break;

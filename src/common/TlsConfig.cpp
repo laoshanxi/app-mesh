@@ -163,6 +163,22 @@ std::string TlsConfig::resolveCaFile(const std::string &configuredPath, const st
 	return resolveCaBundle(Utility::resolveReadablePath(configuredPath), runtimeDir);
 }
 
+void TlsConfig::resolveClientCertificate(const std::string &configuredCertFile,
+										 const std::string &configuredKeyFile, std::string &certFile,
+										 std::string &keyFile)
+{
+	certFile.clear();
+	keyFile.clear();
+	if (configuredCertFile.empty() != configuredKeyFile.empty())
+		throw std::invalid_argument(
+			"SSLClientCertificateFile and SSLClientCertificateKeyFile must be set together");
+	if (!configuredCertFile.empty())
+	{
+		certFile = Utility::resolveReadablePath(configuredCertFile);
+		keyFile = Utility::resolveReadablePath(configuredKeyFile);
+	}
+}
+
 std::vector<std::pair<std::string, std::string>> TlsConfig::cipherConf()
 {
 	return {{"MinProtocol", "TLSv1.2"},

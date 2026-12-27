@@ -59,6 +59,8 @@ Reconnect after a token refresh. A WSS frame cannot change the pinned principal.
 
 File upload and download endpoints validate the bearer before file access. They also enforce the required file permission.
 
+TLS listeners can require a client certificate (`REST.SSL.VerifyClient`). Mutual TLS is a transport-level check. It does not replace the bearer token: the Engine still validates the bearer on each request, and a target Engine validates a forwarded bearer again. A client certificate does not create a principal or grant a permission. See [TLS and certificates](TLS.md#mutual-tls-mtls).
+
 The CLI remembers a remote endpoint with its transport settings, so later
 commands need no `-H`, `--ca-cert`, or `--no-verify`. See
 [TLS and certificates](TLS.md) for the listener configuration and the client
@@ -72,7 +74,7 @@ to the services behind it. App Mesh supports this shape explicitly.
 
 Set `REST.SSL.SSLEnabled: false` (default `true`). Every listener — the
 REST/WebSocket port and the TCP frame port — then accepts plaintext, and the
-certificate paths under `SSL` are ignored. The configuration is an explicit
+certificate paths and `VerifyClient` under `SSL` are ignored. The configuration is an explicit
 operator choice: a missing certificate file never silently degrades a TLS
 deployment to plaintext.
 

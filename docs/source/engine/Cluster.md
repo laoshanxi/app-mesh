@@ -235,6 +235,10 @@ Do not copy only `ca.pem` onto a follower: it then trusts the shared CA but stil
 
 A macOS client rejects leaf certificates with a validity above 825 days. The packaged script sets 825 days for leaves and 3650 days for the CA; the Vault role mirrors both.
 
+The base compose file uses the self-signed file source, which gives each node its own CA. Every engine service sets `APPMESH_REST_SSL_VerifyServer=false` explicitly so nodes can forward to one another; this is a test-only posture. The Vault overlay issues every node certificate from one cluster CA and sets `VerifyServer=true`.
+
+Neither compose file enables `REST.SSL.VerifyClient`. With a shared cluster CA, set `VerifyClient: true` on the node services, keep `VerifyServer=true`, and restart the nodes. The bundled UI, MCP server, and locally hosted worker Apps do not present client certificates; see the limits in [TLS and certificates](../security/TLS.md#mutual-tls-mtls).
+
 ### 5.4 Web UI entry
 
 The `appmesh_ui` service shares the network namespace of `appmesh_master` and serves HTTPS on port 443. Point a browser at `https://<host>/`. The UI proxies `/appmesh/` to the master agent on 6060 and `/auth/` to the master Dex listener. The UI image waits for the API upstream before nginx starts; if the upstream stays unreachable for 60 seconds the container exits, and the restart policy attaches a new container to the live namespace of the master.
@@ -244,3 +248,4 @@ The `appmesh_ui` service shares the network namespace of `appmesh_master` and se
 - HTTP-protocol SDK clients append their own base port to `X-Target-Host`. The Go agent handles this case (port 6060 becomes an HTTPS hop); the engine gateway selects a TCP-msgpack forward to port 6060 and no listener serves that protocol there. WSS clients, TCP clients, and explicit `:6062` targets work against the engine gateway.
 - Browser flows (authorization code with PKCE) require browser access to the issuer origin. Off-network clients are limited to password and device flows through `--auth-access-url` rewriting.
 - Owner failover is the manual fence-and-promote sequence specified in [Security](../security/Security.md#shared-authentication-service).
+- Cluster mTLS requires one cluster CA (pattern 2 or 3). `REST.SSL.VerifyClient` is startup-only and node-wide; the bundled UI, MCP server, and local worker Apps do not present client certificates. The base self-signed compose cluster sets `VerifyServer=false` for tests and must not be a production trust model.

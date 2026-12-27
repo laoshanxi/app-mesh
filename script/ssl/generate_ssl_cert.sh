@@ -107,7 +107,7 @@ check_dependencies() {
 #===============================================================================
 
 get_host_addresses() {
-    local -a hosts=("localhost" "127.0.0.1")
+    local -a hosts=("localhost" "127.0.0.1" "::1")
     local ip
 
     # Hostname
@@ -251,7 +251,7 @@ parse_hosts_to_san() {
         host=$(echo "$host" | xargs)
         [[ -z "$host" ]] && continue
 
-        if [[ "$host" =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}$ ]]; then
+        if [[ "$host" =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}$ ]] || [[ "$host" == *:* ]]; then
             san+="IP.${ip_idx} = ${host}"$'\n'
             ((ip_idx++))
         else
@@ -507,7 +507,7 @@ print_san_lists() {
     for host in "${host_array[@]}"; do
         host=$(echo "$host" | xargs)
         [[ -z "$host" ]] && continue
-        if [[ "$host" =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}$ ]]; then
+        if [[ "$host" =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}$ ]] || [[ "$host" == *:* ]]; then
             ips+="${ips:+,}${host}"
         else
             dns+="${dns:+,}${host}"

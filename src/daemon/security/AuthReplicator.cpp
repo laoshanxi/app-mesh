@@ -14,9 +14,11 @@
 
 #include "../../common/QuitHandler.h"
 #include "../../common/RestClient.h"
+#include "../../common/TlsConfig.h"
 #include "../../common/Utility.h"
 #include "../../common/json.h"
 #include "../../common/os/filesystem.h"
+#include "../Configuration.h"
 #include "Security.h"
 #include "TenancyStore.h"
 
@@ -251,6 +253,12 @@ void AuthReplicator::pullOnce()
 		{
 			ssl.m_verify_server = true;
 			ssl.m_ca_location = m_caPath;
+			if (auto config = Configuration::instance())
+			{
+				TlsConfig::resolveClientCertificate(config->getSSLClientCertificateFile(),
+													config->getSSLClientCertificateKeyFile(),
+													ssl.m_client_cert_location, ssl.m_client_key_location);
+			}
 			sslConfig = &ssl;
 		}
 		else if (!Utility::startWith(m_source, "http://"))

@@ -11,9 +11,8 @@
 #   appm -H wss://appmesh_master:6063 -F appmesh_slave1 view
 # The CLI speaks WSS on 6063, not the REST port 6060 (the Go agent). The master's
 # TLS material lives in the appmesh_tls volume: the CA survives container
-# re-creation, and the followers and the MCP service mount only that ca.pem
-# (a read-only subpath mount) to verify the engine — the private keys never
-# leave the master.
+# re-creation. Peers mount its ca.pem (read-only subpath) to verify the engine;
+# the private keys never leave the master.
 # The optional docker-compose.vault.yaml layer replaces the self-signed
 # generation with central issuance: every node's leaf certificates come from
 # the Vault PKI engine (APPMESH_SSL_SOURCE=vault).
@@ -50,6 +49,10 @@ services:
     mem_limit: 4G
     environment:
       - APPMESH_REST_PrometheusExporterListenPort=6061
+      # The base file source gives each node its own self-signed certificate,
+      # so peers cannot verify each other. The Vault overlay shares one CA and
+      # sets this back to true.
+      - APPMESH_REST_SSL_VerifyServer=false
       # Cluster authentication owner: runs the bundled Dex.
       - APPMESH_AUTH_ROLE=owner
       # Canonical issuer for the whole cluster, reachable over the compose
@@ -80,9 +83,8 @@ services:
       - APPMESH_AUTH_REPLICATION_FOLLOWERS=appmesh_slave1 appmesh_slave2 appmesh_llm
     volumes:
       # Keep the generated TLS material in a named volume: the CA survives
-      # container re-creation. The followers and the MCP service mount only
-      # its ca.pem (a read-only subpath mount) to verify the engine; the
-      # private keys stay with the master.
+      # container re-creation. Peers mount ca.pem to verify the engine;
+      # the server private key stays with the master.
       - appmesh_tls:/opt/appmesh/work/ssl
       # Replication credentials, written by this owner only. Each follower
       # projects exactly its own token file out of the volume (see the
@@ -163,6 +165,7 @@ services:
         condition: service_healthy
     environment:
       - APPMESH_REST_PrometheusExporterListenPort=6061
+      - APPMESH_REST_SSL_VerifyServer=false
       # Follower: no local authentication service; same issuer as the master.
       - APPMESH_AUTH_ROLE=follower
       - APPMESH_AUTH_ISSUER=http://appmesh_master:6065/auth
@@ -235,6 +238,7 @@ services:
         condition: service_healthy
     environment:
       - APPMESH_REST_PrometheusExporterListenPort=6061
+      - APPMESH_REST_SSL_VerifyServer=false
       - APPMESH_AUTH_ROLE=follower
       - APPMESH_AUTH_ISSUER=http://appmesh_master:6065/auth
       - APPMESH_AUTH_ACCESS_URL=http://appmesh_master:6065/auth
@@ -287,6 +291,7 @@ services:
         condition: service_healthy
     environment:
       - APPMESH_REST_PrometheusExporterListenPort=6061
+      - APPMESH_REST_SSL_VerifyServer=false
       - APPMESH_AUTH_ROLE=follower
       - APPMESH_AUTH_ISSUER=http://appmesh_master:6065/auth
       - APPMESH_AUTH_ACCESS_URL=http://appmesh_master:6065/auth

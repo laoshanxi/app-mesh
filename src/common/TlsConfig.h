@@ -20,6 +20,11 @@ public:
 	/// Resolve a configured CA path to a file OpenSSL can load. A directory of
 	/// PEM files is concatenated into a path-hashed bundle under <runtimeDir>.
 	static std::string resolveCaFile(const std::string &configuredPath, const std::string &runtimeDir);
+	/// Resolve the outbound client certificate pair from config paths. A half-set
+	/// pair throws std::invalid_argument.
+	static void resolveClientCertificate(const std::string &configuredCertFile,
+										 const std::string &configuredKeyFile, std::string &certFile,
+										 std::string &keyFile);
 	/// OpenSSL hardening pairs: protocol floor and cipher allow-list.
 	static std::vector<std::pair<std::string, std::string>> cipherConf();
 	/// Listener hardening pairs: cipherConf() plus client-certificate verification

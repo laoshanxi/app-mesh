@@ -350,7 +350,9 @@ std::shared_ptr<HttpResponse> RestClient::request(const std::string &host, const
 				if (useSSL)
 				{
 					const auto ssl = state->ssl;
-					client->enableSSL(TlsConfig::clientPolicy(ssl.m_verify_server, hostName, ssl.m_ca_location));
+					client->enableSSL(TlsConfig::clientPolicy(
+						ssl.m_verify_server, hostName, ssl.m_ca_location, ssl.m_client_cert_location,
+						ssl.m_client_key_location));
 				}
 
 				state->client = client;

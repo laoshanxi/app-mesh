@@ -182,6 +182,7 @@ function Get-HostAddresses {
     # Add localhost entries
     $addresses += "localhost"
     $addresses += "127.0.0.1"
+    $addresses += "::1"
 
     # Cluster sharing: extra peer names from APPMESH_SSL_EXTRA_SAN (parity
     # with the bash generator).
@@ -264,7 +265,7 @@ function New-Certificates-OpenSSL {
         $hostsArray = $Hosts -split ","
         foreach ($h in $hostsArray) {
             $h = $h.Trim()
-            if ($h -match "^\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}$") {
+            if ($h -match "^\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}$" -or ($h -match "^[0-9a-fA-F:.]+$" -and $h.Contains(":"))) {
                 $sanList += "IP.$ipIdx = $h"
                 $ipIdx++
             }
@@ -512,7 +513,7 @@ if ($SanList) {
     foreach ($entry in ((Get-HostAddresses) -split ',')) {
         $name = $entry.Trim()
         if ([string]::IsNullOrWhiteSpace($name)) { continue }
-        if ($name -match '^\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}$') { $ips += $name } else { $dns += $name }
+        if ($name -match '^\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}$' -or ($name -match '^[0-9a-fA-F:.]+$' -and $name.Contains(':'))) { $ips += $name } else { $dns += $name }
     }
     Write-Output ($dns -join ',')
     Write-Output ($ips -join ',')

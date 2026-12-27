@@ -13,14 +13,14 @@ If the file does not exist there, App Mesh falls back to `<InstallDir>` (for exa
 
 | Key | Packaged default | Description |
 | --- | --- | --- |
-| `SSLEnabled` | `true` | `false` makes every listener accept plaintext and ignores the certificate paths. An absent key keeps TLS on. |
+| `SSLEnabled` | `true` | `false` makes every listener accept plaintext and ignores the certificate paths and `VerifyClient`. An absent key keeps TLS on. |
 | `SSLCaPath` | `ssl/ca.pem` | CA bundle used to verify peers. The value can be a file or a directory of PEM files. The daemon concatenates the PEM files in the directory into a hashed `tls-ca-bundle-*.pem` file under `<WorkDir>/runtime/` for OpenSSL. |
 | `SSLCertificateFile` | `ssl/server.pem` | Server certificate chain. |
 | `SSLCertificateKeyFile` | `ssl/server-key.pem` | Server private key. |
 | `SSLClientCertificateFile` | `ssl/client.pem` | Client certificate presented to peers. |
 | `SSLClientCertificateKeyFile` | `ssl/client-key.pem` | Client private key. |
-| `VerifyClient` | `false` | `true` requires a valid client certificate on incoming connections (mTLS). |
-| `VerifyServer` | `true` | `true` verifies the peer certificate on outgoing connections. The packaged CA signs the generated server certificate, so the default works for a self-signed installation. `false` accepts invalid certificates and logs a startup warning. |
+| `VerifyClient` | `false` | `true` requires a valid client certificate on incoming TLS connections (mTLS). It requires `SSLCaPath` and applies to all listeners of the node. |
+| `VerifyServer` | `true` | `true` verifies the peer certificate on outgoing connections. The packaged CA signs the generated server certificate, so the default works for a self-signed installation. `false` accepts invalid certificates and logs a startup warning; use it only for tests. |
 
 Override a key with `APPMESH_REST_SSL_<Key>`, for example
 `APPMESH_REST_SSL_VerifyServer=true`. `SSLEnabled` must stay a bare YAML
@@ -100,6 +100,46 @@ Vault drops DNS names with underscores: use a hyphenated peer name in
 a subject; the packaged sidecar sets `common_name="AppMesh Root CA"`. Both
 sources write `ca.pem` to `<WorkDir>/ssl`, so the client default trust does not
 change with the source.
+
+## Mutual TLS (mTLS)
+
+`REST.SSL.VerifyClient: true` makes every TLS listener of a node require a
+client certificate signed by `SSLCaPath` (the Go agent listener and both engine
+listeners). The setting is startup-only and node-wide; there is no per-listener
+policy. To change it, update the configuration and restart the node.
+
+mTLS is a transport-level check only. App Mesh authentication and authorization
+still use the OpenID Connect bearer token. The Engine validates the bearer on
+every request, and a target Engine validates a forwarded bearer again. A client
+certificate does not create a principal and does not grant a permission.
+
+For cluster trust, use one cluster CA that signs every node's server and client
+leaves (Vault PKI or the file source with a shared CA). Keep `VerifyServer=true`
+on every node. A self-signed node gives itself its own CA and cannot verify peer
+nodes; the base compose file sets `VerifyServer=false` for tests only.
+
+Which components present a client certificate:
+
+| Component | Client certificate |
+| --- | --- |
+| External clients (CLI, five SDKs) | Explicit option or flag, as the table under [Client settings](#client-settings) shows. |
+| Node-to-node forwarding (agent delegate, engine forwarding) | `REST.SSL.SSLClientCertificateFile` and `SSLClientCertificateKeyFile` from the node configuration. |
+| Daemon local calls (Docker agent REST, authorization replication from the owner) | The node configuration client certificate pair. |
+
+Limits:
+
+- Listener certificates, keys, `SSLCaPath`, and `VerifyClient` are startup-only.
+  App Mesh does not check CRLs or OCSP.
+- `VerifyClient` is one node-level setting. All callers to that node must
+  present a client certificate, including local components that do not support
+  one. The bundled UI, the MCP server, locally hosted worker Apps (`py-task`,
+  `llm-agent`, `workflow`), OIDC discovery/JWKS fetches, Vault requests, and
+  `appmesh-auth.sh` do not present a client certificate. Do not enable
+  `VerifyClient` on nodes that serve those callers. There is no client
+  certificate environment fallback.
+- Outgoing node connections use one node client identity for every target.
+  Multi-CA or multi-trust-domain clusters need a CA trust bundle on servers and
+  a per-target certificate, gateway, or cross-trust design.
 
 ## Client settings
 

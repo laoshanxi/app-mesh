@@ -145,6 +145,8 @@ services:
       - APPMESH_SSL_VAULT_ADDR=http://appmesh_vault:8200
       - APPMESH_SSL_VAULT_TOKEN_FILE=/opt/appmesh/work/auth/vault-owner/owner.vault-token
       - APPMESH_SSL_EXTRA_SAN=appmesh-master
+      # One Vault CA signs every node, so peer verification stays on.
+      - APPMESH_REST_SSL_VerifyServer=true
     volumes:
       # Engine-owner credential, read-only; no follower mounts this volume.
       - appmesh_vault_owner:/opt/appmesh/work/auth/vault-owner:ro
@@ -183,6 +185,7 @@ services:
       - APPMESH_SSL_VAULT_ADDR=http://appmesh_vault:8200
       - APPMESH_SSL_VAULT_TOKEN_FILE=/opt/appmesh/work/auth/replication/appmesh_slave1.token
       - APPMESH_SSL_EXTRA_SAN=appmesh-slave1
+      - APPMESH_REST_SSL_VerifyServer=true
       # Dial names follow the master's hyphenated alias: the certificate SAN
       # the TLS pulls verify against carries it, not the underscore name.
       - APPMESH_AUTH_ISSUER=http://appmesh-master:6065/auth
@@ -216,6 +219,7 @@ services:
       - APPMESH_SSL_VAULT_ADDR=http://appmesh_vault:8200
       - APPMESH_SSL_VAULT_TOKEN_FILE=/opt/appmesh/work/auth/replication/appmesh_llm.token
       - APPMESH_SSL_EXTRA_SAN=appmesh-llm
+      - APPMESH_REST_SSL_VerifyServer=true
       - APPMESH_AUTH_ISSUER=http://appmesh-master:6065/auth
       - APPMESH_AUTH_ACCESS_URL=http://appmesh-master:6065/auth
       - APPMESH_AUTH_REPLICATION_FROM=https://appmesh-master:6063
@@ -243,6 +247,7 @@ services:
       - APPMESH_SSL_VAULT_ADDR=http://appmesh_vault:8200
       - APPMESH_SSL_VAULT_TOKEN_FILE=/opt/appmesh/work/auth/replication/appmesh_slave2.token
       - APPMESH_SSL_EXTRA_SAN=appmesh-slave2
+      - APPMESH_REST_SSL_VerifyServer=true
       - APPMESH_AUTH_ISSUER=http://appmesh-master:6065/auth
       - APPMESH_AUTH_ACCESS_URL=http://appmesh-master:6065/auth
       - APPMESH_AUTH_REPLICATION_FROM=https://appmesh-master:6063

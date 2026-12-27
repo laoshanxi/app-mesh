@@ -806,6 +806,11 @@ func TestForwardSchemeEnforcement(t *testing.T) {
 }
 
 func TestForwardSSRFGuard(t *testing.T) {
+	configureDelegateTLS(t, func(ssl *appmesh.SSLConfig) {
+		ssl.VerifyServer = false
+		ssl.SSLClientCertificateFile = ""
+		ssl.SSLClientCertificateKeyFile = ""
+	})
 	blocked := []string{
 		"127.0.0.1:6060",
 		"[::1]:6060",
@@ -905,12 +910,17 @@ func TestParseIPv4Literal(t *testing.T) {
 }
 
 func TestTransportTimeoutsAndLongRunningRouting(t *testing.T) {
+	configureDelegateTLS(t, func(ssl *appmesh.SSLConfig) {
+		ssl.VerifyServer = false
+		ssl.SSLClientCertificateFile = ""
+		ssl.SSLClientCertificateKeyFile = ""
+	})
 	tr := newAgentTransport(&tls.Config{MinVersion: tls.VersionTLS12})
 	if tr.TLSHandshakeTimeout != 10*time.Second || tr.ExpectContinueTimeout != time.Second {
 		t.Fatalf("unexpected transport timeouts: tls=%v expect=%v", tr.TLSHandshakeTimeout, tr.ExpectContinueTimeout)
 	}
-	ctrlTr := getDelegateClient(false).Transport.(*http.Transport)
-	longTr := getDelegateClient(true).Transport.(*http.Transport)
+	ctrlTr := getDelegateClientForTest(t, false).Transport.(*http.Transport)
+	longTr := getDelegateClientForTest(t, true).Transport.(*http.Transport)
 	if ctrlTr.ResponseHeaderTimeout != 30*time.Second {
 		t.Fatalf("control-plane ResponseHeaderTimeout = %v, want 30s", ctrlTr.ResponseHeaderTimeout)
 	}
