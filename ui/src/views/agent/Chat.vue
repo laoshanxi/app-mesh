@@ -13,12 +13,11 @@
     <el-card v-else class="chat-card">
       <template #header>
         <div class="toolbar">
-          <el-select
-            v-model="selectedAgent" filterable placeholder="Select agent" :loading="agentsLoading"
-            class="agent-select" aria-label="Select agent" @change="onAgentChange"
-          >
-            <el-option v-for="a in agents" :key="a.name" :label="a.name" :value="a.name" />
-          </el-select>
+          <AutoSelect
+            v-model="selectedAgent" :options="agents" option-label="name" option-value="name"
+            filterable placeholder="Select agent" :loading="agentsLoading"
+            aria-label="Select agent" @change="onAgentChange"
+          />
           <span class="spacer" />
           <el-button size="small" :disabled="!selectedAgent" @click="newSession">New session</el-button>
         </div>
@@ -56,11 +55,12 @@
 import { reactive } from "vue";
 import { ElMessageBox } from "element-plus";
 import agentService from "@/services/agent";
+import AutoSelect from "@/components/AutoSelect/index.vue";
 import Interactive from "./Interactive.vue";
 
 export default {
   name: "AgentChat",
-  components: { Interactive },
+  components: { AutoSelect, Interactive },
   data() {
     return {
       mode: "batch",
@@ -213,10 +213,6 @@ export default {
   display: flex;
   align-items: center;
   gap: 10px;
-}
-
-.toolbar .agent-select {
-  width: 220px;
 }
 
 .spacer {

@@ -395,10 +395,7 @@
           />
         </el-form-item>
         <el-form-item label="Effect" :error="bindingFieldErrors.effect">
-          <el-select v-model="bindingForm.effect" style="width: 100%">
-            <el-option label="allow" value="allow" />
-            <el-option label="deny" value="deny" :disabled="!hasPolicySet" />
-          </el-select>
+          <AutoSelect v-model="bindingForm.effect" :options="effectOptions" />
           <div v-if="bindingForm.effect === 'deny'" class="hint warning-hint">
             Deny bindings require the policy-set permission and override every allow and owner rule.
           </div>
@@ -411,15 +408,10 @@
         </el-form-item>
         <template v-if="bindingMode === 'role'">
           <el-form-item label="Role" :error="bindingFieldErrors.role">
-            <el-select
-              v-model="bindingForm.role" filterable allow-create default-first-option
-              placeholder="Select or type a role" style="width: 100%"
-            >
-              <el-option
-                v-for="role in roles" :key="role.name"
-                :label="role.builtin ? role.name + ' (built-in)' : role.name" :value="role.name"
-              />
-            </el-select>
+            <AutoSelect
+              v-model="bindingForm.role" :options="roleSelectOptions" filterable allow-create default-first-option
+              placeholder="Select or type a role"
+            />
           </el-form-item>
         </template>
         <template v-else>
@@ -449,11 +441,7 @@
         <el-form-item label="Subjects" :error="bindingFieldErrors.subjects">
           <div class="subject-rows">
             <div v-for="(subject, index) in bindingForm.subjects" :key="index" class="subject-row">
-              <el-select v-model="subject.kind" class="subject-kind" aria-label="Subject kind">
-                <el-option label="principal" value="principal" />
-                <el-option label="group" value="group" />
-                <el-option label="service" value="service" />
-              </el-select>
+              <AutoSelect v-model="subject.kind" :options="subjectKindOptions" aria-label="Subject kind" />
               <el-input
                 v-model="subject.name" placeholder="Principal ID or group name"
                 aria-label="Subject name" style="flex: 1" autocomplete="off"
@@ -554,6 +542,7 @@ import { markRaw } from "vue";
 import { Plus, Delete, Edit, Refresh, Search, Download } from "@element-plus/icons-vue";
 import { ElMessage, ElMessageBox } from "element-plus";
 import ListEmpty from "@/components/ListEmpty/index.vue";
+import AutoSelect from "@/components/AutoSelect/index.vue";
 import {
   listBindings,
   putBinding,
@@ -587,7 +576,7 @@ import { useUserStore } from "@/store/user";
 
 export default {
   name: "TenancyAccess",
-  components: { ListEmpty },
+  components: { AutoSelect, ListEmpty },
   data() {
     return {
       Plus: markRaw(Plus),
@@ -598,6 +587,11 @@ export default {
       Download: markRaw(Download),
       activeTab: "bindings",
       appActions: APP_ACTIONS,
+      subjectKindOptions: [
+        { label: "principal", value: "principal" },
+        { label: "group", value: "group" },
+        { label: "service", value: "service" },
+      ],
 
       bindings: [],
       bindingsLoading: false,
@@ -671,6 +665,18 @@ export default {
     },
     canManageAllowBindings() {
       return allowBindingsPermitted(this.legacyPermissions, this.effectiveActions);
+    },
+    effectOptions() {
+      return [
+        { label: "allow", value: "allow" },
+        { label: "deny", value: "deny", disabled: !this.hasPolicySet },
+      ];
+    },
+    roleSelectOptions() {
+      return (this.roles || []).map((role) => ({
+        label: role.builtin ? role.name + " (built-in)" : role.name,
+        value: role.name,
+      }));
     },
     hasPolicySet() {
       return this.hasPermission("policy-set");
@@ -1245,11 +1251,6 @@ export default {
   margin-bottom: 6px;
 }
 
-.subject-kind {
-  width: 140px;
-  flex: 0 0 140px;
-}
-
 .member-list {
   display: flex;
   flex-direction: column;
@@ -1311,11 +1312,6 @@ export default {
 
   .subject-row {
     flex-wrap: wrap;
-  }
-
-  .subject-kind {
-    width: 100%;
-    flex-basis: 100%;
   }
 
   .effective-form .effective-input {

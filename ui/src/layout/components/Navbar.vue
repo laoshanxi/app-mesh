@@ -5,6 +5,15 @@
     <breadcrumb class="breadcrumb-container" />
 
     <div class="right-menu">
+      <el-tooltip content="Refresh current view" placement="bottom">
+        <el-button
+          class="navbar-refresh" :icon="Refresh" text circle :loading="loading"
+          aria-label="Refresh current view" @click="refresh()"
+        />
+      </el-tooltip>
+
+      <span class="nav-divider" aria-hidden="true" />
+
       <div class="scope-group" role="group" aria-label="Scope">
         <span class="select-wrap namespace-wrap" :class="{ 'is-invalid': !!namespaceError }">
           <el-tooltip :content="namespaceHint" placement="bottom">
@@ -37,7 +46,7 @@
           <template #content>
             <span class="forward-hint">
               <el-icon><component :is="forwardEnabled ? Connection : Monitor" /></el-icon>
-              {{ forwardHint }}
+              Switch node
             </span>
           </template>
           <span class="select-wrap forward-wrap" :class="{ 'is-forwarding': forwardEnabled }">
@@ -64,15 +73,6 @@
           </span>
         </el-tooltip>
       </div>
-
-      <span class="nav-divider" aria-hidden="true" />
-
-      <el-tooltip content="Refresh current view" placement="bottom">
-        <el-button
-          class="navbar-refresh" :icon="Refresh" text circle :loading="loading"
-          aria-label="Refresh current view" @click="refresh()"
-        />
-      </el-tooltip>
 
       <span class="nav-divider" aria-hidden="true" />
 
@@ -172,20 +172,15 @@ export default {
       );
     },
     namespaceHint() {
-      const ns = this.activeNamespace || "default";
       if (this.namespaceError) {
-        return `Active namespace [${ns}] (namespace list unavailable: ${this.namespaceError})`;
+        return `Namespace list unavailable: ${this.namespaceError}`;
       }
-      return `Active namespace [${ns}]`;
+      return "Switch namespace";
     },
     securityPath() {
       if (this.$hasPermission('principal-list')) return '/security/principals';
       if (this.$hasPermission('role-view')) return '/security/roles';
       return '/security/users';
-    },
-    forwardHint() {
-      if (this.forwardEnabled) return `Connected to node ${this.displayNode(this.forwarding)}`;
-      return 'Local node';
     }
   },
   created() {
@@ -511,9 +506,16 @@ export default {
     height: 100%;
   }
 
-  .namespace-select :deep(.el-select__prefix),
+  .namespace-select :deep(.el-select__prefix) {
+    color: var(--el-color-primary);
+  }
+
   .forward-select :deep(.el-select__prefix) {
-    color: #909399;
+    color: var(--el-color-success);
+  }
+
+  .forward-wrap.is-forwarding .forward-select :deep(.el-select__prefix) {
+    color: var(--el-color-primary);
   }
 
   .namespace-wrap.is-invalid .namespace-select :deep(.el-select__wrapper) {

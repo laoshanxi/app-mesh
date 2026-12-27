@@ -78,27 +78,19 @@
             <el-input v-model="principalForm.subject" placeholder="Subject claim ('sub') of the identity" />
           </el-form-item>
           <el-form-item v-if="formMode === 'new'" label="Kind" prop="kind">
-            <el-select v-model="principalForm.kind">
-              <el-option label="user" value="user" />
-              <el-option label="service" value="service" />
-            </el-select>
+            <AutoSelect v-model="principalForm.kind" :options="kindOptions" />
           </el-form-item>
           <el-form-item label="Status" prop="status">
-            <el-select v-model="principalForm.status">
-              <el-option label="active" value="active" />
-              <el-option label="disabled" value="disabled" />
-            </el-select>
+            <AutoSelect v-model="principalForm.status" :options="statusOptions" />
           </el-form-item>
           <el-form-item label="Execution user" prop="execution_user">
             <el-input v-model="principalForm.execution_user" placeholder="OS user the apps of this principal run as" />
           </el-form-item>
           <el-form-item label="Sandbox mode" prop="sandbox_mode">
-            <el-select v-model="principalForm.sandbox_mode" placeholder="Follow node default">
-              <el-option label="follow node default" value="" />
-              <el-option label="off" value="off" />
-              <el-option label="write" value="write" />
-              <el-option label="strict" value="strict" />
-            </el-select>
+            <AutoSelect
+              v-model="principalForm.sandbox_mode" :options="sandboxModeOptions"
+              placeholder="Follow node default"
+            />
           </el-form-item>
           <el-form-item label="Roles" prop="roles">
             <el-select v-model="principalForm.roles" multiple filterable placeholder="Roles bound to this principal">
@@ -125,11 +117,12 @@ import { ElMessageBox, ElMessage } from "element-plus";
 import { markRaw } from "vue";
 import { Plus, Delete } from "@element-plus/icons-vue";
 import ListEmpty from "@/components/ListEmpty/index.vue";
+import AutoSelect from "@/components/AutoSelect/index.vue";
 import { useUserStore } from "@/store/user";
 
 export default {
   name: "Principals",
-  components: { ListEmpty },
+  components: { AutoSelect, ListEmpty },
   data() {
     return {
       Plus: markRaw(Plus), Delete: markRaw(Delete),
@@ -144,6 +137,20 @@ export default {
       formVisible: false,
       formMode: "update", // new | update
       roleOptions: [],
+      kindOptions: [
+        { label: "user", value: "user" },
+        { label: "service", value: "service" },
+      ],
+      statusOptions: [
+        { label: "active", value: "active" },
+        { label: "disabled", value: "disabled" },
+      ],
+      sandboxModeOptions: [
+        { label: "follow node default", value: "" },
+        { label: "off", value: "off" },
+        { label: "write", value: "write" },
+        { label: "strict", value: "strict" },
+      ],
       principalForm: {
         issuer: "",
         subject: "",

@@ -86,16 +86,12 @@
           <el-input v-model="registerForm.stop_grace_period"></el-input><span class="hint">ISO 8601 durations or seconds</span>
         </el-form-item>
         <el-form-item label="Exit behavior" prop="behavior.exit">
-          <el-select v-model="registerForm.behavior.exit" placeholder="Please select">
-            <el-option v-for="item in Behaviors" :key="item.value" :label="item.label" :value="item.value"></el-option>
-          </el-select>
+          <AutoSelect v-model="registerForm.behavior.exit" :options="Behaviors" placeholder="Please select" />
         </el-form-item>
         <el-form-item label="Exit code actions">
           <div v-for="rule in registerForm.exitCodeActions" :key="rule.key" class="exit-code-row">
             <el-input v-model="rule.code" style="width:120px" placeholder="code"></el-input>
-            <el-select v-model="rule.action" style="width:140px">
-              <el-option v-for="item in Behaviors" :key="item.value" :label="item.label" :value="item.value"></el-option>
-            </el-select>
+            <AutoSelect v-model="rule.action" :options="Behaviors" />
             <el-button :icon="Delete" aria-label="Remove exit code action" @click.prevent="removeExitCodeAction(rule)"></el-button>
           </div>
           <el-button size="small" @click="addExitCodeAction()">Add exit code action</el-button>
@@ -247,9 +243,11 @@ import { formatToLocal, formatToLocalDayTime, dayTimeToSeconds, localTimeToSecon
 import { readDockerPullTimeout, shouldWarnShellOperators } from "@/utils/dockerApp";
 import { markRaw } from 'vue'
 import { Delete } from "@element-plus/icons-vue";
+import AutoSelect from "@/components/AutoSelect/index.vue";
 
 export default {
   name: "AppReg",
+  components: { AutoSelect },
   props: { propForm: { type: Object, default: () => ({}) } },
   emits: ['close', 'success'],
   data() {

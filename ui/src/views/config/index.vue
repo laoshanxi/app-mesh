@@ -25,13 +25,13 @@
                     <el-input v-model="form.Version" :readonly="true" :disabled="true" />
                   </el-form-item>
                   <el-form-item label="Log level" prop="BaseConfig.LogLevel">
-                    <el-select v-model="form.BaseConfig.LogLevel" placeholder="Please select">
+                    <AutoSelect v-model="form.BaseConfig.LogLevel" :options="options" placeholder="Please select">
                       <el-option v-for="item in options" :key="item.value" :label="item.label" :value="item.value">
                         <el-tooltip :content="item.description" placement="right">
                           <span>{{ item.label }}</span>
                         </el-tooltip>
                       </el-option>
-                    </el-select>
+                    </AutoSelect>
                   </el-form-item>
                   <el-form-item label="Schedule period seconds" prop="BaseConfig.ScheduleIntervalSeconds">
                     <el-input-number v-model="form.BaseConfig.ScheduleIntervalSeconds" />
@@ -96,18 +96,10 @@
                     />
                   </el-form-item>
                   <el-form-item label="Request replay protection" prop="REST.RequestReplayProtection">
-                    <el-select v-model="form.REST.RequestReplayProtection">
-                      <el-option label="off" value="off" />
-                      <el-option label="audit" value="audit" />
-                      <el-option label="enforce" value="enforce" />
-                    </el-select>
+                    <AutoSelect v-model="form.REST.RequestReplayProtection" :options="modeOptions" />
                   </el-form-item>
                   <el-form-item label="Request signature" prop="REST.RequestSignature">
-                    <el-select v-model="form.REST.RequestSignature">
-                      <el-option label="off" value="off" />
-                      <el-option label="audit" value="audit" />
-                      <el-option label="enforce" value="enforce" />
-                    </el-select>
+                    <AutoSelect v-model="form.REST.RequestSignature" :options="modeOptions" />
                   </el-form-item>
                   <el-form-item label="Request replay window (seconds)" prop="REST.RequestReplayWindowSeconds">
                     <el-input-number v-model="form.REST.RequestReplayWindowSeconds" :min="10" :max="3600" />
@@ -201,11 +193,7 @@
                     </el-tooltip>
                   </el-form-item>
                   <el-form-item label="Host security policy" prop="Docker.HostSecurityPolicy">
-                    <el-select v-model="form.Docker.HostSecurityPolicy">
-                      <el-option label="off" value="off" />
-                      <el-option label="audit" value="audit" />
-                      <el-option label="enforce" value="enforce" />
-                    </el-select>
+                    <AutoSelect v-model="form.Docker.HostSecurityPolicy" :options="modeOptions" />
                   </el-form-item>
                 </el-collapse-item>
 
@@ -227,11 +215,7 @@
                     </el-tooltip>
                   </el-form-item>
                   <el-form-item label="Default mode" prop="Sandbox.Mode">
-                    <el-select v-model="form.Sandbox.Mode">
-                      <el-option label="off" value="off" />
-                      <el-option label="write" value="write" />
-                      <el-option label="strict" value="strict" />
-                    </el-select>
+                    <AutoSelect v-model="form.Sandbox.Mode" :options="sandboxModeOptions" />
                     <el-tooltip
                       content="Node default for applications whose owner principal sets no sandbox mode: write limits writes to the application workspace and work/share, strict also limits reads (hot-reloadable)"
                       placement="right"
@@ -325,6 +309,7 @@ import { Setting, Connection, CollectionTag, Edit as EditIcon, CircleCheck, Dele
 import configService from "@/services/config";
 import labelsService from "@/services/labels";
 import ListEmpty from "@/components/ListEmpty/index.vue";
+import AutoSelect from "@/components/AutoSelect/index.vue";
 
 export default {
   components: {
@@ -334,6 +319,7 @@ export default {
     InfoFilled,
     Lock,
     ListEmpty,
+    AutoSelect,
   },
   data() {
     return {
@@ -427,6 +413,16 @@ export default {
           value: "ERROR",
           description: "Error level messages"
         },
+      ],
+      modeOptions: [
+        { label: "off", value: "off" },
+        { label: "audit", value: "audit" },
+        { label: "enforce", value: "enforce" },
+      ],
+      sandboxModeOptions: [
+        { label: "off", value: "off" },
+        { label: "write", value: "write" },
+        { label: "strict", value: "strict" },
       ],
       value: '',
       inputValue: '',
@@ -529,7 +525,8 @@ export default {
 
 /* keep edit controls compact; input-number keeps its natural width. */
 :deep(.config-form .el-input),
-:deep(.config-form .el-select) {
+:deep(.config-form .el-select),
+:deep(.config-form .auto-select) {
   max-width: 360px;
 }
 

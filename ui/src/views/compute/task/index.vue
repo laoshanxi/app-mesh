@@ -4,12 +4,10 @@
     <el-card class="console-card">
       <template #header>
         <div class="toolbar">
-          <el-select
-            v-model="selectedApp" filterable placeholder="Task-capable app" :loading="appsLoading"
-            class="app-select" aria-label="Task-capable app"
-          >
-            <el-option v-for="a in apps" :key="a.name" :label="a.name" :value="a.name" />
-          </el-select>
+          <AutoSelect
+            v-model="selectedApp" :options="apps" option-label="name" option-value="name"
+            filterable placeholder="Task-capable app" :loading="appsLoading" aria-label="Task-capable app"
+          />
           <el-tag v-if="taskStatus" :type="taskStatus === 'idle' ? 'success' : 'warning'">{{ taskStatus }}</el-tag>
           <span class="t-label" aria-hidden="true">Timeout</span>
           <el-input-number
@@ -47,9 +45,11 @@
 
 <script>
 import taskService from "@/services/task";
+import AutoSelect from "@/components/AutoSelect/index.vue";
 
 export default {
   name: "RunTask",
+  components: { AutoSelect },
   data() {
     return {
       apps: [],
@@ -120,10 +120,6 @@ export default {
   display: flex;
   align-items: center;
   gap: 10px;
-}
-
-.toolbar .app-select {
-  width: 200px;
 }
 
 .toolbar .t-num {
