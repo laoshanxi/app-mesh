@@ -3,12 +3,10 @@
     <!-- session sidebar -->
     <div class="sessions">
       <div class="sessions-head">
-        <el-select
-          v-model="template" filterable size="small" placeholder="Agent" :loading="agentsLoading"
-          class="tpl-select" aria-label="Agent"
-        >
-          <el-option v-for="a in agents" :key="a.name" :label="a.name" :value="a.name" />
-        </el-select>
+        <AutoSelect
+          v-model="template" :options="agents" option-label="name" option-value="name"
+          filterable size="small" placeholder="Agent" :loading="agentsLoading" aria-label="Agent"
+        />
         <el-button
           v-if="$hasPermission('app-reg')" size="small" type="primary" :loading="creating"
           :disabled="!template" title="New session" aria-label="New session" @click="newSession"
@@ -110,10 +108,11 @@ import { Close } from "@element-plus/icons-vue";
 import { ElMessage } from "element-plus";
 import agentService from "@/services/agent";
 import { useUserStore } from "@/store/user";
+import AutoSelect from "@/components/AutoSelect/index.vue";
 
 export default {
   name: "AgentInteractive",
-  components: { Close },
+  components: { AutoSelect, Close },
   props: {
     // agent picked in Shared agent mode — carried over so switching modes
     // doesn't reset the selection
@@ -284,11 +283,6 @@ export default {
   gap: 6px;
   padding: 8px;
   border-bottom: 1px solid #ebeef5;
-}
-
-.tpl-select {
-  flex: 1;
-  min-width: 0;
 }
 
 .session-list {

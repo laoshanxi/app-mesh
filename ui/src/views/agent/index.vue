@@ -80,12 +80,7 @@
     <el-dialog v-model="registerVisible" title="Register Agent App" width="600px" align-center>
       <el-form ref="regForm" :model="form" :rules="rules" label-width="140px">
         <el-form-item label="Provider" prop="provider">
-          <el-select v-model="form.provider" style="width: 100%" @change="onProviderChange">
-            <el-option label="Anthropic API (Claude)" value="anthropic" />
-            <el-option label="Amazon Bedrock (Claude on Bedrock)" value="bedrock" />
-            <el-option label="Google Vertex AI (Claude on Vertex)" value="vertex" />
-            <el-option label="Custom Gateway (OpenAI / Gemini / Nova / other Anthropic-compatible endpoints)" value="gateway" />
-          </el-select>
+          <AutoSelect v-model="form.provider" :options="providerOptions" @change="onProviderChange" />
         </el-form-item>
         <el-form-item label="App Name" prop="name">
           <el-input v-model="form.name" placeholder="llm-agent" />
@@ -117,11 +112,10 @@
         <!-- Custom gateway (Anthropic-compatible endpoint) -->
         <template v-else-if="form.provider === 'gateway'">
           <el-form-item label="Preset">
-            <el-select v-model="form.gatewayPreset" style="width: 100%" @change="applyPreset(true)">
-              <el-option
-                v-for="p in gatewayPresets" :key="p.key" :label="p.label" :value="p.key"
-              />
-            </el-select>
+            <AutoSelect
+              v-model="form.gatewayPreset" :options="gatewayPresets"
+              option-label="label" option-value="key" @change="applyPreset(true)"
+            />
           </el-form-item>
           <el-alert
             type="info" :closable="false" show-icon style="margin-bottom: 12px"
@@ -233,15 +227,22 @@ import { Plus, Delete, Open, TurnOff, SuccessFilled, WarningFilled } from "@elem
 import agentService from "@/services/agent";
 import { formatEmpty, formatMemory } from "@/utils";
 import ListEmpty from "@/components/ListEmpty/index.vue";
+import AutoSelect from "@/components/AutoSelect/index.vue";
 import { useSettingsStore } from "@/store/settings";
 
 export default {
   name: "AgentManage",
-  components: { SuccessFilled, WarningFilled, TurnOff, ListEmpty },
+  components: { AutoSelect, SuccessFilled, WarningFilled, TurnOff, ListEmpty },
   data() {
     return {
       Plus: markRaw(Plus), Delete: markRaw(Delete), Open: markRaw(Open),
       TurnOff: markRaw(TurnOff),
+      providerOptions: [
+        { label: "Anthropic API (Claude)", value: "anthropic" },
+        { label: "Amazon Bedrock (Claude on Bedrock)", value: "bedrock" },
+        { label: "Google Vertex AI (Claude on Vertex)", value: "vertex" },
+        { label: "Custom Gateway (OpenAI / Gemini / Nova / other Anthropic-compatible endpoints)", value: "gateway" },
+      ],
       list: [],
       listLoading: false,
       listError: false,

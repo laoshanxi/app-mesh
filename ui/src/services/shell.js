@@ -206,30 +206,7 @@ function nextRunAppName() {
   return "uishell-" + Date.now().toString(36) + "-" + Math.random().toString(36).slice(2, 8);
 }
 
-const CONNECT_FAIL_MARK = "# Connected remote host failed.";
-
 export default {
-  connectHost: function (vueComp) {
-    vueComp.connected = 1;
-    vueComp.shellApp.name = nextRunAppName();
-    vueComp.shellApp.command = 'who';
-    getClient().runApp(vueComp.shellApp, null, vueComp.timeout).then(() => {
-      // The failure line describes a transient state; drop it once connected.
-      vueComp.shellContents = vueComp.shellContents.filter(
-        (entry) => entry.content !== CONNECT_FAIL_MARK
-      );
-      vueComp.connected = 2;
-      runFinished(vueComp);
-    })
-      .catch(() => {
-        vueComp.connected = 0;
-        vueComp.shellContents.push(
-          {
-            content: CONNECT_FAIL_MARK
-          }
-        );
-      });
-  },
   run: function (vueComp) {
     // Kept as typed: the ls parser and the cd probe read this, not the ";pwd"
     // probe appended below. Re-reading the live input box instead would break

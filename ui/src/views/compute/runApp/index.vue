@@ -8,13 +8,11 @@
             <el-radio-button value="app">Registered app</el-radio-button>
             <el-radio-button value="docker">Docker image</el-radio-button>
           </el-radio-group>
-          <el-select
+          <AutoSelect
             v-if="runMode === 'app'"
-            v-model="selectedApp" filterable placeholder="Select app" :loading="appsLoading"
-            class="app-select" aria-label="Select app"
-          >
-            <el-option v-for="a in apps" :key="a.name" :label="a.name" :value="a.name" />
-          </el-select>
+            v-model="selectedApp" :options="apps" option-label="name" option-value="name"
+            filterable placeholder="Select app" :loading="appsLoading" aria-label="Select app"
+          />
           <el-input
             v-else
             v-model="dockerForm.image" class="docker-input" placeholder="Docker image, e.g. alpine:latest"
@@ -69,9 +67,11 @@
 
 <script>
 import runApp from "@/services/runApp";
+import AutoSelect from "@/components/AutoSelect/index.vue";
 
 export default {
   name: "RunApp",
+  components: { AutoSelect },
   data() {
     return {
       apps: [],
@@ -145,10 +145,6 @@ export default {
   align-items: center;
   flex-wrap: wrap;
   gap: 10px;
-}
-
-.toolbar .app-select {
-  width: 200px;
 }
 
 .toolbar .docker-input {

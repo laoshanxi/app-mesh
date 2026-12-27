@@ -8,9 +8,10 @@
           <el-tooltip content="Maximum runtime; the daemon stops the command at this limit" placement="top">
             <span class="t-label">Timeout</span>
           </el-tooltip>
-          <el-select v-model="timeoutChoice" class="t-preset" aria-label="Timeout preset" @change="onTimeoutChange">
-            <el-option v-for="item in timeoutPresets" :key="item.value" :label="item.label" :value="item.value" />
-          </el-select>
+          <AutoSelect
+            v-model="timeoutChoice" :options="timeoutPresets"
+            aria-label="Timeout preset" @change="onTimeoutChange"
+          />
           <el-input
             v-if="timeoutChoice === 'custom'" v-model="timeoutCustom" class="t-custom"
             placeholder="e.g. 90s, 10m, 2h" aria-label="Custom timeout"
@@ -24,10 +25,8 @@
       </template>
       <div ref="shell_div" v-loading="loading" element-loading-text="Downloading" class="shell-div" @click="moveFocus">
         <div class="shell-command">
-          <el-button v-if="connected === 0" @click.stop="connectHost()">Re-connect</el-button>
-
           <el-input
-            v-if="connected === 2" ref="input" v-model="input" :disabled="inputDisabled" class="shell-input"
+            ref="input" v-model="input" :disabled="inputDisabled" class="shell-input"
             aria-label="Shell command" placeholder="Please enter a command" @keydown="onInputKeydown"
             @keyup.up="upCommand" @keyup.down="downCommand"
           >
@@ -58,6 +57,7 @@
 <script>
 import shellService from "@/services/shell";
 import fileService from "@/services/file";
+import AutoSelect from "@/components/AutoSelect/index.vue";
 import { Delete } from "@element-plus/icons-vue";
 import { ElMessage, ElMessageBox } from "element-plus";
 import {
@@ -68,7 +68,7 @@ import {
 
 export default {
   name: "Shell",
-  components: { Delete },
+  components: { AutoSelect, Delete },
   data() {
     return {
       loading: false,
@@ -98,7 +98,6 @@ export default {
         shell: true,
         session_login: true,
       },
-      connected: 0, //0,not-connected；1，connecting；2，connected
     };
   },
   computed: {
@@ -130,7 +129,7 @@ export default {
     // Focus leaves the input while a command runs, so the shortcut has to be
     // listened for at the document level to stay reachable.
     document.addEventListener("keydown", this.onKeyDown);
-    this.connectHost();
+    this.$nextTick(() => this.moveFocus());
   },
   methods: {
     clearScreen() {
@@ -188,9 +187,6 @@ export default {
       // Walked past the newest entry: return to an empty prompt, as bash does.
       this.index = -1;
       this.input = "";
-    },
-    connectHost() {
-      shellService.connectHost(this);
     },
     onInputKeydown(e) {
       if (e.key !== "Enter") return;
@@ -316,10 +312,6 @@ export default {
   display: flex;
   align-items: center;
   gap: 10px;
-}
-
-.toolbar .t-preset {
-  width: 110px;
 }
 
 .toolbar .t-custom {
