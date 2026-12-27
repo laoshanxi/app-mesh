@@ -767,6 +767,10 @@ setup_env_file() {
     local trimmed=""
     local name=""
     local value=""
+    local explicit_exec_user=0
+    local explicit_exec_group=0
+    [ "${APPMESH_DAEMON_EXEC_USER+x}" = x ] && explicit_exec_user=1
+    [ "${APPMESH_DAEMON_EXEC_USER_GROUP+x}" = x ] && explicit_exec_group=1
     env_tmp=$(mktemp "${ENV_FILE}.XXXXXX") || die "Failed to create temporary environment file"
     chmod 600 "$env_tmp"
 
@@ -838,11 +842,82 @@ setup_env_file() {
 
     # Restore the persisted service identity before regenerating definitions.
     for name in APPMESH_DAEMON_EXEC_USER APPMESH_DAEMON_EXEC_USER_GROUP; do
+        if [ "$name" = "APPMESH_DAEMON_EXEC_USER_GROUP" ] && [ "$explicit_exec_user" -eq 1 ] && [ "$explicit_exec_group" -eq 0 ]; then
+            # A new explicit user without a group must not inherit the old user's group.
+            unset APPMESH_DAEMON_EXEC_USER_GROUP
+            remove_env_entry "$ENV_FILE" "$name"
+            continue
+        fi
         if value=$(read_env_entry "$name"); then
             printf -v "$name" '%s' "$value"
             export "$name"
         fi
     done
+}
+
+# Print the OS user that started the privileged installation; root never matches.
+detect_install_user() {
+    local candidate=""
+    local uid=""
+
+    for candidate in "${SUDO_USER:-}" "${DOAS_USER:-}"; do
+        if [ -n "$candidate" ] && uid=$(id -u "$candidate" 2>/dev/null) && [ "$uid" != "0" ]; then
+            printf '%s' "$candidate"
+            return 0
+        fi
+    done
+    for uid in "${SUDO_UID:-}" "${PKEXEC_UID:-}"; do
+        if [ -n "$uid" ] && candidate=$(id -nu "$uid" 2>/dev/null) && [ -n "$candidate" ]; then
+            uid=$(id -u "$candidate" 2>/dev/null || true)
+            if [ -n "$uid" ] && [ "$uid" != "0" ]; then
+                printf '%s' "$candidate"
+                return 0
+            fi
+        fi
+    done
+    case "$(uname)" in
+    Darwin)
+        candidate=$(stat -f '%Su' /dev/console 2>/dev/null || true)
+        ;;
+    Linux)
+        # Container builds inherit the builder's loginuid; never use it there.
+        if [ ! -e /.dockerenv ] && [ ! -e /run/.containerenv ] && [ -r /proc/self/loginuid ]; then
+            uid=$(cat /proc/self/loginuid 2>/dev/null || true)
+            case "$uid" in
+            "" | 0 | 4294967295) candidate="" ;;
+            *) candidate=$(id -nu "$uid" 2>/dev/null || true) ;;
+            esac
+        fi
+        ;;
+    esac
+    case "$candidate" in
+    "" | root | loginwindow | _mbsetupuser) return 1 ;;
+    esac
+    uid=$(id -u "$candidate" 2>/dev/null || true)
+    [ -n "$uid" ] && [ "$uid" != "0" ] || return 1
+    printf '%s' "$candidate"
+}
+
+# Native system installs select the installing user on a fresh install when none was set.
+resolve_default_service_user() {
+    [ "$USER_MODE" -eq 0 ] || return 0
+    [ "${1:-0}" -eq 1 ] || return 0
+    [ -z "${APPMESH_DAEMON_EXEC_USER:-}" ] || return 0
+
+    local user=""
+    user=$(detect_install_user) || return 0
+    local group=""
+    group=$(id -gn "$user" 2>/dev/null || true)
+
+    APPMESH_DAEMON_EXEC_USER="$user"
+    APPMESH_DAEMON_EXEC_USER_GROUP="${APPMESH_DAEMON_EXEC_USER_GROUP:-$group}"
+    export APPMESH_DAEMON_EXEC_USER APPMESH_DAEMON_EXEC_USER_GROUP
+    write_env_entry "$ENV_FILE" APPMESH_DAEMON_EXEC_USER "$APPMESH_DAEMON_EXEC_USER"
+    if [ -n "$APPMESH_DAEMON_EXEC_USER_GROUP" ]; then
+        write_env_entry "$ENV_FILE" APPMESH_DAEMON_EXEC_USER_GROUP "$APPMESH_DAEMON_EXEC_USER_GROUP"
+    fi
+    chmod 600 "$ENV_FILE"
+    info "Service user set to the installing user: ${APPMESH_DAEMON_EXEC_USER}"
 }
 
 provision_secret_master_key() {
@@ -1321,7 +1396,12 @@ main() {
     refresh_bundled_system_apps
 
     # Setup
+    local fresh_install=0
+    if [ ! -f "$ENV_FILE" ] || [ "${APPMESH_FRESH_INSTALL:-}" = "Y" ]; then
+        fresh_install=1
+    fi
     setup_env_file
+    resolve_default_service_user "$fresh_install"
     provision_secret_master_key
     # The file source must sign certificates before the authentication
     # bootstrap renders a non-loopback Dex TLS configuration. The Vault source
@@ -1341,4 +1421,6 @@ main() {
 }
 
 # Execute main function
-main "$@"
+if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
+    main "$@"
+fi

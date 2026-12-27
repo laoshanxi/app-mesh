@@ -36,20 +36,23 @@ change.
 
 ## Non-Root Mode (Recommended)
 
-The daemon runs as a regular OS user, such as `appmesh`. Native managed applications run
-as that same user; per-Principal switching is unavailable when the daemon is not root.
+A fresh native Linux or macOS installation does not create an OS account. The service uses
+the OS user that starts the installation. On Linux, setup reads the `sudo` caller
+(`SUDO_USER` or `SUDO_UID`), the `doas` caller (`DOAS_USER`), the `pkexec` caller
+(`PKEXEC_UID`), or the login session user (`/proc/self/loginuid`, not in containers). On
+macOS, when the package installer does not pass the caller, setup reads the console user.
+When no such user exists, for example a direct root login or a container image build, the
+daemon runs as root. An upgrade keeps the existing service user.
+
+Native managed applications run as the daemon user. Per-Principal switching is unavailable
+when the daemon is not root.
+
+To use a dedicated account, create it and select it at installation:
 
 ```bash
 groupadd -r appmesh && useradd -m -r -g appmesh appmesh
 sudo APPMESH_DAEMON_EXEC_USER=appmesh APPMESH_DAEMON_EXEC_USER_GROUP=appmesh dpkg -i appmesh.deb
 # or: sudo APPMESH_DAEMON_EXEC_USER=appmesh APPMESH_DAEMON_EXEC_USER_GROUP=appmesh rpm -ivh appmesh.rpm
-```
-
-To use the OS user that runs the installation, pass that user to the package command:
-
-```bash
-sudo APPMESH_DAEMON_EXEC_USER="$(id -un)" \
-     APPMESH_DAEMON_EXEC_USER_GROUP="$(id -gn)" dpkg -i appmesh.deb
 ```
 
 The macOS package installer does not pass the shell environment to its scripts. After
@@ -120,18 +123,49 @@ Packaged System Apps are trusted installation artifacts owned by `system:appmesh
 callers cannot create them. Any explicit execution-user setting in such an artifact is part
 of the operator-controlled package policy, not user input.
 
-Execution-user switching is disabled when `DisableExecUser=true` or the daemon is not
-running as root. In that state the daemon ignores `execution_user` and `DefaultExecUser`,
-and native applications run as the daemon user. Windows does not perform Unix user switching.
+## When Can an Application Select an Execution User?
+
+A managed application can run as a selected OS user only when all these conditions are true:
+
+- The host is Linux or macOS. Windows does not switch users.
+- The daemon runs as root (UID 0). A non-root daemon ignores `execution_user` and
+  `BaseConfig.DefaultExecUser`.
+- `BaseConfig.DisableExecUser` is `false`.
+- The user comes from operator-controlled policy, not from a REST application body:
+  - For a normal application, the daemon operator sets the owner Principal's
+    `execution_user` in `authorization.yaml`, or an administrator with `principal-set`
+    updates the Principal policy. The daemon removes any `execution_user` from a REST
+    request body and copies the owner Principal value into the application.
+  - For a packaged System App (`system: true`, owner `system:appmesh`), the packaged
+    definition file can set `execution_user`. System Apps do not use
+    `BaseConfig.DefaultExecUser`.
+  - A definition file that the operator places in `<WorkDir>/apps` is trusted local
+    state. It can also set `execution_user`; this is not REST input.
+- The selected OS account exists. A non-root account name that resolves to UID 0 is
+  rejected; the literal `root` keeps the daemon identity instead of switching users. The
+  start fails for an unknown user.
+
+`BaseConfig.DefaultExecUser` is a node fallback for non-System applications whose owner
+Principal sets no `execution_user`. It does not let an application select a user.
+
+When user switching is unavailable (Windows, a non-root daemon, or `DisableExecUser=true`),
+`execution_user` and `DefaultExecUser` are ignored and the native application runs as the
+daemon user. An on-demand run uses the calling Principal's `execution_user`, not the stored
+value of the template application. For a Docker application, the resolved `execution_user`
+maps to the container `User` field unless `metadata.User` overrides it; see
+[Docker](../engine/Docker.md).
 
 ## Installation and Container Behavior
 
-- Non-root systemd and launchd installs write the selected service user/group into the
-  native service definition and persist install environment in `appmesh.default` at the
-  install root, or in the work directory when user mode (`setup.sh --user`) cannot write there.
+- A fresh system install writes the service user/group into the native service definition
+  and persists the install environment in `appmesh.default` at the install root, or in the
+  work directory when user mode (`setup.sh --user`) cannot write there. The service user
+  is the explicit `APPMESH_DAEMON_EXEC_USER` selection or the installing OS user. An
+  upgrade keeps the persisted service user.
 - User mode (`setup.sh --user`) uses `${XDG_DATA_HOME:-$HOME/.local/share}/appmesh/work`
   when the program directory is not writable and `APPMESH_WORK_DIR` is not set.
-- A root systemd install leaves `User=` and `Group=` empty.
+- A system install with no selected or persisted service user leaves `User=` and `Group=`
+  empty and runs the daemon as root.
 - The Docker entrypoint verifies writable runtime paths, then replaces itself with the
   daemon. Bind-mounted runtime directories must be writable by the selected container UID.
 - Docker configuration comes from process environment; it does not load
@@ -151,7 +185,8 @@ The [application sandbox](../engine/Sandbox.md) confines a native process to its
 
 ## Security Constraints
 
-- A resolved execution user whose UID is 0 is rejected for child-user switching.
+- A non-root account name that resolves to UID 0 is rejected for child-user switching.
+  The literal `root` keeps the daemon identity.
 - The image-default UID/GID 482 inherits ownership of native managed processes when
   switching is disabled.
 - Ownership remains `owner_principal_id`; an OS account name is never a resource owner or
@@ -161,8 +196,8 @@ The [application sandbox](../engine/Sandbox.md) confines a native process to its
 
 | Key | Location | Default | Purpose |
 |-----|----------|---------|---------|
-| `APPMESH_DAEMON_EXEC_USER` | install environment | empty | OS user for the daemon service |
-| `APPMESH_DAEMON_EXEC_USER_GROUP` | install environment | empty | OS group for the daemon service |
+| `APPMESH_DAEMON_EXEC_USER` | install environment | installing OS user | OS user for the daemon service |
+| `APPMESH_DAEMON_EXEC_USER_GROUP` | install environment | primary group of that user | OS group for the daemon service |
 | `BaseConfig.DefaultExecUser` | `config.yaml` | `""` | fallback native child user |
 | `BaseConfig.DisableExecUser` | `config.yaml` | `false` | disable native child-user switching |
 | `execution_user` | Principal in `authorization.yaml` | `""` | native child user materialized for that Principal's applications |

@@ -2,8 +2,8 @@ BaseConfig:
   # The default operating system user for app execution. This user will be used when no specific execution user is provided.
   DefaultExecUser: ""
 
-  # When true, all applications will run under the AppMesh systemd user instead of individual users.
-  # Applications will follow the appmesh systemd user set during installation (APPMESH_DAEMON_EXEC_USER/APPMESH_DAEMON_EXEC_USER_GROUP).
+  # When true, all applications will run under the service user instead of individual users.
+  # Applications will follow the service user set during installation (APPMESH_DAEMON_EXEC_USER/APPMESH_DAEMON_EXEC_USER_GROUP).
   DisableExecUser: false
 
   # Interval (in seconds) of the scheduler loop that reconciles application state

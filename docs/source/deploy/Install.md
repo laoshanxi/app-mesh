@@ -1,6 +1,6 @@
 # App Mesh deployment
 
-App Mesh supports native packages and containers. The default package includes an authentication service. You do not need an external identity system for the first start.
+App Mesh supports native packages and containers. The default package includes an authentication service. You do not need an external identity system for the first start. Native packages run the daemon as the OS user that starts the installation (root when none can be identified) and create no OS account.
 
 Use [CLI](../interfaces/CLI.md) for all sign-in methods and forwarding commands. Use [Security](../security/Security.md) for the security model.
 
@@ -131,10 +131,14 @@ service:
   `${XDG_DATA_HOME:-$HOME/.local/share}/appmesh/work` and persists it in
   `appmesh.default`.
 - Setup rejects an `APPMESH_WORK_DIR` of `/` or a system root directory.
-- To run a system installation as the installing user, pass
-  `APPMESH_DAEMON_EXEC_USER="$(id -un)"` and `APPMESH_DAEMON_EXEC_USER_GROUP="$(id -gn)"`
-  to the package command, or rerun `setup.sh` with these values after a macOS
-  package installation. See [OS execution user](../security/OSUser.md).
+- A fresh system installation runs the daemon as the OS user that starts the installation:
+  the `sudo` caller on Linux and the console user on a macOS GUI installation. When setup
+  cannot find such a user, for example a direct root login or a container image build,
+  the daemon runs as root. Setup does not create an OS account, and an upgrade keeps the
+  existing service user. To select a different account, create the account and pass
+  `APPMESH_DAEMON_EXEC_USER=<user>` and `APPMESH_DAEMON_EXEC_USER_GROUP=<group>` to the
+  package command, or rerun `setup.sh` with these values after a macOS package
+  installation. See [OS execution user](../security/OSUser.md).
 
 ## Verify the installation
 
