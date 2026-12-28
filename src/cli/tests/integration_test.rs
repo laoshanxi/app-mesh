@@ -143,35 +143,20 @@ fn test_alias_content_matches_primary() {
 #[test]
 fn test_help_logon_all_flags() {
     let s = stdout_of(&["logon", "--help"]);
-    for flag in ["--device", "--browser", "--auth-access-url", "--login-timeout", "--password", "--password-stdin"] {
-        // Match the option name itself: a plain `contains` lets "--password"
-        // pass on the "--password-stdin" line.
+    for flag in ["--device", "--browser", "--auth-access-url", "--login-timeout"] {
         assert!(s.lines().any(|line| line.trim().split_whitespace().next() == Some(flag)), "logon missing {}", flag);
     }
-}
-
-#[test]
-fn test_logon_password_stdin_conflicts_with_other_flows() {
-    // --password-stdin shares the built-in password flow with --username, so it
-    // must be rejected next to --device/--browser rather than silently ignored.
-    for conflict in [["--password-stdin", "--device"], ["--password-stdin", "--browser"]] {
-        let out =
-            appm().args(["-H", "localhost:6063", "logon", "-u", "nobody@example.com"]).args(conflict).output().unwrap();
-        assert!(!out.status.success(), "logon accepted {:?}", conflict);
+    for removed in ["--username", "--password", "--password-stdin"] {
+        assert!(!s.contains(removed), "logon still exposes {}", removed);
     }
 }
 
 #[test]
-fn test_logon_password_conflicts_with_other_flows() {
-    // --password is the explicit built-in password selector; it must not
-    // combine with the other flows or with --password-stdin.
-    for conflict in [["--password", "--device"], ["--password", "--browser"], ["--password", "--password-stdin"]] {
-        let out = appm().args(["-H", "localhost:6063", "logon"]).args(conflict).output().unwrap();
-        // Assert the usage error, not just a failed command: an unreachable
-        // Engine also exits non-zero, which would pass without the conflict.
-        assert_eq!(out.status.code(), Some(2), "logon accepted {:?}", conflict);
-        let stderr = String::from_utf8_lossy(&out.stderr);
-        assert!(stderr.contains("cannot be used with"), "logon reported no conflict for {:?}: {}", conflict, stderr);
+fn test_logon_rejects_removed_password_flags() {
+    // The password grant is not offered; the old flags must fail as unknown.
+    for flag in ["--username", "--password", "--password-stdin"] {
+        let out = appm().args(["-H", "localhost:6063", "logon"]).args([flag, "value"]).output().unwrap();
+        assert_eq!(out.status.code(), Some(2), "logon accepted removed {:?}", flag);
     }
 }
 

@@ -40,6 +40,8 @@ DEX_INITIAL_CREDENTIAL_MARKER="${AUTH_SECRET_DIR}/dex-initial-admin-initialized"
 DEX_GUEST_CREDENTIALS="${AUTH_SECRET_DIR}/initial-viewer-credentials"
 DEX_GUEST_CREDENTIAL_MARKER="${AUTH_SECRET_DIR}/dex-initial-guest-initialized"
 DEX_AUTOMATION_CLIENT_FILE="${AUTH_SECRET_DIR}/automation-client"
+DEX_CONTAINER_AGENT_CLIENT_FILE="${AUTH_SECRET_DIR}/container-agent-client"
+DEX_DIGITAL_HUMAN_CLIENT_FILE="${AUTH_SECRET_DIR}/digital-human-client"
 AUTHORIZATION_TEMPLATE="${APPMESH_ROOT}/config/authorization.yaml"
 AUTHORIZATION_RUNTIME="${APPMESH_WORK_DIR}/config/authorization.yaml"
 PASSHASH_HELPER="${APPMESH_ROOT}/bin/passhash"
@@ -65,6 +67,14 @@ readonly DEX_INITIAL_ADMIN_USERNAME="admin"
 readonly DEX_AUTOMATION_CLIENT_ID="appmesh-automation"
 readonly DEX_AUTOMATION_SUBJECT="ChJhcHBtZXNoLWF1dG9tYXRpb24"
 readonly DEX_AUTOMATION_ROLE="appmesh-maintenance"
+# Confidential client_credentials client for the container/Kubernetes agent.
+readonly DEX_CONTAINER_AGENT_CLIENT_ID="appmesh-container-agent"
+readonly DEX_CONTAINER_AGENT_SUBJECT="ChdhcHBtZXNoLWNvbnRhaW5lci1hZ2VudA"
+readonly DEX_CONTAINER_AGENT_ROLE="appmesh-agent"
+# Confidential client_credentials client for the digital-human integration.
+readonly DEX_DIGITAL_HUMAN_CLIENT_ID="appmesh-digital-human"
+readonly DEX_DIGITAL_HUMAN_SUBJECT="ChVhcHBtZXNoLWRpZ2l0YWwtaHVtYW4"
+readonly DEX_DIGITAL_HUMAN_ROLE="digital-human"
 # Stable OIDC subject for this packaged bootstrap identity. It is deliberately
 # not an Engine role binding; first-admin enrollment binds the verified tuple.
 readonly DEX_INITIAL_ADMIN_USER_ID="2d1c8c38-3898-4c89-a78b-3caa42f203c1"
@@ -248,57 +258,74 @@ credential_value() {
     awk -F= -v wanted="${key}" '$1 == wanted {sub(/^[^=]*=/, ""); print; found=1; exit} END {if (!found) exit 1}' "${file}"
 }
 
-automation_client_value() {
-    local key=$1
-    awk -F= -v wanted="${key}" '$1 == wanted {sub(/^[^=]*=/, ""); print; found=1; exit} END {if (!found) exit 1}' "${DEX_AUTOMATION_CLIENT_FILE}"
+service_client_value() {
+    local file=$1 key=$2
+    awk -F= -v wanted="${key}" '$1 == wanted {sub(/^[^=]*=/, ""); print; found=1; exit} END {if (!found) exit 1}' "${file}"
 }
 
-valid_automation_secret() {
+valid_service_client_secret() {
     [[ "$1" =~ ^[0-9a-f]{64}$ ]]
 }
 
-validate_automation_client() {
-    private_file_metadata "${DEX_AUTOMATION_CLIENT_FILE}" >/dev/null
-    [[ "$(automation_client_value client_id)" == "${DEX_AUTOMATION_CLIENT_ID}" ]] || {
-        echo "automation client credential file has an unexpected client_id" >&2
+validate_service_client() {
+    local file=$1 expected_id=$2 label=$3
+    private_file_metadata "${file}" >/dev/null
+    [[ "$(service_client_value "${file}" client_id)" == "${expected_id}" ]] || {
+        echo "${label} client credential file has an unexpected client_id" >&2
         return 1
     }
-    valid_automation_secret "$(automation_client_value secret)" || {
-        echo "automation client secret is invalid" >&2
+    valid_service_client_secret "$(service_client_value "${file}" secret)" || {
+        echo "${label} client secret is invalid" >&2
         return 1
     }
 }
 
-# Create the machine client credential once and reuse it on every later start;
-# an existing secret is never rotated, so automation deployments keep working
-# across restarts and upgrades.
-ensure_automation_client() {
-    if [[ -e "${DEX_AUTOMATION_CLIENT_FILE}" || -L "${DEX_AUTOMATION_CLIENT_FILE}" ]]; then
-        validate_automation_client
+# Create a machine client credential once and reuse it on every later start;
+# an existing secret is never rotated, so machine clients keep working across
+# restarts and upgrades.
+ensure_service_client() {
+    local file=$1 client_id=$2 label=$3
+    if [[ -e "${file}" || -L "${file}" ]]; then
+        validate_service_client "${file}" "${client_id}" "${label}"
         return
     fi
     local secret owner temporary
     secret=$(openssl rand -hex 32) || {
-        echo "failed to generate automation client secret" >&2
+        echo "failed to generate ${label} client secret" >&2
         return 1
     }
     owner=$(stat_fmt '%u:%g' "${AUTH_SECRET_DIR}") || return 1
-    temporary=$(mktemp "${AUTH_SECRET_DIR}/.automation-client.XXXXXX") || return 1
+    temporary=$(mktemp "${AUTH_SECRET_DIR}/.${label}-client.XXXXXX") || return 1
     chmod 600 "${temporary}"
     match_owner "${owner}" "${temporary}"
     {
-        printf 'client_id=%s\n' "${DEX_AUTOMATION_CLIENT_ID}"
+        printf 'client_id=%s\n' "${client_id}"
         printf 'secret=%s\n' "${secret}"
     } >"${temporary}"
-    [[ ! -L "${DEX_AUTOMATION_CLIENT_FILE}" ]] || {
+    [[ ! -L "${file}" ]] || {
         rm -f "${temporary}"
-        echo "refusing symbolic-link automation client credential file" >&2
+        echo "refusing symbolic-link ${label} client credential file" >&2
         return 1
     }
-    mv -f "${temporary}" "${DEX_AUTOMATION_CLIENT_FILE}"
-    chmod 600 "${DEX_AUTOMATION_CLIENT_FILE}"
-    validate_automation_client
+    mv -f "${temporary}" "${file}"
+    chmod 600 "${file}"
+    validate_service_client "${file}" "${client_id}" "${label}"
     secret=""
+}
+
+ensure_service_clients() {
+    ensure_service_client "${DEX_AUTOMATION_CLIENT_FILE}" "${DEX_AUTOMATION_CLIENT_ID}" automation || return 1
+    ensure_service_client "${DEX_CONTAINER_AGENT_CLIENT_FILE}" "${DEX_CONTAINER_AGENT_CLIENT_ID}" container-agent || return 1
+    ensure_service_client "${DEX_DIGITAL_HUMAN_CLIENT_FILE}" "${DEX_DIGITAL_HUMAN_CLIENT_ID}" digital-human || return 1
+}
+
+service_client_file_for_id() {
+    case "$1" in
+        "${DEX_AUTOMATION_CLIENT_ID}") printf '%s' "${DEX_AUTOMATION_CLIENT_FILE}" ;;
+        "${DEX_CONTAINER_AGENT_CLIENT_ID}") printf '%s' "${DEX_CONTAINER_AGENT_CLIENT_FILE}" ;;
+        "${DEX_DIGITAL_HUMAN_CLIENT_ID}") printf '%s' "${DEX_DIGITAL_HUMAN_CLIENT_FILE}" ;;
+        *) return 1 ;;
+    esac
 }
 
 stable_principal_id() {
@@ -324,8 +351,10 @@ seed_builtin_principals() {
     }
 
     local issuer issuer_yaml automation_id guest_id guest_name guest_name_yaml guest_email guest_email_yaml
+    local container_id digital_id
     local source temporary retired_id="" retired_list="" stripped=""
-    local add_automation=1 add_guest=0 add_role=1
+    local add_automation=1 add_container=1 add_digital=1 add_guest=0
+    local add_role=1 add_agent_role=1 add_digital_role=1
     local guest_enabled_flag=0
     guest_enabled || guest_enabled_flag=$?
     case ${guest_enabled_flag} in
@@ -347,6 +376,14 @@ seed_builtin_principals() {
         echo "failed to derive the guest Principal ID" >&2
         return 1
     }
+    container_id=$(stable_principal_id "${issuer}" "${DEX_CONTAINER_AGENT_SUBJECT}") || {
+        echo "failed to derive the container agent Principal ID" >&2
+        return 1
+    }
+    digital_id=$(stable_principal_id "${issuer}" "${DEX_DIGITAL_HUMAN_SUBJECT}") || {
+        echo "failed to derive the digital human Principal ID" >&2
+        return 1
+    }
 
     install -d -m 700 "$(dirname "${AUTHORIZATION_RUNTIME}")"
     source=${AUTHORIZATION_RUNTIME}
@@ -358,10 +395,14 @@ seed_builtin_principals() {
     fi
 
     grep -Fqx "    ${automation_id}:" "${source}" && add_automation=0
+    grep -Fqx "    ${container_id}:" "${source}" && add_container=0
+    grep -Fqx "    ${digital_id}:" "${source}" && add_digital=0
     if [[ ${guest_enabled_flag} -eq 1 ]]; then
         grep -Fqx "    ${guest_id}:" "${source}" || add_guest=1
     fi
     grep -Fqx "    ${DEX_AUTOMATION_ROLE}:" "${source}" && add_role=0
+    grep -Fqx "    ${DEX_CONTAINER_AGENT_ROLE}:" "${source}" && add_agent_role=0
+    grep -Fqx "    ${DEX_DIGITAL_HUMAN_ROLE}:" "${source}" && add_digital_role=0
     # Retire the guest binding when guest is disabled, and a binding from an
     # older template pinned to the factory-default issuer (that one can never
     # authenticate and only duplicates the identity in the principal list).
@@ -411,20 +452,30 @@ seed_builtin_principals() {
     chmod 600 "${temporary}"
     if ! awk \
         -v add_automation="${add_automation}" \
+        -v add_container="${add_container}" \
+        -v add_digital="${add_digital}" \
         -v add_guest="${add_guest}" \
         -v guest_enabled="${guest_enabled_flag}" \
         -v add_role="${add_role}" \
+        -v add_agent_role="${add_agent_role}" \
+        -v add_digital_role="${add_digital_role}" \
         -v automation_id="${automation_id}" \
+        -v container_id="${container_id}" \
+        -v digital_id="${digital_id}" \
         -v guest_id="${guest_id}" \
         -v issuer="${issuer}" \
         -v issuer_yaml="${issuer_yaml}" \
         -v automation_subject="${DEX_AUTOMATION_SUBJECT}" \
+        -v container_subject="${DEX_CONTAINER_AGENT_SUBJECT}" \
+        -v digital_subject="${DEX_DIGITAL_HUMAN_SUBJECT}" \
         -v guest_subject="${DEX_INITIAL_GUEST_SUBJECT}" \
         -v guest_name="${guest_name}" \
         -v guest_name_yaml="${guest_name_yaml}" \
         -v guest_email="${guest_email}" \
         -v guest_email_yaml="${guest_email_yaml}" \
-        -v role="${DEX_AUTOMATION_ROLE}" '
+        -v role="${DEX_AUTOMATION_ROLE}" \
+        -v agent_role="${DEX_CONTAINER_AGENT_ROLE}" \
+        -v digital_role="${DEX_DIGITAL_HUMAN_ROLE}" '
             function strip_quotes(value,   trimmed) {
                 trimmed = value
                 sub(/^[ \t]+/, "", trimmed)
@@ -559,7 +610,7 @@ seed_builtin_principals() {
             in_guest == 1 {
                 flush_guest()
             }
-            $0 == "  principals:" && (add_automation == 1 || add_guest == 1) {
+            $0 == "  principals:" && (add_automation == 1 || add_container == 1 || add_digital == 1 || add_guest == 1) {
                 print
                 if (add_automation == 1) {
                     print "    " automation_id ":"
@@ -570,6 +621,26 @@ seed_builtin_principals() {
                     print "      execution_user: \"\""
                     print "      roles: [" role "]"
                     automation_added = 1
+                }
+                if (add_container == 1) {
+                    print "    " container_id ":"
+                    print "      kind: service"
+                    print "      issuer: " issuer_yaml
+                    print "      subject: " container_subject
+                    print "      status: active"
+                    print "      execution_user: \"\""
+                    print "      roles: [" agent_role "]"
+                    container_added = 1
+                }
+                if (add_digital == 1) {
+                    print "    " digital_id ":"
+                    print "      kind: service"
+                    print "      issuer: " issuer_yaml
+                    print "      subject: " digital_subject
+                    print "      status: active"
+                    print "      execution_user: \"\""
+                    print "      roles: [" digital_role "]"
+                    digital_added = 1
                 }
                 if (add_guest == 1) {
                     print "    " guest_id ":"
@@ -585,15 +656,32 @@ seed_builtin_principals() {
                 }
                 next
             }
-            $0 == "  roles:" && add_role == 1 {
+            $0 == "  roles:" && (add_role == 1 || add_agent_role == 1 || add_digital_role == 1) {
                 print
-                print "    " role ":"
-                print "      - app-control"
-                print "      - app-manage-all"
-                print "      - app-view-all"
-                print "      - config-view"
-                print "      - host-resource-view"
-                role_added = 1
+                if (add_role == 1) {
+                    print "    " role ":"
+                    print "      - app-control"
+                    print "      - app-manage-all"
+                    print "      - app-view-all"
+                    print "      - config-view"
+                    print "      - host-resource-view"
+                    role_added = 1
+                }
+                if (add_agent_role == 1) {
+                    print "    " agent_role ":"
+                    print "      - app-delete"
+                    print "      - app-output-view"
+                    print "      - app-run-async"
+                    print "      - app-view"
+                    agent_role_added = 1
+                }
+                if (add_digital_role == 1) {
+                    print "    " digital_role ":"
+                    print "      - app-run-task"
+                    print "      - app-view"
+                    print "      - app-output-view"
+                    digital_role_added = 1
+                }
                 next
             }
             { print }
@@ -601,8 +689,12 @@ seed_builtin_principals() {
                 if (in_guest == 1)
                     flush_guest()
                 if ((add_automation == 1 && automation_added != 1) ||
+                    (add_container == 1 && container_added != 1) ||
+                    (add_digital == 1 && digital_added != 1) ||
                     (add_guest == 1 && guest_added != 1) ||
-                    (add_role == 1 && role_added != 1))
+                    (add_role == 1 && role_added != 1) ||
+                    (add_agent_role == 1 && agent_role_added != 1) ||
+                    (add_digital_role == 1 && digital_role_added != 1))
                     exit 42
             }
         ' "${source}" >"${temporary}"; then
@@ -622,10 +714,10 @@ seed_builtin_principals() {
 }
 
 # Deployments without refresh tokens drop the refresh_token grant from the
-# Dex grant types (render_dex_config) and reject user-token --with-refresh;
-# sessions then end at access-token expiry. The Engine reads the same setting
-# to advertise "refresh_token" in the auth config. Exit status: 0 when refresh
-# tokens are disabled, 1 when enabled, 2 when the setting is invalid.
+# Dex grant types (render_dex_config); sessions then end at access-token
+# expiry. The Engine reads the same setting to advertise "refresh_token" in
+# the auth config. Exit status: 0 when refresh tokens are disabled, 1 when
+# enabled, 2 when the setting is invalid.
 refresh_tokens_disabled() {
     local refresh_token_value
     refresh_token_value="${APPMESH_AUTH_REFRESH_TOKEN:-$(oidc_value refresh_token true)}"
@@ -638,22 +730,6 @@ refresh_tokens_disabled() {
         # Accept the same value set as the Engine (OidcTokenVerifier.cpp).
         *)
             echo "APPMESH_AUTH_REFRESH_TOKEN must be true or false" >&2
-            return 2
-            ;;
-    esac
-}
-
-# Deployments without the password grant reject user-token before reading the
-# password (render_dex_config drops the grant; the Engine stops advertising it).
-password_flow_disabled() {
-    local password_flow_value
-    password_flow_value="${APPMESH_AUTH_PASSWORD_FLOW:-$(oidc_value password_flow false)}"
-    password_flow_value="$(printf '%s' "${password_flow_value}" | tr '[:upper:]' '[:lower:]')"
-    case "${password_flow_value}" in
-        0|false|off|disabled) return 0 ;;
-        1|true) return 1 ;;
-        *)
-            echo "APPMESH_AUTH_PASSWORD_FLOW must be true or false" >&2
             return 2
             ;;
     esac
@@ -672,12 +748,18 @@ guest_enabled() {
     esac
 }
 
-request_automation_token() {
+request_service_client_token() {
+    local client_id=$1 client_file label
     is_builtin_auth && is_auth_owner || {
-        echo "the automation token is available only from the built-in auth owner" >&2
+        echo "Machine client tokens are available only from the built-in auth owner" >&2
         return 1
     }
-    validate_automation_client
+    client_file=$(service_client_file_for_id "${client_id}") || {
+        echo "usage: appmesh-auth.sh service-client-token {appmesh-automation|appmesh-container-agent|appmesh-digital-human}" >&2
+        return 1
+    }
+    label=${client_id#appmesh-}
+    validate_service_client "${client_file}" "${client_id}" "${label}"
 
     local access_url tls_verify ca_path client_secret response token
     access_url=${APPMESH_AUTH_ACCESS_URL:-$(oidc_auth_value access_url http://127.0.0.1:6065/auth)}
@@ -686,7 +768,7 @@ request_automation_token() {
     if [[ -z "${ca_path}" && "${access_url}" == https://* && -f "${AUTH_GRPC_TLS_CLIENT_CA}" ]]; then
         ca_path="${AUTH_GRPC_TLS_CLIENT_CA}"
     fi
-    client_secret=$(automation_client_value secret)
+    client_secret=$(service_client_value "${client_file}" secret)
 
     local curl_args=(--fail --silent --show-error --connect-timeout 2 --max-time 8 --request POST)
     case "${tls_verify}" in false|FALSE|False|0) curl_args+=(--insecure) ;; esac
@@ -700,7 +782,7 @@ request_automation_token() {
 
     response=$(
         printf 'grant_type=client_credentials&client_id=%s&client_secret=%s&scope=audience%%3Aserver%%3Aclient_id%%3Aappmesh-api' \
-            "${DEX_AUTOMATION_CLIENT_ID}" "${client_secret}" |
+            "${client_id}" "${client_secret}" |
             curl "${curl_args[@]}" --header 'Content-Type: application/x-www-form-urlencoded' \
                 --data-binary @- --url "${access_url%/}/token"
     ) || return 1
@@ -715,110 +797,8 @@ request_automation_token() {
     printf '%s' "${token}"
 }
 
-# Password grant for a human identity (administrator permissions). The password
-# comes from standard input, never from argv/environment; only the access token
-# is printed, so the result can go straight into APPMESH_BEARER_TOKEN. With
-# with_refresh=1 (the --with-refresh flag) the grant also requests
-# offline_access and the full token set is printed as JSON for SDK use; the
-# refresh token reaches stdout only under that explicit flag.
-request_user_token() {
-    is_builtin_auth && is_auth_owner || {
-        echo "the user token is available only from the built-in auth owner" >&2
-        return 1
-    }
-    local username=${1:-${DEX_INITIAL_ADMIN_EMAIL}}
-    local with_refresh=${2:-0}
-    local password_status=0
-    password_flow_disabled || password_status=$?
-    case ${password_status} in
-        0)
-            echo "The password grant is disabled for this deployment (APPMESH_AUTH_PASSWORD_FLOW / oidc.yaml password_flow: false); enable it or use browser/device sign-in" >&2
-            return 1
-            ;;
-        1) ;;
-        *) return 1 ;;
-    esac
-    local scope="openid audience:server:client_id:appmesh-api"
-    if [[ "${with_refresh}" == 1 ]]; then
-        # Fail fast (before the password read) when the deployment issues no
-        # refresh tokens, instead of silently returning a set without one.
-        local refresh_status=0
-        refresh_tokens_disabled || refresh_status=$?
-        case ${refresh_status} in
-            0)
-                echo "Refresh tokens are disabled for this deployment (APPMESH_AUTH_REFRESH_TOKEN / oidc.yaml refresh_token); user-token --with-refresh is unavailable" >&2
-                return 1
-                ;;
-            1) ;;
-            *) return 1 ;;
-        esac
-        scope="${scope} offline_access"
-    fi
-    local password
-    IFS= read -r password || [[ -n "${password}" ]] || {
-        echo "Provide the password on standard input" >&2
-        return 1
-    }
-    if IFS= read -r _; then
-        echo "The password must be a single line" >&2
-        return 1
-    fi
-    [[ -n "${password}" ]] || {
-        echo "The password must not be empty" >&2
-        return 1
-    }
-
-    local access_url tls_verify ca_path response token
-    access_url=${APPMESH_AUTH_ACCESS_URL:-$(oidc_auth_value access_url http://127.0.0.1:6065/auth)}
-    tls_verify=${APPMESH_AUTH_TLS_VERIFY:-$(oidc_auth_value tls_verify true)}
-    ca_path=${APPMESH_AUTH_CA_PATH:-$(oidc_auth_value ca_path '')}
-    if [[ -z "${ca_path}" && "${access_url}" == https://* && -f "${AUTH_GRPC_TLS_CLIENT_CA}" ]]; then
-        ca_path="${AUTH_GRPC_TLS_CLIENT_CA}"
-    fi
-
-    local curl_args=(--fail --silent --show-error --connect-timeout 2 --max-time 8 --request POST)
-    case "${tls_verify}" in false|FALSE|False|0) curl_args+=(--insecure) ;; esac
-    if [[ -n "${ca_path}" ]]; then
-        if [[ -f "${ca_path}" ]]; then
-            curl_args+=(--cacert "${ca_path}")
-        elif [[ -d "${ca_path}" ]]; then
-            curl_args+=(--capath "${ca_path}")
-        fi
-    fi
-
-    response=$(
-        curl "${curl_args[@]}" --user "appmesh-cli:" \
-            --data-urlencode "grant_type=password" \
-            --data-urlencode "username=${username}" \
-            --data-urlencode "password=${password}" \
-            --data-urlencode "scope=${scope}" \
-            --url "${access_url%/}/token"
-    ) || return 1
-    password=""
-    token=$(printf '%s' "${response}" |
-        sed -n 's/.*"access_token"[[:space:]]*:[[:space:]]*"\([A-Za-z0-9._~-]*\)".*/\1/p')
-    [[ -n "${token}" ]] || {
-        response=""
-        echo "The token response has no access_token" >&2
-        return 1
-    }
-    if [[ "${with_refresh}" == 1 ]]; then
-        local refresh_token expires_in
-        refresh_token=$(printf '%s' "${response}" |
-            sed -n 's/.*"refresh_token"[[:space:]]*:[[:space:]]*"\([A-Za-z0-9._~-]*\)".*/\1/p')
-        expires_in=$(printf '%s' "${response}" |
-            sed -n 's/.*"expires_in"[[:space:]]*:[[:space:]]*\([0-9][0-9]*\).*/\1/p')
-        response=""
-        [[ -n "${refresh_token}" ]] || {
-            echo "The token response has no refresh_token" >&2
-            return 1
-        }
-        printf '{"access_token":"%s","refresh_token":"%s","expires_in":%s,"token_type":"Bearer"}' \
-            "${token}" "${refresh_token}" "${expires_in:-0}"
-        return
-    fi
-    response=""
-    printf '%s' "${token}"
+request_automation_token() {
+    request_service_client_token "${DEX_AUTOMATION_CLIENT_ID}"
 }
 
 valid_bcrypt_hash() {
@@ -1578,14 +1558,16 @@ render_dex_config() {
     if [[ ${guest_render_flag} -eq 1 ]]; then
         validate_guest_credentials
     fi
-    ensure_automation_client
-    local password_hash guest_password_hash automation_secret
+    ensure_service_clients
+    local password_hash guest_password_hash automation_secret container_agent_secret digital_human_secret
     password_hash=$(credential_value "${DEX_INITIAL_CREDENTIALS}" password_hash)
     guest_password_hash=""
     if [[ ${guest_render_flag} -eq 1 ]]; then
         guest_password_hash=$(credential_value "${DEX_GUEST_CREDENTIALS}" password_hash)
     fi
-    automation_secret=$(automation_client_value secret)
+    automation_secret=$(service_client_value "${DEX_AUTOMATION_CLIENT_FILE}" secret)
+    container_agent_secret=$(service_client_value "${DEX_CONTAINER_AGENT_CLIENT_FILE}" secret)
+    digital_human_secret=$(service_client_value "${DEX_DIGITAL_HUMAN_CLIENT_FILE}" secret)
     # The administrative gRPC listener is rendered only when the administration
     # UI is enabled and the mutual-TLS material is present: the UI is its only
     # caller, and Dex refuses to start when a configured certificate file is
@@ -1597,26 +1579,9 @@ render_dex_config() {
         require_loopback_listen APPMESH_AUTH_GRPC_LISTEN "${grpc_listen}" || return 1
         grpc_enabled=1
     fi
-    # Pure PKCE deployments drop the resource-owner password grant from the Dex
-    # grant types; the Engine reads the same setting to advertise the flows.
-    # The password database stays enabled, so browser sign-in keeps working.
-    local password_flow_disabled=0 grant_types_rendered=0 password_flow_value
-    password_flow_value="${APPMESH_AUTH_PASSWORD_FLOW:-$(oidc_value password_flow false)}"
-    # Lowercase first: the Engine compares case-insensitively, so a mixed-case
-    # value would otherwise disable the advertised flow on one side only.
-    password_flow_value="$(printf '%s' "${password_flow_value}" | tr '[:upper:]' '[:lower:]')"
-    case "${password_flow_value}" in
-        0|false|off|disabled) password_flow_disabled=1 ;;
-        1|true) ;;
-        # Accept the same value set as the Engine (OidcTokenVerifier.cpp).
-        *)
-            echo "APPMESH_AUTH_PASSWORD_FLOW must be true or false" >&2
-            return 1
-            ;;
-    esac
     # Deployments without refresh tokens drop the refresh_token grant from the
     # Dex grant types; refresh_tokens_disabled reads the deployment setting.
-    local refresh_token_disabled=0 refresh_token_status=0
+    local refresh_token_disabled=0 grant_types_rendered=0 refresh_token_status=0
     refresh_tokens_disabled || refresh_token_status=$?
     case ${refresh_token_status} in
         0) refresh_token_disabled=1 ;;
@@ -1639,7 +1604,7 @@ render_dex_config() {
         "${DEX_INITIAL_ADMIN_USER_ID}" "${password_hash}" \
         "${DEX_INITIAL_GUEST_EMAIL}" "${DEX_INITIAL_GUEST_USERNAME}" \
         "${DEX_INITIAL_GUEST_USER_ID}" "${guest_password_hash}" \
-        "${automation_secret}" "${grpc_listen}" \
+        "${automation_secret}" "${container_agent_secret}" "${digital_human_secret}" "${grpc_listen}" \
         "${AUTH_STATE_DIR}/dex/dex.db"; do
         yaml_quote "${public_value}" >/dev/null
     done
@@ -1725,6 +1690,12 @@ render_dex_config() {
             "    secret: __APPMESH_AUTH_AUTOMATION_SECRET__")
                 printf '    secret: %s\n' "$(yaml_quote "${automation_secret}")"
                 ;;
+            "    secret: __APPMESH_AUTH_CONTAINER_AGENT_SECRET__")
+                printf '    secret: %s\n' "$(yaml_quote "${container_agent_secret}")"
+                ;;
+            "    secret: __APPMESH_AUTH_DIGITAL_HUMAN_SECRET__")
+                printf '    secret: %s\n' "$(yaml_quote "${digital_human_secret}")"
+                ;;
             "  addr: __APPMESH_AUTH_GRPC_LISTEN__")
                 printf '  addr: %s\n' "$(yaml_quote "${grpc_listen}")"
                 ;;
@@ -1737,14 +1708,10 @@ render_dex_config() {
             "  tlsClientCA: __APPMESH_AUTH_GRPC_TLS_CLIENT_CA__")
                 printf '  tlsClientCA: %s\n' "$(yaml_quote "${AUTH_GRPC_TLS_CLIENT_CA}")"
                 ;;
-            '  grantTypes: ["authorization_code", "refresh_token", "urn:ietf:params:oauth:grant-type:device_code", "password", "client_credentials"]')
+            '  grantTypes: ["authorization_code", "refresh_token", "urn:ietf:params:oauth:grant-type:device_code", "client_credentials"]')
                 grant_types_rendered=1
-                if [[ ${password_flow_disabled} -eq 1 && ${refresh_token_disabled} -eq 1 ]]; then
+                if [[ ${refresh_token_disabled} -eq 1 ]]; then
                     printf '  grantTypes: ["authorization_code", "urn:ietf:params:oauth:grant-type:device_code", "client_credentials"]\n'
-                elif [[ ${password_flow_disabled} -eq 1 ]]; then
-                    printf '  grantTypes: ["authorization_code", "refresh_token", "urn:ietf:params:oauth:grant-type:device_code", "client_credentials"]\n'
-                elif [[ ${refresh_token_disabled} -eq 1 ]]; then
-                    printf '  grantTypes: ["authorization_code", "urn:ietf:params:oauth:grant-type:device_code", "password", "client_credentials"]\n'
                 else
                     printf '%s\n' "${line}"
                 fi
@@ -1765,11 +1732,6 @@ render_dex_config() {
         return 1
     fi
     # A template drift must never silently keep a grant the operator disabled.
-    if [[ ${password_flow_disabled} -eq 1 && ${grant_types_rendered} -eq 0 ]]; then
-        rm -f "${temporary}"
-        echo "The authentication configuration template grantTypes line does not match; cannot drop the password grant" >&2
-        return 1
-    fi
     if [[ ${refresh_token_disabled} -eq 1 && ${grant_types_rendered} -eq 0 ]]; then
         rm -f "${temporary}"
         echo "The authentication configuration template grantTypes line does not match; cannot drop the refresh_token grant" >&2
@@ -1785,6 +1747,8 @@ render_dex_config() {
     password_hash=""
     guest_password_hash=""
     automation_secret=""
+    container_agent_secret=""
+    digital_human_secret=""
 }
 
 prepare_owner_directories() {
@@ -1811,7 +1775,7 @@ bootstrap_owner() {
         1) retire_guest_credentials || return 1 ;;
         *) return 1 ;;
     esac
-    ensure_automation_client
+    ensure_service_clients
     seed_builtin_principals
     ensure_replication_follower_tokens
 
@@ -2482,28 +2446,18 @@ case "${action}" in
     automation-token)
         request_automation_token
         ;;
-    user-token)
-        is_builtin_auth || { echo "The user token is unavailable in external authentication mode" >&2; exit 1; }
-        is_auth_owner || { echo "The user token is managed only on the authentication owner" >&2; exit 1; }
-        user_token_name=
-        user_token_with_refresh=0
-        for user_token_arg in "${@:2}"; do
-            case "${user_token_arg}" in
-                --with-refresh) user_token_with_refresh=1 ;;
-                -*)
-                    echo "usage: appmesh-auth.sh user-token [--with-refresh] [username]" >&2
-                    exit 2
-                    ;;
-                *)
-                    [[ -z "${user_token_name}" ]] || {
-                        echo "usage: appmesh-auth.sh user-token [--with-refresh] [username]" >&2
-                        exit 2
-                    }
-                    user_token_name=${user_token_arg}
-                    ;;
-            esac
-        done
-        request_user_token "${user_token_name}" "${user_token_with_refresh}"
+    service-client-token)
+        request_service_client_token "${2:-}"
+        ;;
+    service-client-secret)
+        is_builtin_auth || { echo "Service client credentials are unavailable in external authentication mode" >&2; exit 1; }
+        is_auth_owner || { echo "Service client credentials are managed only on the authentication owner" >&2; exit 1; }
+        client_file=$(service_client_file_for_id "${2:-}") || {
+            echo "usage: appmesh-auth.sh service-client-secret {appmesh-automation|appmesh-container-agent|appmesh-digital-human}" >&2
+            exit 2
+        }
+        validate_service_client "${client_file}" "${2}" "${2#appmesh-}" || exit 1
+        cat "${client_file}"
         ;;
     print-initial-password)
         is_builtin_auth || { echo "The initial password is unavailable in external authentication mode" >&2; exit 1; }
@@ -2572,8 +2526,9 @@ case "${action}" in
         delete_user "${2:-}"
         ;;
     *)
-        echo "usage: appmesh-auth.sh {bootstrap|service|service-health|admin-ui|admin-ui-health|automation-token|user-token|print-initial-password|rotate-initial-password|set-initial-password|forget-initial-password|add-user|delete-user|replication-token|replication-token-revoke|replication-token-restore|replication-token-list|tls-renew}" >&2
-        echo "  user-token [--with-refresh] [username]  print the password-grant access token; --with-refresh adds offline_access and prints the full JSON token set for SDK use" >&2
+        echo "usage: appmesh-auth.sh {bootstrap|service|service-health|admin-ui|admin-ui-health|automation-token|service-client-token|service-client-secret|print-initial-password|rotate-initial-password|set-initial-password|forget-initial-password|add-user|delete-user|replication-token|replication-token-revoke|replication-token-restore|replication-token-list|tls-renew}" >&2
+        echo "  service-client-token <client-id>   print a client_credentials access token for a machine client" >&2
+        echo "  service-client-secret <client-id>  print the machine client client_id and secret for deployment" >&2
         echo "  replication-token <label>  issue a per-follower replication token (printed once); revoke with replication-token-revoke <label>; undo a Vault revocation with replication-token-restore <label>" >&2
         echo "  tls-renew  re-issue this node's TLS certificates from the Vault PKI, then restart the daemon to serve them" >&2
         exit 2

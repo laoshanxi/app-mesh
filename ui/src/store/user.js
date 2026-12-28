@@ -2,7 +2,7 @@ import { defineStore } from 'pinia'
 import { ref } from 'vue'
 import { setUser, getUser, removeUser } from '@/utils/auth'
 import { getClient, clearClient } from '@/utils/appmeshClient'
-import { passwordLogin, hasSession, clearSession, ensureFreshToken } from '@/utils/oidc'
+import { hasSession, clearSession, ensureFreshToken } from '@/utils/oidc'
 import { resetRouter } from '@/router'
 
 const persistedUser = getUser()
@@ -34,12 +34,6 @@ export const useUserStore = defineStore('user', () => {
     setUser({ name: nextName, account: nextAccount, avatar: '', permissions: nextPermissions })
     validated.value = true
     return { name: nextName, account: nextAccount, permissions: nextPermissions }
-  }
-
-  // password grant against Dex (builtin mode); PKCE logins complete in the router guard (oidc.js).
-  function login(userInfo) {
-    const { UserName, Password } = userInfo
-    return passwordLogin(UserName, Password).then(() => handleLoginSuccess())
   }
 
   // Validate the stored Dex token and (re)load identity + permissions.
@@ -87,7 +81,6 @@ export const useUserStore = defineStore('user', () => {
     avatar,
     permissions,
     validated,
-    login,
     handleLoginSuccess,
     getInfo,
     logout

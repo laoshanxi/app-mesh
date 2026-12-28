@@ -47,11 +47,10 @@ oauth2:
   # External connectors continue to use browser or device authorization.
   # The identity System App enables Dex's current client-credentials feature flag.
   passwordConnector: local
-  # The launchers (appmesh-auth.sh and appmesh-auth.ps1) rewrite this exact
-  # line when the password flow is disabled (oidc.yaml password_flow: false or
-  # APPMESH_AUTH_PASSWORD_FLOW), dropping the "password" grant; browser sign-in
-  # of local password users keeps working either way.
-  grantTypes: ["authorization_code", "refresh_token", "urn:ietf:params:oauth:grant-type:device_code", "password", "client_credentials"]
+  # Browser sign-in of local password users uses the authorization code flow
+  # through passwordConnector; the resource-owner password grant is not offered.
+  # The launchers rewrite this exact line to drop refresh_token when disabled.
+  grantTypes: ["authorization_code", "refresh_token", "urn:ietf:params:oauth:grant-type:device_code", "client_credentials"]
   # PKCE is mandatory for the authorization-code flow: every first-party client
   # (browser web UI, CLI) sends an S256 code_challenge, and OAuth 2.1 / the MCP
   # specification require third-party MCP clients to implement PKCE as well.
@@ -82,7 +81,7 @@ staticClients:
   - id: appmesh-api
     name: App Mesh API
     public: true
-    trustedPeers: [appmesh-cli, appmesh-web, appmesh-mcp-user, appmesh-automation]
+    trustedPeers: [appmesh-cli, appmesh-web, appmesh-mcp-user, appmesh-automation, appmesh-container-agent, appmesh-digital-human]
 
   # RFC 8252 native client. Dex restricts public clients without configured redirects to
   # loopback/OOB redirects; the CLI always uses PKCE S256.
@@ -114,6 +113,18 @@ staticClients:
   - id: appmesh-automation
     name: App Mesh Automation
     secret: __APPMESH_AUTH_AUTOMATION_SECRET__
+    public: false
+
+  # Confidential machine client for the container/Kubernetes agent.
+  - id: appmesh-container-agent
+    name: App Mesh Container Agent
+    secret: __APPMESH_AUTH_CONTAINER_AGENT_SECRET__
+    public: false
+
+  # Confidential machine client for the digital-human integration.
+  - id: appmesh-digital-human
+    name: App Mesh Digital Human
+    secret: __APPMESH_AUTH_DIGITAL_HUMAN_SECRET__
     public: false
 
 enablePasswordDB: true

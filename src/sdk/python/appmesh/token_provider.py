@@ -11,12 +11,12 @@ This module is the single token-management abstraction of the SDK:
 - :class:`OAuthClient` — standards-based OAuth 2.0 / OpenID Connect flows
   (authorization code with PKCE, device authorization, refresh-token grant,
   revocation).
-- :class:`PasswordGrantProvider` — the resource-owner password grant for
-  unattended processes.
+- :class:`ClientCredentialsProvider` — the client_credentials grant for
+  machine identities.
 
 Identity authentication happens directly at the authentication service. App Mesh receives
-only the access token as an RFC 6750 bearer token. It never receives passwords, MFA
-challenges, or directory-management requests.
+only the access token as an RFC 6750 bearer token. It never receives client secrets,
+passwords, MFA challenges, or directory-management requests.
 """
 
 from abc import ABCMeta, abstractmethod
@@ -780,71 +780,100 @@ class OAuthClient(TokenProvider):
         self.close()
 
 
-class PasswordGrantProvider(OAuthClient):
-    """Acquire Engine access tokens with the OAuth resource-owner password grant.
+class ClientCredentialsProvider(OAuthClient):
+    """Acquire Engine access tokens with the OAuth client_credentials grant.
 
-    Unattended processes (containers, CI jobs, host agents) use this provider
-    when a bearer token cannot be injected: it mints a token on first use,
-    re-mints shortly before expiry, and re-authenticates once after an Engine
-    401. With ``password_file`` the file is re-read on every grant, so a
-    password rotation on the host takes effect without a process restart.
+    Unattended machine identities (containers, host agents, integrations) use
+    this provider with a confidential OAuth client: it mints a token on first
+    use, re-mints shortly before expiry, and re-authenticates once after an
+    Engine 401. The credential comes from ``credential_file`` (the launcher's
+    ``client_id=`` / ``secret=`` file, re-read on every grant so rotation needs
+    no restart) or from an explicit client id and secret.
 
     The token endpoint must use HTTPS, or plain HTTP only on a loopback host.
     """
 
-    # Errors that mean the credentials are dead, not the request: the bundled
-    # Dex answers access_denied, RFC 6749 issuers answer invalid_grant.
-    _DEAD_CREDENTIAL_ERRORS = ("access_denied", "invalid_grant")
+    # Errors that mean the client credentials are dead, not the request.
+    _DEAD_CREDENTIAL_ERRORS = ("invalid_client", "unauthorized_client")
 
     def __init__(
         self,
         token_url: str,
-        username: str,
-        password: Optional[str] = None,
-        password_file: Optional[str] = None,
-        client_id: str = "appmesh-cli",
-        scope: str = "openid audience:server:client_id:appmesh-api",
+        client_id: Optional[str] = None,
+        client_secret: Optional[str] = None,
+        client_secret_file: Optional[str] = None,
+        credential_file: Optional[str] = None,
+        scope: str = "audience:server:client_id:appmesh-api",
         appmesh_client: Optional["AppMeshClient"] = None,
         ssl_verify: Union[bool, str] = True,
         timeout: Optional[Tuple[float, float]] = None,
     ):
         endpoint = self._normalize_base_url(token_url, "token_url")
-        if not isinstance(username, str) or not username.strip():
-            raise ValueError("username is required")
-        if (password is None) == (password_file is None):
-            raise ValueError("exactly one of password and password_file is required")
-        if password is not None and not password:
-            raise ValueError("password must be a non-empty string")
-        if password_file is not None:
+        selected_client_id = client_id.strip() if isinstance(client_id, str) else ""
+        if credential_file is not None:
+            if selected_client_id or client_secret is not None or client_secret_file is not None:
+                raise ValueError("credential_file cannot be combined with client_id or client_secret")
+            if not isinstance(credential_file, str) or not credential_file.strip():
+                raise ValueError("credential_file is required")
             try:
-                self._read_password_file(password_file)
+                selected_client_id, _ = self._read_credential_file(credential_file)
             except AppMeshRequestError as exc:
                 raise ValueError(str(exc)) from exc
+        else:
+            if not selected_client_id:
+                raise ValueError("client_id is required")
+            if (client_secret is None) == (client_secret_file is None):
+                raise ValueError("exactly one of client_secret and client_secret_file is required")
+            if client_secret is not None and not client_secret:
+                raise ValueError("client_secret must be a non-empty string")
+            if client_secret_file is not None:
+                try:
+                    self._read_secret_file(client_secret_file)
+                except AppMeshRequestError as exc:
+                    raise ValueError(str(exc)) from exc
 
         self._bootstrap(
             appmesh_client=appmesh_client,
-            client_id=client_id,
+            client_id=selected_client_id,
             ssl_verify=ssl_verify,
             timeout=timeout,
             metadata={"token_endpoint": endpoint},
         )
         self._token_endpoint_override = endpoint
-        self.username = username.strip()
         self.scope = scope
-        self._password = password
-        self._password_file = password_file
+        self._client_secret = client_secret
+        self._client_secret_file = client_secret_file
+        self._credential_file = credential_file
         self._grant_dead = False
 
     @staticmethod
-    def _read_password_file(path: str) -> str:
+    def _read_secret_file(path: str) -> str:
         try:
             with open(path, "r", encoding="utf-8") as handle:
-                password = handle.read().rstrip("\r\n")
+                secret = handle.read().rstrip("\r\n")
         except OSError as exc:
-            raise AppMeshRequestError(f"password file is not readable: {path}") from exc
-        if not password:
-            raise AppMeshRequestError(f"password file is empty: {path}")
-        return password
+            raise AppMeshRequestError(f"client secret file is not readable: {path}") from exc
+        if not secret:
+            raise AppMeshRequestError(f"client secret file is empty: {path}")
+        return secret
+
+    @staticmethod
+    def _read_credential_file(path: str) -> Tuple[str, str]:
+        try:
+            with open(path, "r", encoding="utf-8") as handle:
+                lines = handle.read().splitlines()
+        except OSError as exc:
+            raise AppMeshRequestError(f"credential file is not readable: {path}") from exc
+        values: Dict[str, str] = {}
+        for line in lines:
+            if "=" in line:
+                key, value = line.split("=", 1)
+                values[key] = value
+        client_id = values.get("client_id", "").strip()
+        secret = values.get("secret", "").strip()
+        if not client_id or not secret:
+            raise AppMeshRequestError(f"credential file must contain client_id and secret: {path}")
+        return client_id, secret
 
     @property
     def can_refresh(self) -> bool:
@@ -872,27 +901,26 @@ class PasswordGrantProvider(OAuthClient):
 
     def _renew_locked(self) -> str:
         if self._grant_dead:
-            raise OAuthError("The password grant is dead; create a new provider with valid credentials")
-        password = self._password
-        if self._password_file is not None:
-            password = self._read_password_file(self._password_file)
+            raise OAuthError("The client_credentials grant is dead; create a new provider with valid credentials")
+        if self._credential_file is not None:
+            client_id, secret = self._read_credential_file(self._credential_file)
+        else:
+            client_id = self.client_id
+            secret = self._client_secret
+            if self._client_secret_file is not None:
+                secret = self._read_secret_file(self._client_secret_file)
         try:
             tokens = self._post_form(
                 self._token_endpoint_override,
                 {
-                    "grant_type": "password",
-                    "username": self.username,
-                    "password": password,
+                    "grant_type": "client_credentials",
                     "scope": self.scope,
                 },
-                auth=(self.client_id, ""),
+                auth=(client_id, secret),
             )
         except OAuthError as exc:
-            # access_denied (the bundled Dex) and invalid_grant (RFC 6749)
-            # mean the credentials are dead; drop all token state. Other
-            # errors are transient, so the state is kept.
             if str(exc).split(":", 1)[0] in self._DEAD_CREDENTIAL_ERRORS:
                 self._grant_dead = True
                 self.clear()
             raise
-        return self._install(tokens, grant_kind="password")["access_token"]
+        return self._install(tokens, grant_kind="client_credentials")["access_token"]

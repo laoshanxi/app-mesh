@@ -15,14 +15,14 @@ from pathlib import Path
 from urllib3.exceptions import InsecureRequestWarning
 
 import appmesh
+from client_credentials import ClientCredentialsProvider
 
 # Suppress SSL warnings for internal connections
 warnings.filterwarnings("ignore", category=InsecureRequestWarning)
 
 DEFAULT_TOKEN_URL = "https://127.0.0.1:6060/auth/token"
-DEFAULT_USERNAME = "admin@appmesh.local"
 # Container-side default; mounted from a node-local file via hostPath.
-DEFAULT_PASSWORD_FILE = "/run/appmesh/agent-password"
+DEFAULT_CLIENT_FILE = "/run/appmesh/agent-client"
 
 
 def get_shadow_app_name():
@@ -55,16 +55,16 @@ def build_client_and_monitor_env():
 
     - APPMESH_BEARER_TOKEN is set: use the token as-is until it expires
       (30 minutes). Suitable for short jobs only.
-    - Otherwise: password grant against the node-local authentication
-      service, with automatic re-authentication on expiry or 401. The
-      password is read from APPMESH_AGENT_PASSWORD_FILE (default
-      /run/appmesh/agent-password), never from an environment variable, so
-      it cannot leak into `docker inspect`, pod specs, or CI logs.
+    - Otherwise: client_credentials against the node-local authentication
+      service, with automatic re-authentication on expiry or 401. The client
+      credential is read from APPMESH_AGENT_CLIENT_FILE (default
+      /run/appmesh/agent-client), never from an environment variable, so it
+      cannot leak into `docker inspect`, pod specs, or CI logs.
 
     Returns (appmesh_client, monitor_env) where monitor_env maps names to
     (value, secure) pairs. Only non-secret settings are passed to the
-    monitor in password mode: the monitor re-authenticates on the host from
-    its own node-local password file when the container exits.
+    monitor in client mode: the monitor re-authenticates on the host from
+    its own node-local credential file when the container exits.
     """
     bearer_token = os.environ.get("APPMESH_BEARER_TOKEN")
     if bearer_token:
@@ -73,29 +73,26 @@ def build_client_and_monitor_env():
         appmesh_client = appmesh.AppMeshClient(ssl_verify=False, bearer_token=bearer_token)
         return appmesh_client, {"APPMESH_BEARER_TOKEN": (bearer_token, True)}
 
-    username = os.environ.get("APPMESH_AGENT_USERNAME", DEFAULT_USERNAME)
-    password_file = os.environ.get("APPMESH_AGENT_PASSWORD_FILE", DEFAULT_PASSWORD_FILE)
+    client_file = os.environ.get("APPMESH_AGENT_CLIENT_FILE", DEFAULT_CLIENT_FILE)
     token_url = os.environ.get("APPMESH_AGENT_TOKEN_URL", DEFAULT_TOKEN_URL)
     # The container image has no CA bundle and the node agent uses a
     # self-signed cert; the token endpoint is node-local loopback.
-    provider = appmesh.PasswordGrantProvider(
+    provider = ClientCredentialsProvider(
         token_url=token_url,
-        username=username,
-        password_file=password_file,
+        credential_file=client_file,
         ssl_verify=False,
     )
-    # Fail fast on unreadable password file or bad credentials before
-    # registering any application on the host.
+    # Fail fast on an unreadable credential file or bad client credentials
+    # before registering any application on the host.
     provider.get_access_token()
     appmesh_client = appmesh.AppMeshClient(ssl_verify=False, token_provider=provider)
 
     monitor_env = {
-        "APPMESH_AGENT_USERNAME": (username, False),
         "APPMESH_AGENT_TOKEN_URL": (token_url, False),
     }
-    host_password_file = os.environ.get("APPMESH_AGENT_HOST_PASSWORD_FILE")
-    if host_password_file:
-        monitor_env["APPMESH_AGENT_PASSWORD_FILE"] = (host_password_file, False)
+    host_client_file = os.environ.get("APPMESH_AGENT_HOST_CLIENT_FILE")
+    if host_client_file:
+        monitor_env["APPMESH_AGENT_HOST_CLIENT_FILE"] = (host_client_file, False)
     return appmesh_client, monitor_env
 
 

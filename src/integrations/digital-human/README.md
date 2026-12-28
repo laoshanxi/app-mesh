@@ -64,13 +64,13 @@ bash setup.sh --team demo
 | `<team>-im-adapter` | IM 适配器。mock 收件箱 + 飞书事件格式 |
 | `<team>-daily-digest` | 示例 workflow |
 
-部署同时创建运行时账号（`dh-bot@<team>.local`，角色 `digital-human`，仅三项权限）。root 安装下创建账号需要 sudo；用户管理 UI 默认关闭，`add-user` 前须在服务环境设 `APPMESH_AUTH_ADMIN_UI=on` 并重启。启用命令见 DESIGN.md 第 9 节。账号未启用时，运行时回退管理员 token（仅限开发）。
+运行时使用打包的 `appmesh-digital-human` 机密客户端（角色 `digital-human`，仅三项权限），setup.sh 把凭据复制为 600 权限的 `runtime/<team>/dh-client.credentials`。凭据由认证服务引导时生成；读取 host 文件需要 sudo 时，可按 DESIGN.md 第 9 节导出 `DH_CLIENT_CREDENTIAL_FILE`。
 
 **多节点 / 容器化部署注意**（用户视角实测结论）：
 
-- 用户与角色只能在 **authentication owner 节点**创建（follower 节点的 `add-user` 会被拒绝）；角色写入授权策略后有短暂落盘延迟，`add-user` 报"角色未定义"时稍候重试。
+- 机器客户端只在 **authentication owner 节点**签发；凭据文件位于 owner 的 `work/auth/secrets/digital-human-client`，或由 owner 的 `appmesh-auth.sh service-client-secret appmesh-digital-human` 导出后分发。
 - Dex 路由不在回环时（如 follower 容器内、`DH_TOKEN_URL` 指向内部网络的明文端点），需设置 `APPMESH_AUTH_ALLOW_HTTP=1` 放行受信内网明文，或把 `DH_TOKEN_URL` 指向回环转发（如 `127.0.0.1:6065 → <owner>:6065`）。
-- **大脑 App 的 env 必须带 `DH_TOKEN_URL` 与 `APPMESH_AUTH_ALLOW_HTTP`**：agent 的 Bash 子进程调技能时继承 App env，缺了技能侧密码流会被 SDK fail-closed 拒绝（部署模板 `apps/agent.yaml` 可按需加这两行 env）。
+- **大脑 App 的 env 必须带 `DH_TOKEN_URL` 与 `APPMESH_AUTH_ALLOW_HTTP`**：agent 的 Bash 子进程调技能时继承 App env，缺了技能侧凭据会被 SDK fail-closed 拒绝（部署模板 `apps/agent.yaml` 可按需加这两行 env）。
 
 ## 5. 使用
 
@@ -140,7 +140,7 @@ Phase 1（2026-10-16，mock 模式）：
 ## 8. 已知限制
 
 1. IM 回复与审批确认为 mock。真实对接替换点见 DESIGN.md 第 11 节第 1 项。
-2. `runtime/<team>/` 下的 agent.yaml 与 dh-bot.env 含密钥（权限 600，不入库）。
+2. `runtime/<team>/` 下的 agent.yaml 与 dh-client.credentials 含密钥（权限 600，不入库）。
 3. GLM 网关延迟波动大。IM 已按异步设计。长任务建议使用 workflow。
 4. root daemon 下应用以 root 运行。生产环境建议配置 `DefaultExecUser`。
 

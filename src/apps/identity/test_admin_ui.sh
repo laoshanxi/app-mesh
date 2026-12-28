@@ -16,19 +16,14 @@ POLICY=${APPMESH_POLICY:-/opt/appmesh/work/config/authorization.yaml}
 DEXUSER_APP=${APPMESH_DEXUSER_APP:-/opt/appmesh/apps/dexuser.yaml}
 [ -f "${DEXUSER_APP}" ] || { echo "SKIP: the installed package has no dexuser System App"; exit 0; }
 ISSUER=${APPMESH_AUTH_ISSUER:-http://127.0.0.1:6065/auth}
-TOKEN_URL="${ISSUER}/token"
 REST_ENTRY=${APPMESH_REST_ENTRY:-https://127.0.0.1:6060}
 ADMIN_LISTEN=${APPMESH_AUTH_ADMIN_LISTEN:-127.0.0.1:6068}
 TEST_EMAIL="ci-user@appmesh.local"
 TEST_PASSWORD="Ci-Test-Pw-2026"
+OAUTH_LOGIN_HELPER=${APPMESH_OAUTH_LOGIN_HELPER:-"$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../../../test/identity" && pwd -P)/oauth_code_login.py"}
 
 login() {
-    curl --silent --output /dev/null --write-out '%{http_code}' --request POST "${TOKEN_URL}" \
-        --user 'appmesh-cli:' \
-        --data-urlencode 'grant_type=password' \
-        --data-urlencode "username=$1" \
-        --data-urlencode "password=$2" \
-        --data-urlencode 'scope=openid'
+    python3 "${OAUTH_LOGIN_HELPER}" "${ISSUER}" "$1" "$2" >/dev/null 2>&1
 }
 
 echo "== administration UI becomes healthy =="
@@ -51,7 +46,7 @@ echo "== add-user creates the identity and binds the role =="
 PRINCIPAL=$(printf '%s' "${TEST_PASSWORD}" | "${LAUNCHER}" add-user "${TEST_EMAIL}" appmesh-viewer)
 [[ "${PRINCIPAL}" == oidc:* ]] || { echo "FAIL: add-user did not report a Principal ID"; exit 1; }
 grep -F "    ${PRINCIPAL}:" "${POLICY}" >/dev/null || { echo "FAIL: role binding missing from ${POLICY}"; exit 1; }
-[ "$(login "${TEST_EMAIL}" "${TEST_PASSWORD}")" = "200" ] || { echo "FAIL: the new user cannot sign in"; exit 1; }
+login "${TEST_EMAIL}" "${TEST_PASSWORD}" || { echo "FAIL: the new user cannot sign in"; exit 1; }
 
 echo "== duplicate add-user fails =="
 if OUTPUT=$(printf '%s' "${TEST_PASSWORD}" | "${LAUNCHER}" add-user "${TEST_EMAIL}" 2>&1); then
@@ -85,7 +80,10 @@ if grep -F "    ${PRINCIPAL}:" "${POLICY}" >/dev/null; then
     echo "FAIL: role binding still present in ${POLICY}"
     exit 1
 fi
-[ "$(login "${TEST_EMAIL}" "${TEST_PASSWORD}")" = "401" ] || { echo "FAIL: the deleted user can still sign in"; exit 1; }
+if login "${TEST_EMAIL}" "${TEST_PASSWORD}"; then
+    echo "FAIL: the deleted user can still sign in"
+    exit 1
+fi
 
 echo "== deleting an unknown user fails =="
 if "${LAUNCHER}" delete-user nobody@appmesh.local 2>/dev/null; then

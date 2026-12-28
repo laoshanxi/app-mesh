@@ -1312,7 +1312,7 @@ print_startup_instructions() {
                 echo "  echo 'your-password' | ${sudo_prefix}${auth_env}${PROG_HOME}/script/appmesh-auth.sh set-initial-password"
                 echo "  then start (or restart) appmesh."
             fi
-            echo "  ${auth_env}${appm_cmd} logon --device    # --username needs APPMESH_AUTH_PASSWORD_FLOW=true"
+            echo "  ${auth_env}${appm_cmd} logon --device    # or --browser"
         else
             echo "  ${auth_env}${appm_cmd} logon --browser"
         fi

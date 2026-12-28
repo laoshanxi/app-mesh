@@ -21,6 +21,8 @@ AUTH_SCRIPT="${REPO_ROOT}/src/apps/identity/appmesh-auth.sh"
 ISSUER="https://auth.example.test/auth"
 GUEST_SUBJECT="CiQ5M2FkMzliNC1lYjZmLTQ5NDUtOTdhMS0zMzY2NDUxODY3ZmISBWxvY2Fs"
 AUTOMATION_SUBJECT="ChJhcHBtZXNoLWF1dG9tYXRpb24"
+CONTAINER_SUBJECT="ChdhcHBtZXNoLWNvbnRhaW5lci1hZ2VudA"
+DIGITAL_SUBJECT="ChVhcHBtZXNoLWRpZ2l0YWwtaHVtYW4"
 GUEST_EMAIL="guest@appmesh.local"
 
 fail() {
@@ -78,6 +80,8 @@ new_case() {
     . "${AUTH_SCRIPT}"
     GUEST_ID=$(stable_principal_id "${ISSUER}" "${GUEST_SUBJECT}")
     AUTOMATION_ID=$(stable_principal_id "${ISSUER}" "${AUTOMATION_SUBJECT}")
+    CONTAINER_ID=$(stable_principal_id "${ISSUER}" "${CONTAINER_SUBJECT}")
+    DIGITAL_ID=$(stable_principal_id "${ISSUER}" "${DIGITAL_SUBJECT}")
     POLICY="${CASE_DIR}/work/config/authorization.yaml"
     write_template
 }
@@ -112,6 +116,16 @@ automation_block() {
     printf '      status: active\n'
     printf '      execution_user: ""\n'
     printf '      roles: [appmesh-maintenance]\n'
+}
+
+service_block() { # id subject role
+    printf '    %s:\n' "$1"
+    printf '      kind: service\n'
+    printf '      issuer: %s\n' "${ISSUER}"
+    printf '      subject: %s\n' "$2"
+    printf '      status: active\n'
+    printf '      execution_user: ""\n'
+    printf '      roles: [%s]\n' "$3"
 }
 
 # An engine-persisted guest binding, with blank identity claims.
@@ -197,7 +211,11 @@ write_policy() {
         printf '      status: active\n'
         printf '      execution_user: ""\n'
         printf '      roles: []\n'
-        [[ "${with_automation}" == 1 ]] && automation_block
+        if [[ "${with_automation}" == 1 ]]; then
+            automation_block
+            service_block "${CONTAINER_ID}" "${CONTAINER_SUBJECT}" appmesh-agent
+            service_block "${DIGITAL_ID}" "${DIGITAL_SUBJECT}" digital-human
+        fi
         case "${guest_mode}" in
             stale) stale_guest_block ;;
             complete) complete_guest_block ;;
@@ -210,6 +228,10 @@ write_policy() {
         printf '      - app-control\n'
         printf '    appmesh-viewer:\n'
         printf '      - app-view\n'
+        printf '    appmesh-agent:\n'
+        printf '      - app-run-async\n'
+        printf '    digital-human:\n'
+        printf '      - app-run-task\n'
         printf '    custom-viewer:\n'
         printf '      - app-view\n'
     } >"${POLICY}"
@@ -224,6 +246,13 @@ case_missing_guest() {
     assert_guest_normalized "${POLICY}" "${GUEST_ID}"
     [[ "$(grep -Fxc "    ${GUEST_ID}:" "${POLICY}")" == 1 ]] || fail "guest was duplicated"
     block_of "${POLICY}" "system:appmesh" | grep -Fq "kind: system" || fail "system principal was lost"
+    for service in "${AUTOMATION_ID}|appmesh-maintenance" "${CONTAINER_ID}|appmesh-agent" "${DIGITAL_ID}|digital-human"; do
+        block_of "${POLICY}" "${service%%|*}" | grep -Fq "roles: [${service#*|}]" ||
+            fail "service principal ${service%%|*} was not seeded"
+    done
+    for role in appmesh-maintenance appmesh-agent digital-human; do
+        grep -Fqx "    ${role}:" "${POLICY}" || fail "role ${role} was not seeded"
+    done
     ok "${CASE_NAME}"
 }
 

@@ -18,12 +18,11 @@ owner/follower design.
 | Choose my own administrator password | Pipe it to `set-initial-password`, then restart | [Choosing your own password](#choosing-your-own-administrator-password) |
 | Set the password when a container starts | Mount a secret file and set `APPMESH_ADMIN_PASSWORD_FILE` | [Container first start](#container-first-start) |
 | Replace a leaked or lost password | `rotate-initial-password` (prints the new password once), then restart | [Rotating and forgetting](#rotating-recovering-and-forgetting) |
-| Get a token for CI or an SDK | `automation-token` (machine), or enable the password grant and use `user-token` / `user-token --with-refresh` | [Getting a token](#getting-a-token-for-sdk-and-ci) |
+| Get a token for CI or an SDK | `automation-token` or a machine client (`container-agent`, `digital-human`) with `client_credentials` | [Getting a token](#getting-a-token-for-sdk-and-ci) |
 | Manage users, clients, and sessions | Enable the administration UI with `APPMESH_AUTH_ADMIN_UI=on`, then open `http://127.0.0.1:6068` over a local SSH tunnel | [Administration UI](#administration-ui) |
 | Add another user | `add-user` with the password on standard input | [Adding a user](#adding-a-user) |
 | Delete a user | `delete-user` with the address | [Deleting a user](#deleting-a-user) |
-| Use a password from the Python SDK | Enable the password grant, then use built-in `PasswordGrantProvider`, a custom `TokenProvider`, or exchange the token first | [Python SDK password sign-in](#using-a-password-from-the-python-sdk) |
-| Enable the password grant (optional) | `password_flow: true` in `oidc.yaml` | [Enabling the password grant](#enabling-the-password-grant) |
+| Use a machine identity from the Python SDK | Use built-in `ClientCredentialsProvider` with a client credential file or client id and secret | [Machine identity from the Python SDK](#using-a-machine-identity-from-the-python-sdk) |
 | Turn off refresh tokens (short sessions) | `refresh_token: false` in `oidc.yaml` | [Disabling refresh tokens](#disabling-refresh-tokens) |
 | Manage users on Windows | Static admin/guest only; dynamic users need an external IdP | [Windows user management](#windows-user-management) |
 
@@ -40,8 +39,7 @@ first sign-in, or mount `APPMESH_ADMIN_PASSWORD_FILE` in a container:
 ```shell
 echo 'your-password' | sudo /opt/appmesh/script/appmesh-auth.sh set-initial-password
 # For a fresh native install, start the service after this command.
-# Use browser/device sign-in by default; --username needs password_flow: true.
-appm logon --device
+appm logon --device    # or --browser
 ```
 
 `rotate-initial-password` generates a random password, prints it one time to
@@ -59,6 +57,8 @@ owner-only regular-file check to the `secret-master-key` file at startup.
 | `initial-admin-credentials` | Administrator `username` / `email` / `user_id` / `password_hash` |
 | `initial-viewer-credentials` | Optional read-only viewer (`guest@appmesh.local`), same format. Created only when `APPMESH_AUTH_GUEST=on` |
 | `automation-client` | Secret of the `appmesh-automation` confidential client |
+| `container-agent-client` | Secret of the `appmesh-container-agent` confidential client |
+| `digital-human-client` | Secret of the `appmesh-digital-human` confidential client |
 | `secret-master-key` | Encryption key for protected environment values. Include it in every backup of the work directory. |
 
 The authentication service reads only `password_hash=`. The files do not
@@ -275,32 +275,6 @@ through the pure-Go `modernc.org/sqlite` driver. Identities created with
 the database lives in `work\auth\dex\dex.db` under the App Mesh root, and the
 `add-user` / `delete-user` commands work as documented above.
 
-## Enabling the password grant
-
-The OAuth resource-owner password grant is disabled by default. Enable it in
-built-in mode only when a deployment needs `user-token`, direct CLI/SDK
-password login, `PasswordGrantProvider`, or the container agent:
-
-```yaml
-# config/oidc.yaml
-OIDC:
-  password_flow: true
-```
-
-or with `APPMESH_AUTH_PASSWORD_FLOW=true`. The setting takes effect in two
-places:
-
-- The Engine advertises `password` in the `flows` list of
-  `/appmesh/auth/config`, so the CLI can select password login when requested.
-- `appmesh-auth.sh` / `appmesh-auth.ps1` render the Dex `grantTypes` with
-  `"password"`.
-
-With the default `false`, `user-token` and direct password grants fail fast
-with a clear message. Browser sign-in of local password users still works —
-the Dex password database and `passwordConnector: local` stay enabled — and
-`automation-token` (`client_credentials`) is unaffected. In `external` mode
-the Engine never advertises the password flow and this setting has no effect.
-
 ## Disabling refresh tokens
 
 Deployments that want short-lived sessions can turn off refresh tokens in
@@ -325,9 +299,8 @@ places:
 Sessions then end at access-token expiry (30 minutes): the CLI reports
 "The sign-in session ... expired and cannot be renewed. Run 'appm logon'
 again." instead of attempting a refresh.
-Issuing a token set with `user-token --with-refresh` fails fast in this
-configuration, and a built-in SDK refresh-token provider pointed at this
-issuer gets its grant rejected (`invalid_grant`) and clears its state.
+A built-in SDK refresh-token provider pointed at this issuer gets its grant
+rejected (`invalid_grant`) and clears its state.
 Caller-owned `TokenProvider` implementations are unaffected — their refresh
 credentials never come from this issuer. In `external` mode the identity
 provider owns the token policy and this setting has no effect.
@@ -350,93 +323,73 @@ built-in refresh-token provider fed from a
 [token set](#token-set--access--refresh-token-long-running-sdk-processes).
 Pick one of three sources depending on the identity you need.
 
-### Password grant — user identity (administrator permissions)
+### Machine identities (`client_credentials`)
 
-On the authentication owner host, pipe the password to `user-token`; only the
-access token is printed:
+Built-in mode ships three confidential clients. Each one has a stable service
+Principal bound to a packaged role; its secret is generated once under
+`work/auth/secrets/` (mode 0600) and is never stored in the Dex runtime file
+in plaintext elsewhere:
 
-```shell
-echo 'your-password' | sudo /opt/appmesh/script/appmesh-auth.sh user-token
-export APPMESH_BEARER_TOKEN=$(echo 'your-password' | sudo /opt/appmesh/script/appmesh-auth.sh user-token)
+| Client ID | Role | Secret file | Use |
+| --- | --- | --- | --- |
+| `appmesh-automation` | `appmesh-maintenance` | `automation-client` | CI and unattended maintenance jobs |
+| `appmesh-container-agent` | `appmesh-agent` | `container-agent-client` | Container and Kubernetes agent |
+| `appmesh-digital-human` | `digital-human` | `digital-human-client` | Digital-human runtime |
 
-# Another built-in identity, or a container:
-# Optional guest identity (APPMESH_AUTH_GUEST=on):
-# echo 'guest-password' | sudo /opt/appmesh/script/appmesh-auth.sh user-token guest@appmesh.local
-echo 'your-password' | docker exec -i appmesh /opt/appmesh/script/appmesh-auth.sh user-token
-```
-
-The command wraps the password grant against the local authentication service
-(public client `appmesh-cli`, scope `openid audience:server:client_id:appmesh-api`).
-From a remote machine, run the same grant against the agent endpoint
-`https://<host>:6060/auth/token` — the agent proxies the issuer path, so the
-client never needs to resolve the internal issuer address:
-
-```shell
-export APPMESH_BEARER_TOKEN=$(curl -s -u "appmesh-cli:" -X POST \
-    https://<host>:6060/auth/token \
-    --data-urlencode grant_type=password \
-    --data-urlencode "username=admin@appmesh.local" \
-    --data-urlencode "password=your-password" \
-    --data-urlencode "scope=openid audience:server:client_id:appmesh-api" \
-  | python3 -c 'import sys,json;print(json.load(sys.stdin)["access_token"])')
-```
-
-- The password grant must be enabled for this command (`password_flow: true` or `APPMESH_AUTH_PASSWORD_FLOW=true`); it is off by default.
-- Port 6065 is the loopback authentication service; remote clients use the
-  agent port 6060 instead.
-- The audience scope is colon-separated: `audience:server:client_id:appmesh-api`.
-  Writing `...client_id=appmesh-api` returns
-  `400 invalid_request: Unrecognized scope(s)` — that error means the scope is
-  misspelled.
-
-### `automation-token` — machine identity (unattended)
+On the authentication owner host, `automation-token` exchanges the automation
+client secret for an access token:
 
 ```shell
 export APPMESH_BEARER_TOKEN=$(sudo /opt/appmesh/script/appmesh-auth.sh automation-token)
 ```
 
-- Uses the `appmesh-automation` confidential client with the
-  `client_credentials` grant; no human password is involved.
+`service-client-token <client-id>` exchanges the named client secret the same
+way (for example `service-client-token appmesh-digital-human`).
+
 - The principal carries the `appmesh-maintenance` role (5 permissions; see
   [Roles](#roles)). Application registration and `run_task` return `403`.
 - Available only on the built-in authentication **owner** node.
-- Access tokens live 30 minutes, so refresh them periodically. The packaged
-  Prometheus stack runs with metrics authentication off on its trusted Docker
-  network and needs no token; a deployment with `MetricsRequireAuth=true`
-  supplies and refreshes its own automation token.
+- Access tokens live 30 minutes. The `client_credentials` grant has no refresh
+  token; the SDK `ClientCredentialsProvider` re-mints before expiry and after
+  a 401.
+- The packaged Prometheus stack runs with metrics authentication off on its
+  trusted Docker network and needs no token; a deployment with
+  `MetricsRequireAuth=true` supplies and refreshes its own automation token.
+
+Print a client credential for mounting or configuration with
+`service-client-secret`:
+
+```shell
+sudo /opt/appmesh/script/appmesh-auth.sh service-client-secret appmesh-container-agent
+# client_id=appmesh-container-agent
+# secret=<64 hex characters>
+```
+
+The command prints the persisted credential file (`client_id=` and `secret=`
+lines). Pass the file to the SDK provider, or mount it at the documented path
+for the container agent. Tokens requested by a confidential client use the
+colon-separated audience scope `audience:server:client_id:appmesh-api`; writing
+`...client_id=appmesh-api` returns `400 invalid_request: Unrecognized
+scope(s)`.
 
 ### Token set — access + refresh token (long-running SDK processes)
 
-Add `--with-refresh` (PowerShell: `-WithRefresh`) to `user-token` to mint a
-full token set: the password grant runs with `offline_access` added to the
-scope and the whole grant response is printed as JSON:
-
-```shell
-echo 'your-password' | sudo /opt/appmesh/script/appmesh-auth.sh user-token --with-refresh
-# {"access_token":"...","refresh_token":"...","expires_in":1799,"token_type":"Bearer"}
-```
-
-Without the flag the output is unchanged (access token only). The command
-fails fast when the deployment disabled refresh tokens
-([Disabling refresh tokens](#disabling-refresh-tokens)) and fails when the
-grant response carries no `refresh_token`. The remote equivalent appends
-`offline_access` to the scope of the same password grant against
-`https://<host>:6060/auth/token` and takes `access_token`, `refresh_token`,
-and `expires_in` from the JSON response.
-
-Feed the set to the built-in refresh-token provider of your SDK. Each one
-implements the same `TokenProvider` contract, so the Engine client code path
-is unchanged:
+The Python and Rust `OAuthClient` browser and device flows return a token set
+(access token, refresh token, and expiry) when the issuer issues refresh
+tokens. Feed the set to the built-in refresh-token provider of your SDK. Each
+one implements the same `TokenProvider` contract, so the Engine client code
+path is unchanged:
 
 ```python
 from appmesh import AppMeshClient, OAuthClient
 
+tokens = oauth.complete_authorization_callback(...)  # or wait_for_device_authorization()
 provider = OAuthClient.from_token_set(
     token_url="https://host:6060/auth/token",  # no discovery; refresh-only instance
     client_id="appmesh-cli",
-    access_token=tok["access_token"],
-    refresh_token=tok["refresh_token"],
-    expires_in=tok["expires_in"],
+    access_token=tokens["access_token"],
+    refresh_token=tokens["refresh_token"],
+    expires_in=tokens["expires_in"],
     appmesh_client=client,
     ssl_verify=False,  # for test environments only
 )
@@ -472,71 +425,63 @@ Shared provider behavior (identical across SDKs):
 - Tokens are held in memory only — the SDK never persists them (the CLI's
   `0600` session file remains the persistence story); `clear()` wipes both.
 - The 168h `refresh_token_max_lifetime` absolute cap still applies: after it,
-  mint a new token set (run the grant again).
+  the user must sign in again.
 
-Prefer a token set over `automation-token` when the SDK process should act
-under a user identity with that user's roles; `automation-token` is a
-maintenance machine identity, and its `client_credentials` grant has no
-refresh token, so automation callers keep re-minting.
+Use a user token set when the SDK process must act under a user identity and
+that user's roles. Use a machine client (`client_credentials`) for unattended
+machine identities: it needs no user interaction and re-mints every 30 minutes.
 
 ### Sign-in capabilities by entry point
 
-| Entry point | Password grant | Client credentials | PKCE / device | Refresh |
-| --- | --- | --- | --- | --- |
-| `appmesh-auth.sh user-token` | ✅ | — | — | — by default; ✅ with `--with-refresh` (full token set) |
-| `appmesh-auth.sh automation-token` | — | ✅ | — | — |
-| CLI `appm logon` | ✅ `--password` / `--password-stdin` / `--username` (only when advertised) | — | ✅ automatic, or `--device` / `--browser` | ✅ (session file) |
-| Rust SDK `OAuthClient` | ✅ `password_login()` | — | ✅ | ✅ built-in refresh-token provider (`from_token_set`) or custom `TokenProvider` |
-| Python SDK `OAuthClient` | ✅ `PasswordGrantProvider` | — | ✅ | ✅ built-in refresh-token provider (`from_token_set`) or custom `TokenProvider` |
-| Go / Java / JS SDK | — | — | — | ✅ built-in `RefreshTokenProvider` or custom `TokenProvider`; static bearer setters still available (Go `SetToken`, Java `setBearerToken`, JS `setBearerToken`) |
+| Entry point | Client credentials | PKCE / device | Refresh |
+| --- | --- | --- | --- |
+| `appmesh-auth.sh automation-token` | ✅ | — | — |
+| `appmesh-auth.sh service-client-secret` | Prints a machine client credential | — | — |
+| CLI `appm logon` | — | ✅ automatic, or `--device` / `--browser` | ✅ (session file) |
+| Python SDK `ClientCredentialsProvider` | ✅ | — | Re-mints the access token |
+| Python / Rust SDK `OAuthClient` | — | ✅ | ✅ built-in refresh-token provider (`from_token_set`) or custom `TokenProvider` |
+| Go / Java / JS SDK | — | — | ✅ built-in `RefreshTokenProvider` or custom `TokenProvider`; static bearer setters still available (Go `SetToken`, Java `setBearerToken`, JS `setBearerToken`) |
 
 Without flags, the CLI selects the method from the advertised flows and the
 local display: browser authorization on a desktop computer, and device
-authorization on a headless computer. It uses the password grant only when the
-caller selects it and the Engine advertises the flow.
+authorization on a headless computer.
 
 The CLI never prints tokens: `appm loginfo` shows the principal and the expiry
-only. Use the grant or `automation-token` when you need the raw token. With
+only. Use a machine client (`automation-token` or `service-client-secret` with
+the SDK provider) when you need a raw unattended token. With
 `APPMESH_BEARER_TOKEN` set, the CLI uses the token as-is until it expires — no
 session file, no refresh. `appm loginfo` then works without a stored session
 and reports the principal and expiry from that token.
 
-## Using a password from the Python SDK
+## Using a machine identity from the Python SDK
 
-`AppMeshClient` accepts a `bearer_token` or a `token_provider`. The password
-grant must be enabled (`password_flow: true` or
-`APPMESH_AUTH_PASSWORD_FLOW=true`); it is off by default.
-
-The built-in `PasswordGrantProvider` runs the password grant inside the SDK: it
-mints an access token on first use, re-mints shortly before expiry (the access
-token lives only 30 minutes), and re-authenticates once after an Engine 401.
-With `password_file` the file is re-read on every grant, so a password rotation
-takes effect without a process restart:
+`AppMeshClient` accepts a `bearer_token`, a `token_provider`, or a static
+header. For unattended machine identities, use the built-in
+`ClientCredentialsProvider`: it mints an access token with the
+`client_credentials` grant on first use, re-mints shortly before expiry (the
+access token lives only 30 minutes), and re-authenticates once after an Engine
+401. With `credential_file` it reads the launcher's `client_id=` / `secret=`
+file on every grant, so a secret rotation takes effect without a process
+restart:
 
 ```python
-from appmesh import AppMeshClient, PasswordGrantProvider
+from appmesh import AppMeshClient, ClientCredentialsProvider
 
-provider = PasswordGrantProvider(
+provider = ClientCredentialsProvider(
     token_url="https://host:6060/auth/token",  # HTTPS, or plain HTTP on loopback only
-    username="admin@appmesh.local",
-    password_file="/etc/appmesh/agent-password",  # or password="your-password"
+    credential_file="/etc/appmesh/agent-client",  # or client_id=... + client_secret=...
     ssl_verify=False,  # for test environments only
 )
 c = AppMeshClient(base_url="https://host:6060",
                   token_provider=provider,
                   ssl_verify=False)
-print(c.get_current_principal()["roles"])  # ['appmesh-admin']
+print(c.get_current_principal()["roles"])  # ['appmesh-agent']
 ```
 
-A bad-credentials response from the issuer — `access_denied` on the bundled
-Dex, `invalid_grant` on RFC 6749 issuers — permanently disables the provider;
-network and transient errors keep the token state, so the next call retries.
-The password never crosses into the Engine client — only access tokens do.
-
-The simpler equivalent is to run the password grant outside the SDK and pass
-the result as `bearer_token`. A caller-written `TokenProvider` subclass
-following the same contract also works — the rest of the SDK code does not
-change.
+A rejected client credential (`invalid_client` / `unauthorized_client`)
+permanently disables the provider; network and transient errors keep the token
+state, so the next call retries. The client secret never crosses into the
+Engine client — only access tokens do.
 
 Other SDKs take the token directly — Go `client.SetToken(...)`, Rust
 `client.set_token(...)`, Java `setBearerToken(...)`, JavaScript
@@ -568,7 +513,7 @@ A principal without any key can also be re-keyed by an administrator who still h
 | --- | --- |
 | Administrator | `admin@appmesh.local` / username `admin` / user ID `2d1c8c38-3898-4c89-a78b-3caa42f203c1` |
 | Read-only viewer (optional, `APPMESH_AUTH_GUEST=on`) | `guest@appmesh.local` / username `guest` / user ID `93ad39b4-eb6f-4945-97a1-3366451867fb` |
-| Automation client | `appmesh-automation` (confidential; the principal is derived from the client ID and stays stable across secret regeneration) |
+| Machine clients | `appmesh-automation`, `appmesh-container-agent`, `appmesh-digital-human` (confidential; each principal is derived from the client ID and stays stable across secret regeneration) |
 
 OAuth clients defined in `src/apps/identity/dex.yaml`:
 
@@ -577,8 +522,10 @@ OAuth clients defined in `src/apps/identity/dex.yaml`:
 | `appmesh-api` | public | Audience target |
 | `appmesh-cli` | public | CLI and native clients (RFC 8252) |
 | `appmesh-web` | public | Browser authorization code + PKCE |
-| `appmesh-mcp-user` | public | MCP clients (Dex has no dynamic registration); PKCE S256 is mandatory — third-party MCP clients follow the MCP spec's authorization code + PKCE flow; a client that cannot reach the issuer presents a password-flow token instead |
+| `appmesh-mcp-user` | public | MCP clients (Dex has no dynamic registration); PKCE S256 is mandatory — third-party MCP clients follow the MCP spec's authorization code + PKCE flow; a client that cannot reach the issuer can present a service-client token instead |
 | `appmesh-automation` | confidential | `client_credentials` for CI and unattended jobs |
+| `appmesh-container-agent` | confidential | `client_credentials` for the container and Kubernetes agent |
+| `appmesh-digital-human` | confidential | `client_credentials` for the digital-human integration |
 
 ### Lifetimes
 
@@ -604,6 +551,8 @@ processes must re-authenticate after the access token expires.
 | `appmesh-admin` | All 32 permissions, including `app-reg`, `app-run-task`, `file-delete`, `host-forward`, `principal-set`, `role-set`, `namespace-set`, `policy-set`, `workflow-admin` |
 | `appmesh-maintenance` | `app-control`, `app-manage-all`, `app-view-all`, `config-view`, `host-resource-view` |
 | `appmesh-workflow-runner` | `app-delete`, `app-output-view`, `app-reg`, `app-run-async`, `app-run-task`, `app-subscribe`, `app-view`, `host-forward`, `label-view`; bound to workflow step applications |
+| `appmesh-agent` | `app-delete`, `app-output-view`, `app-run-async`, `app-view`; bound to `appmesh-container-agent` |
+| `digital-human` | `app-run-task`, `app-view`, `app-output-view`; bound to `appmesh-digital-human` |
 | `appmesh-viewer` | `app-view`, `app-output-view`, `config-view`, `host-resource-view`, `label-view`, `role-view` |
 
 `GET /appmesh/permissions` returns the full permission list. The packaged role assignments are in `src/daemon/security/authorization.yaml`.

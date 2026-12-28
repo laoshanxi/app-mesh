@@ -154,7 +154,7 @@ Listeners of `appmesh_master`:
 | 6060 → 6060 | Go agent REST front | REST clients and SDKs; applies its own `X-Target-Host` forwarding |
 | 6062 → 6062 | engine TCP API | SDK TCP transport: event subscriptions and task workers |
 | 6063 → 6063 | engine WSS/HTTPS listener | the CLI (`appm` speaks WSS) and SDK WSS clients |
-| 6065 → 127.0.0.1:6065 | Dex authentication listener (TLS on the non-loopback listener) | followers in-network; host loopback only, for password and device flows |
+| 6065 → 127.0.0.1:6065 | Dex authentication listener (TLS on the non-loopback listener) | followers in-network; host loopback only, for device flows |
 | 443 → 443 | web UI | browsers; the UI shares the master network namespace |
 
 The engine listeners 6062 and 6063 are TLS and bearer-authenticated. Environment variables:
@@ -174,18 +174,29 @@ A container healthcheck calls `appmesh-auth.sh service-health`; followers gate o
 
 The `appmesh_mcp` service runs the MCP server from the published `laoshanxi/appmesh:mcp` image: an OAuth resource server that validates caller tokens against the master's Dex and forwards the same token to the engine, which enforces RBAC. The master's TLS material lives in the `appmesh_tls` named volume; the MCP service and the followers mount exactly its `ca.pem` (a read-only subpath mount) to verify the engine — the master's private keys never cross a service boundary. Followers serve TLS under their own identities; only verification trust is shared.
 
-The OAuth metadata advertises the in-network issuer, which a host client cannot resolve. A host client passes a token from the password flow instead of running the browser flow. The sample enables that grant explicitly for its test sign-in; the TLS issuer uses the copied master CA:
+The OAuth metadata advertises the in-network issuer, which a host client cannot resolve directly. Obtain a host token through the device flow against the published issuer route with the copied master CA (the Python SDK example prints the verification URL; open it in a host browser):
 
 ```shell
 docker cp appmesh_master:/opt/appmesh/work/ssl/ca.pem ./master-ca.pem
-curl -s --cacert ./master-ca.pem -u "appmesh-mcp-user:" -X POST https://127.0.0.1:6065/auth/token \
-    --data-urlencode grant_type=password \
-    --data-urlencode "username=admin@appmesh.local" \
-    --data-urlencode "password=<password>" \
-    --data-urlencode "scope=openid audience:server:client_id:appmesh-api"
+python3 - <<'PY'
+from appmesh import AppMeshClient, OAuthClient
+client = AppMeshClient(base_url="https://127.0.0.1:6063", ssl_verify="./master-ca.pem")
+oauth = OAuthClient(
+    appmesh_client=client,
+    issuer="https://appmesh_master:6065/auth",
+    access_url="https://127.0.0.1:6065/auth",
+    client_id="appmesh-mcp-user",
+    scopes="openid audience:server:client_id:appmesh-api",
+    ssl_verify="./master-ca.pem",
+)
+device = oauth.device_authorization()
+print(device["verification_uri_complete"])
+tokens = oauth.wait_for_device_authorization(device)
+print(tokens["access_token"])
+PY
 ```
 
-Point the MCP client at `http://127.0.0.1:6070/mcp` with the returned access token as the bearer. The endpoint is plaintext on host loopback only, the same posture as the Dex port. The application and file tools accept an optional `target_host` argument: pass a follower's full hostname (the compose hostname, e.g. `appmesh_slave1`) and the server forwards the call with `X-Target-Host`, the same semantics as REST forwarding.
+Alternatively use a machine client token from `appmesh-auth.sh service-client-token` on the master. Point the MCP client at `http://127.0.0.1:6070/mcp` with the returned access token as the bearer. The endpoint is plaintext on host loopback only, the same posture as the Dex port. The application and file tools accept an optional `target_host` argument: pass a follower's full hostname (the compose hostname, e.g. `appmesh_slave1`) and the server forwards the call with `X-Target-Host`, the same semantics as REST forwarding.
 
 ### 5.2 First sign-in in the compose cluster
 
@@ -194,10 +205,12 @@ The compose cluster has no stored plaintext password, so choose the administrato
 ```shell
 printf '%s\n' '<password>' | docker exec -i appmesh_master /opt/appmesh/script/appmesh-auth.sh set-initial-password
 docker restart appmesh_master
-docker exec appmesh_master sh -c 'printf "%s\n" "<password>" | /opt/appmesh/bin/appm -H wss://127.0.0.1:6063 --ca-cert /opt/appmesh/work/ssl/ca.pem logon --username admin@appmesh.local --password-stdin --auth-access-url https://127.0.0.1:6065/auth'
+docker exec -it appmesh_master /opt/appmesh/bin/appm -H wss://127.0.0.1:6063 \
+  --ca-cert /opt/appmesh/work/ssl/ca.pem logon --device \
+  --auth-access-url https://127.0.0.1:6065/auth
 ```
 
-- The test compose file enables the password grant explicitly. The issuer listener is TLS; the node CA verifies both the engine and the authentication service.
+- Local password users enter the administrator password on the Dex login page during the browser or device flow; the issuer listener is TLS and the node CA verifies both the engine and the authentication service.
 - The master's server certificate covers `127.0.0.1`, the container address, `localhost`, and the underlined hostname `appmesh_master` (the Vault overlay uses the hyphenated `appmesh-master` alias).
 - After enrollment, host-side CLI work uses the published WSS port. The issuer hostname does not resolve on the host, so point the CLI at the published Dex route:
 

@@ -162,7 +162,7 @@ Enrollment guidance for operators:
 - Run the enrollment from the daemon host, with the packaged administrator signed in, as the first action after installation.
 - The enrollment window closes after the first success, after the installation of a pre-existing first-administrator binding, or when the node becomes an authentication replica.
 - Keep the packaged administrator credential in the secrets file protected. The file is the bootstrap credential. Limit file access to the installation user.
-- If the packaged credential is exposed, treat it as compromised: enroll the first administrator, then disable the password flow or replace the credential before the node serves remote clients.
+- If the packaged credential is exposed, treat it as compromised: replace the credential with `set-initial-password` or `rotate-initial-password` before the node serves remote clients.
 
 ## Built-in credentials
 

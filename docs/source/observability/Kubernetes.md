@@ -19,46 +19,37 @@ docker run --net=host --cidfile=/tmp/container.id -v /tmp/container.id:/tmp/cont
 
 ### 1.1 Authentication
 
-Each host runs its own App Mesh with its own built-in authentication, so a Job submitter cannot know every node's password — and does not need to. Two options:
+Each host runs its own App Mesh with its own built-in authentication, so a Job submitter does not need a user password. Two options:
 
 | Option | How | Lifetime |
 | --- | --- | --- |
 | Static bearer | `APPMESH_BEARER_TOKEN` environment variable | 30 minutes — short jobs only |
-| Node-local credentials (recommended) | A `hostPath`-mounted password file; the agent container exchanges it for a token at startup and re-authenticates on expiry; the host-side cleanup monitor re-authenticates the same way | Unattended, any container lifetime |
+| Node-local machine credential (recommended) | A `hostPath`-mounted client credential file; the agent container exchanges it with the `client_credentials` grant at startup and re-mints on expiry; the host-side cleanup monitor re-authenticates the same way | Unattended, any container lifetime |
 
-One-time setup on each node — enable the password grant for node-local credentials (`APPMESH_AUTH_PASSWORD_FLOW=true` in the service environment; it is off by default), create a least-privilege role, then create a dedicated user bound to it. `add-user` needs the administration UI, which is off by default: set `APPMESH_AUTH_ADMIN_UI=on` in the service environment, restart, add the user, then set it back to `off` and restart. The administration UI stays loopback-only; use `add-user` on the host. The agent runs applications through `POST /appmesh/apps/run`, which needs `app-run-async` — not `app-reg`. Without the second argument, `add-user` binds the read-only `appmesh-viewer` role and every run fails with 403:
+The packaged `appmesh-container-agent` confidential client carries the built-in `appmesh-agent` role (`app-run-async`, `app-output-view`, `app-delete`, `app-view`). The agent runs applications through `POST /appmesh/apps/run`, which needs `app-run-async` — not `app-reg`. One-time setup on each node prints the client credential into a host file that the daemon execution user can read:
 
 ```shell
-# Requires an administrator token; see Authentication, "Password grant".
-export APPMESH_BEARER_TOKEN=$(echo 'admin-password' | sudo /opt/appmesh/script/appmesh-auth.sh user-token)
-curl -k -X PUT https://127.0.0.1:6060/appmesh/roles/appmesh-agent \
-  -H "Authorization: Bearer $APPMESH_BEARER_TOKEN" \
-  -H "X-Nonce: $(openssl rand -hex 16)" \
-  -H "Content-Type: application/json" \
-  -d '["app-run-async", "app-output-view", "app-delete", "app-view"]'
-unset APPMESH_BEARER_TOKEN
-
-openssl rand -hex 24 | sudo tee /etc/appmesh/agent-password | \
-  sudo /opt/appmesh/script/appmesh-auth.sh add-user agent@appmesh.local appmesh-agent
-sudo chmod 600 /etc/appmesh/agent-password
+sudo /opt/appmesh/script/appmesh-auth.sh service-client-secret appmesh-container-agent \
+  | sudo tee /etc/appmesh/agent-client >/dev/null
+sudo chown <daemon-execution-user> /etc/appmesh/agent-client
+sudo chmod 600 /etc/appmesh/agent-client
 ```
 
-The built-in `appmesh-maintenance` role cannot run applications and fails with 403 here. See [Authentication](../security/Authentication.md) for the role and permission model.
+The `appmesh-maintenance` role of the automation client cannot run applications and fails with 403 here. See [Authentication](../security/Authentication.md) for the role and permission model.
 
 The agent container reads these environment variables:
 
 | Variable | Default | Purpose |
 | --- | --- | --- |
-| `APPMESH_BEARER_TOKEN` | — | Static token; disables the password grant |
-| `APPMESH_AGENT_USERNAME` | `admin@appmesh.local` | User for the password grant |
-| `APPMESH_AGENT_PASSWORD_FILE` | `/run/appmesh/agent-password` | Password file path inside the container |
+| `APPMESH_BEARER_TOKEN` | — | Static token; disables the machine credential |
+| `APPMESH_AGENT_CLIENT_FILE` | `/run/appmesh/agent-client` | Client credential file path inside the container |
 | `APPMESH_AGENT_TOKEN_URL` | `https://127.0.0.1:6060/auth/token` | Token endpoint of the node-local agent |
-| `APPMESH_AGENT_HOST_PASSWORD_FILE` | `/etc/appmesh/agent-password` | Password file path on the host, used by the cleanup monitor |
+| `APPMESH_AGENT_HOST_CLIENT_FILE` | `/etc/appmesh/agent-client` | Client credential file path on the host, used by the cleanup monitor |
 
 Security notes:
 
-- The agent exchanges the password with the password grant. Enable `password_flow` / `APPMESH_AUTH_PASSWORD_FLOW=true` on the host daemon, or provide `APPMESH_BEARER_TOKEN` instead.
-- The password never appears in the Job manifest, in a Kubernetes Secret, or in an environment variable, so it cannot leak through `kubectl describe pod`, `docker inspect`, or CI logs.
+- The agent exchanges the client credential with the `client_credentials` grant. The file contains `client_id=` and `secret=` lines; rotate the secret by updating the file on the node and restarting the container agent.
+- The client secret never appears in the Job manifest or in an environment variable, so it cannot leak through `kubectl describe pod`, `docker inspect`, or CI logs.
 - Restrict with RBAC and PodSecurity who can create pods with this `hostPath` + `hostNetwork` combination: such a pod can run commands on the node — that is the purpose of this image.
 
 ### 1.2 Job example
@@ -77,18 +68,15 @@ spec:
       - name: native-cmd-test
         image: laoshanxi/appmesh:container_agent
         args: ["docker ps"]
-        env:
-        - name: APPMESH_AGENT_USERNAME
-          value: agent@appmesh.local
         volumeMounts:
         - name: agent-cred
-          mountPath: /run/appmesh/agent-password
-          subPath: agent-password
+          mountPath: /run/appmesh/agent-client
+          subPath: agent-client
           readOnly: true
       volumes:
       - name: agent-cred
         hostPath:
-          path: /etc/appmesh/agent-password
+          path: /etc/appmesh/agent-client
           type: File
       restartPolicy: Never
       hostNetwork: true
@@ -119,5 +107,5 @@ Applications on Kubernetes follow the [Open Service Broker API](https://github.c
 ## 3. Related
 
 - [REST API](../interfaces/RESTAPI.md) — the application and run endpoints the agent container drives
-- [Authentication](../security/Authentication.md) — roles, permissions, and the password grant
+- [Authentication](../security/Authentication.md) — roles, permissions, and machine clients
 - [Deploy](../deploy/Install.md) — host installation

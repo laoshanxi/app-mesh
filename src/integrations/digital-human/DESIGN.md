@@ -70,7 +70,7 @@
 |---|---|
 | llm-agent（`src/apps/llm-agent`） | 大脑。setup.sh 注册 App：`<venv>/bin/python -m llm_agent --server 127.0.0.1:6062`。工作目录指向仓库内 llm-agent 包。不修改其代码 |
 | Workflow 引擎 | 多步编排与定时任务。示例：`workflows/daily-digest.yaml` |
-| daemon RBAC / OIDC | 认证与授权。技能调用走最小权限账号 dh-bot |
+| daemon RBAC / OIDC | 认证与授权。技能调用走最小权限客户端 appmesh-digital-human |
 | 事件订阅 / 文件 API | 预留。Phase 2 使用 |
 
 ## 5. 设计决策
@@ -97,8 +97,7 @@ claude-agent-sdk 要求 Python ≥ 3.10。系统默认 Python 为 3.9。setup.sh
 1. 创建 `runtime/venv` 并安装依赖；
 2. 渲染 App 定义模板（`@占位符@` 替换为实际路径）；
 3. 注册技能 App、IM 适配器、大脑 App、示例 workflow；
-4. 创建角色 `digital-human`（仅 `app-run-task` / `app-view` / `app-output-view`）；
-5. 创建运行时账号 `dh-bot@<team>.local` 并写入 600 权限密码文件（`runtime/<team>/dh-bot.password`；密码流不可用时改写 `admin.password` 并删除失效的 dh-bot 文件）；
+4. 写入运行时客户端凭据（打包的 `appmesh-digital-human` 机密客户端，角色 `digital-human`，仅 `app-run-task` / `app-view` / `app-output-view`；凭据复制到 600 权限的 `runtime/<team>/dh-client.credentials`）；
 6. 生成 `runtime/<team>/SKILL_CATALOG.md`（技能清单）。
 
 多个 team 部署在同一节点时，依靠 App 名前缀隔离。每个 team 有独立的知识库目录和会话目录。
@@ -107,13 +106,13 @@ claude-agent-sdk 要求 Python ≥ 3.10。系统默认 Python 为 3.9。setup.sh
 
 | 层 | 措施 |
 |---|---|
-| 认证 | OIDC bearer（daemon）。管理员用于部署；dh-bot 用于运行时 |
+| 认证 | OIDC bearer（daemon）。管理员用于部署；`appmesh-digital-human` 机器客户端（client_credentials）用于运行时 |
 | 授权 | 角色 `digital-human` 仅三项权限。实测：run_task 放行；注册 App 返回 403；管理 principal 返回 403 |
-| 密钥 | 模型密钥经 `-z` 加密存储。daemon API 不回显。本机文件（`dh-bot.env`、渲染后的 agent.yaml）权限 600 |
+| 密钥 | 模型密钥经 `-z` 加密存储。daemon API 不回显。本机文件（`dh-client.credentials`、渲染后的 agent.yaml）权限 600 |
 | 高危操作 | 审批闸门（D5）。审批人不得为申请人（`approval.decide` 拒绝自审批）；审批单与操作的绑定 payload 只能由执行方（ops-action）写入，oa-approval 不接受外部 payload；校验与消费由一条条件 UPDATE 原子完成（`approval.consume`），同一审批只执行一次。实测：自审批、伪造 payload、服务不匹配、重复执行均被拒 |
 | 审批存储 | `approvals.db`（SQLite）。跨进程（oa-approval 与 ops-action 两个 App）原子性由事务提供：decide/consume 为条件 UPDATE，先到者得；库文件权限 600 |
 | IM 入口 | 适配器默认只监听 127.0.0.1（`DH_IM_BIND` 覆盖）。对外暴露必须设置 `DH_IM_TOKEN`：除 `/healthz` 外所有端点要求 `Authorization: Bearer` 或 `X-IM-Token`。请求体上限 1MB（`DH_IM_MAX_BODY`）；Content-Length 非法为负返回 400；非 JSON 对象返回 400；飞书 event_id 去重表有界（`DH_IM_MAX_EVENTS`，默认 1 万）；任务队列有界（`DH_IM_MAX_QUEUE`，默认 200），满时返回 429 |
-| 运行时凭据 | SDK `PasswordGrantProvider` + 600 权限密码文件（`dh-bot.password`，回退 `admin.password`）：铸造、过期前刷新、401 后重认证由 SDK 处理；密码文件每次授予时重读，轮换免重启。App 内经 `DH_TOKEN_URL/DH_BOT_USER/DH_BOT_PASSWORD_FILE` 显式注入；chat.py/skill 手工调用按 `runtime/<team>/` 约定路径自动发现。不生成任何铸 token 脚本，密码不进脚本正文 |
+| 运行时凭据 | SDK `ClientCredentialsProvider` + 600 权限客户端凭据文件（`dh-client.credentials`，`client_id=` + `secret=`）：铸造、过期前刷新、401 后重认证由 SDK 处理；文件每次授予时重读，client secret 轮换免重启。App 内经 `DH_TOKEN_URL/DH_CLIENT_CREDENTIAL_FILE` 显式注入；chat.py/skill 手工调用按 `runtime/<team>/` 约定路径自动发现。不生成任何铸 token 脚本，secret 不进脚本正文 |
 | Workflow 注入 | 用户输入注入 JSON 文档必须用 `toJSON()` 表达式（引擎已支持）。示例见 `workflows/daily-digest.yaml`。直接内插会被引号破坏或注入字段 |
 | 审计 | 审批记录、执行日志、daemon 日志、会话 transcript |
 
@@ -138,7 +137,7 @@ claude-agent-sdk 要求 Python ≥ 3.10。系统默认 Python 为 3.9。setup.sh
 | IM 适配器异步问答 | 通过。两轮实测 20 秒 / 30 秒，答案正确 |
 | 飞书格式握手与去重 | 通过 |
 | kb-search 向量化（TF-IDF） | 通过。语义近似查询排序正确 |
-| 最小权限账号 dh-bot | 通过。权限边界实测（见第 7 节） |
+| 最小权限客户端 digital-human | 通过。权限边界实测（见第 7 节） |
 | 审批闸门（大脑驱动全流程） | 通过。申请 → 审批 → 执行 → 状态确认 |
 
 ### 8.3 系统标准环境（2026-10-16，/opt/appmesh 3.0.1）
@@ -186,13 +185,13 @@ claude-agent-sdk 要求 Python ≥ 3.10。系统默认 Python 为 3.9。setup.sh
 
 | 项 | 变更 |
 |---|---|
-| token 生命周期 | 手搓缓存/401 重试/`DH_TOKEN_CMD` 全部移除，改 SDK `PasswordGrantProvider`（铸造/过期前刷新/401 重认证内建）；token-bot.sh / admin-token.sh 不再生成 |
+| token 生命周期 | 手搓缓存/401 重试/`DH_TOKEN_CMD` 全部移除，改 SDK `ClientCredentialsProvider`（铸造/过期前刷新/401 重认证内建）；token-bot.sh / admin-token.sh 不再生成 |
 | 审批台账 | SQLite 存储：事务原子、条件 UPDATE 先到者得、0600 |
 | setup.sh | 密码文件（600）取代铸 token 脚本；`DH_ADMIN_PASSWORD` 转义块删除；探测用 `--data-urlencode` |
 | 兼容 | PyPI 3.0.10 `token_url` 须完整端点，`_token_url()` 归一化兼容 |
 | toJSON | 收紧为大小写敏感（对齐 GitHub Actions） |
 
-容器复验（appmesh:latest + 内置 Dex，全新安装）：setup.sh 一次通过且 dh-bot 主路径生效；无静态 token 的 `skill` 调用经 provider 铸 token 成功；自审批/伪造 payload/重复消费全部被拦；`approvals.db`/`ops-exec.log` 0600；适配器 CL:-1 → 400、健康检查 0。`tests/` 23 用例、多进程 90/90、workflow `go test` 全绿。
+容器复验（appmesh:latest + 内置 Dex，全新安装）：setup.sh 一次通过且机器客户端主路径生效；无静态 token 的 `skill` 调用经 provider 铸 token 成功；自审批/伪造 payload/重复消费全部被拦；`approvals.db`/`ops-exec.log` 0600；适配器 CL:-1 → 400、健康检查 0。`tests/` 23 用例、多进程 90/90、workflow `go test` 全绿。
 
 ## 9. 环境记录
 
@@ -203,18 +202,15 @@ claude-agent-sdk 要求 Python ≥ 3.10。系统默认 Python 为 3.9。setup.sh
 
 全新安装注意事项：
 
-1. 先执行 `appm logon` 一次。直接用密码流铸 token 调 API 时，admin principal 无角色（`Permission denied`）。logon 触发角色配置。
-2. 重装后删除 `runtime/<team>/dh-bot.env`。旧凭据与新身份库不匹配。重跑 setup.sh 会生成新密码。
+1. 部署前先用 `appm logon` 完成管理员首登（browser/device flow），或提供有部署权限的 `APPMESH_BEARER_TOKEN`。
+2. 重装后重跑 setup.sh 会重新复制 `runtime/<team>/dh-client.credentials`。
 3. root daemon 下 Claude CLI 拒绝 `--dangerously-skip-permissions`。已在引擎层修复：`src/apps/llm-agent/llm_agent/claude_sdk.py` 检测 root + `bypassPermissions`，自动设置 `IS_SANDBOX=1`（不覆盖显式设置，输出警告日志）。
-4. root 安装下 `print-initial-password` 与 `add-user` 需要 sudo。用户管理 UI 默认关闭，`add-user` 前须在 `appmesh.default` 设 `APPMESH_AUTH_ADMIN_UI=on` 并重启 daemon，完成后改回 `off` 再重启。
-
-dh-bot 账号状态：全新安装后待启用。启用命令（密码见 `runtime/<team>/dh-bot.env`）：
+4. root 安装下读取打包的客户端凭据需要 sudo（或由管理员导出 `DH_CLIENT_CREDENTIAL_FILE`）：
 
 ```bash
-printf '%s' '<密码>' | sudo /opt/appmesh/script/appmesh-auth.sh add-user dh-bot@demo.local digital-human
+sudo /opt/appmesh/script/appmesh-auth.sh service-client-secret appmesh-digital-human > dh-client.credentials
+chmod 600 dh-client.credentials
 ```
-
-执行后重跑 `setup.sh --team demo`。运行时凭据自动切换为 dh-bot。当前 dh-bot 密码为开发期占位串。环境升级前必须轮换（delete-user 后用强密码重建）。
 
 ## 10. 已知问题与规避
 
@@ -229,14 +225,14 @@ printf '%s' '<密码>' | sudo /opt/appmesh/script/appmesh-auth.sh add-user dh-bo
 7. **单个 CJK 字符 token 噪声大。** 短文档与查询的余弦相似度失真。向量只使用 CJK bigram 与 ASCII 词。
 8. **macOS bash 3.2 的变量名解析。** `$变量` 后紧跟全角字符时，多字节字符并入变量名，触发 unbound variable。正确写法：`${变量}`。
 9. **GLM 网关回合延迟波动大（30 秒至 10 分钟）。** 客户端 `run_task` 超时设为 ≥ 300 秒。IM 适配器按异步模式设计（webhook 立即应答，答案推送收件箱）。
-10. **automation-token 不适用于数字人运行时。** `appmesh-maintenance` 角色不含 `app-run-task`。因此自建角色 `digital-human`。
+10. **automation-token 不适用于数字人运行时。** `appmesh-maintenance` 角色不含 `app-run-task`。因此使用独立的 `appmesh-digital-human` 客户端与 `digital-human` 角色。
 11. **`skill` 脚本的 CA 默认路径。** 曾默认指向退役的 E2E 沙箱 `/private/tmp/appmesh-e2e/ssl/ca.pem`，文件不存在导致 SSL 校验抛 `ValueError`。已改为 `/opt/appmesh/ssl/ca.pem`。
-12. **`DH_ADMIN_PASSWORD` 含特殊字符曾破坏生成的 admin-token.sh。** `"` 使脚本语法错误，`$` 运行时二次展开。2026-10-24 起不再生成铸 token 脚本：密码原样写入 600 权限的 `admin.password`，由 SDK provider 直接使用，转义问题连根消除。
-13. **dh-bot.env 的值必须单引号包裹。** 密码或用户名含特殊字符（如 `<>'`）会破坏 `source` 语法。setup.sh 写入时统一单引号并转义内嵌单引号。
+12. **运行时凭据文件只含十六进制密钥。** `dh-client.credentials` 为 `client_id=` 与 `secret=` 两行，由 SDK provider 直接读取，避免 shell 转义问题。
+13. **凭据文件按 team 复制。** `runtime/<team>/dh-client.credentials` 与打包凭据内容一致；secret 轮换后重跑 setup.sh 或重读文件生效。
 14. **health_check_cmd 不经 shell 执行。** daemon 直接 exec（AppProcess 无 shell），重定向语法（`>/dev/null`）被当作字面参数传给 curl，恒 exit 3，应用被永久判为不健康。静默输出用参数形式（`curl -sf ... -o /dev/null`）。同因，health_check_cmd 不能使用 `&&`、管道、变量展开。
 15. **token 重试语义由 SDK provider 负责。** 2026-10-24 起适配器不再手工缓存 token / 匹配 401 文本（答案正文含 "401" 曾误触发重发导致大脑重复处理）。
-16. **`PasswordGrantProvider.token_url` 是完整端点语义（PyPI 3.0.10 与仓库 HEAD 一致）。** 传 base URL 会打到 Dex 根路径（404，报 `oauth_request_failed`）。`dh_client._token_url()` 统一补全 `/auth/token`，env 可写 base（与 appmesh-auth.sh 约定一致）或完整端点。
-17. **`DH_TOKEN_CMD` 已退役。** 运行时凭据统一走 provider（密码文件）；`skill`/chat.py 凭据二选一：`APPMESH_BEARER_TOKEN`（静态）或 provider 约定路径/env。
+16. **`ClientCredentialsProvider.token_url` 是完整端点语义。** 传 base URL 会打到 Dex 根路径（404，报 `oauth_request_failed`）。`dh_client._token_url()` 统一补全 `/auth/token`，env 可写 base 或完整端点。
+17. **`DH_TOKEN_CMD` 已退役。** 运行时凭据统一走 provider（凭据文件）；`skill`/chat.py 凭据二选一：`APPMESH_BEARER_TOKEN`（静态）或 `DH_CLIENT_CREDENTIAL_FILE`/约定路径。
 
 ## 11. 未完成工作
 

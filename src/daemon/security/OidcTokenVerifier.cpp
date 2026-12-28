@@ -105,12 +105,6 @@ void OidcTokenVerifier::loadConfig()
 			throw std::invalid_argument("OIDC tls_verify must be true or false");
 		m_config.dexTlsVerify = oidc["tls_verify"].asBool();
 	}
-	if (oidc.isMember("password_flow"))
-	{
-		if (!oidc["password_flow"].isBool())
-			throw std::invalid_argument("OIDC password_flow must be true or false");
-		m_config.passwordFlow = oidc["password_flow"].asBool();
-	}
 	if (oidc.isMember("refresh_token"))
 	{
 		if (!oidc["refresh_token"].isBool())
@@ -154,20 +148,6 @@ void OidcTokenVerifier::loadConfig()
 			m_config.dexTlsVerify = false;
 		else
 			throw std::invalid_argument("APPMESH_AUTH_TLS_VERIFY must be true or false");
-	}
-	const char *passwordFlow = environment("APPMESH_AUTH_PASSWORD_FLOW");
-	if (passwordFlow != nullptr && passwordFlow[0] != '\0')
-	{
-		const auto value = Utility::strTolower(passwordFlow);
-		// Keep this value set identical to the launchers (appmesh-auth.sh and
-		// appmesh-auth.ps1): they render the Dex grant types from the same
-		// setting, and a value one side rejects would leave the two out of step.
-		if (value == "1" || value == "true")
-			m_config.passwordFlow = true;
-		else if (value == "0" || value == "false" || value == "off" || value == "disabled")
-			m_config.passwordFlow = false;
-		else
-			throw std::invalid_argument("APPMESH_AUTH_PASSWORD_FLOW must be true or false");
 	}
 	const char *refreshToken = environment("APPMESH_AUTH_REFRESH_TOKEN");
 	if (refreshToken != nullptr && refreshToken[0] != '\0')

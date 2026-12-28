@@ -4,14 +4,12 @@ use serde::Deserialize;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 use tokio::net::{TcpListener, TcpStream};
-use zeroize::Zeroizing;
 
 use crate::app::{Cli, LoginfoArgs, LogoffArgs, LogonArgs};
 use crate::client::{api_key_configured, build_client, build_client_with_auth, get_current_endpoint};
 use crate::output::format::short_principal;
 use crate::util::config::{self, StoredSession, ENV_AUTH_ACCESS_URL, ENV_AUTH_ALLOW_HTTP};
 use crate::util::display_env::has_display;
-use crate::util::password::{prompt_password, prompt_username, read_password_stdin};
 
 #[derive(Debug, Deserialize)]
 struct EngineAuthConfig {
@@ -43,32 +41,20 @@ struct FirstAdminEnrollment {
     subject: Option<String>,
 }
 
-// The built-in password source matches packaged identities by email. Expand
-// the packaged short names (admin and guest) to their email form.
-const BUILTIN_EMAIL_DOMAIN: &str = "appmesh.local";
-
-fn builtin_email(username: &str) -> Option<String> {
-    (!username.contains('@')).then(|| format!("{username}@{BUILTIN_EMAIL_DOMAIN}"))
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum LoginMethod {
     Browser,
     Device,
-    Password,
 }
 
 // Pick the sign-in flow from the advertised capabilities and the local display:
-// a desktop browser round-trip beats a device-code hop, and the built-in
-// password source is the last resort.
+// a desktop browser round-trip beats a device-code hop.
 fn select_login_method(flows: &[String], display: bool) -> Option<LoginMethod> {
     let supports = |flow: &str| flows.iter().any(|candidate| candidate == flow);
     if supports("authorization_code_pkce") && display {
         Some(LoginMethod::Browser)
     } else if supports("device_code") {
         Some(LoginMethod::Device)
-    } else if supports("password") {
-        Some(LoginMethod::Password)
     } else {
         None
     }
@@ -91,41 +77,6 @@ fn login_scopes(scopes: &[String], refresh_token: bool) -> Vec<String> {
             .collect()
     } else {
         filtered
-    }
-}
-
-async fn password_login(oauth: &OAuthClient, args: &LogonArgs, builtin: bool) -> Result<appmesh::TokenSet> {
-    let username = match args.username.as_deref() {
-        Some(value) if !value.trim().is_empty() => value.trim().to_string(),
-        Some(_) => bail!("Username cannot be empty"),
-        None => prompt_username("Username: ")?,
-    };
-    if username.is_empty() {
-        bail!("Username cannot be empty");
-    }
-    let password = Zeroizing::new(if args.password_stdin { read_password_stdin()? } else { prompt_password("Password: ")? });
-    if password.is_empty() {
-        bail!("Password cannot be empty");
-    }
-    match oauth.password_login(&username, password.as_str()).await {
-        Ok(tokens) => Ok(tokens),
-        Err(error) => {
-            // Retry a rejected packaged short name once as <name>@<domain>,
-            // only for the built-in source; a full email or a non-auth failure
-            // surfaces the original error.
-            let retry = builtin
-                .then(|| builtin_email(&username))
-                .flatten()
-                .filter(|_| matches!(&error, AppMeshError::RequestFailed { status, .. } if status.as_u16() == 401));
-            match retry {
-                Some(email) => {
-                    // The retried identity is user input; keep it out of the log.
-                    eprintln!("Built-in password login rejected the short name; retrying with its email form");
-                    oauth.password_login(&email, password.as_str()).await.context("Built-in password login failed")
-                }
-                None => Err(error).context("Built-in password login failed"),
-            }
-        }
     }
 }
 
@@ -155,7 +106,6 @@ pub async fn logon(cli: &Cli, args: &LogonArgs) -> Result<i32> {
         config::engine_ca_path(cli.home.as_deref(), cli.ca_cert.as_deref())
     ))?)
     .context("Engine returned invalid OAuth configuration")?;
-    let builtin_password = advertised.flows.iter().any(|flow| flow == "password");
     let first_admin_enrollment = advertised.first_admin_enrollment;
     let issuer = advertised.issuer;
     let access_url = args
@@ -203,22 +153,10 @@ pub async fn logon(cli: &Cli, args: &LogonArgs) -> Result<i32> {
     } else if args.device {
         device_login(&oauth).await?
     } else {
-        let explicit_password = args.password || args.password_stdin || args.username.is_some();
-        let method = if explicit_password {
-            if !builtin_password {
-                bail!("The selected Engine does not enable built-in password login. Use --device or --browser.");
-            }
-            LoginMethod::Password
-        } else {
-            match select_login_method(&advertised.flows, has_display()) {
-                Some(method) => method,
-                None => bail!("The selected Engine does not advertise a supported sign-in flow"),
-            }
-        };
-        match method {
-            LoginMethod::Browser => browser_login(&oauth, args.login_timeout).await?,
-            LoginMethod::Device => device_login(&oauth).await?,
-            LoginMethod::Password => password_login(&oauth, args, builtin_password).await?,
+        match select_login_method(&advertised.flows, has_display()) {
+            Some(LoginMethod::Browser) => browser_login(&oauth, args.login_timeout).await?,
+            Some(LoginMethod::Device) => device_login(&oauth).await?,
+            None => bail!("The selected Engine does not advertise a supported sign-in flow"),
         }
     };
 
@@ -534,7 +472,7 @@ async fn respond(stream: &mut TcpStream, status: &str, body: &str) -> Result<()>
 #[cfg(test)]
 mod tests {
     use super::{
-        builtin_email, format_token_expiry, login_scopes, logoff_message, select_login_method, should_enroll_first_admin,
+        format_token_expiry, login_scopes, logoff_message, select_login_method, should_enroll_first_admin,
         CallbackHead, EngineAuthConfig, FirstAdminEnrollment, HeadProgress, LoginMethod, CALLBACK_HEAD_LIMIT,
         REVOKED_NOTICE,
     };
@@ -545,7 +483,7 @@ mod tests {
 
     #[test]
     fn login_method_prefers_browser_on_desktop() {
-        let advertised = flows(&["authorization_code_pkce", "device_code", "password"]);
+        let advertised = flows(&["authorization_code_pkce", "device_code"]);
         assert_eq!(select_login_method(&advertised, true), Some(LoginMethod::Browser));
         assert_eq!(select_login_method(&advertised, false), Some(LoginMethod::Device));
     }
@@ -558,21 +496,15 @@ mod tests {
 
     #[test]
     fn login_method_uses_device_flow_without_pkce() {
-        let advertised = flows(&["device_code", "password"]);
+        let advertised = flows(&["device_code"]);
         assert_eq!(select_login_method(&advertised, true), Some(LoginMethod::Device));
-    }
-
-    #[test]
-    fn login_method_falls_back_to_password_as_last_resort() {
-        let advertised = flows(&["password"]);
-        assert_eq!(select_login_method(&advertised, true), Some(LoginMethod::Password));
-        assert_eq!(select_login_method(&advertised, false), Some(LoginMethod::Password));
     }
 
     #[test]
     fn login_method_rejects_unknown_flows() {
         assert_eq!(select_login_method(&[], true), None);
         assert_eq!(select_login_method(&flows(&["client_credentials"]), false), None);
+        assert_eq!(select_login_method(&flows(&["password"]), false), None);
     }
 
     #[test]
@@ -628,20 +560,6 @@ mod tests {
         assert!(filtered.iter().any(|scope| scope == "openid"));
         assert!(!filtered.iter().any(|scope| scope == "offline_access"));
         assert_eq!(login_scopes(&flows(&["offline_access"]), false), filtered);
-    }
-
-    #[test]
-    fn builtin_email_maps_short_names() {
-        // The built-in password source rejects bare "admin" and matches by email.
-        assert_eq!(builtin_email("admin").as_deref(), Some("admin@appmesh.local"));
-        assert_eq!(builtin_email("guest").as_deref(), Some("guest@appmesh.local"));
-    }
-
-    #[test]
-    fn builtin_email_never_rewrites_addresses() {
-        // Appending a second domain would retry a doomed request and mask the
-        // original failure.
-        assert_eq!(builtin_email("admin@appmesh.local"), None);
     }
 
     #[test]

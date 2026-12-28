@@ -9,7 +9,7 @@
     <div v-if="noRoles" class="error-desc">
       Your account has no roles assigned. On a new installation, the first
       administrator claims the admin role by signing in once from the node CLI:
-      <code>appm logon --username admin@appmesh.local</code>
+      <code>appm logon --device</code>
     </div>
     <div class="error-actions">
       <el-button @click="back">Back</el-button>

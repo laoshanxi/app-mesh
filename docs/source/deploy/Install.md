@@ -71,7 +71,7 @@ sudo installer -pkg "$pkg" -target /
 sudo launchctl load -w /Library/LaunchDaemons/com.laoshanxi.appmesh.plist
 ```
 
-Set the administrator password and sign in (the password grant must be enabled for password login; the default is off):
+Set the administrator password and sign in with browser or device authorization:
 
 ```shell
 echo 'your-password' | sudo /opt/appmesh/script/appmesh-auth.sh set-initial-password
@@ -161,7 +161,7 @@ Set a password on the authentication owner host before first sign-in:
 ```shell
 echo 'your-password' | sudo /opt/appmesh/script/appmesh-auth.sh set-initial-password
 sudo systemctl start appmesh
-appm logon --device    # or --browser; --username needs password_flow: true
+appm logon --device    # or --browser
 ```
 
 For a container, mount a password file and set `APPMESH_ADMIN_PASSWORD_FILE` as shown in "Container installation". The CLI assigns the first administrator role when the one-time checks pass. After the assignment, remote and forwarded sign-in work.
@@ -222,8 +222,8 @@ WSS listener. Then copy the authorization data of the owner to every
 follower. The `appmesh_ui` service serves the web UI on port 443. See
 [Cluster](../engine/Cluster.md) for the exact commands
 and the UI entry. The compose cluster is a test environment. It leaves the user
-administration UI disabled and uses the password grant only for its documented
-test sign-in. Package and production deployments keep the administration UI
+administration UI disabled and signs in with the documented browser or device
+flow. Package and production deployments keep the administration UI
 disabled (the default) and do not proxy it; see
 [Security](../security/Security.md#administration-interfaces).
 

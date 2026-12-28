@@ -12,6 +12,8 @@ if(NOT WIN32)
              COMMAND bash ${CMAKE_CURRENT_SOURCE_DIR}/identity/test_seed_principals.sh)
     add_test(NAME test_admin_ui_gate
              COMMAND bash ${CMAKE_CURRENT_SOURCE_DIR}/identity/test_admin_ui_gate.sh)
+    add_test(NAME test_service_clients
+             COMMAND bash ${CMAKE_CURRENT_SOURCE_DIR}/identity/test_service_clients.sh)
     add_test(NAME test_setup_service_user
              COMMAND bash ${CMAKE_CURRENT_SOURCE_DIR}/pack/test_setup_service_user.sh)
 endif()

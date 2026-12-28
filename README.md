@@ -49,7 +49,6 @@ Start the daemon in Docker, set a known administrator password through `docker e
 ```shell
 docker run -d --restart=always --name=appmesh --net=host \
   -v appmesh-work:/opt/appmesh/work \
-  -e APPMESH_AUTH_PASSWORD_FLOW=true \
   -v /var/run/docker.sock:/var/run/docker.sock laoshanxi/appmesh:latest
 
 # Wait for the daemon to answer, then set the administrator password and apply it.
@@ -58,15 +57,15 @@ printf '%s\n' 'your-password' | docker exec -i appmesh /opt/appmesh/script/appme
 docker restart appmesh
 ```
 
-The `appmesh-work` volume persists authentication state and application definitions. The container runs as UID 482 — grant that identity access to the Docker socket to manage Docker apps. This quick start enables the password grant for `appm logon`; production installations leave it off and use device or browser sign-in.
+The `appmesh-work` volume persists authentication state and application definitions. The container runs as UID 482 — grant that identity access to the Docker socket to manage Docker apps. Sign in with browser or device authorization; the admin password is only entered on the authentication service page.
 
 Host your first app with the `appm` CLI — open a shell in the daemon container:
 
 ```shell
 $ docker exec -ti appmesh bash
 
-# Sign in once (non-interactive; add --auth-allow-http when the issuer runs plain HTTP off loopback)
-$ printf '%s\n' 'your-password' | appm logon -u admin@appmesh.local --password-stdin
+# Sign in once (device flow; open the printed verification URL in a browser)
+$ appm logon --device
 
 # List registered applications
 $ appm ls
@@ -85,10 +84,10 @@ $ appm ls -a myapp -o
 2 Wed Sep 16 10:56:14 2026
 ```
 
-Send a task message to a running app through the SDK. Mint an administrator token first (password grant enabled above; see the [authentication guide](https://app-mesh.readthedocs.io/en/latest/security/Authentication.html)):
+Send a task message to a running app through the SDK. Mint a machine-client token first (see the [authentication guide](https://app-mesh.readthedocs.io/en/latest/security/Authentication.html)):
 
 ```shell
-$ export APPMESH_BEARER_TOKEN=$(printf '%s\n' 'your-password' | /opt/appmesh/script/appmesh-auth.sh user-token)
+$ export APPMESH_BEARER_TOKEN=$(docker exec appmesh /opt/appmesh/script/appmesh-auth.sh service-client-token appmesh-digital-human)
 ```
 
 ```python

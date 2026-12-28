@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Local harness for the Python integration tests: runs a one-off daemon container
-# (same image CI tests against), enrolls the first admin, mints a bearer token via
-# the password grant, and exports the APPMESH_TEST_* variables the suites read.
+# (same image CI tests against), binds the packaged automation client to the
+# admin role, mints its client_credentials bearer, and exports the
+# APPMESH_TEST_* variables the suites read.
 #
 # Usage:
 #   run_local_integration_tests.sh start <name> [port-base]   # start daemon, write /tmp/appmesh-it-<name>.env
@@ -36,30 +37,27 @@ wait_ready() { # name wss_port
     die "daemon in ${name} not ready after 120s"
 }
 
-password_file() { # name
-    printf '%s/appmesh-it-%s-admin-password' "${ENV_DIR}" "$1"
+seed_automation_admin() { # name
+    # The packaged automation Principal carries appmesh-maintenance; the
+    # integration suites need admin permissions. Rebind it after bootstrap and
+    # restart so the Engine loads the edited policy.
+    local name="$1" i=0
+    while [ "${i}" -lt 60 ]; do
+        if docker exec "${name}" sh -c 'test -f /opt/appmesh/work/config/authorization.yaml && grep -q "roles: \[appmesh-maintenance\]" /opt/appmesh/work/config/authorization.yaml' 2>/dev/null; then
+            break
+        fi
+        i=$((i + 1)); sleep 1
+    done
+    [ "${i}" -lt 60 ] || die "authorization policy did not appear in ${name}"
+    docker exec "${name}" sed -i 's/roles: \[appmesh-maintenance\]/roles: [appmesh-admin]/' /opt/appmesh/work/config/authorization.yaml \
+        || die "cannot bind the automation principal to appmesh-admin in ${name}"
+    docker restart "${name}" >/dev/null || die "cannot restart ${name}"
 }
 
 mint_token() { # name
-    local name="$1" pw token
-    if [ -r "$(password_file "${name}")" ]; then
-        pw=$(cat "$(password_file "${name}")")
-    else
-        # Legacy container created before the password file was mounted.
-        pw=$(docker exec "${name}" sed -n 's/^password=//p' /opt/appmesh/work/auth/secrets/initial-admin-credentials)
-    fi
-    [ -n "${pw}" ] || return 1
-    # Enroll the first admin from inside the container; the loopback via the agent
-    # port is rejected, and the CLI window check auto-enrolls a fresh daemon.
-    printf '%s' "${pw}" | docker exec -i "${name}" appm \
-        -H wss://127.0.0.1:6063 logon -u admin@appmesh.local --password-stdin \
-        --auth-access-url http://127.0.0.1:6065/auth --auth-allow-http >/dev/null 2>&1
-    # Dex binds loopback inside the container, so the grant runs there too.
-    token=$(docker exec "${name}" curl -s --max-time 10 -X POST http://127.0.0.1:6065/auth/token \
-        -d grant_type=password -d client_id=appmesh-cli -d username=admin@appmesh.local \
-        --data-urlencode "password=${pw}" \
-        -d "scope=openid profile email groups offline_access audience:server:client_id:appmesh-api" \
-        | python3 -c 'import json,sys; print(json.load(sys.stdin).get("access_token",""))' 2>/dev/null) || return 1
+    local name="$1" token
+    seed_automation_admin "${name}"
+    token=$(docker exec "${name}" /opt/appmesh/script/appmesh-auth.sh automation-token 2>/dev/null) || return 1
     [ -n "${token}" ] && printf '%s' "${token}"
 }
 
@@ -67,26 +65,12 @@ start_daemon() { # name [port-base]
     local name="$1" base="${2:-7000}"
     local rest=$((base)) tcp=$((base + 2)) wss=$((base + 3)) ca token
     if ! docker inspect "${name}" >/dev/null 2>&1; then
-        local pw_file pw_dir
-        pw_file="$(password_file "${name}")"
-        pw_dir="$(dirname "${pw_file}")"
-        if [ ! -r "${pw_file}" ]; then
-            umask 077
-            openssl rand -hex 24 > "${pw_file}" || die "cannot create ${pw_file}"
-        fi
         docker run -d --name "${name}" --hostname appmesh-master \
             -p "127.0.0.1:${rest}:6060" -p "127.0.0.1:${tcp}:6062" \
             -p "127.0.0.1:${wss}:6063" \
-            -e APPMESH_AUTH_PASSWORD_FLOW=true \
             -e APPMESH_AUTH_GUEST=on \
             "${IMAGE}" >/dev/null \
             || die "cannot start ${name} from ${IMAGE}"
-        wait_ready "${name}" "${wss}"
-        # Seed through docker exec so the host secret file stays mode 600 and
-        # the container UID never reads a host path. Restart applies the hash.
-        docker exec -i "${name}" /opt/appmesh/script/appmesh-auth.sh set-initial-password < "${pw_file}" \
-            || die "cannot seed the initial administrator password in ${name}"
-        docker restart "${name}" >/dev/null || die "cannot restart ${name}"
     elif [ "$(docker inspect -f '{{.State.Running}}' "${name}")" != "true" ]; then
         docker start "${name}" >/dev/null || die "cannot restart ${name}"
     fi
@@ -96,7 +80,7 @@ start_daemon() { # name [port-base]
     docker exec "${name}" sh -c 'cat /opt/appmesh/work/ssl/ca.pem 2>/dev/null || cat /opt/appmesh/ssl/ca.pem' > "${ca}" \
         || die "cannot copy CA from ${name}"
     token=$(mint_token "${name}") || die "cannot mint bearer token for ${name}"
-    [ -n "${token}" ] || die "password grant returned no access_token for ${name}"
+    [ -n "${token}" ] || die "client_credentials returned no access_token for ${name}"
     {
         echo "export APPMESH_TEST_URL=https://127.0.0.1:${rest}"
         echo "export APPMESH_TEST_TCP_PORT=${tcp}"
@@ -110,7 +94,7 @@ start_daemon() { # name [port-base]
 
 stop_daemon() {
     docker rm -f "$1" >/dev/null 2>&1 || true
-    rm -f "$(env_file "$1")" "${ENV_DIR}/appmesh-it-$1-ca.pem" "$(password_file "$1")"
+    rm -f "$(env_file "$1")" "${ENV_DIR}/appmesh-it-$1-ca.pem"
 }
 
 stop_all() {

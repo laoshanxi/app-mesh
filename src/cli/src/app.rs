@@ -49,8 +49,7 @@ pub struct Cli {
     pub api_key: Option<String>,
 
     /// API key secret for HMAC request signing (env: APPMESH_API_SECRET); never stored.
-    /// Use `-` to read one line from stdin and keep the secret out of argv; with
-    /// `logon --password-stdin` the secret line comes first, the password second
+    /// Use `-` to read one line from stdin and keep the secret out of argv
     #[arg(long = "api-secret", global = true, value_name = "SECRET")]
     pub api_secret: Option<String>,
 
@@ -135,7 +134,7 @@ where
 
 #[derive(Subcommand)]
 pub enum Commands {
-    /// Sign in (browser, device, or password login, chosen automatically)
+    /// Sign in with browser or device authorization
     Logon(LogonArgs),
 
     /// Revoke tokens when supported and clear the local session
@@ -226,18 +225,6 @@ pub enum Commands {
 
 #[derive(Parser)]
 pub struct LogonArgs {
-    /// Built-in username; password is read from the TTY prompt, or from standard input with --password-stdin
-    #[arg(short = 'u', long = "username", conflicts_with_all =["device", "browser"])]
-    pub username: Option<String>,
-
-    /// Use built-in password login and read the password from the TTY prompt
-    #[arg(long = "password", conflicts_with_all =["device", "browser", "password_stdin"])]
-    pub password: bool,
-
-    /// Read the password from standard input instead of the TTY prompt (implies built-in password login)
-    #[arg(long = "password-stdin", conflicts_with_all =["device", "browser"])]
-    pub password_stdin: bool,
-
     /// Use RFC 8628 Device Authorization
     #[arg(long = "device", conflicts_with = "browser")]
     pub device: bool,

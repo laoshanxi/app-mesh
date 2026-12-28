@@ -51,6 +51,7 @@ install(FILES
     $<$<BOOL:${UNIX}>:${SRC}/src/cli/bash_completion.sh>
     $<$<BOOL:${UNIX}>:${SRC}/src/cli/container_monitor.py>
     $<$<BOOL:${UNIX}>:${SRC}/src/cli/appmesh_agent.py>
+    $<$<BOOL:${UNIX}>:${SRC}/src/cli/client_credentials.py>
     DESTINATION script
     PERMISSIONS OWNER_EXECUTE OWNER_WRITE OWNER_READ GROUP_READ GROUP_EXECUTE WORLD_READ WORLD_EXECUTE
     COMPONENT scripts
