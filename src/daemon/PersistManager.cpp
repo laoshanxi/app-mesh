@@ -30,14 +30,8 @@ bool Snapshot::operator==(const Snapshot &snap) const
 	{
 		if (0 == snap.m_apps.count(name))
 			return false;
-		if (appSnap == snap.m_apps.find(name)->second)
-		{
-			// continue;
-		}
-		else
-		{
+		if (!(appSnap == snap.m_apps.find(name)->second))
 			return false;
-		}
 	}
 	return true;
 }

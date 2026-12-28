@@ -348,7 +348,7 @@ impl SessionLock {
         let pid = std::process::id();
         let deadline = std::time::Instant::now() + SESSION_LOCK_WAIT_LIMIT;
         loop {
-            match std::fs::OpenOptions::new().write(true).create_new(true).open(&path) {
+            match std::fs::OpenOptions::new().write(true).create_new(true).open(path) {
                 Ok(mut file) => {
                     // Name the holder so a waiter can tell a live process from a
                     // crashed one; a failed write only costs the mtime fallback.

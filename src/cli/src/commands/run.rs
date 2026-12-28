@@ -36,8 +36,10 @@ pub async fn run(cli: &Cli, args: &RunArgs) -> Result<i32> {
     }
 
     // Build Application — only set name if user specified -a (C++ behavior)
-    let mut app = Application::default();
-    app.behavior = Some(appmesh::Behavior { default_action: Some(ExitAction::Remove), exit_code_actions: None });
+    let mut app = Application {
+        behavior: Some(appmesh::Behavior { default_action: Some(ExitAction::Remove), exit_code_actions: None }),
+        ..Default::default()
+    };
 
     if let Some(ref name) = args.app {
         app.name = Some(name.clone());
@@ -434,7 +436,7 @@ async fn execute_shell_command(
     let declared = lifecycle.filter(|seconds| *seconds > 0);
     let runtime_bound = declared.map(|seconds| timeout.min(seconds)).unwrap_or(timeout);
     let result =
-        wait_for_run(&client, &app, runtime_bound, lifecycle, timeout, appmesh::print_output_handler(), false).await;
+        wait_for_run(client, &app, runtime_bound, lifecycle, timeout, appmesh::print_output_handler(), false).await;
     watcher.abort();
 
     let (_app_run, exit_code) = result.context("Shell command failed")?;

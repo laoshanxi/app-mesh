@@ -364,10 +364,9 @@ async fn backfill_and_wait(
         }
     };
     if timeout > 0 {
-        match tokio::time::timeout(std::time::Duration::from_secs(timeout as u64), wait_fut).await {
-            Ok(done) => done,
-            _ => None,
-        }
+        tokio::time::timeout(std::time::Duration::from_secs(timeout as u64), wait_fut)
+            .await
+            .unwrap_or_default()
     } else {
         wait_fut.await
     }

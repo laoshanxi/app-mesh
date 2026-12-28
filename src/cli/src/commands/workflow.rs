@@ -438,12 +438,11 @@ async fn inputs(cli: &Cli, args: &WorkflowInputsArgs) -> Result<i32> {
             return Ok(0);
         }
         println!(
-            "{} {} {} {} {}",
+            "{} {} {} {} DESCRIPTION",
             pad_display("NAME", 20),
             pad_display("TYPE", 10),
             pad_display("REQUIRED", 10),
-            pad_display("DEFAULT", 15),
-            "DESCRIPTION"
+            pad_display("DEFAULT", 15)
         );
         println!("{}", "-".repeat(75));
         for (name, def) in obj {

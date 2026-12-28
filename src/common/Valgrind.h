@@ -65,10 +65,7 @@ std::string getExecutablePath()
 	char buf[1024] = {0};
 	int len = sizeof(buf);
 	int rslt = readlink("/proc/self/exe", buf, len - 1);
-	if (rslt < 0 || (rslt >= len - 1))
-	{
-	}
-	else
+	if (rslt >= 0 && rslt < len - 1)
 	{
 		path = buf;
 	}
