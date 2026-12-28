@@ -1,0 +1,514 @@
+#!/usr/bin/env python3
+"""Launch, inspect, and stop an isolated App Mesh instance for verification."""
+
+import argparse
+import json
+import os
+import re
+import shlex
+import shutil
+import signal
+import ssl
+import subprocess
+import sys
+import time
+import urllib.error
+import urllib.request
+from pathlib import Path
+
+REPO_ROOT = Path(__file__).resolve().parents[4]
+HOME_DIR = REPO_ROOT / "build" / "package_root"
+TEMP_ROOT = Path("/tmp").resolve()
+SSL_CONTEXT = ssl._create_unverified_context()
+RUN_ID_RE = re.compile(r"^[A-Za-z0-9._-]+$")
+PORT_OFFSETS = {
+    "agent": 0,
+    "tcp": 2,
+    "wss": 3,
+    "issuer": 5,
+    "telemetry": 6,
+    "grpc": 7,
+    "admin": 8,
+}
+
+
+def fail(message):
+    print(f"control-appmesh: {message}", file=sys.stderr)
+    sys.exit(1)
+
+
+def run_dir(run_id):
+    if not RUN_ID_RE.match(run_id):
+        fail(f"invalid run id <{run_id}>; use letters, digits, dot, dash, underscore")
+    return TEMP_ROOT / f"appmesh-verify-{run_id}"
+
+
+def state_path(run_id):
+    return run_dir(run_id) / "state.json"
+
+
+def load_state(run_id):
+    path = state_path(run_id)
+    if not path.is_file():
+        fail(f"no verification instance for run id <{run_id}>; run launch first")
+    return json.loads(path.read_text())
+
+
+def pid_alive(pid):
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    status = subprocess.run(
+        ["ps", "-p", str(pid), "-o", "stat="], capture_output=True, text=True
+    ).stdout.strip()
+    return bool(status) and not status.startswith("Z")
+
+
+def process_command(pid):
+    return subprocess.run(
+        ["ps", "-p", str(pid), "-o", "command="], capture_output=True, text=True
+    ).stdout.strip()
+
+
+def listener_pids(port):
+    result = subprocess.run(
+        ["lsof", "-nP", f"-iTCP:{port}", "-sTCP:LISTEN", "-t"],
+        capture_output=True,
+        text=True,
+    )
+    return sorted({int(item) for item in result.stdout.split() if item.strip().isdigit()})
+
+
+def port_in_use(port):
+    return bool(listener_pids(port))
+
+
+def instance_env(state):
+    env = {
+        key: value
+        for key, value in os.environ.items()
+        if not key.startswith("APPMESH_")
+    }
+    base = state["base_port"]
+    issuer = f"http://127.0.0.1:{base + PORT_OFFSETS['issuer']}/auth"
+    env.update(
+        {
+            "APPMESH_WORK_DIR": state["work_dir"],
+            "APPMESH_REST_RestListenPort": str(base + PORT_OFFSETS["agent"]),
+            "APPMESH_REST_TcpApiPort": str(base + PORT_OFFSETS["tcp"]),
+            "APPMESH_REST_WebSocketPort": str(base + PORT_OFFSETS["wss"]),
+            "APPMESH_AUTH_ISSUER": issuer,
+            "APPMESH_AUTH_ACCESS_URL": issuer,
+            "APPMESH_AUTH_LISTEN": f"127.0.0.1:{base + PORT_OFFSETS['issuer']}",
+            "APPMESH_AUTH_TELEMETRY_LISTEN": f"127.0.0.1:{base + PORT_OFFSETS['telemetry']}",
+            "APPMESH_AUTH_GRPC_LISTEN": f"127.0.0.1:{base + PORT_OFFSETS['grpc']}",
+            "APPMESH_AUTH_ADMIN_LISTEN": f"127.0.0.1:{base + PORT_OFFSETS['admin']}",
+        }
+    )
+    return env
+
+
+def http_request(url, token=None, timeout=3.0):
+    headers = {}
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
+    request = urllib.request.Request(url, headers=headers)
+    try:
+        with urllib.request.urlopen(request, context=SSL_CONTEXT, timeout=timeout) as response:
+            return response.status, response.read().decode("utf-8", "replace")
+    except urllib.error.HTTPError as error:
+        return error.code, error.read().decode("utf-8", "replace")
+    except Exception as error:  # network failures are reported to the caller
+        return 0, str(error)
+
+
+def auth_config_url(state):
+    return f"https://127.0.0.1:{state['base_port'] + PORT_OFFSETS['agent']}/appmesh/auth/config"
+
+
+def check_build():
+    required = [
+        HOME_DIR / "bin" / "appmesh",
+        HOME_DIR / "bin" / "appm",
+        HOME_DIR / "bin" / "agent",
+        HOME_DIR / "bin" / "dex",
+        HOME_DIR / "script" / "appmesh-auth.sh",
+    ]
+    missing = [str(path) for path in required if not path.is_file()]
+    if missing:
+        fail(
+            "staged package is incomplete (missing "
+            + ", ".join(missing)
+            + "); build it with: cmake --build build --parallel && cmake --install build"
+        )
+
+
+def collect_descendants(root_pid):
+    result = subprocess.run(
+        ["ps", "-axo", "pid=,ppid="], capture_output=True, text=True
+    )
+    children = {}
+    for line in result.stdout.splitlines():
+        parts = line.split()
+        if len(parts) == 2 and parts[0].isdigit() and parts[1].isdigit():
+            children.setdefault(int(parts[1]), []).append(int(parts[0]))
+    found = set()
+    pending = [root_pid]
+    while pending:
+        current = pending.pop()
+        for child in children.get(current, []):
+            if child not in found:
+                found.add(child)
+                pending.append(child)
+    return found
+
+
+def stop_instance(run_id, state, quiet=False):
+    base = state["base_port"]
+    ports = [base + offset for offset in PORT_OFFSETS.values()]
+    daemon_pid = state.get("pid")
+    tracked = set()
+    if daemon_pid and pid_alive(daemon_pid):
+        tracked |= collect_descendants(daemon_pid)
+        for port in ports:
+            tracked.update(listener_pids(port))
+        try:
+            os.kill(daemon_pid, signal.SIGTERM)
+        except ProcessLookupError:
+            pass
+        deadline = time.time() + 25
+        while time.time() < deadline and pid_alive(daemon_pid):
+            time.sleep(0.25)
+        if pid_alive(daemon_pid):
+            try:
+                os.kill(daemon_pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            time.sleep(0.5)
+    leftovers = {pid for pid in tracked if pid_alive(pid)} | {
+        pid for port in ports for pid in listener_pids(port)
+    }
+    leftover = sorted(pid for pid in leftovers if pid != daemon_pid)
+    for pid in leftover:
+        try:
+            os.kill(pid, signal.SIGTERM)
+        except ProcessLookupError:
+            pass
+    deadline = time.time() + 5
+    while time.time() < deadline and any(pid_alive(pid) for pid in leftover):
+        time.sleep(0.25)
+    for pid in leftover:
+        if pid_alive(pid):
+            try:
+                os.kill(pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+    still_bound = [port for port in ports if port_in_use(port)]
+    if still_bound:
+        fail(
+            "assigned ports are still in use after stop: "
+            + ", ".join(str(port) for port in still_bound)
+        )
+    shutil.rmtree(run_dir(run_id), ignore_errors=True)
+    if not quiet:
+        print(f"stopped run {run_id}; evidence kept at {state['evidence_dir']}")
+
+
+def cmd_launch(args):
+    check_build()
+    run_id = args.run_id
+    run_path = run_dir(run_id)
+    if state_path(run_id).is_file():
+        existing = load_state(run_id)
+        if existing.get("pid") and pid_alive(existing["pid"]):
+            fail(f"run id <{run_id}> is already active (pid {existing['pid']}); stop it or choose another run id")
+        shutil.rmtree(run_path, ignore_errors=True)
+    base = args.base_port
+    if base <= 0 or base + max(PORT_OFFSETS.values()) > 65535:
+        fail(f"invalid base port {base}")
+    busy = [base + offset for offset in PORT_OFFSETS.values() if port_in_use(base + offset)]
+    if busy:
+        fail(
+            "base port "
+            + str(base)
+            + " conflicts with listeners on: "
+            + ", ".join(str(port) for port in busy)
+            + "; choose another --base-port"
+        )
+    evidence_dir = REPO_ROOT / "build" / "verify-appmesh" / "artifacts" / run_id
+    evidence_dir.mkdir(parents=True, exist_ok=True)
+    work_dir = run_path / "work"
+    work_dir.mkdir(parents=True, exist_ok=False)
+    state = {
+        "run_id": run_id,
+        "base_port": base,
+        "repo_root": str(REPO_ROOT),
+        "home_dir": str(HOME_DIR),
+        "work_dir": str(work_dir),
+        "evidence_dir": str(evidence_dir),
+        "ca_path": str(work_dir / "ssl" / "ca.pem"),
+        "binary_mtime": (HOME_DIR / "bin" / "appmesh").stat().st_mtime,
+        "started_at": time.time(),
+        "pid": None,
+    }
+    launch_out = run_path / "launch.out"
+    with open(launch_out, "wb") as output:
+        process = subprocess.Popen(
+            [str(HOME_DIR / "bin" / "appmesh")],
+            cwd=str(REPO_ROOT),
+            env=instance_env(state),
+            stdin=subprocess.DEVNULL,
+            stdout=output,
+            stderr=subprocess.STDOUT,
+            start_new_session=True,
+        )
+    state["pid"] = process.pid
+    state_path(run_id).write_text(json.dumps(state, indent=2))
+    deadline = time.time() + 90
+    last_error = "startup did not finish"
+    while time.time() < deadline:
+        if process.poll() is not None:
+            last_error = f"daemon exited with code {process.returncode}"
+            break
+        status, body = http_request(auth_config_url(state), timeout=1.5)
+        if status == 200:
+            try:
+                config = json.loads(body)
+            except json.JSONDecodeError:
+                config = {}
+            expected_issuer = f"http://127.0.0.1:{base + PORT_OFFSETS['issuer']}/auth"
+            if config.get("issuer") == expected_issuer and "device_code" in config.get("flows", []):
+                last_error = ""
+                break
+            last_error = f"auth config not ready: issuer={config.get('issuer')} flows={config.get('flows')}"
+        else:
+            last_error = f"auth config HTTP {status}: {body[:120]}"
+        time.sleep(0.5)
+    if last_error:
+        print(f"control-appmesh: launch failed: {last_error}", file=sys.stderr)
+        log_path = work_dir / "server.log"
+        if log_path.is_file():
+            print("----- server.log tail -----", file=sys.stderr)
+            print("\n".join(log_path.read_text(errors="replace").splitlines()[-40:]), file=sys.stderr)
+        elif launch_out.is_file():
+            print("----- launch output -----", file=sys.stderr)
+            print("\n".join(launch_out.read_text(errors="replace").splitlines()[-40:]), file=sys.stderr)
+        stop_instance(run_id, state, quiet=True)
+        sys.exit(1)
+    print(
+        f"launched run {run_id}: pid={state['pid']} agent=https://127.0.0.1:{base} "
+        f"wss=wss://127.0.0.1:{base + PORT_OFFSETS['wss']} work={work_dir} evidence={evidence_dir}"
+    )
+
+
+def mint_token(state):
+    script = HOME_DIR / "script" / "appmesh-auth.sh"
+    if not script.is_file():
+        fail(f"missing auth helper: {script}")
+    env = instance_env(state)
+    result = subprocess.run(
+        [str(script), "service-client-token", "appmesh-automation"],
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    token = result.stdout.strip()
+    if result.returncode != 0 or not token.startswith("eyJ"):
+        fail(f"cannot mint automation bearer token: {(result.stderr or result.stdout).strip()[-300:]}")
+    return token
+
+
+def cmd_token(args):
+    state = load_state(args.run_id)
+    if not state.get("pid") or not pid_alive(state["pid"]):
+        fail(f"run <{args.run_id}> is not running")
+    print(mint_token(state))
+
+
+def cmd_env(args):
+    state = load_state(args.run_id)
+    if not state.get("pid") or not pid_alive(state["pid"]):
+        fail(f"run <{args.run_id}> is not running")
+    base = state["base_port"]
+    token = mint_token(state)
+    exports = {
+        "APPMESH_VERIFY_RUN_ID": state["run_id"],
+        "APPMESH_VERIFY_HOME": state["home_dir"],
+        "APPMESH_VERIFY_WORK": state["work_dir"],
+        "APPMESH_VERIFY_CA": state["ca_path"],
+        "APPMESH_VERIFY_REST": f"https://127.0.0.1:{base + PORT_OFFSETS['agent']}",
+        "APPMESH_VERIFY_WSS": f"wss://127.0.0.1:{base + PORT_OFFSETS['wss']}",
+        "APPMESH_VERIFY_ISSUER": f"http://127.0.0.1:{base + PORT_OFFSETS['issuer']}/auth",
+        "APPMESH_VERIFY_EVIDENCE": state["evidence_dir"],
+        "APPMESH_BEARER_TOKEN": token,
+    }
+    print(f"export PATH={shlex.quote(state['home_dir'] + '/bin')}:\"$PATH\"")
+    for name, value in exports.items():
+        print(f"export {name}={shlex.quote(value)}")
+
+
+def cmd_evidence(args):
+    state = load_state(args.run_id)
+    target = Path(state["evidence_dir"])
+    if args.feature:
+        target = target / args.feature
+    target.mkdir(parents=True, exist_ok=True)
+    print(target)
+
+
+def cmd_doctor(args):
+    state = load_state(args.run_id)
+    failures = []
+
+    def check(condition, ok_message, fail_message):
+        if condition:
+            print(f"OK   {ok_message}")
+        else:
+            print(f"FAIL {fail_message}")
+            failures.append(fail_message)
+
+    pid = state.get("pid")
+    alive = bool(pid) and pid_alive(pid)
+    check(alive, f"daemon pid {pid} is alive", f"daemon pid {pid} is not running")
+    if alive:
+        command = process_command(pid)
+        expected_binary = str(HOME_DIR / "bin" / "appmesh")
+        check(
+            expected_binary in command,
+            f"daemon binary is {expected_binary}",
+            f"daemon pid {pid} is not {expected_binary}: {command}",
+        )
+        try:
+            binary_mtime = (HOME_DIR / "bin" / "appmesh").stat().st_mtime
+            check(
+                abs(binary_mtime - state["binary_mtime"]) < 1e-6,
+                "daemon binary matches the staged build from launch time",
+                "staged daemon binary changed since launch; stop and launch again",
+            )
+        except OSError as error:
+            check(False, "", f"cannot stat staged binary: {error}")
+    base = state["base_port"]
+    expectations = [
+        ("agent", base + PORT_OFFSETS["agent"], "agent"),
+        ("wss", base + PORT_OFFSETS["wss"], "appmesh"),
+        ("tcp", base + PORT_OFFSETS["tcp"], "appmesh"),
+        ("issuer", base + PORT_OFFSETS["issuer"], "dex"),
+    ]
+    for label, port, binary in expectations:
+        pids = listener_pids(port)
+        if label in ("wss", "tcp"):
+            owned = bool(pids) and pids == [pid]
+            detail = f"port {port} owned by daemon pid {pid}"
+        else:
+            owned = bool(pids) and all(
+                str(HOME_DIR / "bin" / binary) in process_command(listener)
+                for listener in pids
+            )
+            detail = f"port {port} owned by staged {binary}"
+        check(owned, detail, f"{label} port {port} is not owned by this run (listeners={pids})")
+
+    ca_path = Path(state["ca_path"])
+    check(ca_path.is_file(), f"CA certificate exists at {ca_path}", f"CA certificate missing at {ca_path}")
+    status, body = http_request(auth_config_url(state))
+    auth_ok = False
+    if status == 200:
+        try:
+            config = json.loads(body)
+            expected_issuer = f"http://127.0.0.1:{base + PORT_OFFSETS['issuer']}/auth"
+            auth_ok = config.get("issuer") == expected_issuer and "device_code" in config.get("flows", [])
+        except json.JSONDecodeError:
+            auth_ok = False
+    check(auth_ok, "auth config answers with this run's issuer and device flow", f"auth config check failed (HTTP {status})")
+
+    token = None
+    try:
+        token = mint_token(state)
+        check(True, "automation bearer token mints successfully", "")
+    except SystemExit:
+        check(False, "", "cannot mint automation bearer token")
+
+    agent_url = f"https://127.0.0.1:{base + PORT_OFFSETS['agent']}"
+    status_anon, _ = http_request(agent_url + "/appmesh/apps")
+    check(status_anon == 401, "unauthenticated /appmesh/apps is rejected with 401", f"unauthenticated /appmesh/apps returned HTTP {status_anon}")
+    if token:
+        status_apps, body_apps = http_request(agent_url + "/appmesh/apps", token=token)
+        apps_ok = False
+        if status_apps == 200:
+            try:
+                apps_ok = isinstance(json.loads(body_apps), list)
+            except json.JSONDecodeError:
+                apps_ok = False
+        check(apps_ok, "authenticated /appmesh/apps returns an application list", f"authenticated /appmesh/apps failed (HTTP {status_apps})")
+        status_res, body_res = http_request(agent_url + "/appmesh/resources", token=token)
+        version = None
+        if status_res == 200:
+            try:
+                version = json.loads(body_res).get("appmesh_version")
+            except json.JSONDecodeError:
+                version = None
+        cli = subprocess.run([str(HOME_DIR / "bin" / "appm"), "-V"], capture_output=True, text=True)
+        cli_version = cli.stdout.strip().split()[-1] if cli.returncode == 0 and cli.stdout.strip() else None
+        check(
+            version is not None and version == cli_version,
+            f"engine version {version} matches staged appm",
+            f"engine version {version} does not match staged appm version {cli_version}",
+        )
+    if failures:
+        print(f"doctor: FAILED ({len(failures)} checks)")
+        sys.exit(1)
+    print("doctor: OK")
+
+
+def cmd_stop(args):
+    run_id = args.run_id
+    if not state_path(run_id).is_file():
+        run_path = run_dir(run_id)
+        if run_path.exists():
+            shutil.rmtree(run_path, ignore_errors=True)
+            print(f"removed stale run directory {run_path}")
+            return
+        fail(f"no verification instance for run id <{run_id}>")
+    state = load_state(run_id)
+    stop_instance(run_id, state)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    launch = sub.add_parser("launch", help="start an isolated disposable daemon")
+    launch.add_argument("--run-id", required=True)
+    launch.add_argument("--base-port", type=int, default=7060)
+    launch.set_defaults(func=cmd_launch)
+
+    doctor = sub.add_parser("doctor", help="read-only readiness check of a run")
+    doctor.add_argument("--run-id", required=True)
+    doctor.set_defaults(func=cmd_doctor)
+
+    token = sub.add_parser("token", help="print a bearer token for a run")
+    token.add_argument("--run-id", required=True)
+    token.set_defaults(func=cmd_token)
+
+    env_cmd = sub.add_parser("env", help="print shell exports for a run")
+    env_cmd.add_argument("--run-id", required=True)
+    env_cmd.set_defaults(func=cmd_env)
+
+    evidence = sub.add_parser("evidence", help="create and print an evidence directory")
+    evidence.add_argument("--run-id", required=True)
+    evidence.add_argument("feature", nargs="?")
+    evidence.set_defaults(func=cmd_evidence)
+
+    stop = sub.add_parser("stop", help="stop a run and remove its disposable state")
+    stop.add_argument("--run-id", required=True)
+    stop.set_defaults(func=cmd_stop)
+
+    args = parser.parse_args()
+    args.func(args)
+
+
+if __name__ == "__main__":
+    main()

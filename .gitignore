@@ -306,5 +306,10 @@ target
 
 # Local ctest state
 Testing/
-.claude/
+# Local Claude state; project verification skills are tracked.
+.claude/*
+!.claude/skills/
+.claude/skills/*
+!.claude/skills/verify-appmesh/
+!.claude/skills/formal-verify-workflow-dag/
 llm-agent-workspace/
