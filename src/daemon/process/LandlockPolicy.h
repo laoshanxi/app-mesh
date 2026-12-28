@@ -1,4 +1,3 @@
-// src/daemon/process/LandlockPolicy.h
 #pragma once
 
 #include <cstdint>

@@ -28,8 +28,6 @@
 <script>
 import { normalizeOptions, selectedLabel } from "@/utils/autoSelect";
 
-// Inline select whose trigger width follows the selected text, matching the
-// navbar's namespace/node selectors. Multi-select tag inputs stay full width.
 export default {
   name: "AutoSelect",
   inheritAttrs: false,

@@ -1,5 +1,3 @@
-// src/common/os/process_windows.cpp
-// Windows-specific process utilities.
 
 #include "process.h"
 
@@ -121,7 +119,7 @@ namespace os
 											   static_cast<int64_t>(memInfo.WorkingSetSize / os::pagesize()));
 	}
 
-	std::string cmdline(pid_t pid /* = 0 */)
+	std::string cmdline(pid_t pid)
 	{
 		const static char fname[] = "proc::cmdline() ";
 
@@ -277,10 +275,6 @@ namespace os
 			return result;
 		}
 
-		// SYSTEM_PROCESS_INFORMATION already carries times, memory, image name
-		// and ppid for every process, so the per-process OpenProcess +
-		// GetProcessTimes + GetProcessMemoryInfo + Toolhelp snapshot that
-		// status() performed (the redundant re-query) is no longer needed.
 		struct Light
 		{
 			pid_t ppid;
@@ -316,7 +310,6 @@ namespace os
 
 				Light l;
 				l.ppid = static_cast<pid_t>(ppid);
-				// 100ns units -> ms, matching status()'s fileTimeToTicks.
 				l.utime = static_cast<uint64_t>(spi->UserTime.QuadPart / 10000);
 				l.stime = static_cast<uint64_t>(spi->KernelTime.QuadPart / 10000);
 				l.rss = static_cast<int64_t>(spi->WorkingSetSize / os::pagesize());
@@ -342,8 +335,6 @@ namespace os
 			selected.insert(rootPid);
 		}
 
-		// command from cmdline (PEB) when available, else the image base name.
-		// starttime/vsize are unused by Process, so passed as 0.
 		for (pid_t pid : selected)
 		{
 			auto it = byPid.find(pid);
@@ -356,4 +347,4 @@ namespace os
 		return result;
 	}
 
-} // namespace os
+}

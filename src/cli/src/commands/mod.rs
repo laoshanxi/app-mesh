@@ -17,12 +17,10 @@ pub mod system;
 pub mod task;
 pub mod workflow;
 
-/// Target namespace for namespace-scoped commands: `-n/--namespace` or `default`.
 pub(crate) fn namespace_or_default(cli: &Cli) -> &str {
     cli.namespace.as_deref().filter(|value| !value.is_empty()).unwrap_or("default")
 }
 
-/// Print a mutation response, or a confirmation when the server returned no body.
 pub(crate) fn print_result_or_message(value: &Value, message: &str) -> Result<()> {
     if value.is_null() || value.as_object().is_some_and(|object| object.is_empty()) {
         eprintln!("{}", message);

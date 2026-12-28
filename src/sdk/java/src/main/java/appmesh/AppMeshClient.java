@@ -45,7 +45,6 @@ import org.json.JSONObject;
 public class AppMeshClient implements Closeable {
     private static final Logger LOGGER = Logger.getLogger(AppMeshClient.class.getName());
 
-    // Wire-header names shared with the transport subclasses (same package).
     static final String AUTHORIZATION_HEADER = "Authorization";
     static final String BEARER_PREFIX = "Bearer ";
     static final String X_TARGET_HOST_HEADER = "X-Target-Host";
@@ -121,7 +120,6 @@ public class AppMeshClient implements Closeable {
                 throw new IllegalArgumentException("CA certificate file not found or unreadable: " + caCertPath);
             }
         }
-        // Build per-instance SSLContext (none for plaintext transport)
         SSLSocketFactory factory = null;
         if (!plainTransport
                 && (caCertPath != null || builder.clientCertFilePath != null || builder.disableSSLVerification)) {
@@ -538,7 +536,6 @@ public class AppMeshClient implements Closeable {
      */
     protected HttpURLConnection sseRequest(String method, String path, Object body, Map<String, String> params)
             throws IOException {
-        // One 401 refresh-and-retry, same contract as request().
         TokenProvider provider = this.tokenProvider.get();
         String sentToken = provider == null ? null : provider.getAccessToken();
         HttpURLConnection connection = openSseConnection(method, path, body, params, sentToken);
@@ -594,8 +591,6 @@ public class AppMeshClient implements Closeable {
         connection.setReadTimeout(readTimeoutMs);
         applySSL(connection);
 
-        // commonHeaders() carries the client-wide forward target: a forwarded stream runs
-        // on the target node when the base URL is the agent REST listener (default 6060).
         Map<String, String> headers = commonHeaders(token);
         if (headers.keySet().stream().noneMatch(k -> k.equalsIgnoreCase(RequestSigner.NONCE_HEADER))) {
             headers.put(RequestSigner.NONCE_HEADER, UUID.randomUUID().toString());
@@ -611,7 +606,6 @@ public class AppMeshClient implements Closeable {
             connection.setRequestProperty(CONTENT_TYPE_HEADER, "text/plain; charset=utf-8");
         }
 
-        // Streamed endpoints sign the empty-string body hash (exemption, like the file side channels).
         applyRequestSignature(headers, method.toUpperCase(), path, params, null);
         headers.forEach(connection::setRequestProperty);
 
@@ -751,8 +745,6 @@ public class AppMeshClient implements Closeable {
     public JSONObject registerApp(String appName, JSONObject appJson, String... subscribeEvents) throws IOException {
         Map<String, String> query = null;
         if (subscribeEvents != null && subscribeEvents.length > 0) {
-            // START may be pushed before the add-app response. The persistent
-            // transport's demuxer must own the read side before this request.
             ensureDemuxer();
             query = new HashMap<>();
             query.put("subscribe_events", String.join(",", subscribeEvents));
@@ -789,8 +781,6 @@ public class AppMeshClient implements Closeable {
     /** Internal variant with per-request header overrides (e.g. {@code X-Target-Host} forwarding). */
     JSONObject subscribe(String appName, String[] events, MessageDemuxer.EventCallback callback,
             Map<String, String> extraHeaders) throws IOException {
-        // A matching event may race the subscribe response once the server installs
-        // the subscription, even when the caller did not supply a callback.
         ensureDemuxer();
 
         String path = "/appmesh/apps/subscribe";
@@ -805,7 +795,6 @@ public class AppMeshClient implements Closeable {
         HttpURLConnection conn = request("POST", path, null, extraHeaders, query);
         JSONObject result = new JSONObject(Utils.readResponse(conn));
 
-        // Events received before this point are held by the demuxer's bounded buffer.
         if (callback != null && result.has("subscription_id")) {
             String subscriptionId = result.getString("subscription_id");
             MessageDemuxer demuxer = demuxerOrNull();
@@ -834,8 +823,6 @@ public class AppMeshClient implements Closeable {
         Map<String, String> query = new HashMap<>();
         query.put("subscription_id", subscriptionId);
         HttpURLConnection conn = request("DELETE", "/appmesh/apps/subscribe", null, extraHeaders, query);
-        // 404: the daemon already dropped the subscription with its app. Any other
-        // failure keeps the callback able to receive events (Python SDK order).
         boolean existed = ensureOkOrNotFound("unsubscribe", conn);
         MessageDemuxer demuxer = demuxerOrNull();
         if (demuxer != null) {
@@ -992,7 +979,6 @@ public class AppMeshClient implements Closeable {
 
         boolean complete = false;
         try {
-            // Checked after every page, the short final one included.
             checkSyncRunOutputCeiling(output.size(), maxOutputBytes, runName);
             while (true) {
                 Map<String, String> query = new HashMap<>();
@@ -1005,7 +991,6 @@ public class AppMeshClient implements Closeable {
                 }
                 byte[] page = Utils.readResponseBytes(pageConn);
                 output.write(page, 0, page.length);
-                // Positions are byte offsets; a page shorter than a full page (or empty) ends the output.
                 position += page.length;
                 checkSyncRunOutputCeiling(output.size(), maxOutputBytes, runName);
                 if (page.length < SYNC_RUN_OUTPUT_PAGE_BYTES) {
@@ -1014,8 +999,6 @@ public class AppMeshClient implements Closeable {
                 }
             }
         } finally {
-            // Best effort: the daemon removes the run when the retention ends. A failed or
-            // abandoned read keeps the instance so the output can still be recovered.
             if (complete) {
                 try {
                     deleteApp(runName);
@@ -1050,7 +1033,6 @@ public class AppMeshClient implements Closeable {
                     try {
                         return Charset.forName(parameter.substring("charset=".length()).replace("\"", ""));
                     } catch (IllegalArgumentException ignored) {
-                        // fall through to UTF-8
                     }
                 }
             }
@@ -1252,7 +1234,6 @@ public class AppMeshClient implements Closeable {
             try {
                 deleteApp(run.getAppName(), forwardHeaders(run.getForwardingHost()));
             } catch (Exception ignored) {
-                // Best-effort cleanup, mirrors the Python SDK's suppressed delete.
             }
         });
         return stream;
@@ -1425,14 +1406,11 @@ public class AppMeshClient implements Closeable {
         applySSL(connection);
         connection.setDoOutput(true);
         connection.setRequestMethod("POST");
-        // Stream the request body instead of buffering the whole file in memory
         connection.setFixedLengthStreamingMode(file.length());
         connection.setConnectTimeout(connectTimeoutMs);
         connection.setReadTimeout(readTimeoutMs);
         commonHeaders().forEach(connection::setRequestProperty);
         headers.forEach(connection::setRequestProperty);
-        // Streamed file upload: sign the empty-string body hash (documented exemption —
-        // the signature binds method/path/timestamp/nonce, not the file content).
         applyRequestSignature(connection, "POST", "/appmesh/files");
 
         try (InputStream fis = new FileInputStream(file);
@@ -1446,7 +1424,6 @@ public class AppMeshClient implements Closeable {
         }
 
         int responseCode = connection.getResponseCode();
-        // A 200 JSON status reply means a legacy daemon stored nothing.
         String replyType = connection.getContentType() == null ? "" : connection.getContentType().toLowerCase();
         if (responseCode >= HttpURLConnection.HTTP_OK && responseCode < HttpURLConnection.HTTP_MULT_CHOICE) {
             if (responseCode == HttpURLConnection.HTTP_OK && replyType.contains("json")
@@ -1844,7 +1821,6 @@ public class AppMeshClient implements Closeable {
         headers.put(HTTP_USER_AGENT_HEADER_NAME, HTTP_USER_AGENT);
         if (token != null && !token.isEmpty()) {
             headers.put(AUTHORIZATION_HEADER, BEARER_PREFIX + token);
-            // Fresh per-request nonce for daemon replay protection (enforce by default).
             headers.put(RequestSigner.NONCE_HEADER, UUID.randomUUID().toString());
         }
         if (this.forwardTo != null && !this.forwardTo.isEmpty()) {
@@ -1988,8 +1964,6 @@ public class AppMeshClient implements Closeable {
             Map<String, String> params, String token) throws IOException {
         StringBuilder urlBuilder = new StringBuilder(directRequestBaseURL()).append(path);
 
-        // The encoded query is kept as a string: the signature canonicalizes from the
-        // exact wire form (the daemon percent-decodes it back with %-only decoding).
         String encodedQuery = encodeQuery(params);
         if (encodedQuery != null) {
             urlBuilder.append('?').append(encodedQuery);
@@ -2001,7 +1975,6 @@ public class AppMeshClient implements Closeable {
         connection.setConnectTimeout(connectTimeoutMs);
         connection.setReadTimeout(readTimeoutMs);
 
-        // Apply per-instance SSL
         applySSL(connection);
 
         Map<String, String> allHeaders = new HashMap<>(commonHeaders(token));
@@ -2012,11 +1985,9 @@ public class AppMeshClient implements Closeable {
             allHeaders.put(RequestSigner.NONCE_HEADER, UUID.randomUUID().toString());
         }
 
-        // The body bytes are computed once: the signature must hash exactly the bytes written.
         byte[] bodyBytes = null;
         if ("POST".equalsIgnoreCase(method) || "PUT".equalsIgnoreCase(method) || "PATCH".equalsIgnoreCase(method)) {
             if (body instanceof byte[]) {
-                // Raw bytes are sent verbatim (stdin injection payload).
                 bodyBytes = (byte[]) body;
                 if (!allHeaders.containsKey(CONTENT_TYPE_HEADER)) {
                     connection.setRequestProperty(CONTENT_TYPE_HEADER, "application/octet-stream");
@@ -2039,8 +2010,6 @@ public class AppMeshClient implements Closeable {
             }
         }
 
-        // Sign the path exactly as sent: a baseURL path prefix is part of the
-        // wire path, so the signed path comes from the final URL (sign == send).
         RequestSigner signer = this.requestSigner;
         if (signer != null) {
             signer.attach(allHeaders, method.toUpperCase(), url.getPath(),

@@ -1,24 +1,22 @@
-// src/common/os/net.cpp
 #include "net.h"
-#include <cerrno> // errno
+#include <cerrno>
 #include <chrono>
 #include <condition_variable>
-#include <exception> // std::exception
+#include <exception>
 #include <memory>
 #include <mutex>
 #include <thread>
-#include <utility> // std::move
+#include <utility>
 
-// Sockets & name resolution
 #ifdef __APPLE__
 #include <arpa/inet.h>
-#include <ifaddrs.h> // getifaddrs on macOS
+#include <ifaddrs.h>
 #include <net/if.h>
 #include <netinet/in.h>
 #include <sys/socket.h>
 #elif defined(__linux__)
 #include <arpa/inet.h>
-#include <ifaddrs.h> // getifaddrs on Linux
+#include <ifaddrs.h>
 #include <net/if.h>
 #include <netinet/in.h>
 #include <sys/socket.h>
@@ -27,12 +25,11 @@
 #define NOMINMAX
 #endif
 #include <winsock2.h>
-#include <ws2tcpip.h> // getnameinfo, NI_MAXHOST
+#include <ws2tcpip.h>
 
-#include <iphlpapi.h> // GetAdaptersAddresses, keep behind ws2tcpip.h
+#include <iphlpapi.h>
 #pragma comment(lib, "Ws2_32.lib")
 #pragma comment(lib, "Iphlpapi.lib")
-// POSIX-like defines used in code paths
 #ifndef NI_MAXHOST
 #define NI_MAXHOST 1025
 #endif
@@ -52,13 +49,8 @@
 namespace net
 {
 
-// -----------------------------
-// Windows-only helpers
-// -----------------------------
 #if defined(_WIN32)
 
-	// Minimal, safe Winsock initializer that runs once and never calls WSACleanup()
-	// to avoid teardown races at shutdown.
 	struct WinsockOnce
 	{
 		WinsockOnce()
@@ -69,7 +61,6 @@ namespace net
 			const int rc = WSAStartup(MAKEWORD(2, 2), &wsa);
 			if (rc != 0)
 			{
-				// We only log; continuing allows callers to fail gracefully.
 				LOG_ERR << fname << "WSAStartup failed with error: " << rc;
 			}
 		}
@@ -82,7 +73,6 @@ namespace net
 		(void)once;
 	}
 
-	// Convert UTF-16 (Windows wide) to UTF-8
 	inline std::string wideToUtf8(const wchar_t *w)
 	{
 		if (!w)
@@ -98,7 +88,7 @@ namespace net
 		return out;
 	}
 
-#endif // _WIN32
+#endif
 
 	/**
 	 * @brief Gets the Fully Qualified Domain Name (FQDN) of the host
@@ -107,10 +97,6 @@ namespace net
 	std::string hostname()
 	{
 		const static char fname[] = "net::hostname() ";
-		// Industry practice: the OS short hostname identifies the node without
-		// DNS; the FQDN is only an enrichment. A stalled resolver (multicast-DNS,
-		// an unreachable name server) must not block callers, so the lookup runs
-		// once in the background and upgrades the cached value when it settles.
 		struct FqdnCache
 		{
 			std::mutex mutex;
@@ -120,7 +106,6 @@ namespace net
 			bool dispatched = false;
 			bool finished = false;
 		};
-		// Leaked on purpose: the detached lookup thread may still write at shutdown.
 		static FqdnCache *const cache = new FqdnCache();
 
 		bool dispatch = false;
@@ -177,7 +162,6 @@ namespace net
 				})
 				.detach();
 
-			// Give the first caller the FQDN when the resolver answers quickly.
 			std::unique_lock lock(cache->mutex);
 			if (!cache->settled.wait_for(lock, std::chrono::seconds(1), [] { return cache->finished; }))
 			{
@@ -229,7 +213,6 @@ namespace net
 		if (rc != 0)
 		{
 #if defined(_WIN32)
-			// On Windows, gai_strerrorA is available via ws2tcpip.h
 			LOG_ERR << fname << "getnameinfo failed: " << (rc == EAI_SYSTEM ? last_error_msg() : gai_strerrorA(rc));
 #else
 			LOG_ERR << fname << "getnameinfo failed: " << (rc == EAI_SYSTEM ? last_error_msg() : gai_strerror(rc));
@@ -240,7 +223,6 @@ namespace net
 		std::string result(buffer.get());
 		if (storage->sa_family == AF_INET6)
 		{
-			// Strip scope id suffix like "%eth0" / "%12"
 			const size_t pos = result.find('%');
 			if (pos != std::string::npos)
 				result.erase(pos);
@@ -289,7 +271,7 @@ namespace net
 #elif defined(_WIN32)
 		ensure_winsock();
 
-		ULONG flags = GAA_FLAG_INCLUDE_PREFIX; // keep default unicast list
+		ULONG flags = GAA_FLAG_INCLUDE_PREFIX;
 		ULONG family = AF_UNSPEC;
 
 		ULONG size = 16 * 1024;
@@ -311,7 +293,6 @@ namespace net
 
 		for (auto *a = aa; a != nullptr; a = a->Next)
 		{
-			// Skip down/disabled adapters
 			if (a->OperStatus != IfOperStatusUp)
 				continue;
 
@@ -322,7 +303,6 @@ namespace net
 			if (name.empty())
 				continue;
 
-			// Enumerate unicast addresses
 			for (auto *ua = a->FirstUnicastAddress; ua != nullptr; ua = ua->Next)
 			{
 				if (!ua->Address.lpSockaddr)
@@ -347,4 +327,4 @@ namespace net
 		return interfaces;
 	}
 
-} // namespace net
+}

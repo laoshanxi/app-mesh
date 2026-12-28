@@ -1,21 +1,7 @@
 #!/usr/bin/env bash
-################################################################################
-## Self-Signed SSL Certificate Generator
-## Generates CA, server, and client certificates using ECDSA (prime256v1)
-##
-## References:
-## https://www.bookstack.cn/read/tidb-v2.1/how-to-secure-generate-self-signed-certificates.md
-## https://www.cnblogs.com/fanqisoft/p/10765038.html
-## https://blog.csdn.net/kozazyh/article/details/79844609
-## https://github.com/cloudflare/cfssl/wiki/Creating-a-new-CSR
-## https://github.com/coreos/docs/blob/master/os/generate-self-signed-certificates.md
-################################################################################
 
 set -euo pipefail
 
-#===============================================================================
-# Configuration
-#===============================================================================
 
 readonly SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 readonly CERT_OUTPUT_DIR="${APPMESH_SSL_OUTPUT_DIR:-${SCRIPT_DIR}}"
@@ -25,8 +11,6 @@ readonly CERT_VALIDITY_DAYS=825
 readonly CERT_VALIDITY_HOURS="19800h"
 readonly CA_VALIDITY_DAYS=3650
 readonly CA_VALIDITY_HOURS="87600h"
-# Cluster sharing: APPMESH_SSL_EXTRA_SAN adds peer names to the SAN list; the
-# APPMESH_SSL_CA_* pair signs with an existing CA (see docs/source/engine/Cluster.md).
 readonly EXTRA_SAN_HOSTS="${APPMESH_SSL_EXTRA_SAN:-}"
 readonly SHARED_CA_CERT="${APPMESH_SSL_CA_CERT:-}"
 readonly SHARED_CA_KEY="${APPMESH_SSL_CA_KEY:-}"
@@ -34,7 +18,6 @@ readonly KEY_ALGO="ecdsa"
 readonly KEY_SIZE=256
 readonly EC_CURVE="prime256v1"
 
-# Certificate subject defaults
 readonly CERT_COUNTRY="CN"
 readonly CERT_STATE="Beijing"
 readonly CERT_LOCALITY="Shaanxi"
@@ -43,14 +26,10 @@ readonly CERT_OU="System"
 readonly CERT_CA_CN="AppMesh"
 readonly CERT_CLIENT_CN="appmesh-client"
 
-# Tool detection flag
 USE_CFSSL=false
 # TODO: macOS keep use cfssl due to SAN and CA extensions compatibility on different OpenSSL versions
 export PATH="${SCRIPT_DIR}:$PATH"
 
-#===============================================================================
-# Utility Functions
-#===============================================================================
 
 log() {
     printf "[%s] %s\n" "$(date '+%Y-%m-%d %H:%M:%S')" "$*"
@@ -73,8 +52,6 @@ cleanup_file() {
     [[ -f "$1" ]] && rm -f "$1" || true
 }
 
-# A shared CA replaces the freshly generated one; the leaf certificates are
-# then signed by it, so every node that trusts it trusts them all.
 shared_ca_ready() {
     [[ -n "$SHARED_CA_CERT" && -n "$SHARED_CA_KEY" ]]
 }
@@ -86,9 +63,6 @@ install_shared_ca() {
     chmod 600 ca-key.pem 2>/dev/null || true
 }
 
-#===============================================================================
-# Dependency Check
-#===============================================================================
 
 check_dependencies() {
     command -v openssl >/dev/null 2>&1 || die "Required: openssl"
@@ -102,33 +76,25 @@ check_dependencies() {
     fi
 }
 
-#===============================================================================
-# Host Discovery
-#===============================================================================
 
 get_host_addresses() {
     local -a hosts=("localhost" "127.0.0.1" "::1")
     local ip
 
-    # Hostname
     local hn
     hn=$(hostname 2>/dev/null) && [[ -n "$hn" ]] && hosts+=("$hn")
 
-    # FQDN
     if hostname -f >/dev/null 2>&1; then
         local fqdn
         fqdn=$(hostname -f 2>/dev/null) && [[ -n "$fqdn" ]] && hosts+=("$fqdn")
     fi
 
-    # macOS LocalHostName
     if [[ "${OSTYPE:-}" == darwin* ]] && command -v scutil >/dev/null 2>&1; then
         local mac_name
         mac_name=$(scutil --get LocalHostName 2>/dev/null) && [[ -n "$mac_name" ]] && hosts+=("$mac_name")
     fi
 
-    # IP addresses
     if [[ "${OSTYPE:-}" == linux* ]]; then
-        # Linux: hostname -I or ip command
         if hostname -I >/dev/null 2>&1; then
             for ip in $(hostname -I 2>/dev/null); do
                 [[ "$ip" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]] && hosts+=("$ip")
@@ -139,7 +105,6 @@ get_host_addresses() {
             done < <(ip -4 addr show 2>/dev/null | awk '/inet / && !/127\.0\.0\.1/ {sub(/\/.*/, "", $2); print $2}')
         fi
     elif [[ "${OSTYPE:-}" == darwin* ]]; then
-        # macOS: ifconfig
         if command -v ifconfig >/dev/null 2>&1; then
             while IFS= read -r ip; do
                 [[ -n "$ip" ]] && hosts+=("$ip")
@@ -147,18 +112,13 @@ get_host_addresses() {
         fi
     fi
 
-    # Extra SAN entries requested for the cluster (names/IPs of peer nodes).
     if [[ -n "$EXTRA_SAN_HOSTS" ]]; then
         hosts="${hosts},${EXTRA_SAN_HOSTS}"
     fi
 
-    # Deduplicate and format
     printf "%s\n" "${hosts[@]}" | sort -u | paste -sd, -
 }
 
-#===============================================================================
-# CFSSL Certificate Generation
-#===============================================================================
 
 generate_cfssl_ca_config() {
     cat <<EOF
@@ -236,9 +196,6 @@ create_certs_cfssl() {
     cleanup_file "$ca_csr"
 }
 
-#===============================================================================
-# OpenSSL Certificate Generation
-#===============================================================================
 
 parse_hosts_to_san() {
     local hosts="$1"
@@ -387,7 +344,6 @@ create_certs_openssl() {
     if shared_ca_ready; then
         install_shared_ca
     else
-        # Generate CA
         log "Generating CA private key..."
         openssl_gen_key ca-key.pem
 
@@ -397,7 +353,6 @@ create_certs_openssl() {
             -key ca-key.pem -out ca.pem -config "$ca_conf"
     fi
 
-    # Generate server certificate
     log "Generating server private key..."
     openssl_gen_key server-key.pem
 
@@ -406,7 +361,6 @@ create_certs_openssl() {
     openssl_gen_csr server-key.pem server.csr "$server_conf"
     openssl_sign_cert server.csr server.pem "$server_conf"
 
-    # Generate client certificate
     log "Generating client private key..."
     openssl_gen_key client-key.pem
 
@@ -415,7 +369,6 @@ create_certs_openssl() {
     openssl_gen_csr client-key.pem client.csr "$client_conf"
     openssl_sign_cert client.csr client.pem "$client_conf"
 
-    # Cleanup
     cleanup_file server.csr
     cleanup_file client.csr
     cleanup_file ca.srl
@@ -424,9 +377,6 @@ create_certs_openssl() {
     cleanup_file "$client_conf"
 }
 
-#===============================================================================
-# Verification
-#===============================================================================
 
 verify_key_cert_match() {
     local keyfile="$1"
@@ -468,7 +418,6 @@ verify_certificates() {
     log "Verifying certificates..."
     local errors=0
 
-    # CA certificate
     if openssl x509 -in ca.pem -noout 2>/dev/null; then
         log_success "CA certificate valid"
         log "  Subject: $(openssl x509 -in ca.pem -noout -subject 2>/dev/null | sed 's/subject=//')"
@@ -478,28 +427,19 @@ verify_certificates() {
         ((errors++))
     fi
 
-    # Server certificate
     verify_key_cert_match server-key.pem server.pem "Server" || ((errors++))
     verify_chain server.pem "Server" || ((errors++))
 
-    # Client certificate
     verify_key_cert_match client-key.pem client.pem "Client" || ((errors++))
     verify_chain client.pem "Client" || ((errors++))
 
-    # Show server SAN
     log "Server SAN entries:"
     openssl x509 -in server.pem -noout -ext subjectAltName 2>/dev/null | grep -v "X509v3" | sed 's/^/  /' || log "  (none)"
 
     return $errors
 }
 
-#===============================================================================
-# SAN Listing (for external issuers)
-#===============================================================================
 
-# --san-list mode: print the collected names for an external issuer (Vault
-# PKI and friends), one list per line — DNS first, then IP — using the same
-# host discovery and the same DNS/IP split as parse_hosts_to_san.
 print_san_lists() {
     local hosts dns="" ips="" host
     hosts=$(get_host_addresses)
@@ -516,9 +456,6 @@ print_san_lists() {
     printf '%s\n%s\n' "$dns" "$ips"
 }
 
-#===============================================================================
-# Main
-#===============================================================================
 
 main() {
     log "Starting SSL certificate generation..."
@@ -543,8 +480,6 @@ main() {
         create_certs_openssl "$hosts"
     fi
 
-    # The CA private key signs the leaf certificates and must not stay on the
-    # runtime node: any reader could otherwise mint a node trusted by every peer.
     cleanup_file ca-key.pem
 
     if ! verify_certificates; then

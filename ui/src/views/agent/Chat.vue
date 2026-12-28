@@ -95,7 +95,6 @@ export default {
       }
     },
     async onAgentChange() {
-      // Switching agents abandons the current conversation — confirm if there's history.
       if (this.messages.length) {
         try {
           await ElMessageBox.confirm(
@@ -104,7 +103,7 @@ export default {
             { type: "warning", confirmButtonText: "Switch", cancelButtonText: "Cancel" }
           );
         } catch {
-          this.selectedAgent = this.prevAgent; // user cancelled — revert the dropdown
+          this.selectedAgent = this.prevAgent;
           return;
         }
       }
@@ -124,7 +123,6 @@ export default {
       this.messages = [];
     },
     ensureSession() {
-      // A session id is caller-chosen; session_send get-or-creates it (no session_open).
       if (!this.sessionId) {
         this.sessionId = agentService.genSessionId();
         this.prevAgent = this.selectedAgent;
@@ -155,10 +153,8 @@ export default {
       } catch (e) {
         if (!reply.content) this.messages.splice(this.messages.indexOf(reply), 1);
         const msg = e.message || "request failed";
-        // daemon 404 (worker App removed) branches on the status code; the engine's
-        // 200 error envelope has no code field, so its text stays the fallback
         if (e.statusCode === 404 || /session not found|not found/i.test(msg)) {
-          this.sessionId = ""; // expired/closed — the next send opens a fresh session
+          this.sessionId = "";
           this.messages.push({ role: "error", content: "Session expired. Send again to start a new one." });
         } else {
           this.messages.push({ role: "error", content: "Failed: " + msg });
@@ -179,7 +175,6 @@ export default {
 </script>
 
 <style scoped>
-/* Flex-fill: the page fills the content area; no pixel heights -> no bottom gap. */
 .agent-chat {
   display: flex;
   flex-direction: column;
@@ -202,7 +197,7 @@ export default {
   display: flex;
   flex-direction: column;
   padding: 0;
-  overflow: hidden; /* push scrolling down to .messages; defeat EP default overflow:auto */
+  overflow: hidden;
 }
 
 .chat-card :deep(.el-card__header) {
@@ -282,7 +277,6 @@ export default {
 
 .composer {
   display: flex;
-  /* the button stretches to the textarea's 60px height */
   align-items: stretch;
   gap: 10px;
   padding: 10px 16px;

@@ -77,7 +77,6 @@
       </el-table>
     </el-row>
 
-    <!-- Add workflow (YAML editor) -->
     <el-drawer v-model="isShowAdd" size="50%">
       <template #header><span>Add Workflow</span></template>
       <textarea v-model="addContent" class="yaml-box" aria-label="Workflow YAML" placeholder="Paste workflow YAML here"></textarea>
@@ -94,7 +93,6 @@
       </template>
     </el-drawer>
 
-    <!-- View / edit YAML -->
     <el-drawer v-model="isShowYaml" size="50%">
       <template #header>
         <span><el-icon><Document /></el-icon>&nbsp;&nbsp;{{ yamlName }}</span>
@@ -112,7 +110,6 @@
       </template>
     </el-drawer>
 
-    <!-- Run inputs dialog -->
     <el-dialog v-model="isShowRun" :title="`Run — ${runName}`" width="520px">
       <el-form v-loading="inputsLoading" label-width="140px">
         <el-form-item
@@ -137,7 +134,6 @@
       </template>
     </el-dialog>
 
-    <!-- Runs history + run detail -->
     <el-drawer v-model="isShowRuns" size="50%" destroy-on-close @close="closeRuns">
       <template #header>
         <span><el-icon><List /></el-icon>&nbsp;&nbsp;Runs — {{ runsName }}</span>
@@ -178,7 +174,6 @@
           </el-table-column>
         </el-table>
 
-        <!-- nested run detail (self-contained RunDetail component) -->
         <el-drawer v-model="isShowDetail" size="50%" append-to-body destroy-on-close>
           <template #header>
             <span>Run {{ detailRunId }}</span>
@@ -193,7 +188,6 @@
       </div>
     </el-drawer>
 
-    <!-- Monitor: live detail of the latest run -->
     <el-drawer v-model="isShowMonitor" size="50%" append-to-body destroy-on-close @close="fetchData">
       <template #header>
         <span><el-icon><monitor /></el-icon>&nbsp;&nbsp;Monitor — {{ monitorName }}</span>
@@ -255,7 +249,6 @@ export default {
       runsLoading: false,
       isShowDetail: false,
       detailRunId: "",
-      // monitor latest run (live)
       isShowMonitor: false,
       monitorName: "",
       monitorRunId: "",
@@ -315,7 +308,6 @@ export default {
       this.isShowMonitor = true;
       workflow.listRuns(this, row.name).then(runs => {
         const list = runs || [];
-        // prefer the active run; else newest by started_at (epoch number or ISO string).
         const ts = v => {
           const n = Number(v);
           return Number.isFinite(n) && v ? n : (Date.parse(v) || 0);
@@ -330,12 +322,10 @@ export default {
       });
     },
 
-    // a rerun inside Monitor created a new run -> follow it
     onMonitorRerun(newRunId) {
       if (newRunId) this.monitorRunId = newRunId;
     },
 
-    // Scenario-A batch/DAG example; the session auto-creates per run keyed by run_id.
     loadAgentExample() {
       this.addContent = [
         "name: llm-agent-demo",
@@ -379,7 +369,6 @@ export default {
         this.fetchData();
       }, (e) => {
         this.addLoading = false;
-        // surface the engine's reason instead of failing silently
         ElMessage.error("Save failed: " + ((e && e.message) || "unknown error"));
       });
     },
@@ -398,8 +387,6 @@ export default {
       });
     },
 
-    // Saving an existing name re-registers in place; run history is kept and
-    // the server rejects a YAML whose `name:` differs from the drawer's.
     saveYaml() {
       if (!this.yamlContent.trim()) {
         ElMessage.warning("YAML content is empty");
@@ -446,8 +433,6 @@ export default {
         this.inputsLoading = false;
       });
     },
-    // The engine serializes InputParam with lowercase json tags (type/required/
-    // default/description); accept both cases so prefill/type/required keep working.
     normParam(p) {
       p = p || {};
       return {
@@ -458,9 +443,6 @@ export default {
       };
     },
     submitRun() {
-      // Block empty required inputs; a cleared optional input with a default is
-      // omitted so the engine's default applies (an empty string would be sent
-      // as a present key and defeat the default).
       const inputs = {};
       for (const k of Object.keys(this.inputsForm)) {
         const p = this.normParam(this.inputsSpec[k]);
@@ -471,7 +453,7 @@ export default {
           return;
         }
         if (!empty) inputs[k] = String(v);
-        else if (p.def === undefined) inputs[k] = ""; // optional, no default: present-but-empty (historical contract)
+        else if (p.def === undefined) inputs[k] = "";
       }
       this.runLoading = true;
       this.doRun(this.runName, inputs).finally(() => {
@@ -503,7 +485,6 @@ export default {
       this.isShowRuns = true;
       this.refreshRuns();
     },
-    // reset the nested run-detail so it unmounts (stops polling) when Runs closes
     closeRuns() {
       this.isShowDetail = false;
       this.detailRunId = "";
@@ -536,12 +517,10 @@ export default {
   margin-bottom: 8px;
 }
 
-/* keep table links (Name, Run ID) on one line; the cell handles ellipsis */
 :deep(.el-table .el-link) {
   white-space: nowrap;
 }
 
-/* Flex-fill: page fills app-main; the table row fills the rest. No pixel heights. */
 .app-container {
   display: flex;
   flex-direction: column;
@@ -553,9 +532,6 @@ export default {
   flex: 1 1 auto;
   min-height: 0;
   margin-bottom: 0;
-  /* el-row is a wrapping row-flex container: a height:100% child inside it resolves
-     against content height and overflows. Block layout keeps the percentage chain
-     so the table's horizontal scrollbar pins to the bottom of the viewport. */
   display: block;
 }
 
@@ -574,7 +550,6 @@ export default {
   line-height: 1.4;
 }
 
-/* Native textarea YAML editor; scoped works (the textarea carries the scope id through teleport). */
 .yaml-wrap {
   width: 100%;
   height: 100%;

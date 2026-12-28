@@ -68,7 +68,7 @@ def iter_sse_events(resp: requests.Response) -> Iterator[Tuple[str, dict]]:
                 event_name, data_lines = "message", []
                 continue
             if line.startswith(":"):
-                continue  # heartbeat comment
+                continue
             if line.startswith("event:"):
                 event_name = line[len("event:"):].strip()
             elif line.startswith("data:"):

@@ -18,8 +18,6 @@ def _response(status, payload):
     response.status_code = status
     response.reason = "test"
     response._content = json.dumps(payload).encode("utf-8")
-    # Content is materialized directly; without this flag requests' close()
-    # would dereference the unset ``raw`` connection.
     response._content_consumed = True
     response.headers["Content-Type"] = "application/json"
     return response
@@ -75,8 +73,6 @@ class ClientCredentialsProviderTests(unittest.TestCase):
 
         url, form, auth = session.posts[0]
         self.assertEqual(self.TOKEN_URL, url)
-        # A confidential client authenticates with its id and secret, and the
-        # grant carries no user password.
         self.assertEqual((self.CLIENT_ID, self.SECRET), auth)
         self.assertEqual(
             {
@@ -98,7 +94,6 @@ class ClientCredentialsProviderTests(unittest.TestCase):
     def test_remints_proactively_near_expiry(self):
         session = _TokenSession(
             responses=[
-                # Lifetime 20s: refresh margin max(30s, 10%) puts refresh_at in the past.
                 _response(200, {"access_token": "short-lived", "token_type": "Bearer", "expires_in": 20}),
             ]
         )
@@ -120,8 +115,6 @@ class ClientCredentialsProviderTests(unittest.TestCase):
         self.assertEqual(2, len(session.posts))
 
     def test_dead_credentials_kill_provider(self):
-        # invalid_client / unauthorized_client mean the client secret can
-        # never mint tokens; drop state instead of retrying forever.
         for status, code in ((401, "invalid_client"), (400, "unauthorized_client")):
             with self.subTest(code=code):
                 session = _TokenSession(

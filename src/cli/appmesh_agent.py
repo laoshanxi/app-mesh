@@ -16,11 +16,9 @@ from urllib3.exceptions import InsecureRequestWarning
 import appmesh
 from client_credentials import ClientCredentialsProvider
 
-# Suppress SSL warnings for internal connections
 warnings.filterwarnings("ignore", category=InsecureRequestWarning)
 
 DEFAULT_TOKEN_URL = "https://127.0.0.1:6060/auth/token"
-# Container-side default; mounted from a node-local file via hostPath.
 DEFAULT_CLIENT_FILE = "/run/appmesh/agent-client"
 
 
@@ -67,22 +65,16 @@ def build_client_and_monitor_env():
     """
     bearer_token = os.environ.get("APPMESH_BEARER_TOKEN")
     if bearer_token:
-        # The daemon spawns the monitor on the host; secret_env passes the
-        # bearer without storing the token in plaintext.
         appmesh_client = appmesh.AppMeshClient(ssl_verify=False, bearer_token=bearer_token)
         return appmesh_client, {"APPMESH_BEARER_TOKEN": (bearer_token, True)}
 
     client_file = os.environ.get("APPMESH_AGENT_CLIENT_FILE", DEFAULT_CLIENT_FILE)
     token_url = os.environ.get("APPMESH_AGENT_TOKEN_URL", DEFAULT_TOKEN_URL)
-    # The container image has no CA bundle and the node agent uses a
-    # self-signed cert; the token endpoint is node-local loopback.
     provider = ClientCredentialsProvider(
         token_url=token_url,
         credential_file=client_file,
         ssl_verify=False,
     )
-    # Fail fast on an unreadable credential file or bad client credentials
-    # before registering any application on the host.
     provider.get_access_token()
     appmesh_client = appmesh.AppMeshClient(ssl_verify=False, token_provider=provider)
 
@@ -131,25 +123,20 @@ def main():
         print("Usage: appmesh_agent.py <command> [args...]", file=sys.stderr)
         sys.exit(1)
 
-    # Generate unique monitor name and get shadow name
     native_app_name = get_shadow_app_name()
     monitor_app_name = f"{native_app_name}-SIDE-CAR"
 
-    # Prepare command from arguments
     command = " ".join(sys.argv[1:])
 
     try:
         appmesh_client, monitor_env = build_client_and_monitor_env()
 
-        # Start monitor application
         monitor_app = create_monitor_app(native_app_name, monitor_app_name, monitor_env)
         appmesh_client.run_app_nowait(app=monitor_app)
 
-        # Start shadow application
         native_app = create_native_app(native_app_name, command)
         run_handle = appmesh_client.run_app_nowait(app=native_app)
 
-        # Wait shadow application exit, relaying its stdout to container stdout (pod logs)
         exit_code = appmesh_client.wait_for_run(run_handle, stdout_handler=appmesh.print_output_handler)
         sys.exit(exit_code)
 

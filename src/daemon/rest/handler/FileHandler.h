@@ -1,4 +1,3 @@
-// src/daemon/rest/handler/FileHandler.h
 #pragma once
 
 #include <memory>

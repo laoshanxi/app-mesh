@@ -12,7 +12,6 @@ import (
 	"syscall"
 )
 
-// fileAttributes returns a fresh map with the file's mode, owner, and group headers.
 func fileAttributes(filePath string) (map[string]string, error) {
 	info, err := os.Stat(filePath)
 	if err != nil {
@@ -28,14 +27,12 @@ func fileAttributes(filePath string) (map[string]string, error) {
 		headerFileMode: strconv.FormatUint(uint64(info.Mode().Perm()), 10),
 	}
 
-	// Resolve User
 	if u, err := user.LookupId(strconv.Itoa(int(stat.Uid))); err == nil {
 		h[headerFileUser] = u.Username
 	} else {
 		h[headerFileUser] = strconv.Itoa(int(stat.Uid))
 	}
 
-	// Resolve Group
 	if g, err := user.LookupGroupId(strconv.Itoa(int(stat.Gid))); err == nil {
 		h[headerFileGroup] = g.Name
 	} else {
@@ -51,7 +48,6 @@ func ApplyFileAttributes(filePath string, headers http.Header) error {
 	groupStr := headers.Get(headerFileGroup)
 	modeStr := headers.Get(headerFileMode)
 
-	// 1. Handle Ownership (Chown)
 	if userStr != "" && groupStr != "" {
 		uid := lookupID(userStr, "user")
 		gid := lookupID(groupStr, "group")
@@ -81,7 +77,6 @@ func ApplyFileAttributes(filePath string, headers http.Header) error {
 	return nil
 }
 
-// Helper to resolve string (name or ID) to a numeric UID/GID
 func lookupID(val, kind string) int {
 	if kind == "user" {
 		if u, err := user.Lookup(val); err == nil {

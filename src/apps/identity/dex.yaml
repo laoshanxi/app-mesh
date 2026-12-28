@@ -1,7 +1,3 @@
-# This is a launcher template, not a Dex runtime configuration. appmesh-auth.sh
-# replaces every placeholder marker with a YAML-quoted public setting and writes
-# the mode-0600 runtime file under work/auth/dex. Only the bcrypt hash from the
-# private initial-credential file is rendered; plaintext never enters this file.
 ---
 issuer: __APPMESH_AUTH_ISSUER__
 
@@ -47,9 +43,6 @@ oauth2:
   # External connectors continue to use browser or device authorization.
   # The identity System App enables Dex's current client-credentials feature flag.
   passwordConnector: local
-  # Browser sign-in of local password users uses the authorization code flow
-  # through passwordConnector; the resource-owner password grant is not offered.
-  # The launchers rewrite this exact line to drop refresh_token when disabled.
   grantTypes: ["authorization_code", "refresh_token", "urn:ietf:params:oauth:grant-type:device_code", "client_credentials"]
   # PKCE is mandatory for the authorization-code flow: every first-party client
   # (browser web UI, CLI) sends an S256 code_challenge, and OAuth 2.1 / the MCP
@@ -77,7 +70,6 @@ expiry:
     absoluteLifetime: 168h
 
 staticClients:
-  # Resource-audience target. User clients request audience:server:client_id:appmesh-api.
   - id: appmesh-api
     name: App Mesh API
     public: true
@@ -95,33 +87,21 @@ staticClients:
     name: App Mesh MCP User
     public: true
 
-  # Browser authorization-code client. The browser uses PKCE directly; the Agent
-  # only serves/proxies traffic and never exchanges codes or stores OAuth tokens.
-  # Exactly one redirect URI is registered: <origin of browser_entry> +
-  # /oauth/callback (appmesh-auth.sh derives it; empty browser_entry means the
-  # daemon HTTPS REST listener). Every fronted entry serves that path and hands
-  # the code and state to the web UI origin carried in the state parameter.
   - id: appmesh-web
     name: App Mesh Web
     public: true
     redirectURIs: [__APPMESH_AUTH_WEB_CALLBACK__]
 
-  # Confidential machine client for CI and unattended automation. It uses the
-  # client_credentials grant with scope audience:server:client_id:appmesh-api and
-  # its token subject is derived from this client id. appmesh-auth.sh generates
-  # the secret once and keeps it mode-0600 in work/auth/secrets/automation-client.
   - id: appmesh-automation
     name: App Mesh Automation
     secret: __APPMESH_AUTH_AUTOMATION_SECRET__
     public: false
 
-  # Confidential machine client for the container/Kubernetes agent.
   - id: appmesh-container-agent
     name: App Mesh Container Agent
     secret: __APPMESH_AUTH_CONTAINER_AGENT_SECRET__
     public: false
 
-  # Confidential machine client for the digital-human integration.
   - id: appmesh-digital-human
     name: App Mesh Digital Human
     secret: __APPMESH_AUTH_DIGITAL_HUMAN_SECRET__
@@ -133,8 +113,6 @@ staticPasswords:
     hash: __APPMESH_AUTH_INITIAL_ADMIN_PASSWORD_HASH__
     username: __APPMESH_AUTH_INITIAL_ADMIN_USERNAME__
     userID: __APPMESH_AUTH_INITIAL_ADMIN_USER_ID__
-  # Read-only viewer identity; opt-in with APPMESH_AUTH_GUEST=on. Bootstrap
-  # seeds its Principal for the configured issuer only when enabled.
 # __APPMESH_AUTH_GUEST_BEGIN__
   - email: __APPMESH_AUTH_INITIAL_GUEST_EMAIL__
     hash: __APPMESH_AUTH_INITIAL_GUEST_PASSWORD_HASH__

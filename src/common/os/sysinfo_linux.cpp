@@ -1,5 +1,3 @@
-// src/common/os/sysinfo_linux.cpp
-// Linux-specific system information using /proc and sysinfo.
 
 #include "sysinfo.h"
 
@@ -172,4 +170,4 @@ namespace os
 		return load;
 	}
 
-} // namespace os
+}

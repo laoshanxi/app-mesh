@@ -24,11 +24,6 @@ import java.util.concurrent.atomic.AtomicReference;
 import org.json.JSONObject;
 import org.junit.jupiter.api.Test;
 
-/**
- * Unit tests for event subscription message types.
- * These tests verify serialization/deserialization and event model correctness
- * without requiring a running server.
- */
 public class SubscribeTest {
 
 
@@ -75,7 +70,6 @@ public class SubscribeTest {
 
     @Test
     public void testResponseMessageDeserialization() throws IOException {
-        // Build a ResponseMessage with event payload
         ResponseMessage original = new ResponseMessage();
         original.uuid = "evt-uuid-1";
         original.requestUri = MessageDemuxer.EVENT_URI;
@@ -96,7 +90,6 @@ public class SubscribeTest {
         original.headers.put("X-Event-Type", "EXIT");
         original.headers.put("X-App-Name", "myapp");
 
-        // Serialize and deserialize
         byte[] serialized = original.serialize();
         assertNotNull(serialized);
         assertTrue(serialized.length > 0);
@@ -109,7 +102,6 @@ public class SubscribeTest {
         assertEquals("EXIT", decoded.headers.get("X-Event-Type"));
         assertEquals("myapp", decoded.headers.get("X-App-Name"));
 
-        // Parse the body back as JSON
         String bodyStr = new String(decoded.body, "UTF-8");
         JSONObject parsedBody = new JSONObject(bodyStr);
         assertEquals("sub-test", parsedBody.getString("subscription_id"));
@@ -125,7 +117,6 @@ public class SubscribeTest {
 
     @Test
     public void testRequestMessageForSubscribe() throws IOException {
-        // Build a subscribe request
         RequestMessage req = new RequestMessage();
         req.uuid = "req-uuid-sub";
         req.requestUri = "/appmesh/apps/myapp/subscribe";
@@ -141,7 +132,6 @@ public class SubscribeTest {
         assertTrue(serialized.length > 0);
     }
 
-    /** Scripted mock transport: framed messages fed through a queue; an empty array reads as EOF. */
     private static MessageDemuxer.MessageReader queueReader(BlockingQueue<byte[]> queue) {
         return () -> {
             byte[] data = queue.take();
@@ -149,8 +139,6 @@ public class SubscribeTest {
         };
     }
 
-    // Conformance: S7 (partial) — waiter registered before the response arrives is routed by UUID
-    // (docs/source/SDKContract.md)
     @Test
     public void testDemuxerRoutesResponseToPreRegisteredWaiter() throws Exception {
         BlockingQueue<byte[]> queue = new LinkedBlockingQueue<>();
@@ -165,7 +153,7 @@ public class SubscribeTest {
             resp.headers = new HashMap<>();
 
             demuxer.registerPending("req-s7");
-            queue.put(resp.serialize()); // response arrives right after "send"
+            queue.put(resp.serialize());
 
             ResponseMessage got = demuxer.waitForResponse("req-s7");
             assertNotNull(got, "response arriving right after send must not be dropped");
@@ -176,8 +164,6 @@ public class SubscribeTest {
         }
     }
 
-    // Conformance: S2 (demuxer) — transport EOF broadcasts __disconnected__ to every callback
-    // and wakes pending waiters with null instead of hanging (docs/source/SDKContract.md)
     @Test
     public void testDemuxerDisconnectBroadcastUnblocksWaiters() throws Exception {
         BlockingQueue<byte[]> queue = new LinkedBlockingQueue<>();
@@ -200,7 +186,7 @@ public class SubscribeTest {
         });
         waiter.start();
 
-        queue.put(new byte[0]); // transport EOF
+        queue.put(new byte[0]);
 
         assertTrue(disconnected.await(5, TimeUnit.SECONDS), "disconnect broadcast not delivered");
         assertEquals(MessageDemuxer.EVENT_TYPE_DISCONNECTED, received.get().eventType);
@@ -210,9 +196,6 @@ public class SubscribeTest {
         assertNull(waiterResult.get(), "disconnect wakes the waiter with null, never a response");
     }
 
-    // Conformance: S4 — events pushed before the callback registers (atomic-subscribe
-    // race) are buffered per subID and flushed in arrival order on registration, ahead
-    // of later live events; none are lost (docs/source/SDKContract.md).
     @Test
     public void testDemuxerBufferedEventsFlushInOrder() throws Exception {
         BlockingQueue<byte[]> queue = new LinkedBlockingQueue<>();
@@ -221,11 +204,9 @@ public class SubscribeTest {
         try {
             java.util.List<Long> order = java.util.Collections.synchronizedList(new ArrayList<>());
             final CountDownLatch allDelivered = new CountDownLatch(3);
-            // Two events arrive before any callback registers: they must be buffered.
             queue.put(eventFrame("sub-s4", 1));
             queue.put(eventFrame("sub-s4", 2));
 
-            // Registration flushes the buffered events before later live ones.
             demuxer.registerEventCallback("sub-s4", event -> {
                 if (MessageDemuxer.EVENT_TYPE_DISCONNECTED.equals(event.eventType)) {
                     return;

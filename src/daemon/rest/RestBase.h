@@ -1,4 +1,3 @@
-// src/daemon/rest/RestBase.h
 #pragma once
 
 #include <map>

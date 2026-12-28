@@ -185,7 +185,6 @@ def _serve(handler: Handler, server):
         try:
             payload = ctx.fetch_task()
         except AppMeshProcessSupersededError:
-            # App entry point: exit non-zero so the daemon treats the superseded worker as terminated.
             log.error("process key superseded — exiting session worker")
             sys.exit(1)
         except AppMeshWorkerRejectedError as e:
@@ -209,8 +208,6 @@ def _serve(handler: Handler, server):
                     raise
         except Exception as e:
             log.error("unhandled error in request cycle: %s", e, exc_info=True)
-            # Always answer: an unhandled exception must not leave the caller
-            # waiting out the task timeout.
             try:
                 ctx.send_task_result(json.dumps({"status": "error", "code": "internal_error",
                                                  "message": f"internal error: {e}"}))

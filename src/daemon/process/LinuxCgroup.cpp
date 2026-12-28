@@ -1,4 +1,3 @@
-// src/daemon/process/LinuxCgroup.cpp
 #include "LinuxCgroup.h"
 
 #include <algorithm>
@@ -31,14 +30,11 @@ namespace
 	constexpr long long CGROUP_V1_UNLIMITED_THRESHOLD = 9223372036854771712LL;
 	std::mutex cgroupV2ManagementMutex;
 #if defined(__linux__)
-	// These helpers are only referenced from the __linux__ code paths below;
-	// without the guard the non-Linux builds warn about unused symbols.
-	constexpr long long MIN_MEMORY_LIMIT_BYTES = 4 * 1024 * 1024; // 4 MB minimum
+	constexpr long long MIN_MEMORY_LIMIT_BYTES = 4 * 1024 * 1024;
 	std::once_flag cgroupV1MountOnce;
 	std::once_flag cgroupV2MountOnce;
-#endif // defined(__linux__)
+#endif
 
-	/// Parse a decimal CPU index; nullopt when it does not fit in int.
 	std::optional<int> parseCpuIndex(const std::string &text)
 	{
 		char *end = nullptr;
@@ -50,7 +46,6 @@ namespace
 		return static_cast<int>(value);
 	}
 
-	/// Parse CPU set string like "0-3,5,7-9" and count CPUs
 	int parseCpuSetString(const std::string &cpuSetStr)
 	{
 		int cpuCount = 0;
@@ -59,7 +54,6 @@ namespace
 			const auto dashPos = token.find('-');
 			if (dashPos != std::string::npos)
 			{
-				// Range like "0-3"
 				const auto startStr = token.substr(0, dashPos);
 				const auto endStr = token.substr(dashPos + 1);
 				if (Utility::isNumber(startStr) && Utility::isNumber(endStr))
@@ -72,7 +66,6 @@ namespace
 			}
 			else if (Utility::isNumber(token))
 			{
-				// Single CPU like "5"
 				const auto cpu = parseCpuIndex(token);
 				if (cpu && *cpu >= 0)
 					cpuCount++;
@@ -171,7 +164,7 @@ namespace
 			return mountPoint;
 		return (fs::path(mountPoint) / relative.substr(relative.front() == '/' ? 1 : 0)).string();
 	}
-#endif // defined(__linux__)
+#endif
 
 	std::vector<std::string> cgroupHierarchy(const std::string &leafPath, const std::string &mountRoot)
 	{
@@ -248,7 +241,6 @@ namespace
 	}
 
 #if defined(__linux__)
-	// Iterates /proc/mounts entries; the visitor returns false to stop early.
 	template <typename Visitor>
 	bool forEachMountEntry(const Visitor &visitor)
 	{
@@ -267,37 +259,25 @@ namespace
 		return true;
 	}
 #endif
-} // anonymous namespace
+}
 
-//=============================================================================
-// LinuxCgroup - Base class static methods
-//=============================================================================
 
 CgroupVersion LinuxCgroup::detectCgroupVersion()
 {
 #if !defined(__linux__)
 	return CgroupVersion::None;
 #else
-	// Simple and reliable detection:
-	// 1. Check if /sys/fs/cgroup/cgroup.controllers exists (v2 unified hierarchy)
-	// 2. Check if /sys/fs/cgroup/memory exists (v1 memory controller)
-	// 3. Otherwise, no cgroup support
 
-	// Check for cgroup v2 (unified hierarchy)
-	// The presence of cgroup.controllers in root indicates v2
 	if (Utility::isFileExist("/sys/fs/cgroup/cgroup.controllers"))
 	{
 		return CgroupVersion::V2;
 	}
 
-	// Check for cgroup v1 (legacy hierarchy)
-	// The presence of /sys/fs/cgroup/memory indicates v1 memory controller
 	if (Utility::isDirExist("/sys/fs/cgroup/memory"))
 	{
 		return CgroupVersion::V1;
 	}
 
-	// Fallback: parse /proc/mounts to detect cgroup type
 	CgroupVersion version = CgroupVersion::None;
 	forEachMountEntry(
 		[&version](const struct mntent *entry)
@@ -334,8 +314,6 @@ bool LinuxCgroup::isApplicationLimitEnforceable()
 #if !defined(__linux__)
 	return false;
 #else
-	// v2 relies on the delegated application root prepared at startup; v1 applies
-	// limits directly under its controller mounts and keeps the start-time checks.
 	const auto version = detectCgroupVersion();
 	return version == CgroupVersion::V1 || (version == CgroupVersion::V2 && LinuxCgroupV2::managementInitialized());
 #endif
@@ -346,7 +324,6 @@ std::unique_ptr<LinuxCgroup> LinuxCgroup::create(long long memoryLimitBytes, lon
 {
 	const static char fname[] = "LinuxCgroup::create() ";
 
-	// If no limits requested, return null handler
 	if (memoryLimitBytes <= 0 && !swapLimitSpecified && cpuShares <= 0)
 	{
 		LOG_DBG << fname << "No cgroup limits requested, using null handler";
@@ -381,8 +358,6 @@ int LinuxCgroup::hostCpuCount()
 #if !defined(__linux__)
 	return 0;
 #else
-	// Resolved once: the limits cannot change while the daemon runs. cpuShares is
-	// non-zero so create() returns a real handler instead of the null one.
 	static const int count = []()
 	{
 		static auto cgroup = LinuxCgroup::create(0, 0, 100);
@@ -452,9 +427,6 @@ bool LinuxCgroup::addProcessToCgroup(const std::string &cgroupPath, int pid, con
 	return writeValueToFile(procsFile, pid);
 }
 
-//=============================================================================
-// LinuxCgroupV1 - Cgroup v1 implementation
-//=============================================================================
 
 std::string LinuxCgroupV1::s_memoryRootDir;
 std::string LinuxCgroupV1::s_cpuRootDir;
@@ -471,7 +443,6 @@ LinuxCgroupV1::LinuxCgroupV1(long long memoryLimitBytes, long long memorySwapByt
 #if defined(__linux__)
 	const static char fname[] = "LinuxCgroupV1::LinuxCgroupV1() ";
 
-	// Validate and adjust memory limit
 	if (m_memoryLimitBytes > 0 && m_memoryLimitBytes < MIN_MEMORY_LIMIT_BYTES)
 	{
 		LOG_WAR << fname << "Memory limit <" << m_memoryLimitBytes << "> below minimum, increased to <"
@@ -479,7 +450,6 @@ LinuxCgroupV1::LinuxCgroupV1(long long memoryLimitBytes, long long memorySwapByt
 		m_memoryLimitBytes = MIN_MEMORY_LIMIT_BYTES;
 	}
 
-	// The public value is swap-only; cgroup v1 writes memory+swap to memsw.
 	if (m_swapLimitSpecified)
 	{
 		if (m_memoryLimitBytes <= 0)
@@ -495,7 +465,6 @@ LinuxCgroupV1::LinuxCgroupV1(long long memoryLimitBytes, long long memorySwapByt
 	{
 		std::call_once(cgroupV1MountOnce, [this]() { discoverMountPoints(); });
 
-		// Check swap support
 		if (!s_memoryRootDir.empty())
 		{
 			std::string swapLimitFile = s_memoryRootDir + "/memory.memsw.limit_in_bytes";
@@ -522,7 +491,6 @@ void LinuxCgroupV1::cleanup()
 
 	const static char fname[] = "LinuxCgroupV1::cleanup() ";
 
-	// Force memory reclaim before removing cgroup
 	if (!m_cgroupMemoryPath.empty() && Utility::isDirExist(m_cgroupMemoryPath))
 	{
 		std::string forceEmptyFile = m_cgroupMemoryPath + "/memory.force_empty";
@@ -551,24 +519,20 @@ void LinuxCgroupV1::discoverMountPoints()
 			if (std::string(entry->mnt_type) != "cgroup")
 				return true;
 
-			// Check for memory controller
 			if (hasmntopt(entry, "memory"))
 			{
 				s_memoryRootDir = s_memoryMountRootDir = entry->mnt_dir;
 				LOG_DBG << fname << "Memory cgroup mount: " << s_memoryRootDir;
 			}
 
-			// Check for cpuset controller
 			if (hasmntopt(entry, "cpuset"))
 			{
 				s_cpusetRootDir = s_cpusetMountRootDir = entry->mnt_dir;
 				LOG_DBG << fname << "Cpuset cgroup mount: " << s_cpusetRootDir;
 			}
 
-			// Check for cpu controller
 			if (hasmntopt(entry, "cpu"))
 			{
-				// Keep the actual combined-controller mount path.
 				s_cpuRootDir = s_cpuMountRootDir = entry->mnt_dir;
 				LOG_DBG << fname << "CPU cgroup mount: " << s_cpuRootDir;
 			}
@@ -606,7 +570,6 @@ void LinuxCgroupV1::prepareGroup(const std::string &appName, int index)
 
 	bool applied = true;
 
-	// Build cgroup paths
 	const auto leafName = appName + "-" + std::to_string(index);
 	m_cgroupMemoryPath =
 		s_memoryRootDir.empty() ? std::string() : (fs::path(s_memoryRootDir) / CGROUP_APPMESH_DIR / leafName).string();
@@ -617,7 +580,6 @@ void LinuxCgroupV1::prepareGroup(const std::string &appName, int index)
 
 	m_procsPaths.clear();
 
-	// Apply memory limits
 	if (m_memoryLimitBytes > 0)
 	{
 		if (s_memoryRootDir.empty())
@@ -636,7 +598,6 @@ void LinuxCgroupV1::prepareGroup(const std::string &appName, int index)
 		}
 	}
 
-	// Apply CPU shares
 	if (m_cpuShares > 0)
 	{
 		if (s_cpuRootDir.empty())
@@ -676,7 +637,6 @@ bool LinuxCgroupV1::applyMemoryLimit(const std::string &cgroupPath)
 
 bool LinuxCgroupV1::applySwapLimit(const std::string &cgroupPath)
 {
-	// In v1, memsw includes memory+swap, so it must be >= memory.limit_in_bytes
 	std::string swapLimitFile = cgroupPath + "/memory.memsw.limit_in_bytes";
 	return writeValueToFile(swapLimitFile, m_memorySwapBytes);
 }
@@ -794,9 +754,6 @@ bool LinuxCgroupV1::isSwapLimitSupported() const { return m_swapLimitSupported; 
 
 bool LinuxCgroupV1::isEnabled() const { return m_enabled; }
 
-//=============================================================================
-// LinuxCgroupV2 - Cgroup v2 (unified) implementation
-//=============================================================================
 
 std::string LinuxCgroupV2::s_cgroupRootDir;
 std::string LinuxCgroupV2::s_cgroupMountRootDir;
@@ -810,7 +767,6 @@ LinuxCgroupV2::LinuxCgroupV2(long long memoryLimitBytes, long long memorySwapByt
 #if defined(__linux__)
 	const static char fname[] = "LinuxCgroupV2::LinuxCgroupV2() ";
 
-	// Validate and adjust memory limit
 	if (m_memoryLimitBytes > 0 && m_memoryLimitBytes < MIN_MEMORY_LIMIT_BYTES)
 	{
 		LOG_WAR << fname << "Memory limit <" << m_memoryLimitBytes << "> below minimum, increased to <"
@@ -824,15 +780,12 @@ LinuxCgroupV2::LinuxCgroupV2(long long memoryLimitBytes, long long memorySwapByt
 	{
 		std::call_once(cgroupV2MountOnce, [this]() { discoverMountPoint(); });
 
-		// Check swap support in v2
 		if (!s_cgroupRootDir.empty())
 		{
-			// In cgroup v2, check if memory.swap.max is available
 			std::string swapFile = s_cgroupRootDir + "/memory.swap.max";
 			if (!Utility::isFileExist(swapFile))
 			{
 				m_swapLimitSupported = false;
-				// Try checking in a subdirectory or cgroup.controllers
 				std::string controllersFile = s_cgroupRootDir + "/cgroup.controllers";
 				std::string controllers = Utility::readFile(controllersFile);
 				if (controllers.find("memory") == std::string::npos)
@@ -867,7 +820,6 @@ void LinuxCgroupV2::discoverMountPoint()
 #if defined(__linux__)
 	const static char fname[] = "LinuxCgroupV2::discoverMountPoint() ";
 
-	// Default location for cgroup v2
 	const std::string defaultPath = "/sys/fs/cgroup";
 
 	if (Utility::isFileExist(defaultPath + "/cgroup.controllers"))
@@ -876,7 +828,6 @@ void LinuxCgroupV2::discoverMountPoint()
 	}
 	else
 	{
-		// Parse /proc/mounts as fallback
 		const bool mountsOpened = forEachMountEntry(
 			[](const struct mntent *entry)
 			{
@@ -908,10 +859,6 @@ void LinuxCgroupV2::discoverMountPoint()
 
 long long LinuxCgroupV2::sharesToWeight(long long shares)
 {
-	// Convert v1 cpu.shares to v2 cpu.weight
-	// V1: shares range 2-262144, default 1024
-	// V2: weight range 1-10000, default 100
-	// Formula: weight = 1 + ((shares - 2) * 9999) / 262142
 
 	if (shares <= 0)
 		return DEFAULT_CPU_WEIGHT;
@@ -925,7 +872,6 @@ bool LinuxCgroupV2::enableControllers(const std::string &cgroupPath)
 	fs::path path(cgroupPath);
 	fs::path root(s_cgroupRootDir);
 
-	// Walk from root to our target, enabling controllers at each level
 	std::vector<std::string> pathComponents;
 	fs::path current = std::move(path);
 	while (current != root && !current.empty())
@@ -936,7 +882,6 @@ bool LinuxCgroupV2::enableControllers(const std::string &cgroupPath)
 	if (current != root)
 		return false;
 
-	// Enable controllers from root down (reverse order)
 	std::reverse(pathComponents.begin(), pathComponents.end());
 
 	for (const auto &component : pathComponents)
@@ -976,8 +921,6 @@ bool LinuxCgroupV2::enableControllers(const std::string &cgroupPath)
 	return true;
 }
 
-// Reads the init flag under the management mutex: initializeManagement() publishes
-// it from an arbitrary start/attach thread.
 bool LinuxCgroupV2::managementInitialized()
 {
 	std::lock_guard managementGuard(cgroupV2ManagementMutex);
@@ -1013,8 +956,6 @@ void LinuxCgroupV2::prepareGroup(const std::string &appName, int index)
 	if (!isSafeCgroupComponent(appName) || index < 0)
 		throw std::invalid_argument("unsafe cgroup application component");
 
-	// Move the daemon into its leaf BEFORE the fork: the forked child then
-	// inherits the leaf and joins the application leaf itself at exec time.
 	initializeManagement();
 	std::lock_guard managementGuard(cgroupV2ManagementMutex);
 	const auto perm = fs::perms::owner_all | fs::perms::group_exec | fs::perms::others_exec;
@@ -1027,7 +968,6 @@ void LinuxCgroupV2::prepareGroup(const std::string &appName, int index)
 		throw std::runtime_error("failed to create cgroup v2 application directory");
 	}
 
-	// Enable controllers in parent directories
 	if (!enableControllers(m_cgroupPath))
 		throw std::runtime_error("failed to enable cgroup v2 controllers");
 
@@ -1055,7 +995,6 @@ bool LinuxCgroupV2::applyMemoryLimit(const std::string &cgroupPath)
 {
 	const static char fname[] = "LinuxCgroupV2::applyMemoryLimit() ";
 
-	// In cgroup v2, use memory.max for memory limit
 	if (m_memoryLimitBytes > 0)
 	{
 		std::string memMaxFile = cgroupPath + "/memory.max";
@@ -1063,7 +1002,6 @@ bool LinuxCgroupV2::applyMemoryLimit(const std::string &cgroupPath)
 			return false;
 	}
 
-	// In cgroup v2, memory.swap.max is separate (not combined like v1)
 	if (m_swapLimitSpecified)
 	{
 		std::string swapMaxFile = cgroupPath + "/memory.swap.max";
@@ -1084,14 +1022,12 @@ bool LinuxCgroupV2::applyMemoryLimit(const std::string &cgroupPath)
 
 bool LinuxCgroupV2::applyCpuWeight(const std::string &cgroupPath)
 {
-	// Convert shares to weight
 	long long weight = sharesToWeight(m_cpuShares);
 
 	std::string weightFile = cgroupPath + "/cpu.weight";
 	return writeValueToFile(weightFile, weight);
 }
 
-// Map a cgroup v1 memory file name to its v2 equivalent; unknown names pass through.
 static std::string mapV1MemoryNameToV2(const std::string &name)
 {
 	if (name == "memory.limit_in_bytes")
@@ -1182,7 +1118,6 @@ std::optional<int> LinuxCgroupV2::readHostCpuCount()
 		LOG_WAR << fname << "Cgroup root directory not discovered";
 		return std::nullopt;
 	}
-	// In cgroup v2, cpuset is unified
 	return readCgroupHostCpuCount(s_cgroupRootDir, s_cgroupMountRootDir, "cpuset.cpus.effective", fname,
 								  [this]() { return readHostCpuQuotaCores(); });
 }
@@ -1224,9 +1159,6 @@ bool LinuxCgroupV2::isSwapLimitSupported() const { return m_swapLimitSupported; 
 
 bool LinuxCgroupV2::isEnabled() const { return m_enabled; }
 
-//=============================================================================
-// LinuxCgroupNull - Null implementation
-//=============================================================================
 
 void LinuxCgroupNull::prepareGroup(const std::string &appName, int index)
 {

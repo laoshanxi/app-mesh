@@ -1,4 +1,3 @@
-# bash/zsh completion for appmesh CLI (appm) -*- shell-script -*-
 
 _appm_global_flags="-H --host-url --home -F --forward-to --ca-cert --client-cert --client-key --no-verify --api-key --api-secret -n --namespace -v --verbose -h --help -V --version"
 
@@ -185,7 +184,6 @@ _appm() {
     esac
 }
 
-# Shell-specific registration
 if [[ -n "${ZSH_VERSION:-}" ]]; then
     if ! type bashcompinit >/dev/null 2>&1; then
         autoload -Uz bashcompinit && bashcompinit

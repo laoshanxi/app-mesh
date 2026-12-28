@@ -147,7 +147,6 @@ func (m *Manager) CleanOldRuns(wfName string) {
 	indexPath := runIndexPath(m.baseDir, wfName)
 	entries := m.loadIndex(indexPath)
 
-	// Sort oldest first.
 	sort.Slice(entries, func(i, j int) bool {
 		return entries[i].StartedAt < entries[j].StartedAt
 	})
@@ -156,7 +155,6 @@ func (m *Manager) CleanOldRuns(wfName string) {
 		return
 	}
 
-	// Only remove completed runs; never delete running/pending runs.
 	var removable []RunIndex
 	var protected []RunIndex
 	for _, e := range entries {
@@ -246,12 +244,10 @@ func (m *Manager) ReadStepLogRange(wfName, runID, jobName, stepName string, posi
 	return string(buf[:n]), position + int64(n), total, nil
 }
 
-// scheduleStatePath returns the per-workflow persisted schedule accounting file.
 func scheduleStatePath(baseDir, wfName string) string {
 	return filepath.Join(baseDir, wfName, "schedule-state.json")
 }
 
-// runIndexPath returns the per-workflow persisted run index file.
 func runIndexPath(baseDir, wfName string) string {
 	return filepath.Join(baseDir, wfName, "runs.json")
 }

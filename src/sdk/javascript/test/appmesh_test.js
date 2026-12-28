@@ -22,14 +22,12 @@ async function assert(name, fn) {
 }
 
 async function test() {
-  // Self-signed local daemon: explicitly disable server certificate verification
   const client = new AppMeshClient(baseURL, { rejectUnauthorized: false })
   if (!accessToken) throw new Error('APPMESH_BEARER_TOKEN is required; obtain it directly from Dex')
   client.setBearerToken(accessToken)
 
   console.log('=== JavaScript SDK Integration Tests ===\n')
 
-  // ---- Principal / Roles ----
   await assert('get_effective_permissions', async () => {
     const perms = await client.getEffectivePermissions()
     if (!Array.isArray(perms)) throw new Error('expected array')
@@ -45,7 +43,6 @@ async function test() {
     if (!roles) throw new Error('expected roles object')
   })
 
-  // ---- Config / Resources ----
   await assert('get_config', async () => {
     const config = await client.getConfig()
     if (!config) throw new Error('expected config')
@@ -66,7 +63,6 @@ async function test() {
     if (typeof m !== 'string' || m.length === 0) throw new Error('expected metrics text')
   })
 
-  // ---- Applications ----
   await assert('list_apps', async () => {
     const apps = await client.listApps()
     if (!Array.isArray(apps)) throw new Error('expected array')
@@ -95,8 +91,6 @@ async function test() {
   })
 
   await assert('checkAppHealth(nonexistent → throws)', async () => {
-    // A missing app is a 404 server verdict, not a health verdict: it must surface
-    // as an error instead of reading as "unhealthy"
     let thrown = null
     try {
       await client.checkAppHealth('nonexistent_xyz')
@@ -108,13 +102,11 @@ async function test() {
     }
   })
 
-  // ---- Sync / Async Run ----
   await assert('run_app', async () => {
     const exitCode = await client.runApp(
       { command: 'echo hello_sync_js', shell: true },
       null, 10, 20
     )
-    // exitCode may be 0 or null depending on server
   })
 
   await assert('run_app_nowait + wait', async () => {
@@ -127,7 +119,6 @@ async function test() {
     if (code !== 0) throw new Error(`expected exit 0, got ${code}`)
   })
 
-  // ---- Labels ----
   await assert('update_label + list_labels + delete_label', async () => {
     await client.updateLabel('js_test_label', 'js_value')
     const labels = await client.listLabels()
@@ -137,18 +128,15 @@ async function test() {
     if (labels2['js_test_label']) throw new Error('label should be deleted')
   })
 
-  // ---- App Output ----
   await assert('get_app_output', async () => {
     const appName = 'js_test_output'
     try { await client.deleteApp(appName) } catch (_) {}
-    // Register a persistent app with output caching so output survives after run
     await client.registerApp(appName, {
       name: appName,
       command: 'echo js_output_test',
       shell: true,
       stdout_backup_count: 3
     })
-    // Allow the server time to execute the one-shot command
     await new Promise(resolve => setTimeout(resolve, 2000))
     try {
       const out = await client.getAppOutput(appName)
@@ -164,12 +152,10 @@ async function test() {
     }
   })
 
-  // ---- File Upload / Download ----
   await assert('upload_file + download_file', async () => {
     const content = 'js_sdk_file_test_' + Date.now()
     const localUpload = join(tmpdir(), 'appmesh_js_upload.txt')
     const localDownload = join(tmpdir(), 'appmesh_js_download.txt')
-    // Stay inside the default file-transfer jail (/opt/appmesh/work): /tmp is 403.
     const remotePath = `/opt/appmesh/work/share/appmesh_js_test_${Date.now()}.txt`
 
     writeFileSync(localUpload, content, 'utf8')
@@ -186,16 +172,13 @@ async function test() {
     }
   })
 
-  // ---- Permissions ----
   await assert('list_permissions', async () => {
     const perms = await client.listPermissions()
     if (!Array.isArray(perms)) throw new Error('expected array')
     if (perms.length === 0) throw new Error('expected at least one permission')
   })
 
-  // ---- Set Config ----
   await assert('set_config', async () => {
-    // Read current log level so we can restore it
     const before = await client.getConfig()
     const originalLevel = before && before.BaseConfig && before.BaseConfig.LogLevel
       ? before.BaseConfig.LogLevel
@@ -207,11 +190,9 @@ async function test() {
       throw new Error(`expected INFO, got ${updated.BaseConfig.LogLevel}`)
     }
 
-    // Restore original level
     await client.setConfig({ BaseConfig: { LogLevel: originalLevel } })
   })
 
-  // ---- Summary ----
   console.log(`\n=== Results: ${passed} passed, ${failed} failed ===`)
   if (failed > 0) process.exit(1)
 }

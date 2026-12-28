@@ -1,4 +1,3 @@
-// src/daemon/rest/event/ForwardingManager.h
 #pragma once
 
 #include <atomic>
@@ -44,7 +43,7 @@ struct ForwardingConnection
 	// Identity of the hop, so the pool key never has to be parsed apart.
 	std::string host;
 	int port = 0;
-	std::string bearerFingerprint; // empty when the transport pins no principal
+	std::string bearerFingerprint;
 
 	/// Atomically checks closed flag and binds request under pending_requests lock.
 	/// Returns false if the connection is closed or bind fails.

@@ -1,8 +1,3 @@
-// test/security/access_token_store.cpp
-// Opaque access-token files are node-local, hashed at rest, expiring, and
-// revocable: an attacker with read access to the directory cannot recover a
-// usable token, an expired token fails closed, and removing the file revokes
-// the token immediately.
 #include "../../src/common/Utility.h"
 #include "../../src/daemon/security/AccessTokenStore.h"
 #include <catch.hpp>
@@ -50,7 +45,7 @@ namespace
 		out << "token_sha256=" << hash << "\n";
 		return tokenId;
 	}
-} // namespace
+}
 
 TEST_CASE("AccessTokenStore resolves valid tokens and fails closed on tamper or expiry", "[security][access-token]")
 {

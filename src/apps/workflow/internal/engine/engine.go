@@ -30,11 +30,10 @@ type JobCallback func(jobName, status, targetHost string, steps map[string]map[s
 // StepCallback is called after each step completes for stdout archival.
 type StepCallback func(jobName, stepName, stdout string)
 
-// activeApp tracks a running step's daemon app and its target node.
 type activeApp struct {
 	appName    string
-	targetHost string // empty = local node
-	finally    bool   // cleanup steps survive cancel (KillAll)
+	targetHost string
+	finally    bool
 }
 
 // ActiveSteps tracks currently running step app names for cancel propagation.
@@ -187,18 +186,14 @@ func RunWithContext(cancelCtx context.Context, wf *models.Workflow, client *appm
 	inputs map[string]string, runID string, depth int, opts Options) (int, *expression.Context) {
 	log := opts.log()
 
-	// Deep-copy Jobs so concurrent runs of the same workflow don't share
-	// mutable Job.Status / Step.Result fields.
 	wf = cloneWorkflow(wf)
 
-	// Set up cancel tracking.
 	if opts.ActiveSteps == nil {
 		opts.ActiveSteps = NewActiveSteps(client, opts.ServerURI)
 	}
 	opts.ActiveSteps.SetForwardToken(opts.CallerToken)
 	opts.CancelCtx = cancelCtx
 
-	// Apply input defaults; required inputs are also rejected at dispatch.
 	inputs, inputErr := models.ApplyInputDefaults(wf, inputs)
 	if inputErr != nil {
 		log.Error(inputErr.Error())
@@ -215,8 +210,6 @@ func RunWithContext(cancelCtx context.Context, wf *models.Workflow, client *appm
 		ectx.Env = wf.Env
 	}
 
-	// The run capability is issued once for the top-level run; sub-workflows
-	// inherit that identity so their temporary Apps pass the daemon capability check.
 	if opts.CapabilityWorkflowID == "" {
 		opts.CapabilityWorkflowID = wf.Name
 	}
@@ -341,9 +334,6 @@ func skipJob(job *models.Job, ectx *expression.Context, statusMu *sync.RWMutex, 
 	return true
 }
 
-// failJob records a job that never ran steps because its own condition could
-// not be parsed: the reason carries the full parser error so the run log shows
-// why, instead of a bare SKIPPED with an opaque condition text.
 func failJob(job *models.Job, ectx *expression.Context, statusMu *sync.RWMutex, opts *Options, log logger.Log,
 	reason string) bool {
 	statusMu.Lock()
@@ -361,7 +351,6 @@ func failJob(job *models.Job, ectx *expression.Context, statusMu *sync.RWMutex, 
 
 func runJob(job *models.Job, exec *executor.StepExecutor, ectx *expression.Context, wf *models.Workflow,
 	statusMu *sync.RWMutex, opts *Options, log logger.Log) bool {
-	// Mark message steps upfront so substitution can report a plain-text outputs miss.
 	for _, steps := range [][]models.Step{job.Steps, job.Finally} {
 		for i := range steps {
 			if steps[i].Type == models.StepMessage {
@@ -370,14 +359,12 @@ func runJob(job *models.Job, exec *executor.StepExecutor, ectx *expression.Conte
 		}
 	}
 
-	// Skip jobs already completed in a previous run (checkpoint recovery).
 	if prev, ok := opts.CompletedJobs[job.Name]; ok {
 		statusMu.Lock()
 		job.Status = prev
 		statusMu.Unlock()
 		ectx.SetJobStatusForJob(job.Name, prev)
 
-		// Restore step context from checkpoint so cross-job expressions work.
 		if opts.RecoveredSteps != nil {
 			if jobSteps, ok := opts.RecoveredSteps[job.Name]; ok {
 				for stepName, data := range jobSteps {
@@ -400,8 +387,6 @@ func runJob(job *models.Job, exec *executor.StepExecutor, ectx *expression.Conte
 			func() bool { return needsFailed },
 		)
 		if condErr != nil {
-			// A malformed condition is an author error: fail the job loudly
-			// instead of silently skipping it.
 			return failJob(job, ectx, statusMu, opts, log, "invalid condition: "+condErr.Error())
 		}
 		if !met {
@@ -411,9 +396,6 @@ func runJob(job *models.Job, exec *executor.StepExecutor, ectx *expression.Conte
 		return skipJob(job, ectx, statusMu, opts, log, depReason)
 	}
 
-	// Steps that already completed in a previous (crashed) attempt are restored from
-	// the checkpoint and skipped, so an expensive step (e.g. an LLM message step) is
-	// not charged twice. Their results feed downstream expressions as usual.
 	completedSteps := opts.CompletedSteps[job.Name]
 	if len(completedSteps) > 0 && opts.RecoveredSteps != nil {
 		if jobSteps, ok := opts.RecoveredSteps[job.Name]; ok {
@@ -438,22 +420,17 @@ func runJob(job *models.Job, exec *executor.StepExecutor, ectx *expression.Conte
 		mergeEnv(wf.SecretEnv, job.SecretEnv))
 	jobFailed := false
 	if secretErr != nil {
-		// A job-level secret that cannot be decrypted fails the job before any
-		// step can run, but still goes through the normal terminal path: the
-		// remaining steps are marked skipped, finally cleanup still runs, and
-		// the job result reaches checkpoints and OnJobDone.
 		jobFailed = true
 		mergedSecretEnv = nil
 		log.Error("JOB " + job.Name + " secret_env: " + secretErr.Error())
 		for i := range job.Steps {
 			if completedSteps[job.Steps[i].Name] {
-				continue // already restored from the checkpoint
+				continue
 			}
 			markStepsSkipped(job.Steps[i:i+1], ectx, job.Name, "secret_env failure", log)
 		}
 	} else {
 		for i := range job.Steps {
-			// Stop scheduling new steps once cancel is observed.
 			if opts.CancelCtx != nil && opts.CancelCtx.Err() != nil {
 				jobFailed = true
 				markStepsSkipped(job.Steps[i:], ectx, job.Name, "cancelled", log)
@@ -461,7 +438,7 @@ func runJob(job *models.Job, exec *executor.StepExecutor, ectx *expression.Conte
 			}
 			if completedSteps[job.Steps[i].Name] {
 				job.Steps[i].Result.Status = models.StatusSkipped
-				continue // already restored above; do not re-run (crash recovery)
+				continue
 			}
 			if !runStep(wf.Name, &job.Steps[i], exec, ectx, mergedEnv, mergedSecretEnv, job.Name, opts, log) {
 				jobFailed = true
@@ -482,17 +459,11 @@ func runJob(job *models.Job, exec *executor.StepExecutor, ectx *expression.Conte
 		} else {
 			ectx.SetJobStatusForJob(job.Name, models.StatusSuccess)
 		}
-		// Finally is cleanup — it must run to completion even when the workflow
-		// was cancelled. Detach this (per-job) executor from the cancel context;
-		// each finally step is still bounded by its own timeout.
 		exec.CancelCtx = context.Background()
 		exec.Finally = true
 		log.JobFinallyStarted(job.Name)
 		for i := range job.Finally {
 			ectx.MarkFinallyStep(job.Name, job.Finally[i].Name)
-			// A finally step that already completed before the crash is skipped like
-			// a main step — its result was restored above; re-running it would repeat
-			// its side effects (an LLM message step in finally charges twice).
 			if completedSteps[job.Finally[i].Name] {
 				job.Finally[i].Result.Status = models.StatusSkipped
 				continue
@@ -523,8 +494,6 @@ func runJob(job *models.Job, exec *executor.StepExecutor, ectx *expression.Conte
 	return !jobFailed
 }
 
-// markStepsSkipped records the given steps as skipped so they appear in run
-// detail consistently with if-gated skips, instead of being silently absent.
 func markStepsSkipped(steps []models.Step, ectx *expression.Context, jobName, reason string, log logger.Log) {
 	for i := range steps {
 		zero := 0
@@ -540,8 +509,6 @@ func runStep(wfName string, step *models.Step, exec *executor.StepExecutor, ectx
 	if step.Condition != "" {
 		met, condErr := expression.EvalConditionForJob(step.Condition, ectx, jobName)
 		if condErr != nil {
-			// A malformed condition is an author error: fail the step loudly
-			// with the parser error as the reason; skipping would hide it.
 			exitCode := 1
 			reason := "invalid condition: " + condErr.Error()
 			step.Result.Status = models.StatusFailure
@@ -612,9 +579,6 @@ func runStep(wfName string, step *models.Step, exec *executor.StepExecutor, ectx
 				}
 			}
 			log.StepRetry(step.Name, attempt, step.Retry.Max)
-			// Gate on the executor's context, not opts.CancelCtx: for finally
-			// steps the executor is detached from the workflow cancel context
-			// so their retries must survive cancellation too.
 			if exec.CancelCtx != nil {
 				timer := time.NewTimer(time.Duration(wait) * time.Second)
 				select {
@@ -628,7 +592,6 @@ func runStep(wfName string, step *models.Step, exec *executor.StepExecutor, ectx
 			}
 		}
 
-		// Set cancel tracking callbacks with correct step name and target host.
 		if opts.ActiveSteps != nil {
 			targetHost := exec.TargetHost
 			stepName := step.Name
@@ -637,7 +600,6 @@ func runStep(wfName string, step *models.Step, exec *executor.StepExecutor, ectx
 			exec.OnAppEnd = func(appName string) { opts.ActiveSteps.Remove(jobName, stepName) }
 		}
 
-		// Set step log path for streaming stdout collection.
 		if opts.StepLogPathFn != nil {
 			exec.StepLogPath = opts.StepLogPathFn(jobName, step.Name)
 		}
@@ -656,8 +618,6 @@ func runStep(wfName string, step *models.Step, exec *executor.StepExecutor, ectx
 		if result.Status == models.StatusSuccess {
 			log.StepCompleted(step.Name, exitCode, result.Duration)
 			persistStep(opts, jobName, step.Name, result.Stdout, exitCode, result.Status, result.Response, result.Outputs)
-			// Streamed steps archived their uncapped log already; writing the
-			// capped Stdout over it would truncate the archive.
 			if opts.OnStepDone != nil && !result.StreamedLog {
 				opts.OnStepDone(jobName, step.Name, result.Stdout)
 			}
@@ -667,22 +627,17 @@ func runStep(wfName string, step *models.Step, exec *executor.StepExecutor, ectx
 		if result.Response != "" {
 			log.Error(fmt.Sprintf("STEP %s FAILED: %s", step.Name, result.Response))
 		}
-		// Don't burn through remaining retry attempts after cancel (finally
-		// steps use a detached executor context, so their retries proceed).
 		if exec.CancelCtx != nil && exec.CancelCtx.Err() != nil {
 			break
 		}
 	}
 
-	// Archive stdout even on final failure (streamed archives are already complete).
 	if opts.OnStepDone != nil && !step.Result.StreamedLog {
 		opts.OnStepDone(jobName, step.Name, step.Result.Stdout)
 	}
 	return false
 }
 
-// persistStep forwards one terminal step result to the OnStepPersist callback in the
-// engine's generic step-data shape (same fields OnJobDone delivers).
 func persistStep(opts *Options, jobName, stepName, stdout string, exitCode int, status, response string,
 	outputs map[string]string) {
 	if opts.OnStepPersist == nil {
@@ -697,9 +652,6 @@ func persistStep(opts *Options, jobName, stepName, stdout string, exitCode int, 
 	})
 }
 
-// restoreRecoveredStep loads one checkpointed step's saved result into the
-// expression context so recovery keeps cross-job/step expressions working.
-// It returns the saved status for the caller's logging.
 func restoreRecoveredStep(ectx *expression.Context, jobName, stepName string, data map[string]any) string {
 	exitCode := toIntFromAny(data["exit_code"])
 	stdout, _ := data["stdout"].(string)
@@ -717,8 +669,6 @@ func mergeEnv(base, overlay map[string]string) map[string]string {
 	return out
 }
 
-// resolveSecretEnv decrypts protected values through the daemon broker;
-// legacy plaintext passes through.
 func resolveSecretEnv(ctx context.Context, broker secrets.Broker, wfName string,
 	values map[string]string) (map[string]string, error) {
 	if len(values) == 0 {
@@ -754,13 +704,11 @@ func evaluateNeeds(job *models.Job, wf *models.Workflow, statusMu *sync.RWMutex)
 				reason = "dependency '" + dep + "' failed"
 			}
 		case models.StatusSkipped:
-			// Skipped is neutral: not succeeded (blocks default run), not failed
 			succeeded = false
 			if reason == "" {
 				reason = "dependency '" + dep + "' was skipped"
 			}
 		default:
-			// pending/running/unknown — treat as not succeeded
 			succeeded = false
 			if reason == "" {
 				reason = "dependency '" + dep + "' was " + depStatus
@@ -770,8 +718,6 @@ func evaluateNeeds(job *models.Job, wf *models.Workflow, statusMu *sync.RWMutex)
 	return succeeded, failed, reason
 }
 
-// runSubWorkflow executes a sub-workflow in-place, returning exit code, outputs,
-// the sub run id, and the failure reason (empty when none was recorded).
 func runSubWorkflow(ctx context.Context, client *appmesh.AppMeshClient, wfName string, inputs map[string]string,
 	depth int, opts Options) (int, map[string]string, string, string) {
 	baseDir := opts.WorkflowBaseDir
@@ -781,8 +727,6 @@ func runSubWorkflow(ctx context.Context, client *appmesh.AppMeshClient, wfName s
 	yamlPath := filepath.Join(baseDir, wfName, "workflow.yaml")
 	wf, err := parser.LoadWorkflow(yamlPath)
 	if err != nil {
-		// Existence precedes ownership so a missing workflow reports not-found
-		// instead of a misleading cross-owner denial.
 		if os.IsNotExist(errors.Unwrap(err)) {
 			logger.Error(fmt.Sprintf("sub-workflow %q: workflow not found", wfName))
 			return 1, nil, "", fmt.Sprintf("sub-workflow %q: workflow not found", wfName)
@@ -790,9 +734,6 @@ func runSubWorkflow(ctx context.Context, client *appmesh.AppMeshClient, wfName s
 		logger.Error(fmt.Sprintf("sub-workflow %q: load failed: %v", wfName, err))
 		return 1, nil, "", fmt.Sprintf("sub-workflow %q: load failed: %v", wfName, err)
 	}
-	// A parent must not feed its inputs into another owner's workflow: the
-	// child's step commands run under the child owner's execution identity, so
-	// a cross-owner call would execute commands as that owner.
 	if opts.WorkflowOwner != nil {
 		childOwner := opts.WorkflowOwner(wfName)
 		if childOwner == "" || opts.OwnerPrincipal == "" || childOwner != opts.OwnerPrincipal {
@@ -808,17 +749,6 @@ func runSubWorkflow(ctx context.Context, client *appmesh.AppMeshClient, wfName s
 	}
 
 	runID := fmt.Sprintf("sub-%s-%s", wfName, xid.New().String())
-	// Drop OnJobDone / OnStepDone / StepLogPathFn because each closes over the
-	// parent's wfName+runID at registration time and would route sub-workflow
-	// checkpoint/log state into the parent's files. Log is kept — its messages
-	// embed the sub's runID, so they're identifiable even when written to the
-	// parent's flow.log.
-	// ActiveSteps IS shared so that cancelling the parent run propagates
-	// KillAll to apps spawned by the sub-workflow's steps (it only tracks
-	// {job.step -> appName}, not parent run identity). Caveat: if a parent and
-	// sub job+step share the same name and run concurrently, the shared key
-	// collides — still strictly better than not tracking sub steps at all.
-	// TODO: a per-run callback factory would let the sub use its own runID.
 	subOpts := Options{
 		ClusterNodes:      opts.ClusterNodes,
 		ServerURI:         opts.ServerURI,
@@ -826,20 +756,16 @@ func runSubWorkflow(ctx context.Context, client *appmesh.AppMeshClient, wfName s
 		Log:               opts.Log,
 		WorkflowBaseDir:   opts.WorkflowBaseDir,
 		ActiveSteps:       opts.ActiveSteps,
-		CallerToken:       opts.CallerToken, // forward caller identity into sub-workflow message steps
-		// Capability-bound identity and process UUID stay at the top-level values:
-		// the daemon validates temporary App metadata against the top-level run capability.
+		CallerToken:       opts.CallerToken,
 		WorkflowProcessUUID:  opts.WorkflowProcessUUID,
 		CapabilityWorkflowID: opts.CapabilityWorkflowID,
 		CapabilityRunID:      opts.CapabilityRunID,
-		// Sub-workflow calls keep the owner confinement of the top-level run.
 		OwnerPrincipal: opts.OwnerPrincipal,
 		WorkflowOwner:  opts.WorkflowOwner,
 	}
 
 	exitCode, subCtx := RunWithContext(ctx, wf, client, inputs, runID, depth, subOpts)
 
-	// Evaluate workflow_call outputs from the sub-workflow's expression context.
 	var outputs map[string]string
 	var outputErr error
 	if subCtx != nil && wf.On.WorkflowCall != nil && len(wf.On.WorkflowCall.Outputs) > 0 {
@@ -847,7 +773,6 @@ func runSubWorkflow(ctx context.Context, client *appmesh.AppMeshClient, wfName s
 		for name, out := range wf.On.WorkflowCall.Outputs {
 			val, err := expression.SubstituteValue(out.Value, subCtx, "")
 			if err != nil {
-				// One unresolved output (including a message-outputs miss) fails the sub-workflow call.
 				outputErr = fmt.Errorf("workflow_call output %q: %w", name, err)
 				break
 			}
@@ -865,7 +790,6 @@ func runSubWorkflow(ctx context.Context, client *appmesh.AppMeshClient, wfName s
 	return exitCode, outputs, runID, reason
 }
 
-// subFailureReason returns the deepest recorded failure text from a finished sub-workflow.
 func subFailureReason(ectx *expression.Context) string {
 	if ectx == nil {
 		return ""
@@ -900,8 +824,6 @@ func toIntFromAny(v any) int {
 	return 0
 }
 
-// cloneWorkflow returns a deep copy of the Workflow so each run has its own
-// mutable state (Job.Status, Step.Result) and isolated env maps.
 func cloneWorkflow(wf *models.Workflow) *models.Workflow {
 	cp := *wf
 	cp.Env = cloneStringMap(wf.Env)

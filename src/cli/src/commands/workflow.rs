@@ -34,10 +34,6 @@ fn task_err(action: &str) -> String {
     format!("Failed to {}. Is workflow engine running?", action)
 }
 
-/// A run_task failure on the workflow engine App with a usable cause: don't blame the
-/// engine when the caller's token was the problem (a rejected bearer shows up as a
-/// typed 401/403 — at connect for the WebSocket handshake, or on the task request —
-/// while the engine itself is fine and running).
 fn task_hint(action: &str, err: appmesh::AppMeshError) -> anyhow::Error {
     let hint = match &err {
         appmesh::AppMeshError::RequestFailed { status, .. } if status.as_u16() == 401 => {
@@ -65,10 +61,6 @@ fn parse_resp(resp: &str) -> Result<serde_json::Value> {
     Ok(v)
 }
 
-/// Attach the caller's access token to a workflow action payload. The engine
-/// authenticates the action from this token, keeps it in memory for optional
-/// shared-issuer forwarding, and uses an Engine-issued capability for local steps.
-/// The engine is fail-closed, so a payload without a token is rejected.
 fn with_token(client: &appmesh::AppMeshClientWSS, mut payload: serde_json::Value) -> serde_json::Value {
     if let Some(obj) = payload.as_object_mut() {
         obj.insert("token".to_string(), json!(client.get_access_token()));
@@ -77,7 +69,6 @@ fn with_token(client: &appmesh::AppMeshClientWSS, mut payload: serde_json::Value
 }
 
 async fn add(cli: &Cli, args: &WorkflowAddArgs) -> Result<i32> {
-    // Validate the local file before any network call.
     let path = std::path::Path::new(&args.file);
     if !path.exists() {
         bail!("File not found: {}", args.file);
@@ -119,8 +110,6 @@ async fn list(cli: &Cli) -> Result<i32> {
         eprintln!("No workflows registered.");
         return Ok(0);
     }
-    // OWNER prefers a response-only display label and falls back to the stable
-    // Principal ID when the issuer supplied no human-readable name.
     println!(
         "{} {} {} {}",
         pad_display("WORKFLOW", 25),
@@ -154,13 +143,11 @@ async fn rm(cli: &Cli, args: &WorkflowRmArgs) -> Result<i32> {
 }
 
 async fn run(cli: &Cli, args: &WorkflowRunArgs) -> Result<i32> {
-    // Validate inputs locally before any network call.
     let mut inputs = serde_json::Map::new();
     for input in &args.input {
         let Some((k, v)) = input.split_once('=') else {
             bail!("Invalid input '{}': expected key=value", input);
         };
-        // Same identifier rule as the engine's parser: [A-Za-z_][A-Za-z0-9_]*
         let mut chars = k.chars();
         let valid = matches!(chars.next(), Some(c) if c.is_ascii_alphabetic() || c == '_')
             && chars.all(|c| c.is_ascii_alphanumeric() || c == '_');
@@ -193,21 +180,14 @@ async fn run(cli: &Cli, args: &WorkflowRunArgs) -> Result<i32> {
     Ok(0)
 }
 
-/// In-place attempts per follow poll before the iteration counts as failed.
 const FOLLOW_POLL_ATTEMPTS: u32 = 3;
-/// Consecutive iterations with a failed poll tolerated before the stream aborts.
 const FOLLOW_MAX_FAILED_ITERATIONS: u32 = 3;
 
-/// One follow poll with a brief in-place retry: the first request on a
-/// connection the daemon let go idle is the likely failure, and an immediate
-/// retry normally succeeds. Returns the raw task response; only transport
-/// failures surface here (parse issues keep their skip semantics).
 async fn poll_run(client: &Arc<appmesh::AppMeshClientWSS>, action: &str, workflow: &str, run_id: &str) -> Result<String> {
     let payload = json!({"action" : action, "workflow" : workflow, "run_id" : run_id});
     let mut last = None;
     for attempt in 0..FOLLOW_POLL_ATTEMPTS {
         if attempt > 0 {
-            // Backoff 500ms, then 1s; bounded so a dead engine fails visibly fast.
             tokio::time::sleep(std::time::Duration::from_millis(500 * attempt as u64)).await;
         }
         match client.run_task(WORKFLOW_TRIGGER_APP, with_token(client, payload.clone()), 10).await {
@@ -225,24 +205,18 @@ async fn follow_run(client: &Arc<appmesh::AppMeshClientWSS>, workflow: &str, run
     loop {
         tokio::time::sleep(std::time::Duration::from_secs(2)).await;
 
-        // A poll that still fails after the in-place retry is surfaced and
-        // budgeted, never silently skipped: skipped polls delay every flow
-        // line to the end of the run — the burst `run -f` was reported for.
         let mut failed_polls = 0u32;
 
         match poll_run(client, "log", workflow, run_id).await {
             Ok(resp) => {
                 if let Ok(v) = parse_resp(&resp) {
                     if let Some(log) = v["data"].as_str() {
-                        // Slice by byte offset only at a valid char boundary; a
-                        // multibyte char straddling log_offset would otherwise panic.
                         if let Some(delta) = log.get(log_offset..) {
                             if !delta.is_empty() {
                                 print!("{}", delta);
                                 log_offset = log.len();
                             }
                         } else if log.len() < log_offset {
-                            // Log shrank/rotated unexpectedly — resync from the start.
                             print!("{}", log);
                             log_offset = log.len();
                         }
@@ -272,8 +246,6 @@ async fn follow_run(client: &Arc<appmesh::AppMeshClientWSS>, workflow: &str, run
             }
         }
 
-        // Only a fully good iteration restores the failure budget, so a
-        // degraded poll cannot keep the stream silently limping forever.
         if failed_polls == 0 {
             failed_iterations = 0;
             continue;
@@ -473,7 +445,6 @@ mod tests {
         task_hint("run", err).to_string()
     }
 
-    // The hint must follow the typed cause: a rejected token is not "engine down".
     #[test]
     fn token_rejections_get_token_hints() {
         let msg = message(AppMeshError::RequestFailed {

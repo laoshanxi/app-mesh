@@ -1,14 +1,3 @@
-# src/sdk/python/CMakeLists.txt
-##########################################################################
-# Python package build (PEP 517 front-end)
-# To build the package, run:
-#     make wheel
-#
-# This target uses the supported PEP 517 front-end `python -m build` which
-# produces both sdist and wheel artifacts. It requires the `build` package to
-# be installed in the Python environment:
-#     python3 -m pip install --upgrade build
-##########################################################################
 
 find_package(Python3 REQUIRED COMPONENTS Interpreter)
 file(REMOVE_RECURSE "${CMAKE_CURRENT_BINARY_DIR}/*.whl")

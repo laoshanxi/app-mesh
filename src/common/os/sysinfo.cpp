@@ -1,5 +1,3 @@
-// src/common/os/sysinfo.cpp
-// Platform-agnostic sysinfo utilities (constructors, operators).
 
 #include "sysinfo.h"
 
@@ -29,4 +27,4 @@ namespace os
 					  << "socket <" << cpu.socket << ">]";
 	}
 
-} // namespace os
+}

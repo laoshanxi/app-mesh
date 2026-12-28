@@ -12,12 +12,9 @@ function appendToConsole(vueComp, content) {
 }
 
 export default {
-  // Registered apps for the dropdown; auto-select a sensible default (prefer "ping").
   getRegisteredApps(vueComp) {
     vueComp.appsLoading = true
     getClient().listApps().then(data => {
-      // system apps are rejected as run templates; keepalive and restart
-      // behavior templates never finish on their own (same rule as CLI `run -a`)
       vueComp.apps = data.filter(isRunAppTemplate)
       vueComp.appsLoading = false
       if (!vueComp.selectedApp && vueComp.apps.length) {
@@ -29,8 +26,6 @@ export default {
     })
   },
 
-  // Run a registered app by name or an ad-hoc Docker image. Sync buffers output
-  // until the run ends; both modes keep the run handle so Stop can delete it.
   runByName(vueComp) {
     let definition
     try {
@@ -69,7 +64,6 @@ export default {
     getClient().runAppNowait(definition, vueComp.timeout, runLifecycleSeconds(vueComp.timeout))
       .then((run) => {
         if (!owned()) {
-          // Stop clicked before the create response arrived.
           getClient().deleteApp(run.appName).catch(() => {})
           return null
         }
@@ -101,8 +95,6 @@ export default {
     const appName = vueComp.runningApp
     vueComp.stopped = true
     vueComp.runToken = null
-    // A create response that lands after Stop deletes its run there; otherwise
-    // delete the known run name, retrying briefly if it is still registering.
     const remove = (attempt) => {
       getClient().deleteApp(appName).then((removed) => {
         if (!removed && attempt < MAX_DELETE_ATTEMPTS) setTimeout(() => remove(attempt + 1), 120)

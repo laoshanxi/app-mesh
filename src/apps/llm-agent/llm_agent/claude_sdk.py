@@ -29,8 +29,8 @@ log = logging.getLogger("llm_agent.claude_sdk")
 @dataclass
 class Result:
     answer: str = ""
-    turn_tokens: int = 0   # input + output tokens for this turn
-    iterations: int = 0    # assistant turns the SDK took
+    turn_tokens: int = 0
+    iterations: int = 0
 
 
 def _cli_stderr_line(line: str) -> None:
@@ -54,7 +54,7 @@ def _options(cwd: str, continue_conversation: bool, max_iterations: int):
     if cwd:
         kw["cwd"] = cwd
     if continue_conversation:
-        kw["continue_conversation"] = True  # resume the prior conversation in this cwd
+        kw["continue_conversation"] = True
     if os.environ.get("LLMAGENT_MODEL"):
         kw["model"] = os.environ["LLMAGENT_MODEL"]
     if os.environ.get("LLMAGENT_SYSTEM_PROMPT"):
@@ -87,7 +87,6 @@ def _allow_root_skip_permissions(mode: str) -> None:
 def _push(stream: StreamFn, chunk: str) -> None:
     if not stream or not chunk:
         return
-    # A dead stream sink (e.g. broken pipe) must not abort an otherwise-good turn.
     try:
         stream(chunk)
     except Exception:

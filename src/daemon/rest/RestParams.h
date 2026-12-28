@@ -1,4 +1,3 @@
-// src/daemon/rest/RestParams.h
 #pragma once
 
 #include <string>

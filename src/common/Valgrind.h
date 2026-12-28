@@ -1,4 +1,3 @@
-// src/common/Valgrind.h
 #pragma once
 
 #include <errno.h>
@@ -10,7 +9,7 @@
 #include <sys/wait.h>
 #include <unistd.h>
 #if defined(__APPLE__)
-#include <crt_externs.h> // For getprogname
+#include <crt_externs.h>
 #endif
 
 /*
@@ -48,10 +47,10 @@ static bool RUN_ONE_TIME = false;
 std::string binaryName()
 {
 #if defined(__APPLE__)
-	return getprogname(); // macOS-specific function
+	return getprogname();
 #else
 	extern char *program_invocation_short_name;
-	return program_invocation_short_name; // Linux-specific variable
+	return program_invocation_short_name;
 #endif
 }
 
@@ -147,9 +146,6 @@ void valgrind_main()
 			printf("no valgrind installed\n");
 			return;
 		}
-		// 1. parent process will start a valgrind child process and wait here, valgrind will inherit environment from
-		// parent valgrind --tool=memcheck --leak-check=full --error-limit=no --trace-children=yes
-		// --log-file=app_name.valgrind.%p.log
 		std::string valgrindStartCmd = VALGRIND_CMD;
 		valgrindStartCmd +=
 			" --tool=memcheck --trace-children=no --leak-check=full --show-reachable=yes --error-limit=no --log-file=";
@@ -175,7 +171,6 @@ void valgrind_main()
 	}
 	else
 	{
-		// 2. valgrind process enter here, start a monitor thread and continue
 		pthread_t t_id;
 		pthread_create(&t_id, NULL, valgrindStopMonitorThread, NULL);
 		if (getenv(VALGRIND_ENV_RUN_ONCE))

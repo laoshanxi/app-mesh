@@ -282,8 +282,6 @@ mod tests {
 
     #[test]
     fn empty_or_whitespace_ca_path_uses_auto_discovery() {
-        // An empty CA path means "not configured": it must use the same default
-        // CA discovery as None and never silently disable verification.
         let _guard = ENV_LOCK.lock().unwrap();
         let auto = resolve_ssl_verify(None).unwrap();
         assert!(matches!(auto, SslVerify::Path(_) | SslVerify::True));
@@ -294,7 +292,6 @@ mod tests {
     }
     #[test]
     fn load_private_key_reads_pkcs8_and_sec1() {
-        // Keys must load as PrivateKeyDer regardless of PEM encoding, or mutual TLS fails at connect time.
         const PKCS8: &str = "-----BEGIN PRIVATE KEY-----
 MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQg3LaVdCLGXM4mlGY2
 mkgNk37uPSZdkXfcVKzreVKfNOmhRANCAASXmzeuIAcNLhtT0l8OMZUIZYSriby7
@@ -315,7 +312,6 @@ DE9P7P5rlVu89rAqBsSa4s1150Vyfyk8sg==
     }
     #[test]
     fn auto_never_disables_and_never_errors() {
-        // No CA expressed: default bundle if present, else system/webpki roots — verification stays on.
         assert!(matches!(resolve_ssl_verify(None), Ok(SslVerify::Path(_)) | Ok(SslVerify::True)));
     }
 
@@ -337,7 +333,6 @@ DE9P7P5rlVu89rAqBsSa4s1150Vyfyk8sg==
         let plat_legacy = write_ca("plat/ssl/ca.pem");
         let plat_defaults = [plat_work.to_str().unwrap(), plat_legacy.to_str().unwrap()];
 
-        // 1. APPMESH_CA wins (trimmed, even if missing — fail-closed at TLS build)
         let res = resolve_default_ssl_verify_with(
             |k| match k {
                 "APPMESH_CA" => Some("  /missing/custom-ca.pem \t".into()),
@@ -348,7 +343,6 @@ DE9P7P5rlVu89rAqBsSa4s1150Vyfyk8sg==
         );
         assert!(matches!(res, SslVerify::Path(p) if p == "/missing/custom-ca.pem"));
 
-        // 2. Whitespace-only APPMESH_CA falls through to APPMESH_WORK_DIR
         let res = resolve_default_ssl_verify_with(
             |k| match k {
                 "APPMESH_CA" => Some("   ".into()),
@@ -360,7 +354,6 @@ DE9P7P5rlVu89rAqBsSa4s1150Vyfyk8sg==
         );
         assert!(matches!(res, SslVerify::Path(p) if p == work_ca.to_string_lossy()));
 
-        // 3. APPMESH_HOME work/ssl/ca.pem precedes ssl/ca.pem
         let res = resolve_default_ssl_verify_with(
             |k| (k == "APPMESH_HOME").then(|| format!(" {} ", root.join("home").display())),
             &plat_defaults,
@@ -374,14 +367,12 @@ DE9P7P5rlVu89rAqBsSa4s1150Vyfyk8sg==
         );
         assert!(matches!(res, SslVerify::Path(p) if p == home_ca.to_string_lossy()));
 
-        // 4. Platform defaults ordering
         let res = resolve_default_ssl_verify_with(|_| None, &plat_defaults);
         assert!(matches!(res, SslVerify::Path(p) if p == plat_work.to_string_lossy()));
         std::fs::remove_file(&plat_work).unwrap();
         let res = resolve_default_ssl_verify_with(|_| None, &plat_defaults);
         assert!(matches!(res, SslVerify::Path(p) if p == plat_legacy.to_string_lossy()));
 
-        // 5. System trust fallback when none exist
         std::fs::remove_file(&plat_legacy).unwrap();
         let res = resolve_default_ssl_verify_with(|_| None, &plat_defaults);
         assert!(matches!(res, SslVerify::True));
@@ -398,7 +389,6 @@ DE9P7P5rlVu89rAqBsSa4s1150Vyfyk8sg==
         std::env::set_var("APPMESH_CA", format!(" {} ", missing.display()));
         let resolved = resolve_ssl_verify(None).unwrap();
         assert!(matches!(&resolved, SslVerify::Path(p) if p == missing.to_str().unwrap()));
-        // Fail-closed: building TLS config with missing APPMESH_CA must error.
         assert!(build_rustls_client_config(&resolved, None).is_err());
 
         match prev_ca {

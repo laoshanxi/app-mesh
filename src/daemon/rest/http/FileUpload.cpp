@@ -1,4 +1,3 @@
-// src/daemon/rest/http/FileUpload.cpp
 #include "FileUpload.h"
 
 #include <cerrno>
@@ -121,10 +120,7 @@ FileUploadInfo::FileUploadInfo(const std::string &uploadFilePath, const std::str
 							   const std::string &allowedBaseDir)
 	: m_filePath(uploadFilePath), m_tempPath(tempFilePath), m_requestHeaders(requestHeaders), m_overwrite(overwrite)
 {
-	// Missing parent directories are created for every transport surface; the
-	// jailed component walk keeps creation inside the jail even on a symlink swap.
 	const auto parentDir = std::filesystem::path(uploadFilePath).parent_path().string();
-	// share/ is the cross-principal exchange area: keep its auto-created entries readable despite the umask.
 	const auto shareRoot = (std::filesystem::path(allowedBaseDir) / APPMESH_WORK_SHARE_DIR).string();
 	m_sharedArea = !allowedBaseDir.empty() && Utility::isPathTraversalSafe(shareRoot, uploadFilePath);
 	if (!parentDir.empty() &&
@@ -134,8 +130,6 @@ FileUploadInfo::FileUploadInfo(const std::string &uploadFilePath, const std::str
 		return;
 	}
 #if !defined(_WIN32)
-	// An overwrite publishes a fresh inode: record the replaced file's attributes now,
-	// before the temp exists (a later stat could see a concurrent writer's file).
 	if (m_overwrite)
 	{
 		const int statDirFd = ::open(parentDir.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
@@ -155,16 +149,12 @@ FileUploadInfo::FileUploadInfo(const std::string &uploadFilePath, const std::str
 		}
 	}
 #endif
-	// Open through the jailed helper: the fd is pinned to a verified in-jail
-	// inode, so a directory component swapped to a symlink cannot move the temp
-	// file (or its later rename) out of the jail. m_dirFd keeps the pinned
-	// parent directory so commit() publishes relative to it.
 	std::string resolvedTemp;
 	const int fd = Utility::openFileWithinJail(tempFilePath, true, allowedBaseDir, resolvedTemp, &m_rejected, &m_dirFd);
 	if (fd >= 0)
 	{
 		if (!resolvedTemp.empty())
-			m_tempPath = std::move(resolvedTemp); // cleanup and rename target the verified location
+			m_tempPath = std::move(resolvedTemp);
 		m_file.attach(fd);
 	}
 }
@@ -248,8 +238,6 @@ FileUploadInfo::CommitResult FileUploadInfo::commit()
 		LOG_WAR << "FileUploadInfo::commit() fsync failed: " << last_error_msg();
 	if (m_overwrite)
 	{
-		// renameat against the pinned parent keeps the final landing spot inside
-		// the verified directory even if a parent component was swapped meanwhile.
 		if (::renameat(m_dirFd, tempLeaf.c_str(), m_dirFd, destLeaf.c_str()) != 0)
 			return CommitResult::Failed;
 		m_committed = true;

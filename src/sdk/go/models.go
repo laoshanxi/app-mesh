@@ -13,15 +13,13 @@ import (
 	"github.com/vmihailenco/msgpack/v5"
 )
 
-// Client-facing defaults.
 const (
 	DefaultHTTPURI            = "https://127.0.0.1:6060"
 	DefaultTCPURI             = "127.0.0.1:6062"
 	DefaultWSSURI             = "https://127.0.0.1:6063"
-	DefaultTokenExpireSeconds = 7 * (60 * 60 * 24) // default 7 day(s)
+	DefaultTokenExpireSeconds = 7 * (60 * 60 * 24)
 )
 
-// Internal wire-protocol constants (headers and user agents).
 const (
 	userAgentHeaderName  = "User-Agent"
 	userAgent            = "appmesh/golang"
@@ -45,7 +43,6 @@ const (
 	headerNamespace      = "X-AppMesh-Namespace"
 )
 
-// Platform-aware default SSL paths.
 var (
 	defaultSSLDir            string
 	DefaultClientCertFile    string
@@ -314,7 +311,6 @@ func (r *Response) Deserialize(data []byte) error {
 	return msgpack.Unmarshal(data, r)
 }
 
-// iso8601DurationRe matches ISO 8601 duration strings like P1W, P2DT12H, PT5M30S, P1Y2M3DT4H5M6S.
 var iso8601DurationRe = regexp.MustCompile(
 	`^P(?:(\d+)Y)?(?:(\d+)M)?(?:(\d+)W)?(?:(\d+)D)?(?:T(?:(\d+)H)?(?:(\d+)M)?(?:(\d+)S)?)?$`,
 )
@@ -324,11 +320,9 @@ var iso8601DurationRe = regexp.MustCompile(
 // Approximate conversion: 1 month ≈ 30 days, 1 year ≈ 365 days.
 func ParseDuration(s string) (int, error) {
 	s = strings.TrimSpace(s)
-	// Try integer first
 	if secs, err := strconv.Atoi(s); err == nil {
 		return secs, nil
 	}
-	// Try ISO 8601 duration
 	s = strings.ToUpper(s)
 	m := iso8601DurationRe.FindStringSubmatch(s)
 	if m == nil {

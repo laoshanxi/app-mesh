@@ -149,7 +149,6 @@ public class SseStream implements Iterator<String>, Closeable {
         while (pendingChunk == null && end == null) {
             String line = reader.readLine();
             if (line == null) {
-                // The peer cut the stream without a terminal end event.
                 finish(new StreamEnd(REASON_CLOSED, null, null, null, null, finalResult));
                 return;
             }
@@ -166,7 +165,7 @@ public class SseStream implements Iterator<String>, Closeable {
                 continue;
             }
             if (line.startsWith(":")) {
-                continue; // heartbeat comment (": ping" every 15 seconds)
+                continue;
             }
             if (line.startsWith(EVENT_PREFIX)) {
                 eventName = line.substring(EVENT_PREFIX.length()).trim();
@@ -234,7 +233,6 @@ public class SseStream implements Iterator<String>, Closeable {
         }
     }
 
-    /** Strip leading whitespace (Python {@code lstrip} parity for {@code data:} lines). */
     private static String lstrip(String value) {
         int start = 0;
         while (start < value.length() && Character.isWhitespace(value.charAt(start))) {

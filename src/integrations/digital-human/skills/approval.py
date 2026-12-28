@@ -79,7 +79,6 @@ def _connect():
 			if looks_sqlite:
 				_quarantine_corrupt(exc)
 			else:
-				# 不是 SQLite 的遗留外部数据：直接删除重建，不挪档。
 				_FILE.unlink()
 			_ensure_file()
 			conn = sqlite3.connect(_FILE, timeout=10)
@@ -129,7 +128,6 @@ def decide(approval_id, decision, by):
 				return {"status": "error", "message": "审批人未知（by 不能为空/unknown）"}
 			if by == record.get("requester"):
 				return {"status": "error", "message": "审批人不能是申请人本人"}
-			# 条件更新兜底并发：状态被别的进程改走则 rowcount=0
 			cur = conn.execute("UPDATE approvals SET status=?, decided_by=? WHERE id=? AND status='pending'", (decision, by, approval_id))
 			if cur.rowcount != 1:
 				return {"status": "error", "message": "already decided"}
@@ -165,7 +163,6 @@ def consume(approval_id, expect_payload):
 				return {"status": "error", "message": "approval 与操作不匹配"}
 			if record["status"] != "approved":
 				return {"status": "approval_required", "approval_id": record["id"], "message": f"审批当前状态: {record['status']}"}
-			# 条件更新即"先到者得"：并发下仅一个进程 rowcount=1
 			cur = conn.execute("UPDATE approvals SET consumed=1 WHERE id=? AND status='approved' AND consumed=0", (approval_id,))
 			if cur.rowcount != 1:
 				return {"status": "error", "message": "该审批已被使用，请重新发起"}

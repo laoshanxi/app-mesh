@@ -1,4 +1,3 @@
-// src/daemon/security/SecurityCrypto.h
 #pragma once
 
 #include <algorithm>
@@ -50,4 +49,4 @@ namespace SecurityCrypto
 		hexOutput = Utility::toHex(mac, macLength);
 		return true;
 	}
-} // namespace SecurityCrypto
+}

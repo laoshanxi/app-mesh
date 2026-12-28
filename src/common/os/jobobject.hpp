@@ -1,4 +1,3 @@
-// src/common/os/jobobject.hpp
 #pragma once
 
 #include <memory>
@@ -6,9 +5,9 @@
 #include <windows.h>
 
 #include "../Utility.h"
-#include "models.h" // For pid_t
+#include "models.h"
 
-const unsigned int SIGKILL = 0x00000009; // Signal Kill.
+const unsigned int SIGKILL = 0x00000009;
 
 // An RAII `HANDLE`.
 class SharedHandle : public std::shared_ptr<void>

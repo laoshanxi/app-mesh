@@ -1,23 +1,10 @@
 #!/usr/bin/env bash
-################################################################################
-# Unit tests for the packaged guest-principal seeding in appmesh-auth.sh.
-#
-# The authentication bootstrap must add a missing guest, repair an existing
-# guest whose display_name/email were blanked by an older policy or a JIT
-# record, restore the packaged appmesh-viewer role, leave a complete guest
-# byte-identical, and never disturb the other principals or roles. No daemon
-# or network is needed.
-#
-# Run: bash test/identity/test_seed_principals.sh
-################################################################################
 set -euo pipefail
 
 SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
 REPO_ROOT=$(CDPATH= cd -- "${SCRIPT_DIR}/../.." && pwd -P)
 AUTH_SCRIPT="${REPO_ROOT}/src/apps/identity/appmesh-auth.sh"
 
-# The tests run with a custom issuer; the factory default is kept only so the
-# retirement path can be checked for a no-op on an unrelated policy.
 ISSUER="https://auth.example.test/auth"
 GUEST_SUBJECT="CiQ5M2FkMzliNC1lYjZmLTQ5NDUtOTdhMS0zMzY2NDUxODY3ZmISBWxvY2Fs"
 AUTOMATION_SUBJECT="ChJhcHBtZXNoLWF1dG9tYXRpb24"
@@ -34,7 +21,6 @@ ok() {
     echo "ok - $*"
 }
 
-# The block of one principal, including its four-space key line.
 block_of() {
     awk -v header="    $2:" '
         $0 == header { found = 1; print; next }
@@ -43,7 +29,6 @@ block_of() {
     ' "$1"
 }
 
-# One scalar field of a principal, with the surrounding YAML quotes removed.
 field_of() {
     block_of "$1" "$2" |
         sed -n "s/^      $3:[[:space:]]*//p" |
@@ -51,7 +36,6 @@ field_of() {
         sed -e "s/^'//" -e "s/'$//" -e 's/^"//' -e 's/"$//'
 }
 
-# The policy must name the guest with the packaged display name and email.
 assert_guest_normalized() {
     local policy=$1 guest_id=$2
     local field
@@ -74,7 +58,6 @@ new_case() {
     export APPMESH_HOME="${CASE_DIR}"
     export APPMESH_WORK_DIR="${CASE_DIR}/work"
     export APPMESH_AUTH_ISSUER="${ISSUER}"
-    # Guest seeding is opt-in; these cases exercise the enabled path.
     export APPMESH_AUTH_GUEST=on
     # shellcheck disable=SC1090
     . "${AUTH_SCRIPT}"
@@ -86,7 +69,6 @@ new_case() {
     write_template
 }
 
-# The packaged template, with the built-in bindings deliberately absent.
 write_template() {
     cat >"${CASE_DIR}/config/authorization.yaml" <<'YAML'
 Authorization:
@@ -107,7 +89,6 @@ Authorization:
 YAML
 }
 
-# An engine-persisted service binding, so the seed does not add it.
 automation_block() {
     printf '    %s:\n' "${AUTOMATION_ID}"
     printf '      kind: service\n'
@@ -118,7 +99,7 @@ automation_block() {
     printf '      roles: [appmesh-maintenance]\n'
 }
 
-service_block() { # id subject role
+service_block() {
     printf '    %s:\n' "$1"
     printf '      kind: service\n'
     printf '      issuer: %s\n' "${ISSUER}"
@@ -128,7 +109,6 @@ service_block() { # id subject role
     printf '      roles: [%s]\n' "$3"
 }
 
-# An engine-persisted guest binding, with blank identity claims.
 stale_guest_block() {
     printf '    %s:\n' "${GUEST_ID}"
     printf '      connector_id: ""\n'
@@ -145,7 +125,6 @@ stale_guest_block() {
     printf '      subject: %s\n' "${GUEST_SUBJECT}"
 }
 
-# A complete engine-persisted guest binding (the seed must not rewrite it).
 complete_guest_block() {
     printf '    %s:\n' "${GUEST_ID}"
     printf '      connector_id: "local"\n'
@@ -161,8 +140,6 @@ complete_guest_block() {
     printf '      subject: %s\n' "${GUEST_SUBJECT}"
 }
 
-# A guest record that is otherwise complete but lacks the packaged viewer role
-# (the JIT auto-provisioning shape: roles: []).
 viewerless_guest_block() {
     printf '    %s:\n' "${GUEST_ID}"
     printf '      display_name: guest\n'
@@ -237,7 +214,6 @@ write_policy() {
     } >"${POLICY}"
 }
 
-# (a) A missing guest is added with every packaged field.
 case_missing_guest() {
     new_case "missing guest is added"
     write_template
@@ -256,7 +232,6 @@ case_missing_guest() {
     ok "${CASE_NAME}"
 }
 
-# (b) An existing guest with empty display_name/email is repaired in place.
 case_stale_guest() {
     new_case "stale guest is repaired"
     write_policy 1 stale 0
@@ -267,14 +242,12 @@ case_stale_guest() {
         fail "an existing extra role was lost"
     block_of "${POLICY}" "${GUEST_ID}" | grep -Fq "principal_id: ${GUEST_ID}" ||
         fail "the preserved principal_id field was lost"
-    # A second run is a no-op.
     cp "${POLICY}" "${CASE_DIR}/after-repair.yaml"
     seed_builtin_principals
     cmp -s "${CASE_DIR}/after-repair.yaml" "${POLICY}" || fail "the repair is not idempotent"
     ok "${CASE_NAME}"
 }
 
-# (c) A complete guest is left byte-identical (engine field order included).
 case_complete_guest() {
     new_case "complete guest is unchanged"
     write_policy 1 complete 0
@@ -287,7 +260,6 @@ case_complete_guest() {
     ok "${CASE_NAME}"
 }
 
-# (d) Other principals and their blocks are preserved during a repair.
 case_other_principals() {
     new_case "other principals are preserved"
     write_policy 1 stale 1
@@ -301,7 +273,6 @@ case_other_principals() {
     ok "${CASE_NAME}"
 }
 
-# (e) The factory-default-issuer guest binding (and its comment) is retired.
 case_factory_retirement() {
     new_case "factory-default guest binding is retired"
     RETIRED_ID=$(stable_principal_id "${DEX_FACTORY_DEFAULT_ISSUER}" "${GUEST_SUBJECT}")
@@ -316,7 +287,6 @@ case_factory_retirement() {
     ok "${CASE_NAME}"
 }
 
-# (f) A JIT-era guest without the viewer role gains the packaged role.
 case_viewerless_guest() {
     new_case "viewerless guest gains appmesh-viewer"
     write_policy 1 viewerless 0
@@ -328,7 +298,6 @@ case_viewerless_guest() {
     ok "${CASE_NAME}"
 }
 
-# A default deployment does not add the guest identity.
 case_guest_off() {
     new_case "guest is not added by default"
     APPMESH_AUTH_GUEST=off
@@ -341,7 +310,6 @@ case_guest_off() {
     ok "${CASE_NAME}"
 }
 
-# Turning guest off retires an existing guest binding.
 case_guest_disabled_retires() {
     new_case "disabling guest retires the existing binding"
     APPMESH_AUTH_GUEST=off
@@ -360,7 +328,6 @@ case_guest_disabled_retires() {
 ( case_other_principals )
 ( case_factory_retirement )
 ( case_viewerless_guest )
-# Disabling guest removes its legacy credential file and marker.
 case_guest_credentials_retired() {
     new_case "disabling guest removes legacy viewer credentials"
     local secret_dir="${APPMESH_WORK_DIR}/auth/secrets"

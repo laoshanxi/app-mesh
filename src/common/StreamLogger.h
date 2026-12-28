@@ -1,4 +1,3 @@
-// src/common/StreamLogger.h
 #pragma once
 
 #include <spdlog/spdlog.h>
@@ -12,17 +11,14 @@ private:
 	std::ostringstream oss_;
 
 public:
-	// We pass source location to capture where the macro was called
 	StreamLogger(spdlog::level::level_enum lvl, spdlog::source_loc loc) : lvl_(lvl), loc_(loc) {}
 
 	// Destructor performs the actual logging
 	~StreamLogger()
 	{
-		// spdlog::log accepts source_loc to print correct filename/line number
 		spdlog::log(loc_, lvl_, oss_.str());
 	}
 
-	// Template operator<< to handle all types
 	template <typename T> StreamLogger &operator<<(const T &val)
 	{
 		oss_ << val;

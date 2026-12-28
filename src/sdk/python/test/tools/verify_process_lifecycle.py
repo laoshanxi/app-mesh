@@ -188,7 +188,7 @@ class Context:
     def app_or_none(self, client, name: str):
         try:
             return client.get_app(name)
-        except Exception as exc:  # SDK transports wrap HTTP errors differently.
+        except Exception as exc:
             response = getattr(exc, "response", None)
             if response is None and exc.__cause__ is not None:
                 response = getattr(exc.__cause__, "response", None)
@@ -231,7 +231,6 @@ def wait_disabled(ctx: Context, client, name: str, previous_exit_time, timeout: 
 def case_sync_success(ctx: Context, _: str) -> None:
     marker = "sync-success-marker"
     with ctx.client() as client:
-        # String input exercises the SDK's public command-to-App run overload.
         code, output = client.run_app(f"printf '{marker}\\n'", max_time=10)
     require(code == 0, f"expected exit 0, got {code}")
     require(marker in output, "sync completion lost stdout")
@@ -368,8 +367,6 @@ def case_lifecycle_generation(ctx: Context, name: str) -> None:
             require(first, "generation application never reached running")
             first_starts = first.start_count or 0
 
-            # Do not wait for each forced exit. This deliberately creates the
-            # disabled -> enabled ABA that lifecycleGeneration must isolate.
             for _ in range(8):
                 client.disable_app(name)
                 client.enable_app(name)
@@ -605,7 +602,6 @@ def case_valid_time_window(ctx: Context, name: str) -> None:
         f"{name}_combined"[:120],
         f"{name}_expires_before_open"[:120],
     )
-    # Raw seconds-of-day is the wire format; epoch inputs are normalized modulo one day.
     combined_limit = App.DailyWindow({
         "daily_start": start_at % 86400,
         "daily_end": (end_at + 10) % 86400,
@@ -614,7 +610,6 @@ def case_valid_time_window(ctx: Context, name: str) -> None:
         "name": names[1],
         "command": "sleep 60",
         "shell": True,
-        # The global range opens first; the daily range remains closed until start_at.
         "start_time": now + 5,
         "end_time": end_at,
     })
@@ -707,7 +702,6 @@ def case_daily_range_shapes(ctx: Context, name: str) -> None:
         ordinary_end = day_second + 60
         ordinary_next = now + 30
 
-    # Keep at least a large registration margin on both sides of UTC midnight.
     if day_second < 3600:
         overnight_start, overnight_end = 82800, 7200
     else:
@@ -777,8 +771,6 @@ def case_daily_limitation(ctx: Context, name: str) -> None:
         datetime.fromtimestamp(close_at, timezone.utc),
     )
 
-    # Preserve all supported range shapes at the SDK boundary. Equal endpoints
-    # mean an unrestricted day; descending endpoints represent an overnight range.
     for daily_start, daily_end in ((3600, 7200), (82800, 3600), (0, 0)):
         serialized = App({
             "daily_limitation": {"daily_start": daily_start, "daily_end": daily_end}
@@ -978,8 +970,6 @@ def case_health_check_process(ctx: Context, name: str) -> None:
                 "shell": True,
                 "health_check_cmd": "true",
             }))
-            # The health worker sleeps a fixed 30 x ScheduleInterval between
-            # rounds, so the healthy flip can land a full round after the switch.
             healthy = ctx.poll(
                 lambda: (lambda app: app if app and app.health == 0 else None)(ctx.app_or_none(client, name)),
                 timeout=max(ctx.config.timeout, 40),
@@ -1061,8 +1051,6 @@ def case_delete_running(ctx: Context, name: str) -> None:
             require(client.delete_app(name), "delete_app returned false for a running application")
             require(ctx.poll(lambda: ctx.app_or_none(client, name) is None), "deleted application remained visible")
 
-            # Reuse the name immediately. Completion of this new run proves that
-            # the deleted run's late exit cannot mutate or resurrect the registry entry.
             client.register_app(App({
                 "name": name,
                 "command": "sh -c 'sleep 1; exit 19'",
@@ -1471,7 +1459,7 @@ def execute_job(config: Config, case: Case, transport: str, iteration: int) -> R
         status, detail = "PASS", ""
     except CaseSkipped as exc:
         status, detail = "SKIP", str(exc)
-    except Exception as exc:  # Batch runner must report every failed case, not stop at the first.
+    except Exception as exc:
         status, detail = "FAIL", f"{type(exc).__name__}: {exc}"
     return Result(case.name, transport, iteration, status, time.monotonic() - started, detail)
 

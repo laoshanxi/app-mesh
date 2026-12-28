@@ -29,7 +29,6 @@ func writeTmpWorkflow(t *testing.T, content string) string {
 	return path
 }
 
-// E2E-1: Full parse → DAG → expression pipeline for a diamond workflow.
 func TestE2E_DiamondWorkflow_ParseAndDAG(t *testing.T) {
 	path := writeTmpWorkflow(t, `
 name: diamond
@@ -108,7 +107,6 @@ jobs:
 		t.Fatalf("parse failed: %v", err)
 	}
 
-	// Verify basic structure.
 	if wf.Name != "diamond" {
 		t.Errorf("name=%q", wf.Name)
 	}
@@ -122,7 +120,6 @@ jobs:
 		t.Errorf("concurrency=%v", wf.Concurrency)
 	}
 
-	// Verify trigger.
 	if wf.On == nil || wf.On.Manual == nil || len(wf.On.Manual.Inputs) != 1 {
 		t.Fatal("trigger parsing failed")
 	}
@@ -130,7 +127,6 @@ jobs:
 		t.Errorf("input default=%v", wf.On.Manual.Inputs["target"].Default)
 	}
 
-	// Verify DAG topology.
 	layers, err := dag.TopoSort(wf.Jobs)
 	if err != nil {
 		t.Fatalf("DAG error: %v", err)
@@ -152,7 +148,6 @@ jobs:
 		t.Errorf("layer 2: %v", layers[2])
 	}
 
-	// Verify step types.
 	deploy := wf.Jobs["deploy"]
 	if deploy.Condition != "success()" {
 		t.Errorf("deploy condition=%q", deploy.Condition)
@@ -164,7 +159,6 @@ jobs:
 		t.Errorf("step 2 type=%v", deploy.Steps[2].Type)
 	}
 
-	// Verify finally steps.
 	if len(deploy.Finally) != 2 {
 		t.Fatalf("finally steps=%d", len(deploy.Finally))
 	}
@@ -175,19 +169,16 @@ jobs:
 		t.Errorf("finally step 1 type=%v", deploy.Finally[1].Type)
 	}
 
-	// Verify retry.
 	build := wf.Jobs["build"]
 	if build.Steps[0].Retry == nil || build.Steps[0].Retry.Max != 2 {
 		t.Errorf("retry=%v", build.Steps[0].Retry)
 	}
 
-	// Verify node label.
 	if wf.Jobs["test-e2e"].NodeLabel["role"] != "test-server" {
 		t.Errorf("node_label=%v", wf.Jobs["test-e2e"].NodeLabel)
 	}
 }
 
-// E2E-2: Expression engine full pipeline — substitution + condition across steps and jobs.
 func TestE2E_ExpressionFullPipeline(t *testing.T) {
 	ctx := expression.NewContext()
 	ctx.WfName = "e2e-test"
@@ -195,13 +186,10 @@ func TestE2E_ExpressionFullPipeline(t *testing.T) {
 	ctx.Inputs = map[string]string{"env": "prod", "version": "2.0"}
 	ctx.Env = map[string]string{"REGION": "us-east"}
 
-	// Step 1: build succeeds.
 	ctx.SetStepResult("test", "build", "v2.0.1\n", 0, "success", "", nil)
 
-	// Step 2: test fails.
 	ctx.SetStepResult("test", "test", "FAIL: TestFoo", 1, "failure", "", nil)
 
-	// Test substitution.
 	cases := []struct {
 		tmpl, want string
 	}{
@@ -213,7 +201,6 @@ func TestE2E_ExpressionFullPipeline(t *testing.T) {
 		{"${{ steps.build.exit_code }}", "0"},
 		{"${{ steps.test.status }}", "failure"},
 		{"ver=${{ steps.build.stdout }},env=${{ inputs.env }}", "ver=v2.0.1,env=prod"},
-		// Unknown references stay literal (see TestSubstitute_Missing), never silently empty.
 		{"${{ steps.missing.stdout }}", "${{ steps.missing.stdout }}"},
 	}
 	for _, tc := range cases {
@@ -223,7 +210,6 @@ func TestE2E_ExpressionFullPipeline(t *testing.T) {
 		}
 	}
 
-	// Test conditions.
 	condCases := []struct {
 		expr string
 		want bool
@@ -252,7 +238,6 @@ func TestE2E_ExpressionFullPipeline(t *testing.T) {
 		}
 	}
 
-	// Test cross-job context.
 	ctx.SetJobResult("build", ctx.SnapshotJobSteps("test"), "success")
 	got := expression.Substitute("${{ jobs.build.steps.build.stdout }}", ctx)
 	if got != "v2.0.1" {
@@ -264,7 +249,6 @@ func TestE2E_ExpressionFullPipeline(t *testing.T) {
 	}
 }
 
-// E2E-3: Workflow call nesting — parse a sub-workflow with workflow_call trigger.
 func TestE2E_WorkflowCallParsing(t *testing.T) {
 	subPath := writeTmpWorkflow(t, `
 name: deploy-template
@@ -343,7 +327,6 @@ jobs:
 		t.Errorf("with=%v", deployUS.Steps[0].With)
 	}
 
-	// DAG: two independent jobs.
 	layers, err := dag.TopoSort(main.Jobs)
 	if err != nil {
 		t.Fatal(err)
@@ -353,7 +336,6 @@ jobs:
 	}
 }
 
-// E2E-4: Error handling — continue-on-error, retry, finally, conditional steps.
 func TestE2E_ErrorHandlingModel(t *testing.T) {
 	path := writeTmpWorkflow(t, `
 name: error-handling
@@ -391,7 +373,6 @@ jobs:
 
 	job := wf.Jobs["flaky-job"]
 
-	// Step 0: retry + continue.
 	s0 := job.Steps[0]
 	if s0.Retry == nil || s0.Retry.Max != 3 || s0.Retry.Backoff != "exponential" || s0.Retry.Interval != 2 {
 		t.Errorf("step 0 retry=%v", s0.Retry)
@@ -400,24 +381,20 @@ jobs:
 		t.Error("step 0 continue-on-error should be true")
 	}
 
-	// Step 1: unconditional (defaults to stop on failure).
 	if job.Steps[1].ContinueOnError {
 		t.Error("step 1 continue-on-error should be false")
 	}
 
-	// Step 2: conditional.
 	if job.Steps[2].Condition != "steps.flaky-step.exit_code != 0" {
 		t.Errorf("step 2 condition=%q", job.Steps[2].Condition)
 	}
 
-	// Finally: both steps default to continue.
 	for i, fs := range job.Finally {
 		if !fs.ContinueOnError {
 			t.Errorf("finally[%d] continue-on-error should be true", i)
 		}
 	}
 
-	// Simulate: flaky-step fails, check condition evaluation.
 	ctx := expression.NewContext()
 	ctx.SetStepResult("test", "flaky-step", "", 1, "failure", "", nil)
 	ctx.SetStepResult("test", "always-runs", "still here", 0, "success", "", nil)
@@ -430,7 +407,6 @@ jobs:
 	}
 }
 
-// E2E-5: Concurrency model parsing — matches GitHub Actions semantics.
 func TestE2E_ConcurrencyModel(t *testing.T) {
 	tests := []struct {
 		name     string
@@ -486,7 +462,6 @@ func TestE2E_ConcurrencyModel(t *testing.T) {
 	}
 }
 
-// E2E-6: All four step types parse correctly from a single YAML.
 func TestE2E_AllFourStepTypes(t *testing.T) {
 	path := writeTmpWorkflow(t, `
 name: all-types
@@ -527,7 +502,6 @@ jobs:
 		t.Fatalf("steps=%d", len(steps))
 	}
 
-	// Command step.
 	s := steps[0]
 	if s.Type != models.StepCommand || s.Command != "echo hello" || s.Workdir != "/tmp" || s.Timeout != 30 ||
 		s.DockerImage != "alpine:3.19" {
@@ -535,19 +509,16 @@ jobs:
 			s.DockerImage)
 	}
 
-	// App step.
 	s = steps[1]
 	if s.Type != models.StepApp || s.App != "my-service" || s.Timeout != 60 {
 		t.Errorf("app step: type=%v app=%q timeout=%d", s.Type, s.App, s.Timeout)
 	}
 
-	// Message step.
 	s = steps[2]
 	if s.Type != models.StepMessage || s.Message == nil || s.Message.App != "ml-model" || s.Message.Payload != `{"x": 1}` {
 		t.Errorf("msg step: type=%v msg=%+v", s.Type, s.Message)
 	}
 
-	// Workflow step.
 	s = steps[3]
 	if s.Type != models.StepWorkflow || s.WorkflowRef != "sub-pipeline" || s.With["region"] != "us" ||
 		s.With["count"] != "5" {
@@ -555,7 +526,6 @@ jobs:
 	}
 }
 
-// E2E-7: DAG cycle detection with meaningful error.
 func TestE2E_DAGCycleDetection(t *testing.T) {
 	path := writeTmpWorkflow(t, `
 name: cycle
@@ -591,7 +561,6 @@ jobs:
 	}
 }
 
-// E2E-8: Environment variable precedence (step > job > global).
 func TestE2E_EnvPrecedence(t *testing.T) {
 	path := writeTmpWorkflow(t, `
 name: env-test
@@ -630,7 +599,6 @@ jobs:
 		t.Errorf("step SHARED=%q", step.Env["SHARED"])
 	}
 
-	// Simulate merge precedence.
 	ctx := expression.NewContext()
 	ctx.Env = wf.Env
 
@@ -659,7 +627,6 @@ jobs:
 	}
 }
 
-// E2E-9: Full example YAML from examples/ directory.
 func TestE2E_FullExamplePipeline(t *testing.T) {
 	example := filepath.Join("..", "..", "examples", "data-pipeline.yaml")
 	if _, err := os.Stat(example); os.IsNotExist(err) {
@@ -678,7 +645,6 @@ func TestE2E_FullExamplePipeline(t *testing.T) {
 		t.Errorf("jobs=%d", len(wf.Jobs))
 	}
 
-	// Verify full DAG is valid.
 	layers, err := dag.TopoSort(wf.Jobs)
 	if err != nil {
 		t.Fatalf("DAG: %v", err)
@@ -687,7 +653,6 @@ func TestE2E_FullExamplePipeline(t *testing.T) {
 		t.Errorf("layers=%d", len(layers))
 	}
 
-	// Verify triggers parsed.
 	if wf.On == nil {
 		t.Fatal("triggers nil")
 	}
@@ -698,7 +663,6 @@ func TestE2E_FullExamplePipeline(t *testing.T) {
 		t.Errorf("schedule=%+v", wf.On.Schedule)
 	}
 
-	// Verify deploy job has finally block.
 	deploy := wf.Jobs["deploy"]
 	if len(deploy.Finally) != 2 {
 		t.Errorf("deploy finally=%d", len(deploy.Finally))
@@ -714,7 +678,6 @@ func contains(s, sub string) bool {
 	return false
 }
 
-// E2E-10: Workdir full run lifecycle — add, update, complete, list, read logs.
 func TestE2E_WorkdirRunLifecycle(t *testing.T) {
 	dir := t.TempDir()
 	wdir := workdir.NewManager(dir, 5)
@@ -745,7 +708,6 @@ func TestE2E_WorkdirRunLifecycle(t *testing.T) {
 	}
 }
 
-// E2E-11: Checkpoint preserved after completion — run_detail works for finished runs.
 func TestE2E_CheckpointPreservedForDetail(t *testing.T) {
 	dir := t.TempDir()
 	wdir := workdir.NewManager(dir, 10)
@@ -780,7 +742,6 @@ func TestE2E_CheckpointPreservedForDetail(t *testing.T) {
 	}
 }
 
-// E2E-12: Recovery includes failed jobs — prevents re-execution.
 func TestE2E_RecoveryIncludesFailedJobs(t *testing.T) {
 	dir := t.TempDir()
 	wdir := workdir.NewManager(dir, 10)
@@ -802,7 +763,6 @@ func TestE2E_RecoveryIncludesFailedJobs(t *testing.T) {
 	}
 }
 
-// E2E-13: Workdir retention protects running/pending runs.
 func TestE2E_RetentionProtectsActiveRuns(t *testing.T) {
 	dir := t.TempDir()
 	wdir := workdir.NewManager(dir, 2)
@@ -836,7 +796,6 @@ func TestE2E_RetentionProtectsActiveRuns(t *testing.T) {
 	}
 }
 
-// E2E-15: safeID validation rejects path traversal characters.
 func TestE2E_SafeIDValidation(t *testing.T) {
 	bad := []string{"../etc", "foo/bar", "a b", "test;rm", "a\x00b"}
 	for _, id := range bad {

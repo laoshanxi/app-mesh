@@ -1,4 +1,3 @@
-// src/daemon/rest/event/Worker.h
 #pragma once
 
 #include "../../../common/Utility.h"
@@ -30,7 +29,6 @@ public:
 	Worker(RestHandler &restHandler, std::shared_ptr<Configuration> configuration);
 	~Worker() = default;
 
-	// Non-copyable and non-movable
 	Worker(const Worker &) = delete;
 	Worker &operator=(const Worker &) = delete;
 	Worker(Worker &&) = delete;
@@ -59,7 +57,7 @@ private:
 	RestHandler &m_restHandler;
 	std::shared_ptr<Configuration> m_configuration;
 	RequestQueue m_messages;
-	std::atomic<size_t> m_pendingCount{0}; // in-flight requests queued but not yet processed
-	size_t m_threadCount{0};               // matched by shutdown() sentinels and joined by wait()
+	std::atomic<size_t> m_pendingCount{0};
+	size_t m_threadCount{0};
 	std::vector<std::thread> m_threads;
 };

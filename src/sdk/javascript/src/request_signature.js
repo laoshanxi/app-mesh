@@ -87,8 +87,6 @@ export class RequestSigner {
     if (typeof secret !== 'string' || secret === '') {
       throw new TypeError('secret must be a non-empty string')
     }
-    // Non-enumerable (never leaked by JSON.stringify / object spread of the
-    // signer); writable stays true so tests and subclasses may replace them.
     Object.defineProperty(this, '_keyId', { value: keyId, writable: true })
     Object.defineProperty(this, '_secret', { value: secret, writable: true })
   }
@@ -231,7 +229,7 @@ function percentDecode (value) {
   const bytes = []
   for (let i = 0; i < value.length; i++) {
     const c = value.charCodeAt(i)
-    if (c === 0x25 /* % */) {
+    if (c === 0x25 ) {
       const hi = value.charCodeAt(i + 1)
       const lo = value.charCodeAt(i + 2)
       const hex = (h) => (h >= 0x30 && h <= 0x39) || (h >= 0x41 && h <= 0x46) || (h >= 0x61 && h <= 0x66)

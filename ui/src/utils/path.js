@@ -1,6 +1,3 @@
-// Minimal POSIX path helpers covering what the UI needs (path-browserify is a
-// Node polyfill Vite does not require). Semantics match path.posix closely
-// enough for URL/route path manipulation.
 
 function normalize(p) {
   const isAbsolute = p.startsWith('/')

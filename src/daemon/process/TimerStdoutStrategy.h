@@ -1,4 +1,3 @@
-// src/daemon/process/TimerStdoutStrategy.h
 #pragma once
 
 #include <atomic>

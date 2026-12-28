@@ -6,30 +6,21 @@ import { useTenancyStore } from '@/store/tenancy'
 import { useSettingsStore } from '@/store/settings'
 import { requestNonce } from '@/utils/requestNonce'
 
-// LLM Agent service (UI ↔ llm-agent App). run_task is authorized by the daemon via the
-// session's RBAC (no token in the payload); workers are gated by owner-permission.
 
-// llm-agent Scenario-A App naming convention + metadata tag.
 const AGENT_METADATA_TYPE = 'llm-agent-system'
 const SESSION_WORKER_MARK = '-sess-'
 
-// Secret names — only ever written to secret_env, never plain `env`; the regex catches custom
-// secret-ish names. AWS_ACCESS_KEY_ID is an identifier, not a secret -> stays in env.
 const SECRET_ENV_NAMES = ['ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'AWS_SECRET_ACCESS_KEY', 'AWS_SESSION_TOKEN']
 function isSecretEnvName(name) {
   return SECRET_ENV_NAMES.includes(name) || /(SECRET|TOKEN|PASSWORD|CREDENTIAL|API_KEY|PRIVATE_KEY)/i.test(name)
 }
 
-// Non-secret provider env inherited by session workers; secrets are NOT here (the daemon
-// strips secret_env) and are re-entered per worker. AWS_ACCESS_KEY_ID: static-key Bedrock workers.
 const WORKER_INHERIT_ENV = [
   'LLMAGENT_PROVIDER', 'LLMAGENT_MODEL', 'ANTHROPIC_BASE_URL',
   'CLAUDE_CODE_USE_BEDROCK', 'AWS_REGION', 'AWS_ACCESS_KEY_ID',
   'CLAUDE_CODE_USE_VERTEX', 'CLOUD_ML_REGION', 'ANTHROPIC_VERTEX_PROJECT_ID'
 ]
 
-// `gateway` presets: providers with a native Anthropic-compatible endpoint. `aliases` map
-// Claude Code model slots to provider models; fields stay editable, credential hand-entered.
 const GATEWAY_PRESETS = [
   { key: 'custom', label: 'Custom', baseUrl: '', model: '', aliases: null },
   {
@@ -86,7 +77,6 @@ const GATEWAY_PRESETS = [
   }
 ]
 
-// Env keys any preset manages; applying a preset replaces exactly these, keeping user-added env.
 const PRESET_MANAGED_KEYS = [...new Set(
   GATEWAY_PRESETS.flatMap(p => (p.aliases ? Object.keys(p.aliases) : []))
 )]
@@ -100,7 +90,6 @@ function parseMaybeJson(raw) {
   }
 }
 
-// metadata may be an object or a JSON string -> normalize to an object.
 function appMetadata(app) {
   const m = app && app.metadata
   if (!m) return {}
@@ -110,7 +99,6 @@ function appMetadata(app) {
   return typeof m === 'object' ? m : {}
 }
 
-// A Scenario-A agent App: tagged metadata or `llm-agent` name, excluding `*-sess-*` workers.
 function isAgentApp(app) {
   const name = app && app.name
   if (!name) return false
@@ -119,7 +107,6 @@ function isAgentApp(app) {
   return name === 'llm-agent' || name.startsWith('llm-agent-')
 }
 
-// Any llm-agent-related App, including session workers — for the Management list.
 function isAgentRelated(app) {
   const name = app && app.name
   if (!name) return false
@@ -201,26 +188,22 @@ async function streamTask(appName, payload, onToken, timeout = 300) {
   return finalResult
 }
 
-// run_task; the engine returns 200 with status:"error" for auth problems — surfaced as a throw.
 async function call(appName, payload, timeout = 120) {
   const res = parseMaybeJson(await getClient().runTask(appName, payload, timeout))
   if (!res || res.status === 'error') {
     throw new Error((res && res.message) || 'Agent request failed')
   }
-  return res // { status: 'ok', data?: ... }
+  return res
 }
 
 export default {
-  // ---- gateway presets (admin register form) ----
   gatewayPresets() { return GATEWAY_PRESETS },
 
-  // Apply a preset in place: fill un-edited baseUrl/model, replace managed env, keep user-added.
   applyGatewayPreset(form, key, edited = {}) {
     const p = GATEWAY_PRESETS.find(x => x.key === key)
     if (!p) return
     const kept = (form.extraEnv || []).filter(e => !PRESET_MANAGED_KEYS.includes(e.name))
     if (!p.aliases) {
-      // 'custom': clear un-edited preset-filled baseUrl/model so nothing lingers.
       form.extraEnv = kept
       if (!edited.baseUrl) form.baseUrl = ''
       if (!edited.model) form.model = ''
@@ -232,12 +215,10 @@ export default {
     form.extraEnv = [...added, ...kept]
   },
 
-  // Drop preset-managed env when leaving gateway so it doesn't pollute other providers.
   stripPresetEnv(extraEnv) {
     return (extraEnv || []).filter(e => !PRESET_MANAGED_KEYS.includes(e.name))
   },
 
-  // Default model id per provider (gateway models come from presets).
   defaultModelFor(provider) {
     return {
       anthropic: 'claude-opus-4-8',
@@ -246,9 +227,7 @@ export default {
     }[provider] || ''
   },
 
-  // ---- chat (Scenario A) ----
 
-  // Scenario-A Apps for the chat dropdown; writes vueComp.agents/selectedAgent.
   listChatAgents(vueComp) {
     vueComp.agentsLoading = true
     return getClient().listApps().then(
@@ -265,9 +244,6 @@ export default {
     )
   },
 
-  // session_send over the task SSE stream: partials are answer tokens; the final
-  // envelope is {status, data:{answer,iterations,turn_tokens}}. Unknown session ids
-  // get-or-created.
   async sendMessageStream(appName, sessionId, input, onToken, limits = {}) {
     const payload = { action: 'session_send', session_id: sessionId, input }
     if (limits.max_iterations) payload.max_iterations = parseInt(limits.max_iterations, 10)
@@ -278,14 +254,11 @@ export default {
     return res.data || {}
   },
 
-  // session_close -> best-effort; never throws so cleanup paths stay quiet.
   closeSession(appName, sessionId) {
     return call(appName, { action: 'session_close', session_id: sessionId }).catch(() => {})
   },
 
-  // ---- management ----
 
-  // All llm-agent-related Apps (Scenario-A Apps + session workers); writes vueComp.list.
   listAgentApps(vueComp) {
     vueComp.listLoading = true
     getClient().listApps().then(
@@ -295,7 +268,7 @@ export default {
         vueComp.listLoading = false
       },
       () => {
-        vueComp.listError = true // failed fetch: retryable empty-state, not "No Data"
+        vueComp.listError = true
         vueComp.listLoading = false
       }
     )
@@ -324,7 +297,6 @@ export default {
     }, () => {})).catch(() => {})
   },
 
-  // Load an App's stdout (from the start, up to 256 KB) into vueComp.output.
   loadOutput(vueComp, name) {
     return getClient().getAppOutput(name, 0, 0, 262144).then(
       out => { vueComp.output = (out && out.output) || '' },
@@ -332,10 +304,7 @@ export default {
     )
   },
 
-  // ---- admin: register a Scenario-A agent App ----
 
-  // Map the guided form to Claude Code env: `env` = config, `secEnv` = credentials (ALWAYS
-  // secret_env, encrypted; never env/logs/responses). Non-Anthropic models need a gateway.
   providerEnv(form) {
     const env = { LLMAGENT_PROVIDER: form.provider || 'anthropic' }
     const secEnv = {}
@@ -344,7 +313,6 @@ export default {
       case 'bedrock':
         env.CLAUDE_CODE_USE_BEDROCK = '1'
         if (form.awsRegion) env.AWS_REGION = form.awsRegion
-        // access key id is an identifier -> env (workers inherit it); secret key -> secret_env.
         if (form.awsAccessKeyId) env.AWS_ACCESS_KEY_ID = form.awsAccessKeyId
         if (form.awsSecretAccessKey) secEnv.AWS_SECRET_ACCESS_KEY = form.awsSecretAccessKey
         break
@@ -366,11 +334,9 @@ export default {
     return { env, secEnv }
   },
 
-  // Build the App definition; credentials go to secret_env (encrypted, never in env/logs/responses).
   buildAgentApp(form) {
     const { env, secEnv } = this.providerEnv(form)
     env.LLMAGENT_WORKSPACE_DIR = form.workspaceDir || './llm-agent-workspace'
-    // Escape hatch for provider knobs; secret-looking names dropped, guided keys win.
     ;(form.extraEnv || []).forEach(e => {
       if (e && e.name && !isSecretEnvName(e.name) && !(e.name in env)) env[e.name] = e.value
     })
@@ -389,7 +355,6 @@ export default {
     return app
   },
 
-  // Register/update a Scenario-A agent App via add_app.
   registerAgentApp(vueComp, form) {
     const app = this.buildAgentApp(form)
     return getClient().registerApp(app.name, app).then(() => {
@@ -398,9 +363,7 @@ export default {
     }, () => {})
   },
 
-  // ---- Scenario B: interactive streaming session worker ----
 
-  // env may be a map or [{name,value}] -> normalize to a map.
   envToMap(env) {
     if (!env) return {}
     if (Array.isArray(env)) {
@@ -411,7 +374,6 @@ export default {
     return typeof env === 'object' ? { ...env } : {}
   },
 
-  // App-name-safe, short, unique-enough session id.
   genSessionId() {
     const rnd = (typeof crypto !== 'undefined' && crypto.randomUUID)
       ? crypto.randomUUID().replace(/-/g, '').slice(0, 8)
@@ -419,7 +381,6 @@ export default {
     return 's' + Date.now().toString(36) + rnd.slice(0, 6)
   },
 
-  // secret_env var for a worker's re-entered credential, by provider (Bedrock: secret key only).
   workerSecretEnv(tEnv, secret) {
     switch (tEnv.LLMAGENT_PROVIDER) {
       case 'gateway': return { ANTHROPIC_AUTH_TOKEN: secret }
@@ -429,8 +390,6 @@ export default {
     }
   },
 
-  // Clone a Scenario-A template into a session worker: non-secret config is carried over;
-  // secrets are not in the template (daemon strips secret_env), so each worker re-enters one.
   buildWorkerApp(templateApp, sid, owner, secret) {
     const tEnv = this.envToMap(templateApp.env)
     const workspace = tEnv.LLMAGENT_WORKSPACE_DIR || './llm-agent-workspace'
@@ -441,12 +400,8 @@ export default {
       LLMAGENT_SESSION_IDLE_MINUTES: '30',
       LLMAGENT_SESSION_MAX_HOURS: '8'
     }
-    // Carry provider config + gateway aliases so subagent/quick calls hit the same model.
     ;[...WORKER_INHERIT_ENV, ...PRESET_MANAGED_KEYS].forEach(k => { if (tEnv[k] != null) env[k] = tEnv[k] })
 
-    // The worker runs the same llm_agent runtime as its template agent — inherit the
-    // interpreter from the agent's command (`<python> -m llm_agent ...`) so a custom
-    // python (venv/newer version) carries over; bare "python3" only as the fallback.
     const baseInterpreter = (templateApp.command || '').split(' -m llm_agent')[0].trim()
     const app = {
       name,
@@ -454,9 +409,9 @@ export default {
       command: `${baseInterpreter || 'python3'} -m llm_agent --session-worker --session-id=${sid} --server=127.0.0.1:6062`,
       working_dir: templateApp.working_dir,
       enabled: true,
-      permission: 11, // owner(+admin) only
-      stdout_backup_count: 1000, // let polling catch up to recent tokens
-      behavior: { exit: 'remove' }, // worker exit -> daemon removes the App
+      permission: 11,
+      stdout_backup_count: 1000,
+      behavior: { exit: 'remove' },
       metadata: { type: AGENT_METADATA_TYPE },
       env
     }
@@ -465,7 +420,6 @@ export default {
     return { app, name, sid }
   },
 
-  // Best-effort wait until the worker runs so the first session_send doesn't race startup.
   async waitWorkerReady(name, timeoutMs = 6000) {
     const deadline = Date.now() + timeoutMs
     while (Date.now() < deadline) {
@@ -478,16 +432,14 @@ export default {
     return false
   },
 
-  // Fetch the template, clone, add_app, wait for readiness; returns the built descriptor.
   async createWorker(templateName, owner, apiKey) {
     const template = await getClient().getApp(templateName)
     const built = this.buildWorkerApp(template, this.genSessionId(), owner, apiKey)
     await getClient().registerApp(built.name, built.app)
     await this.waitWorkerReady(built.name)
-    return built // { app, name, sid }
+    return built
   },
 
-  // One stdout poll from `position`; 64 KB per read so token bursts aren't chunked thin.
   async pollOutput(worker, position) {
     const out = await getClient().getAppOutput(worker, position, 0, 65536)
     return {
@@ -497,8 +449,6 @@ export default {
     }
   },
 
-  // One interactive turn: poll get_app_output into onToken (browsers can't subscribe) while
-  // run_task drives the turn; throws on turn error. Returns { meta, position }.
   async sendInteractive(worker, sid, input, onToken, startPos = 0) {
     let pos = startPos
     let done = false
@@ -513,7 +463,6 @@ export default {
       } catch { /* transient poll error; the turn promise governs completion */ }
       await new Promise(res => setTimeout(res, 250))
     }
-    // Drain until the position stops advancing so an end-of-turn burst isn't truncated.
     try {
       for (let i = 0; i < 100; i++) {
         const r = await this.pollOutput(worker, pos)
@@ -527,7 +476,6 @@ export default {
     return { meta: (res && res.data) || {}, position: pos }
   },
 
-  // session_close makes the worker exit -> exit:remove deletes the App; never throws.
   closeWorker(worker, sid) {
     return call(worker, { action: 'session_close', session_id: sid }, 30).catch(() => {})
   }

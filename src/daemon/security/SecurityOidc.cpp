@@ -6,8 +6,6 @@
 
 void SecurityOidc::initialize()
 {
-	// Provision and validate the node-local encryption key before loading any
-	// authorization or recovering persisted applications; unsafe key material is fatal.
 	SecretProtector::instance().initialize();
 	m_authorization.init();
 	m_verifier.init();
@@ -58,8 +56,6 @@ std::shared_ptr<AuthorizationPrincipal> SecurityOidc::enrollFirstAdmin(const std
 
 std::shared_ptr<AuthorizationPrincipal> SecurityOidc::enrollFirstAdminPinned(const std::string &principalId)
 {
-	// The WebSocket upgrade already verified the Dex bearer and resolved this
-	// principal into the store, so the pinned record matches what the HTTP path re-verifies.
 	return m_authorization.enrollFirstAdmin(m_authorization.get(principalId)->asPrincipal());
 }
 

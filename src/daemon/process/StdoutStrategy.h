@@ -1,4 +1,3 @@
-// src/daemon/process/StdoutStrategy.h
 #pragma once
 
 #include <cstddef>

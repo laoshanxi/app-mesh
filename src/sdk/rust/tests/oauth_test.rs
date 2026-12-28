@@ -1,7 +1,3 @@
-//! Optional live coverage for the standards-based Dex provider.
-//!
-//! These tests are skipped unless DEX_ISSUER and DEX_ACCESS_URL are set. They never
-//! send refresh tokens to App Mesh.
 
 use appmesh::{DevicePoll, OAuthClient, OAuthConfig};
 
@@ -31,8 +27,6 @@ async fn live_device_flow_authorization_pending() {
     ));
 }
 
-// Plain-HTTP issuers stay fail-closed unless the caller opts in; the opt-in is
-// the supported route for cluster issuers on a protected network.
 #[tokio::test]
 async fn plain_http_issuer_requires_opt_in() {
     const UNROUTABLE_HTTP_ISSUER: &str = "http://issuer.invalid:6065/auth";

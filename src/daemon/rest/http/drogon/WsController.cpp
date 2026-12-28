@@ -1,4 +1,3 @@
-// src/daemon/rest/http/drogon/WsController.cpp
 #include "WsController.h"
 
 #include <string>
@@ -43,14 +42,12 @@ namespace dgn
 	void WsAuthFilter::doFilter(const drogon::HttpRequestPtr &req, drogon::FilterCallback &&fcb,
 								drogon::FilterChainCallback &&fccb)
 	{
-		// Reject an upgrade whose offered sub-protocols are all unsupported.
 		const auto &offered = req->getHeader(web::http::header_names::sec_websocket_protocol);
 		if (!offered.empty() && negotiateWsSubprotocol(offered).empty())
 		{
 			auto resp = drogon::HttpResponse::newHttpResponse();
 			resp->setStatusCode(drogon::k400BadRequest);
 			resp->setBody("Unsupported sub-protocol");
-			// The abandoned upgrade socket carries a WS close frame; do not reuse it.
 			resp->setCloseConnection(true);
 			fcb(resp);
 			return;
@@ -59,7 +56,6 @@ namespace dgn
 		const auto &authorization = req->getHeader(web::http::header_names::authorization);
 		if (authorization.empty())
 		{
-			// No bearer: no pinned principal; protected routes answer 401.
 			req->attributes()->insert("principalId", std::string());
 			fccb();
 			return;

@@ -1,6 +1,3 @@
-// test/rest/config_handler.cpp
-// ConfigHandler startup-only TLS validation: a PUT /appmesh/config that
-// changes listener TLS settings is rejected before the hot update runs.
 #include "../../src/daemon/Configuration.h"
 #include "../../src/daemon/DaemonContext.h"
 #include "../../src/daemon/rest/RestRouter.h"
@@ -42,7 +39,7 @@ namespace
 		req.body.assign(text.begin(), text.end());
 		return std::make_shared<CapturingRequest>(std::move(req));
 	}
-} // namespace
+}
 
 TEST_CASE("ConfigHandler rejects startup-only REST.SSL changes", "[rest][config]")
 {

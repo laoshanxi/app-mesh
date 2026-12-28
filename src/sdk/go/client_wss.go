@@ -29,7 +29,6 @@ func NewWSSClient(options Option) (*AppMeshClientWSS, error) {
 		return nil, fmt.Errorf("invalid URL: %w", err)
 	}
 
-	// ensure scheme is wss/ws
 	ensureWScheme(parsed)
 
 	// A forwarded SSE side channel dials the agent REST listener on the same host
@@ -116,7 +115,6 @@ func (c *AppMeshClientWSS) DownloadFileContext(ctx context.Context, remoteFile, 
 	if remoteFile == "" {
 		return fmt.Errorf("remote file path cannot be empty")
 	}
-	// Default the local filename to the remote file's base name when omitted.
 	if localFile == "" {
 		localFile = filepath.Base(remoteFile)
 	}
@@ -129,7 +127,6 @@ func (c *AppMeshClientWSS) DownloadFileContext(ctx context.Context, remoteFile, 
 	}
 	auth := headerBearerSpace + accessToken
 
-	// Prepare HTTP URL for streaming endpoint
 	base := c.wssReq.baseURL
 	scheme := "https"
 	if base.Scheme == "ws" {
@@ -205,7 +202,6 @@ func (c *AppMeshClientWSS) UploadFileContext(ctx context.Context, localFile, rem
 	if localFile == "" {
 		return fmt.Errorf("local file path cannot be empty")
 	}
-	// Default the remote filename to the local file's base name when omitted.
 	if remoteFile == "" {
 		remoteFile = filepath.Base(localFile)
 	}

@@ -17,9 +17,6 @@ import (
 	appmesh "github.com/laoshanxi/app-mesh/src/sdk/go"
 )
 
-// The engine used to wait for three consecutive scan failures before refreshing, so an
-// expired token cost up to three scan intervals of failed scans — and three ERROR lines —
-// before recovery was even attempted. A 401 must now trigger it immediately.
 func TestIsAuthError(t *testing.T) {
 	cases := []struct {
 		name string
@@ -28,8 +25,6 @@ func TestIsAuthError(t *testing.T) {
 	}{
 		{"401 from the daemon", &appmesh.APIError{StatusCode: http.StatusUnauthorized}, true},
 		{"wrapped 401", fmt.Errorf("scan: %w", &appmesh.APIError{StatusCode: http.StatusUnauthorized}), true},
-		// 403 means the capability is valid but the owner lacks the permission. Refreshing
-		// would replay the same denial every scan, so it must not count as an auth error.
 		{"403 permission denied", &appmesh.APIError{StatusCode: http.StatusForbidden}, false},
 		{"500 daemon error", &appmesh.APIError{StatusCode: http.StatusInternalServerError}, false},
 		{"connection error", errors.New("dial tcp: connection refused"), false},
@@ -44,8 +39,6 @@ func TestIsAuthError(t *testing.T) {
 	}
 }
 
-// A failed refresh must still reset the counter, otherwise every subsequent scan would
-// immediately retry and turn an unavailable Engine into a request storm.
 func TestControlRefreshResetsCounterOnFailure(t *testing.T) {
 	calls := 0
 	s := &Service{
@@ -74,8 +67,6 @@ func TestControlRefreshResetsCounterOnSuccess(t *testing.T) {
 	}
 }
 
-// Refreshing on the first 401 makes recovery fast, but a persistently unavailable
-// issuer must not turn every scan into another request.
 func TestControlRefreshBacksOffAfterRepeatedFailures(t *testing.T) {
 	calls := 0
 	s := &Service{refreshControl: func(context.Context) error { calls++; return errors.New("Engine unavailable") }}
@@ -88,7 +79,6 @@ func TestControlRefreshBacksOffAfterRepeatedFailures(t *testing.T) {
 		t.Fatal("expected a cooldown to be armed after a failed re-auth")
 	}
 
-	// Subsequent scans during the cooldown must not attempt another login.
 	for i := 0; i < 5; i++ {
 		s.refreshControlCapability("during cooldown")
 	}
@@ -96,7 +86,6 @@ func TestControlRefreshBacksOffAfterRepeatedFailures(t *testing.T) {
 		t.Fatalf("expected the cooldown to suppress retries, got %d calls", calls)
 	}
 
-	// Once it lapses, one more attempt is allowed and the backoff grows.
 	s.controlRefreshCooldown = time.Now().Add(-time.Second)
 	s.refreshControlCapability("after cooldown")
 	if calls != 2 {
@@ -107,7 +96,6 @@ func TestControlRefreshBacksOffAfterRepeatedFailures(t *testing.T) {
 	}
 }
 
-// The backoff must be bounded, or a long outage would push the next retry hours out.
 func TestControlRefreshBackoffIsCapped(t *testing.T) {
 	s := &Service{refreshControl: func(context.Context) error { return errors.New("still down") }}
 	for i := 0; i < 20; i++ {
@@ -119,11 +107,9 @@ func TestControlRefreshBackoffIsCapped(t *testing.T) {
 	}
 }
 
-// A cooldown must not restart the three-strike count for non-auth failures: resetting
-// scanFails on a suppressed attempt would starve that path entirely.
 func TestCooldownDoesNotResetScanFailCounter(t *testing.T) {
 	s := &Service{refreshControl: func(context.Context) error { return errors.New("down") }}
-	s.refreshControlCapability("first") // arms the cooldown
+	s.refreshControlCapability("first")
 
 	s.scanFails = 2
 	s.refreshControlCapability("suppressed by cooldown")
@@ -132,9 +118,6 @@ func TestCooldownDoesNotResetScanFailCounter(t *testing.T) {
 	}
 }
 
-// The scan goroutine and task-RPC handlers can observe 401s at the same time.
-// The shared bookkeeping must be race-free and the capability refresh
-// single-flight, so concurrent rejections do not each hit the Engine.
 func TestScanAndControlCapabilityRejectedConcurrent(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusUnauthorized)
@@ -181,7 +164,6 @@ func TestScanAndControlCapabilityRejectedConcurrent(t *testing.T) {
 	}
 }
 
-// --- Run credential resolution ---
 
 func renewalService(t *testing.T, owner string, issuer CapabilityIssuer) *Service {
 	t.Helper()
@@ -191,10 +173,6 @@ func renewalService(t *testing.T, owner string, issuer CapabilityIssuer) *Servic
 	return s
 }
 
-// A manual run must not execute on the caller's Dex bearer: that bearer dies with the
-// access-token TTL and, by ADR 0006/0009, can never be renewed without persisting user
-// credentials. Every run — manual included — has to obtain the Engine-issued,
-// run-scoped capability instead.
 func TestResolveExecCredentialAlwaysUsesCapability(t *testing.T) {
 	var gotOperations []string
 	s := renewalService(t, "owner-1", func(_ context.Context, workflowID, runID string,
@@ -216,14 +194,11 @@ func TestResolveExecCredentialAlwaysUsesCapability(t *testing.T) {
 	if token != "cap-1" || capability.Capability != "cap-1" {
 		t.Fatalf("execution token must be the run capability, got %q", token)
 	}
-	// Least privilege: the capability may carry only the run-scoped operations.
 	if !slices.Equal(gotOperations, runCapabilityOperations) {
 		t.Fatalf("issuer operations = %v, want %v", gotOperations, runCapabilityOperations)
 	}
 }
 
-// A capability minted for another Principal would silently run steps under foreign
-// authority; the run must refuse to start instead.
 func TestResolveExecCredentialRejectsOwnerMismatch(t *testing.T) {
 	s := renewalService(t, "owner-1", func(context.Context, string, string, []string) (appmesh.WorkflowCapability, error) {
 		return appmesh.WorkflowCapability{
@@ -237,8 +212,6 @@ func TestResolveExecCredentialRejectsOwnerMismatch(t *testing.T) {
 	}
 }
 
-// A capability from a different Workflow process instance may belong to a superseded
-// engine; accepting it would let two engines drive one run.
 func TestResolveExecCredentialRejectsProcessMismatch(t *testing.T) {
 	s := renewalService(t, "owner-1", func(context.Context, string, string, []string) (appmesh.WorkflowCapability, error) {
 		return appmesh.WorkflowCapability{
@@ -252,7 +225,6 @@ func TestResolveExecCredentialRejectsProcessMismatch(t *testing.T) {
 	}
 }
 
-// Without the local Engine capability channel no run — manual included — may start.
 func TestResolveExecCredentialFailsWithoutIssuer(t *testing.T) {
 	s := renewalService(t, "owner-1", nil)
 	if _, _, err := s.resolveExecCredential(context.Background(), "wf", "run-1"); err == nil {
@@ -260,11 +232,9 @@ func TestResolveExecCredentialFailsWithoutIssuer(t *testing.T) {
 	}
 }
 
-// --- Run capability renewal ---
 
 func newRenewalClient(t *testing.T) *appmesh.AppMeshClient {
 	t.Helper()
-	// Never connects: renewal only swaps the in-memory token.
 	c, err := appmesh.NewHTTPClient(appmesh.Option{AppMeshURI: "https://127.0.0.1:1", JWTToken: "initial"})
 	if err != nil {
 		t.Fatal(err)
@@ -291,8 +261,6 @@ func renewedCapability(token string) appmesh.WorkflowCapability {
 	}
 }
 
-// Long runs survive past CapabilityLifetime only because renewal swaps the token before
-// expiry — the exact property whose absence killed manual runs at the Dex TTL.
 func TestCapabilityRenewalReplacesTokenBeforeExpiry(t *testing.T) {
 	client := newRenewalClient(t)
 	s := renewalService(t, "owner-1", func(context.Context, string, string, []string) (appmesh.WorkflowCapability, error) {
@@ -300,7 +268,7 @@ func TestCapabilityRenewalReplacesTokenBeforeExpiry(t *testing.T) {
 	})
 	expired := make(chan error, 1)
 	stop := s.startCapabilityRenewal(context.Background(), client, "wf", "run-1", "owner-1",
-		time.Now().Add(CapabilityRefreshMargin+time.Second).Unix(), // renewal due in ~1s
+		time.Now().Add(CapabilityRefreshMargin+time.Second).Unix(),
 		func(err error) { expired <- err })
 	defer stop()
 
@@ -313,8 +281,6 @@ func TestCapabilityRenewalReplacesTokenBeforeExpiry(t *testing.T) {
 	}
 }
 
-// A transient issuance failure (daemon restart) must retry and recover while the
-// current capability is still usable, not abort a healthy run.
 func TestCapabilityRenewalRetriesTransientFailure(t *testing.T) {
 	client := newRenewalClient(t)
 	calls := 0
@@ -327,7 +293,7 @@ func TestCapabilityRenewalRetriesTransientFailure(t *testing.T) {
 	})
 	expired := make(chan error, 1)
 	stop := s.startCapabilityRenewal(context.Background(), client, "wf", "run-1", "owner-1",
-		time.Now().Add(CapabilityRefreshMargin+3*time.Second).Unix(), // slack for one failed attempt
+		time.Now().Add(CapabilityRefreshMargin+3*time.Second).Unix(),
 		func(err error) { expired <- err })
 	defer stop()
 
@@ -340,9 +306,6 @@ func TestCapabilityRenewalRetriesTransientFailure(t *testing.T) {
 	}
 }
 
-// Once the last good capability has expired and renewal still fails, the run must be
-// failed explicitly (onExpired, exactly once) instead of retrying forever while every
-// step dies with unrelated 401s.
 func TestCapabilityRenewalFailsRunWhenExpired(t *testing.T) {
 	client := newRenewalClient(t)
 	s := renewalService(t, "owner-1", func(context.Context, string, string, []string) (appmesh.WorkflowCapability, error) {
@@ -350,7 +313,7 @@ func TestCapabilityRenewalFailsRunWhenExpired(t *testing.T) {
 	})
 	expired := make(chan error, 1)
 	stop := s.startCapabilityRenewal(context.Background(), client, "wf", "run-1", "owner-1",
-		time.Now().Add(-time.Second).Unix(), // credential already dead
+		time.Now().Add(-time.Second).Unix(),
 		func(err error) { expired <- err })
 	defer stop()
 
@@ -369,8 +332,6 @@ func TestCapabilityRenewalFailsRunWhenExpired(t *testing.T) {
 	}
 }
 
-// A renewal minted for a different owner (workflow re-registered underneath the run)
-// must be refused, and once the old capability also expires the run fails explicitly.
 func TestCapabilityRenewalRefusesOwnerChange(t *testing.T) {
 	client := newRenewalClient(t)
 	s := renewalService(t, "owner-1", func(context.Context, string, string, []string) (appmesh.WorkflowCapability, error) {
@@ -397,8 +358,6 @@ func TestCapabilityRenewalRefusesOwnerChange(t *testing.T) {
 	}
 }
 
-// stop() must synchronously end the loop before the execution client is closed, so a
-// late renewal can never write a token into a dead connection.
 func TestCapabilityRenewalStopIsSynchronous(t *testing.T) {
 	client := newRenewalClient(t)
 	s := renewalService(t, "owner-1", func(context.Context, string, string, []string) (appmesh.WorkflowCapability, error) {

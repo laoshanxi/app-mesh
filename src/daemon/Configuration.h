@@ -1,4 +1,3 @@
-// src/daemon/Configuration.h
 #pragma once
 
 #include <atomic>
@@ -259,15 +258,13 @@ private:
 	// replacement across parse, metric transfer and map mutation.
 	mutable boost::concurrent_flat_map<std::string, std::shared_ptr<Application>> m_apps;
 	mutable boost::concurrent_flat_map<std::string, int> m_appNameIndexMap;
-	// Serializes the multi-step run-name generation (read index, probe, write).
 	mutable std::mutex m_appIndexGenMutex;
 	mutable std::recursive_mutex m_appMutationMutex;
 	std::shared_ptr<BaseConfig> m_baseConfig;
 	std::shared_ptr<JsonRest> m_rest;
 	std::shared_ptr<JsonDocker> m_docker;
 	std::shared_ptr<JsonSandbox> m_sandbox;
-	// Runtime exporter state is fixed at startup.
-	std::atomic<bool> m_runtimePrometheusEnabled = false; // read without m_hotupdateMutex
+	std::atomic<bool> m_runtimePrometheusEnabled = false;
 
 	mutable std::recursive_mutex m_hotupdateMutex;
 

@@ -1,4 +1,3 @@
-// src/daemon/application/AppUtils.cpp
 #include "AppUtils.h"
 
 #include <algorithm>

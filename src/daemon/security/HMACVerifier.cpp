@@ -1,4 +1,3 @@
-// src/daemon/security/HMACVerifier.cpp
 #include "HMACVerifier.h"
 
 #include <chrono>
@@ -57,8 +56,8 @@ bool HMACVerifier::waitPSKRead()
 		return false;
 	}
 
-	bool result = m_shmPtr->waitForFlag(10); // Wait for the flag to be set by the child process
-	m_shmPtr->cleanup();                     // Clear the shared memory pointer after reading
+	bool result = m_shmPtr->waitForFlag(10);
+	m_shmPtr->cleanup();
 	return result;
 }
 
@@ -66,8 +65,6 @@ void HMACVerifier::waitPSKReadAsync()
 {
 	const static char fname[] = "HMACVerifier::waitPSKReadAsync() ";
 
-	// Snapshot and release the SHM so a later writePSKToSHM never races this round's
-	// wait/cleanup; the wait runs on the timer thread to keep the caller's thread free.
 	auto shm = m_shmPtr;
 	m_shmPtr.reset();
 	if (!shm)
@@ -76,10 +73,6 @@ void HMACVerifier::waitPSKReadAsync()
 		return;
 	}
 
-	// A recurring timer polls the flag with a non-blocking check, so the
-	// timer-dispatch thread is never stalled; the promise carries the outcome to
-	// a later waitPSKRead() call. The timer event holds this object alive until
-	// the wait completes or times out.
 	auto readResult = std::make_shared<std::promise<bool>>();
 	m_readResult = readResult->get_future().share();
 	const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);

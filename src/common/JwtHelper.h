@@ -14,4 +14,4 @@ namespace JwtHelper
 	std::string buildBearerAuthorization(const std::string &token);
 	DecodedJwt decode(const std::string &token);
 	std::optional<std::string> tryGetSubject(const std::string &token);
-} // namespace JwtHelper
+}

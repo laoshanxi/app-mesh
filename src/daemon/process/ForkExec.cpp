@@ -1,4 +1,3 @@
-// src/daemon/process/ForkExec.cpp
 //
 // The daemon's only process-launch primitive. fork() runs daemon code in the
 // child, so the child side here is exclusively raw system calls — no library
@@ -34,7 +33,6 @@
 
 namespace
 {
-	// Report codes sent over the pipe; the parent maps them to stage names.
 	constexpr int32_t STAGE_CHDIR = 1;
 	constexpr int32_t STAGE_DUP2 = 2;
 	constexpr int32_t STAGE_SETPGID = 3;
@@ -78,7 +76,6 @@ namespace
 		int32_t error;
 	};
 
-	// The child reports one stage and exits; the write is pipe-atomic.
 	[[noreturn]] void failInChild(int32_t stage, int reportFd)
 	{
 		const int savedErrno = errno;
@@ -91,16 +88,13 @@ namespace
 		::_exit(127);
 	}
 
-	// Descriptors opened by other threads after the parent's scan still take
-	// the lowest free slot, so the scanned highest value plus this margin
-	// bounds the table the child has to sweep on systems without close_range.
 	constexpr int FD_SCAN_MARGIN = 128;
 
 	int closeSweepLimit()
 	{
 		DIR *dir = ::opendir("/dev/fd");
 		if (!dir)
-			return getdtablesize() - 1; // unreadable table: sweep all of it
+			return getdtablesize() - 1;
 		int highest = STDERR_FILENO;
 		while (const dirent *entry = ::readdir(dir))
 		{
@@ -113,9 +107,6 @@ namespace
 		return highest + FD_SCAN_MARGIN;
 	}
 
-	// Close everything above stderr except the report pipe. Linux closes the
-	// whole range with one syscall (kernel 5.9+); other systems, or ENOSYS,
-	// sweep up to the parent-computed bound.
 	void closeInheritedDescriptors(int keepFd, int closeLimit)
 	{
 #if defined(__linux__) && defined(SYS_close_range)
@@ -132,14 +123,12 @@ namespace
 			if (fd != keepFd)
 				::close(fd);
 	}
-} // namespace
+}
 
 ForkExecResult forkExec(const ForkExecRequest &request)
 {
 	ForkExecResult result;
 
-	// Everything the child touches is prepared parent-side: only the prepared
-	// pointers are used between fork and execve.
 	std::vector<const char *> argv;
 	argv.reserve(request.argv.size() + 1);
 	for (const auto &arg : request.argv)
@@ -164,8 +153,6 @@ ForkExecResult forkExec(const ForkExecRequest &request)
 		result.stage = "pipe";
 		return result;
 	}
-	// The child's dup2 onto 0-2 must not clobber the report pipe (a daemon
-	// started with closed stdio would hand out those numbers).
 	if (reportPipe[1] <= STDERR_FILENO)
 	{
 		const int moved = ::fcntl(reportPipe[1], F_DUPFD, STDERR_FILENO + 1);
@@ -175,7 +162,6 @@ ForkExecResult forkExec(const ForkExecRequest &request)
 			reportPipe[1] = moved;
 		}
 	}
-	// Close-on-exec on the child's write end turns a successful execve into EOF.
 	if (::fcntl(reportPipe[0], F_SETFD, FD_CLOEXEC) != 0 || ::fcntl(reportPipe[1], F_SETFD, FD_CLOEXEC) != 0)
 	{
 		result.error = errno;
@@ -197,7 +183,6 @@ ForkExecResult forkExec(const ForkExecRequest &request)
 	}
 	if (pid == 0)
 	{
-		// Child: raw system calls only until execve.
 		const int reportFd = reportPipe[1];
 		if (!request.workingDirectory.empty() && ::chdir(workDir) != 0)
 			failInChild(STAGE_CHDIR, reportFd);
@@ -209,8 +194,6 @@ ForkExecResult forkExec(const ForkExecRequest &request)
 			failInChild(STAGE_DUP2, reportFd);
 		if (::setpgid(0, 0) != 0)
 			failInChild(STAGE_SETPGID, reportFd);
-		// Join the leaves while still root: writing "0" moves the writer itself,
-		// so the limits apply from the program's first instruction.
 		static const char selfPid[] = "0\n";
 		for (std::size_t i = 0; i < cgroups.size(); ++i)
 		{
@@ -229,7 +212,6 @@ ForkExecResult forkExec(const ForkExecRequest &request)
 		if (request.landlockRulesetFd >= 0)
 		{
 #if defined(__linux__)
-			// Enter the sandbox while still privileged, before the identity drop.
 			if (::prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0)
 				failInChild(STAGE_LANDLOCK, reportFd);
 			if (::syscall(SYS_landlock_restrict_self, request.landlockRulesetFd, 0) != 0)
@@ -254,14 +236,10 @@ ForkExecResult forkExec(const ForkExecRequest &request)
 		failInChild(STAGE_EXECVE, reportFd);
 	}
 
-	// Parent: EOF reports a successful exec, bytes report a failed step.
 	::close(reportPipe[1]);
 	const auto deadline = std::chrono::steady_clock::now() + request.execTimeout;
 	for (;;)
 	{
-		// Always look at the pipe before judging the deadline: a child that
-		// exec'd while this thread was starved has its EOF waiting and must not
-		// be killed as stuck.
 		auto remaining =
 			std::chrono::duration_cast<std::chrono::milliseconds>(deadline - std::chrono::steady_clock::now()).count();
 		if (remaining < 0)
@@ -279,10 +257,8 @@ ForkExecResult forkExec(const ForkExecRequest &request)
 		if (ready == 0)
 		{
 			if (remaining > 0)
-				continue; // the wait ran out; the next pass makes one last zero-wait check
+				continue;
 			::kill(pid, SIGKILL);
-			// A SIGKILLed child is reaped opportunistically; a kernel-stuck one
-			// may outlive this loop and stay a zombie until the daemon exits.
 			for (int i = 0; i < 20 && ::waitpid(pid, nullptr, WNOHANG) == 0; ++i)
 				::usleep(5000);
 			result.error = ETIMEDOUT;
@@ -307,7 +283,6 @@ ForkExecResult forkExec(const ForkExecRequest &request)
 			result.stage = stageName(report.stage);
 			break;
 		}
-		// Partial read: impossible for an atomic 8-byte write; treat as a failure.
 		result.error = EIO;
 		result.stage = "pipe";
 		break;
@@ -316,4 +291,4 @@ ForkExecResult forkExec(const ForkExecRequest &request)
 	return result;
 }
 
-#endif // !_WIN32
+#endif

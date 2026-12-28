@@ -373,7 +373,6 @@ export default {
   max-width: none !important;
 }
 
-/* Flex-fill: page fills app-main; the table row fills the rest. */
 .app-container {
   display: flex;
   flex-direction: column;

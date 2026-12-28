@@ -29,14 +29,12 @@ fn flag_or_env(flag: &Option<String>, env: &str) -> Option<String> {
 /// one line from stdin so the value never crosses argv.
 fn apply_request_signer(client: &Arc<AppMeshClientWSS>, cli: &Cli) {
     let secret = match flag_or_env(&cli.api_secret, ENV_API_SECRET) {
-        // argv is visible to every process through `ps`; `-` keeps the secret out of it.
         Some(secret) if secret == "-" => read_secret_from_stdin(),
         secret => secret,
     };
     match (flag_or_env(&cli.api_key, ENV_API_KEY), secret) {
         (Some(key_id), Some(secret)) => match RequestSigner::new(key_id, secret) {
             Ok(signer) => client.set_request_signer(Some(signer)),
-            // Unreachable in practice: the values above are non-empty; stay loud anyway.
             Err(err) => eprintln!("Warning: request signing is unavailable ({err}); requests are sent unsigned."),
         },
         (None, None) => {}
@@ -68,7 +66,6 @@ pub async fn build_client(cli: &Cli) -> Result<Arc<AppMeshClientWSS>> {
     let (host, wss_port, tls) = resolve_address_and_tls(cli)?;
     let client = build_wss(host.clone(), wss_port, &tls)?;
 
-    // Set forward-to if specified
     if let Some(ref fwd) = cli.forward_to {
         client.client().set_forward_to(Some(fwd.clone()));
     }
@@ -81,7 +78,6 @@ pub async fn build_client(cli: &Cli) -> Result<Arc<AppMeshClientWSS>> {
 
     apply_request_signer(&client, cli);
 
-    // Explicit -H or --home is remembered only at logon, so one-off flags never hijack the default.
     if cli.host_url.is_none() && cli.home.is_none() {
         remember_resolved(cli, &host, wss_port, &tls);
     }
@@ -91,21 +87,14 @@ pub async fn build_client(cli: &Cli) -> Result<Arc<AppMeshClientWSS>> {
 /// Persist the resolved endpoint and its transport settings. The local Engine
 /// re-reads its own CA, so only a named CA or one resolved through `--home` is kept.
 fn remember_resolved(cli: &Cli, host: &str, port: u16, tls: &config::DaemonTlsConfig) {
-    // A verification downgrade inferred from the local daemon config is never
-    // persisted: only an explicit --no-verify may record verify=false, so a bare
-    // command cannot overwrite the sign-in's remembered verification and CA.
     if !tls.verify_server && !cli.no_verify {
         return;
     }
-    // A CA has no effect without verification or on a plaintext endpoint.
     let ca_cert = if !tls.verify_server || tls.plain {
         None
     } else {
         match cli.ca_cert {
             Some(ref ca) => Some(ca.clone()),
-            // A --home target re-reads its config on every command, but the
-            // remembered endpoint must carry this home's CA: the next command
-            // without --home resolves a different install tree.
             None if cli.home.is_some() => tls.ca_cert.clone(),
             None => config::load_last_endpoint()
                 .filter(|endpoint| endpoint.host == host && endpoint.port == port && endpoint.plain == tls.plain)
@@ -131,11 +120,6 @@ pub fn remember_engine_endpoint(cli: &Cli) -> Result<()> {
 pub async fn build_client_with_auth(cli: &Cli) -> Result<Arc<AppMeshClientWSS>> {
     let client = build_client(cli).await?;
 
-    // Unattended automation (CI, containers) supplies an already-acquired
-    // access token through the same APPMESH_BEARER_TOKEN convention used by the
-    // packaged Python tools. The token is used as-is until it expires: there is
-    // no refresh token and no local sign-in session, so `appm logon` remains the
-    // path for interactive use.
     if let Ok(token) = std::env::var(ENV_BEARER_TOKEN) {
         if !token.trim().is_empty() {
             client.client().set_token(token.trim());
@@ -148,16 +132,11 @@ pub async fn build_client_with_auth(cli: &Cli) -> Result<Arc<AppMeshClientWSS>> 
         None => {
             let mut message = format!("No sign-in session is configured for {}. Run 'appm logon'.", endpoint);
             if api_key_configured(cli) {
-                // A request signer is an integrity layer on top of bearer authentication,
-                // not a credential: it cannot sign in on its own.
                 message.push_str(" (--api-key signs requests but does not replace sign-in)");
             }
             anyhow::bail!(message);
         }
     };
-    // Forwarded requests require a bearer token on every route, so the anonymous
-    // discovery GET below would always answer 401 — noise on every -F invocation.
-    // Skip it: use the stored token as-is, exactly what the degraded fallback did.
     if cli.forward_to.is_some() {
         if !stored_token_usable(&session) {
             anyhow::bail!(
@@ -169,16 +148,9 @@ pub async fn build_client_with_auth(cli: &Cli) -> Result<Arc<AppMeshClientWSS>> 
         client.client().set_token(&session.tokens.access_token);
         return Ok(client);
     }
-    // Discovery must use the HTTPS side channel, never the WSS transport: the
-    // daemon authenticates the WebSocket only at upgrade time, and a transport
-    // connected here without a token would stay anonymous for every later call.
     let advertised = match client.get_auth_config_https(cli.forward_to.as_deref()).await {
         Ok(advertised) => advertised,
         Err(error) => {
-            // A brief authentication-service outage must not take the CLI down
-            // while the stored access token is still valid. Degraded mode uses
-            // the token as-is: the issuer check and token refresh need the
-            // discovery document, so both wait until discovery recovers.
             if !stored_token_usable(&session) {
                 return Err(error).context("Engine OAuth discovery failed");
             }
@@ -194,8 +166,6 @@ pub async fn build_client_with_auth(cli: &Cli) -> Result<Arc<AppMeshClientWSS>> 
         || advertised_client != Some(session.oauth.client_id.as_str())
         || advertised_audience != session.oauth.audience.as_deref()
     {
-        // Hold the lock so a parallel refresh cannot re-write the file between
-        // this mismatch verdict and the removal.
         config::with_session_lock(&session, |_| config::delete_session(&session))?;
         anyhow::bail!(
             "The stored sign-in session does not match the authentication configuration for {}. The incompatible \
@@ -204,9 +174,6 @@ pub async fn build_client_with_auth(cli: &Cli) -> Result<Arc<AppMeshClientWSS>> 
         );
     }
 
-    // A session without a usable refresh grant (the Engine disabled refresh
-    // tokens at logon, or now advertises refresh_token=false) cannot renew: a
-    // still-valid access token is used as-is, an expired one ends the session.
     if !refresh_grant_usable(&advertised, &session) {
         if session.tokens.is_expired() {
             anyhow::bail!("The sign-in session for {} expired and cannot be renewed. Run 'appm logon' again.", endpoint);
@@ -215,22 +182,12 @@ pub async fn build_client_with_auth(cli: &Cli) -> Result<Arc<AppMeshClientWSS>> 
         return Ok(client);
     }
 
-    // The OAuth client owns expiry/401 refresh for the full client lifetime. The CLI
-    // owns persistence and durably records every rotated token set. Refresh tokens
-    // remain inside this OAuth/session callback and are never sent to the Engine.
     let oauth =
         Arc::new(OAuthClient::discover(session.oauth.clone()).await.context("Authentication service discovery failed")?);
-    // Serialize the initial token preparation across processes and adopt whatever
-    // a parallel CLI already rotated into the session file. The guard covers only
-    // the read: `install_on` below may refresh, and that refresh's persistence
-    // callback re-acquires the same lock.
     let latest_tokens = config::with_session_lock(&session, |latest| {
         Ok(latest.map(|latest| latest.tokens).unwrap_or_else(|| session.tokens.clone()))
     })?;
     oauth.restore(latest_tokens.clone())?;
-    // Mirror of the token set the SDK holds, advanced by every persisted or
-    // adopted update below; its refresh token is the grant the next refresh
-    // consumes and the yardstick for every lock+recheck decision.
     let known_tokens = Arc::new(Mutex::new(latest_tokens));
     let binding = session.clone();
     let oauth_weak = Arc::downgrade(&oauth);
@@ -249,11 +206,6 @@ pub async fn build_client_with_auth(cli: &Cli) -> Result<Arc<AppMeshClientWSS>> 
                     *lock_known(&known) = new_tokens.clone();
                 }
                 config::SessionUpdate::Adopt(tokens) => {
-                    // A parallel CLI won the rotation; `restore()` swaps the SDK's
-                    // in-memory set for the on-disk one. It touches only the SDK's
-                    // short-lived token mutex, never the refresh mutex this
-                    // callback already runs under, so it cannot deadlock or
-                    // re-enter the refresh in progress.
                     if let Some(oauth) = oauth_weak.upgrade() {
                         oauth.restore(tokens.clone())?;
                     }
@@ -266,13 +218,8 @@ pub async fn build_client_with_auth(cli: &Cli) -> Result<Arc<AppMeshClientWSS>> 
         .map_err(|error| appmesh::AppMeshError::IoError(error.to_string()))
     });
     if let Err(error) = oauth.install_on(client.client()).await {
-        // The provider drops its grant on invalid_grant — the refresh token was
-        // revoked, expired, or claimed by another login with the same account (for
-        // example the web UI). That session can never renew: remove it and say so.
         if !oauth.can_refresh() {
             let used_refresh = lock_known(&known_tokens).refresh_token.clone();
-            // Decide against the latest on-disk session under the lock: only a
-            // file that still holds the grant that just died is ours to remove.
             enum ColdStart {
                 Removed,
                 Adopted(appmesh::TokenSet),
@@ -284,8 +231,6 @@ pub async fn build_client_with_auth(cli: &Cli) -> Result<Arc<AppMeshClientWSS>> 
                         config::delete_session(&session)?;
                         ColdStart::Removed
                     }
-                    // A parallel CLI won the rotation: its on-disk set is live, so
-                    // adopt it instead of reporting a dead session.
                     config::SessionUpdate::Adopt(tokens) => ColdStart::Adopted(tokens),
                     config::SessionUpdate::Skip => ColdStart::Foreign,
                 })
@@ -302,7 +247,6 @@ pub async fn build_client_with_auth(cli: &Cli) -> Result<Arc<AppMeshClientWSS>> 
                 ColdStart::Adopted(tokens) => {
                     oauth.restore(tokens.clone())?;
                     *lock_known(&known_tokens) = tokens;
-                    // One retry with the adopted grant; a further failure is real.
                     oauth.install_on(client.client()).await.context("Access token preparation failed")?;
                 }
             }
@@ -329,8 +273,6 @@ fn lock_known(known: &Mutex<TokenSet>) -> MutexGuard<'_, TokenSet> {
 /// actionable error instead. `Ok(false)` keeps the reported error untouched —
 /// nothing to renew, or the refresh failed transiently and the session stays.
 pub async fn recover_session_after_unauthorized(cli: &Cli) -> Result<bool> {
-    // A bearer-token import owns the credential for this invocation; there is
-    // no refresh grant and no session of ours to renew.
     if std::env::var(ENV_BEARER_TOKEN).is_ok_and(|value| !value.trim().is_empty()) {
         return Ok(false);
     }
@@ -341,16 +283,12 @@ pub async fn recover_session_after_unauthorized(cli: &Cli) -> Result<bool> {
     let Some(used_refresh) = session.tokens.refresh_token.clone() else {
         return Ok(false);
     };
-    // The authentication service being unreachable means no refresh can be
-    // attempted; the original 401 already describes the outage well enough.
     let Ok(oauth) = OAuthClient::discover(session.oauth.clone()).await else {
         return Ok(false);
     };
     oauth.restore(session.tokens.clone())?;
     match oauth.refresh().await {
         Ok(tokens) => {
-            // Persist the rotated grant only while the disk still holds the one
-            // this refresh consumed; a parallel CLI's newer set wins.
             config::with_session_lock(&session, |latest| {
                 if matches!(
                     config::decide_session_update(Some(used_refresh.as_str()), latest.as_ref(), &session),
@@ -368,9 +306,6 @@ pub async fn recover_session_after_unauthorized(cli: &Cli) -> Result<bool> {
             Ok(true)
         }
         Err(error) if !oauth.can_refresh() => {
-            // Only a file that still holds the grant that just died is ours to
-            // remove; delete it under the lock so a parallel refresh cannot
-            // slip a verdict between this check and the removal.
             let removed = config::with_session_lock(&session, |latest| {
                 if matches!(
                     config::decide_session_update(Some(used_refresh.as_str()), latest.as_ref(), &session),
@@ -390,20 +325,15 @@ pub async fn recover_session_after_unauthorized(cli: &Cli) -> Result<bool> {
                     error
                 );
             }
-            // A parallel CLI holds a newer grant on disk; the retry reloads it.
             Ok(true)
         }
-        // Transient refresh failure (authentication-service outage, network):
-        // keep the session and the original error.
         Err(_) => Ok(false),
     }
 }
 
 fn build_wss(host: String, port: u16, tls: &config::DaemonTlsConfig) -> Result<Arc<AppMeshClientWSS>> {
-    // Plain endpoint: no CA or client certificate applies.
     if tls.plain {
         let transport_host = if host.contains(':') && !host.starts_with('[') { format!("[{}]", host) } else { host };
-        // The REST/SSE side channel shares the daemon's WSS listener port.
         return ClientBuilderWSS::new()
             .address(&transport_host, port)
             .rest_port(port)
@@ -411,13 +341,9 @@ fn build_wss(host: String, port: u16, tls: &config::DaemonTlsConfig) -> Result<A
             .build()
             .context("Failed to build WSS client");
     }
-    // Only skip verification when the daemon config explicitly disables it. With
-    // no CA configured, leave ssl_ca_cert unset so the SDK's auto default applies
-    // (App Mesh CA bundle if installed, else system CAs) — never silently disable.
     let skip_verify = !tls.verify_server;
 
     let transport_host = if host.contains(':') && !host.starts_with('[') { format!("[{}]", host) } else { host };
-    // The REST/SSE side channel shares the daemon's WSS listener port.
     let mut builder =
         ClientBuilderWSS::new().address(&transport_host, port).rest_port(port).danger_accept_invalid_certs(skip_verify);
 
@@ -436,8 +362,6 @@ fn resolve_address_and_tls(cli: &Cli) -> Result<(String, u16, config::DaemonTlsC
     let remembered = config::load_last_endpoint();
     let explicit = cli.host_url.is_some();
 
-    // Endpoint: -H, else --home daemon config (a bare --home never falls back
-    // to a remembered remote), else remembered default, else local config, else loopback.
     let mut default_loopback = false;
     let (host, port, plain) = if let Some(ref url) = cli.host_url {
         let (host, port) = parse_url(url)?;
@@ -460,8 +384,6 @@ fn resolve_address_and_tls(cli: &Cli) -> Result<(String, u16, config::DaemonTlsC
 
     let local_engine = daemon_addr.as_ref().is_some_and(|(h, p)| h == &host && *p == port);
     let mut tls = if local_engine && (!explicit || plain == daemon_tls.plain) {
-        // The local Engine is authoritative for its own listener and certificates, but the
-        // verification remembered at sign-in for this endpoint outranks the local default.
         let mut tls = daemon_tls;
         if let Some(endpoint) = remembered.filter(|e| e.host == host && e.port == port && e.plain == plain) {
             tls.verify_server = endpoint.verify_server;
@@ -473,14 +395,12 @@ fn resolve_address_and_tls(cli: &Cli) -> Result<(String, u16, config::DaemonTlsC
         }
         tls
     } else if default_loopback {
-        // Preserve env SSL mode and local CA fallback when no daemon config was found.
         config::DaemonTlsConfig {
             ca_cert: daemon_tls.ca_cert,
             plain: daemon_tls.plain,
             ..config::DaemonTlsConfig::default()
         }
     } else {
-        // A remote endpoint uses its recorded settings; never local key material.
         let mut tls = config::DaemonTlsConfig { plain, ..config::DaemonTlsConfig::default() };
         if let Some(endpoint) = remembered.filter(|e| e.host == host && e.port == port && e.plain == plain) {
             tls.verify_server = endpoint.verify_server;
@@ -488,7 +408,6 @@ fn resolve_address_and_tls(cli: &Cli) -> Result<(String, u16, config::DaemonTlsC
         }
         tls
     };
-    // Explicit flags describe this invocation and are remembered at logon.
     if let Some(ref ca) = cli.ca_cert {
         tls.ca_cert = Some(ca.clone());
         tls.verify_server = true;
@@ -497,7 +416,6 @@ fn resolve_address_and_tls(cli: &Cli) -> Result<(String, u16, config::DaemonTlsC
         tls.ca_cert = None;
         tls.verify_server = false;
     }
-    // Client identity flags apply to any endpoint and are never remembered.
     if let (Some(cert), Some(key)) = (&cli.client_cert, &cli.client_key) {
         tls.client_cert = Some(cert.clone());
         tls.client_key = Some(key.clone());
@@ -590,7 +508,6 @@ mod tests {
 
     #[test]
     fn stored_token_rides_out_discovery_outage_until_expiry() {
-        // 4102444800 is 2100-01-01; the far-future token survives an outage.
         assert!(stored_token_usable(&session_with_expiry(Some(4_102_444_800))));
         assert!(!stored_token_usable(&session_with_expiry(Some(1_000_000_000))));
     }
@@ -602,17 +519,14 @@ mod tests {
 
     #[test]
     fn refresh_grant_requires_stored_token_and_engine_support() {
-        // Older daemons omit refresh_token entirely; a stored grant keeps working.
         let advertised = serde_json::json!({"issuer" : "https://auth.example"});
         let session = session_with_expiry(Some(4_102_444_800));
         assert!(refresh_grant_usable(&advertised, &session));
 
-        // A session that never received a refresh token has nothing to renew with.
         let mut without_grant = session_with_expiry(Some(4_102_444_800));
         without_grant.tokens.refresh_token = None;
         assert!(!refresh_grant_usable(&advertised, &without_grant));
 
-        // An Engine that disabled refresh tokens must not be sent a refresh grant.
         let disabled = serde_json::json!({"refresh_token" : false});
         assert!(!refresh_grant_usable(&disabled, &session));
     }
@@ -667,7 +581,6 @@ mod tests {
         assert_eq!(get_current_url(&cli), "ws://127.0.0.1:7063");
         assert_eq!(get_current_url(&cli), get_current_endpoint(&cli).unwrap());
 
-        // One-off --home must not overwrite the remembered default endpoint.
         let _ = build_client(&cli).await.unwrap();
         assert_eq!(config::load_last_endpoint(), Some(remembered));
     }
@@ -697,8 +610,6 @@ mod tests {
     }
 
     fn write_downgrading_install_config(install: &tempfile::TempDir) {
-        // The packaged default: verification off in the local daemon config, with a
-        // listener whose address:port can coincide with a remote published endpoint.
         std::fs::create_dir_all(install.path().join("config")).unwrap();
         std::fs::write(
             install.path().join("config/config.yaml"),
@@ -722,7 +633,6 @@ mod tests {
         env.remove(config::ENV_REST_SSL_ENABLED);
         write_downgrading_install_config(&install);
 
-        // The sign-in remembered verification and a CA for this endpoint.
         let sign_in = config::RememberedEndpoint {
             host: "127.0.0.1".into(),
             port: 6063,
@@ -737,8 +647,6 @@ mod tests {
         assert!(tls.verify_server, "the sign-in choice outranks the local VerifyServer:false");
         assert_eq!(tls.ca_cert, Some(ca.clone()));
 
-        // Re-resolving the endpoint never overwrites the sign-in state with the
-        // local config's implicit downgrade.
         remember_resolved(&cli, "127.0.0.1", 6063, &tls);
         assert_eq!(config::load_last_endpoint(), Some(sign_in));
     }
@@ -762,7 +670,6 @@ mod tests {
         remember_resolved(&cli, &host, port, &tls);
         assert_eq!(config::load_last_endpoint(), None, "an inferred downgrade must not be persisted");
 
-        // Only the explicit --no-verify may record verify=false.
         let explicit = parse_cli(&["--no-verify", "view"]);
         let (_, _, tls) = resolve_address_and_tls(&explicit).unwrap();
         remember_resolved(&explicit, "127.0.0.1", 6063, &tls);

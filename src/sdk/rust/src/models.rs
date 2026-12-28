@@ -6,9 +6,6 @@ use std::sync::Arc;
 use crate::client_http::AppMeshClient;
 use crate::error::AppMeshError;
 
-// ---------------------------------------------------------------------------
-// Enums
-// ---------------------------------------------------------------------------
 
 /// Application permission level for RBAC
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -308,9 +305,6 @@ pub struct Application {
     pub subscription_id: Option<String>,
 }
 
-// ---------------------------------------------------------------------------
-// Event Subscription Types
-// ---------------------------------------------------------------------------
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 /// One subscribed application event (status change, output, exit).
@@ -331,9 +325,6 @@ pub struct SubscriptionResult {
     pub events: Vec<String>,
 }
 
-// ---------------------------------------------------------------------------
-// Output Handler
-// ---------------------------------------------------------------------------
 
 /// Callback for incremental stdout output.
 /// Parameters: (data, position) where data is the text chunk and position is the byte offset.
@@ -358,9 +349,6 @@ impl Application {
     }
 }
 
-// ---------------------------------------------------------------------------
-// ApplicationBuilder
-// ---------------------------------------------------------------------------
 
 /// Fluent builder for constructing [`Application`] instances.
 pub struct ApplicationBuilder {
@@ -562,14 +550,11 @@ mod tests {
             assert_eq!(serde_json::from_str::<ExitAction>(&format!("\"{}\"", text)).unwrap(), action);
             assert_eq!(serde_json::to_string(&action).unwrap(), format!("\"{}\"", text));
         }
-        // The daemon accepts case-insensitive values.
         assert_eq!(serde_json::from_str::<ExitAction>("\"Restart\"").unwrap(), ExitAction::Restart);
     }
 
     #[test]
     fn exit_action_unknown_variant_is_preserved() {
-        // Forward compatibility: a daemon that adds one exit behavior must not
-        // fail every get_app/list_apps/register_app call in this SDK.
         let action: ExitAction = serde_json::from_str("\"deferred\"").unwrap();
         assert_eq!(action, ExitAction::Unknown("deferred".to_string()));
         assert_eq!(serde_json::to_string(&action).unwrap(), "\"deferred\"");
@@ -577,8 +562,6 @@ mod tests {
 
     #[test]
     fn renamed_fields_serialize_under_wire_names() {
-        // SDK field names diverge from the REST wire names (Python `_WIRE_NAMES`);
-        // serde renames must keep the wire contract unchanged in both directions.
         let app = Application {
             login_shell: Some(true),
             daily_window: Some(DailyWindow { daily_start: Some(3600), daily_end: Some(7200) }),
@@ -635,8 +618,6 @@ mod resource_limits_tests {
 
     #[test]
     fn unset_resource_limit_fields_are_omitted() {
-        // The daemon treats a present null member as "specified", so None fields
-        // must be absent from the JSON rather than serialized as null.
         let app = Application {
             resource_limits: Some(ResourceLimits {
                 cpu_shares: Some(100),
@@ -666,7 +647,6 @@ mod resource_limits_tests {
         assert_eq!(json["resource_limit"]["cpu"], 0.5);
         assert_eq!(json["resource_limit"]["cpu_shares"], 1024);
 
-        // Builder call order must not silently drop the CPU core limit.
         let reversed = Application::builder("web")
             .cpu_cores(0.5)
             .resource_limits(Some(1024), None, None)

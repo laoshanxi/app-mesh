@@ -4,8 +4,6 @@ on:
   schedule:
     - cron: "0 2 * * *"
   workflow_dispatch:
-  # One run per commit, after release-linux republishes the deb asset. A push
-  # trigger would test the previous asset and be cancelled by this run anyway.
   workflow_run:
     workflows: ["release-linux"]
     types: [completed]
@@ -18,7 +16,7 @@ concurrency:
 env:
   APPMESH_VERSION: "3.0.1"
 
-permissions: # added using https://github.com/step-security/secure-workflows
+permissions:
   contents: read
 
 jobs:
@@ -35,7 +33,7 @@ jobs:
       - name: Harden Runner
         uses: step-security/harden-runner@v2.24.1
         with:
-          egress-policy: audit # TODO: change to 'egress-policy: block' after couple of runs
+          egress-policy: audit
 
       - name: Configure host for daemon coredumps
         run: |
@@ -53,7 +51,6 @@ jobs:
           sudo sysctl -w kernel.core_uses_pid=1 || true
           echo "host core_pattern: $(cat /proc/sys/kernel/core_pattern)"
           echo "host suid_dumpable: $(cat /proc/sys/fs/suid_dumpable)"
-          # Fail loud if an interceptor reinstalled itself
           test "$(cat /proc/sys/kernel/core_pattern)" = "/tmp/host-cores/core.%e.%p.%t"
 
       - name: test ubuntu:22
@@ -68,11 +65,8 @@ jobs:
             --entrypoint=bash \
             ubuntu:22.04 \
             -c '
-            # Tail server.log only on non-zero exit, for failed-run diagnostics.
             trap '"'"'rc=$?; [ $rc -ne 0 ] && { echo "===== EXIT TRAP (rc=$rc): server.log tail ====="; tail -200 /opt/appmesh/work/server.log 2>&1 || true; echo "===== END server.log tail ====="; }'"'"' EXIT
 
-            # The administration UI is off by default; the UI checks below opt
-            # in. Guest is seeded for the auth test.
             export APPMESH_AUTH_ADMIN_UI=on
             export APPMESH_AUTH_GUEST=on
             apt update
@@ -106,7 +100,6 @@ jobs:
             chmod 600 "$SEED"
             echo "seeded authorization principal $PRINCIPAL_ID"
 
-            # start appmesh
             /opt/appmesh/script/appmesh.initd.sh start
             sleep 5
 
@@ -119,11 +112,9 @@ jobs:
             export APPMESH_BEARER_TOKEN="$TOKEN"
             export APPMESH_TEST_ACCESS_TOKEN="$TOKEN"
             appm ls && appm resource
-            # verify the bundled administration UI and the add-user/delete-user actions
             bash /work/src/apps/identity/test_admin_ui.sh
             appm log -L DEBUG || true
 
-            # install from the workspace, not PyPI, so CI tests the code under test
             python3 -m pip install /work/src/sdk/python pyotp
             if ! bash /work/script/run_python_test_with_debug.sh \
               /work/src/sdk/python/test/integration/test_routes.py \
@@ -152,7 +143,6 @@ jobs:
                   /work/src/sdk/python/sample.py || exit 1
             fi
 
-            # test appmesh golang sdk
             bash /work/script/bootstrap/install_golang.sh
             cd /work/src/sdk/go
             /usr/local/go/bin/go test -v || {
@@ -160,17 +150,11 @@ jobs:
                 exit 1
             }
 
-            # test appmesh rust cli + sdk (cli_* cases need an interactive
-            # `appm logon` browser/device session)
             bash /work/script/bootstrap/install_rust.sh
             cd /work/src/cli
-            # The unit tests and the offline integration tests only run here;
-            # remote_test does not include them.
             CARGO_TARGET_DIR=/tmp/cargo-target-ubuntu22 cargo test --locked
             CARGO_TARGET_DIR=/tmp/cargo-target-ubuntu22 cargo test --locked --test remote_test -- --ignored --test-threads=1 --skip cli_
 
-            # SDK request-signature unit tests: the shared golden vectors keep
-            # every signing implementation aligned with the daemon.
             set -e
             cd /work/src/sdk/python && python3 -m unittest discover -s test/unit -q
             CARGO_TARGET_DIR=/tmp/cargo-target-ubuntu22 cargo test --manifest-path /work/src/sdk/rust/Cargo.toml -q
@@ -188,11 +172,8 @@ jobs:
             --entrypoint=bash \
             ubuntu:24.04 \
             -c '
-            # Tail server.log only on non-zero exit, for failed-run diagnostics.
             trap '"'"'rc=$?; [ $rc -ne 0 ] && { echo "===== EXIT TRAP (rc=$rc): server.log tail ====="; tail -200 /opt/appmesh/work/server.log 2>&1 || true; echo "===== END server.log tail ====="; }'"'"' EXIT
 
-            # The administration UI is off by default; the UI checks below opt
-            # in. Guest is seeded for the auth test.
             export APPMESH_AUTH_ADMIN_UI=on
             export APPMESH_AUTH_GUEST=on
             apt update
@@ -226,7 +207,6 @@ jobs:
             chmod 600 "$SEED"
             echo "seeded authorization principal $PRINCIPAL_ID"
 
-            # start appmesh
             /opt/appmesh/script/appmesh.initd.sh start
             sleep 5
 
@@ -239,12 +219,9 @@ jobs:
             export APPMESH_BEARER_TOKEN="$TOKEN"
             export APPMESH_TEST_ACCESS_TOKEN="$TOKEN"
             appm ls && appm resource
-            # verify the bundled administration UI and the add-user/delete-user actions
             bash /work/src/apps/identity/test_admin_ui.sh
             appm log -L DEBUG || true
 
-            # test appmesh python sdk FIRST — Python wrapper captures full daemon
-            # diagnostics on crash; the SDK comes from the workspace, not PyPI.
             python3 -m pip install --break-system-packages /work/src/sdk/python pyotp
             if ! bash /work/script/run_python_test_with_debug.sh \
               /work/src/sdk/python/test/integration/test_routes.py \
@@ -273,7 +250,6 @@ jobs:
                   /work/src/sdk/python/sample.py || exit 1
             fi
 
-            # test appmesh golang sdk
             bash /work/script/bootstrap/install_golang.sh
             cd /work/src/sdk/go
             /usr/local/go/bin/go test -v || {
@@ -281,8 +257,6 @@ jobs:
                 exit 1
             }
 
-            # test appmesh rust cli + sdk (cli_* cases need an interactive
-            # `appm logon` browser/device session)
             bash /work/script/bootstrap/install_rust.sh
             cd /work/src/cli
             CARGO_TARGET_DIR=/tmp/cargo-target-ubuntu24 cargo test --locked

@@ -17,8 +17,6 @@ func (e *APIError) Error() string {
 	return e.text
 }
 
-// newAPIError builds an *APIError with the standard wording
-// "<op> failed with status <code>: <body>".
 func newAPIError(op string, statusCode int, body string) *APIError {
 	return &APIError{
 		StatusCode: statusCode,
@@ -28,8 +26,6 @@ func newAPIError(op string, statusCode int, body string) *APIError {
 	}
 }
 
-// newAPIErrorText builds an *APIError for call sites whose historical wording
-// differs from the standard pattern; text is used verbatim as the Error() message.
 func newAPIErrorText(op string, statusCode int, body string, text string) *APIError {
 	return &APIError{StatusCode: statusCode, Message: body, Op: op, text: text}
 }

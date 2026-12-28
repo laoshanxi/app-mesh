@@ -1,5 +1,3 @@
-// src/common/os/user_windows.cpp
-// Windows-specific user utilities.
 
 #include "user.h"
 
@@ -109,7 +107,7 @@ namespace os
 		return hashSidToUid(std::string(sidString));
 	}
 
-	std::string getUsernameByUid(uid_t uid /* = getUid() */)
+	std::string getUsernameByUid(uid_t uid)
 	{
 		const static char fname[] = "os::getUsernameByUid() ";
 
@@ -140,4 +138,4 @@ namespace os
 		return "";
 	}
 
-} // namespace os
+}

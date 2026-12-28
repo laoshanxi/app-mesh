@@ -1,4 +1,3 @@
-// src/common/Password.cpp
 #include "Password.h"
 
 #include <cstdint>
@@ -8,7 +7,6 @@
 
 #include <openssl/rand.h>
 
-// CSPRNG-backed uniform index in [0, n); rejection sampling avoids modulo bias.
 static std::size_t secureRandomIndex(std::size_t n)
 {
 	if (n == 0)

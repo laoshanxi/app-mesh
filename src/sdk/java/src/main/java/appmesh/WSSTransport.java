@@ -44,7 +44,6 @@ public class WSSTransport implements AutoCloseable {
     private final AtomicReference<Exception> lastError = new AtomicReference<>();
 
     private int connectTimeout = WSS_CONNECT_TIMEOUT;
-    // null = follow connectTimeout (legacy coupling kept for backward compatibility)
     private Integer connectionLostTimeout;
     private volatile String authorization;
 
@@ -105,7 +104,6 @@ public class WSSTransport implements AutoCloseable {
             return;
         }
 
-        // Clear any previous state
         recvQueue.clear();
         lastError.set(null);
 
@@ -117,12 +115,10 @@ public class WSSTransport implements AutoCloseable {
         client = new WebSocketClient(uri, draft, upgradeHeaders, connectTimeout * 1000) {
             @Override
             public void onOpen(ServerHandshake handshake) {
-                // Connection established successfully
             }
 
             @Override
             public void onMessage(String message) {
-                // Text frame - convert to UTF-8 bytes
                 if (message != null) {
                     recvQueue.offer(message.getBytes(java.nio.charset.StandardCharsets.UTF_8));
                 }
@@ -130,41 +126,33 @@ public class WSSTransport implements AutoCloseable {
 
             @Override
             public void onMessage(ByteBuffer bytes) {
-                // Binary frame
                 if (bytes != null && bytes.hasRemaining()) {
                     byte[] data = new byte[bytes.remaining()];
                     bytes.get(data);
                     recvQueue.offer(data);
                 } else {
-                    // Empty message - EOF signal
                     recvQueue.offer(new byte[0]);
                 }
             }
 
             @Override
             public void onClose(int code, String reason, boolean remote) {
-                // Signal EOF to any waiting receivers
                 recvQueue.offer(new byte[0]);
             }
 
             @Override
             public void onError(Exception ex) {
                 lastError.set(ex);
-                // Signal error to any waiting receivers
                 recvQueue.offer(new byte[0]);
             }
         };
 
-        // Configure SSL only for TLS transport
         if (!plainTransport && sslSocketFactory != null) {
             client.setSocketFactory(sslSocketFactory);
         }
 
-        // Connection-lost (ping/pong) interval: dedicated knob when set, else legacy
-        // coupling to the connect timeout.
         client.setConnectionLostTimeout(connectionLostTimeout != null ? connectionLostTimeout : connectTimeout);
 
-        // Blocking connect with timeout
         boolean success = client.connectBlocking(connectTimeout, TimeUnit.SECONDS);
         if (!success) {
             client = null;
@@ -179,7 +167,6 @@ public class WSSTransport implements AutoCloseable {
             try {
                 client.closeBlocking();
             } catch (Exception ignored) {
-                // Suppress all exceptions during close
             } finally {
                 client = null;
             }

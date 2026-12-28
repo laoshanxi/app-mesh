@@ -1,15 +1,12 @@
 # pylint: disable=line-too-long,broad-exception-raised,broad-exception-caught,import-outside-toplevel,protected-access
 
-# Standard library imports
 from http import HTTPStatus
 from pathlib import Path
 from typing import Optional, Tuple, Union
 from urllib import parse
 
-# Third-party imports
 import requests
 
-# Local imports
 from .client_http import AppMeshClient
 from .exceptions import AppMeshAuthError, AppMeshRequestError
 from .token_provider import TokenProvider
@@ -44,7 +41,6 @@ class AppMeshClientWSS(TransportClientMixin, AppMeshClient):
         >>> client.download_file("/tmp/os-release", "os-release")
     """
 
-    # WSS-optimized chunk size
     _WSS_BLOCK_SIZE = 64 * 1024
     _HTTP_USER_AGENT_TRANSPORT = "appmesh/python/wss"
 
@@ -95,9 +91,6 @@ class AppMeshClientWSS(TransportClientMixin, AppMeshClient):
         )
         self._transport_client_addr = "wss-client"
         self._transport_name = "WebSocket"
-        # http and websocket share same address; the HTTPS file side channel
-        # follows the transport mode (plain_transport dials http://, like the
-        # Rust SDK's WSS client).
         host, port = wss_address
         scheme = "http" if plain_transport else "https"
         # A forwarded stream (_sse_request) dials the agent REST listener: it relays
@@ -126,7 +119,6 @@ class AppMeshClientWSS(TransportClientMixin, AppMeshClient):
             self._demuxer.stop()
         if hasattr(self, "wss_transport") and self.wss_transport:
             if had_demuxer:
-                # Wakes the demuxer reader; a closing handshake would hang on it.
                 self.wss_transport.abort()
             else:
                 self.wss_transport.close()
@@ -141,7 +133,7 @@ class AppMeshClientWSS(TransportClientMixin, AppMeshClient):
         try:
             self.close()
         except Exception:
-            pass  # Never raise in __del__
+            pass
 
     def download_file(self, remote_file: str, local_file: Optional[str] = None, preserve_permissions: bool = False) -> None:
         """Copy a remote file to local through the WSS control channel plus HTTPS data channel.
@@ -161,7 +153,6 @@ class AppMeshClientWSS(TransportClientMixin, AppMeshClient):
         if not token:
             raise ValueError("File transfer requires a bearer token")
 
-        # Use requests to GET file
         local_path = Path(local_file)
         header = {
             AppMeshClient._HTTP_HEADER_KEY_X_FILE_PATH: parse.quote(remote_file),
@@ -181,18 +172,14 @@ class AppMeshClientWSS(TransportClientMixin, AppMeshClient):
         r = self.session.get(url=rest_url, stream=True, timeout=self.request_timeout, headers=header,
             cert=self.ssl_client_cert, verify=self.ssl_verify)
         if r.status_code == HTTPStatus.OK:
-            # Write file in chunks
             with local_path.open("wb") as fp:
                 for chunk in r.iter_content(chunk_size=self._WSS_BLOCK_SIZE):
                     if chunk:
                         fp.write(chunk)
 
-            # Apply file attributes if requested
             if preserve_permissions:
                 AppMeshClient._apply_file_attributes(local_path, r.headers)
         else:
-            # Mirror _request_http's error mapping (401/403 stay AppMeshAuthError)
-            # now that the side channel is the only error source.
             if r.status_code in (HTTPStatus.UNAUTHORIZED, HTTPStatus.FORBIDDEN):
                 raise AppMeshAuthError(f"HTTP {r.status_code}: {r.reason}", r.status_code)
             try:
@@ -220,7 +207,6 @@ class AppMeshClientWSS(TransportClientMixin, AppMeshClient):
         header = {AppMeshClient._HTTP_HEADER_KEY_X_FILE_PATH: parse.quote(remote_file)}
         if overwrite:
             header[AppMeshClient._HTTP_HEADER_KEY_X_FILE_OVERWRITE] = "true"
-        # Control-channel precheck (permission/existence); raises on failure.
         self._request_http(AppMeshClient._Method.POST, path="/appmesh/files", header=header)
         token = self._get_bearer_token()
         if not token:

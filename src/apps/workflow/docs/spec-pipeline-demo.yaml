@@ -1,20 +1,3 @@
-# Runnable demo of the LLM spec-driven pipeline (App Mesh workflow-engine).
-#
-# This mirrors llm-spec-pipeline.yaml job-for-job, but every step uses only plain shell
-# so it runs end-to-end on any daemon (no claude/openspec/network needed). Swap the shell
-# bodies for real `claude`/`openspec`/build/test commands to make it production.
-#
-# It exercises every engine feature the real pipeline relies on:
-#   - cross-job artifacts on a shared, run-scoped dir ($RUNDIR/<run_id>)
-#   - stdout passing: the change-id flows via ${{ jobs.spec.steps.propose.stdout }}
-#   - parallel review fan-out (review_eng/design/devex)
-#   - dependency-failure gating: a REJECT skips plan/implement/... and triggers rework
-#   - retry-as-bounded-loop: `implement` fails attempt 1, passes attempt 2
-#   - if: failure() (rework_spec) and if: always() (finalize) + step-level finally
-#
-# Try it:
-#   default            -> all reviews APPROVE, pipeline goes green
-#   demo_reject="true" -> review_eng REJECTs -> plan/.../ship skipped, rework_spec runs
 
 name: spec-pipeline-demo
 
@@ -26,10 +9,10 @@ on:
         default: "Add a /healthz endpoint returning 200 OK"
       demo_reject:
         type: string
-        default: "false"   # set "true" to exercise the review-rejection -> rework path
+        default: "false"
 
 env:
-  RUNDIR: "/tmp/specdemo"   # per-run subdir uses ${{ workflow.run_id }} so jobs share files
+  RUNDIR: "/tmp/specdemo"
 
 jobs:
 
@@ -56,7 +39,6 @@ jobs:
     needs: [clarify]
     steps:
       - name: propose
-        # The change-id is the ONLY thing printed, so downstream ${{ ...propose.stdout }} is clean.
         command: |
           set -e
           D="$RUNDIR/${{ workflow.run_id }}"
@@ -110,13 +92,12 @@ jobs:
     needs: [plan]
     steps:
       - name: code
-        # Demonstrates retry-as-bounded-loop: attempt 1 "fails the acceptance gate", attempt 2 passes.
         command: |
           set -e
           D="$RUNDIR/${{ workflow.run_id }}"; M="$D/attempt"
           n=$(cat "$M" 2>/dev/null || echo 0); n=$((n+1)); echo "$n" > "$M"
           echo "implement attempt $n for ${{ jobs.spec.steps.propose.stdout }}"
-          [ "$n" -ge 2 ]   # non-zero on attempt 1 -> retry re-runs the step
+          [ "$n" -ge 2 ]
         retry: { max: 3, backoff: fixed, interval: 1 }
 
   test:

@@ -1,8 +1,3 @@
-// test/rest/rest_router.cpp
-// RestRouter dispatch: literal/template precedence, template ranking, parameter
-// decoding and rejection, the {param:!literal} exclusion, 404/405/OPTIONS and
-// the exception-to-status mapping. A reply-capturing HttpRequest subclass keeps
-// the whole suite hermetic (no sockets, no daemon).
 #include "../../src/daemon/rest/event/Data.h"
 #include "../../src/daemon/rest/http/HttpRequest.h"
 #include "../../src/daemon/rest/RestRouter.h"
@@ -19,7 +14,6 @@
 
 namespace
 {
-	// Captures the reply the router produces instead of touching a transport.
 	class CapturingRequest : public HttpRequest
 	{
 	public:
@@ -57,8 +51,6 @@ namespace
 		return req;
 	}
 
-	// A router wired with a recording permission checker and handlers that log
-	// the order they run relative to that check.
 	struct RouterFixture
 	{
 		RouterFixture()
@@ -86,7 +78,6 @@ namespace
 		std::vector<std::string> events;
 	};
 
-	// Dispatches one request against a route whose handler throws `error`.
 	template <typename Exception>
 	std::shared_ptr<CapturingRequest> dispatchThrowing(const Exception &error)
 	{
@@ -99,18 +90,15 @@ namespace
 	struct CustomError : std::exception
 	{
 	};
-} // namespace
+}
 
 TEST_CASE("a literal route wins over a parameter template on the same prefix", "[rest][router]")
 {
 	RouterFixture f;
 	RestPathParams params;
-	// Registration order must not matter; register the template first.
 	f.router.addRoute(web::http::methods::DEL, "/appmesh/apps/{app}", "", f.handler("delete-app", &params));
 	f.router.addRoute(web::http::methods::DEL, "/appmesh/apps/subscribe", "", f.handler("unsubscribe-all"));
 
-	// DELETE /appmesh/apps/subscribe is unsubscribe-all, never "delete the app
-	// named subscribe".
 	auto resp = dispatchTo(f.router, web::http::methods::DEL, "/appmesh/apps/subscribe");
 	REQUIRE(resp->m_status == web::http::status_codes::OK);
 	REQUIRE(f.events == std::vector<std::string>{"handler:unsubscribe-all"});
@@ -127,7 +115,6 @@ TEST_CASE("parameter templates rank by their literal-segment score", "[rest][rou
 {
 	RouterFixture f;
 	RestPathParams params;
-	// The longer literal prefix wins even though it registers second.
 	f.router.addRoute(web::http::methods::GET, "/appmesh/apps/{app}/{action}", "", f.handler("action", &params));
 	f.router.addRoute(web::http::methods::GET, "/appmesh/apps/{app}/output", "", f.handler("output", &params));
 
@@ -150,8 +137,6 @@ TEST_CASE("an equal literal score keeps the first registered template", "[rest][
 	f.router.addRoute(web::http::methods::GET, "/t/{x}/c", "", f.handler("first"));
 	f.router.addRoute(web::http::methods::GET, "/t/b/{y}", "", f.handler("second"));
 
-	// Both templates match /t/b/c with literal score 2; registration order
-	// breaks the tie.
 	const auto resp = dispatchTo(f.router, web::http::methods::GET, "/t/b/c");
 	REQUIRE(resp->m_status == web::http::status_codes::OK);
 	REQUIRE(f.events == std::vector<std::string>{"handler:first"});
@@ -170,7 +155,7 @@ TEST_CASE("path parameters are percent-decoded and trimmed", "[rest][router]")
 
 	params.clear();
 	dispatchTo(f.router, web::http::methods::GET, "/appmesh/apps/%20app%20");
-	REQUIRE(params.at("app") == "app"); // decoded padding whitespace is trimmed
+	REQUIRE(params.at("app") == "app");
 
 	params.clear();
 	dispatchTo(f.router, web::http::methods::GET, "/appmesh/namespaces/team-a/apps/web%2Dui");
@@ -215,20 +200,15 @@ TEST_CASE("empty or unsafe decoded parameters are rejected before the handler", 
 	}
 	SECTION("a raw wildcard segment matches no parameter route")
 	{
-		// The former route regex ([^/\*]+) never matched '*'; the router keeps
-		// that shape, so this is a 404, not a 400.
 		const auto resp = dispatchTo(f.router, web::http::methods::GET, "/appmesh/apps/*");
 		REQUIRE(resp->m_status == web::http::status_codes::NotFound);
 	}
 	SECTION("a decoded wildcard is unsafe")
 	{
-		// The former regex ran over the decoded path, so a percent-encoded '*'
-		// was rejected like a literal one; keep that parity.
 		const auto resp = dispatchTo(f.router, web::http::methods::GET, "/appmesh/apps/a%2Ab");
 		REQUIRE(resp->m_status == web::http::status_codes::BadRequest);
 		REQUIRE(resp->m_body.find("Invalid application name") != std::string::npos);
 	}
-	// No rejection reaches the handler.
 	REQUIRE(f.events.empty());
 }
 
@@ -258,8 +238,6 @@ TEST_CASE("an excluded parameter value belongs to the more specific sibling rout
 	}
 	SECTION("PUT on the effective name has no route and reports 405")
 	{
-		// The PUT table only holds the excluding template; the GET literal owns
-		// the path, so the resource exists but not for this method.
 		const auto resp = dispatchTo(f.router, web::http::methods::PUT, "/appmesh/namespaces/team/bindings/effective");
 		REQUIRE(resp->m_status == web::http::status_codes::MethodNotAllowed);
 		REQUIRE(resp->m_body.find("Method not allowed") != std::string::npos);
@@ -303,7 +281,6 @@ TEST_CASE("wrong methods on known paths are 405 while unknown paths are 404", "[
 	}
 	SECTION("methods are case-sensitive")
 	{
-		// Lowercase "get" owns no table; the GET table still makes the path known.
 		const auto resp = dispatchTo(f.router, "get", "/appmesh/apps/subscribe");
 		REQUIRE(resp->m_status == web::http::status_codes::MethodNotAllowed);
 	}
@@ -389,8 +366,6 @@ TEST_CASE("the permission check runs before parameter decoding", "[rest][router]
 	}
 	SECTION("a rejected parameter is still authenticated first")
 	{
-		// Deliberate order: authorization precedes path-parameter validation, so
-		// a caller who passes the check gets the 400; one who fails it gets 401.
 		const auto resp = dispatchTo(f.router, web::http::methods::GET, "/appmesh/apps/%20");
 		REQUIRE(resp->m_status == web::http::status_codes::BadRequest);
 		REQUIRE(f.events == std::vector<std::string>{"check:app-view"});
@@ -425,9 +400,6 @@ TEST_CASE("permission failures map to 401 and 403 before any route logic", "[res
 	}
 	SECTION("authentication precedes even malformed percent encoding")
 	{
-		// Documented behavior difference: the old regex layer answered 400 for
-		// "%zz" up front; the router authenticates first, so an unauthenticated
-		// caller sees 401.
 		f.router.setPermissionChecker(
 			[](const std::shared_ptr<HttpRequest> &, const std::string &) -> std::string
 			{ throw std::domain_error("token expired"); });
@@ -486,26 +458,20 @@ TEST_CASE("normalizedRoute labels the matched route for metrics", "[rest][router
 	router.addRoute(web::http::methods::GET, "/appmesh/apps/{app}/output", "", noop);
 	router.addRoute(web::http::methods::PUT, "/appmesh/namespaces/{namespace}/bindings/{binding:!effective}", "", noop);
 
-	// Literal routes keep their exact template; parameters become ":param".
 	CHECK(router.normalizedRoute(web::http::methods::GET, "/appmesh/apps/subscribe") == "/appmesh/apps/subscribe");
 	CHECK(router.normalizedRoute(web::http::methods::GET, "/appmesh/apps/web") == "/appmesh/apps/:param");
 	CHECK(router.normalizedRoute(web::http::methods::GET, "/appmesh/apps/web/output") == "/appmesh/apps/:param/output");
 
-	// HEAD reads the GET table.
 	CHECK(router.normalizedRoute(web::http::methods::HEAD, "/appmesh/apps/web") == "/appmesh/apps/:param");
 
-	// The excluding template labels like any parameter route.
 	CHECK(router.normalizedRoute(web::http::methods::PUT, "/appmesh/namespaces/team/bindings/allow-x") ==
 		  "/appmesh/namespaces/:param/bindings/:param");
-	// The excluded literal matches no PUT route.
 	CHECK(router.normalizedRoute(web::http::methods::PUT, "/appmesh/namespaces/team/bindings/effective") == "unmatched");
 
-	// OPTIONS scans every table in dispatch order.
 	CHECK(router.normalizedRoute(web::http::methods::OPTIONS, "/appmesh/namespaces/team/bindings/allow-x") ==
 		  "/appmesh/namespaces/:param/bindings/:param");
 	CHECK(router.normalizedRoute(web::http::methods::OPTIONS, "/appmesh/apps/web") == "/appmesh/apps/:param");
 
-	// Unknown methods and unknown paths never match.
 	CHECK(router.normalizedRoute("BREW", "/appmesh/apps/web") == "unmatched");
 	CHECK(router.normalizedRoute(web::http::methods::GET, "/appmesh/nope") == "unmatched");
 }

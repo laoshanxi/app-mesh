@@ -1,4 +1,3 @@
-// src/daemon/process/DockerApiProcess.h
 #pragma once
 
 #include <atomic>

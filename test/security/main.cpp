@@ -1,4 +1,3 @@
-// test/security/main.cpp
 #define CATCH_CONFIG_MAIN // This tells Catch to provide a main() - only do this in one cpp file
 #include "../../src/daemon/Configuration.h"
 #include "../../src/daemon/security/SecretProtector.h"
@@ -7,8 +6,6 @@
 #include <stdexcept>
 #include <string>
 
-// The decoder silently skips invalid characters; corrupt key material must
-// fail here, not later at GCM time.
 TEST_CASE("SecretProtector::decodeBase64 strict alphabet", "[security]")
 {
 	const auto asString = [](const std::vector<unsigned char> &bytes) { return std::string(bytes.begin(), bytes.end()); };
@@ -22,7 +19,6 @@ TEST_CASE("SecretProtector::decodeBase64 strict alphabet", "[security]")
 
 	SECTION("invalid characters are rejected at decode time")
 	{
-		// Length % 4 == 0: rejection must come from the alphabet guard.
 		REQUIRE_THROWS_AS(SecretProtector::decodeBase64("AB$D"), std::invalid_argument);
 		REQUIRE_THROWS_AS(SecretProtector::decodeBase64("AB D"), std::invalid_argument);
 		REQUIRE_THROWS_AS(SecretProtector::decodeBase64("AB-D"), std::invalid_argument);
@@ -36,8 +32,6 @@ TEST_CASE("SecretProtector::decodeBase64 strict alphabet", "[security]")
 	}
 }
 
-// Workflow slots use a prefix that no App name can contain, so the namespaces
-// cannot collide even if an App key contains a NUL.
 TEST_CASE("SecretProtector workflow secret context is namespaced", "[security]")
 {
 	const auto context = SecretProtector::workflowSecretContext("wf", "TOKEN");

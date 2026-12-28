@@ -1,4 +1,3 @@
-// src/daemon/process/DockerApiProcess.cpp
 #include "DockerApiProcess.h"
 #include "ShellScriptLaunch.h"
 
@@ -35,21 +34,16 @@ namespace
 {
 	constexpr long DOCKER_REQUEST_TIMEOUT_SECONDS = 15;
 	constexpr int DEFAULT_PULL_TIMEOUT_SECONDS = 300;
-	// The pull request outlives its window by the regular call timeout so the
-	// agent's bounded pull, not the transport, decides the outcome.
 	constexpr long PULL_REQUEST_TIMEOUT_MARGIN_SECONDS = 15;
 
 	constexpr const char *const CONTAINER_SERVICE_BASE = "/appmesh/container";
 
-	// Daemon-only registry credentials never reach the container environment.
 	bool isDaemonOnlyDockerEnv(const std::string &name)
 	{
 		return name == ENV_APPMESH_DOCKER_REGISTRY_SERVER || name == ENV_APPMESH_DOCKER_REGISTRY_USER ||
 			   name == ENV_APPMESH_DOCKER_REGISTRY_PASSWORD;
 	}
 
-	// PSK headers shared by every daemon->agent container call, signed with
-	// the agent's current process proof.
 	void signContainerRequest(std::map<std::string, std::string> &header)
 	{
 		auto uuid = Utility::shortID();
@@ -61,7 +55,6 @@ namespace
 	std::string dockerAgentDialAddress()
 	{
 		auto address = Configuration::instance()->getRestListenAddress();
-		// A wildcard listener is not a peer name for certificate verification.
 		if (address == "0.0.0.0")
 			return "127.0.0.1";
 		if (address == "::" || address == "[::]")
@@ -73,7 +66,6 @@ namespace
 
 	std::string dockerAgentBaseUrl()
 	{
-		// The agent shares the REST listener and serves plaintext when SSL is off; no hardcoded https://.
 		const auto scheme = Configuration::instance()->getSslEnabled() ? "https://" : "http://";
 		return std::string(scheme) + dockerAgentDialAddress() + ":" +
 			   std::to_string(Configuration::instance()->getRestListenPort());
@@ -99,9 +91,8 @@ namespace
 		std::ofstream out(path, std::ios::app);
 		out << content;
 	}
-} // namespace
+}
 
-// High-risk host-facing settings the Docker.HostSecurityPolicy gate looks for.
 std::vector<std::string> dockerHostSecurityFindings(const Json::Value &createBody)
 {
 	std::vector<std::string> findings;
@@ -118,11 +109,9 @@ std::vector<std::string> dockerHostSecurityFindings(const Json::Value &createBod
 	const auto ipcMode = Utility::strToupper(GET_JSON_STR_VALUE(hostConfig, "IpcMode"));
 	if (ipcMode == "HOST" || ipcMode == "SHAREABLE")
 		findings.push_back("shared host IPC namespace (ipc=" + Utility::strTolower(ipcMode) + ")");
-	// docker network semantics: host/none/container:<id> bypass the bridge.
 	const auto networkMode = Utility::strTolower(GET_JSON_STR_VALUE(hostConfig, "NetworkMode"));
 	if (networkMode == "host")
 		findings.push_back("host network namespace (network=host)");
-	// Binds and Mounts are two spellings of the same host-path exposure; normalize so '//' and '/./' cannot disguise '/'.
 	const auto riskyBindSource = [](std::string source)
 	{
 		std::string normalized;
@@ -132,7 +121,6 @@ std::vector<std::string> dockerHostSecurityFindings(const Json::Value &createBod
 				continue;
 			normalized += source[i];
 		}
-		// Collapse '/./' segments and a trailing '/.'.
 		const auto dotSlash = normalized.find("/./");
 		if (dotSlash != std::string::npos)
 			normalized = normalized.substr(0, dotSlash) + normalized.substr(dotSlash + 2);
@@ -156,7 +144,6 @@ std::vector<std::string> dockerHostSecurityFindings(const Json::Value &createBod
 	{
 		for (const auto &mount : hostConfig["Mounts"])
 		{
-			// Read-only mounts still expose host content; every bind type counts.
 			if (!mount.isObject() || Utility::strTolower(GET_JSON_STR_VALUE(mount, "Type")) != "bind")
 				continue;
 			const auto source = GET_JSON_STR_VALUE(mount, "Source");
@@ -164,7 +151,6 @@ std::vector<std::string> dockerHostSecurityFindings(const Json::Value &createBod
 				findings.push_back("Mount of host path <" + source + ">");
 		}
 	}
-	// Volumes-from or raw host-device mapping is a host-facing capability by construction.
 	if (hostConfig["VolumesFrom"].isArray() && hostConfig["VolumesFrom"].size() > 0)
 		findings.push_back("volumes inherited from another container (volumes-from)");
 	if (hostConfig["Devices"].isArray() && hostConfig["Devices"].size() > 0)
@@ -173,7 +159,6 @@ std::vector<std::string> dockerHostSecurityFindings(const Json::Value &createBod
 	{
 		for (const auto &opt : hostConfig["SecurityOpt"])
 		{
-			// apparmor/seccomp/systempaths "unconfined" and label disabling are the profile-escape spellings.
 			if (opt.isString())
 			{
 				const auto text = Utility::strTolower(opt.asString());
@@ -197,9 +182,6 @@ std::vector<std::string> dockerHostSecurityFindings(const Json::Value &createBod
 	return findings;
 }
 
-// The OS hostname: the daemon and the embedded agent run on the same host, so
-// both derive the identical ownership identity, and nodes sharing one Docker
-// engine (sibling containers, a common docker.sock) stay distinguishable.
 std::string dockerNodeIdentity()
 {
 	char host[256] = {};
@@ -208,8 +190,6 @@ std::string dockerNodeIdentity()
 	return host;
 }
 
-// Why container applications cannot run here: the Docker.Enable switch,
-// then a Docker endpoint. Mirrors the agent's own gates.
 std::string dockerUnavailableReason()
 {
 	if (!Configuration::instance()->getDockerEnabled())
@@ -219,21 +199,17 @@ std::string dockerUnavailableReason()
 	return {};
 }
 
-// Namespaced by node and app so an App Mesh container can never collide with an
-// operator container, nor with the same-named application of another node.
 std::string DockerApiProcess::namespacedContainerName(const std::string &appName)
 {
 	return "appmesh-" + dockerNodeIdentity() + "-" + appName;
 }
 
-// Event-push liveness: the scheduler demotes the poll only while markers stay fresh.
 namespace
 {
 	std::atomic<int64_t> g_containerEventsAliveMs{0};
 	constexpr int64_t CONTAINER_EVENTS_FRESH_MS = 90 * 1000;
-	// Backstop inspect interval while markers stay fresh.
 	constexpr int64_t CONTAINER_EVENTS_BACKSTOP_MS = 60 * 1000;
-} // namespace
+}
 
 void DockerApiProcess::noteContainerEventsAlive()
 {
@@ -254,7 +230,6 @@ bool DockerApiProcess::containerEventsFresh()
 	return now - last < CONTAINER_EVENTS_FRESH_MS;
 }
 
-// SIGTERM grace before SIGKILL, docker's own default when the app sets none.
 int DockerApiProcess::stopGraceSeconds() const
 {
 	if (const auto ownerApplication = owner().lock())
@@ -269,8 +244,6 @@ int DockerApiProcess::stopGraceSeconds() const
 DockerApiProcess::DockerApiProcess(std::weak_ptr<Application> owner, const std::string &appName,
 								   const std::string &dockerImage)
 	: AppProcess(std::move(owner)),
-	  // A namespaced name implies its pre-namespacing original; the legacy name
-	  // only exists to clean up containers created by an older App Mesh version.
 	  m_containerName(namespacedContainerName(appName)), m_dockerImage(dockerImage),
 	  m_legacyContainerName(appName)
 {
@@ -283,10 +256,8 @@ DockerApiProcess::~DockerApiProcess()
 	const static char fname[] = "DockerApiProcess::~DockerApiProcess() ";
 	LOG_DBG << fname << "Entered";
 
-	// Destructors must not throw: cleanup is best-effort during teardown.
 	try
 	{
-		// Destruction has no shared owner; skip lifecycle callbacks.
 		DockerApiProcess::terminateImpl();
 	}
 	catch (...)
@@ -296,7 +267,6 @@ DockerApiProcess::~DockerApiProcess()
 
 bool DockerApiProcess::running() const
 {
-	// The pull thread keeps this run alive exactly like a real child did.
 	if (m_pullInFlight.load(std::memory_order_acquire))
 		return true;
 	{
@@ -309,7 +279,6 @@ bool DockerApiProcess::running() const
 
 pid_t DockerApiProcess::getpid() const
 {
-	// Return invalid PID if process ID is 1 (init/systemd)
 	if (AppProcess::getpid() == 1)
 	{
 		return INVALID_PID;
@@ -358,18 +327,15 @@ void DockerApiProcess::reportBackendExit()
 	const auto containerId = this->containerId();
 	if (containerId.empty())
 	{
-		// A pull thread owns its own exit; native fallback takes the OS answer.
 		onExit(returnValue());
 		return;
 	}
 
-	// The marker demotion may suppress the next poll until this ages past the backstop.
 	m_lastBackendPollMs.store(
 		std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch())
 			.count(),
 		std::memory_order_release);
 
-	// Docker decides; a channel failure never fabricates an exit.
 	const auto state = this->inspectState(containerId);
 	if (!state)
 	{
@@ -392,19 +358,16 @@ std::optional<int> DockerApiProcess::containerHealthVerdict()
 	if (containerId.empty())
 		return std::nullopt;
 
-	// Health exists only when the image defines a HEALTHCHECK.
 	const auto state = this->inspectState(containerId);
 	if (!state)
 	{
-		// Fail closed: a channel failure is not proof of health.
 		LOG_WAR << fname << "container inspect failed, marking unhealthy";
 		return 1;
 	}
-	// A stopped container keeps its last Health; reading it would bounce a dead app back to healthy.
 	if (!(*state)["running"].asBool())
 		return 1;
 	if (!HAS_JSON_FIELD(*state, "health"))
-		return std::nullopt; // no image HEALTHCHECK to read
+		return std::nullopt;
 
 	const auto status = GET_JSON_STR_VALUE(*state, "health");
 	if (status == "healthy")
@@ -412,7 +375,7 @@ std::optional<int> DockerApiProcess::containerHealthVerdict()
 	if (status == "unhealthy")
 		return 1;
 	if (status == "starting")
-		return 0; // docker's own start-period leniency
+		return 0;
 	LOG_WAR << fname << "unknown HEALTHCHECK status <" << status << ">";
 	return std::nullopt;
 }
@@ -424,7 +387,6 @@ std::optional<int> DockerApiProcess::execHealthProbe(const std::string &cmd)
 	if (containerId.empty() || cmd.empty())
 		return std::nullopt;
 
-	// The agent owns the exec protocol; the daemon sends the parsed argv.
 	Json::Value body;
 	auto cmdArray = Json::Value(Json::arrayValue);
 	for (const auto &arg : Utility::str2argv(cmd))
@@ -513,8 +475,6 @@ void DockerApiProcess::sweepOrphanContainers()
 			const auto appName = labels.isObject() ? GET_JSON_STR_VALUE(labels, DOCKER_LABEL_APP) : std::string();
 			if (appName.empty())
 				continue;
-			// Another node's container on the shared engine is not ours to judge;
-			// the node that owns it runs its own sweep.
 			if (!labels.isObject() || GET_JSON_STR_VALUE(labels, DOCKER_LABEL_NODE) != dockerNodeIdentity())
 				continue;
 			const auto app = Configuration::instance()->getApp(appName, false);
@@ -554,7 +514,6 @@ void DockerApiProcess::selfCheckDockerAgent()
 		return;
 	}
 
-	// A short retry covers the agent's boot race after the PSK hand-over.
 	for (int attempt = 1; attempt <= 3; attempt++)
 	{
 		try
@@ -594,8 +553,6 @@ void DockerApiProcess::adoptRecoveredContainer()
 	if (!containerId().empty())
 		return;
 
-	// Same ownership proof the agent's run operation applies: only a container
-	// labeled for this app is adopted.
 	auto resp = requestDockerAgent(web::http::methods::GET,
 									   Utility::stringFormat("/%s", m_containerName.c_str()), {}, nullptr);
 	if (resp->statusCode != web::http::status_codes::OK)
@@ -624,18 +581,15 @@ void DockerApiProcess::terminateImpl()
 {
 	const static char fname[] = "DockerApiProcess::terminateImpl() ";
 
-	// A pull in flight has no container; cancel ends its bounded request silently.
 	m_pullCancelled.store(true, std::memory_order_release);
 
 	auto containerId = takeContainerId();
 	if (containerId.empty())
 	{
-		// Image pulls are native child processes owned by AppProcess.
 		AppProcess::terminateImpl();
 		return;
 	}
 
-	// Graceful stop — SIGTERM first; docker returns as soon as the container exits.
 	const auto grace = stopGraceSeconds();
 	Json::Value stopBody;
 	stopBody["graceSeconds"] = grace;
@@ -645,14 +599,10 @@ void DockerApiProcess::terminateImpl()
 	if (resp->statusCode >= web::http::status_codes::BadRequest && resp->statusCode != web::http::status_codes::NotFound)
 	{
 		LOG_WAR << fname << "Graceful stop of container <" << containerId << "> failed <" << resp->text << ">";
-		// Never fall back to the host PID (exit handling may have reused it); the kill + delete below is the backstop.
 	}
 
-	// Persist the container's final logs before the delete removes them.
 	archiveContainerLogs(containerId);
 
-	// Kill — unless the container already exited (every stop of a completed run
-	// would otherwise log docker's "cannot kill ... is not running" noise).
 	const auto state = this->inspectState(containerId);
 	if (!state || (*state)["running"].asBool())
 	{
@@ -665,7 +615,6 @@ void DockerApiProcess::terminateImpl()
 		}
 	}
 
-	// Delete
 	resp = requestDockerAgent(web::http::methods::DEL, Utility::stringFormat("/%s", containerId.c_str()),
 								  {{"force", "1"}, {"volumes", "1"}}, nullptr);
 
@@ -674,7 +623,6 @@ void DockerApiProcess::terminateImpl()
 		LOG_WAR << fname << "Delete container <" << containerId << "> failed <" << resp->text << ">";
 	}
 
-	// Detach manually
 	this->detach();
 }
 
@@ -685,14 +633,13 @@ pid_t DockerApiProcess::startImpl(std::string cmd, std::string execUser, std::st
 {
 	const static char fname[] = "DockerApiProcess::startImpl() ";
 	LOG_DBG << fname << "Entered";
-	(void)stdinPipe; // registration rejects pipe stdin for container apps
-	(void)sandbox;   // a container is isolated by Docker, never by Landlock
+	(void)stdinPipe;
+	(void)sandbox;
 	{
 		std::lock_guard guard(m_dockerMutex);
 		m_stdoutFile = stdoutFile;
 	}
 
-	// Fail here: with the service off, the forwarded 404 would read as "image missing".
 	if (const auto unavailable = dockerUnavailableReason(); !unavailable.empty())
 	{
 		LOG_WAR << fname << "cannot start container application: " << unavailable;
@@ -700,7 +647,6 @@ pid_t DockerApiProcess::startImpl(std::string cmd, std::string execUser, std::st
 		return INVALID_PID;
 	}
 
-	// Image presence: on-demand runs never pull, managed applications arm the pull as an intermediate run.
 	auto resp = requestDockerAgent(web::http::methods::GET, "/image", {{"ref", m_dockerImage}}, nullptr);
 	if (resp->statusCode == web::http::status_codes::NotFound)
 	{
@@ -738,7 +684,6 @@ pid_t DockerApiProcess::startImpl(std::string cmd, std::string execUser, std::st
 		return INVALID_PID;
 	}
 
-	// Validate input metadata format
 	if (!stdinFileContent.isNull() && !stdinFileContent.isObject())
 	{
 		auto msg = std::string("input error format of metadata, should be a JSON format for Docker container definition: ") +
@@ -748,35 +693,28 @@ pid_t DockerApiProcess::startImpl(std::string cmd, std::string execUser, std::st
 		return INVALID_PID;
 	}
 
-	// First-class fields were compiled into metadata by the application; labels are stamped agent-side.
 	auto createBody = stdinFileContent.isObject() ? stdinFileContent : Json::Value(Json::objectValue);
 
-	// Set command
 	if (cmd.length())
 	{
 		createBody["Cmd"] = JSON::toJsonArray(Utility::str2argv(cmd));
 	}
 
-	// Set image
 	if (m_dockerImage.length())
 	{
 		createBody["Image"] = std::string(m_dockerImage);
 	}
 
-	// Container user follows the application's execution_user, the intuitive
-	// mapping; an explicit metadata User still wins.
 	if (execUser.length() && !HAS_JSON_FIELD(createBody, "User"))
 	{
 		createBody["User"] = execUser;
 	}
 
-	// Set working directory
 	if (workDir.length())
 	{
 		createBody["WorkingDir"] = workDir;
 	}
 
-	// Set environment variables
 	if (envMap.size())
 	{
 		auto array = Json::Value(Json::arrayValue);
@@ -789,7 +727,6 @@ pid_t DockerApiProcess::startImpl(std::string cmd, std::string execUser, std::st
 		createBody["Env"] = array;
 	}
 
-	// Configure host settings
 	if (HAS_JSON_FIELD(createBody, "HostConfig") && !createBody["HostConfig"].isObject())
 	{
 		setStartError("Docker HostConfig must be a JSON object");
@@ -810,18 +747,14 @@ pid_t DockerApiProcess::startImpl(std::string cmd, std::string execUser, std::st
 			hostConfig["NanoCPUs"] = static_cast<int64_t>(limit->m_cpuCores * 1e9);
 	}
 
-	// Keep the stopped container until its final state/logs are inspected.
 	hostConfig["AutoRemove"] = false;
 	Json::Value restartPolicy;
 	restartPolicy["Name"] = "no";
 	hostConfig["RestartPolicy"] = restartPolicy;
 	createBody["HostConfig"] = hostConfig;
 
-	// Shell mode's generated script never travels as a host bind (invisible to a
-	// docker.sock / sibling dockerd): it is inlined into the command instead.
 	inlineShellScriptCmd(createBody);
 
-	// Docker.HostSecurityPolicy: audited or rejected before the container exists.
 	{
 		const auto policy = Configuration::instance()->getDockerHostSecurityPolicy();
 		if (policy != "off")
@@ -845,9 +778,6 @@ pid_t DockerApiProcess::startImpl(std::string cmd, std::string execUser, std::st
 		}
 	}
 
-	// One signed call: owned leftovers removed, container created, started, inspected.
-	// A managed application re-binds to a still-running orphan of its own instead
-	// of replacing it, so a node crash keeps the container and its in-container state.
 	const auto ownerApplication = owner().lock();
 	Json::Value runRequest;
 	runRequest["name"] = m_containerName;
@@ -867,7 +797,6 @@ pid_t DockerApiProcess::startImpl(std::string cmd, std::string execUser, std::st
 	}
 
 	const auto runResponse = JSON::parse(resp->text, nullptr);
-	// The replaced leftover's final logs precede this run's own output.
 	const auto replacedLogs = GET_JSON_STR_VALUE(runResponse, "replacedLogs");
 	if (!stdoutFile.empty() && !replacedLogs.empty())
 	{
@@ -895,9 +824,6 @@ pid_t DockerApiProcess::startImpl(std::string cmd, std::string execUser, std::st
 	if (pid > 1 && pid <= std::numeric_limits<pid_t>::max())
 	{
 		this->attach(static_cast<pid_t>(pid));
-		// A containerized daemon cannot see sibling containers' host PIDs;
-		// Docker's own state becomes the liveness authority
-		// (needsAlwaysExitPoll / reportBackendExit).
 		m_hostPidVisible.store(AppProcess::running(), std::memory_order_release);
 		m_containerRunning.store(true, std::memory_order_release);
 		LOG_INF << fname << "started pid <" << pid << "> (visible: " << m_hostPidVisible.load(std::memory_order_acquire)
@@ -922,17 +848,14 @@ void DockerApiProcess::startApiImagePull(std::map<std::string, std::string> envM
 
 	m_pullCancelled.store(false, std::memory_order_release);
 	m_pullInFlight.store(true, std::memory_order_release);
-	// Accepted run without a PID — the early-exit handshake; the pull thread owns the report.
 	resolveStart(true, INVALID_PID);
 
-	// The thread holds the only strong self reference until its request ends.
 	auto self = std::dynamic_pointer_cast<DockerApiProcess>(shared_from_this());
 	std::thread(
 		[self = std::move(self), envMap = std::move(envMap), pullTimeoutSeconds, stdoutFile]() mutable
 		{
 			const static char pullName[] = "DockerApiProcess::imagePullThread ";
 
-			// A stop that raced this thread must not launch the pull; the exit report still fires.
 			if (self->m_pullCancelled.load(std::memory_order_acquire))
 			{
 				self->setStartError("image pull cancelled");
@@ -945,7 +868,6 @@ void DockerApiProcess::startApiImagePull(std::map<std::string, std::string> envM
 			std::string progressDump;
 			try
 			{
-				// Daemon-side secrets in the body; same-reference pulls collapse agent-side.
 				Json::Value body;
 				body["ref"] = self->m_dockerImage;
 				body["timeoutSeconds"] = pullTimeoutSeconds;
@@ -999,7 +921,6 @@ void DockerApiProcess::startApiImagePull(std::map<std::string, std::string> envM
 				LOG_INF << pullName << "image <" << self->m_dockerImage << "> pulled, progress bytes <"
 						<< progressDump.size() << ">, stdout file <" << (stdoutFile.empty() ? "<none>" : stdoutFile) << ">";
 
-			// The only exit report this PID-less run ever gets.
 			self->onExit(exitCode);
 			self->m_pullInFlight.store(false, std::memory_order_release);
 		})
@@ -1019,13 +940,11 @@ const std::string DockerApiProcess::getOutputMsg(long *position, int maxSize, bo
 											nullptr);
 		if (resp->statusCode != web::http::status_codes::OK)
 		{
-			// An error body is not application output; fall back to the archived stdout file.
 			LOG_WAR << "DockerApiProcess::getOutputMsg() log fetch failed <" << resp->statusCode << ">";
 			return AppProcess::getOutputMsg(position, maxSize, readLine);
 		}
 
-		// The cursor advances only to fully delivered lines; truncated ones re-deliver on the next poll.
-		std::vector<std::tuple<std::string, long, size_t, size_t>> lines; // payload, epoch ns, start, payload end
+		std::vector<std::tuple<std::string, long, size_t, size_t>> lines;
 		const auto parsed = JSON::parse(resp->text, nullptr);
 		if (parsed.isObject() && parsed["lines"].isArray())
 		{
@@ -1065,7 +984,6 @@ const std::string DockerApiProcess::getOutputMsg(long *position, int maxSize, bo
 			{
 				if (nanos < 0 || nanos <= *position)
 					continue;
-				// Fully delivered: neither end truncated nor beginning cut into.
 				if (start >= frontCut && payloadEnd <= output.size())
 					*position = nanos;
 			}
@@ -1073,10 +991,6 @@ const std::string DockerApiProcess::getOutputMsg(long *position, int maxSize, bo
 		return output;
 	}
 
-	// No container is left (the run was stopped and its container removed, or it
-	// never created one): the output lives in this run's stdout slot, written by
-	// the terminate-time log archive. The base fallback reads the path attach()
-	// left behind, which is empty for container runs, and drops the archive.
 	if (const auto archiveFile = this->stdoutArchiveFile(); !archiveFile.empty())
 	{
 		try
@@ -1085,8 +999,6 @@ const std::string DockerApiProcess::getOutputMsg(long *position, int maxSize, bo
 		}
 		catch (const std::invalid_argument &)
 		{
-			// A container-log cursor is a nanosecond stamp, not a byte offset:
-			// restart the archive read instead of failing the output request.
 			if (position)
 				*position = 0;
 			return Utility::readFileCpp(archiveFile, position, maxSize, readLine);
@@ -1127,7 +1039,6 @@ std::shared_ptr<HttpResponse> DockerApiProcess::requestDockerAgent(const web::ht
 	if (body)
 	{
 		bodyContent = JSON::dump(*body);
-		// Mask container Env and registry passwords in the logged copy.
 		auto logBody = *body;
 		if (logBody.isMember("createBody") && logBody["createBody"].isObject() && logBody["createBody"].isMember("Env"))
 			logBody["createBody"]["Env"] = "***";
@@ -1141,7 +1052,6 @@ std::shared_ptr<HttpResponse> DockerApiProcess::requestDockerAgent(const web::ht
 	std::string errorMsg = std::string("exception caught: ").append(path);
 	const long effectiveTimeout = timeoutSeconds > 0 ? timeoutSeconds : DOCKER_REQUEST_TIMEOUT_SECONDS;
 
-	// Idempotent GETs retry once (agent restart window); mutations never retry.
 	const int maxAttempts = (mtd == web::http::methods::GET) ? 2 : 1;
 	const auto requestStart = std::chrono::steady_clock::now();
 	for (int attempt = 1; attempt <= maxAttempts; attempt++)
@@ -1151,7 +1061,6 @@ std::shared_ptr<HttpResponse> DockerApiProcess::requestDockerAgent(const web::ht
 			const auto ssl = dockerAgentSslConfig();
 			response = RestClient::request(restURL, mtd, wrapperPath, bodyContent, header, query, effectiveTimeout,
 										   ssl ? &*ssl : nullptr);
-			// A transport failure returns normally with status 0 (the error callback never raises); retry like the exception path.
 			if (response->statusCode != 0 || attempt == maxAttempts)
 				break;
 		}
@@ -1175,17 +1084,14 @@ std::shared_ptr<HttpResponse> DockerApiProcess::requestDockerAgent(const web::ht
 	}
 	if (response->statusCode == 0)
 	{
-		// Never leave a fake status 0 success behind.
 		response->statusCode = web::http::status_codes::ServiceUnavailable;
 		response->text = "connection to the agent container service failed";
 	}
-	// Make a full-timeout stall visible with its duration.
 	LOG_DBG << fname << path << " status <" << response->statusCode << "> took <"
 			<< std::chrono::duration<double>(std::chrono::steady_clock::now() - requestStart).count() << "s>";
 	return response;
 }
 
-// The agent's inspect projection: {id, pid, running, exitCode, health, labels}.
 std::optional<Json::Value> DockerApiProcess::inspectState(const std::string &idOrName) const
 {
 	auto resp = requestDockerAgent(web::http::methods::GET, Utility::stringFormat("/%s", idOrName.c_str()), {}, nullptr);
@@ -1202,7 +1108,6 @@ std::optional<Json::Value> DockerApiProcess::inspectState(const std::string &idO
 	return state;
 }
 
-// The agent's log projection joined back into plain text (timestamps dropped).
 std::string DockerApiProcess::joinLogLines(const Json::Value &logs)
 {
 	if (!logs.isObject() || !logs["lines"].isArray())

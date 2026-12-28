@@ -1,5 +1,3 @@
-// src/common/os/filesystem_windows.cpp
-// Windows-specific filesystem utilities.
 
 #include "filesystem.h"
 
@@ -157,7 +155,6 @@ namespace os
 			return false;
 		}
 
-		// Windows does not support POSIX file permissions
 		return false;
 	}
 
@@ -171,7 +168,6 @@ namespace os
 
 			if (fileName.empty())
 			{
-				// Use GetTempFileNameA for reliable temp file creation
 				char tmpDir[MAX_PATH];
 				GetTempPathA(MAX_PATH, tmpDir);
 				char tmpFile[MAX_PATH];
@@ -185,8 +181,6 @@ namespace os
 			}
 			else
 			{
-				// Use GetTempFileNameA with the parent directory to generate a unique file,
-				// matching POSIX mkstemp behavior that appends a random suffix.
 				auto parentDir = fs::absolute(fileName).parent_path();
 				std::string prefix = fs::path(fileName).filename().string();
 				if (prefix.size() > 3)
@@ -205,8 +199,6 @@ namespace os
 			sa.nLength = sizeof(sa);
 			sa.bInheritHandle = FALSE;
 			sa.lpSecurityDescriptor = NULL;
-			// Owner-only mode gets an explicit DACL; descriptor failures fall
-			// back to the plain path, which errors out rather than weakening.
 			PSECURITY_DESCRIPTOR ownerOnly = NULL;
 			const bool ownerOnlyMode = (mode & 0600) != 0 && (mode & 0077) == 0;
 			if (ownerOnlyMode &&
@@ -270,4 +262,4 @@ namespace os
 		}
 	}
 
-} // namespace os
+}

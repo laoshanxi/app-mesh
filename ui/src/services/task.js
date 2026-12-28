@@ -2,7 +2,6 @@ import { getClient } from '@/utils/appmeshClient'
 import { ElMessage } from 'element-plus'
 
 export default {
-  // only task-server apps expose task_status ("idle"/"busy"); auto-select a default (prefer "pytask").
   getTaskApps(vueComp) {
     vueComp.appsLoading = true
     getClient().listApps().then(data => {
@@ -31,7 +30,6 @@ export default {
     }
     getClient().runTask(vueComp.selectedApp, vueComp.payload, vueComp.timeout)
       .then(res => {
-        // run_task resolves to an object or a JSON string -> parse defensively.
         if (typeof res === 'object' && res !== null) {
           vueComp.result = res
           vueComp.resultIsJson = true

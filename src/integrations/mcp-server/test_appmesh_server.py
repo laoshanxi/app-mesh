@@ -133,8 +133,6 @@ def _ensure_fastmcp_stub() -> None:
 
 _ensure_fastmcp_stub()
 
-# The in-test stub has no __version__; the wire-level test below only runs
-# against the real fastmcp/mcp SDK.
 HAS_REAL_FASTMCP = getattr(sys.modules["fastmcp"], "__version__", None) is not None
 
 import auth as auth_module  # noqa: E402
@@ -349,13 +347,10 @@ class TestTransferFile(unittest.TestCase):
 
     def test_upload_url_rejects_malformed_daemon_reply(self):
         resp = self._ticket_response()
-        # A non-local upload_url would send the ticket to a host we did not issue it for.
         resp.json.return_value["upload_url"] = "https://other.example:6060/appmesh/files/redeem"
         self.client._request_http.return_value = resp
         with self.assertRaises(ToolError):
             self.transfer_file("upload_url", remote_file="/tmp/up file.txt", token=self.token)
-        # The ticket header is what authenticates the redeem hop; without it the
-        # returned coordinates are useless.
         resp.json.return_value = self._ticket_response().json.return_value
         resp.json.return_value["headers"] = {"X-File-Path": "/tmp/up%20file.txt"}
         with self.assertRaises(ToolError):

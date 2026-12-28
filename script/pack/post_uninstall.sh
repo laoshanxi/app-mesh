@@ -1,15 +1,8 @@
 #!/usr/bin/env bash
 
-################################################################################
-# RPM/DEB/PKG Post-Uninstallation Script
-# Purpose: Remove App Mesh service files and clean up related files after
-# package uninstallation.
-# Usage: Automatically executed after package uninstallation.
-# Supports: Linux (systemd/init.d) and macOS (launchd)
-################################################################################
 
-set +e # Allow script to continue on errors
-set -u # Exit on undefined variables
+set +e
+set -u
 
 log() { echo "[$(date '+%Y-%m-%d %H:%M:%S')] $*"; }
 info() { log "INFO" "$@"; }
@@ -24,8 +17,6 @@ detect_os() {
     esac
 }
 
-# Same distro detection as setup.sh's get_os_type, so the unregister below
-# mirrors exactly the registration install performed.
 detect_linux_distro() {
     if [ -f /etc/os-release ]; then
         # shellcheck source=/dev/null
@@ -85,7 +76,6 @@ setup_platform_vars() {
         readonly SYSTEMD_FILE=""
         readonly INITD_FILE=""
     else
-        # Same fallback order as setup.sh, which selected the path at install time.
         if [[ -d /usr/share/bash-completion/completions ]]; then
             readonly BASH_COMPLETION_DIR="/usr/share/bash-completion/completions"
         else
@@ -97,7 +87,6 @@ setup_platform_vars() {
         readonly LAUNCHD_FILE=""
     fi
 
-    # Detect install dir before cleanup_service removes unit/plist/initd files.
     readonly PROG_HOME="$(detect_install_dir "$os_type" "$@")"
     readonly BASH_COMPLETION_PATH="${BASH_COMPLETION_DIR}/appm"
     readonly APPM_SOFTLINK="/usr/local/bin/appm"
@@ -127,8 +116,6 @@ cleanup_linux_initd_service() {
         if ! service appmesh stop 2>/dev/null; then
             error "Failed to stop $SERVICE_NAME service"
         fi
-        # Undo the registration setup.sh performed, or the runlevel links
-        # outlive the removed init script.
         case "$(detect_linux_distro)" in
         rhel | centos)
             command -v chkconfig >/dev/null 2>&1 && chkconfig --del appmesh 2>/dev/null || true
@@ -242,9 +229,6 @@ cleanup_purge_config() {
     fi
 }
 
-################################################################################
-# Main Function
-################################################################################
 main() {
     # Only clean up on real removal (RPM $1=0, DEB remove/purge, or direct invocation).
     if [[ "$(detect_os)" == "linux" ]]; then
@@ -262,7 +246,6 @@ main() {
     setup_platform_vars "$@"
     cleanup_service
     cleanup_bash_completion
-    # cleanup_temp_files
     cleanup_binary
     cleanup_purge_config "$@"
     cleanup_macos_specific
@@ -270,5 +253,4 @@ main() {
     info "Post-uninstallation cleanup completed successfully"
 }
 
-# Execute main function
 main "$@"

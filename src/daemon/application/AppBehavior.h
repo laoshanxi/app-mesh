@@ -1,4 +1,3 @@
-// src/daemon/application/AppBehavior.h
 #pragma once
 
 #include <map>
@@ -34,12 +33,9 @@ protected:
 	void behaviorInit(Json::Value config);
 	Json::Value behaviorAsJson();
 
-	// behavior getting
 	AppBehavior::Action exitAction(int code);
 
 protected:
-	// action for exit code beside m_exitCodeEvent
 	AppBehavior::Action m_exitEvent;
-	// key: exit code, Value: action
 	std::map<int, AppBehavior::Action> m_exitCodeEvent;
 };

@@ -1,4 +1,3 @@
-// src/daemon/rest/event/EventDispatcher.cpp
 #include "EventDispatcher.h"
 #include "../../../common/Utility.h"
 #include "../../../common/json.h"
@@ -9,7 +8,6 @@
 
 namespace
 {
-	// Caller holds m_mutex.
 	template <typename IndexKey>
 	void removeFromIndex(std::multimap<IndexKey, std::string> &index, const IndexKey &key, const std::string &subId)
 	{
@@ -88,7 +86,6 @@ void EventDispatcher::dispatch(const std::string &appName, AppEventType type, co
 	std::string ownerPrincipalId;
 	int legacyPermission = 11;
 	bool concreteResource = false;
-	// Resolve before delivery serialization: getApp() acquires the configuration lock.
 	if (appName != "*")
 	{
 		if (const auto app = m_configuration->getApp(appName, false))
@@ -107,9 +104,6 @@ void EventDispatcher::dispatch(const std::string &appName, AppEventType type, co
 		legacyPermission = removedLegacyPermission;
 	}
 
-	// Delivery callbacks terminate at the transport layer and do not re-enter
-	// EventDispatcher. Serialize the pass so each subscription observes ordered, non-concurrent
-	// delivery, without holding the subscription-index mutex in a callback.
 	std::lock_guard deliveryGuard(m_deliveryMutex);
 	auto seq = m_sequence++;
 	auto now = std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count();
@@ -124,10 +118,6 @@ void EventDispatcher::dispatch(const std::string &appName, AppEventType type, co
 	eventPayload["sequence"] = seq;
 	eventPayload["data"] = data;
 
-	// Pre-serialize ONCE; per-subscriber toJson() splices subscription_id in by
-	// string concat instead of cloning the JSON DOM N times.  JSON::dump replaces
-	// invalid UTF-8 bytes (binary stdout) with U+FFFD instead of throwing and
-	// marking every STDOUT subscriber dead.
 	auto basePayloadDump = std::make_shared<std::string>(JSON::dump(eventPayload));
 
 	uint32_t typeBit = static_cast<uint32_t>(type);
@@ -231,7 +221,6 @@ void EventDispatcher::removeByConnection(const ConnectionKey &connKey)
 		{
 			auto appName = std::move(subIt->second.appName);
 
-			// Remove from app index
 			removeFromIndex(m_appIndex, appName, subId);
 			m_subscriptions.erase(subIt);
 		}
@@ -261,7 +250,6 @@ void EventDispatcher::removeByApp(const std::string &appName)
 	{
 		if (auto subIt = m_subscriptions.find(subId); subIt != m_subscriptions.end())
 		{
-			// Remove from connection index
 			removeFromIndex(m_connectionIndex, subIt->second.connKey, subId);
 			m_subscriptions.erase(subIt);
 		}
@@ -309,13 +297,10 @@ void EventDispatcher::flushStdout(const std::string &appName, AppProcess *proces
 {
 	const static char fname[] = "EventDispatcher::flushStdout() ";
 
-	// Read [pos, EOF] on disk and emit one final STDOUT_OUTPUT with finished=true.
 	if (!process || !hasStdoutSubscriber(appName))
 		return;
 	try
 	{
-		// Capture chunk start before getOutput advances `pos` by reference, to keep
-		// `position` semantics consistent with StdoutPump's start-of-chunk convention.
 		const long startPos = pos;
 		auto output = process->getOutputMsg(&pos, 1024 * 1024);
 		if (!output.empty())

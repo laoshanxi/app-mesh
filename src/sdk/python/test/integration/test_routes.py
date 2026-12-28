@@ -30,23 +30,20 @@ import uuid
 import requests
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
-sys.path.insert(0, os.path.abspath(os.path.join(_HERE, "..")))        # test/  -> _support package
-sys.path.insert(0, os.path.abspath(os.path.join(_HERE, "..", "..")))  # src/sdk/python -> appmesh
+sys.path.insert(0, os.path.abspath(os.path.join(_HERE, "..")))
+sys.path.insert(0, os.path.abspath(os.path.join(_HERE, "..", "..")))
 from appmesh import AppMeshClient, App, AppMeshRequestError
 from _support import ssl_shim  # noqa: F401  # APPMESH_TEST_SSL_VERIFY override for self-signed daemons
 from _support import config
 from _support import app_cleanup
 
-# End the module at the app list it started with; one-shot run apps otherwise leak.
 setUpModule = app_cleanup.setUpModule
 tearDownModule = app_cleanup.tearDownModule
 
 _PREFIX = "IT_RT_"
 _SHARE_DIR = os.environ.get("APPMESH_TEST_WORK_SHARE", "/opt/appmesh/work/share")
-# Daemon-side python binary; a Windows daemon runs python.exe (and cmd has no sleep).
 DAEMON_PY = "python" if sys.platform == "win32" else "python3"
 
-# Route/verb matrix: method -> path the standardized table must serve.
 _COLLECTIONS = (
     ("/appmesh/apps", list),
     ("/appmesh/labels", dict),
@@ -55,9 +52,6 @@ _COLLECTIONS = (
     ("/appmesh/security/apikeys", list),
 )
 
-# Pre-9799e6ce addresses that lost their aliases. URI suffixes ending in
-# "/subscribe" are intercepted by the worker as subscription attempts and
-# never reach the 404 path, so they stay out of this matrix.
 _LEGACY_ROUTES = (
     ("GET", "/appmesh/applications"),
     ("GET", "/appmesh/app/x"),
@@ -133,16 +127,11 @@ class TestPluralCollections(TestCase):
             self.assertEqual(404, resp.status_code, "{} {}".format(method, path))
 
     def test_route_table_404_shape(self):
-        # Distinguish the routing-layer 404 from a handler's NotFound: only the
-        # former proves the alias is gone from the dispatch table.
         resp = _auth("GET", "/appmesh/apikeys")
         self.assertEqual(404, resp.status_code)
         self.assertIn("Path not found", resp.text)
 
     def test_method_not_bound_on_route_is_405(self):
-        # PATCH belongs to principals only; PUT is not a principal verb.
-        # Another method serves each of these paths, so the dispatch layer
-        # answers 405 Method Not Allowed (0f0e986b), not a routing 404.
         for method, path in (
             ("PATCH", "/appmesh/apps/" + _PREFIX + "x"),
             ("PATCH", "/appmesh/labels/k"),
@@ -155,10 +144,6 @@ class TestPluralCollections(TestCase):
             self.assertIn("Method not allowed", resp.text, path)
 
     def test_label_keys_with_separator_or_wildcard_rejected(self):
-        # A decoded '/' or '*' must fail the anchored label route (e76d870d)
-        # instead of silently truncating to the first path segment. A literal
-        # separator never matches the route (404); percent-encoded it matches
-        # the route but fails the handler's re-anchored capture (400).
         before = _auth("GET", "/appmesh/labels").json()
         probes = (
             ("PUT", "/appmesh/labels/" + _PREFIX + "a/b", 404),
@@ -204,7 +189,6 @@ class TestAppResourceVerbs(TestCase):
             _cleanup_app(name)
 
     def test_put_rejects_url_body_name_mismatch(self):
-        # The body name is authoritative; a mismatch is a client bug (400).
         resp = _auth("PUT", "/appmesh/apps/" + _PREFIX + "URL",
                      json={"name": _PREFIX + "BODY", "command": "echo"})
         self.assertEqual(400, resp.status_code)
@@ -225,8 +209,6 @@ class TestAppResourceVerbs(TestCase):
         self.assertIn(_PREFIX + "SYNC_OUT", resp.text)
 
     def test_run_endpoint_without_sync_returns_process_handle(self):
-        # sync absent and sync=0 are both the async variant: the reply is the
-        # run-instance name plus process uuid, never buffered output.
         names = []
         try:
             for query in ({}, {"sync": "0"}):
@@ -271,12 +253,9 @@ class TestAppResourceVerbs(TestCase):
                 _cleanup_app(handle)
 
     def test_literal_route_wins_over_capture_pattern(self):
-        # DELETE /appmesh/apps/subscribe must hit the unsubscribe literal, not
-        # the delete-app regex capturing "subscribe" as an app name.
         resp = _auth("DELETE", "/appmesh/apps/subscribe")
         self.assertEqual(400, resp.status_code)
         self.assertIn("subscription_id", resp.text)
-        # GET has no literal for it: "subscribe" is just a missing app name.
         resp = _auth("GET", "/appmesh/apps/subscribe")
         self.assertEqual(404, resp.status_code)
 
@@ -302,8 +281,6 @@ class TestPatchVerb(TestCase):
         self.assertEqual("active", patched.json()["status"])
 
     def test_patch_principal_rejects_unknown_fields_and_claims(self):
-        # Identity claims come from the verified token only; a body key outside
-        # the writable set is rejected instead of silently no-oping.
         pid = _principal_id_of_self()
         for field in ("display_name", "email"):
             resp = _auth("PATCH", "/appmesh/principals/" + pid, json={field: _PREFIX + "x"})
@@ -320,8 +297,6 @@ class TestPatchVerb(TestCase):
         self.assertEqual(403, resp.status_code)
 
     def test_patch_unknown_principal_requires_identity(self):
-        # A PATCH addressing a principal the store lacks may only upsert with a
-        # full kind/issuer/subject binding; status alone is a 400.
         resp = _auth("PATCH", "/appmesh/principals/" + _PREFIX + "NOPE", json={"status": "active"})
         self.assertEqual(400, resp.status_code)
 
@@ -388,8 +363,6 @@ class TestUnauthenticatedRoutes(TestCase):
             self.assertEqual(401, resp.status_code, "{} {}".format(method, path))
 
     def test_gone_routes_stay_404_without_auth(self):
-        # Routing precedes authentication: a 404 here (vs the 401 above) is the
-        # proof the legacy address no longer exists at all.
         self.assertEqual(404, _raw("GET", "/appmesh/app/x").status_code)
         self.assertEqual(404, _raw("GET", "/appmesh/apikeys").status_code)
 
@@ -402,7 +375,6 @@ class TestSdkRawCrossCheck(TestCase):
         config.attach_test_bearer(client)
         name = _PREFIX + "SDKRAW"
         try:
-            # Collections: SDK response equals the raw route payload.
             sdk_apps = sorted(app.name for app in client.list_apps())
             raw_apps = sorted(a["name"] for a in _auth("GET", "/appmesh/apps").json())
             self.assertEqual(raw_apps, sdk_apps)
@@ -410,15 +382,12 @@ class TestSdkRawCrossCheck(TestCase):
             self.assertEqual(_auth("GET", "/appmesh/roles").json(), client.list_roles())
             self.assertEqual(_auth("GET", "/appmesh/principals").json(), client.list_principals())
 
-            # register_app goes through PUT /appmesh/apps/<name>; the raw
-            # resource path must then serve the same definition.
             client.register_app(App({"name": name, "command": "echo " + _PREFIX + "SDK", "enabled": 0}))
             raw_view = _auth("GET", "/appmesh/apps/" + name)
             self.assertEqual(200, raw_view.status_code)
             self.assertEqual("echo " + _PREFIX + "SDK", raw_view.json()["command"])
             self.assertEqual(name, client.get_app(name).name)
 
-            # run_app uses POST /appmesh/apps/run?sync=1.
             exit_code, output = client.run_app("echo " + _PREFIX + "CROSS", max_time=30)
             self.assertEqual(0, exit_code)
             self.assertIn(_PREFIX + "CROSS", output)

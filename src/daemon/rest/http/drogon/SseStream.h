@@ -1,4 +1,3 @@
-// src/daemon/rest/http/drogon/SseStream.h
 #pragma once
 
 #include <atomic>

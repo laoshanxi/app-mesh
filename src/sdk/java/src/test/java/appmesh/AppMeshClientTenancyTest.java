@@ -27,7 +27,6 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
-/** Daemon-free coverage for namespace headers and tenancy/security endpoints. */
 public class AppMeshClientTenancyTest {
     private static final class SentRequest {
         String method;

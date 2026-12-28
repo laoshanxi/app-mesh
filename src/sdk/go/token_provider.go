@@ -61,8 +61,6 @@ func (p *StaticTokenProvider) Clear() {
 	p.token = ""
 }
 
-// tokenProviderHolder guards the TokenProvider attached to a requester. An
-// attached provider wins over the static in-memory token; setToken detaches it.
 type tokenProviderHolder struct {
 	mu       sync.RWMutex
 	provider TokenProvider

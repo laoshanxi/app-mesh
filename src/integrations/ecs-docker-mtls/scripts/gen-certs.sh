@@ -1,19 +1,4 @@
 #!/usr/bin/env bash
-################################################################################
-# Generate one shared CA for two App Mesh nodes and the control client.
-#
-# Output:
-#   <out>/ca.pem, <out>/ca-key.pem
-#   <out>/nodes/<name>/{ca.pem,server.pem,server-key.pem,client.pem,client-key.pem}
-#   <out>/control/{ca.pem,client.pem,client-key.pem}
-#
-# Usage:
-#   gen-certs.sh --out DIR --node ecs1=10.0.0.11,ecs1.example.com \
-#                --node ecs2=10.0.0.12 --control control
-#
-# Keep ca-key.pem offline after signing. The TLS material is loaded at daemon
-# start; replace the files and restart the container to rotate certificates.
-################################################################################
 set -euo pipefail
 
 OUT=""

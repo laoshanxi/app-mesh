@@ -1,4 +1,3 @@
-// src/daemon/rest/http/tcp/FileTransferHandler.cpp
 #include "FileTransferHandler.h"
 
 #include <utility>
@@ -36,9 +35,6 @@ void FileTransferHandler::prepareTransfer(Response &resp, int clientId, const st
 {
 	const static char fname[] = "FileTransferHandler::prepareTransfer() ";
 
-	// One transfer per connection: the wire protocol consumes raw frames after
-	// an arm, so a second arm while one is pending would cross-wire the state.
-	// Refuse it; the existing transfer continues undisturbed.
 	if (m_pendingUpload || m_uploadDraining || m_pendingDownload)
 	{
 		auto msg = JSON::dump(Utility::text2json("A file transfer is already active on this connection"));
@@ -50,12 +46,10 @@ void FileTransferHandler::prepareTransfer(Response &resp, int clientId, const st
 		return;
 	}
 
-	// Check for upload request (POST arm of the shared file route)
 	if (resp.http_status == web::http::status_codes::OK && resp.request_uri == REST_PATH_FILES &&
 		requestMethod == web::http::methods::POST && !resp.body.empty() &&
 		resp.headers.count(HTTP_HEADER_KEY_X_Send_File_Socket))
 	{
-		// Defense-in-depth: re-validate using shared validation (RestHandler already validated)
 		const auto fileName = Utility::decode64(resp.headers.find(HTTP_HEADER_KEY_X_Send_File_Socket)->second);
 		if (!FileUploadInfo::isPathLengthValid(fileName))
 		{
@@ -75,7 +69,6 @@ void FileTransferHandler::prepareTransfer(Response &resp, int clientId, const st
 			return;
 		}
 
-		// Same leaf rule as the drogon face: a symlink leaf answers a misleading 409 or silently swaps the link.
 		std::error_code linkEc;
 		if (fs::is_symlink(fs::path(fileName), linkEc))
 		{
@@ -86,7 +79,6 @@ void FileTransferHandler::prepareTransfer(Response &resp, int clientId, const st
 			return;
 		}
 
-		// Temp file lives in the destination's directory so the commit stays on the same filesystem.
 		const auto tempName = FileUploadInfo::makeTempPath(fileName);
 		if (!FileUploadInfo::isPathLengthValid(tempName))
 		{
@@ -97,8 +89,6 @@ void FileTransferHandler::prepareTransfer(Response &resp, int clientId, const st
 			LOG_ERR << fname << "Temp upload path too long | ClientID=" << clientId << " | FilePath=" << fileName;
 			return;
 		}
-		// Same strict X-File-Mode contract as the REST faces; the REST route
-		// validated it already, this re-checks forwarded envelopes.
 		const auto fileMode = resp.file_upload_request_headers.get(HTTP_HEADER_KEY_file_mode);
 		if (!fileMode.empty() && !Utility::parseFilePermission(fileMode))
 		{
@@ -117,8 +107,6 @@ void FileTransferHandler::prepareTransfer(Response &resp, int clientId, const st
 														   Configuration::instance()->getFileAllowedBaseDir());
 		if (uploadInfo->m_rejected)
 		{
-			// The fd check saw the resolved temp location leave the jail: a
-			// component was swapped between validation and open.
 			auto msg = JSON::dump(Utility::text2json(Utility::filePathNotAllowedMessage(Configuration::instance()->getFileAllowedBaseDir())));
 			resp.http_status = web::http::status_codes::Forbidden;
 			resp.body = std::vector<std::uint8_t>(msg.begin(), msg.end());
@@ -141,7 +129,6 @@ void FileTransferHandler::prepareTransfer(Response &resp, int clientId, const st
 		LOG_INF << fname << "Upload file transfer initiated | ClientID=" << clientId << " | FilePath=" << fileName;
 	}
 
-	// Check for download request (GET arm of the shared file route)
 	else if (resp.http_status == web::http::status_codes::OK && resp.request_uri == REST_PATH_FILES &&
 			 requestMethod == web::http::methods::GET && !resp.body.empty() &&
 			 resp.headers.count(HTTP_HEADER_KEY_X_Recv_File_Socket))
@@ -165,8 +152,6 @@ void FileTransferHandler::prepareTransfer(Response &resp, int clientId, const st
 			return;
 		}
 
-		// Open-then-verify: the fd serves exactly the file whose resolved location
-		// passed the jail check, so a post-validation symlink swap cannot exfiltrate.
 		std::string resolvedPath;
 		bool jailRejected = false;
 		const int fd = Utility::openFileWithinJail(fileName, false, Configuration::instance()->getFileAllowedBaseDir(),
@@ -200,15 +185,13 @@ void FileTransferHandler::startDownload(const trantor::TcpConnectionPtr &conn, i
 	if (!m_pendingDownload)
 		return;
 
-	// Generator node: refilled as the socket drains (backpressure), framed per
-	// chunk itself; an empty body frame ends the transfer.
 	std::shared_ptr<FdFileStream> stream = std::move(m_pendingDownload);
 	auto terminatorSent = std::make_shared<bool>(false);
 	conn->sendStream(
 		[stream = std::move(stream), terminatorSent = std::move(terminatorSent)](char *buf, std::size_t size) -> std::size_t
 		{
 			if (buf == nullptr || !stream)
-				return 0; // nullptr = the node releasing us
+				return 0;
 			if (*terminatorSent)
 				return 0;
 			if (size <= TCP_MESSAGE_HEADER_LENGTH)
@@ -221,13 +204,9 @@ void FileTransferHandler::startDownload(const trantor::TcpConnectionPtr &conn, i
 			stream->read(buf + TCP_MESSAGE_HEADER_LENGTH, static_cast<std::streamsize>(payloadCapacity));
 			const auto readSize = static_cast<std::size_t>(stream->gcount());
 
-			// Header plus payload; a zero-length body ends the transfer. A read error
-			// also ends it, but is logged daemon-side (the frame protocol has no error marker).
 			tcpframe::writeHeader(buf, readSize);
 			if (readSize == 0)
 			{
-				// A clean end of file is not a failure; only an errored short
-				// read ends the transfer without its data.
 				if (!stream->good() && !stream->eof())
 					LOG_ERR << "FileTransferHandler::startDownload() read error (errno="
 							<< errno << ") ended the download stream early";

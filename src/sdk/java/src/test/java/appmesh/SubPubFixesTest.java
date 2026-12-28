@@ -48,11 +48,6 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.msgpack.jackson.dataformat.MessagePackFactory;
 
-/**
- * Unit tests for the sub/pub fixes ported from the Python SDK: the TCP
- * file-transfer guard, the 401 refresh-retry on TCP/WSS transports, and the
- * WSS forwarded-request bearer semantics.
- */
 public class SubPubFixesTest {
 
     private static java.io.InputStream body(String text) {
@@ -212,9 +207,6 @@ public class SubPubFixesTest {
         }
     }
 
-    // ------------------------------------------------------------------
-    // 401 refresh-retry on the TCP transport.
-    // ------------------------------------------------------------------
 
     private static class ScriptedTCPClient extends AppMeshClientTCP {
         final List<String> tokens = new ArrayList<>();
@@ -306,9 +298,6 @@ public class SubPubFixesTest {
         assertEquals(1, client.calls, "an explicit Authorization header must disable the retry");
     }
 
-    // ------------------------------------------------------------------
-    // 401 refresh-retry on the WSS transport.
-    // ------------------------------------------------------------------
 
     private static class ScriptedWSSClient extends AppMeshClientWSS {
         final List<String> tokens = new ArrayList<>();
@@ -345,9 +334,6 @@ public class SubPubFixesTest {
         assertEquals("fresh-token", client.tokens.get(1));
     }
 
-    // ------------------------------------------------------------------
-    // WSS forwarded requests carry the bearer, per-request or client-wide.
-    // ------------------------------------------------------------------
 
     @Test
     public void testWSSPerRequestForwardCarriesBearer() {
@@ -394,9 +380,6 @@ public class SubPubFixesTest {
                 "an explicit per-request Authorization must not be clobbered");
     }
 
-    // ------------------------------------------------------------------
-    // Live-daemon tests (gated on APPMESH_BEARER_TOKEN, like AppMeshClientTest)
-    // ------------------------------------------------------------------
 
     private static String liveBearer() {
         String bearer = System.getenv("APPMESH_BEARER_TOKEN");

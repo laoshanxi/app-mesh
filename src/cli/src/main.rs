@@ -44,10 +44,6 @@ async fn main() {
     process::exit(code);
 }
 
-/// Only output-follow (`view -a <app> -f`) tolerates errors and exits 0 — like
-/// `tail -f`, the stream ending is not a CLI failure; `ls -f` watch must not.
-/// `--force` (add/rm) only skips the interactive confirmation and must never
-/// mask a failed request: scripts rely on the nonzero exit code.
 fn is_error_tolerant_mode(cli: &Cli) -> bool {
     match &cli.command {
         Commands::View(args) => args.follow && args.app.is_some(),
@@ -55,11 +51,6 @@ fn is_error_tolerant_mode(cli: &Cli) -> bool {
     }
 }
 
-/// Run a command once; when a read-only command is rejected with a 401, attempt
-/// one token refresh and, if that renewed the session, retry once. A command
-/// that changes state is never replayed. A dead refresh grant tears the stored
-/// session down and reports the logon hint instead of the bare "401" the
-/// command produced.
 async fn run_with_session_recovery(cli: &Cli) -> Result<i32> {
     match run(cli).await {
         Err(error) if session_recovery_applies(&cli.command, &error) => {
@@ -73,12 +64,6 @@ async fn run_with_session_recovery(cli: &Cli) -> Result<i32> {
     }
 }
 
-/// Whole-command recovery replays the command from the start, so only commands
-/// that observe Engine state may use it: replaying a mutation repeats its side
-/// effects (a run script executes twice, a task is delivered twice, an upload is
-/// written again). Session-lifecycle commands and interactive shell are also
-/// excluded — logon must not restart its prompts, and a shell must not start
-/// over. When in doubt the command is not replayed.
 fn is_read_only_command(command: &Commands) -> bool {
     match command {
         Commands::Loginfo(_)
@@ -87,7 +72,6 @@ fn is_read_only_command(command: &Commands) -> bool {
         | Commands::Config(_)
         | Commands::Resource(_)
         | Commands::Metric(_) => true,
-        // Workflow queries are task round-trips; only the read actions replay.
         Commands::Workflow(args) => matches!(
             args.command,
             WorkflowCommand::Get(_)
@@ -98,7 +82,6 @@ fn is_read_only_command(command: &Commands) -> bool {
                 | WorkflowCommand::Detail(_)
                 | WorkflowCommand::Inputs(_)
         ),
-        // A bare `label --view` lists; add/delete mutate and must not replay.
         Commands::Label(args) => !args.add && !args.delete,
         Commands::Namespace(args) => matches!(args.command, NamespaceCommand::Ls(_) | NamespaceCommand::Describe(_)),
         Commands::Auth(args) => matches!(
@@ -106,10 +89,7 @@ fn is_read_only_command(command: &Commands) -> bool {
             AuthCommand::Can(_) | AuthCommand::Effective(_) | AuthCommand::Ls(_) | AuthCommand::Get(_)
         ),
         Commands::Group(args) => matches!(args.command, GroupCommand::Ls(_) | GroupCommand::Get(_)),
-        // A dry-run validates without applying, so a replay is harmless.
         Commands::Apply(args) => args.dry_run,
-        // Every other command changes state (logon/logoff, app lifecycle,
-        // run/exec/shell/task, file writes, log level, workflow mutations).
         _ => false,
     }
 }
@@ -173,13 +153,11 @@ fn extract_error_message(err: &anyhow::Error) -> String {
 
 /// Extract "message" field from JSON embedded anywhere in the string.
 fn extract_json_message(s: &str) -> String {
-    // Try the whole string as JSON first
     if let Ok(json) = serde_json::from_str::<serde_json::Value>(s) {
         if let Some(m) = json.get("message").and_then(|v| v.as_str()) {
             return m.to_string();
         }
     }
-    // Try to find JSON object embedded in the string (e.g. "prefix: {\"message\":\"...\"}")
     if let Some(start) = s.find('{') {
         if let Ok(json) = serde_json::from_str::<serde_json::Value>(&s[start..]) {
             if let Some(m) = json.get("message").and_then(|v| v.as_str()) {
@@ -204,9 +182,6 @@ mod tests {
 
     #[test]
     fn force_never_suppresses_error_exit_code() {
-        // `--force` on add/rm (and their aliases) only skips the interactive
-        // confirmation. A failed request must still exit 1 — scripts do
-        // `appm add ... -f || die` and rely on the nonzero code.
         for args in [
             vec!["add", "-a", "x", "-c", "y", "--force"],
             vec!["reg", "-a", "x", "-c", "y", "-f"],
@@ -220,8 +195,6 @@ mod tests {
 
     #[test]
     fn only_output_follow_tolerates_errors() {
-        // `view -a <app> -f` (tail -f-like output follow) tolerates errors;
-        // `ls -f` watch mode and non-follow views must not.
         assert!(is_error_tolerant_mode(&cli(&["view", "-a", "x", "-f"])));
         assert!(!is_error_tolerant_mode(&cli(&["ls", "-f"])));
         assert!(!is_error_tolerant_mode(&cli(&["view", "-a", "x"])));
@@ -237,11 +210,9 @@ mod tests {
 
     #[test]
     fn only_a_typed_401_status_triggers_recovery() {
-        // The 401 may sit anywhere in the context chain.
         let chained = anyhow::Error::new(unauthorized_status(401)).context("Failed to list applications");
         assert!(is_unauthorized(&chained));
 
-        // Another status, or plain text mentioning 401, must not refresh.
         assert!(!is_unauthorized(&anyhow::Error::new(unauthorized_status(403))));
         assert!(!is_unauthorized(&anyhow::Error::new(AppMeshError::ConnectionError(
             "WebSocket connect failed: 401 Unauthorized".into()
@@ -252,8 +223,6 @@ mod tests {
     #[test]
     fn read_only_commands_may_recover() {
         let err = anyhow::Error::new(unauthorized_status(401));
-        // `view`/`view -f` only observe: a replay may reprint output but mutates
-        // nothing, so output follow and list watch may recover too.
         for args in [
             vec!["view"],
             vec!["view", "-a", "x", "-f"],
@@ -278,9 +247,6 @@ mod tests {
 
     #[test]
     fn state_changing_commands_never_replay() {
-        // A whole-command retry after a 401 would repeat the side effects:
-        // `run`/`exec` would execute the script twice, `task` would deliver the
-        // payload twice, and the app/file/workflow mutations would apply again.
         let err = anyhow::Error::new(unauthorized_status(401));
         for args in [
             vec!["logon"],
@@ -358,8 +324,6 @@ mod tests {
 
     #[test]
     fn error_text_mentioning_401_never_recovers() {
-        // Even a read-only command must not replay on plain text that happens to
-        // contain "401"; only a typed 401 status proves the session was rejected.
         let text = anyhow::anyhow!("Engine rejected the access token: 401 Unauthorized");
         assert!(!session_recovery_applies(&cli(&["view"]).command, &text));
         assert!(!session_recovery_applies(&cli(&["loginfo"]).command, &text));

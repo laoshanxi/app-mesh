@@ -9,7 +9,6 @@ import path from 'path'
 export default defineConfig({
   plugins: [
     vue(),
-    // On-demand element-plus: <el-*> tags resolve to per-component JS + CSS.
     Components({
       resolvers: [ElementPlusResolver()]
     }),
@@ -32,10 +31,9 @@ export default defineConfig({
   },
   server: {
     port: 9528,
-    strictPort: true, // fail loudly if taken — never silently drift to another port
+    strictPort: true,
     open: true,
     proxy: {
-      // No changeOrigin: the agent derives X-Forwarded-Host from the browser Host; a rewritten Host fails the daemon's CSRF origin check on every POST.
       '/appmesh': {
         target: 'https://localhost:6060',
         secure: false

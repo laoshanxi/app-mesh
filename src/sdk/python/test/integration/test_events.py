@@ -25,22 +25,18 @@ from unittest import TestCase
 from urllib.parse import urlsplit
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
-sys.path.insert(0, os.path.abspath(os.path.join(_HERE, "..")))        # test/  -> _support package
-sys.path.insert(0, os.path.abspath(os.path.join(_HERE, "..", "..")))  # src/sdk/python -> appmesh
+sys.path.insert(0, os.path.abspath(os.path.join(_HERE, "..")))
+sys.path.insert(0, os.path.abspath(os.path.join(_HERE, "..", "..")))
 from _support import ssl_shim  # noqa: F401  # APPMESH_TEST_SSL_VERIFY override for self-signed daemons
 from _support import config
 from appmesh import App, AppMeshClient, AppMeshClientTCP, AppMeshClientWSS, AppMeshRequestError
 from _support import app_cleanup
 
-# End the module at the app list it started with; one-shot run apps otherwise leak.
 setUpModule = app_cleanup.setUpModule
 tearDownModule = app_cleanup.tearDownModule
 
-# Event deliveries are push-based; the deadline leaves headroom for slow CI.
 EVENT_DEADLINE = 30
-# Bounded settle window for negative assertions, after a positive signal arrived.
 SETTLE_SECONDS = 2.0
-# Daemon-side python binary; a Windows daemon runs python.exe (and cmd has no sleep).
 DAEMON_PY = "python" if sys.platform == "win32" else "python3"
 
 
@@ -89,7 +85,7 @@ class EventSemanticsMixin:
     def _register_disabled(self, name, command, shell=True):
         """Register a disabled app (auto-start would blur which run emitted events)."""
         try:
-            self.client.delete_app(name)  # stale leftover of a failed earlier run
+            self.client.delete_app(name)
         except Exception:
             pass
         self.client.register_app(App({"command": command, "name": name, "shell": shell, "enabled": 0}))
@@ -120,7 +116,6 @@ class EventSemanticsMixin:
         )
         return response.status_code
 
-    # -- round-13 regression pins ------------------------------------------------
 
     def test_01_registered_shell_spaces_exit_on_base_name(self):
         """Shell command with spaces + cd: base-name EXIT subscription fires (b8905e2a).
@@ -132,7 +127,6 @@ class EventSemanticsMixin:
         app_name = "IT_EV_EXIT_SPACES"
         sub = None
         try:
-            # cd . keeps the cd+&& shape of the b8905e2a regression on all three shells.
             self._register_disabled(app_name, "cd . && echo it_ev_spaces_ok && exit 0")
             collector = _EventCollector()
             sub = self.client.subscribe(app_name, ["EXIT"], callback=collector)
@@ -161,7 +155,6 @@ class EventSemanticsMixin:
             inst_collector = _EventCollector()
             base_sub = self.client.subscribe(app_name, ["EXIT"], callback=base_collector)
             run = self.client.run_app_nowait(App({"name": app_name}), max_time=30)
-            # The process sleeps 2s, so the instance-name subscription installs in time.
             inst_sub = self.client.subscribe(run.app_name, ["EXIT"], callback=inst_collector)
             self.assertTrue(base_collector.exit_seen.wait(timeout=EVENT_DEADLINE),
                             "no EXIT on base name within {}s: {}".format(
@@ -197,7 +190,6 @@ class EventSemanticsMixin:
         app_name = "IT_EV_ARGV_EXIT"
         sub = run = None
         try:
-            # argv mode spawns a real executable: cmd.exe exists on Windows, sleep(1) is POSIX.
             self._register_disabled(app_name, "cmd.exe /c exit 0" if sys.platform == "win32" else "sleep 1",
                                     shell=False)
             collector = _EventCollector()
@@ -254,7 +246,6 @@ class EventSemanticsMixin:
             self._unsubscribe_safely(sub)
             self._delete_apps_safely(run.app_name if run else None, app_name)
 
-    # -- subscription lifecycle and error semantics ------------------------------
 
     def test_06_subscribe_nonexistent_app_rejected(self):
         """Subscribing a missing application fails with HTTP 404."""
@@ -270,13 +261,13 @@ class EventSemanticsMixin:
         try:
             self.assertEqual(404, self._raw_unsubscribe("IT_EV_NO_SUCH_SUB"),
                              "unsubscribe of an unknown id must be 404 at daemon level")
-            self.client.unsubscribe("IT_EV_NO_SUCH_SUB")  # SDK contract: 404 swallowed
+            self.client.unsubscribe("IT_EV_NO_SUCH_SUB")
             self._register_disabled(app_name, "sleep 1000")
             sub = self.client.subscribe(app_name, ["EXIT"])
             self.client.unsubscribe(sub.subscription_id)
             self.assertEqual(404, self._raw_unsubscribe(sub.subscription_id),
                              "second unsubscribe of the same id must be 404 (subscription removed)")
-            self.client.unsubscribe(sub.subscription_id)  # repeat must stay a no-op
+            self.client.unsubscribe(sub.subscription_id)
         finally:
             self._unsubscribe_safely(sub)
             self._delete_apps_safely(app_name)
@@ -310,8 +301,7 @@ class EventSemanticsMixin:
             self.client.delete_app(app_name)
             self.assertEqual(404, self._raw_unsubscribe(old_sub.subscription_id),
                              "the daemon must purge subscriptions on app deletion")
-            self.client.unsubscribe(old_sub.subscription_id)  # SDK-side: still a no-op
-            # A same-name re-registration and run must not resurrect the old id.
+            self.client.unsubscribe(old_sub.subscription_id)
             self._register_disabled(app_name, "sleep 1")
             new_collector = _EventCollector()
             new_sub = self.client.subscribe(app_name, ["EXIT"], callback=new_collector)

@@ -13,27 +13,8 @@ func EnableGlobalCORS(enabled bool) {
 	globalCORSEnabled = enabled
 }
 
-/*
-To use this middleware, you can do something like this:
-	http.HandleFunc("/api", Cors(corsConfig)(yourHandlerFunc))
 
-With the origins allowed by the allowlist:
-	corsConfig := CORSConfig{
-		AllowedOrigins: []string{"https://example.com", "https://api.example.com"},
-		AllowedMethods: []string{"GET", "POST"},
-		AllowedHeaders: []string{"Content-Type", "Authorization"},
-		MaxAge:         3600,
-		AllowCredentials: true,
-	}
-	http.HandleFunc("/api", Cors(corsConfig)(yourHandlerFunc))
-*/
-
-// allowedHeaders defines the list of allowed headers for CORS preflight
-// answers. Agent-internal headers (X-Target-Host forwarding and the pooled
-// file-socket proof headers) are deliberately absent: browsers never send
-// them, so advertising them would only widen the preflight surface.
 var allowedHeaders = []string{
-	// Standard Headers
 	"Content-Type",
 	"Accept",
 	"Origin",
@@ -41,9 +22,7 @@ var allowedHeaders = []string{
 	"DNT",
 	"Cache-Control",
 	"Authorization",
-	// Replay-protection nonce sent by the SDKs on every request
 	"X-Nonce",
-	// File headers
 	"X-File-Path",
 	"X-File-Mode",
 	"X-File-User",
@@ -106,7 +85,7 @@ var DefaultCORSConfig = CORSConfig{
 	AllowedHeaders: allowedHeaders,
 	ExposedHeaders: []string{"X-Exit-Code", "X-Output-Position", "X-File-Mode", "X-File-User", "X-File-Group",
 		"Content-Type"},
-	MaxAge:           86400, // 24 hours
+	MaxAge:           86400,
 	AllowCredentials: false,
 }
 
@@ -124,7 +103,6 @@ func Cors(config CORSConfig) func(http.Handler) http.Handler {
 		}
 	}
 
-	// Preprocess the allowlist to improve performance
 	originsMap := make(map[string]struct{}, len(config.AllowedOrigins))
 	for _, origin := range config.AllowedOrigins {
 		originsMap[origin] = struct{}{}
@@ -139,8 +117,6 @@ func Cors(config CORSConfig) func(http.Handler) http.Handler {
 
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			// Without a matching allowlist entry no CORS header is sent at all;
-			// the request simply proceeds like a same-origin one.
 			origin := r.Header.Get("Origin")
 			if origin == "" {
 				next.ServeHTTP(w, r)
@@ -152,16 +128,11 @@ func Cors(config CORSConfig) func(http.Handler) http.Handler {
 			}
 
 			w.Header().Set("Access-Control-Allow-Origin", origin)
-			// Vary on Origin so shared caches never cross-serve origins (Add keeps existing Vary).
 			w.Header().Add("Vary", "Origin")
 			if config.AllowCredentials {
 				w.Header().Set("Access-Control-Allow-Credentials", "true")
 			}
 
-			// A preflight is an OPTIONS request that announces the real request
-			// with Access-Control-Request-Method; only it gets the 204 answer
-			// with the preflight headers. A plain OPTIONS request falls through
-			// to the routed handler.
 			if r.Method == http.MethodOptions && r.Header.Get("Access-Control-Request-Method") != "" {
 				w.Header().Set("Access-Control-Allow-Methods", strings.Join(config.AllowedMethods, ", "))
 				w.Header().Set("Access-Control-Allow-Headers", strings.Join(config.AllowedHeaders, ", "))
@@ -172,14 +143,10 @@ func Cors(config CORSConfig) func(http.Handler) http.Handler {
 				return
 			}
 
-			// Actual (non-preflight) cross-origin response: echo the origin and,
-			// when configured, expose the non-simple response headers to the
-			// browser. Allow-Methods/Allow-Headers/Max-Age are preflight-only.
 			if len(config.ExposedHeaders) > 0 {
 				w.Header().Set("Access-Control-Expose-Headers", strings.Join(config.ExposedHeaders, ", "))
 			}
 
-			// Call the next handler
 			next.ServeHTTP(w, r)
 		})
 	}

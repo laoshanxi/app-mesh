@@ -1,4 +1,3 @@
-// Server SDK implementation for App Mesh (WSS)
 
 use std::sync::Arc;
 

@@ -21,8 +21,6 @@
 </template>
 
 <script>
-// The administration UI is never proxied by the web gateway: it is a local-only
-// tool and must not be reachable through any published port or reverse proxy.
 export default {
   name: "DexUserAdmin",
 };

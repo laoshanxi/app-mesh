@@ -32,23 +32,19 @@ from datetime import datetime, timezone
 from unittest import TestCase
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
-sys.path.insert(0, os.path.abspath(os.path.join(_HERE, "..")))        # test/  -> _support package
-sys.path.insert(0, os.path.abspath(os.path.join(_HERE, "..", "..")))  # src/sdk/python -> appmesh
+sys.path.insert(0, os.path.abspath(os.path.join(_HERE, "..")))
+sys.path.insert(0, os.path.abspath(os.path.join(_HERE, "..", "..")))
 from appmesh import AppMeshClient, App, AppMeshAuthError, AppMeshRequestError
 from _support import ssl_shim  # noqa: F401  # APPMESH_TEST_SSL_VERIFY override for self-signed daemons
 from _support import config
 from _support import app_cleanup
 
-# End the module at the app list it started with; one-shot run apps otherwise leak.
 setUpModule = app_cleanup.setUpModule
 tearDownModule = app_cleanup.tearDownModule
 
-# Synthetic identity for the owner-scoped visibility provisioning test. The
-# daemon derives an OIDC principal id as sha256(issuer + NUL + subject) hex.
 _VISIBILITY_ISSUER = "https://it-lc.test/auth"
 _VISIBILITY_SUBJECT = "it-lc-restricted-service"
 
-# Daemon-side python binary; a Windows daemon runs python.exe (and cmd has no sleep).
 DAEMON_PY = "python" if sys.platform == "win32" else "python3"
 
 
@@ -242,7 +238,6 @@ class AppLifecycleTest(TestCase):
             self.client.disable_app(name)
             self.assertFalse(self.client.get_app(name).enabled)
 
-            # The regression this pins: the bundled py-exec ships enabled: false and must run as a template.
             try:
                 self.client.get_app("py-exec")
             except AppMeshRequestError:
@@ -357,7 +352,6 @@ class AppLifecycleTest(TestCase):
             self.assertEqual(409, ctx.exception.status_code)
             self.assertIn("differs only by letter case", str(ctx.exception))
             self.assertTrue(self.client.delete_app(lower))
-            # With the lowercase holder gone the uppercase spelling registers freely.
             self.client.register_app(App({"name": upper, "command": "sleep 1"}))
             self.assertEqual(upper, self.client.get_app(upper).name)
         finally:
@@ -383,7 +377,6 @@ class AppLifecycleTest(TestCase):
                 self.client.update_principal(principal_id, {"kind": "service", "issuer": _VISIBILITY_ISSUER,
                                                             "subject": _VISIBILITY_SUBJECT, "roles": [role]})
             except AppMeshRequestError as error:
-                # A previous run leaves a durable tombstone; restoring is a deliberate update.
                 if "tombstoned" not in str(error):
                     raise
                 self.client.update_principal(principal_id, {"status": "active", "roles": [role]})
@@ -414,7 +407,6 @@ class AppLifecycleTest(TestCase):
             except (AppMeshAuthError, AppMeshRequestError):
                 pass
         self.assertNotIn(role, self.client.list_roles())
-        # The principal survives deletion as a durable tombstone (authorization audit boundary).
         self.assertEqual("tombstoned", self.client.list_principals()[principal_id]["status"])
 
     @unittest.skipUnless(os.environ.get("APPMESH_TEST_RESTRICTED_TOKEN"),

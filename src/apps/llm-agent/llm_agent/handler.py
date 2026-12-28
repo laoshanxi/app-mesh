@@ -78,17 +78,15 @@ class Handler:
         self.workspace = workspace
         self.max_iterations = max_iterations  # 0 = no ceiling (SDK default)
         self.worker_session_id = worker_session_id
-        self.credential_configured = credential_configured  # selects the no_credential error code
-        self.history_root = history_root  # CLI projects dir; session_close also drops the transcript
-        self._engine = engine or claude_sdk.run_turn  # seam: tests inject a fake
-        # worker lifecycle
+        self.credential_configured = credential_configured
+        self.history_root = history_root
+        self._engine = engine or claude_sdk.run_turn
         self._mu = threading.Lock()
         self._inflight = 0
         self._created = time.time()
         self._last_active = time.time()
         self.exit_requested = False
 
-    # ----- dispatch -----
     def dispatch(self, payload: str, partial=None) -> dict:
         """`partial(chunk)` pushes an incremental result to a streaming caller
         (run_task_stream); None in tests and legacy loops."""
@@ -113,23 +111,20 @@ class Handler:
             return _err("session_id required")
         user_input = str(req.get("input") or "")
         if not user_input.strip():
-            return _err("input is required")  # a blank prompt would still burn a full agent turn
+            return _err("input is required")
         if self.worker_session_id and sid != self.worker_session_id:
             return _err("this worker serves a different session")
 
         cwd = session.workdir(self.workspace, sid)
-        resume = session.started(cwd)  # a prior turn COMPLETED here → continue it (not mere dir existence)
+        resume = session.started(cwd)
         if cwd:
             try:
                 os.makedirs(cwd, exist_ok=True)
-                os.utime(cwd, None)  # touch: marks activity for idle reaping
+                os.utime(cwd, None)
             except OSError as e:
                 log.warning("session workdir %s: %s (running without a fixed cwd)", cwd, e)
                 cwd, resume = "", False
 
-        # Partials ride the task RPC itself (run_task_stream) by default — "stream": false
-        # opts out — on the shared App and workers alike; a one-shot worker caller keeps
-        # the legacy stdout echo for STDOUT-subscribing clients.
         stream = None
         sink = None
         if req.get("stream", True) and (partial is not None or self.worker_session_id):
@@ -150,12 +145,12 @@ class Handler:
             res = self._engine(user_input, cwd=cwd, continue_conversation=resume,
                                max_iterations=self._effective_max_iterations(req), stream=stream)
         except Exception as e:
-            session.discard_empty_workdir(cwd)  # don't strand the dir a failed first turn just created
+            session.discard_empty_workdir(cwd)
             return _err(str(e), "agent_error" if self.credential_configured else "no_credential")
         finally:
             if sink is not None:
                 sink.flush()
-        session.mark_started(cwd)  # only after a successful turn, so a failed first turn won't poison resume
+        session.mark_started(cwd)
         return _ok({"answer": res.answer, "iterations": res.iterations, "turn_tokens": res.turn_tokens})
 
     def _close(self, req) -> dict:
@@ -186,7 +181,6 @@ class Handler:
             return req_n
         return ceil
 
-    # ----- worker lifecycle -----
     def begin_request(self):
         with self._mu:
             self._inflight += 1

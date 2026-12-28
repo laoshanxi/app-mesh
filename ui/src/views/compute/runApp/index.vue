@@ -112,8 +112,6 @@ export default {
 </script>
 
 <style scoped>
-/* follow Shell: dark, full-height body flush to card edges */
-/* Fill app-main below the page title (same pattern as the other pages). */
 .app-container {
   display: flex;
   flex-direction: column;
@@ -182,7 +180,6 @@ export default {
   line-height: 1.5;
 }
 
-/* Same face, size and line rhythm as the Shell console. */
 .console-body {
   flex: 1 1 auto;
   min-height: 0;

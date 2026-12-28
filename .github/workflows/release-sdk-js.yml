@@ -29,8 +29,6 @@ jobs:
 
       - name: Fail when the SDK source changes without a version bump
         run: |
-          # The paths trigger means the SDK source changed; the npm version probe
-          # would silently skip publishing, so require the version to move.
           BEFORE='${{ github.event.before }}'
           git cat-file -e "$BEFORE^{commit}" 2>/dev/null || BEFORE=HEAD~1
           if ! git diff --quiet "$BEFORE" HEAD -- src/sdk/javascript; then
@@ -55,8 +53,6 @@ jobs:
 
       - name: Publish to npm (OIDC, no token required)
         working-directory: "src/sdk/javascript/"
-        # Re-runs (e.g. after a history rewrite) must not fail on an
-        # already-published version; publishing is idempotent here.
         run: |
           VERSION=$(node -p "require('./package.json').version")
           if npm view appmesh@$VERSION version >/dev/null 2>&1; then

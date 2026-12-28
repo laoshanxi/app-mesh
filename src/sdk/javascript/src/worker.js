@@ -1,7 +1,4 @@
-// worker.js - App Mesh Worker SDK for Node.js
-// This is a Node.js-only module - not included in browser builds
 
-// Environment check - only works in Node.js
 if (typeof window !== 'undefined' && typeof window.document !== 'undefined') {
   throw new Error('AppMeshWorker is only available in Node.js environment. Use AppMeshClient for browser applications.')
 }
@@ -39,11 +36,6 @@ class WorkerRejectedError extends AppMeshError {
   }
 }
 
-/**
- * True when `value` looks like a {host, port} address object rather than an SSL config.
- * Mirrors the acceptance logic in appmesh_tcp.js (kept local: appmesh_tcp.js is lazy-imported).
- * @private
- */
 function _isTcpAddressObject (value) {
   return !!value && typeof value === 'object' && !Array.isArray(value) && !Buffer.isBuffer(value) &&
     ('host' in value || 'port' in value) &&
@@ -126,8 +118,6 @@ class AppMeshWorker {
     options = {}
   ) {
     if (options.client === _DEFER_CLIENT) {
-      // Subclass (AppMeshWorkerTCP) creates its own client lazily — do not build a
-      // throwaway HTTP client here.
       this._client = null
     } else if (options.client) {
       this._client = options.client
@@ -146,12 +136,6 @@ class AppMeshWorker {
     this._stopped = true
   }
 
-  /**
-   * Read and validate required runtime environment variables.
-   * @private
-   * @returns {{processKey: string, appName: string}} Environment variables
-   * @throws {Error} If required environment variables are missing
-   */
   _getRuntimeEnv () {
     const processKey = process.env.APP_MESH_PROCESS_KEY
     const appName = process.env.APP_MESH_APPLICATION_NAME
@@ -199,8 +183,6 @@ class AppMeshWorker {
           return response.data
         }
 
-        // request() throws on non-200; this branch only guards injected clients
-        // that resolve with non-200 responses.
         if (response.status === 412) {
           throw new ProcessSupersededError(
             'Process key mismatch (412): this process has been superseded by a newer instance',
@@ -213,8 +195,6 @@ class AppMeshWorker {
 
         this._logger.warn(`fetchTask failed with status ${response.status}: ${response.data}, retrying...`)
       } catch (error) {
-        // ProcessSupersededError fixes statusCode to 412, so this covers both the
-        // branch above and 412 AppMeshErrors thrown by request().
         if (error.statusCode === 412) {
           this._logger.error('Process key mismatch (412): this process has been superseded')
           throw error instanceof ProcessSupersededError
@@ -237,7 +217,7 @@ class AppMeshWorker {
         await this._sleep(remainingDelay)
       }
     }
-    return null // cancelled via stop()
+    return null
   }
 
   /**
@@ -261,7 +241,6 @@ class AppMeshWorker {
         headers: { [_HTTP_HEADER_KEY_X_APPMESH_PROCESS_KEY]: processKey }
       })
     } catch (error) {
-      // request() throws AppMeshError on non-200
       this._logger.error(`sendTaskResult failed with status ${error.statusCode}: ${error.message}`)
       throw error
     }
@@ -291,7 +270,6 @@ class AppMeshWorker {
         headers: { [_HTTP_HEADER_KEY_X_APPMESH_PROCESS_KEY]: processKey }
       })
     } catch (error) {
-      // request() throws AppMeshError on non-200
       this._logger.error(`sendTaskPartial failed with status ${error.statusCode}: ${error.message}`)
       throw error
     }
@@ -304,12 +282,6 @@ class AppMeshWorker {
     return Boolean(response.data && response.data.delivered)
   }
 
-  /**
-   * Sleep utility for retry logic
-   * @private
-   * @param {number} ms - Milliseconds to sleep
-   * @returns {Promise<void>}
-   */
   async _sleep (ms) {
     return new Promise(resolve => setTimeout(resolve, ms))
   }
@@ -375,23 +347,16 @@ class AppMeshWorkerTCP extends AppMeshWorker {
     tcpAddress = ['127.0.0.1', 6062],
     options = {}
   ) {
-    // Accept the address-first object form: new AppMeshWorkerTCP({host, port}, sslConfig)
     if (_isTcpAddressObject(sslConfig)) {
       const addr = sslConfig
       sslConfig = (Array.isArray(tcpAddress) || _isTcpAddressObject(tcpAddress)) ? null : tcpAddress
       tcpAddress = addr
     }
-    // The TCP client is created lazily by _ensureClient(); the sentinel tells the
-    // parent not to construct a throwaway HTTP client.
     super(undefined, sslConfig, { ...options, client: options.client || _DEFER_CLIENT })
     this._sslConfig = sslConfig
     this._tcpAddress = tcpAddress
   }
 
-  /**
-   * Initialize TCP client (lazy loading to avoid circular dependencies)
-   * @private
-   */
   async _ensureClient () {
     if (!this._client) {
       const { AppMeshClientTCP } = await import('./appmesh_tcp.js')

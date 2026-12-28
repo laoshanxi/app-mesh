@@ -1,4 +1,3 @@
-// src/daemon/rest/http/drogon/WsController.h
 #ifndef DGN_WS_CONTROLLER_H
 #define DGN_WS_CONTROLLER_H
 

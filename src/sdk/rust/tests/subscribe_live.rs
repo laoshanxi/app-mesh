@@ -1,9 +1,3 @@
-// subscribe_live.rs
-//
-// Live-daemon tests for the sub/pub fixes (file-transfer guard, atomic
-// register_app callback flush, subscribe-based wait streaming, 401 refresh-retry).
-// Gated like tests/client_test.rs: run with
-//   APPMESH_BEARER_TOKEN=<dex-token> cargo test --test subscribe_live -- --ignored
 
 use appmesh::{
     AppEvent, AppMeshClientTCP, AppMeshClientWSS, Application, ClientBuilderTCP, ClientBuilderWSS, TokenProvider, TokenSet,

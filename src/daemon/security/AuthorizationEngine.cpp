@@ -16,7 +16,7 @@ namespace
 		const auto &actions = AuthorizationEngine::actionsForResource(resourceType);
 		return std::find(actions.begin(), actions.end(), action) != actions.end();
 	}
-} // namespace
+}
 
 const std::vector<std::string> &AuthorizationEngine::actionsForResource(const std::string &resourceType)
 {
@@ -34,10 +34,6 @@ bool AuthorizationEngine::isReadAction(const std::string &action)
 
 bool AuthorizationEngine::isLegacyReadAction(const std::string &action)
 {
-	// "run" is an execution, not a read: the pre-ACL others-read share bit must
-	// never by itself allow running an application (packaged task apps such as
-	// py-exec/py-task would otherwise be an authenticated RCE). Grant runs
-	// explicitly, e.g. via the built-in "task-runner" role.
 	return isReadAction(action);
 }
 
@@ -206,8 +202,6 @@ AuthorizationDecision AuthorizationEngine::decideWithPolicy(const Request &reque
 			resolved = SubjectContext();
 			resolved.active = false;
 		}
-		// Temporary compatibility: synthetic workflow controllers are not
-		// provisioned as principals, so they have no Security record.
 		if (Utility::startWith(request.principalId, WORKFLOW_CONTROLLER_PRINCIPAL_PREFIX))
 			resolved.active = true;
 		if (resolved.active)
@@ -242,7 +236,6 @@ AuthorizationDecision AuthorizationEngine::decideWithPolicy(const Request &reque
 		return decision;
 	}
 
-	// Administrator bypass; deny bindings do not override it.
 	if (context->permissions.count(PERMISSION_KEY_app_manage_all) != 0)
 	{
 		decision.allow = true;
@@ -264,14 +257,12 @@ AuthorizationDecision AuthorizationEngine::decideWithPolicy(const Request &reque
 		return decision;
 	}
 
-	// Fail closed when the policy snapshot could not be compiled.
 	if (!policy->valid)
 	{
 		decision.reason = "default_deny";
 		return decision;
 	}
 
-	// Json-level twin of this matcher over the compiled subjects: TenancyStore::subjectMatches.
 	const auto subjectMatches = [&request, context](const CompiledBinding &binding)
 	{
 		for (const auto &subject : binding.subjects)
@@ -311,7 +302,6 @@ AuthorizationDecision AuthorizationEngine::decideWithPolicy(const Request &reque
 		return false;
 	};
 
-	// Explicit deny bindings (cluster-wide and this namespace) win over owner and allow.
 	for (const auto &binding : policy->bindings)
 	{
 		if (bindingMatches(binding, true))
@@ -347,7 +337,6 @@ AuthorizationDecision AuthorizationEngine::decideWithPolicy(const Request &reque
 		}
 	}
 
-	// Legacy App share bits apply only to the default namespace and a concrete app.
 	if (request.namespaceName == "default")
 	{
 		if (request.concreteResource && request.ownerPrincipalId.empty())
@@ -356,8 +345,6 @@ AuthorizationDecision AuthorizationEngine::decideWithPolicy(const Request &reque
 			decision.reason = "legacy_ownerless";
 			return decision;
 		}
-		// Temporary compatibility: the workflow controller keeps read access until
-		// workflow scoping lands and binds it to its namespace.
 		if (request.resourceType == "apps" &&
 			Utility::startWith(request.principalId, WORKFLOW_CONTROLLER_PRINCIPAL_PREFIX) &&
 			(request.action == "view" || request.action == "output" || request.action == "subscribe"))

@@ -4,8 +4,6 @@ on:
   workflow_dispatch:
   push:
     branches: [main]
-    # script/pack/docker-entrypoint.sh and the bundled src/apps/llm-agent arrive
-    # via the release-linux cascade
     paths:
       - Dockerfile
       - .dockerignore
@@ -16,10 +14,6 @@ on:
     types: [completed]
     branches: [main]
 
-# Overlapping runs race on the shared platform tags (3.0.1-amd64/-arm64 ...):
-# one run's tag cleanup deletes what another run folds into a manifest, so serialize
-# in one group. No cancel-in-progress: a skipped same-SHA workflow_run run would
-# otherwise cancel the in-flight push build.
 concurrency:
   group: ${{ github.workflow }}
 
@@ -188,8 +182,6 @@ jobs:
           image: ${{ env.DOCKER_REGISTRY }}/${{ env.DOCKER_IMAGE }}:${{ env.APPMESH_VERSION }}
           shell: bash
           run: |
-            # Seed the automation client Principal with admin permissions so the
-            # image verification exercises a client_credentials bearer.
             DEX_ISSUER="http://127.0.0.1:6065/auth"
             AUTOMATION_SUB=$(python3 -c "import base64; cid=b\"appmesh-automation\"; print(base64.urlsafe_b64encode(bytes([0x0A,len(cid)])+cid).decode().rstrip(\"=\"))")
             PRINCIPAL_ID="oidc:$(DEX_ISSUER="$DEX_ISSUER" AUTOMATION_SUB="$AUTOMATION_SUB" python3 -c "import hashlib,os; print(hashlib.sha256(os.environ[\"DEX_ISSUER\"].encode()+b\"\x00\"+os.environ[\"AUTOMATION_SUB\"].encode()).hexdigest())")"
@@ -208,8 +200,6 @@ jobs:
             echo "seeded authorization principal $PRINCIPAL_ID"
             timeout 60s /opt/appmesh/script/docker-entrypoint.sh &
             sleep 5
-            # Dex-only image: every request needs a bearer. Use the launcher as
-            # the single owner of machine-credential location and token exchange.
             TOKEN=""
             for _ in $(seq 1 10); do
               TOKEN=$(/opt/appmesh/script/appmesh-auth.sh automation-token) && break
@@ -232,8 +222,6 @@ jobs:
           image: ${{ env.DOCKER_REGISTRY }}/${{ env.DOCKER_IMAGE }}:${{ env.APPMESH_VERSION }}-mcp
           shell: bash
           run: |
-            # The image still contains the daemon: bring up the standalone
-            # engine with its bundled Dex, then run the MCP server against it.
             timeout 90s /opt/appmesh/script/docker-entrypoint.sh &
             ISSUER=""
             for _ in $(seq 1 30); do

@@ -147,7 +147,6 @@ impl std::error::Error for AppMeshError {
     }
 }
 
-// Conversion implementations
 impl From<url::ParseError> for AppMeshError {
     fn from(e: url::ParseError) -> Self {
         Self::InvalidUrl(e.to_string())

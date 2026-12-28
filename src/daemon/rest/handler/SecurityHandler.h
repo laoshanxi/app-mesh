@@ -1,4 +1,3 @@
-// src/daemon/rest/handler/SecurityHandler.h
 #pragma once
 
 #include <chrono>

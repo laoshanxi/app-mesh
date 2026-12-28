@@ -34,7 +34,6 @@ export default {
 </script>
 
 <style scoped>
-/* flat: log fills the top, pagination sits below — one container, one (log) scroll */
 .log-wrap {
   height: 100%;
   display: flex;

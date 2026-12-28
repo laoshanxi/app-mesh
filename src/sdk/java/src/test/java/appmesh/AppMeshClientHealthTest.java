@@ -18,14 +18,6 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
-/**
- * Daemon-free coverage for checkAppHealth error semantics and the JSON request
- * content type, served by a loopback HTTP stub.
- *
- * <p>Intent: only the daemon's health verdict (HTTP 200 body "0"/"1") maps to a
- * boolean; auth/missing-app/server errors must throw instead of reading as
- * "unhealthy" (matches the Python/Rust SDKs).
- */
 public class AppMeshClientHealthTest {
     private HttpServer server;
     private AppMeshClient client;

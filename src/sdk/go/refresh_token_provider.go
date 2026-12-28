@@ -12,7 +12,6 @@ import (
 	"time"
 )
 
-// defaultRefreshClientID mirrors the CLI's public OAuth client.
 const defaultRefreshClientID = "appmesh-cli"
 
 // RefreshTokenConfig carries the OAuth2 inputs for a RefreshTokenProvider.
@@ -43,7 +42,7 @@ type RefreshTokenProvider struct {
 	clientID     string
 	accessToken  string
 	refreshToken string
-	expiresAt    time.Time // zero when the lifetime is unknown
+	expiresAt    time.Time
 	lifetime     time.Duration
 	httpClient   *http.Client
 }
@@ -124,12 +123,6 @@ func (p *RefreshTokenProvider) AccessToken() (string, error) {
 	return p.refreshLocked()
 }
 
-// expiringLocked reports whether the token is inside the refresh margin.
-// Callers re-check this under the mutex so a refresh by a racing goroutine
-// is observed instead of repeated.
-// Refresh margin: renew once 1/refreshMarginLifetimeRatio of the access TTL
-// has burned, floored at minRefreshMargin — mirrors MIN_REFRESH_MARGIN_* in
-// the sibling SDKs.
 const (
 	refreshMarginLifetimeRatio = 10
 	minRefreshMargin           = 30 * time.Second
@@ -213,7 +206,7 @@ func (p *RefreshTokenProvider) refreshLocked() (string, error) {
 		Error            string `json:"error"`
 		ErrorDescription string `json:"error_description"`
 	}
-	_ = json.Unmarshal(body, &grant) // a non-JSON body is handled via the status code
+	_ = json.Unmarshal(body, &grant)
 	if grant.Error == "invalid_grant" {
 		p.clearLocked()
 		return "", fmt.Errorf("refresh token rejected (invalid_grant): %s", grant.ErrorDescription)

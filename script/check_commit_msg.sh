@@ -1,5 +1,4 @@
 #!/usr/bin/env bash
-# Reject attribution trailers in commit messages.
 set -euo pipefail
 msg_file="$1"
 if grep -qiE '^co-authored-by:' "$msg_file"; then

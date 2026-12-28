@@ -34,8 +34,6 @@ Var SERVICE_EXISTS
     ${EndIf}
 !macroend
 
-; One source for the next-step guidance: NEXT_STEPS.txt, the file the Linux/macOS
-; packages write. The finish page shows the short form instead of the log.
 !macro NextStep Line
     FileWrite $R0 "${Line}$\r$\n"
 !macroend
@@ -49,10 +47,6 @@ Var SERVICE_EXISTS
 !define MUI_FINISHPAGE_SHOWREADME_FUNCTION AddToPath
 !define MUI_FINISHPAGE_SHOWREADME_STATE 1 ; Checked by default
 
-; The finish page carries the short form of the next steps: keep the lines short
-; and unindented, least important last, so a long install path can only clip the
-; file pointer. MUI_FINISHPAGE_TEXT_LARGE enlarges the text area so the lines fit
-; above the checkboxes. The complete text, ready to copy, is NEXT_STEPS.txt.
 !define MUI_FINISHPAGE_TEXT "First sign-in: see $INSTDIR\NEXT_STEPS.txt (set a password), then appm logon --device$\r$\nFull steps: $INSTDIR\NEXT_STEPS.txt"
 !define MUI_FINISHPAGE_TEXT_LARGE
 !define MUI_FINISHPAGE_LINK "Documentation: https://app-mesh.readthedocs.io"
@@ -60,7 +54,6 @@ Var SERVICE_EXISTS
 
 !define MUI_ICON "${NSISDIR}\Contrib\Graphics\Icons\modern-install.ico"
 
-; Pages
 !insertmacro MUI_PAGE_DIRECTORY
 !insertmacro MUI_PAGE_INSTFILES
 !insertmacro MUI_PAGE_FINISH
@@ -76,17 +69,14 @@ Function .onInit
         Abort
     ${EndIf}
 
-    ; Detect if silent install (/S) is present in the command line
     StrCpy $SILENT_MODE 0
     
-    ; Use built-in silent mode detection
     ${If} ${Silent}
         StrCpy $SILENT_MODE 1
     ${EndIf}
 FunctionEnd
 
 Section "Install"
-    ; Detect an existing service so upgrades update in place and preserve AppEnvironmentExtra.
     StrCpy $SERVICE_EXISTS 0
     nsExec::ExecToLog '"$SYSDIR\sc.exe" query AppMeshService'
     Pop $0
@@ -105,8 +95,6 @@ Section "Install"
             nsExec::ExecToLog '"$SYSDIR\sc.exe" stop AppMeshService'
             Pop $1
         ${EndIf}
-        ; The daemon must reap its child Apps before files can be replaced;
-        ; overwrite then aborts mid-upgrade, so wait until the binary is free.
         ; tasklist exits 0 while appmesh.exe is still running.
         StrCpy $1 0
         wait_service_stop:
@@ -122,7 +110,6 @@ Section "Install"
 
     SetOutPath "$INSTDIR"
     File /r "${PACKAGE_HOME}\*"
-    ; Remove obsolete packaged definitions before the service starts.
     Delete "$INSTDIR\apps\auth-dex.yaml"
     Delete "$INSTDIR\apps\auth-service.yaml"
     Delete "$INSTDIR\apps\pytask.yaml"
@@ -131,7 +118,6 @@ Section "Install"
     Delete "$INSTDIR\work\apps\pytask.yaml"
     Delete "$INSTDIR\work\apps\pyexec.yaml"
 
-    ; Written before service setup so a later failure cannot drop the steps.
     FileOpen $R0 "$INSTDIR\NEXT_STEPS.txt" w
     !insertmacro NextStep "App Mesh installed to: $INSTDIR"
     !insertmacro NextStep "The bundled authentication service starts with AppMeshService."
@@ -156,7 +142,6 @@ Section "Install"
     StrCpy $START_APPMESH "$INSTDIR\bin\appmesh.exe"
     StrCpy $NSSM_PATH "$INSTDIR\bin\nssm.exe"
 
-    ; Generate SSL certs into work\ssl only when absent so reinstalls preserve existing TLS trust.
     ${IfNot} ${FileExists} "$INSTDIR\work\ssl\server.pem"
     ${AndIfNot} ${FileExists} "$INSTDIR\ssl\server.pem"
         DetailPrint "Starting SSL certificate generation"
@@ -174,7 +159,6 @@ Section "Install"
         DetailPrint "Preserving existing SSL certificates"
     ${EndIf}
 
-    ; Install service only when absent; upgrades update properties in place.
     ${If} $SERVICE_EXISTS == 0
         !insertmacro ExecNssmChecked '"$NSSM_PATH" install AppMeshService "$START_APPMESH"' "AppMeshService installation"
     ${Else}
@@ -190,7 +174,6 @@ Section "Install"
     !insertmacro ExecNssmChecked '"$NSSM_PATH" set AppMeshService AppExit Default Restart' "AppMeshService restart-policy configuration"
     !insertmacro ExecNssmChecked '"$NSSM_PATH" set AppMeshService AppRestartDelay 5000' "AppMeshService restart-delay configuration"
 
-    ; If external auth mode is persisted in AppEnvironmentExtra, keep bundled auth apps disabled in work\apps.
     nsExec::ExecToLog `"$WINDIR\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command "$$p = (Get-ItemProperty -LiteralPath 'HKLM:\SYSTEM\CurrentControlSet\Services\AppMeshService\Parameters' -Name AppEnvironmentExtra -ErrorAction SilentlyContinue).AppEnvironmentExtra; if ($$p -and (@($$p) -contains 'APPMESH_AUTH_MODE=external')) { $$w = Join-Path '$INSTDIR' 'work\apps'; New-Item -ItemType Directory -Force -Path $$w | Out-Null; foreach ($$f in 'identity.yaml','dexuser.yaml') { $$src = Join-Path '$INSTDIR' ('apps\' + $$f); $$dst = Join-Path $$w $$f; if (-not (Test-Path -LiteralPath $$dst) -and (Test-Path -LiteralPath $$src)) { Copy-Item -LiteralPath $$src -Destination $$dst }; if (Test-Path -LiteralPath $$dst) { $$lines = [System.IO.File]::ReadAllLines($$dst) | ForEach-Object { if ($$_ -match '^enabled\s*:') { 'enabled: 0' } else { $$_ } }; [System.IO.File]::WriteAllLines($$dst, [string[]]$$lines, [System.Text.UTF8Encoding]::new($$false)) } } }"`
     Pop $0
     ${If} $0 != 0
@@ -199,9 +182,6 @@ Section "Install"
 
     WriteUninstaller "$INSTDIR\Uninstall.exe"
 
-    ; Check if the user opted to add to PATH (handled by MUI_FINISHPAGE_SHOWREADME_FUNCTION)
-    ; The AddToPath function will be called after the section if checked.
-    ; Apply silent-mode behavior
     ${If} $SILENT_MODE == 1
         Call AddToPath
         Call LaunchAppIfChecked
@@ -209,7 +189,6 @@ Section "Install"
 SectionEnd
 
 Function LaunchAppIfChecked
-    ; start the service if the user checked the box
     !insertmacro ExecNssmChecked '"$INSTDIR\bin\nssm.exe" start AppMeshService' "AppMeshService start"
 FunctionEnd
 
@@ -224,7 +203,6 @@ Function AddToPath
     EnVar::AddValue "PATH" "$INSTDIR\bin"
     ; Pop the result (optional, for debugging/error checking)
     Pop $0
-    ; DetailPrint "EnVar::AddValue PATH returned=|$0|" ; Uncomment for debugging
 FunctionEnd
 
 Function un.onInit
@@ -238,25 +216,17 @@ Function un.onInit
 FunctionEnd
 
 Section "Uninstall"
-    ; stop and remove the service
     nsExec::ExecToLog '"$INSTDIR\bin\nssm.exe" stop AppMeshService'
     Sleep 1000
     nsExec::ExecToLog '"$INSTDIR\bin\nssm.exe" remove AppMeshService confirm'
 
-    ; Remove $INSTDIR\bin from the system PATH
-    ; Set target to HKLM for uninstallation as well
     EnVar::SetHKLM
-    ; Delete the path value from the PATH variable.
     EnVar::DeleteValue "PATH" "$INSTDIR\bin"
-    ; Pop the result (optional)
     Pop $0
-    ; DetailPrint "EnVar::DeleteValue PATH returned=|$0|" ; Uncomment for debugging
 
-    ; delete files and directories
     Delete "$INSTDIR\Uninstall.exe"
     RMDir /r "$INSTDIR"
 
-    ; --- check if /PURGE flag is passed then delete confir dir ---
     StrCpy $CMDLINE "$CMDLINE" ; system var has full cmdline
     ${GetOptions} $CMDLINE "/PURGE" $0
     ${IfNot} $0 == ""

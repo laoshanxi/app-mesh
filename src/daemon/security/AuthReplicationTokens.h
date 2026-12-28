@@ -93,4 +93,4 @@ private:
 	mutable std::mutex m_mutex;
 	std::unordered_map<std::string, Cached> m_labels;
 };
-} // namespace AuthReplication
+}

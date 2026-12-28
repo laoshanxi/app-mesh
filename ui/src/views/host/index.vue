@@ -112,7 +112,6 @@ export default {
   cursor: pointer;
 }
 
-/* Pixel-free fill: cascade flex from app-main; the tab card grows, content scrolls. */
 .app-container {
   display: flex;
   flex-direction: column;

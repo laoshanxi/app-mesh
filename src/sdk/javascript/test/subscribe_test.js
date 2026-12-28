@@ -1,9 +1,3 @@
-/**
- * Unit tests for event subscription types and MessageDemuxer.
- * No server required — tests data model, serialization, and routing only.
- *
- * Run: node test/subscribe_test.js
- */
 
 import {
   AppMeshClientTCP, ResponseMessage, MessageDemuxer, TCPTransport, EVENT_TYPE_DISCONNECTED,
@@ -138,7 +132,6 @@ assert('MessageDemuxer routes event callbacks', () => {
   if (received.app_name !== 'test') throw new Error('Wrong app_name')
 })
 
-// Conformance S7 (partial, SDKContract.md): waiter registered before the response arrives is routed by UUID.
 await assertAsync('MessageDemuxer routes responses by UUID', async () => {
   const demuxer = new MessageDemuxer(null)
   const uuid = 'test-uuid-123'
@@ -183,10 +176,7 @@ assert('MessageDemuxer unregister removes callback', () => {
   if (callCount !== 1) throw new Error('Should not call after unregister')
 })
 
-// Conformance S2 (demuxer, SDKContract.md): transport EOF broadcasts the synthetic
-// __disconnected__ event to callbacks and rejects pending waiters instead of hanging.
 await assertAsync('MessageDemuxer disconnect broadcast unblocks waiters', async () => {
-  // Scripted mock transport: the only read fails, i.e. immediate EOF.
   const transport = {
     connected: () => true,
     receiveMessage: () => Promise.reject(new Error('connection closed'))
@@ -213,11 +203,6 @@ await assertAsync('MessageDemuxer disconnect broadcast unblocks waiters', async 
   if (received.subscription_id !== 'sub-s2') throw new Error('wrong subscription_id on disconnect event')
 })
 
-// Scripted client for the wait_for_run path (no network): injectEvents fire from
-// the backfill call, after subscribe registered the callback (events arriving
-// mid-wait). probeExitCode is what the pinned-output probe (unattributable EXIT
-// path) observes. The topic helpers are borrowed from the prototype because
-// waitForRun is exercised unbound.
 function makeStubWaitClient () {
   const stub = {
     injectEvents: [],
@@ -228,8 +213,6 @@ function makeStubWaitClient () {
     _cb: null,
     async subscribe (name, events, cb) { stub._cb = cb; return { subscription_id: 'sub-' + name } },
     async getAppOutput () {
-      // Fire the injected events once (the backfill call); later calls are probes
-      // and must not re-trigger events, mirroring the daemon's output endpoint.
       if (stub._cb && !stub._fired) {
         stub._fired = true
         for (const e of stub.injectEvents) stub._cb(e)
@@ -245,7 +228,6 @@ function makeStubWaitClient () {
   return stub
 }
 
-// START (binds pid 4321 to proc-1) followed by the process EXIT carrying that pid.
 function boundStartThenExit (exitCode) {
   return [
     { event_type: 'START', data: { pid: 4321, process_uuid: 'proc-1' } },
@@ -253,8 +235,6 @@ function boundStartThenExit (exitCode) {
   ]
 }
 
-// Conformance S6 (SDKContract.md): a negative exit code (signal kill, e.g. -2 = SIGINT)
-// is returned as-is, never conflated with an error sentinel.
 await assertAsync('wait_for_run returns negative exit code as-is', async () => {
   const stub = makeStubWaitClient()
   stub.injectEvents = boundStartThenExit(-2)
@@ -265,9 +245,6 @@ await assertAsync('wait_for_run returns negative exit code as-is', async () => {
   if (!stub.deleted) throw new Error('run app must be deleted after a real observed exit')
 })
 
-// Topic/association contract: an EXIT on the shared base topic whose pid does not
-// match our binding (a sibling's exit) must NOT wake the wait — the pinned-output
-// probe finds our process still running and the wait keeps going.
 await assertAsync('wait_for_run ignores a sibling EXIT and keeps waiting', async () => {
   const stub = makeStubWaitClient()
   stub.injectEvents = [
@@ -280,8 +257,6 @@ await assertAsync('wait_for_run ignores a sibling EXIT and keeps waiting', async
   if (stub.deleted) throw new Error('no exit observed — run app must not be deleted')
 })
 
-// Topic/association contract: an unattributable EXIT (subscribe landed after START,
-// so no pid binding) is settled by the process-uuid-pinned output probe.
 await assertAsync('wait_for_run settles an unattributable EXIT via the pinned-output probe', async () => {
   const stub = makeStubWaitClient()
   stub.injectEvents = [{ event_type: 'EXIT', data: { exit_code: 3, pid: 5555 } }]
@@ -292,9 +267,6 @@ await assertAsync('wait_for_run settles an unattributable EXIT via the pinned-ou
   if (!stub.deleted) throw new Error('run app must be deleted after the probe-confirmed exit')
 })
 
-// Conformance S2 (SDKContract.md): transport disconnect mid-wait throws
-// TransportDisconnectedError promptly instead of hanging, and skips cleanup
-// requests on the dead transport (SDKContract cleanup policy).
 await assertAsync('wait_for_run disconnect unblocks with typed error', async () => {
   const stub = makeStubWaitClient()
   stub.injectEvents = [{ event_type: EVENT_TYPE_DISCONNECTED }]
@@ -380,8 +352,6 @@ await assertAsync('file transfer succeeds over ephemeral transport while demuxer
         this.sent.push(Array.isArray(data) && data.length === 0 ? Buffer.alloc(0) : Buffer.from(data))
         if (this.sent.length === 1) {
           const req = msgpack.decode(this.sent[0])
-          // One file route for both directions: the method selects upload (POST)
-          // or download (GET).
           if (req.request_uri === '/appmesh/files' && req.http_method === 'POST') {
             this.replies.push(msgpack.encode({
               uuid: req.uuid,
@@ -450,8 +420,6 @@ await assertAsync('file transfer succeeds over ephemeral transport while demuxer
   }
 })
 
-// A zero-length frame is not a message: the read loop skips it and keeps
-// reading instead of tearing down every subscription (Python parity).
 await assertAsync('read loop skips zero-length frames', async () => {
   const eventFrame = msgpack.encode({
     uuid: 'evt-1',
@@ -481,8 +449,6 @@ await assertAsync('read loop skips zero-length frames', async () => {
   demuxer.stop()
 })
 
-// Concurrent subscribe() calls on an unconnected transport must create exactly
-// one demuxer (no dual read loops competing for the socket).
 await assertAsync('concurrent enableDemuxer creates a single demuxer', async () => {
   const client = new AppMeshClientTCP(false, ['127.0.0.1', 6062])
   let connects = 0
@@ -502,9 +468,6 @@ await assertAsync('concurrent enableDemuxer creates a single demuxer', async () 
   }
 })
 
-// A scripted TCP transport (payload-level receiveMessage) that answers a slow
-// /appmesh/apps request later than the /appmesh/apps/subscribe ack, so a stray
-// legacy direct reader would consume the ack as its own response.
 function createScriptedTransport () {
   const encodeResponse = (req, body) => msgpack.encode({
     uuid: req.uuid,
@@ -532,7 +495,6 @@ function createScriptedTransport () {
     sendMessage (data) {
       const req = msgpack.decode(data)
       if (req.request_uri === '/appmesh/apps') {
-        // A slow request (long poll shape) already on the wire when subscribe starts.
         if (this.slowRequestSeen) this.slowRequestSeen()
         setTimeout(() => this.deliver(encodeResponse(req, [{ name: 'slow-app' }])), 120)
       } else if (req.request_uri.endsWith('/subscribe')) {
@@ -550,10 +512,6 @@ const failAfter = (promise, label, ms = 800) => Promise.race([
   new Promise((_, reject) => setTimeout(() => reject(new Error(`${label} hung`)), ms))
 ])
 
-// A subscribe upgrade must not start the demuxer while a legacy direct read is
-// still in flight on the same socket: two readers race for frames, the direct
-// read can consume the subscribe ack (and resolve with it), and the demuxer
-// then drops the other reply — leaving subscribe pending forever.
 await assertAsync('subscribe is not starved by an in-flight direct read', async () => {
   const transport = createScriptedTransport()
   const client = new AppMeshClientTCP(false, ['127.0.0.1', 6062])
@@ -575,8 +533,6 @@ await assertAsync('subscribe is not starved by an in-flight direct read', async 
   }
 })
 
-// A request already building when the upgrade begins resumes inside the
-// upgrade. It must wait and route by UUID, not open a second reader.
 await assertAsync('request resumed during an upgrade is rerouted, not raced', async () => {
   const transport = createScriptedTransport()
   const client = new AppMeshClientTCP(false, ['127.0.0.1', 6062])
@@ -592,7 +548,7 @@ await assertAsync('request resumed during an upgrade is rerouted, not raced', as
   })
   try {
     const inflight = client.request('get', '/appmesh/apps')
-    releaseToken('test-token') // queues this request's continuation ahead of the upgrade's
+    releaseToken('test-token')
     const sub = await failAfter(client.subscribe('app', ['EXIT'], () => {}), 'subscribe')
     const response = await failAfter(inflight, 'in-flight request')
 
@@ -606,8 +562,6 @@ await assertAsync('request resumed during an upgrade is rerouted, not raced', as
   }
 })
 
-// A hostile/corrupt 8-byte header (length near 4 GiB) must be rejected before
-// the accumulation loop allocates, and the socket must be closed.
 await assertAsync('oversized frame length rejected and socket closed', async () => {
   class FakeSocket extends EventEmitter {
     constructor () { super(); this.destroyed = false }
@@ -618,8 +572,8 @@ await assertAsync('oversized frame length rejected and socket closed', async () 
   transport.socket = sock
 
   const hostile = Buffer.alloc(8)
-  hostile.writeUInt32BE(0x07C707F8, 0) // valid magic
-  hostile.writeUInt32BE(0xFFFFFFFF, 4) // 4 GiB body length
+  hostile.writeUInt32BE(0x07C707F8, 0)
+  hostile.writeUInt32BE(0xFFFFFFFF, 4)
 
   const pending = transport.receiveMessage()
   sock.emit('data', hostile)
@@ -629,8 +583,6 @@ await assertAsync('oversized frame length rejected and socket closed', async () 
   if (!sock.destroyed) throw new Error('socket must be closed after the framing error')
 })
 
-// The X-Subscription-Id fallback lookup is case-insensitive (header case is
-// not contractual on the wire).
 await assertAsync('event sub id fallback is case-insensitive', async () => {
   const demuxer = new MessageDemuxer(null)
   const fakeResp = {
@@ -640,7 +592,7 @@ await assertAsync('event sub id fallback is case-insensitive', async () => {
       event_type: 'EXIT', app_name: 'a', timestamp: 0, sequence: 0, data: { exit_code: 0 }
     }))
   }
-  demuxer._dispatchEvent(fakeResp) // no subscription_id in body -> header fallback -> buffered
+  demuxer._dispatchEvent(fakeResp)
 
   const received = []
   demuxer.registerEventCallback('sub-ci', (e) => received.push(e))
@@ -649,9 +601,6 @@ await assertAsync('event sub id fallback is case-insensitive', async () => {
   }
 })
 
-// Conformance S4 (SDKContract.md): events arriving before the callback
-// registers (atomic-subscribe race) are buffered per sub_id and flushed in
-// arrival order on registration, ahead of later live events.
 await assertAsync('buffered events flush in order on registration (S4)', async () => {
   const demuxer = new MessageDemuxer(null)
   const mkEvent = (seq) => ({
@@ -662,11 +611,9 @@ await assertAsync('buffered events flush in order on registration (S4)', async (
     }))
   })
 
-  // Two events arrive before any callback registers: they must be buffered.
   demuxer._dispatchEvent(mkEvent(1))
   demuxer._dispatchEvent(mkEvent(2))
 
-  // Registration flushes the buffered events before later live ones.
   const order = []
   demuxer.registerEventCallback('sub-s4', (e) => {
     if (e.event_type !== EVENT_TYPE_DISCONNECTED) order.push(e.sequence)
@@ -678,10 +625,6 @@ await assertAsync('buffered events flush in order on registration (S4)', async (
   }
 })
 
-// The read pump keeps a single persistent 'data' listener: chunks arriving
-// between reads (no waiter in flight) must be buffered and delivered to the
-// next read instead of wedging the transfer. Regression test for the
-// pause/resume churn that deadlocked large TCP downloads.
 await assertAsync('chunks arriving between reads are buffered', async () => {
   class FakeSocket extends EventEmitter {
     constructor () { super(); this.destroyed = false }
@@ -702,22 +645,17 @@ await assertAsync('chunks arriving between reads are buffered', async () => {
   sock.emit('data', frame(Buffer.from('hello')))
   if ((await p1).toString() !== 'hello') throw new Error('first frame wrong')
 
-  // Frame arrives while no read is in flight.
   sock.emit('data', frame(Buffer.from('world')))
   await new Promise(resolve => setTimeout(resolve, 10))
   const second = await transport.receiveMessage()
   if (second.toString() !== 'world') throw new Error('frame between reads was lost')
 
-  // EOF after close resolves pending and future reads with null.
   transport.close()
   const eof = await transport.receiveMessage()
   if (eof !== null) throw new Error('closed transport must read as EOF')
 })
 
 
-// Read-pump error semantics: a socket error rejects the pending read (not a
-// null resolve) and stays latched for later reads; close() drops the pump so a
-// fresh socket re-arms clean state.
 await assertAsync('read pump rejects on socket error, latches, and re-arms after close', async () => {
   class FakeSocket extends EventEmitter {
     constructor () { super(); this.destroyed = false }

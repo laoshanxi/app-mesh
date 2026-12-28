@@ -15,8 +15,6 @@ import (
 func TestConfig(t *testing.T) {
 	savedConfig := ConfigData
 	t.Cleanup(func() { ConfigData = savedConfig })
-	// An empty temp home keeps the ambient OS-default install (e.g. /opt/appmesh
-	// on a dev box) out of the config search; only the env overrides apply.
 	t.Setenv("APPMESH_HOME", t.TempDir())
 	t.Setenv("APPMESH_WORK_DIR", "")
 	t.Setenv("APPMESH_BaseConfig_WorkingDirectory", "")
@@ -35,25 +33,14 @@ func TestConfig(t *testing.T) {
 	readConfig()
 	require.Equal(t, ConfigData.REST.TCPAPIPort, 777)
 
-	// The CORS allowlist defaults to empty (the agent then sends no CORS
-	// headers at all, like the daemon), also when the local config file
-	// predates the REST.CorsAllowOrigins key.
 	require.Empty(t, ConfigData.REST.CorsAllowOrigins)
 
-	// The environment override for the allowlist is a comma-separated list.
-	// Set directly (not via APPMESH_REST_CorsAllowOrigins) because the env
-	// override path only applies to keys the config file already defines, and
-	// installed files may predate the key.
 	err := setConfigValue(&ConfigData, []string{"rest", "corsalloworigins"},
 		"https://ui.example.com, https://alt.example.com")
 	require.NoError(t, err)
 	require.Equal(t, ConfigData.REST.CorsAllowOrigins,
 		[]string{"https://ui.example.com", "https://alt.example.com"})
 
-	// Docker.Enable parse semantics: absent key keeps true (an installed file
-	// may predate the key), explicit false wins. The env override mirrors the
-	// daemon's APPMESH_DOCKER_Enable and, like every override here, applies
-	// only when the config file already defines the key.
 	require.True(t, ConfigData.Docker.Enable)
 	var withDocker Configuration
 	require.NoError(t, yaml.Unmarshal([]byte("REST:\n  RestEnabled: true\nDocker:\n  Enable: false\n"), &withDocker))

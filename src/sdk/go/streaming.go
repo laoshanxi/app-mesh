@@ -19,18 +19,17 @@ import (
 // server-side timeout (terminal reason "timeout").
 var ErrStreamTimeout = errors.New("stream timed out")
 
-// streamEndClosed marks a stream the peer cut without a terminal end frame.
 const streamEndClosed = "closed"
 
 // StreamEnd is the terminal marker of an SSE stream: every stream emits exactly
 // one end frame whose reason says how it ended.
 type StreamEnd struct {
-	Reason     string // exit | removed | timeout | eof | final | disconnected | error | closed
-	ExitCode   *int   // output streams: process exit code when Reason is "exit"
-	Position   *int64 // output streams: final stdout byte cursor
-	HttpStatus *int   // task streams: HTTP status carried by an error end frame (wire field "status")
-	Message    string // task streams: error message
-	Result     string // task streams: the final result payload (what RunTask returns)
+	Reason     string
+	ExitCode   *int
+	Position   *int64
+	HttpStatus *int
+	Message    string
+	Result     string
 }
 
 // SseStream delivers the chunks of one daemon SSE stream (FollowOutput,
@@ -42,12 +41,12 @@ type StreamEnd struct {
 type SseStream struct {
 	body     io.ReadCloser
 	scanner  *sseScanner
-	task     bool       // task stream: the "final" frame fills End().Result
-	end      *StreamEnd // terminal marker, set when the stream ended
-	err      error      // terminal or fatal error already reported by Next
-	final    string     // task streams: result carried by the "final" frame
-	hasFinal bool       // final was seen
-	onFinish func()     // RunAppStream: best-effort cleanup of the temporary run app
+	task     bool
+	end      *StreamEnd
+	err      error
+	final    string
+	hasFinal bool
+	onFinish func()
 	closed   bool
 }
 
@@ -70,7 +69,6 @@ func (s *SseStream) Next() (string, error) {
 			return "", s.terminate(fmt.Errorf("read stream failed: %w", err))
 		}
 		if !ok {
-			// Peer cut the stream without a terminal end frame.
 			s.setEnd(&StreamEnd{Reason: streamEndClosed})
 			return "", io.EOF
 		}
@@ -111,7 +109,6 @@ func (s *SseStream) Next() (string, error) {
 			}
 			return "", io.EOF
 		default:
-			// Unknown named events carry no chunks.
 		}
 	}
 }
@@ -132,13 +129,11 @@ func (s *SseStream) Close() error {
 	return s.runFinish()
 }
 
-// setEnd records the terminal marker and releases the stream resources.
 func (s *SseStream) setEnd(end *StreamEnd) {
 	s.end = end
 	s.runFinish()
 }
 
-// terminate records a fatal stream error and releases the stream resources.
 func (s *SseStream) terminate(err error) error {
 	if s.err == nil {
 		s.err = err
@@ -147,7 +142,6 @@ func (s *SseStream) terminate(err error) error {
 	return err
 }
 
-// runFinish closes the response body and runs the completion hook exactly once.
 func (s *SseStream) runFinish() error {
 	var err error
 	if s.body != nil {
@@ -162,8 +156,6 @@ func (s *SseStream) runFinish() error {
 	return err
 }
 
-// endFromData builds the terminal marker from an end frame payload; an empty
-// body keeps the zero values (reason "closed").
 func (s *SseStream) endFromData(data string) (*StreamEnd, error) {
 	end := &StreamEnd{Reason: streamEndClosed}
 	if data != "" {
@@ -189,7 +181,6 @@ func (s *SseStream) endFromData(data string) (*StreamEnd, error) {
 	return end, nil
 }
 
-// decodeSSEData parses one frame payload; an empty body decodes to the zero value.
 func decodeSSEData(data string, payload interface{}) error {
 	if data == "" {
 		return nil
@@ -197,8 +188,6 @@ func decodeSSEData(data string, payload interface{}) error {
 	return json.Unmarshal([]byte(data), payload)
 }
 
-// streamTerminalError maps a terminal end frame to its error: "timeout" wraps
-// ErrStreamTimeout, "error" is a request error; natural reasons return nil.
 func streamTerminalError(end *StreamEnd) error {
 	switch end.Reason {
 	case "timeout":
@@ -222,20 +211,15 @@ func streamTerminalError(end *StreamEnd) error {
 	}
 }
 
-// sseScanner splits a text/event-stream body into frames like the Python
-// iter_sse_events: ": ping" lines are heartbeats, one frame's data lines join
-// with "\n", and an empty line dispatches the frame.
 type sseScanner struct {
 	reader *bufio.Reader
-	event  string   // event name of the frame in progress ("message" when unset)
-	data   []string // data lines of the frame in progress
+	event  string
+	data   []string
 }
 
-// next returns the next complete frame; ok is false once the body is exhausted
-// (a trailing partial frame without its empty line is dropped, as in Python).
 func (s *sseScanner) next() (event string, data string, ok bool, err error) {
 	if s.event == "" {
-		s.event = "message" // zero value until a frame boundary resets it
+		s.event = "message"
 	}
 	for {
 		line, readErr := s.reader.ReadString('\n')
@@ -246,7 +230,6 @@ func (s *sseScanner) next() (event string, data string, ok bool, err error) {
 			line = strings.TrimRight(line, "\r\n")
 			switch {
 			case line == "":
-				// Frame boundary: dispatch a named event or one carrying data.
 				if s.event != "message" || len(s.data) > 0 {
 					event, data = s.event, strings.Join(s.data, "\n")
 					s.event, s.data = "message", nil
@@ -254,7 +237,6 @@ func (s *sseScanner) next() (event string, data string, ok bool, err error) {
 				}
 				s.event, s.data = "message", nil
 			case strings.HasPrefix(line, ":"):
-				// Heartbeat comment (": ping" every 15 seconds).
 			case strings.HasPrefix(line, "event:"):
 				s.event = strings.TrimSpace(line[len("event:"):])
 			case strings.HasPrefix(line, "data:"):
@@ -262,22 +244,16 @@ func (s *sseScanner) next() (event string, data string, ok bool, err error) {
 			}
 		}
 		if readErr != nil {
-			return "", "", false, nil // io.EOF: body exhausted
+			return "", "", false, nil
 		}
 	}
 }
 
-// sseRequester is implemented by transports able to open a streamed
-// text/event-stream response: plain HTTP natively, framed TCP and WSS via a
-// direct HTTPS side channel to the daemon REST listener (sseSideChannel).
 type sseRequester interface {
 	sseRequest(ctx context.Context, method string, apiPath string, queries url.Values, headers map[string]string,
 		body []byte) (int, io.ReadCloser, http.Header, error)
 }
 
-// openSseStream performs the SSE request on the underlying transport and wraps
-// the response body in an SseStream. task marks a streaming task RPC whose
-// "final" frame populates End().Result.
 func (r *AppMeshClient) openSseStream(ctx context.Context, op string, method string, apiPath string,
 	queries url.Values, body []byte, task bool) (*SseStream, error) {
 	sseReq, ok := r.req.(sseRequester)
@@ -289,7 +265,7 @@ func (r *AppMeshClient) openSseStream(ctx context.Context, op string, method str
 		return nil, err
 	}
 	if code != http.StatusOK {
-		raw, _ := io.ReadAll(respBody) // error responses are small
+		raw, _ := io.ReadAll(respBody)
 		respBody.Close()
 		apiErr := newAPIError(op, code, string(raw))
 		if (code == http.StatusNotFound || code == http.StatusMethodNotAllowed) && r.getForwardTo() != "" {
@@ -373,12 +349,10 @@ func (r *AppMeshClient) RunAppStreamContext(ctx context.Context, app Application
 	if err != nil {
 		return nil, err
 	}
-	// Follow until the later of the two windows: retention may outlive runtime.
 	followTimeout := maxTime
 	if lifecycle > followTimeout {
 		followTimeout = lifecycle
 	}
-	// Best-effort cleanup of the temporary run app on the node it was started on.
 	cleanup := func() {
 		_, _ = r.deleteApp(context.Background(), run.AppName, Headers{headerTargetHost: run.ForwardTo})
 	}
@@ -436,19 +410,17 @@ func (r *AppMeshClient) SendInputContext(ctx context.Context, appName string, da
 // (forwardTarget set) dials agentBase, the agent REST listener, with
 // X-Target-Host; without an agent base it fails instead of streaming locally.
 type sseSideChannel struct {
-	base          url.URL        // REST listener base (scheme + host:port)
-	agentBase     url.URL        // agent REST listener base for forwarded streams
-	forwardTarget string         // X-Target-Host value; empty streams locally
-	token         string         // bearer for the direct request
-	agent         string         // transport-specific User-Agent
-	signer        *requestSigner // opt-in HMAC request signing (nil = off)
-	clientCert    string         // client certificate file (PEM), empty disables
-	clientKey     string         // client certificate key file
-	caFile        string         // trusted CA file/dir, empty skips verification
+	base          url.URL
+	agentBase     url.URL
+	forwardTarget string
+	token         string
+	agent         string
+	signer        *requestSigner
+	clientCert    string
+	clientKey     string
+	caFile        string
 }
 
-// open performs the side-channel request and returns the response body unread;
-// the caller must close it.
 func (c sseSideChannel) open(ctx context.Context, method string, apiPath string, queries url.Values,
 	headers map[string]string, body []byte) (int, io.ReadCloser, http.Header, error) {
 	if c.token == "" {
@@ -456,7 +428,6 @@ func (c sseSideChannel) open(ctx context.Context, method string, apiPath string,
 	}
 	u := c.base
 	if c.forwardTarget != "" {
-		// A caller-supplied X-Target-Host ("" disables) wins, as on framed requests.
 		if override, set := headers[headerTargetHost]; set {
 			c.forwardTarget = override
 		}

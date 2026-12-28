@@ -1,5 +1,3 @@
-// src/common/os/filesystem_macos.cpp
-// macOS-specific filesystem utilities.
 
 #include "filesystem.h"
 
@@ -104,7 +102,6 @@ namespace os
 				continue;
 			}
 
-			// AsJson performs the single filesystem usage query.
 			LOG_DBG << fname << "device: " << devicePath << " mountDir: " << mountDir << " mountFsType: " << mountFsType;
 			mountPointsMap[mountDir] = devicePath;
 		}
@@ -112,4 +109,4 @@ namespace os
 		return mountPointsMap;
 	}
 
-} // namespace os
+}

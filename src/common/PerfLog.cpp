@@ -1,4 +1,3 @@
-// src/common/PerfLog.cpp
 #include "PerfLog.h"
 #include "Utility.h"
 

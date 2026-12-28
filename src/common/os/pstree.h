@@ -1,4 +1,3 @@
-// src/common/os/pstree.h
 #pragma once
 
 #include <list>
@@ -59,4 +58,4 @@ namespace os
 	// pid is none or the current process if pid is 0).
 	std::shared_ptr<ProcessTree> pstree(pid_t pid = 0, void *ptree = nullptr);
 
-} // namespace os
+}

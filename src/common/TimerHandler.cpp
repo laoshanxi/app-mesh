@@ -1,4 +1,3 @@
-// src/common/TimerHandler.cpp
 #include <chrono>
 #include <limits>
 #include <stdexcept>
@@ -10,9 +9,6 @@
 #include "../common/Utility.h"
 #include "TimerHandler.h"
 
-////////////////////////////////////////////////////////////////
-/// TimerState
-////////////////////////////////////////////////////////////////
 /**
  * @class TimerState
  * @brief Internal per-timer state, owned by shared_ptr.
@@ -37,14 +33,12 @@ public:
 
 	bool isOneShot() const { return m_intervalMilliseconds == 0; }
 
-	/// @brief (Re-)arms the wait. Runs on the TimerManager io thread.
 	void arm(std::size_t delayMilliseconds)
 	{
 		m_timer.expires_after(std::chrono::milliseconds(delayMilliseconds));
 		asyncWait();
 	}
 
-	/// @brief Cancels the pending wait. Runs on the TimerManager io thread.
 	void cancel()
 	{
 		const static char fname[] = "TimerState::cancel() ";
@@ -67,8 +61,6 @@ public:
 
 		if (m_ownerTimerId != nullptr)
 		{
-			// A replaced timer may finish after a new token was published in the same slot.
-			// Clear only our own token so the old callback cannot erase the replacement.
 			long expected = timerToken;
 			m_ownerTimerId->compare_exchange_strong(expected, INVALID_TIMER_ID, std::memory_order_acq_rel,
 													std::memory_order_acquire);
@@ -97,8 +89,6 @@ private:
 		bool keepGoing = false;
 		try
 		{
-			// A one-shot releases its token before the callback runs, so the slot
-			// is already reset while the callback executes.
 			if (isOneShot())
 				releaseTimerToken();
 			keepGoing = m_handler() && !isOneShot();
@@ -114,33 +104,27 @@ private:
 
 		if (!keepGoing)
 		{
-			releaseTimerToken(); // No-op for a one-shot that already released above.
+			releaseTimerToken();
 			return;
 		}
 
-		// Recurring timers re-arm after the callback completes, so the interval
-		// absorbs the callback duration.
 		arm(m_intervalMilliseconds);
 	}
 
-	TimerManager &m_manager;           ///< Owns the token registry and event loop for this timer.
-	boost::asio::steady_timer m_timer; ///< Monotonic timer; member calls happen only on the io thread.
+	TimerManager &m_manager;
+	boost::asio::steady_timer m_timer;
 	const std::shared_ptr<TimerHandler>
-		m_timerObj; ///< Holds the target TimerHandler instance to prevent premature deallocation (can be nullptr).
-	const TimerCallback m_handler;          ///< The callback function to be invoked on timer expiration.
-	std::atomic_long *const m_ownerTimerId; ///< Optional retained ID slot; kept alive by m_timerObj or m_handler.
-	long m_timerToken; ///< Stable TimerManager token; mutated only on the io thread or before publication.
-	const std::size_t m_intervalMilliseconds; ///< Recurring interval in milliseconds; 0 for one-shot.
+		m_timerObj;
+	const TimerCallback m_handler;
+	std::atomic_long *const m_ownerTimerId;
+	long m_timerToken;
+	const std::size_t m_intervalMilliseconds;
 };
 
-////////////////////////////////////////////////////////////////
-/// TimerManager
-////////////////////////////////////////////////////////////////
 TimerManager::TimerManager() : m_workGuard(boost::asio::make_work_guard(m_ioContext))
 {
 	const static char fname[] = "TimerManager::TimerManager() ";
 	LOG_DBG << fname;
-	// Dedicated timer-dispatch thread, independent of the daemon reactors.
 	try
 	{
 		m_ioThread = std::thread(
@@ -180,7 +164,6 @@ long TimerManager::allocateTimerToken() noexcept
 		return INVALID_TIMER_ID;
 
 	const long timerToken = m_nextTimerToken;
-	// Public tokens are never reused.
 	m_nextTimerToken = (m_nextTimerToken == std::numeric_limits<long>::max()) ? INVALID_TIMER_ID : m_nextTimerToken + 1;
 	return timerToken;
 }
@@ -190,7 +173,6 @@ void TimerManager::releaseTimerToken(long timerToken) noexcept
 	if (!isValidTimerId(timerToken))
 		return;
 
-	// Tokens are never reused, so a hit always names the releasing timer itself.
 	std::lock_guard registryGuard(m_timerRegistryMutex);
 	m_timerRegistry.erase(timerToken);
 }
@@ -245,8 +227,6 @@ long TimerManager::registerTimerImpl(std::atomic_long *ownerTimerId, std::size_t
 			std::lock_guard registryGuard(m_timerRegistryMutex);
 			m_timerRegistry[timerToken] = timer;
 		}
-		// Publish the slot before the io thread can arm and fire the timer, so a
-		// zero-delay callback can never clear its token before publication.
 		if (ownerTimerId != nullptr)
 			ownerTimerId->store(timerToken, std::memory_order_release);
 		boost::asio::post(m_ioContext, [timer, delayMilliseconds]() { timer->arm(delayMilliseconds); });
@@ -289,20 +269,16 @@ bool TimerManager::cancelTimer(long timerToken) noexcept
 			LOG_DBG << fname << "timer token <" << timerToken << "> already released";
 			return false;
 		}
-		timer = registered->second; // Pins the exact timer until the cancel runs on the io thread.
+		timer = registered->second;
 		m_timerRegistry.erase(registered);
 	}
 
-	// Cancel by timer identity on the io thread (posting into a stopped event
-	// loop is a no-op). A callback already dispatched runs to completion; a
-	// recurring timer canceled mid-dispatch stops when its re-arm is canceled.
 	try
 	{
 		boost::asio::post(m_ioContext, [timer = std::move(timer)]() { timer->cancel(); });
 	}
 	catch (...)
 	{
-		// bad_alloc on the posted closure: keep the armed timer cancelable again.
 		std::lock_guard registryGuard(m_timerRegistryMutex);
 		m_timerRegistry[timerToken] = std::move(timer);
 		LOG_ERR << fname << "timer token <" << timerToken << "> cancel post failed";
@@ -319,9 +295,6 @@ bool TimerManager::cancelTimer(std::atomic_long &timerId) noexcept
 	return isValidTimerId(thisId) && cancelTimer(thisId);
 }
 
-////////////////////////////////////////////////////////////////
-/// TimerHandler
-////////////////////////////////////////////////////////////////
 
 long TimerHandler::registerTimer(std::size_t delayMilliseconds, std::size_t intervalMilliseconds, const std::string &from,
 								 const TimerCallback &handler)

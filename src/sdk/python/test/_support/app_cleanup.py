@@ -18,14 +18,13 @@ import os
 import sys
 import warnings
 
-sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..")))  # -> src/sdk/python
+sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..")))
 from appmesh import AppMeshClient
 from _support import config
 
-# Apps the standard install ships; never delete these even when the snapshot is empty.
 SYSTEM_APPS = frozenset({"dexuser", "identity", "py-exec", "py-task", "workflow"})
 
-_baseline = None  # app names present before this process created any
+_baseline = None
 _atexit_registered = False
 
 
@@ -45,7 +44,7 @@ def _delete_created_apps():
         return
     try:
         client = _new_client()
-    except Exception as error:  # daemon or token gone: leave the list alone
+    except Exception as error:
         warnings.warn("app cleanup skipped: {!r}".format(error), RuntimeWarning)
         return
     try:

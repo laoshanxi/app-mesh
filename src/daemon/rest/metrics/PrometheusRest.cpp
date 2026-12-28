@@ -1,4 +1,3 @@
-// src/daemon/rest/metrics/PrometheusRest.cpp
 #include <algorithm>
 #include <chrono>
 
@@ -26,7 +25,6 @@ PrometheusRest::~PrometheusRest()
 
 void PrometheusRest::initMetrics()
 {
-	// Prometheus
 	m_scrapeCounter = createPromCounter(PROM_METRIC_NAME_appmesh_metrics_scrapes_total,
 										PROM_METRIC_HELP_appmesh_metrics_scrapes_total, {});
 	m_collectionErrorCounter = createPromCounter(PROM_METRIC_NAME_appmesh_metrics_collection_errors_total,
@@ -152,7 +150,6 @@ std::string PrometheusRest::collectData()
 	{
 		m_scrapeCounter->metric().Increment();
 	}
-	// Keep serialization state local to each scrape.
 	prometheus::TextSerializer promSerializer;
 	auto result = promSerializer.Serialize(m_promRegistry->Collect());
 	m_scrapeGeneration.fetch_add(1, std::memory_order_relaxed);

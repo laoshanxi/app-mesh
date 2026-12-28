@@ -22,7 +22,6 @@ func TestNamespaceHeaderOnRequests(t *testing.T) {
 	require.NoError(t, err)
 	assert.NotContains(t, fake.sent[0].header, headerNamespace)
 
-	// Option.Namespace configures the same header at construction.
 	fake = &fakeRequester{status: http.StatusOK, body: `[]`}
 	configured, err := newHTTPClientWithRequester(Option{Namespace: "team-b", InsecureSkipVerify: true}, fake)
 	require.NoError(t, err)
@@ -30,7 +29,6 @@ func TestNamespaceHeaderOnRequests(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "team-b", fake.sent[0].header[headerNamespace])
 
-	// An explicit per-request header wins.
 	client, fake = newFakeClient(http.StatusOK, `[]`)
 	client.SetNamespace("team-a")
 	_, _, _, err = client.get("/appmesh/apps", nil, map[string]string{headerNamespace: "team-b"})

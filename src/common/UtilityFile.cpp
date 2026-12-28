@@ -1,4 +1,3 @@
-// src/common/UtilityFile.cpp
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -39,7 +38,7 @@
 #include <unistd.h>
 #endif
 #if defined(__APPLE__)
-#include <mach-o/dyld.h> // For _NSGetExecutablePath
+#include <mach-o/dyld.h>
 #elif defined(_WIN32)
 #include <windows.h>
 #endif
@@ -86,7 +85,6 @@ const std::string Utility::getExecutablePath()
 		return "";
 	}
 
-	// Resolve symlinks to get the real path
 	char realPath[PATH_MAX] = {0};
 	if (realpath(buf.data(), realPath) == nullptr)
 	{
@@ -117,7 +115,6 @@ namespace
 		bool initialized = false;
 	};
 
-	// Immortal singleton: avoids static destruction order crashes when global test/process destructors call initPaths().
 	PathState &pathState()
 	{
 		static auto *state = new PathState();
@@ -190,8 +187,6 @@ namespace
 		}
 		else
 		{
-			// Peek config.yaml before Configuration loads so log/PID/config paths agree on the work tree.
-			// An explicit --config file is the first candidate when provided.
 			const fs::path explicitCfg = configPeekPath;
 			const fs::path workCfg =
 				fs::path(state.homeDir) / APPMESH_WORK_DIR / APPMESH_WORK_CONFIG_DIR / APPMESH_CONFIG_YAML_FILE;
@@ -235,7 +230,7 @@ namespace
 		state.workDir = normalizePath(workPath);
 		state.initialized = true;
 	}
-} // namespace
+}
 
 void Utility::initPaths(const std::string &homeOverride, const std::string &workDirOverride,
 						const std::string &configPeekPath)
@@ -376,10 +371,8 @@ bool Utility::createRecursiveDirectory(const std::string &path, fs::perms perms)
 		if (fs::exists(path))
 			return true;
 
-		// This is where the crash happens
 		if (fs::create_directories(path))
 		{
-			// Set permissions (ignoring errors if we don't own the file)
 			std::error_code ec;
 			fs::permissions(path, perms, ec);
 			return true;
@@ -387,7 +380,6 @@ bool Utility::createRecursiveDirectory(const std::string &path, fs::perms perms)
 	}
 	catch (const std::exception &e)
 	{
-		// VITAL: Catch the permission error so the app survives
 		LOG_WAR << fname << "Cannot create directory <" << path << ">. Container might be read-only. Error: " << e.what();
 	}
 	return false;
@@ -471,8 +463,6 @@ std::string Utility::readFile(const std::string &path)
 
 		if (::ferror(file))
 		{
-			// NOTE: ferror() will not modify errno if the stream
-			// is valid, which is the case here since it is open.
 			LOG_ERR << fname << "Failed to read file <" << path << "> with error: " << last_error_msg();
 			::fclose(file);
 			return "";
@@ -504,7 +494,6 @@ std::string Utility::readFileCpp(const std::string &path)
 
 	std::string content;
 
-	// Try to reserve size if this is a regular file
 	file.seekg(0, std::ios::end);
 	const std::streamoff size = file.tellg();
 	if (size > 0)
@@ -516,8 +505,6 @@ std::string Utility::readFileCpp(const std::string &path)
 	return content;
 }
 
-// Helper function to validate UTF-8
-// Helper function to convert from specific codepage to UTF-8
 std::string Utility::readFileCpp(const std::string &path, long *position, long maxSize, bool readLine)
 {
 	const static char fname[] = "Utility::readFileCpp() ";
@@ -535,7 +522,6 @@ std::string Utility::readFileCpp(const std::string &path, long *position, long m
 		return std::string();
 	}
 
-	// Get file size
 	fileStream.seekg(0, std::ios::end);
 	const std::streampos fileSize = fileStream.tellg();
 	if (fileSize == std::streampos(-1))
@@ -544,7 +530,6 @@ std::string Utility::readFileCpp(const std::string &path, long *position, long m
 		return std::string();
 	}
 
-	// Validate position
 	if (position && *position > fileSize)
 	{
 		throw std::invalid_argument(
@@ -553,7 +538,6 @@ std::string Utility::readFileCpp(const std::string &path, long *position, long m
 
 	fileStream.clear();
 
-	// Set read position
 	if (position && *position >= 0)
 		fileStream.seekg(*position);
 	else
@@ -568,7 +552,6 @@ std::string Utility::readFileCpp(const std::string &path, long *position, long m
 
 	if (maxSize >= 0)
 	{
-		// Forward reading
 		size_t readSize = (maxSize == 0) ? static_cast<size_t>(fileSize)
 										 : std::min(static_cast<size_t>(maxSize), static_cast<size_t>(fileSize));
 
@@ -584,15 +567,13 @@ std::string Utility::readFileCpp(const std::string &path, long *position, long m
 		{
 			result.resize(readSize);
 			fileStream.read(&result[0], readSize);
-			result.resize(fileStream.gcount()); // Adjust to actual bytes read
+			result.resize(fileStream.gcount());
 		}
 	}
 	else
 	{
-		// Reverse reading
 		size_t readSize = std::min(static_cast<size_t>(-maxSize), static_cast<size_t>(fileSize));
 
-		// Adjust position for reverse reading
 		if (position && *position == 0)
 		{
 			if (!fileStream.seekg(0, std::ios::end))
@@ -611,7 +592,6 @@ std::string Utility::readFileCpp(const std::string &path, long *position, long m
 
 		if (readLine)
 		{
-			// Reverse line reading
 			result.reserve(readSize);
 			size_t bytesRead = 0;
 			while (fileStream.tellg() > 0 && bytesRead < readSize)
@@ -639,7 +619,6 @@ std::string Utility::readFileCpp(const std::string &path, long *position, long m
 		}
 		else
 		{
-			// Reverse block reading
 			if (endPos > static_cast<std::streamoff>(readSize))
 			{
 				if (!fileStream.seekg(-static_cast<std::streamoff>(readSize), std::ios::end))
@@ -668,13 +647,11 @@ std::string Utility::readFileCpp(const std::string &path, long *position, long m
 		}
 	}
 
-	// Update position
 	if (position)
 	{
 		const std::streampos currentPos = fileStream.tellg();
 		if (currentPos == std::streampos(-1))
 		{
-			// If we can't get the position, estimate it
 			*position = *position + static_cast<long>(result.size());
 		}
 		else
@@ -726,8 +703,6 @@ void Utility::applyFilePermission(const std::string &file, HttpHeaderMap headers
 	{
 		if (Utility::runningInContainer())
 		{
-			// A container upload is created by the fixed daemon identity. Do not
-			// transfer it to a host/client identity that may be absent or unreadable.
 			LOG_DBG << fname << "Ignoring remote owner <" << userIt->second << ":" << groupIt->second
 					<< "> for container file <" << file << ">";
 		}
@@ -735,7 +710,6 @@ void Utility::applyFilePermission(const std::string &file, HttpHeaderMap headers
 		{
 			try
 			{
-				// Use the verified fd when there is one: a path swapped after the jail check cannot redirect the change.
 				if (fd >= 0)
 					os::fchown(fd, userIt->second, groupIt->second);
 				else
@@ -759,7 +733,7 @@ void Utility::applyFilePermission(const std::string &file, HttpHeaderMap headers
 		}
 		int mode = *parsedMode;
 		if (Utility::runningInContainer())
-			mode |= 0400; // Keep uploads readable by the fixed daemon owner.
+			mode |= 0400;
 #if !defined(_WIN32)
 		if (fd >= 0)
 			os::fileChmodFd(fd, static_cast<uint16_t>(mode));
@@ -771,7 +745,6 @@ void Utility::applyFilePermission(const std::string &file, HttpHeaderMap headers
 
 namespace
 {
-	// Case folds on macOS/Windows so a differently-cased alias of the install tree or /proc cannot slip past; byte-exact elsewhere.
 	bool pathPrefixMatch(const std::string &path, const std::string &prefixWithSlash, const std::string &prefixExact)
 	{
 		const auto equalWithin = [&path](size_t length, const std::string &prefix)
@@ -784,11 +757,9 @@ namespace
 		};
 		if (path.size() == prefixExact.size())
 			return equalWithin(path.size(), prefixExact);
-		// The trailing separator keeps "/opt" from matching "/opt2/...".
 		return path.size() > prefixWithSlash.size() && equalWithin(prefixWithSlash.size(), prefixWithSlash);
 	}
 
-	// Reflect an open directory fd to its real path (F_GETPATH / /proc/self/fd); empty when the platform cannot.
 	std::string reflectDirFdPath(int dirFd)
 	{
 #if defined(__APPLE__)
@@ -810,12 +781,10 @@ namespace
 #endif
 		return {};
 	}
-} // namespace
+}
 
 std::string Utility::filePathNotAllowedMessage(const std::string &allowedBaseDir)
 {
-	// The default work-tree jail still only exchanges share/ and workspaces/;
-	// naming the bare work dir sent clients retrying paths that keep refusing.
 	if (allowedBaseDir == getWorkDir())
 	{
 		const auto workDir = fs::path(getWorkDir());
@@ -827,7 +796,6 @@ std::string Utility::filePathNotAllowedMessage(const std::string &allowedBaseDir
 
 bool Utility::validateFilePath(const std::string &filePath, const std::string &allowedBaseDir)
 {
-	// Reject null bytes
 	if (filePath.find('\0') != std::string::npos)
 		return false;
 #if defined(PATH_MAX)
@@ -837,14 +805,11 @@ bool Utility::validateFilePath(const std::string &filePath, const std::string &a
 #endif
 	if (filePath.size() >= maxPathLen)
 		return false;
-	// Reject ".." path components (component-level check avoids false positives on names like "..hidden")
 	for (const auto &component : fs::path(filePath))
 	{
 		if (component == ".." || component.string().size() > 255)
 			return false;
 	}
-	// Reject pseudo filesystems (procfs/sysfs/devfs): their files stat as regular size-0 files, so a
-	// download would answer 200 empty; pathPrefixMatch folds case, covering differently-cased aliases.
 	const auto isPseudoFsPath = [](const std::string &path) {
 		for (const char *pseudo : {"/proc", "/sys", "/dev"})
 		{
@@ -855,10 +820,8 @@ bool Utility::validateFilePath(const std::string &filePath, const std::string &a
 	};
 	if (isPseudoFsPath(filePath))
 		return false;
-	// Enforce base-directory jail when configured
 	if (!allowedBaseDir.empty() && !isPathTraversalSafe(allowedBaseDir, filePath))
 		return false;
-	// Neither the install tree nor the work tree is transferable outside the work exchange roots.
 	const auto workDir = Utility::getWorkDir();
 	const auto inWorkExchange =
 		isPathTraversalSafe((fs::path(workDir) / APPMESH_WORK_SHARE_DIR).string(), filePath) ||
@@ -867,8 +830,6 @@ bool Utility::validateFilePath(const std::string &filePath, const std::string &a
 		return false;
 	if (isPathTraversalSafe(getHomeDir(), filePath) && !inWorkExchange)
 		return false;
-	// The pseudo-fs check above is lexical; follow symlinks so a link planted
-	// in an allowed tree cannot reach /proc behind a permissive jail.
 	std::error_code resolveEc;
 	const auto resolvedPath = fs::canonical(filePath, resolveEc);
 	if (!resolveEc && isPseudoFsPath(resolvedPath.string()))
@@ -885,7 +846,6 @@ int Utility::openFileWithinJail(const std::string &filePath, bool forWrite, cons
 		*rejectedOut = false;
 	if (dirFdOut)
 		*dirFdOut = -1;
-	// Cheap lexical precheck keeps the caller's validate-then-403 log semantics.
 	if (!validateFilePath(filePath, allowedBaseDir))
 	{
 		if (rejectedOut)
@@ -915,12 +875,9 @@ int Utility::openFileWithinJail(const std::string &filePath, bool forWrite, cons
 #else
 	int fd = -1;
 	int dirFd = -1;
-	std::string exclusiveName; // the O_EXCL name inside the pinned dirFd (cleanup on reject)
+	std::string exclusiveName;
 	if (forWrite)
 	{
-		// Create the unique temp name inside its parent directory through a pinned
-		// dirfd: the exclusive name then lives in the directory actually walked, so a
-		// rejected jail check can drop exactly the file this call just created.
 		const fs::path temp(filePath);
 		exclusiveName = temp.filename().string();
 		dirFd = ::open(temp.parent_path().c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
@@ -956,12 +913,10 @@ int Utility::openFileWithinJail(const std::string &filePath, bool forWrite, cons
 		}
 		if (!S_ISREG(st.st_mode))
 		{
-			// Directories (and anything non-regular) are not transferable payloads.
 			LOG_ERR << fname << "Not a regular file, refusing the transfer of <" << filePath << ">";
 			::close(fd);
 			return -1;
 		}
-		// A hardlink passes every path gate but still reads the excluded inode; serve single-link files only.
 		if (st.st_nlink != 1)
 		{
 			if (rejectedOut)
@@ -971,9 +926,6 @@ int Utility::openFileWithinJail(const std::string &filePath, bool forWrite, cons
 		}
 	}
 
-	// Resolve what the descriptor ACTUALLY landed on and re-run the full jail
-	// rules there: the fd pins the inode, so a component swapped to a symlink
-	// between the check above and the open cannot hide behind the original name.
 	std::string resolved;
 #if defined(__APPLE__)
 	char realPath[4096] // F_GETPATH wants a MAXPATHLEN-sized buffer; larger is fine
@@ -998,7 +950,6 @@ int Utility::openFileWithinJail(const std::string &filePath, bool forWrite, cons
 				<< "> is outside the allowed jail; rejecting the transfer";
 		if (rejectedOut)
 			*rejectedOut = true;
-		// ENOENT: a racing writer already dropped the rejected temp.
 		if (forWrite && !exclusiveName.empty() && ::unlinkat(dirFd, exclusiveName.c_str(), 0) != 0 && errno != ENOENT)
 			LOG_ERR << fname << "Failed to unlink rejected temp file <" << exclusiveName << ">: " << last_error_msg();
 		::close(fd);
@@ -1009,7 +960,6 @@ int Utility::openFileWithinJail(const std::string &filePath, bool forWrite, cons
 	resolvedOut = std::move(resolved);
 	if (dirFd >= 0)
 	{
-		// Hand the pinned parent to an upload commit; otherwise it has no further use.
 		if (dirFdOut != nullptr)
 			*dirFdOut = dirFd;
 		else
@@ -1050,8 +1000,6 @@ Utility::JailUnlinkStatus Utility::unlinkFileWithinJail(const std::string &fileP
 	if (!target.is_absolute() || leaf.empty() || leaf == "." || leaf == "..")
 		return JailUnlinkStatus::Failed;
 
-	// Walk every parent component relative to the pinned dirfd (the walk may traverse legitimate symlinks), but the
-	// final pinned directory is reflected and re-validated below, so a middle swap outside the jail is rejected first.
 	int dirFd = ::open("/", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
 	if (dirFd < 0)
 	{
@@ -1074,7 +1022,6 @@ Utility::JailUnlinkStatus Utility::unlinkFileWithinJail(const std::string &fileP
 	const auto closeGuard = [&dirFd]()
 	{ ::close(dirFd); };
 
-	// The pinned directory decides: re-run the jail rules on its reflected path, then require a regular non-symlink leaf.
 	const auto resolvedDir = reflectDirFdPath(dirFd);
 	if (resolvedDir.empty())
 	{
@@ -1099,7 +1046,6 @@ Utility::JailUnlinkStatus Utility::unlinkFileWithinJail(const std::string &fileP
 	}
 	if (!S_ISREG(st.st_mode))
 	{
-		// Directories and symlinks are not deletable payloads (the routes always refuse them; the pin only removes the race).
 		closeGuard();
 		return JailUnlinkStatus::NotFound;
 	}
@@ -1119,7 +1065,6 @@ bool Utility::createDirectoriesWithinJail(const std::string &dirPath, const std:
 										  uint16_t explicitDirMode)
 {
 	const static char fname[] = "Utility::createDirectoriesWithinJail() ";
-	// The not-yet-existing tail is covered by the ancestor-walk inside the check.
 	if (!validateFilePath(dirPath, allowedBaseDir))
 		return false;
 
@@ -1144,8 +1089,6 @@ bool Utility::createDirectoriesWithinJail(const std::string &dirPath, const std:
 		auto next = ::openat(dirFd, component.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
 		if (next < 0 && errno == ENOENT)
 		{
-			// Create the missing component only inside a directory that just passed the jail check on its pinned fd,
-			// so a middle directory swapped outside the jail is rejected before any mkdir.
 			const auto pinned = reflectDirFdPath(dirFd);
 			if (pinned.empty() || !validateFilePath(pinned, allowedBaseDir))
 			{
@@ -1154,7 +1097,6 @@ bool Utility::createDirectoriesWithinJail(const std::string &dirPath, const std:
 				::close(dirFd);
 				return false;
 			}
-			// EEXIST means a concurrent creator won the race; the re-open below still verifies the winner made a directory.
 			if (::mkdirat(dirFd, component.c_str(), explicitDirMode ? explicitDirMode : 0755) != 0 && errno != EEXIST)
 			{
 				LOG_ERR << fname << "Failed to create <" << component << "> inside the jail: " << last_error_msg();
@@ -1178,7 +1120,6 @@ bool Utility::createDirectoriesWithinJail(const std::string &dirPath, const std:
 	::close(dirFd);
 	if (resolvedDir.empty())
 		return false;
-	// The created tree must sit where the jail said it would.
 	return validateFilePath(resolvedDir, allowedBaseDir);
 #endif
 }
@@ -1187,7 +1128,6 @@ bool Utility::isPathTraversalSafe(const std::string &baseDir, const std::string 
 {
 	std::error_code ec;
 
-	// Resolve the allowed base directory — must exist and be canonical.
 	fs::path canonicalBase = fs::canonical(fs::path(baseDir), ec);
 	if (ec)
 	{
@@ -1196,20 +1136,16 @@ bool Utility::isPathTraversalSafe(const std::string &baseDir, const std::string 
 
 	fs::path file(filePath);
 
-	// Try to canonicalize the full path directly (works when file already exists).
 	fs::path resolvedPath = fs::canonical(file, ec);
 	if (ec)
 	{
-		// File does not exist yet (e.g. upload target). Walk up to find the nearest
-		// existing ancestor, canonicalize it, then re-append the remaining components.
-		// This allows uploads to new subdirectories within the allowed base.
 		fs::path remaining;
 		fs::path ancestor = std::move(file);
 		while (!ancestor.empty())
 		{
 			fs::path parent = ancestor.parent_path();
 			if (parent == ancestor)
-				break; // reached root
+				break;
 			remaining = ancestor.filename() / remaining;
 			ancestor = std::move(parent);
 			fs::path canonicalAncestor = fs::canonical(ancestor, ec);
@@ -1221,13 +1157,10 @@ bool Utility::isPathTraversalSafe(const std::string &baseDir, const std::string 
 		}
 		if (ec)
 		{
-			// No existing ancestor found — reject.
 			return false;
 		}
 	}
 
-	// Ensure resolvedPath starts with canonicalBase (prefix check).
-	// Append trailing separator to base so "/opt" does not match "/opt2/…".
 	std::string baseStr = canonicalBase.string();
 	if (baseStr.back() != fs::path::preferred_separator)
 	{
@@ -1235,8 +1168,6 @@ bool Utility::isPathTraversalSafe(const std::string &baseDir, const std::string 
 	}
 	std::string resolvedStr = resolvedPath.string();
 
-	// Allow exact match to base dir itself or any path inside it; the compare folds case on macOS/Windows
-	// (pathPrefixMatch) so a differently-cased alias cannot dodge the exclusion checks built on this.
 	if (!pathPrefixMatch(resolvedStr, baseStr, canonicalBase.string()))
 	{
 		return false;

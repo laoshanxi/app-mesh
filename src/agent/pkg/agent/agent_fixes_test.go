@@ -33,9 +33,6 @@ import (
 	appmesh "github.com/laoshanxi/app-mesh/src/sdk/go"
 )
 
-// Framed-protocol daemon stand-in mirroring the daemon's length-prefixed
-// msgpack channel, with fault knobs for the stale-connection and file-transfer
-// behaviors the REST fixes must survive.
 
 const testFrameMagic = uint32(0x07C707F8)
 
@@ -44,25 +41,15 @@ type framedRequest struct {
 	conn net.Conn
 }
 
-// framedDaemonConfig controls how the fake daemon answers.
 type framedDaemonConfig struct {
-	// failFirstRequest closes the first accepted connection right after
-	// reading its first request, without replying (idle-close signature).
 	failFirstRequest bool
-	// failFirstWait delays that close, so the client's send has completed and
-	// it is already waiting for the reply (a post-send failure).
 	failFirstWait time.Duration
-	// uploadFailAfterBytes closes the connection mid-upload once this many
-	// body bytes arrived (0 = serve the whole transfer).
 	uploadFailAfterBytes int
 	uploadAckStatus      int
 	uploadAckBody        string
 	uploadNoAck          bool
 	uploadHoldAfterEOF   time.Duration
 	principalBody        string
-	// downloadReplyStatus/Body, when set, replace the generic OK answer for
-	// /appmesh/files downloads (e.g. the daemon's uniform 404 for a missing or
-	// non-regular target) without arming any socket transfer.
 	downloadReplyStatus int
 	downloadReplyBody   string
 }
@@ -132,7 +119,6 @@ func (d *framedDaemon) serve(conn net.Conn, failFirst bool) {
 		d.mu.Unlock()
 
 		if failFirst {
-			// Idle-close signature: connection dies before any answer.
 			time.Sleep(d.cfg.failFirstWait)
 			return
 		}
@@ -173,7 +159,6 @@ func (d *framedDaemon) serve(conn net.Conn, failFirst bool) {
 }
 
 func (d *framedDaemon) serveUpload(conn net.Conn, req appmesh.Request) {
-	// Arm the transfer like the daemon's precheck reply.
 	resp := appmesh.Response{
 		UUID:        req.UUID,
 		RequestURI:  req.RequestURI,
@@ -195,7 +180,7 @@ func (d *framedDaemon) serveUpload(conn net.Conn, req appmesh.Request) {
 	for {
 		payload, err := readTestFrame(reader)
 		if err != nil {
-			return // peer hangup: transfer incomplete
+			return
 		}
 		if len(payload) == 0 {
 			d.mu.Lock()
@@ -225,11 +210,11 @@ func (d *framedDaemon) serveUpload(conn net.Conn, req appmesh.Request) {
 					_ = writeTestFrame(conn, ackData)
 				}
 			}
-			return // EOF marker: complete
+			return
 		}
 		total += len(payload)
 		if d.cfg.uploadFailAfterBytes > 0 && total >= d.cfg.uploadFailAfterBytes {
-			return // daemon dies mid-transfer, dropping the connection
+			return
 		}
 	}
 }
@@ -296,8 +281,6 @@ func writeTestFrame(conn net.Conn, payload []byte) error {
 	return err
 }
 
-// mountLocalDaemon points the agent's local-daemon globals and staging
-// directory at test-local locations.
 func mountLocalDaemon(t *testing.T, d *framedDaemon) {
 	t.Helper()
 	resetConnectionState(t)
@@ -317,14 +300,10 @@ func newAgentRequest(t *testing.T, method, target string, body io.ReadCloser, he
 	return req
 }
 
-// TestHandleAppMeshRequestRetriesStalePooledLocalConnection pins that the
-// first request on a daemon-idle-closed pooled connection transparently
-// re-dials instead of answering 502.
 func TestHandleAppMeshRequestRetriesStalePooledLocalConnection(t *testing.T) {
 	d := newFramedDaemon(t, framedDaemonConfig{failFirstRequest: true})
 	mountLocalDaemon(t, d)
 
-	// Pool the connection the daemon will kill before any request is served.
 	if _, err := getLocalConnection(); err != nil {
 		t.Fatalf("eager connect: %v", err)
 	}
@@ -341,7 +320,6 @@ func TestHandleAppMeshRequestRetriesStalePooledLocalConnection(t *testing.T) {
 		t.Fatalf("retry reused the lost attempt's UUID %q", first)
 	}
 
-	// The replacement connection keeps serving subsequent requests.
 	recorder = httptest.NewRecorder()
 	HandleAppMeshRequest(recorder, newAgentRequest(t, http.MethodGet, "https://agent/appmesh/config", nil, nil))
 	if recorder.Code != http.StatusOK {
@@ -349,14 +327,10 @@ func TestHandleAppMeshRequestRetriesStalePooledLocalConnection(t *testing.T) {
 	}
 }
 
-// TestStaleLocalConnectionDoesNotReplayNonIdempotent pins the retry rule: a
-// request the daemon may already have executed (it received the POST and only
-// the reply was lost) is never replayed; the agent answers 502 instead.
 func TestStaleLocalConnectionDoesNotReplayNonIdempotent(t *testing.T) {
 	d := newFramedDaemon(t, framedDaemonConfig{failFirstRequest: true, failFirstWait: 200 * time.Millisecond})
 	mountLocalDaemon(t, d)
 
-	// Pool the connection the daemon will kill before any request is served.
 	if _, err := getLocalConnection(); err != nil {
 		t.Fatalf("eager connect: %v", err)
 	}
@@ -376,9 +350,6 @@ func TestStaleLocalConnectionDoesNotReplayNonIdempotent(t *testing.T) {
 	}
 }
 
-// TestClientCancellationDoesNotEvictPooledLocalConnection pins that a client
-// abort fails only its own request: evicting the shared pooled connection would
-// close every other in-flight request on it.
 func TestClientCancellationDoesNotEvictPooledLocalConnection(t *testing.T) {
 	d := newFramedDaemon(t, framedDaemonConfig{})
 	mountLocalDaemon(t, d)
@@ -410,8 +381,6 @@ func TestClientCancellationDoesNotEvictPooledLocalConnection(t *testing.T) {
 	}
 }
 
-// TestRefreshLocalConnectionDoesNotEvictReplacement pins the CAS guard: a
-// stale failure must never close the connection a concurrent retry replaced.
 func TestRefreshLocalConnectionDoesNotEvictReplacement(t *testing.T) {
 	resetConnectionState(t)
 
@@ -433,7 +402,7 @@ func TestRefreshLocalConnectionDoesNotEvictReplacement(t *testing.T) {
 	}
 
 	remoteConnections.Store(key, replacement)
-	refreshLocalConnection(stale) // stale already replaced: must be a no-op
+	refreshLocalConnection(stale)
 	if pooled, ok := remoteConnections.Load(key); !ok || pooled != replacement {
 		t.Fatalf("replacement evicted by a stale failure")
 	}
@@ -444,9 +413,6 @@ func TestRefreshLocalConnectionDoesNotEvictReplacement(t *testing.T) {
 	}
 }
 
-// TestForwardPrecheckRetriesStalePooledLocalConnection pins that the bearer
-// precheck of a forwarded request survives a daemon-idle-closed pooled
-// connection (it answered 503 before the retry existed).
 func TestForwardPrecheckRetriesStalePooledLocalConnection(t *testing.T) {
 	d := newFramedDaemon(t, framedDaemonConfig{failFirstRequest: true})
 	mountLocalDaemon(t, d)
@@ -460,15 +426,11 @@ func TestForwardPrecheckRetriesStalePooledLocalConnection(t *testing.T) {
 	recorder := httptest.NewRecorder()
 	HandleAppMeshRequest(recorder, req)
 
-	// The fake daemon answers the retried precheck without the host-forward
-	// permission, so the capability gate (not a transport failure) responds.
 	if recorder.Code != http.StatusForbidden {
 		t.Fatalf("forwarded precheck after stale close: got %d (%s), want 403", recorder.Code, recorder.Body.String())
 	}
 }
 
-// TestUploadTransferFailureFailsLoud pins that a daemon transfer lost
-// mid-upload answers 502 instead of committing the staged 200.
 func TestUploadTransferFailureFailsLoud(t *testing.T) {
 	d := newFramedDaemon(t, framedDaemonConfig{uploadFailAfterBytes: 64 * 1024})
 	mountLocalDaemon(t, d)
@@ -490,8 +452,6 @@ func TestUploadTransferFailureFailsLoud(t *testing.T) {
 	}
 }
 
-// TestUploadTransferSuccessKeeps200 pins the working small-upload path stays
-// byte-complete with a 200 answer.
 func TestUploadTransferSuccessKeeps200(t *testing.T) {
 	d := newFramedDaemon(t, framedDaemonConfig{})
 	mountLocalDaemon(t, d)
@@ -510,8 +470,6 @@ func TestUploadTransferSuccessKeeps200(t *testing.T) {
 	}
 }
 
-// TestRelayStreamRequestStreamsIncrementally pins that SSE answers pass
-// through the agent chunk by chunk, not buffered until completion.
 func TestRelayStreamRequestStreamsIncrementally(t *testing.T) {
 	resetConnectionState(t)
 
@@ -576,8 +534,6 @@ func TestRelayStreamRequestStreamsIncrementally(t *testing.T) {
 	}
 }
 
-// TestFlushCopiedForwardedBodyStillWorks pins plain (non-streaming) forwarded
-// bodies stay intact with the flushing writer in place.
 func TestFlushCopiedForwardedBodyStillWorks(t *testing.T) {
 	payload := strings.Repeat("x", 128*1024)
 	upstream := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -603,8 +559,6 @@ func TestFlushCopiedForwardedBodyStillWorks(t *testing.T) {
 	}
 }
 
-// newClientCertificate writes a self-signed client certificate/key pair for
-// mutual-TLS tests and returns their paths.
 func newClientCertificate(t *testing.T) (string, string) {
 	t.Helper()
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
@@ -640,9 +594,6 @@ func newClientCertificate(t *testing.T) (string, string) {
 	return certPath, keyPath
 }
 
-// TestRelayStreamRequestPresentsClientCertificate pins the SSE relay's mutual
-// TLS: with REST.SSL.VerifyClient the daemon's REST listener requires a client
-// certificate, which the shared delegate client never presents.
 func TestRelayStreamRequestPresentsClientCertificate(t *testing.T) {
 	resetConnectionState(t)
 
@@ -681,9 +632,6 @@ func TestRelayStreamRequestPresentsClientCertificate(t *testing.T) {
 	}
 }
 
-// TestNewStreamRelayClientPlainTransportSkipsCertificateMaterial pins that a
-// plaintext deployment, whose install carries no certificate files, still
-// builds its relay client.
 func TestNewStreamRelayClientPlainTransportSkipsCertificateMaterial(t *testing.T) {
 	ssl := &config.ConfigData.REST.SSL
 	savedEnabled := ssl.SSLEnabled
@@ -863,8 +811,6 @@ func TestForwardSSRFGuard(t *testing.T) {
 		t.Fatalf("loopback TCP forward got %d (%s), want 400", recorder.Code, recorder.Body.String())
 	}
 
-	// inet_aton-equivalent encodings of loopback must be rejected on the host
-	// text itself, before any resolver can turn them into a dial target.
 	encoded := []string{"0x7f000001:6060", "2130706433:6060", "127.1:6060", "0177.0.0.1:6060",
 		"[::ffff:7f00:1]:6060"}
 	for _, addr := range encoded {
@@ -971,7 +917,6 @@ func TestRejectedUploadBodyDrain(t *testing.T) {
 		return r
 	}
 
-	// 403 within 16 MiB drains body completely.
 	payload := bytes.Repeat([]byte("z"), 512*1024)
 	bodyReader := bytes.NewReader(payload)
 	req := httptest.NewRequest(http.MethodPost, "https://agent"+RestPathUpload, io.NopCloser(bodyReader))
@@ -984,7 +929,6 @@ func TestRejectedUploadBodyDrain(t *testing.T) {
 		t.Fatalf("403 upload drain failed: code=%d unread=%d", rec.Code, bodyReader.Len())
 	}
 
-	// 401 does not drain.
 	bodyReader = bytes.NewReader(payload)
 	req = httptest.NewRequest(http.MethodPost, "https://agent"+RestPathUpload, io.NopCloser(bodyReader))
 	req.ContentLength = int64(len(payload))
@@ -993,7 +937,6 @@ func TestRejectedUploadBodyDrain(t *testing.T) {
 		t.Fatalf("401 upload unexpectedly drained: unread=%d", bodyReader.Len())
 	}
 
-	// Expect: 100-continue does not drain.
 	bodyReader = bytes.NewReader(payload)
 	req = httptest.NewRequest(http.MethodPost, "https://agent"+RestPathUpload, io.NopCloser(bodyReader))
 	req.ContentLength = int64(len(payload))
@@ -1003,7 +946,6 @@ func TestRejectedUploadBodyDrain(t *testing.T) {
 		t.Fatalf("Expect: 100-continue upload unexpectedly drained: unread=%d", bodyReader.Len())
 	}
 
-	// ContentLength > 16 MiB or unknown (-1) does not drain.
 	for _, cl := range []int64{maxDrainUploadBytes + 1, -1} {
 		bodyReader = bytes.NewReader(payload)
 		req = httptest.NewRequest(http.MethodPost, "https://agent"+RestPathUpload, io.NopCloser(bodyReader))
@@ -1033,7 +975,6 @@ func TestForwardWithClientHeadersAndCopyError(t *testing.T) {
 		t.Fatalf("Set-Cookie headers = %v, want [a=1 b=2]", cookies)
 	}
 
-	// Truncated upstream body panics with http.ErrAbortHandler instead of calling HTTPError.
 	truncating := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Length", "100")
 		w.WriteHeader(http.StatusOK)
@@ -1059,8 +1000,6 @@ func TestForwardWithClientHeadersAndCopyError(t *testing.T) {
 }
 
 func TestDeleteFileSuccessProxiesPlainJSON(t *testing.T) {
-	// The daemon's DELETE answer is plain JSON, not an armed file transfer:
-	// routing it through HandleRESTFile turned the success body into a 500.
 	resp := &Response{}
 	resp.RequestURI = RestPathDownload
 	resp.HTTPStatus = http.StatusOK
@@ -1076,12 +1015,6 @@ func TestDeleteFileSuccessProxiesPlainJSON(t *testing.T) {
 	}
 }
 
-// TestDirectoryDownloadAnswers400Not404 pins the openapi download contract on
-// the agent face: a directory must answer 400 "Path is not a regular file"
-// (same as the engine faces), not the daemon's uniform 404 "file not found",
-// while a genuinely missing target keeps the daemon's 404. Classification runs
-// after the daemon's answer, so the permission and file-jail checks stay the
-// gate for any existence disclosure.
 func TestDirectoryDownloadAnswers400Not404(t *testing.T) {
 	root := t.TempDir()
 	subDir := filepath.Join(root, "t5-fdir")
@@ -1122,8 +1055,6 @@ func TestDirectoryDownloadAnswers400Not404(t *testing.T) {
 				if ct := rec.Header().Get("Content-Type"); ct != "application/json" {
 					t.Fatalf("Content-Type = %q, want application/json", ct)
 				}
-				// The upgrade happens on the daemon's answer, never speculatively:
-				// the daemon (permission + jail checks) must have been asked first.
 				if n := d.requestCount(); n != 1 {
 					t.Fatalf("daemon saw %d requests, want the forwarded download precheck", n)
 				}

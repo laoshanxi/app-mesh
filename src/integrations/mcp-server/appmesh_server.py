@@ -102,9 +102,6 @@ that node; omit it for the local node. All results are structuredContent.
 """
 
 
-# --------------------------------------------------------------------------- #
-# Server + OAuth wiring
-# --------------------------------------------------------------------------- #
 def _public_url() -> str:
     explicit = os.environ.get("APPMESH_MCP_PUBLIC_URL")
     if explicit:
@@ -149,9 +146,6 @@ auth_provider = make_auth_provider(base_url=_public_url())
 mcp = FastMCP("AppMesh", auth=auth_provider, instructions=_INSTRUCTIONS, **_cache_kwargs())
 
 
-# --------------------------------------------------------------------------- #
-# Per-`tools/call` cache hints
-# --------------------------------------------------------------------------- #
 # The 2026-07-28 caching model (SEP-2549) covers only server/discover, the
 # list methods and resources/read; `CallToolResult` is not a `CacheableResult`
 # in mcp 2.4, so tool results cannot carry first-class ttlMs/cacheScope
@@ -162,8 +156,6 @@ mcp = FastMCP("AppMesh", auth=auth_provider, instructions=_INSTRUCTIONS, **_cach
 # for the advertised TTL.
 CACHE_HINT_META_KEY = "io.modelcontextprotocol/cache"
 
-# Read-only list actions whose complete results may carry a cache hint.
-# Mutations, run/output actions and file transfers never get one.
 _CACHEABLE_LIST_ACTIONS = {
     "manage_app": {"list_apps"},
     "manage_security": {"list_principals", "list_roles", "list_permissions"},
@@ -180,8 +172,6 @@ def _tool_cache_hint(tool_name: str, arguments: Optional[dict]) -> Optional[dict
     actions = _CACHEABLE_LIST_ACTIONS.get(tool_name)
     if actions is None or (arguments or {}).get("action") not in actions:
         return None
-    # Results are caller-bound (the bearer token selects the visible set), so
-    # the scope is always private.
     return {"ttlMs": ttl * 1000, "cacheScope": "private"}
 
 
@@ -191,9 +181,6 @@ class _CacheHintMiddleware(Middleware):
     async def on_call_tool(self, context, call_next):
         result = await call_next(context)
         hint = _tool_cache_hint(context.message.name, context.message.arguments)
-        # Plain ToolResults only: raw/proxied results and multi-round-trip legs
-        # (InputRequiredToolResult) are ToolResult subclasses and stay
-        # untouched, as do error results.
         if hint is None or result.is_error or type(result) is not ToolResult:
             return result
         meta = dict(result.meta or {})
@@ -205,8 +192,6 @@ class _CacheHintMiddleware(Middleware):
 mcp.add_middleware(_CacheHintMiddleware())
 
 
-# Convert expected SDK/validation errors into ToolError inside the tool so
-# FastMCP returns clean client errors without logging full tracebacks.
 def _tool(*args, **kwargs):
     def decorator(fn):
         @functools.wraps(fn)
@@ -244,9 +229,6 @@ _TARGET_HOST_DOC = ("Pass 'target_host' with the node's full hostname (the compo
                     "omit it for the local node.")
 
 
-# --------------------------------------------------------------------------- #
-# Application management
-# --------------------------------------------------------------------------- #
 @_tool(description="Manage App Mesh applications via 'action': "
                       "list_apps; get_app (app_name); add_app (app definition dict); "
                       "delete_app / enable_app / disable_app / check_app_health (app_name); "
@@ -314,9 +296,6 @@ def manage_app(
     raise ValueError(f"unknown action: {action}")
 
 
-# --------------------------------------------------------------------------- #
-# Tasks (long-running app messaging)
-# --------------------------------------------------------------------------- #
 def _task_result(result: str):
     """A task result that is JSON is returned as an object, so every app reply
     rides the same structuredContent contract; anything else stays a string."""
@@ -354,11 +333,6 @@ def run_task(
     raise ValueError(f"unknown action: {action}")
 
 
-# --------------------------------------------------------------------------- #
-# Files: downloads come back as MCP resource links read through the
-# appmesh://files/... resource below (bytes stream daemon -> MCP server ->
-# client through the resources interface, never into the LLM context).
-# --------------------------------------------------------------------------- #
 def _daemon_public_url() -> str:
     """Daemon URL the CLIENT should hit (may differ from the server-side APPMESH_URL)."""
     raw = os.environ.get("APPMESH_DAEMON_PUBLIC_URL")
@@ -451,8 +425,6 @@ def transfer_file(
         headers = {str(k): str(v) for k, v in headers.items()}
         host = _target_host(target_host)
         if host:
-            # The ticket is node-local: the upload must reach the same node
-            # that issued it, so the redeem hop forwards identically.
             headers["X-Target-Host"] = host
         result = {
             "upload_url": _daemon_public_url() + upload_path,
@@ -476,9 +448,6 @@ def transfer_file(
     description="Read a file from the App Mesh daemon file jail; bytes stream daemon -> MCP server -> client.",
     mime_type="application/octet-stream",
     annotations={"readOnlyHint": True},
-    # The path parameter is an absolute path inside the daemon's file jail by
-    # design; the daemon enforces the jail, so exempt it from the generic
-    # absolute-path screening. Control characters are rejected in _validate_path.
     security=ResourceSecurity(exempt_params={"path"}),
 )
 def read_daemon_file(
@@ -489,21 +458,15 @@ def read_daemon_file(
     remote_file = _validate_path(unquote(path), "path")
     try:
         client = _client(token, target_host)
-        # The SDK downloads to a local path; stage in a temp dir and re-read so
-        # the wire result is a plain bytes payload.
         with tempfile.TemporaryDirectory(prefix="appmesh-mcp-") as tmp_dir:
             staged = Path(tmp_dir) / "payload"
             client.download_file(remote_file, str(staged))
             data = staged.read_bytes()
     except (AppMeshAuthError, AppMeshRequestError, ValueError) as exc:
         raise ValueError(_sanitize_error(exc)) from exc
-    # Files are mutable: never let the server-level cache hint pin a stale read.
     return ResourceResult(data, ttl_ms=0)
 
 
-# --------------------------------------------------------------------------- #
-# Principals / RBAC
-# --------------------------------------------------------------------------- #
 @_tool(description="Manage App Mesh authorization (RBAC) via 'action': "
                       "get_current_principal (current principal and its App Mesh authorization overlay); "
                       "list_principals (App Mesh authorization principals — not identity-provider users); "
@@ -552,9 +515,6 @@ def manage_security(
     raise ValueError(f"unknown action: {action}")
 
 
-# --------------------------------------------------------------------------- #
-# Host / configuration / labels
-# --------------------------------------------------------------------------- #
 @_tool(description="Manage the App Mesh host and daemon via 'action': "
                       "get_host_resources (CPU, memory, disk, network usage); get_metrics (Prometheus text); "
                       "get_config; set_config (config partial dict, returns the effective config); "
@@ -595,9 +555,6 @@ def manage_host(
     raise ValueError(f"unknown action: {action}")
 
 
-# --------------------------------------------------------------------------- #
-# Entrypoint
-# --------------------------------------------------------------------------- #
 if __name__ == "__main__":
     bind_host = os.environ.get("APPMESH_MCP_HOST", "0.0.0.0")
     bind_port = int(os.environ.get("APPMESH_MCP_PORT", "6070"))
@@ -607,7 +564,6 @@ if __name__ == "__main__":
     run_kwargs = {"transport": "http", "host": bind_host, "port": bind_port,
                   "stateless_http": True, "json_response": True}
 
-    # Optional TLS for the MCP endpoint (recommended for remote clients).
     cert = resolve_tls_path("APPMESH_MCP_TLS_CERT")
     key = resolve_tls_path("APPMESH_MCP_TLS_KEY")
     if cert and key:

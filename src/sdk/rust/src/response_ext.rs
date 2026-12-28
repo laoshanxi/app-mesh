@@ -86,8 +86,6 @@ mod tests {
 
     #[test]
     fn test_response_ext_text_utf8_with_unicode() {
-        // ADR 0010 C2: UTF-8 text passes through unchanged on every platform,
-        // including Windows with a non-UTF-8 local code page.
         let body = Bytes::from("Hello, 世界!");
         let response = http::Response::builder()
             .status(200)

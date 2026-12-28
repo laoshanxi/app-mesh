@@ -1,4 +1,3 @@
-// src/common/os/user.h
 #pragma once
 
 #include <algorithm>
@@ -7,7 +6,7 @@
 #include <string>
 #include <utility>
 
-#include "models.h" // for uid_t
+#include "models.h"
 
 namespace os
 {
@@ -37,4 +36,4 @@ namespace os
 
 	std::string getUsernameByUid(uid_t uid = getUid());
 
-} // namespace os
+}

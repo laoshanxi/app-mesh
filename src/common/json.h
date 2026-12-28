@@ -1,4 +1,3 @@
-// src/common/json.h
 #pragma once
 
 #include <cstddef>

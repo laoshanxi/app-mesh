@@ -4,9 +4,6 @@ on:
   workflow_dispatch:
   push:
     branches: [main]
-    # src/cli/appmesh_agent.py arrives via the release-linux cascade: the test
-    # installs the freshly republished 3.0.1 daemon, which only exists after
-    # that build, so an immediate push run would race it with a stale daemon.
     paths:
       - docker/Dockerfile.container_agent
       - .github/workflows/release-image-agent.yml
@@ -15,9 +12,6 @@ on:
     types: [completed]
     branches: [main]
 
-# Same race as release-image (runs delete each other's shared platform tags):
-# serialize in one group. No cancel-in-progress: a skipped same-SHA workflow_run
-# run would otherwise cancel the in-flight push build.
 concurrency:
   group: ${{ github.workflow }}
 
@@ -27,15 +21,12 @@ env:
   IMAGE_TAG: container_agent
   APPMESH_VERSION: "3.0.1"
 
-permissions: # added using https://github.com/step-security/secure-workflows
+permissions:
   contents: read
 
 jobs:
   build:
     name: Build Platform Image
-    # The image installs the SDK from PyPI and the test installs the daemon
-    # deb republished by release-linux, so a failed producer must not trigger
-    # a rebuild against stale inputs.
     if: ${{ github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success' }}
     timeout-minutes: 120
     strategy:
@@ -59,14 +50,13 @@ jobs:
       - name: Harden Runner
         uses: step-security/harden-runner@v2.24.1
         with:
-          egress-policy: audit # TODO: change to 'egress-policy: block' after couple of runs
+          egress-policy: audit
 
       - name: Checkout Github code
         uses: actions/checkout@v7
         with:
           ref: ${{ github.event_name == 'workflow_run' && github.event.workflow_run.head_sha || github.sha }}
 
-      # https://github.com/docker/login-action
       - name: Login to DockerHub
         uses: docker/login-action@v4
         with:
@@ -85,8 +75,6 @@ jobs:
         with:
           images: ${{ env.DOCKER_REGISTRY }}/${{ env.DOCKER_IMAGE }}
 
-      # Build and push Docker image with Buildx (don't push on PR)
-      # https://github.com/docker/build-push-action
       - name: Build and Push Platform Image
         uses: docker/build-push-action@v7
         with:
@@ -106,8 +94,6 @@ jobs:
           wget --quiet --no-check-certificate "https://github.com/laoshanxi/app-mesh/releases/download/${{ env.APPMESH_VERSION }}/appmesh_${{ env.APPMESH_VERSION }}_gcc_13_glibc_2.39_${DEB_ARCH}.deb"
           sudo apt update
           sudo apt install -y ./appmesh_*.deb
-          # Seed the automation client Principal with admin permissions so the
-          # test deployment yields an admin client_credentials bearer.
           DEX_ISSUER="http://127.0.0.1:6065/auth"
           AUTOMATION_SUB=$(python3 -c "import base64; cid=b\"appmesh-automation\"; print(base64.urlsafe_b64encode(bytes([0x0A,len(cid)])+cid).decode().rstrip(\"=\"))")
           PRINCIPAL_ID="oidc:$(DEX_ISSUER="$DEX_ISSUER" AUTOMATION_SUB="$AUTOMATION_SUB" python3 -c "import hashlib,os; print(hashlib.sha256(os.environ[\"DEX_ISSUER\"].encode()+b\"\x00\"+os.environ[\"AUTOMATION_SUB\"].encode()).hexdigest())")"
@@ -142,8 +128,6 @@ jobs:
             sleep 2
           done
           [ -r "${HOST_CLIENT_FILE}" ] || { echo "container-agent client credential was not created"; exit 1; }
-          # container_monitor.py runs on the host and uses its own credential
-          # provider; install the published SDK and Docker client from PyPI.
           sudo python3 -m pip install appmesh docker --break-system-packages
           sudo rm -f /tmp/container.id
           sudo docker run --net=host --cidfile=/tmp/container.id \
@@ -151,7 +135,6 @@ jobs:
             -v "${HOST_CLIENT_FILE}:/run/appmesh/agent-client:ro" \
             -e APPMESH_AGENT_HOST_CLIENT_FILE="${HOST_CLIENT_FILE}" \
             "${IMG_NAME}" ps -ef
-          # container_monitor.py on the host must delete both Apps after exit
           for _ in $(seq 1 10); do
             sudo APPMESH_BEARER_TOKEN="${ADMIN_JWT}" appm ls | grep -qF "$(cat /tmp/container.id)" || exit 0
             sleep 2

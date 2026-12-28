@@ -14,13 +14,6 @@ import (
 	appmesh "github.com/laoshanxi/app-mesh/src/sdk/go"
 )
 
-// TestDecodeFilePathHeader pins the X-File-Path contract the agent shares with the
-// daemon: the header carries a percent-encoded path, and the daemon decodes and
-// authorizes it. The agent forwards the header unchanged and decodes it only for
-// the download's display filename — never to open a file. The JS, Java and C++
-// SDKs encode the separators ("%2F"); Python, Go and Rust leave them literal and
-// must pass unchanged. A resulting '+' must stay literal, because the display
-// name must match the file the client asked for.
 func TestDecodeFilePathHeader(t *testing.T) {
 	cases := []struct {
 		name  string
@@ -43,10 +36,6 @@ func TestDecodeFilePathHeader(t *testing.T) {
 	}
 }
 
-// An upload whose precheck answer carries no armed transfer must fail closed:
-// nothing is written anywhere — in particular never at the client-supplied
-// path, whose components an attacker can swap between the daemon's check and
-// an open (TOCTOU bypass of the daemon's file jail).
 func TestHandleRESTFileUploadRequiresArmedTransfer(t *testing.T) {
 	dir, err := os.MkdirTemp(".", "upload-failclosed-")
 	if err != nil {
@@ -64,7 +53,6 @@ func TestHandleRESTFileUploadRequiresArmedTransfer(t *testing.T) {
 	req := httptest.NewRequest(http.MethodPost, RestPathUpload, &body)
 	req.Header.Set("Content-Type", writer.FormDataContentType())
 	req.Header.Set(HTTPHeaderKeyFilePath, strings.ReplaceAll(target, "/", "%2F"))
-	// Precheck OK but no X-Send-File-Socket arm: the daemon never pinned an fd.
 	response := &Response{Response: appmesh.Response{RequestURI: RestPathUpload, HTTPStatus: http.StatusOK}}
 
 	err = HandleRESTFile(httptest.NewRecorder(), req, response)
@@ -76,9 +64,6 @@ func TestHandleRESTFileUploadRequiresArmedTransfer(t *testing.T) {
 	}
 }
 
-// An armed upload stages the client body into the agent's uuid-named temp file
-// (later streamed to the daemon's verified fd); the client-supplied path is
-// never opened on this side.
 func TestHandleRESTFileUploadStagesArmedTempFile(t *testing.T) {
 	dir, err := os.MkdirTemp(".", "upload-staged-")
 	if err != nil {
@@ -102,7 +87,6 @@ func TestHandleRESTFileUploadStagesArmedTempFile(t *testing.T) {
 		t.Fatalf("close multipart writer: %v", err)
 	}
 
-	// The daemon decoded and authorized this path; the agent must not touch it.
 	requested := filepath.Join(dir, "requested-destination.txt")
 	req := httptest.NewRequest(http.MethodPost, RestPathUpload, &body)
 	req.Header.Set("Content-Type", writer.FormDataContentType())
@@ -126,10 +110,6 @@ func TestHandleRESTFileUploadStagesArmedTempFile(t *testing.T) {
 	}
 }
 
-// A download whose precheck answer carries no armed transfer must fail closed
-// before anything is served: this side must not re-open the client-supplied
-// path, or a component swapped after the daemon's check would exfiltrate a
-// file outside the jail.
 func TestHandleRESTFileDownloadRequiresArmedTransfer(t *testing.T) {
 	dir, err := os.MkdirTemp(".", "download-failclosed-")
 	if err != nil {
@@ -144,8 +124,6 @@ func TestHandleRESTFileDownloadRequiresArmedTransfer(t *testing.T) {
 
 	req := httptest.NewRequest(http.MethodGet, RestPathDownload, nil)
 	req.Header.Set(HTTPHeaderKeyFilePath, strings.ReplaceAll(secret, "/", "%2F"))
-	// Precheck OK but no X-Recv-File-Socket arm: the daemon never streamed
-	// from a verified fd.
 	response := &Response{Response: appmesh.Response{RequestURI: RestPathDownload, HTTPStatus: http.StatusOK}}
 
 	recorder := httptest.NewRecorder()
@@ -157,11 +135,6 @@ func TestHandleRESTFileDownloadRequiresArmedTransfer(t *testing.T) {
 	}
 }
 
-// TestSetDownloadHeadersRFC5987 pins the Content-Disposition contract shared
-// with the engine's drogon face: a quoted ASCII fallback in filename= plus, for
-// a name that is not already ASCII-safe, an RFC 5987 filename* ext-value (UTF-8)
-// carrying the real name. The previous QueryEscape form encoded spaces as '+',
-// which RFC 6266 reads as a literal plus, so "a b.txt" was offered as "a+b.txt".
 func TestSetDownloadHeadersRFC5987(t *testing.T) {
 	cases := []struct {
 		name     string

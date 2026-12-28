@@ -16,23 +16,19 @@ func newHTTPConnection(clientCertFile string, clientCertKeyFile string, caFile s
 		return nil, err
 	}
 
-	// Intentionally leave Jar nil. Engine SDK authentication is bearer-only and
-	// must not retain or replay Engine/proxy cookies.
 	client := &http.Client{
-		Timeout: 2 * time.Minute, // Overall timeout for the entire request
+		Timeout: 2 * time.Minute,
 		Transport: &http.Transport{
 			TLSClientConfig: tlsConfig,
 
-			// Connection pooling configuration
-			MaxIdleConns:        100,              // Good default for moderate traffic
-			MaxIdleConnsPerHost: 20,               // Increased for better connection reuse
-			IdleConnTimeout:     90 * time.Second, // Standard timeout for idle connections
-			MaxConnsPerHost:     100,              // Balanced limit for concurrent connections
+			MaxIdleConns:        100,
+			MaxIdleConnsPerHost: 20,
+			IdleConnTimeout:     90 * time.Second,
+			MaxConnsPerHost:     100,
 
-			// Additional optimizations
-			ForceAttemptHTTP2:  true,  // Enable HTTP/2 support
-			DisableKeepAlives:  false, // Keep connection pooling enabled
-			DisableCompression: false, // Allow compression for better performance
+			ForceAttemptHTTP2:  true,
+			DisableKeepAlives:  false,
+			DisableCompression: false,
 		}}
 
 	return &HTTPConnection{Client: client}, nil

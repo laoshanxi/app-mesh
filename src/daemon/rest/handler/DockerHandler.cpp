@@ -71,7 +71,7 @@ namespace
 		message->reply(web::http::status_codes::ServiceUnavailable, Utility::text2json(reason));
 		return false;
 	}
-} // namespace
+}
 
 DockerHandler::DockerHandler(DaemonContext &context) : RestBase(context) {}
 

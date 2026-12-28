@@ -99,7 +99,6 @@ class App:
             """Define the action for a specific exit code."""
             self.exit_code_actions[str(exit_code)] = action.value
 
-        # SDK attribute name -> REST wire field name where the two differ.
         _WIRE_NAMES = {
             "default_action": "exit",
         }
@@ -154,7 +153,6 @@ class App:
             self.memory_total_mb = _get_int(data, "memory_virt_mb")
             """Total memory plus swap limit in MB (wire field ``memory_virt_mb``); must be at least memory_mb."""
 
-        # SDK attribute name -> REST wire field name where the two differ.
         _WIRE_NAMES = {
             "cpu_cores": "cpu",
             "memory_total_mb": "memory_virt_mb",
@@ -173,7 +171,6 @@ class App:
         if isinstance(data, (str, bytes, bytearray)):
             data = json.loads(data)
 
-        # Application configuration
         self.name = _get_str(data, "name")
         """app name (unique)"""
         self.command = _get_str(data, "command")
@@ -235,7 +232,6 @@ class App:
         self.resource_limits = App.ResourceLimits(_get_item(data, "resource_limit"))
         """Resource limits (wire field ``resource_limit``)"""
 
-        # Read-only attributes
         self.register_time = _get_int(data, "register_time")
         """app register time"""
         self.start_count = _get_int(data, "starts")
@@ -317,7 +313,6 @@ class App:
         """Return a JSON string representation of the application (display path; NaN-safe)."""
         return json.dumps(self.to_dict())
 
-    # SDK attribute name -> REST wire field name where the two differ.
     _WIRE_NAMES = {
         "exit_code": "return_code",
         "cpu_usage": "cpu",

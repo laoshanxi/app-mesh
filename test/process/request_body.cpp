@@ -1,7 +1,3 @@
-// test/process/request_body.cpp
-// REST request bodies: malformed JSON is a client fault (400) with a stable
-// message, jsoncpp internals stay in the server log, and object-only routes
-// reject non-object roots without taking the array-bodied role routes with them.
 #include "../../src/daemon/rest/event/Data.h"
 #include "../../src/daemon/rest/http/HttpRequest.h"
 #include <catch.hpp>
@@ -23,7 +19,7 @@ namespace
 		req.body = std::vector<std::uint8_t>(body.begin(), body.end());
 		return std::make_shared<HttpRequest>(std::move(req));
 	}
-} // namespace
+}
 
 TEST_CASE("request body parse errors hide jsoncpp internals", "[rest][json]")
 {
@@ -50,8 +46,6 @@ TEST_CASE("role permission arrays stay valid request bodies", "[rest][json]")
 {
 	SECTION("extractJson accepts an array root")
 	{
-		// PUT /appmesh/roles/{role} takes an array of permission strings; the
-		// handler feeds it to AuthorizationStore::updateRole, which requires one.
 		const auto permissions = bodyRequest("[\"app-view\"]")->extractJson();
 		REQUIRE(permissions.isArray());
 		REQUIRE(permissions.size() == 1);
@@ -74,8 +68,6 @@ TEST_CASE("request frame peek reads string fields without decoding the body", "[
 
 	REQUIRE(Request::peekStringField(frame, "http_method") == "POST");
 	REQUIRE(Request::peekStringField(frame, "uuid") == "frame-1");
-	// A non-string field is not returned as text, and missing or malformed frames
-	// yield empty instead of throwing.
 	REQUIRE(Request::peekStringField(frame, "body").empty());
 	REQUIRE(Request::peekStringField(frame, "missing").empty());
 	REQUIRE(Request::peekStringField("{", "uuid").empty());

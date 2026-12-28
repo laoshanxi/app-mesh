@@ -8,10 +8,7 @@ import (
 // Logf is the signature of the SDK's diagnostic sink: printf-style, no level.
 type Logf func(format string, args ...any)
 
-// logSink holds the active logger; the default writes to stderr via the standard
-// library. Hosts that separate stdout and stderr should install their own sink,
-// or SDK diagnostics land in a stream nobody correlates with their symptoms.
-var logSink atomic.Value // of Logf
+var logSink atomic.Value
 
 func init() {
 	logSink.Store(Logf(log.Printf))
@@ -26,7 +23,6 @@ func SetLogger(fn Logf) {
 	logSink.Store(fn)
 }
 
-// logf emits an SDK diagnostic through the active sink.
 func logf(format string, args ...any) {
 	if fn, ok := logSink.Load().(Logf); ok && fn != nil {
 		fn(format, args...)

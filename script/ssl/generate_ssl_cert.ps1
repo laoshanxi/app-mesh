@@ -1,17 +1,8 @@
-# script/ssl/generate_ssl_cert.ps1
-################################################################################
-# Script to generate self-signed SSL certificate files for Windows
-# Supports both CFSSL (preferred) and pure OpenSSL (fallback) strategies
-################################################################################
 
 param(
     [string]$WorkingDir,
-    # Print the collected names for an external issuer (Vault PKI and
-    # friends) instead of generating: DNS list first, then IP list.
     [switch]$SanList
 )
-# The bundled openssl.exe lives next to the daemon (bin\), which also covers
-# installs relocated away from the default C:\local\appmesh directory.
 $InstallBinDir = Join-Path $PSScriptRoot "..\bin"
 $env:PATH = "$InstallBinDir;C:\Program Files\OpenSSL-Win64\bin;C:\local\bin;C:\go\bin;C:\vcpkg\installed\x64-windows\bin;" + $env:PATH
 
@@ -28,7 +19,6 @@ $CA_VALIDITY_DAYS = 3650
 $CA_VALIDITY_HOURS = "87600h"
 
 function Set-WorkingDir {
-    # Use script-level variables to modify the global variables
     if (-not $WorkingDir -or [string]::IsNullOrWhiteSpace($WorkingDir)) {
         $script:WorkingDir = $PSScriptRoot
     }
@@ -38,7 +28,6 @@ function Set-WorkingDir {
     Set-Location -Path $script:WorkingDir
     Write-Log "Working directory set to: $script:WorkingDir"
 
-    # Update the global variables with full paths
     $script:CA_CONFIG = Join-Path -Path $script:WorkingDir -ChildPath "ca-config.json"
     $script:CA_CSR = Join-Path -Path $script:WorkingDir -ChildPath "ca-csr.json"
 }
@@ -69,7 +58,6 @@ function Assert-OpenSSL {
 }
 
 function Test-Dependencies {
-    # 1. Always check for OpenSSL (Required for verification and fallback)
     if (-not (Test-CommandExists "openssl")) {
         Write-Log "Error: OpenSSL is not installed or not in PATH."
         Write-Log "Please install OpenSSL."
@@ -85,7 +73,6 @@ function Test-Dependencies {
     }
     Write-Log "Using OpenSSL: $opensslVersion ($($opensslCommand.Source))"
 
-    # 2. Default to pure OpenSSL unless cfssl.exe and cfssljson.exe ship locally.
     $script:UsePureOpenSSL = $true
     foreach ($dir in @($PSScriptRoot, $InstallBinDir)) {
         if ((Test-Path -LiteralPath (Join-Path $dir "cfssl.exe") -PathType Leaf) -and
@@ -163,14 +150,12 @@ function New-CACSR {
 function Get-HostAddresses {
     $addresses = @()
     
-    # Get computer name
     $hostname = $env:COMPUTERNAME
     $fqdn = [System.Net.Dns]::GetHostEntry($hostname).HostName
     
     $addresses += $hostname
     $addresses += $fqdn
     
-    # Get IP addresses
     $networkAdapters = Get-NetIPAddress -AddressFamily IPv4 | Where-Object { 
         $_.IPAddress -ne "127.0.0.1" -and $_.PrefixOrigin -eq "Dhcp" -or $_.PrefixOrigin -eq "Manual"
     }
@@ -179,13 +164,10 @@ function Get-HostAddresses {
         $addresses += $adapter.IPAddress
     }
     
-    # Add localhost entries
     $addresses += "localhost"
     $addresses += "127.0.0.1"
     $addresses += "::1"
 
-    # Cluster sharing: extra peer names from APPMESH_SSL_EXTRA_SAN (parity
-    # with the bash generator).
     if ($env:APPMESH_SSL_EXTRA_SAN) {
         $addresses += ($env:APPMESH_SSL_EXTRA_SAN -split ',')
     }
@@ -211,7 +193,6 @@ function New-Certificates-CFSSL {
         }
     } | ConvertTo-Json -Compress
     
-    # Write server CSR to file
     $serverCsrPath = Join-Path -Path $script:WorkingDir -ChildPath "server-csr.json"
     [System.IO.File]::WriteAllText($serverCsrPath, $serverCSR, [System.Text.UTF8Encoding]::new($false))
     & cfssl gencert "-ca=ca.pem" "-ca-key=ca-key.pem" "-config=$CA_CONFIG" "-profile=server" "-hostname=$Hosts" $serverCsrPath | & cfssljson -bare server
@@ -230,7 +211,6 @@ function New-Certificates-CFSSL {
     [System.IO.File]::WriteAllText($clientCsrPath, $clientCSR, [System.Text.UTF8Encoding]::new($false))
     & cfssl gencert "-ca=ca.pem" "-ca-key=ca-key.pem" "-config=$CA_CONFIG" "-profile=client" "-hostname=$Hosts" $clientCsrPath | & cfssljson -bare client
 
-    # Remove template files
     Remove-Item -Path "$serverCsrPath", "$clientCsrPath" -ErrorAction SilentlyContinue
 }
 
@@ -239,10 +219,9 @@ function New-Certificates-OpenSSL {
     
     $hostname = $env:COMPUTERNAME
     
-    # Define absolute paths for all files
     $caKeyPath = Join-Path $script:WorkingDir "ca-key.pem"
     $caCertPath = Join-Path $script:WorkingDir "ca.pem"
-    $caCnfPath = Join-Path $script:WorkingDir "ca.cnf"  # Config for CA
+    $caCnfPath = Join-Path $script:WorkingDir "ca.cnf"
     
     $serverKeyPath = Join-Path $script:WorkingDir "server-key.pem"
     $serverCnfPath = Join-Path $script:WorkingDir "server.cnf"
@@ -254,7 +233,6 @@ function New-Certificates-OpenSSL {
     $clientCsrPath = Join-Path $script:WorkingDir "client.csr"
     $clientCertPath = Join-Path $script:WorkingDir "client.pem"
 
-    # --- Helper to generate OpenSSL Config with SANs (For Leaf Certs) ---
     function Get-OpenSSLConfig {
         param($CN, $Profile)
         
@@ -300,7 +278,6 @@ $sanBlock
 "@
     }
 
-    # --- NEW: Generate CA Config with required Extensions ---
     $caCnf = @"
 [req]
 distinguished_name = req_distinguished_name
@@ -320,17 +297,13 @@ subjectKeyIdentifier = hash
 "@
     [System.IO.File]::WriteAllText($caCnfPath, $caCnf, [System.Text.Encoding]::ASCII)
 
-    # 1. Generate CA (ECDSA P-256)
     Write-Log "Generating CA certificate (OpenSSL)..."
-    # Generate Key
     & openssl ecparam -name prime256v1 -genkey -noout -out $caKeyPath
     Assert-OpenSSL "ecparam -genkey"
 
-    # Generate Root Cert using the config to apply extensions
     & openssl req -new -x509 -nodes -days $CA_VALIDITY_DAYS -key $caKeyPath -out $caCertPath -config $caCnfPath
     Assert-OpenSSL "req -new -x509"
 
-    # 2. Generate Server Certificate
     Write-Log "Generating server certificate (OpenSSL)..."
     & openssl ecparam -name prime256v1 -genkey -noout -out $serverKeyPath
     Assert-OpenSSL "ecparam -genkey"
@@ -344,7 +317,6 @@ subjectKeyIdentifier = hash
     & openssl x509 -req -in $serverCsrPath -CA $caCertPath -CAkey $caKeyPath -CAcreateserial -out $serverCertPath -days $CERT_VALIDITY_DAYS -extensions v3_req -extfile $serverCnfPath
     Assert-OpenSSL "x509 -req"
 
-    # 3. Generate Client Certificate
     Write-Log "Generating client certificate (OpenSSL)..."
     & openssl ecparam -name prime256v1 -genkey -noout -out $clientKeyPath
     Assert-OpenSSL "ecparam -genkey"
@@ -357,7 +329,6 @@ subjectKeyIdentifier = hash
     & openssl x509 -req -in $clientCsrPath -CA $caCertPath -CAkey $caKeyPath -CAcreateserial -out $clientCertPath -days $CERT_VALIDITY_DAYS -extensions v3_req -extfile $clientCnfPath
     Assert-OpenSSL "x509 -req"
 
-    # Cleanup temp OpenSSL files
     $srlPath = Join-Path $script:WorkingDir "ca.srl"
     Remove-Item $serverCnfPath, $clientCnfPath, $serverCsrPath, $clientCsrPath, $srlPath, $caCnfPath -ErrorAction SilentlyContinue
 }
@@ -377,7 +348,6 @@ function Test-Certificates {
     $errorCount = 0
     Write-Log "Verifying certificates..."
     
-    # Get current directory in OpenSSL-friendly format
     $caFile = Join-Path $script:WorkingDir "ca.pem" -Resolve
     $serverCert = Join-Path $script:WorkingDir "server.pem" -Resolve
     $serverKey = Join-Path $script:WorkingDir "server-key.pem" -Resolve
@@ -391,7 +361,6 @@ function Test-Certificates {
     $clientCert = $clientCert -replace "\\", "/"
     $clientKey = $clientKey -replace "\\", "/"
     
-    # Verify CA certificate
     Write-Log "Verifying CA certificate..."
     $result = & openssl x509 -in $caFile -text -noout 2>&1
     if ($LASTEXITCODE -eq 0) {
@@ -404,12 +373,9 @@ function Test-Certificates {
         $errorCount++
     }
     
-    # Verify server certificate and key match using a more reliable method
     Write-Log "Verifying server certificate and key..."
-    # Create a temporary file to test if cert and key work together
     $tempFile = [System.IO.Path]::GetTempFileName()
     try {
-        # Try to create a PKCS12 file - this will fail if cert and key don't match
         $null = & openssl pkcs12 -export -in $serverCert -inkey $serverKey -out $tempFile -passout pass:test 2>$null
         if ($LASTEXITCODE -eq 0) {
             Write-Log "✓ Server certificate and private key match"
@@ -423,11 +389,9 @@ function Test-Certificates {
         if (Test-Path $tempFile) { Remove-Item $tempFile -Force }
     }
 
-    # Verify client certificate and key match
     Write-Log "Verifying client certificate and key..."
     $tempFile = [System.IO.Path]::GetTempFileName()
     try {
-        # Try to create a PKCS12 file - this will fail if cert and key don't match
         $null = & openssl pkcs12 -export -in $clientCert -inkey $clientKey -out $tempFile -passout pass:test 2>$null
         if ($LASTEXITCODE -eq 0) {
             Write-Log "✓ Client certificate and private key match"
@@ -441,7 +405,6 @@ function Test-Certificates {
         if (Test-Path $tempFile) { Remove-Item $tempFile -Force }
     }
     
-    # Verify certificate chains
     Write-Log "Verifying certificate chains..."
     $serverVerify = & openssl verify -CAfile $caFile $serverCert 2>&1
     if ($LASTEXITCODE -eq 0) {
@@ -484,8 +447,6 @@ function Main {
     
     New-Certificates -Hosts $hosts
 
-    # The CA private key signs the leaf certificates and must not stay on the
-    # runtime node: any reader could otherwise mint a node trusted by every peer.
     Remove-Item -LiteralPath (Join-Path $script:WorkingDir "ca-key.pem") -Force -ErrorAction SilentlyContinue
 
     if (Test-Certificates) {
@@ -508,9 +469,6 @@ function Main {
     Write-Log "    openssl s_client -cert client.pem -key client-key.pem -CAfile ca.pem -verify 1 -connect localhost:8443"
 }
 
-# SAN-list mode: print the collected names for an external issuer, one list
-# per line (DNS first, then IP), split the way the Vault API wants them
-# (alt_names takes DNS names, ip_sans takes addresses).
 if ($SanList) {
     $dns = @()
     $ips = @()
@@ -524,5 +482,4 @@ if ($SanList) {
     exit 0
 }
 
-# Run main function
 Main

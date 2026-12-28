@@ -12,7 +12,6 @@ def get_version():
     return "3.2.15"
 
 
-# Dependencies
 install_requires = [
     "requests",
     "websocket-client",

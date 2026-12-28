@@ -41,15 +41,12 @@ sys.path.insert(0, os.path.dirname(current_directory))
 from appmesh import AppMeshClientWSS
 from _support import config
 
-# WSS transport carries run_task/REST calls over a single persistent websocket (msgpack),
-# not urllib3 — so ssl_verify=False emits no per-request InsecureRequestWarning noise.
 WSS_ADDRESS = ("127.0.0.1", 6063)
 
-WF_APP = "workflow"           # engine App name (default install)
-MSG_APP = "py-task"           # shipped App used to exercise message steps
-POLL_TIMEOUT = 45             # seconds to wait for a run to reach a terminal state
+WF_APP = "workflow"
+MSG_APP = "py-task"
+POLL_TIMEOUT = 45
 TERMINAL = ("success", "failure", "cancelled")
-# Response markers that mean an infra/auth failure, not a workflow/authz outcome.
 _INFRA_MARKERS = ("Token has been revoked", "Unauthorized", "Forbidden", " 401", " 403")
 
 
@@ -75,11 +72,7 @@ class TestWorkflowEngine(unittest.TestCase):
         probe = self.call("workflow_list")
         self.assertEqual(probe.get("status"), "ok", f"engine health probe failed: {probe.get('message')}")
 
-    # ---- Task API helpers ----
 
-    # Substrings that mark a transport/auth failure (a dead session), NOT a workflow
-    # business error. These must NOT be folded into {"status":"error"} or a negative
-    # test would pass on a broken session and mask the real failure (CLAUDE.md Rule 11).
     def call(self, action, **kw):
         """Send one workflow action and return the parsed JSON response.
 
@@ -129,8 +122,6 @@ class TestWorkflowEngine(unittest.TestCase):
         return run_id, status, detail
 
     def step_stdout(self, name, run_id, job, step):
-        # step_log is the archived display layer: the engine redacts input
-        # values as ***, so a *** match still proves the value was produced.
         return (self.call("step_log", workflow=name, run_id=run_id, job=job, step=step).get("data") or "").strip()
 
     def job_status(self, detail, job):
@@ -144,7 +135,6 @@ class TestWorkflowEngine(unittest.TestCase):
         for n in names:
             self.call("workflow_rm", workflow=n)
 
-    # ---- Tests ----
 
     def test_01_lifecycle_add_run_inspect_remove(self):
         """add -> list -> run -> success -> flow log -> step stdout -> rm."""
@@ -267,7 +257,6 @@ jobs:
             status, _ = self.wait(name, run_id)
             elapsed = time.time() - t0
             self.assertEqual(status, "success")
-            # a and b each sleep 4s; parallel total well under serial 8s.
             self.assertLess(elapsed, 7.5, f"parallel jobs appear serial (elapsed={elapsed:.1f}s)")
         finally:
             self.cleanup(name)
@@ -414,7 +403,6 @@ jobs:
         """A flaky step that fails once then passes succeeds within its retry budget."""
         name = "ut-retry"
         marker = "/tmp/ut_retry_marker"
-        # Clean the shared marker via a throwaway workflow so retries see a fresh count.
         clean = """
 name: ut-retry-clean
 jobs:
@@ -488,8 +476,6 @@ jobs:
 """
         try:
             self.assertEqual(self.add(name, yaml).get("status"), "ok")
-            # A missing required input is rejected at dispatch (the run never
-            # starts), like a GitHub Actions workflow_dispatch.
             resp_missing = self.call("run", workflow=name, inputs={})
             self.assertNotEqual(resp_missing.get("status"), "ok")
             self.assertIn("required input", resp_missing.get("message") or "")
@@ -617,7 +603,7 @@ jobs:
         try:
             self.assertEqual(self.add(name, yaml).get("status"), "ok")
             run_id, _ = self.trigger(name)
-            time.sleep(3)  # let the long step start
+            time.sleep(3)
             self.assertEqual(self.call("cancel", workflow=name, run_id=run_id).get("status"), "ok")
             status, _ = self.wait(name, run_id, timeout=15)
             self.assertIn(status, ("cancelled", "failure"))
@@ -701,8 +687,6 @@ jobs:
         try:
             for nm, body in cases.items():
                 resp = self.add(nm, body)
-                # call() already raises on auth/transport failure, so a returned error
-                # here is a genuine validation rejection — assert it actually explains why.
                 self.assertEqual(resp.get("status"), "error", f"{nm} should be rejected")
                 self.assertTrue(resp.get("message"), f"{nm}: rejection gave no reason (validator may not have run)")
         finally:
@@ -737,10 +721,6 @@ jobs:
             try:
                 add = self.add(name, body)
                 if add.get("status") == "error":
-                    # Rejected at registration is acceptable — but only because the
-                    # validator caught it. call() already raised on any auth/transport
-                    # failure, and we require a reason, so this `continue` can't be a
-                    # silent 401 pass-through.
                     self.assertTrue(add.get("message"), f"{name}: rejected with no reason")
                     continue
                 run_id, _ = self.trigger(name)
@@ -821,11 +801,9 @@ jobs:
         try:
             run_id, status, detail = self.add_run_wait(name, yaml)
             self.assertEqual(status, "failure")
-            # first step committed, failing step stopped the chain, confirm never ran
             self.assertEqual(self.step_status(detail, "order", "book_payment"), "success")
             self.assertEqual(self.step_status(detail, "order", "book_inventory"), "failure")
             self.assertEqual(self.step_status(detail, "order", "confirm"), "skipped")
-            # compensator ran and saw the failed job status
             self.assertEqual(
                 self.step_stdout(name, run_id, "order", "compensate"),
                 "rolling back order job=failure",

@@ -4,7 +4,6 @@ on:
   workflow_dispatch:
   push:
     branches: [main]
-    # cov-build compiles the daemon target (C/C++ only) — see the build step below.
     paths:
       - .github/workflows/security-coverity.yml
       - CMakeLists.txt
@@ -13,7 +12,7 @@ on:
       - src/common/**
       - src/daemon/**
 
-permissions: # added using https://github.com/step-security/secure-workflows
+permissions:
   contents: read
 
 env:
@@ -29,7 +28,7 @@ jobs:
       - name: Harden Runner
         uses: step-security/harden-runner@v2.24.1
         with:
-          egress-policy: audit # TODO: change to 'egress-policy: block' after couple of runs
+          egress-policy: audit
 
       - name: Checkout Github code
         uses: actions/checkout@v7

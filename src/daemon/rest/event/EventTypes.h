@@ -1,4 +1,3 @@
-// src/daemon/rest/event/EventTypes.h
 #pragma once
 
 #include <algorithm>

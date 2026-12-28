@@ -1,4 +1,3 @@
-// src/daemon/DaemonContext.cpp
 #include "DaemonContext.h"
 
 #include "../common/Utility.h"

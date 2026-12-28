@@ -1,4 +1,3 @@
-// src/common/QuitHandler.cpp
 #include "QuitHandler.h"
 
 #include "StreamLogger.h"
@@ -19,15 +18,12 @@
 namespace
 {
 #if defined(_WIN32)
-	// Auto-reset event: waitForExit() blocks on it, the console handler signals it.
 	HANDLE g_wakeEvent = nullptr;
 #else
-	// Self-pipe: the signal handler writes one byte, waitForExit() polls it.
 	int g_wakePipe[2] = {-1, -1};
 #endif
 
 #if !defined(_WIN32)
-	// A second signal means the graceful shutdown is stuck: force the process out.
 	std::atomic<int> g_signalCount{0};
 
 	// Async-signal-safe only: no allocation, no locks, no logging.
@@ -107,8 +103,6 @@ bool QuitHandler::waitForExit(std::chrono::milliseconds timeout)
 #else
 	if (g_wakePipe[0] >= 0)
 	{
-		// Unrelated signals (SIGCHLD from managed apps) interrupt poll(); wait
-		// out the remaining timeout instead of ending the schedule tick early.
 		const auto deadline = std::chrono::steady_clock::now() + timeout;
 		for (;;)
 		{
@@ -170,7 +164,7 @@ bool setupQuitHandler()
 	{
 		if (::fcntl(fd, F_SETFL, O_NONBLOCK) == -1) // the signal handler must never block
 			LOG_WAR << fname << "Failed to set the wake pipe non-blocking: " << last_error_msg();
-		if (::fcntl(fd, F_SETFD, FD_CLOEXEC) == -1) // not inherited by spawned apps
+		if (::fcntl(fd, F_SETFD, FD_CLOEXEC) == -1)
 			LOG_WAR << fname << "Failed to set the wake pipe close-on-exec: " << last_error_msg();
 	}
 

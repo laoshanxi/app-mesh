@@ -31,6 +31,5 @@ func (h *HMACVerify) GenerateHMAC(message string) string {
 // VerifyHMAC verifies the HMAC for the given message.
 func (h *HMACVerify) VerifyHMAC(message, receivedHMAC string) bool {
 	calculatedHMAC := h.GenerateHMAC(message)
-	// Use constant-time comparison to prevent timing attacks
 	return hmac.Equal([]byte(calculatedHMAC), []byte(receivedHMAC))
 }

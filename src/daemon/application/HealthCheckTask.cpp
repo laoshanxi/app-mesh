@@ -1,4 +1,3 @@
-// src/daemon/application/HealthCheckTask.cpp
 #include "HealthCheckTask.h"
 #include "../../common/QuitHandler.h"
 #include "../../common/Utility.h"
@@ -14,8 +13,6 @@ void HealthCheckTask::doHealthCheck()
 	auto apps = Configuration::instance()->getApps();
 	for (auto &app : apps)
 	{
-		// Native apps need an explicit command; container apps may rely on the
-		// image HEALTHCHECK alone.
 		if (!app->isContainerized() && app->healthCheckCmd().empty())
 			continue;
 		try
@@ -23,10 +20,6 @@ void HealthCheckTask::doHealthCheck()
 			if (app->available())
 			{
 				int exitCode = 1;
-				// Container verdict first: the image HEALTHCHECK status Docker
-				// already maintains, else health_check_cmd executed inside the
-				// container. A channel failure is fail-closed (not provably
-				// healthy), never a host probe.
 				const auto containerVerdict = app->probeContainerHealth();
 				if (containerVerdict)
 				{
@@ -40,8 +33,6 @@ void HealthCheckTask::doHealthCheck()
 					pid_t waited = 0;
 					if (pid > 1)
 					{
-						// Wait in slices so a shutdown request cannot ride out the
-						// full DEFAULT_HEALTH_CHECK_INTERVAL.
 						const auto deadline =
 							std::chrono::steady_clock::now() + std::chrono::seconds(DEFAULT_HEALTH_CHECK_INTERVAL);
 						do
@@ -60,8 +51,6 @@ void HealthCheckTask::doHealthCheck()
 				}
 				else if (app->healthCheckCmd().empty())
 				{
-					// Container without an image HEALTHCHECK and without a command:
-					// no health semantics, leave the current state untouched.
 					continue;
 				}
 				else
@@ -91,8 +80,6 @@ HealthCheckTask::HealthCheckTask() {}
 
 HealthCheckTask::~HealthCheckTask()
 {
-	// A teardown path may skip the exit signal; marking it bounds the join to
-	// the current wait slice instead of hanging on a still-looping worker.
 	QuitHandler::instance()->markExit();
 	if (m_worker.joinable())
 		m_worker.join();
@@ -111,8 +98,6 @@ void HealthCheckTask::run()
 	LOG_INF << fname << "health check worker started";
 	while (!QuitHandler::instance()->shouldExit())
 	{
-		// doHealthCheck() waits in QuitHandler-aware slices, so a shutdown
-		// request ends a running round promptly.
 		try
 		{
 			doHealthCheck();
@@ -125,9 +110,6 @@ void HealthCheckTask::run()
 		{
 			LOG_WAR << fname << "health check round failed with unknown exception";
 		}
-		// Fixed sleep after each round: a slow round pushes the next one back
-		// instead of shortening the gap. 30 schedule ticks keeps the
-		// process-spawning rounds sparse (60s at the default interval).
 		QuitHandler::instance()->waitForExit(
 			std::chrono::seconds(Configuration::instance()->getScheduleInterval() * 30));
 	}

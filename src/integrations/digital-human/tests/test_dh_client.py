@@ -15,7 +15,7 @@ def _credential_file(path, client_id="appmesh-digital-human", secret="a" * 64):
 
 def test_static_token_wins(tmp_path, monkeypatch):
 	monkeypatch.setenv("APPMESH_BEARER_TOKEN", "t0")
-	monkeypatch.setenv("DH_CLIENT_CREDENTIAL_FILE", str(tmp_path / "p"))  # 同时存在时静态优先
+	monkeypatch.setenv("DH_CLIENT_CREDENTIAL_FILE", str(tmp_path / "p"))
 	c = dh_client.make_client()
 	assert isinstance(c, AppMeshClient)
 	assert c._token_provider is not None
@@ -33,14 +33,13 @@ def test_provider_from_credential_file(tmp_path, monkeypatch):
 	assert isinstance(c._token_provider, ClientCredentialsProvider)
 	assert c._token_provider.client_id == "appmesh-digital-human"
 	assert c._token_provider._credential_file == str(creds)
-	# 凭据文件每次授予时重读：轮换免重启
 	_credential_file(creds, secret="b" * 64)
 	assert c._token_provider._read_credential_file(str(creds)) == ("appmesh-digital-human", "b" * 64)
 
 
 def test_missing_or_bad_credentials_raise(monkeypatch, tmp_path):
 	monkeypatch.delenv("APPMESH_BEARER_TOKEN", raising=False)
-	monkeypatch.setenv("DH_CLIENT_CREDENTIAL_FILE", str(tmp_path / "nope"))  # 文件不存在
+	monkeypatch.setenv("DH_CLIENT_CREDENTIAL_FILE", str(tmp_path / "nope"))
 	with pytest.raises(RuntimeError):
 		dh_client.make_client()
 	empty = tmp_path / "empty"
@@ -55,8 +54,8 @@ def test_missing_or_bad_credentials_raise(monkeypatch, tmp_path):
 		dh_client.make_client()
 	monkeypatch.delenv("DH_TOKEN_URL", raising=False)
 	monkeypatch.delenv("DH_CLIENT_CREDENTIAL_FILE", raising=False)
-	monkeypatch.setenv("DH_TEAM", "no-such-team")  # 隔离：不依赖本机 runtime 目录状态
-	with pytest.raises(RuntimeError):  # 无任何凭据且约定路径为空
+	monkeypatch.setenv("DH_TEAM", "no-such-team")
+	with pytest.raises(RuntimeError):
 		dh_client.make_client()
 
 

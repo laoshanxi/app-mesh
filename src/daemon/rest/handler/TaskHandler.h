@@ -1,4 +1,3 @@
-// src/daemon/rest/handler/TaskHandler.h
 #pragma once
 
 #include <memory>

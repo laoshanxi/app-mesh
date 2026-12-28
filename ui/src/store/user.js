@@ -12,13 +12,8 @@ export const useUserStore = defineStore('user', () => {
   const account = ref(persistedUser?.account || '')
   const avatar = ref(persistedUser?.avatar || '')
   const permissions = ref(persistedUser?.permissions || '')
-  // The bearer was verified against the server this page-load (router guard's
-  // once-per-load revalidation). Set by both getInfo and handleLoginSuccess so
-  // a fresh login doesn't re-fetch principal + permissions the guard would ask
-  // for again milliseconds later.
   const validated = ref(false)
 
-  // Fetch principal + effective permissions and persist the UI session.
   async function handleLoginSuccess() {
     const client = getClient()
     const principal = await client.getCurrentPrincipal()
@@ -36,9 +31,6 @@ export const useUserStore = defineStore('user', () => {
     return { name: nextName, account: nextAccount, permissions: nextPermissions }
   }
 
-  // Validate the stored Dex token and (re)load identity + permissions.
-  // Refresh an expired/near-expiry token first so a restored session
-  // survives startup instead of bouncing to the login page on a 401.
   async function getInfo() {
     if (!hasSession()) {
       return Promise.reject(new Error('No active session'))
@@ -60,7 +52,6 @@ export const useUserStore = defineStore('user', () => {
     return principal
   }
 
-  // Drop the local session; no server-side logout — RP-initiated logout is the IdP portal's job.
   function logout() {
     clearSession()
     getClient().clearBearerToken()
@@ -70,7 +61,7 @@ export const useUserStore = defineStore('user', () => {
     permissions.value = ''
     validated.value = false
     removeUser()
-    clearClient() // drop the cached client instance
+    clearClient()
     resetRouter()
     return Promise.resolve()
   }

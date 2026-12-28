@@ -1,19 +1,15 @@
 #!/usr/bin/python3
-# Example for App Mesh Client.
-# Install appmesh package: python3 -m pip install --upgrade appmesh
 
 import os
 from time import sleep
 from appmesh import AppMeshClient, App, OAuthClient
 
-# Engine traffic and authentication traffic are separate routes, even on one node.
 engine_url = os.environ.get("APPMESH_ENGINE_URL", "https://127.0.0.1:6060")
 auth_access_url = os.environ.get("APPMESH_AUTH_ACCESS_URL", "http://127.0.0.1:6065/auth")
 engine_ca = os.environ.get("APPMESH_ENGINE_CA")
 auth_ca = os.environ.get("APPMESH_AUTH_CA_PATH")
 client = AppMeshClient(
     base_url=engine_url,
-    # None retains the SDK's installed App Mesh CA auto-detection.
     ssl_verify=engine_ca or None,
     bearer_token=os.environ.get("APPMESH_BEARER_TOKEN"),
 )
@@ -41,24 +37,19 @@ def demo_app_mgmt():
     """Show basic app management: add, view, enable, get output, and delete."""
     myapp = App()
     myapp.name = "myapp"
-    myapp.enabled = 0  # 0 = disabled
+    myapp.enabled = 0
     myapp.command = "ping cloudflare.com"
 
-    # Add app
     print("Application added:", client.register_app(myapp))
 
-    # View app details
     print("Application details:", client.get_app(myapp.name))
 
-    # Enable and wait
     client.enable_app(myapp.name)
     sleep(3)
 
-    # Get and print output
     output = client.get_app_output(myapp.name, timeout=3)
     print("Application output:\n", output.output)
 
-    # Clean up
     print("Application deleted:", client.delete_app(myapp.name))
 
 

@@ -1,5 +1,3 @@
-// src/common/os/process_linux.cpp
-// Linux-specific process utilities using /proc filesystem.
 
 #include "process.h"
 
@@ -32,7 +30,7 @@ namespace os
 			}
 			return true;
 		}
-	} // namespace
+	}
 
 	size_t pagesize()
 	{
@@ -123,7 +121,7 @@ namespace os
 											   starttime, vsize, rss);
 	}
 
-	std::string cmdline(pid_t pid /* = 0 */)
+	std::string cmdline(pid_t pid)
 	{
 		const static char fname[] = "proc::cmdline() ";
 
@@ -167,7 +165,6 @@ namespace os
 
 	std::list<Process> processSnapshot(pid_t rootPid)
 	{
-		// Single /proc sweep: read each /proc/<pid>/stat exactly once via status().
 		std::unordered_map<pid_t, std::shared_ptr<ProcessStatus>> byPid;
 		std::unordered_map<pid_t, std::vector<pid_t>> children;
 
@@ -208,4 +205,4 @@ namespace os
 		return result;
 	}
 
-} // namespace os
+}

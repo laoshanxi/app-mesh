@@ -1,5 +1,5 @@
 """MQTT configuration"""
 
-BROKER = "localhost"  # MQTT broker address
+BROKER = "localhost"
 PORT = 1883
 TOPIC = "devices/temperature"

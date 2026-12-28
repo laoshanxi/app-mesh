@@ -1,4 +1,3 @@
-// src/common/HttpHeaderMap.h
 #pragma once
 
 #include <algorithm>
@@ -13,7 +12,6 @@
 #include <msgpack.hpp>
 #include <string_view>
 
-// -------- Internal Helpers --------
 
 // Fast, locale-independent ASCII tolower.
 // HTTP headers are strictly ASCII (RFC 7230).
@@ -27,23 +25,20 @@ inline char ascii_tolower(char c)
 	return c;
 }
 
-// -------- C++20 Helpers (Transparent Hashing) --------
 #if __cplusplus >= 202002L
 
 struct CiHash
 {
-	using is_transparent = void; // Enables heterogeneous lookup (std::string_view)
+	using is_transparent = void;
 
 	std::size_t operator()(std::string_view sv) const
 	{
-		// FNV-1a Hash (64-bit) implementation for better distribution
 		constexpr uint64_t FNV_prime = 1099511628211ULL;
 		constexpr uint64_t FNV_offset_basis = 14695981039346656037ULL;
 
 		uint64_t hash = FNV_offset_basis;
 		for (char c : sv)
 		{
-			// Cast to unsigned char to prevent sign-extension issues on non-ASCII bytes
 			hash ^= static_cast<unsigned char>(ascii_tolower(c));
 			hash *= FNV_prime;
 		}
@@ -53,7 +48,7 @@ struct CiHash
 
 struct CiEqual
 {
-	using is_transparent = void; // Enables heterogeneous lookup
+	using is_transparent = void;
 
 	bool operator()(std::string_view l, std::string_view r) const
 	{
@@ -72,7 +67,6 @@ struct CiHash
 {
 	std::size_t operator()(const std::string &s) const
 	{
-		// FNV-1a Hash (64-bit) implementation for better distribution
 		constexpr uint64_t FNV_prime = 1099511628211ULL;
 		constexpr uint64_t FNV_offset_basis = 14695981039346656037ULL;
 
@@ -144,7 +138,6 @@ public:
 		}
 	}
 
-	// -------- Access --------
 
 	std::string &operator[](const std::string &key) { return m_headers[normalize(key)]; }
 
@@ -154,7 +147,6 @@ public:
 	size_t erase(StringParam key)
 	{
 #if __cplusplus >= 202002L
-		// C++20: Heterogeneous lookup avoids allocation
 		auto it = m_headers.find(key);
 		if (it != m_headers.end())
 		{
@@ -163,7 +155,6 @@ public:
 		}
 		return 0;
 #else
-		// C++17: Custom hash/equal, but need to convert to string for find
 		auto it = m_headers.find(std::string(key));
 		if (it != m_headers.end())
 		{
@@ -176,18 +167,15 @@ public:
 
 	template <typename K, typename V> std::pair<iterator, bool> emplace(K &&key, V &&value)
 	{
-		// Forward key to normalize, creating a temporary string if needed, then move
 		return m_headers.emplace(normalize(std::string(std::forward<K>(key))), std::forward<V>(value));
 	}
 
-	// -------- Lookup --------
 
 	iterator find(StringParam key)
 	{
 #if __cplusplus >= 202002L
 		return m_headers.find(key);
 #else
-		// C++17: need to pass std::string, but custom hash/equal handles case-insensitivity
 		return m_headers.find(std::string(key));
 #endif
 	}
@@ -228,7 +216,6 @@ public:
 		return it != m_headers.end() ? it->second : defaultValue;
 	}
 
-	// -------- Container API --------
 
 	void clear() noexcept { m_headers.clear(); }
 	bool empty() const noexcept { return m_headers.empty(); }
@@ -253,7 +240,6 @@ private:
 	MapType m_headers;
 
 public:
-	// -------- MsgPack Serialization --------
 
 	template <typename Packer> void msgpack_pack(Packer &pk) const { pk.pack(m_headers); }
 
@@ -264,23 +250,20 @@ public:
 			throw msgpack::type_error();
 		}
 
-		// Clear and optimize reservation
 		m_headers.clear();
 		m_headers.reserve(obj.via.map.size);
 
-		// Iterate the raw msgpack kv pairs directly to avoid intermediate map allocation
 		const auto *kv_ptr = obj.via.map.ptr;
 		const auto *kv_end = kv_ptr + obj.via.map.size;
 
 		for (; kv_ptr != kv_end; ++kv_ptr)
 		{
 			std::string key;
-			kv_ptr->key.convert(key); // Extract key
+			kv_ptr->key.convert(key);
 
 			std::string val;
-			kv_ptr->val.convert(val); // Extract value
+			kv_ptr->val.convert(val);
 
-			// Now we can truly move 'key' because it's a local non-const string
 			m_headers.emplace(normalize(std::move(key)), std::move(val));
 		}
 	}

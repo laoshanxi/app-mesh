@@ -1,4 +1,3 @@
-// src/daemon/rest/handler/ConfigHandler.h
 #pragma once
 
 #include <memory>

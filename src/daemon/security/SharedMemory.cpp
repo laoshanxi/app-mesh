@@ -1,4 +1,3 @@
-// src/daemon/security/SharedMemory.cpp
 #include "SharedMemory.h"
 
 #include <atomic>
@@ -44,12 +43,7 @@ bool SharedMemory::create()
 #endif
 	m_shmPath = shmName;
 
-	// The child opens the exported path and maps the file itself, so the
-	// segment must stay a plain file with the byte contract below.
 #if !defined(_WIN32)
-	// O_EXCL|O_NOFOLLOW: the segment name is weakly unpredictable and lives in
-	// a world-writable directory, so refuse to follow a planted link or clobber
-	// an existing file.
 	const int fd = ::open(shmName.c_str(), O_CREAT | O_EXCL | O_NOFOLLOW | O_RDWR, 0600);
 	if (fd < 0)
 	{
@@ -64,8 +58,6 @@ bool SharedMemory::create()
 	}
 	::close(fd);
 #else
-	// The mapping needs a file of full size, and the mapping takes the size the
-	// file has when it is created: keep the stream scoped so it is closed first.
 	{
 		std::ofstream file(shmName, std::ios::binary | std::ios::trunc);
 		const char zeros[PSK_SHM_TOTAL_SIZE] = {0};
@@ -98,21 +90,15 @@ bool SharedMemory::create()
 		return false;
 	}
 
-	// Initialize the struct properly
 	memset(m_shmPtr->message, 0, PSK_FLAG_OFFSET);
-	// Initialize atomic flag using placement new to ensure proper construction
 	new (&m_shmPtr->flag) std::atomic<int32_t>(0);
 
-	// Ensure memory operations are visible across processes
 	std::atomic_thread_fence(std::memory_order_seq_cst);
 	return true;
 }
 
-// Non-blocking check for the flag set by the child process
 bool SharedMemory::isFlagSet() const { return m_shmPtr && m_shmPtr->flag.load(std::memory_order_acquire) == 1; }
 
-// Wait for the flag to be set to 1 by child process
-// Returns true if flag is set, false if timeout
 bool SharedMemory::waitForFlag(int timeoutSeconds)
 {
 	const static char fname[] = "SharedMemory::waitForFlag() ";
@@ -142,7 +128,6 @@ bool SharedMemory::waitForFlag(int timeoutSeconds)
 	}
 }
 
-// Write to shared memory (parent process writes data for child)
 bool SharedMemory::writeData(const char *data)
 {
 	const static char fname[] = "SharedMemory::writeData() ";
@@ -166,19 +151,15 @@ bool SharedMemory::writeData(const char *data)
 		return false;
 	}
 
-	// Clear the message buffer first
 	memset(m_shmPtr->message, 0, PSK_FLAG_OFFSET);
-	// Copy data ensuring null termination
 	strncpy(m_shmPtr->message, data, PSK_MSG_LENGTH);
 	m_shmPtr->message[PSK_MSG_LENGTH] = '\0';
 
-	// Ensure write is visible to other processes
 	std::atomic_thread_fence(std::memory_order_release);
 	LOG_DBG << fname << "Data written successfully, length: " << len;
 	return true;
 }
 
-// Read from shared memory (child process reads data written by parent)
 const char *SharedMemory::readData() const
 {
 	if (!m_shmPtr)
@@ -188,7 +169,6 @@ const char *SharedMemory::readData() const
 	return m_shmPtr->message;
 }
 
-// Set the flag to 1 (child process sets flag after reading)
 void SharedMemory::writeFlag()
 {
 	const static char fname[] = "SharedMemory::writeFlag() ";
@@ -200,7 +180,6 @@ void SharedMemory::writeFlag()
 	}
 
 	m_shmPtr->flag.store(1, std::memory_order_release);
-	// Ensure flag write is visible across processes
 	std::atomic_thread_fence(std::memory_order_seq_cst);
 	LOG_DBG << fname << "Flag set successfully";
 }
@@ -228,7 +207,6 @@ bool SharedMemory::changeOwner(const std::string &user)
 		LOG_WAR << fname << "Failed to resolve user <" << user << "> for shared memory ownership";
 		return false;
 	}
-	// Same user: the child inherits the owner-only segment.
 	if (ids->first == static_cast<unsigned int>(os::getUid()))
 	{
 		LOG_DBG << fname << "Shared memory owner matches target user <" << user << ">";

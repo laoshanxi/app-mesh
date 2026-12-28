@@ -17,10 +17,10 @@ import (
 const (
 	// 8 bytes TCP message header: 4 bytes Magic number + 4 bytes Body length
 	tcpMessageHeaderLength = 8
-	tcpMessageMagic        = uint32(0x07C707F8) // 4-byte magic number used to identify and validate TCP messages.
+	tcpMessageMagic        = uint32(0x07C707F8)
 	// Target block size: 16KB, with 256 bytes reserved for protocol overhead or alignment.
 	TCPChunkBlockSize = 16*1024 - 256
-	tcpMaxBlockSize   = 1024 * 1024 * 1024 // Maximum allowed block size: 1 GB
+	tcpMaxBlockSize   = 1024 * 1024 * 1024
 )
 
 // TCPConnection is a TCP connection wrapper safe for concurrent use:
@@ -48,13 +48,11 @@ func (r *TCPConnection) currentConn() net.Conn {
 
 // ConnectPlain dials the frame port without TLS (daemon SSL.SSLEnabled=false).
 func (r *TCPConnection) ConnectPlain(tcpAddr net.Addr) error {
-	// KeepAlive so a half-open peer (host crash / partition) is detected, not hung on forever.
 	dialer := net.Dialer{Timeout: tcpConnectTimeoutSeconds * time.Second, KeepAlive: 30 * time.Second}
 	conn, err := dialer.Dial("tcp", tcpAddr.String())
 	if err != nil {
 		return fmt.Errorf("failed to establish plain connection to %s: %w", tcpAddr, err)
 	}
-	// Set TCP_NODELAY for low-latency communication.
 	if err := setTCPNoDelay(conn); err != nil {
 		logf("warning: failed to set TCP_NODELAY: %v", err)
 	}
@@ -72,8 +70,6 @@ func (r *TCPConnection) Connect(tcpAddr net.Addr, sslClientCert string, sslClien
 		return err
 	}
 
-	// Establish connection
-	// KeepAlive so a half-open peer (host crash / partition) is detected, not hung on forever.
 	dialer := net.Dialer{Timeout: tcpConnectTimeoutSeconds * time.Second, KeepAlive: 30 * time.Second}
 	conn, err := tls.DialWithDialer(&dialer, "tcp", tcpAddr.String(), conf)
 	if err != nil {
@@ -83,7 +79,6 @@ func (r *TCPConnection) Connect(tcpAddr net.Addr, sslClientCert string, sslClien
 		return fmt.Errorf("failed to establish TLS connection to %s: %w", tcpAddr, err)
 	}
 
-	// Set TCP_NODELAY for low-latency communication.
 	if err := setTCPNoDelay(conn); err != nil {
 		logf("warning: failed to set TCP_NODELAY: %v", err)
 	}
@@ -99,7 +94,6 @@ func (r *TCPConnection) ReadMessage() ([]byte, error) {
 	r.muRead.Lock()
 	defer r.muRead.Unlock()
 
-	// Read the message header to get the body length.
 	bodySize, err := r.readHeader()
 	if err != nil {
 		// A framing or hard IO error leaves the stream desynchronized; close so
@@ -110,12 +104,10 @@ func (r *TCPConnection) ReadMessage() ([]byte, error) {
 		return nil, fmt.Errorf("failed to read header: %w", err)
 	}
 
-	// Check for an empty message.
 	if bodySize == 0 {
 		return nil, nil
 	}
 
-	// Read the message body based on the length from the header.
 	body, err := r.readBytes(bodySize)
 	if err != nil {
 		r.closeOnFatalRead(err)
@@ -124,8 +116,6 @@ func (r *TCPConnection) ReadMessage() ([]byte, error) {
 	return body, nil
 }
 
-// closeOnFatalRead closes the underlying connection after a read error unless
-// the error is a deadline expiry (a bounded wait, not a broken stream).
 func (r *TCPConnection) closeOnFatalRead(err error) {
 	if errors.Is(err, os.ErrDeadlineExceeded) {
 		return
@@ -133,20 +123,17 @@ func (r *TCPConnection) closeOnFatalRead(err error) {
 	r.Close()
 }
 
-// readHeader reads and parses the 8-byte message header.
 func (r *TCPConnection) readHeader() (uint32, error) {
 	headerBuf, err := r.readBytes(tcpMessageHeaderLength)
 	if err != nil {
 		return 0, err
 	}
 
-	// Extract and validate the magic number (first 4 bytes).
 	magic := binary.BigEndian.Uint32(headerBuf[:4])
 	if magic != tcpMessageMagic {
 		return 0, fmt.Errorf("invalid message: incorrect magic number")
 	}
 
-	// Extract the body length (next 4 bytes).
 	return binary.BigEndian.Uint32(headerBuf[4:]), nil
 }
 
@@ -182,7 +169,6 @@ func (r *TCPConnection) readBytes(msgLength uint32) ([]byte, error) {
 
 	data := make([]byte, msgLength)
 
-	// Use io.ReadFull for simpler, more robust reading
 	if _, err := io.ReadFull(conn, data); err != nil {
 		return nil, fmt.Errorf("failed to read %d bytes: %w", msgLength, err)
 	}
@@ -195,7 +181,6 @@ func (r *TCPConnection) SendMessage(ctx context.Context, buffer []byte) error {
 	r.muSend.Lock()
 	defer r.muSend.Unlock()
 
-	// Fast-fail on canceled context.
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -205,22 +190,17 @@ func (r *TCPConnection) SendMessage(ctx context.Context, buffer []byte) error {
 		return fmt.Errorf("cannot send message: not connected")
 	}
 
-	// Apply context deadline once for the entire send.
 	if deadline, ok := ctx.Deadline(); ok {
 		if err := conn.SetWriteDeadline(deadline); err != nil {
 			return fmt.Errorf("set write deadline: %w", err)
 		}
-		defer conn.SetWriteDeadline(time.Time{}) // Clear after full message send
+		defer conn.SetWriteDeadline(time.Time{})
 	}
 
-	// --- Prepare header (stack allocated) ---
 	var header [tcpMessageHeaderLength]byte
-	// Write the magic number to the first 4 bytes in network byte order.
 	binary.BigEndian.PutUint32(header[:4], tcpMessageMagic)
-	// Write the body length to the next 4 bytes in network byte order.
 	binary.BigEndian.PutUint32(header[4:], uint32(len(buffer)))
 
-	// --- Send header and body atomically ---
 	// A failure part-way through leaves a truncated frame on the wire, and the peer would
 	// read the next request's bytes as the tail of this one. Close so callers are forced
 	// through a reconnect instead of silently desynchronising the stream.
@@ -236,7 +216,6 @@ func (r *TCPConnection) SendMessage(ctx context.Context, buffer []byte) error {
 	return nil
 }
 
-// sendBytes sends the specified bytes over the connection.
 func sendBytes(conn net.Conn, buffer []byte) error {
 	var totalSentSize int = 0
 	var bufferSize = len(buffer)

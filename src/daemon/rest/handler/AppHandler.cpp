@@ -1,4 +1,3 @@
-// src/daemon/rest/handler/AppHandler.cpp
 #include "AppHandler.h"
 
 #include "../../DaemonContext.h"
@@ -23,12 +22,9 @@
 
 namespace
 {
-	// Accepted application JSON keys; anything else is rejected instead of silently
-	// dropped. Read-only view keys are ignored so get-modify-put round trips work.
 	const std::set<std::string> &applicationInputKeys()
 	{
 		static const std::set<std::string> keys = {
-			// writable definition
 			JSON_KEY_APP_name,
 			JSON_KEY_APP_namespace,
 			"namespace_uid",
@@ -53,7 +49,7 @@ namespace
 			JSON_KEY_APP_shell,
 			JSON_KEY_APP_session_login,
 			JSON_KEY_APP_owner_principal_id,
-			JSON_KEY_APP_owner, // legacy: rejected with its own message in FromJson
+			JSON_KEY_APP_owner,
 			JSON_KEY_APP_from_recover,
 			JSON_KEY_APP_execution_user,
 			JSON_KEY_APP_daily_limitation,
@@ -64,7 +60,6 @@ namespace
 			JSON_KEY_APP_interval,
 			JSON_KEY_APP_start_time,
 			JSON_KEY_APP_end_time,
-			// read-only echoes from the application view
 			JSON_KEY_APP_owner_display_name,
 			JSON_KEY_APP_pid,
 			JSON_KEY_APP_pid_user,
@@ -99,8 +94,6 @@ namespace
 		return keys;
 	}
 
-	// Unknown keys of jsonApp, comma-joined; empty when all are known. A key matching a
-	// known field once pluralized (docker_port → docker_ports) carries a "did you mean" hint.
 	std::string unknownApplicationFields(const Json::Value &jsonApp)
 	{
 		const auto &known = applicationInputKeys();
@@ -118,10 +111,6 @@ namespace
 		return unknown;
 	}
 
-	// POST /appmesh/apps/run picks its variant by the sync VALUE, never by key
-	// presence: only sync=1 blocks until exit. sync=0 must stay asynchronous —
-	// the agent forwards a run with the prompt-reply client exactly when the
-	// value is not "1", and the OpenAPI schema declares the query boolean.
 
 	std::set<std::string> principalPermissions(const DaemonContext &context, const std::string &principalId)
 	{
@@ -141,15 +130,7 @@ namespace
 		return !Utility::stdStringTrim(GET_JSON_STR_VALUE(definition, JSON_KEY_APP_docker_image)).empty();
 	}
 
-	// Sync-run held request: HttpRequestAutoCleanup's client-disconnect abort and
-	// post-reply app cleanup, plus the task RPC's explicit 408 at the requested
-	// timeout. The run's own completion reply must not beat the timeout past it:
-	// a container teardown (stop/kill/delete/log archive) trails the timeout kill
-	// by seconds, and today's completion then answers a success-shaped 200-empty
-	// long after the caller asked to wait.
 	constexpr std::int64_t SYNC_RUN_REPLY_GRACE_MS = 1500;
-	// TimerHandler must stay public: the timer registry binds this object through
-	// its enable_shared_from_this base, which private inheritance would break.
 	class HttpRequestSyncRun final : public HttpRequestAutoCleanup, public TimerHandler
 	{
 	public:
@@ -160,7 +141,6 @@ namespace
 
 		~HttpRequestSyncRun() override
 		{
-			// Same leak guard as HttpRequestWithTimeout: the gate makes this a no-op once any reply went out.
 			HttpRequest::reply(web::http::status_codes::ServiceUnavailable);
 		}
 
@@ -168,16 +148,10 @@ namespace
 		{
 			if (timeoutSeconds <= 0)
 				return;
-			// The grace period lets the engine's own timeout kill land first and reply
-			// with the real exit code (process exit is sub-millisecond); only teardowns
-			// that keep trailing past it fall through to the 408.
 			registerTimer(m_timerResponseId, 1000L * timeoutSeconds + SYNC_RUN_REPLY_GRACE_MS, 0, "HttpRequestSyncRun",
 						  std::bind(&HttpRequestSyncRun::onTimerResponse, this));
 		}
 
-		// A rejected start owns no run: cancel the timeout and suppress the
-		// destructor's bare 503, so the dispatch exception mapping answers the
-		// rethrown failure once with its real status and reason.
 		void abandonFailedStart()
 		{
 			cancelTimer(m_timerResponseId);
@@ -196,8 +170,6 @@ namespace
 				   const std::map<std::string, std::string> &headers, const web::http::status_code &status,
 				   const std::string &bodyType) const override
 		{
-			// Same pattern as HttpRequestWithTimeout: cancel the timeout from the reply path (mutable
-			// member keeps the id non-const; the const_cast covers the non-const cancelTimer method).
 			const_cast<HttpRequestSyncRun *>(this)->cancelTimer(m_timerResponseId);
 			if (!m_httpRequestReplyFlag.exchange(true))
 				return HttpRequest::reply(requestUri, uuid, body, headers, status, bodyType);
@@ -216,25 +188,21 @@ void AppHandler::registerRoutes(RestRouter &router)
 	using std::placeholders::_1;
 	using std::placeholders::_2;
 
-	// View Application
 	router.addRoute(web::http::methods::GET, REST_PATH_APP_VIEW, "", std::bind(&AppHandler::apiAppView, this, _1, _2));
 	router.addRoute(web::http::methods::GET, REST_PATH_APP_OUT_VIEW, "",
 					std::bind(&AppHandler::apiAppOutputView, this, _1, _2));
 	router.addRoute(web::http::methods::GET, REST_PATH_APP_ALL_VIEW, "", std::bind(&AppHandler::apiAppsView, this, _1, _2));
 	router.addRoute(web::http::methods::GET, REST_PATH_APP_HEALTH, "", std::bind(&AppHandler::apiHealth, this, _1, _2));
 
-	// Manage Application
 	router.addRoute(web::http::methods::PUT, REST_PATH_APP_ADD, "", std::bind(&AppHandler::apiAppAdd, this, _1, _2));
 	router.addRoute(web::http::methods::POST, REST_PATH_APP_ENABLE, "", std::bind(&AppHandler::apiAppEnable, this, _1, _2));
 	router.addRoute(web::http::methods::POST, REST_PATH_APP_DISABLE, "",
 					std::bind(&AppHandler::apiAppDisable, this, _1, _2));
 	router.addRoute(web::http::methods::DEL, REST_PATH_APP_DELETE, "", std::bind(&AppHandler::apiAppDelete, this, _1, _2));
 
-	// Operate Application
 	router.addRoute(web::http::methods::POST, REST_PATH_APP_RUN, "", std::bind(&AppHandler::apiRun, this, _1, _2));
 	router.addRoute(web::http::methods::POST, REST_PATH_APP_INPUT, "", std::bind(&AppHandler::apiAppInput, this, _1, _2));
 
-	// Subscribe
 	router.addRoute(web::http::methods::POST, REST_PATH_APP_SUBSCRIBE, "",
 					std::bind(&AppHandler::apiAppSubscribe, this, _1, _2));
 	router.addRoute(web::http::methods::POST, REST_PATH_APP_SUBSCRIBE_ALL, "",
@@ -254,8 +222,6 @@ void AppHandler::apiAppEnable(const std::shared_ptr<HttpRequest> &message, const
 	auto config = m_context.configuration();
 	const auto app = config->getAppInNamespace(appName, namespaceName);
 	checkAppAccessPermission(message, app, "control", principalId);
-	// A run instance is a one-shot execution: enable/disable is a registration
-	// concept and would silently do nothing here.
 	if (app->isOneShot())
 		throw ConflictException(Utility::stringFormat(
 			"application <%s> is a one-shot run instance; enable/disable only applies to registered applications",
@@ -274,9 +240,6 @@ void AppHandler::apiAppEnable(const std::shared_ptr<HttpRequest> &message, const
 		message->reply(web::http::status_codes::Conflict);
 		return;
 	}
-	// Invoke the scheduler pass immediately like registration does, so the first
-	// start (and its failure's last_error) is settled before this response — the
-	// caller sees the same state an add would report, not a fixed success text.
 	app->execute(nullptr, false);
 	auto result = app->AsJson(true);
 	addOwnerDisplayName(result);
@@ -292,14 +255,10 @@ void AppHandler::apiAppDisable(const std::shared_ptr<HttpRequest> &message, cons
 	auto config = m_context.configuration();
 	const auto app = config->getAppInNamespace(appName, namespaceName);
 	checkAppAccessPermission(message, app, "control", principalId);
-	// A run instance is a one-shot execution: enable/disable is a registration
-	// concept and would silently do nothing here.
 	if (app->isOneShot())
 		throw ConflictException(Utility::stringFormat(
 			"application <%s> is a one-shot run instance; enable/disable only applies to registered applications",
 			appName.c_str()));
-	// Termination runs outside the mutation lock; a slow Docker backend
-	// cannot stall other management.
 	if (!config->disableApp(appName, app.get()))
 	{
 		message->reply(web::http::status_codes::Conflict);
@@ -311,7 +270,6 @@ void AppHandler::apiAppDisable(const std::shared_ptr<HttpRequest> &message, cons
 void AppHandler::apiAppDelete(const std::shared_ptr<HttpRequest> &message, const RestPathParams &params)
 {
 	const static char fname[] = "AppHandler::apiAppDelete() ";
-	// Authenticate before the existence lookup so an anonymous caller cannot tell 404 from 401.
 	const auto tokenUser = permissionCheck(message, "");
 	const auto &appName = params.at("app");
 	const auto namespaceName = resolveNamespace(message);
@@ -327,8 +285,6 @@ void AppHandler::apiAppDelete(const std::shared_ptr<HttpRequest> &message, const
 	{
 		if (app->isSystemProtected())
 			throw AuthorizationException("system applications cannot be removed through the application API");
-		// Deleting a dependency would silently release its dependents (a missing
-		// dependency counts as satisfied); refuse and name them instead.
 		std::string dependents;
 		for (const auto &other : config->getApps())
 		{
@@ -353,17 +309,11 @@ void AppHandler::apiAppDelete(const std::shared_ptr<HttpRequest> &message, const
 		}
 
 		checkAppAccessPermission(message, app, "delete", tokenUser);
-		// The map update inside removeApp is atomic and the expected pointer
-		// makes the snapshot race-safe; a replacement with the same name is not
-		// removed. Destruction runs outside the mutation lock, so a slow Docker
-		// backend cannot stall other application management.
 		if (!config->removeApp(appName, app.get()))
 		{
 			message->reply(web::http::status_codes::Conflict);
 			return;
 		}
-		// Cascade deletes base run instances; the base's delete permission governs it.
-		// -1 means instances re-registered faster than the resweep could drain them.
 		LOG_INF << fname << "Principal <" << tokenUser << "> cascading run instances of <" << appName << ">";
 		const auto removedInstances = config->removeRunInstances(appName);
 		if (removedInstances < 0)
@@ -374,7 +324,6 @@ void AppHandler::apiAppDelete(const std::shared_ptr<HttpRequest> &message, const
 																	appName.c_str())));
 			return;
 		}
-		// Last, after the run instances stopped: the workspaces named after the definition.
 		app->removeDefinitionWorkspaces();
 		message->reply(web::http::status_codes::OK,
 					   Utility::text2json(Utility::stringFormat("Application <%s> removed.", appName.c_str())));
@@ -416,8 +365,6 @@ std::shared_ptr<Application> AppHandler::parseAndRegRunApp(const std::shared_ptr
 	const auto requestNamespace = resolveNamespace(message);
 	requireSystemNamespaceAdmin(callerPrincipalId, requestNamespace, "application run");
 	auto jsonApp = message->extractJsonObject();
-	// The body timeout is a run-only knob, not an Application field: peel it off before
-	// the unknown-field check; an explicit query timeout below still takes precedence.
 	int bodyTimeout = DEFAULT_RUN_APP_TIMEOUT_SECONDS;
 	if (jsonApp.isMember(HTTP_QUERY_KEY_timeout))
 	{
@@ -435,7 +382,6 @@ std::shared_ptr<Application> AppHandler::parseAndRegRunApp(const std::shared_ptr
 		throw std::invalid_argument("unknown application field(s): " + unknown +
 									"; see the Application schema in the REST API documentation");
 	}
-	// from_recover is a server-internal flag; never trust it from REST input.
 	jsonApp.removeMember(JSON_KEY_APP_from_recover);
 	if (HAS_JSON_FIELD(jsonApp, JSON_KEY_APP_namespace))
 	{
@@ -456,31 +402,24 @@ std::shared_ptr<Application> AppHandler::parseAndRegRunApp(const std::shared_ptr
 		{
 			if (fromApp->isSystemProtected())
 				throw AuthorizationException("system applications cannot be used as on-demand run templates");
-			// COPY from existing application
-			// require apps:run on the template
 			checkAppAccessPermission(message, fromApp, "run", callerPrincipalId);
 			auto existApp = fromApp->AsJson(false);
-			// Client env keys win at spawn, including over inherited secret_env keys.
 			std::set<std::string> clientEnvKeys;
-			// CASE: copy existing application and run
 			if (HAS_JSON_FIELD(jsonApp, JSON_KEY_APP_command))
 			{
 				throw std::invalid_argument(Utility::stringFormat(
 					"Should not specify command for an existing application <%s>", clientProvideAppName.c_str()));
 			}
-			// stdin rewiring rides the same override path as metadata/env; FromJson validates the mode.
 			if (HAS_JSON_FIELD(jsonApp, JSON_KEY_APP_stdin))
 			{
 				existApp[JSON_KEY_APP_stdin] = jsonApp[JSON_KEY_APP_stdin];
 			}
-			// for run an existing app, only support re-define stdin, metadata and env
 			if (HAS_JSON_FIELD(jsonApp, JSON_KEY_APP_metadata))
 			{
 				existApp[JSON_KEY_APP_metadata] = jsonApp[JSON_KEY_APP_metadata];
 			}
 			if (HAS_JSON_FIELD(jsonApp, JSON_KEY_APP_env))
 			{
-				// Overlay client env on the template env; client keys win.
 				Json::Value mergedEnv = Json::Value(Json::objectValue);
 				if (HAS_JSON_FIELD(existApp, JSON_KEY_APP_env))
 				{
@@ -496,12 +435,10 @@ std::shared_ptr<Application> AppHandler::parseAndRegRunApp(const std::shared_ptr
 			}
 			if (HAS_JSON_FIELD(jsonApp, JSON_KEY_APP_secret_env))
 			{
-				// Client provided fresh plaintext secret_env — leave as plaintext, no recover flag.
 				existApp[JSON_KEY_APP_secret_env] = jsonApp[JSON_KEY_APP_secret_env];
 			}
 			else if (HAS_JSON_FIELD(existApp, JSON_KEY_APP_secret_env))
 			{
-				// Inherited secret_env is protected with a context containing the source app name.
 				Json::Value decrypted = Json::Value(Json::objectValue);
 				const auto &secretEnvs = existApp[JSON_KEY_APP_secret_env];
 				for (const auto &envName : secretEnvs.getMemberNames())
@@ -514,30 +451,22 @@ std::shared_ptr<Application> AppHandler::parseAndRegRunApp(const std::shared_ptr
 				existApp[JSON_KEY_APP_secret_env] = std::move(decrypted);
 			}
 			existApp[JSON_KEY_APP_name] = m_context.configuration()->generateRunAppName(clientProvideAppName);
-			// Engine-injected run_base marker: identifies the registration as a run
-			// instance of this base for cascade delete and exit GC (name-pattern
-			// matching would be ambiguous once base names contain '_').
 			existApp[JSON_KEY_APP_run_base] = clientProvideAppName;
 			existApp[JSON_KEY_APP_owner_principal_id] = callerPrincipalId;
-			// On-demand runs are explicit user actions and bypass the dependency gate.
 			existApp.removeMember(JSON_KEY_APP_depends_on);
 			jsonApp = std::move(existApp);
 		}
 		else
 		{
-			// CASE: new a application and run, client provide command
 			if (!HAS_JSON_FIELD(jsonApp, JSON_KEY_APP_command) && !HAS_JSON_FIELD(jsonApp, JSON_KEY_APP_docker_image))
 			{
-				// A named run without a definition nor a command targets an application
-				// missing on this node (a typo or a forward to the wrong node).
 				throw NotFoundException(Utility::stringFormat("unknown application <%s>", clientProvideAppName.c_str()));
 			}
 		}
 	}
 	else
 	{
-		// CASE: new a application and run, client did not provide app name
-		jsonApp[JSON_KEY_APP_name] = Utility::shortID(); // specify a UUID app name
+		jsonApp[JSON_KEY_APP_name] = Utility::shortID();
 		if (!HAS_JSON_FIELD(jsonApp, JSON_KEY_APP_command))
 		{
 			throw std::invalid_argument("Should specify command run application");
@@ -547,7 +476,6 @@ std::shared_ptr<Application> AppHandler::parseAndRegRunApp(const std::shared_ptr
 	requireContainerAppForDockerScope(principalPermissions(m_context, callerPrincipalId), definitionIsContainer(jsonApp),
 									  "run");
 
-	// New direct runs create a transient registration in the request namespace.
 	if (!fromApp)
 	{
 		bool allowed = false;
@@ -577,8 +505,6 @@ std::shared_ptr<Application> AppHandler::parseAndRegRunApp(const std::shared_ptr
 	int timeout = static_cast<int>(
 		RestParams(*message).duration(HTTP_QUERY_KEY_timeout, bodyTimeout, 0, MAX_RUN_APP_TIMEOUT_SECONDS));
 	runTimeout = timeout;
-	// An explicitly declared lifecycle pins the run instance's post-exit retention;
-	// the default keeps the daemon's fixed exit grace instead.
 	const bool lifecycleDeclared = message->m_query.count(HTTP_QUERY_KEY_lifecycle) != 0;
 	int lifecycle = static_cast<int>(RestParams(*message).duration(HTTP_QUERY_KEY_lifecycle,
 																  DEFAULT_RUN_APP_LIFECYCLE_SECONDS, timeout,
@@ -588,10 +514,7 @@ std::shared_ptr<Application> AppHandler::parseAndRegRunApp(const std::shared_ptr
 
 	jsonApp[JSON_KEY_APP_enabled] = (static_cast<int>(STATUS::NOTAVAILABLE));
 	jsonApp[JSON_KEY_APP_owner_principal_id] = callerPrincipalId;
-	// Run instances inherit their template's namespace; direct runs use the
-	// request namespace.
 	jsonApp[JSON_KEY_APP_namespace] = fromApp ? fromApp->getNamespace() : requestNamespace;
-	// Run instances are caller-owned and ephemeral; never inherit or accept share bits.
 	jsonApp[JSON_KEY_APP_permission] = 11;
 	jsonApp.removeMember(JSON_KEY_APP_execution_user);
 	const auto &executionUser = m_context.security()->principal(callerPrincipalId)->executionUser();
@@ -603,16 +526,12 @@ std::shared_ptr<Application> AppHandler::parseAndRegRunApp(const std::shared_ptr
 	else
 		LOG_INF << fname << "Run application <" << app->getName() << ">";
 
-	// The declared lifecycle arms the removal hold; the undeclared default
-	// (2.5 days) stays unarmed so the exit grace governs as before.
 	if (lifecycleDeclared)
 		app->scheduleRemoval(lifecycle);
 	app->dump();
 	return app;
 }
 
-// ?sync=1 selects the blocking variant; any other value (sync=0) or no
-// parameter returns the process uuid immediately.
 void AppHandler::apiRun(const std::shared_ptr<HttpRequest> &message, const RestPathParams &)
 {
 	if (RestParams(*message).isSyncRun())
@@ -635,7 +554,6 @@ void AppHandler::apiRunAsync(const std::shared_ptr<HttpRequest> &message)
 	}
 	catch (...)
 	{
-		// Remove the one-shot app when its start is rejected.
 		LOG_WAR << fname << "removing rejected on-demand application <" << appObj->getName() << ">";
 		m_context.configuration()->removeApp(appObj->getName(), appObj.get());
 		throw;
@@ -651,11 +569,7 @@ void AppHandler::apiRunSync(const std::shared_ptr<HttpRequest> &message)
 	int timeout = DEFAULT_RUN_APP_TIMEOUT_SECONDS;
 	auto appObj = parseAndRegRunApp(message, timeout, PERMISSION_KEY_run_app_sync);
 
-	// Use async reply here
 	auto asyncRequest = std::make_shared<HttpRequestSyncRun>(message, appObj);
-	// If the waiting client drops its connection, stop the one-shot run instead
-	// of leaving it for the full lifecycle (no-op on multiplexed transports,
-	// whose connection id does not map to one HTTP connection).
 	HttpRequestAutoCleanup::holdForDisconnect(asyncRequest);
 	asyncRequest->initTimeout(timeout);
 	try
@@ -700,8 +614,6 @@ void AppHandler::apiAppOutputView(const std::shared_ptr<HttpRequest> &message, c
 
 	const auto app = m_context.configuration()->getAppInNamespace(appName, namespaceName);
 	checkAppAccessPermission(message, app, "output", principalId);
-	// System app logs are an administrative surface (issuer, ports, internal
-	// topology); reading them takes the manage grant viewer roles lack.
 	if (app->isSystemProtected())
 	{
 		AuthorizationEngine::Request request;
@@ -722,8 +634,6 @@ void AppHandler::apiAppOutputView(const std::shared_ptr<HttpRequest> &message, c
 
 void AppHandler::apiAppsView(const std::shared_ptr<HttpRequest> &message, const RestPathParams &)
 {
-	// serializeApplication filters the namespace's apps through the authorization
-	// engine, so any authenticated caller sees only the apps allowed by policy.
 	const auto tokenUser = permissionCheck(message, "");
 	const auto namespaceName = resolveNamespace(message);
 	requireSystemNamespaceReadAccess(tokenUser, namespaceName);
@@ -739,8 +649,6 @@ void AppHandler::apiAppAdd(const std::shared_ptr<HttpRequest> &message, const Re
 	const auto tokenUser = permissionCheck(message, "");
 	const auto namespaceName = resolveNamespace(message);
 	requireSystemNamespaceAdmin(tokenUser, namespaceName, "application write");
-	// The TCP transports (Go agent, SDK) bypass the HTTP body's MAX_HTTP_BODY_SIZE
-	// gate, so bound the definition JSON at the registration surface itself.
 	if (message->m_body && message->m_body->size() > MAX_APP_DEFINITION_SIZE)
 	{
 		message->reply(web::http::status_codes::RequestEntityTooLarge,
@@ -753,7 +661,6 @@ void AppHandler::apiAppAdd(const std::shared_ptr<HttpRequest> &message, const Re
 		throw std::invalid_argument("unknown application field(s): " + unknown +
 									"; see the Application schema in the REST API documentation");
 	}
-	// from_recover is a server-internal flag; never trust it from REST input.
 	jsonApp.removeMember(JSON_KEY_APP_from_recover);
 	if (HAS_JSON_FIELD(jsonApp, JSON_KEY_APP_namespace))
 	{
@@ -763,13 +670,10 @@ void AppHandler::apiAppAdd(const std::shared_ptr<HttpRequest> &message, const Re
 	}
 	jsonApp[JSON_KEY_APP_namespace] = namespaceName;
 
-	// The body name is authoritative; a URL/body mismatch is a client bug that
-	// must not silently register a different application than the one addressed.
 	const auto &urlName = params.at("app");
 	const auto bodyName = GET_JSON_STR_VALUE(jsonApp, JSON_KEY_APP_name);
 	if (bodyName.empty())
 		throw std::invalid_argument("application name is required in the request body");
-	// The route parameter is always populated here, so urlName is never empty.
 	if (urlName != bodyName)
 		throw std::invalid_argument("application name in the URL and the request body must match");
 
@@ -787,7 +691,6 @@ void AppHandler::apiAppAdd(const std::shared_ptr<HttpRequest> &message, const Re
 	}
 	else
 	{
-		// Legacy app-reg is an allow candidate, never a shortcut around explicit deny.
 		AuthorizationEngine::Request request;
 		request.principalId = tokenUser;
 		request.action = "edit";
@@ -805,8 +708,6 @@ void AppHandler::apiAppAdd(const std::shared_ptr<HttpRequest> &message, const Re
 		}
 	}
 
-	// Case-variant names collide on case-insensitive filesystems. The conflicting
-	// name is logged server-side; the reply stays generic (no name enumeration).
 	if (!config->caseInsensitiveNameConflict(appName).empty())
 	{
 		message->reply(
@@ -828,15 +729,10 @@ void AppHandler::apiAppAdd(const std::shared_ptr<HttpRequest> &message, const Re
 		}
 	}
 
-	// The registering principal owns the application. A principal holding
-	// <app-manage-all> may register it on behalf of another active principal by
-	// setting owner_principal_id (administrative takeover or ownership transfer);
-	// any other caller is always forced to itself.
 	auto ownerPrincipalId = tokenUser;
 	const auto requestedOwner = GET_JSON_STR_VALUE(jsonApp, JSON_KEY_APP_owner_principal_id);
 	if (!requestedOwner.empty() && manageAll)
 	{
-		// NotFoundException maps to 404 when the target principal does not exist.
 		const auto target = m_context.security()->principal(requestedOwner);
 		if (!target->active())
 			throw std::invalid_argument("owner_principal_id must reference an active principal: " + requestedOwner);
@@ -846,7 +742,6 @@ void AppHandler::apiAppAdd(const std::shared_ptr<HttpRequest> &message, const Re
 	}
 	else if (observed && !observed->getOwnerPrincipalId().empty() && observed->getOwnerPrincipalId() != tokenUser)
 	{
-		// Editing another owner's application never transfers ownership silently.
 		ownerPrincipalId = observed->getOwnerPrincipalId();
 	}
 	jsonApp[JSON_KEY_APP_owner_principal_id] = ownerPrincipalId;
@@ -865,9 +760,6 @@ void AppHandler::apiAppAdd(const std::shared_ptr<HttpRequest> &message, const Re
 	try
 	{
 		{
-			// Keep same-name validation and subscription atomic. addApp performs
-			// its own atomic map replacement and runs its slow replacement and
-			// start-up work outside the mutation lock.
 			const auto mutation = config->lockAppMutation();
 			if (!config->isCurrentApp(appName, observed))
 				stale = true;
@@ -882,15 +774,12 @@ void AppHandler::apiAppAdd(const std::shared_ptr<HttpRequest> &message, const Re
 		}
 		if (stale)
 		{
-			// Generic reply on purpose: the name may live in another namespace, and
-			// the response must not reveal which one.
 			message->reply(web::http::status_codes::Conflict,
 						   Utility::text2json("application name is already in use"));
 			return;
 		}
 		else
 		{
-			// addApp re-checks under its own lock; a racer past the check above still gets 409.
 			auto app = config->addApp(jsonApp, true, observed, true);
 			if (!app)
 			{
@@ -900,7 +789,6 @@ void AppHandler::apiAppAdd(const std::shared_ptr<HttpRequest> &message, const Re
 							   Utility::text2json("application name is already in use"));
 				return;
 			}
-			// Use returnRuntimeInfo=true so the response strips encrypted secret_env.
 			result = app->AsJson(true);
 		}
 		if (!subId.empty())

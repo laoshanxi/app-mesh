@@ -13,7 +13,6 @@ import (
 	"time"
 )
 
-// Constants
 const (
 	defaultLevel       = "info"
 	defaultTimeFormat  = "2006-01-02 15:04:05.000"
@@ -21,7 +20,6 @@ const (
 	goroutineIDPadding = 3
 )
 
-// Log levels, ordered by severity
 const (
 	levelDebug int32 = iota
 	levelInfo
@@ -32,7 +30,6 @@ const (
 
 var levelNames = []string{"DEBUG", "INFO", "WARN", "ERROR", "FATAL"}
 
-// Global variables
 var (
 	logger     atomic.Pointer[Logger]
 	bufferPool = sync.Pool{
@@ -94,7 +91,6 @@ func GetLogger() *Logger {
 		return l
 	}
 
-	// Initialize with default configuration if not already initialized
 	if err := InitLogger(DefaultConfig()); err != nil {
 		fmt.Fprintf(os.Stderr, "Failed to init logger: %v\n", err)
 
@@ -156,9 +152,7 @@ func (l *Logger) Fatal(args ...interface{}) {
 	os.Exit(1)
 }
 
-// Private functions
 
-// initLogger initializes the logger with the provided configuration
 func initLogger(cfg *Config) error {
 	if cfg == nil {
 		cfg = DefaultConfig()
@@ -186,7 +180,6 @@ func initLogger(cfg *Config) error {
 	return nil
 }
 
-// parseLevel converts a level name (case-insensitive) to its numeric level
 func parseLevel(level string) (int32, error) {
 	switch strings.ToLower(strings.TrimSpace(level)) {
 	case "debug":
@@ -217,8 +210,6 @@ func (l *Logger) log(level int32, msg string) {
 	l.write(level, msg)
 }
 
-// write emits one log line: "<time> [<gid>]\t<LEVEL>\t<caller>\t<msg>\n",
-// followed by a stacktrace at error level and above.
 func (l *Logger) write(level int32, msg string) {
 	buf := bufferPool.Get().(*bytes.Buffer)
 	buf.Reset()
@@ -245,13 +236,9 @@ func (l *Logger) write(level int32, msg string) {
 	l.out.Write(buf.Bytes())
 }
 
-// callerLocation returns the logging call site as "dir/file.go:line" (last
-// two path segments, like zap's ShortCallerEncoder). Leading frames belonging
-// to the Logger methods are skipped, so the result is stable regardless of
-// compiler inlining.
 func callerLocation() string {
 	pcs := make([]uintptr, 16)
-	n := runtime.Callers(2, pcs) // skip runtime.Callers and callerLocation itself
+	n := runtime.Callers(2, pcs)
 	frames := runtime.CallersFrames(pcs[:n])
 	for {
 		frame, more := frames.Next()
@@ -271,20 +258,16 @@ func callerLocation() string {
 	return "unknown:0"
 }
 
-// stackTrace returns the current goroutine stack with logger-internal frames
-// removed, formatted as "<func>\n\t<file>:<line>" per frame.
 func stackTrace() []byte {
 	buf := bufferPool.Get().(*bytes.Buffer)
 	buf.Reset()
 	defer bufferPool.Put(buf)
 
 	pcs := make([]uintptr, 64)
-	n := runtime.Callers(2, pcs) // skip runtime.Callers and stackTrace itself
+	n := runtime.Callers(2, pcs)
 	frames := runtime.CallersFrames(pcs[:n])
 	for {
 		frame, more := frames.Next()
-		// Like zap's stack formatter, the final frame (always runtime.main or
-		// runtime.goexit) is noise and is not printed.
 		if !more {
 			break
 		}
@@ -298,7 +281,6 @@ func stackTrace() []byte {
 	return out
 }
 
-// getGoroutineID extracts and formats the current goroutine ID
 func getGoroutineID() string {
 	buf := bufferPool.Get().(*bytes.Buffer)
 	buf.Reset()

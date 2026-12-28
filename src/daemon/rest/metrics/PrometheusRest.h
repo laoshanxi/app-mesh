@@ -1,4 +1,3 @@
-// src/daemon/rest/metrics/PrometheusRest.h
 #pragma once
 
 #include <atomic>
@@ -17,15 +16,8 @@ namespace prometheus
 	class Gauge;
 	class Histogram;
 	class Registry;
-}; // namespace prometheus
+};
 
-//////////////////////////////////////////////////////////////////////////
-//                 Registry
-//                   _|_
-//  CounterFamily-1       CounterFamily-2
-//        _|_                   _|_
-//  Counter1/Counter2     Counter3/Counter4
-//////////////////////////////////////////////////////////////////////////
 
 /// <summary>
 /// Metric Wrapper for reg/unreg metric automaticaly

@@ -1,4 +1,3 @@
-// src/daemon/rest/event/Worker.cpp
 
 #include "Worker.h"
 
@@ -24,8 +23,6 @@
 #include "../http/ReplyContext.h"
 #include "../RestHandler.h"
 
-// Global backpressure cap on the shared inbound queue. Bounds a
-// request-flood DoS: a client sending faster than workers drain is shed, not buffered.
 static constexpr size_t MAX_PENDING_REQUESTS = 10000;
 
 namespace
@@ -38,8 +35,6 @@ namespace
 			   request->m_query.count("subscribe_events") != 0;
 	}
 
-	// Request hardening (replay protection + signature) shared by every
-	// transport that funnels through the worker pool.
 	bool enforceRequestHardening(const std::shared_ptr<HttpRequest> &request)
 	{
 		const static char fname[] = "enforceRequestHardening() ";
@@ -54,16 +49,12 @@ namespace
 			input.body = request->m_body->data();
 			input.bodySize = request->m_body->size();
 		}
-		// File routes verify against the documented exemption: the "/ws"
-		// channel suffix is stripped and the body hashes empty, so a signed
-		// request verifies identically direct and through forwarding.
 		input.path = RequestHardening::canonicalFileRoute(input.path, input.body, input.bodySize);
 		input.bearer = request->m_headers.get(HTTP_HEADER_JWT_Authorization);
 		input.transportPrincipal = request->transportPrincipalId();
 		input.persistentTransport = request->isPersistentClientTransport();
 		input.fallbackNonce = request->m_uuid;
 		input.keyId = request->m_headers.get(HTTP_HEADER_KEY_X_Request_Key);
-		// An oversized key id is hostile input, not a signing key.
 		if (input.keyId.size() > 256)
 			input.keyId.clear();
 		input.timestamp = request->m_headers.get(HTTP_HEADER_KEY_X_Timestamp);
@@ -88,9 +79,6 @@ namespace
 		return true;
 	}
 
-	/// Bearer authentication for the frame and gateway paths: returns the
-	/// principal id, or nullopt after the failure reply went out (503 for an
-	/// unavailable authentication backend, 401 + challenge for a bad bearer).
 	std::optional<std::string> authenticateBearerOrReply(const std::shared_ptr<HttpRequest> &request)
 	{
 		const static char fname[] = "authenticateBearerOrReply() ";
@@ -113,8 +101,6 @@ namespace
 		return std::nullopt;
 	}
 
-	// Answer an undecodable request so the client fails at once instead of
-	// waiting for its own timeout. False when there is no uuid to reply with.
 	bool replyUndecodableRequest(const std::shared_ptr<WSS::ReplyContext> &ctx, const std::string &data)
 	{
 		const auto uuid = Request::peekStringField(data, "uuid");
@@ -136,8 +122,6 @@ struct HttpRequestContext
 {
 	std::string m_data;
 	std::shared_ptr<WSS::ReplyContext> m_wsReplyContext;
-	// Explicit shutdown marker (an empty m_data must never mean shutdown: a zero-length
-	// frame would then let any client kill a worker).
 	bool m_isShutdownSentinel = false;
 };
 
@@ -176,8 +160,6 @@ bool Worker::enqueueRequest(std::shared_ptr<HttpRequestContext> ctx)
 		LOG_WAR << fname << "Inbound queue saturated (" << MAX_PENDING_REQUESTS << "), dropping request";
 		return false;
 	}
-	// enqueue only fails/throws on allocation failure; roll back the reserved slot so
-	// the counter can't ratchet up and permanently wedge the cap.
 	bool enqueued = false;
 	try
 	{
@@ -215,13 +197,12 @@ void Worker::svc()
 		std::shared_ptr<HttpRequestContext> requestContext;
 		m_messages.wait_dequeue(requestContext);
 
-		// Sentinel check — explicit flag only (never data-derived), see HttpRequestContext.
 		if (!requestContext || requestContext->m_isShutdownSentinel)
 		{
 			LOG_INF << fname << "Received shutdown sentinel";
 			break;
 		}
-		m_pendingCount.fetch_sub(1, std::memory_order_relaxed); // matched to enqueueRequest reservation
+		m_pendingCount.fetch_sub(1, std::memory_order_relaxed);
 
 		auto request =
 			HttpRequest::deserialize(requestContext->m_data, requestContext->m_wsReplyContext);
@@ -235,8 +216,6 @@ void Worker::svc()
 			}
 			catch (const std::exception &e)
 			{
-				// Backstop: a request must never escape into the worker loop
-				// unanswered (or terminate the thread).
 				LOG_ERR << fname << "Unhandled exception processing request <" << request->m_uuid << ">: " << e.what();
 				request->reply(web::http::status_codes::InternalError, Utility::text2json("Internal server error"));
 				processed = true;
@@ -259,8 +238,6 @@ void Worker::svc()
 				if (wsCtx->getProtocolType() == WSS::ReplyContext::ProtocolType::Http)
 					wsCtx->replyHTTP("500 Internal Server Error", "Internal Server Error", {}, "text/plain");
 				else if (!replyUndecodableRequest(wsCtx, requestContext->m_data))
-					// Nothing to correlate a framed error with: drop the message (the
-					// TCP transport closes the connection through its abort hook).
 					wsCtx->markAborted();
 			}
 		}
@@ -276,13 +253,10 @@ void Worker::shutdown()
 	{
 		auto sentinel = std::make_shared<HttpRequestContext>();
 		sentinel->m_isShutdownSentinel = true;
-		m_messages.enqueue(std::move(sentinel)); // bypass the cap: shutdown must always enqueue
+		m_messages.enqueue(std::move(sentinel));
 	}
 }
 
-// CSRF: reject cross-origin, cookie-authenticated, state-changing requests. Only cookie auth is
-// CSRF-relevant (Bearer/SDK exempt); a missing Origin passes; allowed = same-origin (via
-// X-Forwarded-Host/Host) plus the configured CsrfAllowedOrigins.
 static bool isCsrfViolation(const std::shared_ptr<HttpRequest> &request, const Configuration &config)
 {
 	const auto &headers = request->m_headers;
@@ -295,14 +269,10 @@ static bool isCsrfViolation(const std::shared_ptr<HttpRequest> &request, const C
 
 	const auto origin = Utility::stdStringTrim(headers.get(web::http::header_names::origin));
 	if (origin.empty())
-		return false; // same-origin / non-browser
+		return false;
 	if (config.getCsrfAllowedOrigins().count(origin) > 0)
-		return false; // explicitly allow-listed
+		return false;
 
-	// Same-origin: match Origin host[:port] against the browser-facing host. Prefer
-	// X-Forwarded-Host (set by the proxy) since behind nginx/agent the daemon's Host is upstream.
-	// Safe on the direct path only because x-forwarded-host is non-safelisted — never add it to
-	// the CORS Access-Control-Allow-Headers list, or a cross-site request could forge same-origin.
 	auto host = Utility::stdStringTrim(headers.get(HTTP_HEADER_KEY_X_Forwarded_Host));
 	if (host.empty())
 		host = Utility::stdStringTrim(headers.get(web::http::header_names::host));
@@ -356,9 +326,6 @@ bool Worker::process(const std::shared_ptr<HttpRequest> &request)
 		return true;
 	}
 
-	// Replay protection and request signature run after CSRF and before
-	// forwarding: the entry node decides, and the four signature headers stay
-	// on the forwarded request so the target node can re-verify.
 	if (!enforceRequestHardening(request))
 		return true;
 
@@ -372,7 +339,6 @@ bool Worker::process(const std::shared_ptr<HttpRequest> &request)
 			return true;
 		}
 
-		// Socket file transfer is per-connection: forwarding it would use this node.
 		if (request->m_headers.contains(HTTP_HEADER_KEY_X_Send_File_Socket) ||
 			request->m_headers.contains(HTTP_HEADER_KEY_X_Recv_File_Socket))
 		{
@@ -381,8 +347,6 @@ bool Worker::process(const std::shared_ptr<HttpRequest> &request)
 			return true;
 		}
 
-		// Forwarding is a capability regardless of the target path: an unauthenticated
-		// caller must never get an outbound connection (port-scan oracle).
 		if (!request->m_headers.contains(HTTP_HEADER_JWT_Authorization))
 		{
 			request->reply(web::http::status_codes::Unauthorized,
@@ -390,10 +354,6 @@ bool Worker::process(const std::shared_ptr<HttpRequest> &request)
 						   {{"WWW-Authenticate", HTTP_HEADER_VALUE_BEARER_CHALLENGE}});
 			return true;
 		}
-		// A WebSocket frame with a bearer was already checked against the pinned
-		// session principal above. HTTP and TCP have no pinned principal, so validate
-		// their bearer before the gateway opens an outbound connection. The target
-		// validates the unchanged bearer again and makes the authorization decision.
 		std::string gatewayPrincipalId = request->transportPrincipalId();
 		if (gatewayPrincipalId.empty())
 		{
@@ -402,9 +362,6 @@ bool Worker::process(const std::shared_ptr<HttpRequest> &request)
 				return true;
 			gatewayPrincipalId = *gatewayPrincipal;
 		}
-		// The outbound connection itself is a capability: without this gate any
-		// authenticated principal could probe the network through open/closed/
-		// timeout answers (blind port-scan oracle).
 		if (!gatewayPrincipalId.empty())
 		{
 			try
@@ -413,8 +370,6 @@ bool Worker::process(const std::shared_ptr<HttpRequest> &request)
 			}
 			catch (const std::exception &e)
 			{
-				// AuthorizationException, or the principal vanished after the
-				// bearer check above; either way fail closed.
 				LOG_WAR << fname << "Rejected forward, principal <" << gatewayPrincipalId << ">: " << e.what();
 				request->reply(web::http::status_codes::Forbidden, Utility::text2json(e.what()));
 				return true;
@@ -428,13 +383,9 @@ bool Worker::process(const std::shared_ptr<HttpRequest> &request)
 			return true;
 		}
 		std::string host = request->m_headers.get(HTTP_HEADER_KEY_Forwarding_Host);
-		request->m_headers.erase(HTTP_HEADER_KEY_Forwarding_Host); // prevent loop forwarding
+		request->m_headers.erase(HTTP_HEADER_KEY_Forwarding_Host);
 		request->m_headers.erase(HTTP_HEADER_KEY_APPMESH_FORWARD_ROUTE);
-		// The target uses this marker only to deny operations that require a
-		// direct client. A caller can forge the marker only to deny its own request.
 		request->m_headers[HTTP_HEADER_KEY_APPMESH_FORWARDED] = "1";
-		// Subscription events can race their create response. Carry an internal
-		// correlation key so the gateway can route those early events safely.
 		request->m_headers[HTTP_HEADER_KEY_APPMESH_FORWARD_ROUTE] = request->m_uuid;
 		return forward(std::move(host), request);
 	}
@@ -511,6 +462,5 @@ bool Worker::forward(std::string forwardTo, const std::shared_ptr<HttpRequest> &
 			return reject();
 	}
 
-	// Which API port a bare host means depends on the transport; see ForwardingManager.
 	return ForwardingManager::instance().forward(uri.host, uri.port, request);
 }

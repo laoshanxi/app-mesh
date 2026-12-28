@@ -55,6 +55,6 @@ private:
 	std::mutex m_mutex;
 	std::condition_variable m_wakeup;
 	std::thread m_worker;
-	bool m_missPending = false; // guarded by m_mutex
-	bool m_stopped = false;     // guarded by m_mutex
+	bool m_missPending = false;
+	bool m_stopped = false;
 };

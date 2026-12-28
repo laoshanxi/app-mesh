@@ -17,7 +17,7 @@ pub use crate::tls_config::{ClientCert, SslVerify};
 
 /// Protocol constants
 const TCP_MESSAGE_MAGIC: u32 = 0x07C707F8;
-const TCP_MAX_BLOCK_SIZE: usize = 1024 * 1024 * 1024; // 1 GB
+const TCP_MAX_BLOCK_SIZE: usize = 1024 * 1024 * 1024;
 
 pub type Result<T> = std::result::Result<T, TransportError>;
 
@@ -61,12 +61,10 @@ impl ServerStream {
     }
 }
 
-/// Main TCP transport
 pub struct TCPTransport {
     address: (String, u16),
     ssl_verify: SslVerify,
     ssl_client_cert: Option<ClientCert>,
-    // True = plain TCP (TLS-at-gateway shape).
     plain: bool,
     socket: Option<ServerStream>,
     receive_buffer: Vec<u8>,
@@ -170,8 +168,6 @@ impl TCPTransport {
         }
     }
 
-    /// Attempt to receive one frame without holding the requester's transport
-    /// mutex indefinitely. Partial plaintext is retained for the next poll.
     pub(crate) fn poll_message(&mut self, timeout: Duration) -> Result<ReceivePoll> {
         if let Some(message) = self.take_buffered_message()? {
             return Ok(ReceivePoll::Message(message));

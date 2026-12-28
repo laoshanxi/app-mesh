@@ -1,4 +1,3 @@
-// Server SDK implementation for App Mesh (TCP)
 
 use std::sync::Arc;
 

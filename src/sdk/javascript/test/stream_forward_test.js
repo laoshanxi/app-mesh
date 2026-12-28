@@ -1,16 +1,3 @@
-/**
- * Daemon-free tests for node forwarding on the streaming (SSE) path.
- *
- * A client with `forwardingHost` set must forward its streams (runTaskStream /
- * followOutput / runAppStream) exactly like its other requests: the task runs on the target
- * node, never silently on the local one. The HTTP client carries X-Target-Host on the
- * stream request itself. AppMeshClientTCP streams over a direct HTTPS side channel; a
- * forwarded stream there must dial the agent REST listener (which relays streams through
- * node forwarding) with X-Target-Host, a local stream keeps the engine listener and sends
- * no target. A 400 from an engine listener must name the limitation.
- *
- * Run: node test/stream_forward_test.js
- */
 
 import { Readable } from 'stream'
 import { AppMeshClient, AppMeshError } from '../src/appmesh.js'
@@ -33,8 +20,6 @@ async function assert (name, fn) {
 const SSE_TASK = 'event: final\ndata: {"result":"node-b"}\n\nevent: end\ndata: {"reason":"final"}\n\n'
 const SSE_OUTPUT = 'event: stdout\ndata: {"output":"node-b\\n","position":0}\n\nevent: end\ndata: {"position":8,"reason":"eof"}\n\n'
 
-// Replace the axios transport of a client with a recorder: interceptors (auth, forwarding
-// header) still run, the network does not. Each recorder answers with one SSE wire text.
 function recordRequests (client, wire) {
   const seen = []
   client._client.defaults.adapter = async config => {
@@ -113,7 +98,6 @@ const tests = [
     if (!seen[0].url.startsWith('https://gateway.local:6060/appmesh/apps/worker/task/stream')) {
       throw new Error(`forwarded stream dialled ${seen[0].url}`)
     }
-    // Sent as given: an explicit TCP port would land the stream on the target's TCP listener.
     if (header(seen[0], 'X-Target-Host') !== 'appmesh_slave1') throw new Error('stream request not forwarded')
     if (header(seen[0], 'Authorization') !== 'Bearer token') throw new Error('stream request not authenticated')
     if (client._restChannelClient) throw new Error('the engine listener was built for a forwarded stream')

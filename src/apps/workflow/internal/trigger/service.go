@@ -23,19 +23,12 @@ import (
 
 const scanInterval = 30 * time.Second
 
-// Consecutive non-auth scan failures before renewing the control capability; auth failures
-// bypass this entirely (see scan).
 const scanFailsBeforeControlRefresh = 3
 
-// Scan 401s that each followed a successful control refresh: a fresh capability
-// cannot be stale, so this many rejections mean the process was superseded.
 const authRejectionEscalation = 3
 
-// Ceiling on the backoff between failed control-capability requests.
 const controlRefreshMaxBackoff = 5 * time.Minute
 
-// Deadline for daemon calls made from the Run loop. They share one goroutine, so any of
-// them hanging stalls the whole trigger service.
 const scanRequestTimeout = 20 * time.Second
 
 // CapabilityRequestTimeout bounds local Engine capability issuance.
@@ -121,8 +114,6 @@ func NewService(client *appmesh.AppMeshClient, serverURI string, clusterNodes []
 	return s
 }
 
-// noteCallerToken remembers the caller's bearer for cross-node event
-// subscriptions; it is never persisted (ADR 0006/0009).
 func (s *Service) noteCallerToken(token string) {
 	if token != "" {
 		s.callerToken.Store(token)
@@ -153,12 +144,8 @@ func (s *Service) Run(ctx context.Context) {
 		}
 	}
 
-	// Reconcile index entries left in "running"/"pending" state by a prior crash:
-	// if no checkpoint or checkpoint marked complete, mark the index entry accordingly.
 	s.reconcileIndex()
 
-	// Load persisted lastScheduleTime once: schedules re-base from their last
-	// completed period across restarts instead of silently skipping it.
 	s.persistedSchedule = s.wdir.ReadScheduleStates()
 
 	scanTicker := time.NewTicker(scanInterval)
@@ -182,16 +169,11 @@ func (s *Service) Run(ctx context.Context) {
 	}
 }
 
-// dispatchSchedules reconciles schedule state with the registry and fires due
-// schedules. Runs execute under the Engine-issued run capability (automatic trigger),
-// so no caller bearer exists or is needed. Tick cadence equals scanInterval — a
-// schedule may fire up to one scan late, never early, and missed periods are skipped.
 func (s *Service) dispatchSchedules() {
 	s.sched.reset(s.registry.All(), time.Now(), s.persistedSchedule)
 	tracked := s.sched.tracked()
 	n := s.sched.tick(time.Now(), func(wf *models.Workflow, source string, last time.Time) {
 		logger.Info(fmt.Sprintf("TRIGGER schedule fired: workflow '%s' (%s)", wf.Name, source))
-		// Account the fire before starting the run, so a crash mid-run cannot re-fire it.
 		if err := s.wdir.WriteScheduleState(wf.Name, last); err != nil {
 			logger.Warn(fmt.Sprintf("TRIGGER schedule: cannot persist state for '%s': %v", wf.Name, err))
 		}
@@ -241,15 +223,6 @@ func (s *Service) SetProcessUUID(processUUID string) {
 	s.processUUID = processUUID
 }
 
-// resolveExecCredential issues the run-scoped Engine capability that every run
-// — manual, automatic, or recovered — executes under. The caller's Dex bearer
-// authenticates the trigger, authorizes shared-Dex cross-node forwarding, and
-// (for message steps with forward_token) supplies the payload identity. A user
-// bearer cannot be renewed without persisting
-// user credentials (forbidden by ADR 0006/0009), so a manual run longer than
-// the access-token TTL would die mid-run with 401s. The capability instead is
-// bound to this workflow/run/owner and current managed process and is renewed
-// for the whole run lifetime (see startCapabilityRenewal).
 func (s *Service) resolveExecCredential(ctx context.Context, workflowID, runID string) (string,
 	appmesh.WorkflowCapability, error) {
 	if s.issueCapability == nil {
@@ -272,8 +245,6 @@ func (s *Service) resolveExecCredential(ctx context.Context, workflowID, runID s
 	return capability.Capability, capability, nil
 }
 
-// stepDataToState converts the engine's generic step-data shape into the typed
-// StepState for checkpoints (shared by the per-job and per-step write paths).
 func stepDataToState(data map[string]any) StepState {
 	exitCode, _ := data["exit_code"].(int)
 	var outputs map[string]string
@@ -289,8 +260,6 @@ func stepDataToState(data map[string]any) StepState {
 	}
 }
 
-// stepStateToAny serializes a checkpointed StepState into the engine's
-// generic step-data shape used by RecoveredSteps and the OnJobDone callback.
 func stepStateToAny(ss StepState) map[string]any {
 	return map[string]any{
 		"stdout":    ss.Stdout,
@@ -301,9 +270,6 @@ func stepStateToAny(ss StepState) map[string]any {
 	}
 }
 
-// loadRecoveredSteps reads per-job step state from the checkpoint for the given
-// jobs and returns both the typed map (for caller's bookkeeping) and the engine's
-// generic shape.
 func (s *Service) loadRecoveredSteps(wfName, runID string,
 	jobs []string) (map[string]map[string]StepState, map[string]map[string]map[string]any) {
 	saved := make(map[string]map[string]StepState)
@@ -323,9 +289,6 @@ func (s *Service) loadRecoveredSteps(wfName, runID string,
 	return saved, recovered
 }
 
-// recoverState assembles what a resumed run needs from the checkpoint: terminal
-// jobs, per-step completions inside unfinished jobs, and the saved step data for
-// both (the engine restores those results and skips re-executing them).
 func (s *Service) recoverState(wfName, runID string) (completedJobs map[string]string,
 	completedSteps map[string]map[string]bool, savedSteps map[string]map[string]StepState,
 	recovered map[string]map[string]map[string]any) {
@@ -346,10 +309,6 @@ func (s *Service) recoverState(wfName, runID string) (completedJobs map[string]s
 	return completedJobs, completedSteps, savedSteps, recovered
 }
 
-// reconcileIndex syncs runs.json with checkpoint state for crash recovery.
-// Index entries left as "running"/"pending" but whose checkpoint is gone or
-// already marked terminal are updated; running entries with terminal checkpoints
-// inherit the checkpoint's final status.
 func (s *Service) reconcileIndex() {
 	for name := range s.registry.All() {
 		runs := s.wdir.ListRuns(name)
@@ -372,9 +331,6 @@ func (s *Service) reconcileIndex() {
 	}
 }
 
-// isAuthError reports whether the daemon rejected our token. Only 401 counts: a 403
-// means the credential is fine but the permission is missing, so re-logging in would
-// just replay the same denial.
 func isAuthError(err error) bool {
 	var apiErr *appmesh.APIError
 	return errors.As(err, &apiErr) && apiErr.StatusCode == http.StatusUnauthorized
@@ -394,9 +350,6 @@ func (s *Service) scan() {
 		return
 	}
 
-	// A rejected capability does not heal by waiting, so refresh on the first 401.
-	// Other failures (daemon restarting, connection reset) usually do heal, so they
-	// keep the consecutive-failure grace period.
 	if isAuthError(err) && s.refreshControl != nil {
 		if s.refreshControlCapability("capability rejected") {
 			s.noteAuthRejectionAfterRefresh()
@@ -413,16 +366,10 @@ func (s *Service) scan() {
 	}
 }
 
-// refreshControlCapability reacquires the narrow registry/event capability and
-// reports whether a fresh capability was installed. Only one refresh runs at a
-// time, and the state lock is never held across the daemon call.
 func (s *Service) refreshControlCapability(reason string) bool {
 	if s.refreshControl == nil {
 		return false
 	}
-	// Check the cooldown before touching scanFails: resetting it on a suppressed attempt
-	// would restart the three-strike count, so the non-auth path could never fire again
-	// while a cooldown is active.
 	s.stateMu.Lock()
 	if s.controlRefreshRunning || time.Now().Before(s.controlRefreshCooldown) {
 		s.stateMu.Unlock()
@@ -457,8 +404,6 @@ func (s *Service) refreshControlCapability(reason string) bool {
 	return true
 }
 
-// noteAuthRejectionAfterRefresh counts scan 401s on a just-refreshed capability;
-// sustained rejection means this process was superseded and must restart.
 func (s *Service) noteAuthRejectionAfterRefresh() {
 	s.stateMu.Lock()
 	s.authRejections++
@@ -486,19 +431,14 @@ func (s *Service) ControlCapabilityRejected() bool {
 	return s.refreshControlCapability("task RPC saw capability rejected")
 }
 
-// triggerRun creates an automatic event run. Cron remains an external trigger
-// (ADR 0004). The run executes under a short-lived, run-scoped Engine capability
-// rather than an OAuth service identity.
 func (s *Service) triggerRun(wf *models.Workflow, source string, inputs map[string]string) (string, string) {
 	runID, status, err := s.triggerRunToken(wf, source, inputs, "", "internal:workflow-trigger")
 	if err != nil {
-		return runID, "failure" // the run goroutine already logged why it cannot start
+		return runID, "failure"
 	}
 	return runID, status
 }
 
-// concurrencyGroup substitutes the group template at trigger time, where only
-// inputs exist; other context references are an author error, not a literal.
 func concurrencyGroup(wf *models.Workflow, inputs map[string]string) (string, error) {
 	ectx := expression.NewContext()
 	if inputs != nil {
@@ -508,13 +448,6 @@ func concurrencyGroup(wf *models.Workflow, inputs map[string]string) (string, er
 	return expression.SubstituteForJobChecked(wf.Concurrency.Group, ectx, "")
 }
 
-// triggerRunToken creates a run and returns its ID, status ("running"/"pending"),
-// and why an immediately started run could not start (capability issuance).
-// token is the caller's Dex access token (empty for automatic triggers). It is held in
-// memory only for shared-Dex cross-node forwarding and forward_token message identity —
-// never as the local execution credential, which every run obtains from the Engine as a
-// run-scoped capability (see resolveExecCredential). actor is the immutable Principal ID recorded for audit
-// (`internal:workflow-trigger` for automatic triggers).
 func (s *Service) triggerRunToken(wf *models.Workflow, source string, inputs map[string]string, token,
 	actor string) (string, string, error) {
 	runID := xid.New().String()
@@ -575,34 +508,22 @@ func (s *Service) startRun(wf *models.Workflow, runID, group, source string, inp
 func (s *Service) resumeRun(wf *models.Workflow, runID, source, actor string, inputs map[string]string) {
 	logger.Info(fmt.Sprintf("TRIGGER resuming workflow '%s' run=%s", wf.Name, runID))
 
-	// Terminal jobs plus per-step completions inside unfinished jobs (an LLM message
-	// step that already ran must not be charged twice on recovery).
 	completedJobs, completedSteps, savedSteps, recoveredSteps := s.recoverState(wf.Name, runID)
 	logger.Info(fmt.Sprintf("TRIGGER resume: %d completed job(s), %d job(s) with completed steps",
 		len(completedJobs), len(completedSteps)))
 
-	// Build a single atomic checkpoint with both pending and completed jobs,
-	// so a crash between write and update cannot lose completed state.
 	s.checkpoint.SaveRunningWithCompleted(wf.Name, runID, source, actor, inputs, wf.Jobs, completedJobs, savedSteps)
 
-	// Ensure index entry exists (the prior crash may have happened before AddRunToIndex).
 	s.wdir.AddRunToIndex(wf.Name, workdir.RunIndex{
 		RunID: runID, Workflow: wf.Name, Status: "running",
 		Source: source, Actor: actor, StartedAt: workdir.NowTimestamp(), Inputs: inputs,
 	})
 
-	// Restore concurrency group from workflow definition.
-	// Use TryStart (not MarkRunning) so that if another stale run for the
-	// same group was already resumed, this one is queued instead of running
-	// in parallel — preserving the concurrency=1 guarantee.
 	group := ""
 	if wf.Concurrency != nil {
 		var err error
 		group, err = concurrencyGroup(wf, inputs)
 		if err != nil {
-			// Terminal, like a failed capability: record why and close the run so
-			// RecoverStale does not retry it forever. Running without the group
-			// would silently violate the concurrency guarantee.
 			msg := fmt.Sprintf("concurrency group: %v", err)
 			logger.Error(fmt.Sprintf("TRIGGER resume workflow '%s' run=%s aborted: %s", wf.Name, runID, msg))
 			s.checkpoint.MarkCompleteError(wf.Name, runID, msg)
@@ -615,7 +536,6 @@ func (s *Service) resumeRun(wf *models.Workflow, runID, source, actor string, in
 		ok, _ := s.runMgr.TryStart(group, runID, false)
 		if !ok {
 			s.runMgr.Enqueue(group, runID, wf.Name, source, inputs, "", actor)
-			// Demote index entry to pending since this resumed run is queued.
 			s.wdir.UpdateRunInIndex(wf.Name, runID, "pending", 0)
 			logger.Info(fmt.Sprintf("TRIGGER resume: workflow '%s' run=%s queued (group=%s busy)", wf.Name, runID, group))
 			return
@@ -623,8 +543,6 @@ func (s *Service) resumeRun(wf *models.Workflow, runID, source, actor string, in
 	} else {
 		s.runMgr.MarkRunning("", runID)
 	}
-	// Caller tokens are never persisted. Recovered runs request a fresh capability
-	// bound to this same workflow/run and its current Engine-owned owner metadata.
 	s.launchRun(wf, runID, group, source, inputs, completedJobs, completedSteps, recoveredSteps, "")
 }
 
@@ -641,7 +559,6 @@ func (s *Service) launchRun(wf *models.Workflow, runID, group, source string, in
 	s.runDone[runID] = done
 	s.mu.Unlock()
 
-	// Create per-run logger.
 	flowLogPath := s.wdir.FlowLogPath(wf.Name, runID)
 	runLog, err := logger.NewRunLogger(flowLogPath, true)
 	if err != nil {
@@ -651,8 +568,6 @@ func (s *Service) launchRun(wf *models.Workflow, runID, group, source string, in
 
 	logger.Info(fmt.Sprintf("TRIGGER starting workflow '%s' run=%s source=%s", wf.Name, runID, source))
 
-	// Issued before the goroutine so a caller that cannot run — typically the
-	// owner missing a capability operation — fails the trigger at once.
 	execToken, capability, credErr := s.resolveExecCredential(ctx, wf.Name, runID)
 
 	go func() {
@@ -691,15 +606,9 @@ func (s *Service) launchRun(wf *models.Workflow, runID, group, source string, in
 			delete(s.activeSteps, runID)
 			s.mu.Unlock()
 
-			// Promote queued runs. Complete() has already registered `next` in
-			// the concurrency group (to keep the group non-empty across the gap),
-			// so each `next` must be either launched or released via another
-			// Complete() call — otherwise the group stays occupied forever.
 			for next := s.runMgr.Complete(group, runID); next != nil; {
 				nextWf := s.registry.Get(next.wfName)
 				if nextWf == nil {
-					// Workflow disappeared between enqueue and dequeue. Finalize it
-					// and release its slot, promoting the following queued run.
 					s.checkpoint.MarkComplete(next.wfName, next.runID, "cancelled")
 					s.wdir.UpdateRunInIndex(next.wfName, next.runID, "cancelled", 0)
 					logger.Error(fmt.Sprintf("TRIGGER dequeued run=%s but workflow '%s' no longer exists", next.runID,
@@ -707,8 +616,6 @@ func (s *Service) launchRun(wf *models.Workflow, runID, group, source string, in
 					next = s.runMgr.Complete(group, next.runID)
 					continue
 				}
-				// If this is a resumed run (checkpoint already exists with completed
-				// jobs), don't overwrite it — preserve progress through the dequeue.
 				existing := s.checkpoint.GetRunRecord(next.wfName, next.runID)
 				var nextCompleted map[string]string
 				var nextSteps map[string]map[string]bool
@@ -740,12 +647,9 @@ func (s *Service) launchRun(wf *models.Workflow, runID, group, source string, in
 				runLog.Error(msg)
 			}
 			s.checkpoint.MarkCompleteError(wf.Name, runID, credErr.Error())
-			return // defer marks the run failed and promotes the queue
+			return
 		}
 
-		// Execution-scoped client for steps; control-plane work stays on the engine client.
-		// This connection carries the run capability, so it must verify the daemon
-		// certificate (fail closed) like every credential-bearing client.
 		execClient := s.client
 		execOption := appmesh.Option{
 			AppMeshURI: s.serverURI,
@@ -753,8 +657,6 @@ func (s *Service) launchRun(wf *models.Workflow, runID, group, source string, in
 		}
 		tlsconf.Apply(&execOption)
 		if c, err := appmesh.NewTCPClient(execOption); err == nil {
-			// Parallel jobs in a run share this client; enable the demuxer so their
-			// concurrent step calls can't cross-wire responses on the shared socket.
 			c.EnableConcurrency()
 			callerTCP = c
 			execClient = c.AppMeshClient
@@ -768,9 +670,6 @@ func (s *Service) launchRun(wf *models.Workflow, runID, group, source string, in
 			s.checkpoint.MarkCompleteError(wf.Name, runID, err.Error())
 			return
 		}
-		// Renewal failure after the last good capability has expired aborts the
-		// run explicitly (credentialExpired) instead of letting every step die
-		// with an unrelated 401.
 		var credentialExpired atomic.Bool
 		stopCapability = s.startCapabilityRenewal(ctx, execClient, wf.Name, runID,
 			capability.OwnerPrincipalID, capability.ExpiresAt, func(reason error) {
@@ -795,11 +694,6 @@ func (s *Service) launchRun(wf *models.Workflow, runID, group, source string, in
 			s.engineOptions(wf, runID, token, log, active, completedJobs, completedSteps, recoveredSteps))
 
 		dur = time.Since(start).Seconds()
-		// Trust the engine's exit code first. Only label as cancelled when
-		// the engine actually failed AND the context was cancelled — a late
-		// cancel after a successful return must not mislabel the run. A run
-		// aborted because its credential expired and could not be renewed is
-		// a failure with its own recorded reason, not a cancellation.
 		switch {
 		case code == 0:
 			finalStatus = "success"
@@ -816,19 +710,12 @@ func (s *Service) launchRun(wf *models.Workflow, runID, group, source string, in
 	return credErr
 }
 
-// engineOptions assembles the engine.Options every run — fresh, resumed, or promoted
-// from a concurrency queue — executes with. The checkpoint callbacks are the recovery
-// contract: OnJobDone records terminal job state, OnStepPersist records each step's
-// terminal result for step-granular resume. Extracted from launchRun so tests exercise
-// the one production wiring instead of copying it.
 func (s *Service) engineOptions(wf *models.Workflow, runID, token string, log logger.Log,
 	active *engine.ActiveSteps, completedJobs map[string]string, completedSteps map[string]map[string]bool,
 	recoveredSteps map[string]map[string]map[string]any) engine.Options {
 	return engine.Options{
 		ClusterNodes: s.clusterNodes,
 		ServerURI:    s.serverURI,
-		// Only a human caller's Dex bearer may cross a node boundary or enter an
-		// explicit message payload. Internal capabilities stay on the local Engine.
 		CallerToken:     token,
 		CompletedJobs:   completedJobs,
 		CompletedSteps:  completedSteps,
@@ -836,13 +723,9 @@ func (s *Service) engineOptions(wf *models.Workflow, runID, token string, log lo
 		Log:             log,
 		ActiveSteps:     active,
 		WorkflowBaseDir: s.wdir.BaseDir(),
-		// Explicit capability identity: the daemon validates temporary App
-		// metadata against exactly these values (issued in resolveExecCredential).
 		WorkflowProcessUUID:  s.processUUID,
 		CapabilityWorkflowID: wf.Name,
 		CapabilityRunID:      runID,
-		// Sub-workflow calls are confined to workflows the run owner registered
-		// (the capability issuer already verified owner == registry owner).
 		OwnerPrincipal: s.registry.Owner(wf.Name),
 		WorkflowOwner:  s.registry.Owner,
 		OnJobDone: func(jobName, status, targetHost string, steps map[string]map[string]any) {
@@ -861,28 +744,16 @@ func (s *Service) engineOptions(wf *models.Workflow, runID, token string, log lo
 		StepLogPathFn: func(jobName, stepName string) string {
 			return s.wdir.StepLogPath(wf.Name, runID, jobName, stepName)
 		},
-		// Daemon-backed crypto; step Apps still derive their OS user from the run owner.
 		SecretBroker: secrets.NewSDKBroker(s.client),
 	}
 }
 
-// startCapabilityRenewal keeps long runs alive without a long-lived
-// credential. Every renewal repeats the pre-shared-key HMAC proof at the
-// Engine issuance endpoint. Transient failures retry about once a second while the
-// current capability is still usable; once the last good capability has
-// expired and renewal still cannot recover, onExpired is invoked (the run is
-// aborted with an explicit failure) and the loop stops. The returned stop
-// function is synchronous so the execution client cannot be closed while a
-// renewal is in flight.
 func (s *Service) startCapabilityRenewal(parent context.Context, client *appmesh.AppMeshClient,
 	workflowID, runID, ownerPrincipalID string, initialExpiresAt int64, onExpired func(error)) func() {
 	ctx, cancel := context.WithCancel(parent)
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		// goodUntil is when the LAST SUCCESSFULLY INSTALLED capability stops
-		// working — distinct from the retry schedule, so a failed attempt never
-		// extends the run's real deadline.
 		goodUntil := time.Unix(initialExpiresAt, 0)
 		retry := time.Duration(0)
 		fail := func(format string, args ...any) bool {
@@ -954,8 +825,6 @@ func (s *Service) cancelRun(runID string) {
 	active := s.activeSteps[runID]
 	s.mu.Unlock()
 	if ok {
-		// Cancel context first so no new steps can register via OnAppStart,
-		// then KillAll to clean up any already-registered apps.
 		cancel()
 		if active != nil {
 			active.KillAll()
@@ -969,9 +838,6 @@ func (s *Service) TriggerManual(wfName string, inputs map[string]string, token, 
 	if wf == nil {
 		return "", "", fmt.Errorf("workflow '%s' not found", wfName)
 	}
-	// Reject a missing required input at trigger time (the run never starts),
-	// like a GitHub Actions dispatch; defaults are applied here so the run
-	// record shows the effective inputs.
 	inputs, err := models.ApplyInputDefaults(wf, inputs)
 	if err != nil {
 		return "", "", err
@@ -982,14 +848,10 @@ func (s *Service) TriggerManual(wfName string, inputs map[string]string, token, 
 // CancelByWorkflow cancels all active runs for a workflow
 // and drains any queued runs to prevent dequeue after removal.
 func (s *Service) CancelByWorkflow(wfName string) {
-	// Drain concurrency queue so cancelled goroutines cannot dequeue new runs.
-	// Update each drained run's index entry to "cancelled" so it doesn't sit
-	// as "pending" forever (reconcileIndex only runs at startup).
 	for _, runID := range s.runMgr.DrainQueueByWorkflow(wfName) {
 		s.wdir.UpdateRunInIndex(wfName, runID, "cancelled", 0)
 	}
 
-	// Snapshot active run IDs and done channels without holding mu during ListRuns.
 	s.mu.Lock()
 	activeDone := make(map[string]chan struct{}, len(s.cancelFns))
 	for runID := range s.cancelFns {

@@ -1,4 +1,3 @@
-// src/daemon/rest/handler/StaticContentHandler.h
 #pragma once
 
 #include <memory>
@@ -21,7 +20,6 @@ public:
 
 	void registerRoutes(RestRouter &router);
 
-	// Static content serving utilities
 	static const std::string &getOpenApiContent();
 	static const std::string &getLogoContent();
 	static const std::string &getFaviconContent();

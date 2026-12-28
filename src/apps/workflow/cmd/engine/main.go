@@ -1,9 +1,3 @@
-// workflow is the App Mesh Workflow Engine. Every run — human-initiated,
-// Engine-initiated, or recovered — executes under a short-lived, run-bound
-// capability issued by the local Engine after proving the current managed
-// process, renewed for the run's lifetime. A human caller's Dex bearer only
-// authenticates the trigger and (forward_token) message-step payloads, and is
-// kept in memory only; workflow is not an OAuth client.
 package main
 
 import (
@@ -26,8 +20,6 @@ import (
 	appmesh "github.com/laoshanxi/app-mesh/src/sdk/go"
 )
 
-// app-view rides along with app-view-all: the application list route gates on
-// app-view, the workflow registry on app-view-all.
 var controlOperations = []string{"app-view", "app-view-all", "app-subscribe", "workflow-secret"}
 
 func main() {
@@ -35,17 +27,11 @@ func main() {
 	flag.StringVar(&server, "server", appmesh.DefaultTCPURI, "App Mesh TCP server address (host:port)")
 	flag.StringVar(&clusterNodes, "cluster-nodes", "", "Comma-separated cluster node addresses")
 	flag.Parse()
-	// The shipped default only matches the packaged ports; resolve the daemon's
-	// effective TcpApiPort so shifted/custom deployments need no hand-editing.
 	if server == appmesh.DefaultTCPURI {
 		if addr := tlsconf.DefaultTCPAddress(); addr != "" {
 			server = addr
 		}
 	}
-	// Cross-node triggers need the topology; deployments that never edit the
-	// engine app's command declare their follower set through the daemon's
-	// APPMESH_AUTH_REPLICATION_FOLLOWERS env (space or comma separated), which
-	// the daemon passes to this child process.
 	if clusterNodes == "" {
 		clusterNodes = os.Getenv("APPMESH_AUTH_REPLICATION_FOLLOWERS")
 	}
@@ -54,8 +40,6 @@ func main() {
 		logger.Error("SDK " + fmt.Sprintf(format, args...))
 	})
 
-	// Read the one-time pre-shared key the Engine prepared for this process;
-	// every request is signed with it to prove this managed process instance.
 	psk, err := appmesh.ReadPSKFromSHM()
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "Process proof pre-shared key error:", err)
@@ -66,7 +50,6 @@ func main() {
 	engineOption.PSK = psk
 	tcpClient, err := appmesh.NewTCPClient(engineOption)
 	if err != nil {
-		// Name the transport so a plain/TLS mismatch stands out from other errors.
 		fmt.Fprintf(os.Stderr, "TCP client error (transport: %s): %v\n", tlsconf.TransportName(), err)
 		os.Exit(1)
 	}
@@ -120,7 +103,6 @@ func main() {
 		return requestCapability(ctx, tcpClient.AppMeshClient,
 			appmesh.WorkflowRunCapabilityAudience, workflowID, runID, operations)
 	})
-	// Shared control-capability refresh for the renewal loop and the reactive path.
 	controlRefresh := func(ctx context.Context) error {
 		refreshed, err := requestCapability(ctx, tcpClient.AppMeshClient,
 			appmesh.WorkflowControlCapabilityAudience, "", "", controlOperations)
@@ -134,7 +116,6 @@ func main() {
 		return nil
 	}
 	svc.SetControlRefresh(controlRefresh)
-	// A superseded Engine cannot heal by refreshing; exit so the daemon restarts it.
 	svc.SetFatalHandler(func(reason string) {
 		logger.Error("Engine exiting for restart: " + reason)
 		os.Exit(1)
@@ -157,7 +138,6 @@ func main() {
 		cancel()
 	}()
 
-	// Renew the control capability before its TTL; a failed attempt retries next tick.
 	go func() {
 		ticker := time.NewTicker(trigger.CapabilityLifetime - trigger.CapabilityRefreshMargin)
 		defer ticker.Stop()
@@ -188,8 +168,6 @@ func requestCapability(ctx context.Context, client *appmesh.AppMeshClient, audie
 		Operations: operations,
 		ExpiresIn:  int(trigger.CapabilityLifetime / time.Second),
 	})
-	// A 401 means the Engine rejected this process's proof (superseded or
-	// invalid key): stop and let the Engine restart this process with a new key.
 	var apiErr *appmesh.APIError
 	if errors.As(err, &apiErr) && apiErr.StatusCode == http.StatusUnauthorized {
 		logger.Error("Engine rejected the workflow process proof, exiting for restart: " + err.Error())
@@ -211,7 +189,6 @@ func parseCSV(s string) []string {
 	if s == "" {
 		return nil
 	}
-	// The flag is comma separated; the daemon's follower env is space separated.
 	parts := strings.Fields(strings.ReplaceAll(s, ",", " "))
 	return parts
 }

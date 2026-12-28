@@ -9,11 +9,6 @@
 
 namespace
 {
-	// Audit label for a bare token line. The owner-published shared file and the
-	// per-follower single-token files carry no label column, so a line without a
-	// label is a token, not a reject. The label must stay non-empty: matchToken
-	// returns the label and an empty return is the "no match" sentinel the
-	// replication endpoint keys its 401 on.
 	constexpr const char *UNLABELED_TOKEN_LABEL = "shared";
 }
 
@@ -46,7 +41,6 @@ namespace AuthReplication
 		std::string matched;
 		for (const auto &accepted : tokens)
 		{
-			// Every entry is compared so the matching position is not observable.
 			if (Utility::secureCompare(presented, accepted.token))
 				matched = accepted.label;
 		}
@@ -97,4 +91,4 @@ namespace AuthReplication
 		std::lock_guard<std::mutex> lock(m_mutex);
 		return m_labels.size();
 	}
-} // namespace AuthReplication
+}

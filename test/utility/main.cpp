@@ -1,4 +1,3 @@
-// test/utility/main.cpp
 #define CATCH_CONFIG_MAIN // This tells Catch to provide a main() - only do this in one cpp file
 #include "../../src/common/DateTime.h"
 #include "../../src/common/RestClient.h"
@@ -45,7 +44,6 @@ void init()
 	if (!initialized)
 	{
 		initialized = true;
-		// Log level
 		Utility::setLogLevel("DEBUG");
 
 		LOG_INF << "Logging process ID:" << os::getpid();
@@ -59,7 +57,6 @@ TEST_CASE("Utility Test", "[Utility]")
 	LOG_INF << "Utility::getExecutablePath():" << Utility::getExecutablePath();
 	LOG_INF << "Utility::getBinDir():" << Utility::getBinDir();
 
-	// setup
 	const std::string selfPath = Utility::getExecutablePath();
 	const std::string selfDir = Utility::getBinDir();
 	REQUIRE(selfPath.length() > selfDir.length());
@@ -90,30 +87,23 @@ TEST_CASE("Utility Test", "[Utility]")
 	{
 		const std::string home = Utility::getHomeDir();
 		const std::string work = Utility::getWorkDir();
-		// The caller owns the exchange directories' creation; validation has no side effects.
 		const std::string scratch = work + "/share";
 		const std::string workspaces = work + "/workspaces";
 		REQUIRE(Utility::createDirectory(scratch));
 		REQUIRE(Utility::createDirectory(workspaces));
-		// The daemon's own tree is refused even when no jail is configured...
 		REQUIRE_FALSE(Utility::validateFilePath(selfPath, ""));
 		REQUIRE_FALSE(Utility::validateFilePath(home, ""));
 		REQUIRE_FALSE(Utility::validateFilePath(home + "/ssl/server-key.pem", ""));
-		// ...and even when the jail itself points inside it.
 		REQUIRE_FALSE(Utility::validateFilePath(selfPath, home));
-		// work/share and work/workspaces are the exchange roots.
 		REQUIRE(Utility::validateFilePath(scratch + "/file", ""));
 		REQUIRE(Utility::validateFilePath(workspaces + "/ab12/app1/file", ""));
-		// A non-empty jail derives its own <base>/{share,workspaces} exchange roots.
 		REQUIRE(Utility::validateFilePath(scratch + "/file", work));
 		REQUIRE(Utility::validateFilePath(workspaces + "/ab12/file", work));
 		REQUIRE_FALSE(Utility::validateFilePath(work + "/other/file", work));
-		// The rest of work/ (apps, auth, config, runtime, legacy tmp) is refused.
 		REQUIRE_FALSE(Utility::validateFilePath(home + "/work/apps/app.yaml", ""));
 		REQUIRE_FALSE(Utility::validateFilePath(home + "/work/auth/secrets/x", ""));
 		REQUIRE_FALSE(Utility::validateFilePath(home + "/work/runtime/stdout/appmesh.a.out", ""));
 		REQUIRE_FALSE(Utility::validateFilePath(home + "/work/tmp/file", ""));
-		// A sibling directory sharing the prefix is not the daemon tree.
 		REQUIRE(Utility::validateFilePath(home + "2/file", ""));
 		REQUIRE(Utility::validateFilePath("/tmp", ""));
 		REQUIRE(Utility::validateFilePath("/tmp/new/dir/file", ""));
@@ -134,11 +124,8 @@ TEST_CASE("Utility Test", "[Utility]")
 		REQUIRE_FALSE(Utility::validateFilePath("/sys/kernel/notes", "/"));
 		REQUIRE_FALSE(Utility::validateFilePath("/dev/null", "/"));
 		REQUIRE_FALSE(Utility::validateFilePath("/proc", "/"));
-		// A path merely starting with the same letters stays allowed.
 		REQUIRE(Utility::validateFilePath("/tmp/proc-note", ""));
 #if !defined(_WIN32)
-		// The pseudo-fs guard sees through symlinks: a link planted in an
-		// allowed tree must not reach /dev behind even a permissive jail.
 		std::error_code linkEc;
 		const std::string pseudoLink = "/tmp/appmesh_pseudo_link_test";
 		fs::remove(pseudoLink, linkEc);
@@ -187,17 +174,14 @@ TEST_CASE("Utility Test", "[Utility]")
 		LOG_INF << "stdStringTrim:" << Utility::stdStringTrim(env, "APP");
 		LOG_INF << "stdStringTrim:" << Utility::stdStringTrim(env, "0.1");
 	}
-	// teardown
 }
 
-// The fd jail closes the validate-to-open TOCTOU: an accepted descriptor can
-// only ever serve content whose RESOLVED location passed the full gate.
 #if !defined(_WIN32)
 TEST_CASE("unlinkFileWithinJail pinned-directory delete", "[Utility][security]")
 {
 	init();
 	const std::string scratch = Utility::getWorkDir() + "/share";
-	const std::string jail = Utility::getWorkDir(); // mirrors the daemon's unset-FileAllowedBaseDir default
+	const std::string jail = Utility::getWorkDir();
 	REQUIRE(Utility::createDirectory(scratch));
 	std::error_code ec;
 
@@ -219,7 +203,6 @@ TEST_CASE("unlinkFileWithinJail pinned-directory delete", "[Utility][security]")
 		REQUIRE(Utility::unlinkFileWithinJail(scratch + "/unlink_missing.txt", jail, resolved) ==
 				Utility::JailUnlinkStatus::NotFound);
 		REQUIRE(Utility::unlinkFileWithinJail(scratch, jail, resolved) == Utility::JailUnlinkStatus::NotFound);
-		// The lexical precheck resolves the leaf: a symlink outside the jail is a violation, never a deletion target.
 		const std::string link = scratch + "/unlink_link";
 		fs::remove(link, ec);
 		fs::create_symlink("/etc/hosts", link, ec);
@@ -271,7 +254,7 @@ TEST_CASE("createDirectoriesWithinJail component walk", "[Utility][security]")
 TEST_CASE("openFileWithinJail fd verification", "[Utility][security]"){
 	init();
 	const std::string scratch = Utility::getWorkDir() + "/share";
-	const std::string jail = Utility::getWorkDir(); // mirrors the daemon's unset-FileAllowedBaseDir default
+	const std::string jail = Utility::getWorkDir();
 	REQUIRE(Utility::createDirectory(scratch));
 	std::error_code ec;
 
@@ -297,7 +280,6 @@ TEST_CASE("openFileWithinJail fd verification", "[Utility][security]"){
 
 	SECTION("a hardlink is rejected: the fd must serve the one and only link")
 	{
-		// The link's own path passes the gate; only the inode's link count catches it.
 		const std::string original = scratch + "/fd_link_orig.txt";
 		const std::string hardLink = scratch + "/fd_link_alias.txt";
 		{
@@ -310,7 +292,6 @@ TEST_CASE("openFileWithinJail fd verification", "[Utility][security]"){
 		bool rejected = false;
 		REQUIRE(Utility::openFileWithinJail(hardLink, false, jail, resolved, &rejected) == -1);
 		REQUIRE(rejected);
-		// The original is equally multi-link while the alias exists, single-link again once it is gone.
 		REQUIRE(Utility::openFileWithinJail(original, false, jail, resolved, &rejected) == -1);
 		REQUIRE(rejected);
 		fs::remove(hardLink, ec);
@@ -366,7 +347,6 @@ TEST_CASE("openFileWithinJail fd verification", "[Utility][security]"){
 
 	SECTION("an explicit jail applies to the resolved fd location")
 	{
-		// Outside the home tree: only the explicit jail logic is exercised here.
 		const std::string exchange = "/tmp/appmesh_fd_explicit_jail";
 		fs::remove_all(exchange, ec);
 		fs::create_directories(exchange, ec);
@@ -397,16 +377,13 @@ TEST_CASE("openFileWithinJail fd verification", "[Utility][security]"){
 		const int fd = Utility::openFileWithinJail(temp, true, jail, resolved, &rejected);
 		REQUIRE(fd >= 0);
 		REQUIRE_FALSE(rejected);
-		REQUIRE(fs::is_regular_file(temp, ec)); // the exclusive create made it
+		REQUIRE(fs::is_regular_file(temp, ec));
 		REQUIRE(::write(fd, "abc", 3) == 3);
 		::close(fd);
-		// A second create of the same name must fail exclusively (IO error, not rejection).
 		REQUIRE(Utility::openFileWithinJail(temp, true, jail, resolved, &rejected) == -1);
 		REQUIRE_FALSE(rejected);
 		fs::remove(temp, ec);
 
-		// A temp path whose directory component is a symlink out of the jail is
-		// rejected and leaves nothing behind at the escape location.
 		const std::string escDir = "/tmp/appmesh_fd_esc_dir";
 		fs::remove_all(escDir, ec);
 		fs::create_directories(escDir, ec);
@@ -415,7 +392,7 @@ TEST_CASE("openFileWithinJail fd verification", "[Utility][security]"){
 		fs::create_symlink(escDir, dirLink, ec);
 		REQUIRE(Utility::openFileWithinJail(dirLink + "/t.part", true, jail, resolved, &rejected) == -1);
 		REQUIRE(rejected);
-		REQUIRE(fs::is_empty(escDir, ec)); // a created temp (if any) was dropped again
+		REQUIRE(fs::is_empty(escDir, ec));
 		fs::remove(dirLink, ec);
 		fs::remove_all(escDir, ec);
 	}
@@ -442,13 +419,8 @@ TEST_CASE("openFileWithinJail fd verification", "[Utility][security]"){
 		const std::string target = scratch + "/spray.txt";
 		const std::string flip = scratch + "/spray.flip";
 
-		// Attacker: atomically flip the final component between an in-jail file
-		// and a symlink to the secret - the validate-to-open window the helper
-		// must close (each accepted fd may only ever read BENIGN).
 		std::atomic<bool> stop{false};
 		std::thread sprayer([&] {
-			// A private error_code: the shared ec is read by the main thread's
-			// assertions, and a concurrent write corrupts their filesystem answers.
 			std::error_code sprayerEc;
 			while (!stop.load())
 			{
@@ -475,7 +447,7 @@ TEST_CASE("openFileWithinJail fd verification", "[Utility][security]"){
 			++accepted;
 			char buf[16] = {0};
 			REQUIRE(::read(fd, buf, sizeof(buf) - 1) == 6);
-			REQUIRE(std::string(buf) == "BENIGN"); // never "SECRETS"
+			REQUIRE(std::string(buf) == "BENIGN");
 			::close(fd);
 		}
 		stop.store(true);
@@ -495,13 +467,8 @@ TEST_CASE("openFileWithinJail fd verification", "[Utility][security]"){
 		const std::string entry = scratch + "/spray_updir_entry";
 		fs::remove_all(entry, ec);
 
-		// Attacker: flip a directory component between a real in-jail directory
-		// and a symlink to an escape directory; a leaked or accepted out-of-jail
-		// temp file is exactly the upload escape.
 		std::atomic<bool> stop{false};
 		std::thread sprayer([&] {
-			// A private error_code: the shared ec is read by the main thread's
-			// assertions, and a concurrent write corrupts their filesystem answers.
 			std::error_code sprayerEc;
 			while (!stop.load())
 			{
@@ -525,11 +492,9 @@ TEST_CASE("openFileWithinJail fd verification", "[Utility][security]"){
 				continue;
 			}
 			++accepted;
-			// The verified location of an accepted temp file must be inside the jail.
 			REQUIRE(Utility::startWith(resolved, jail + "/"));
 			REQUIRE(::write(fd, "PAYLOAD", 7) == 7);
 			::close(fd);
-			// Nothing ever lands outside; the sprayer's remove_all may delete escDir itself.
 			REQUIRE((!fs::exists(escDir, ec) || fs::is_empty(escDir, ec)));
 		}
 		stop.store(true);
@@ -546,9 +511,6 @@ TEST_CASE("packaged authorization policy roles", "[Utility]")
 {
 	init();
 
-	// The shipped default policy is what a fresh deployment boots with; the
-	// host-forward gate (X-Target-Host) must be admin-only so viewer/guest
-	// principals cannot use the node as an outbound probe.
 	const auto root = Utility::yamlToJson(
 		YAML::LoadFile(std::string(APPMESH_SOURCE_ROOT) + "src/daemon/security/authorization.yaml"));
 	REQUIRE(root["Authorization"].isObject());
@@ -578,13 +540,11 @@ TEST_CASE("Dependency-backed helpers regression", "[Utility]")
 		REQUIRE(Utility::stdStringTrim("  ab \t\n") == "ab");
 		REQUIRE(Utility::stdStringTrim("   ") == "");
 		REQUIRE(Utility::stdStringTrim(std::string()) == "");
-		// every occurrence on each side goes, not just one
 		REQUIRE(Utility::stdStringTrim("--ab--", '-') == "ab");
 		REQUIRE(Utility::stdStringTrim("---", '-') == "");
 		REQUIRE(Utility::stdStringTrim("--ab--", '-', true, false) == "ab--");
 		REQUIRE(Utility::stdStringTrim("--ab--", '-', false, true) == "--ab");
 		REQUIRE(Utility::stdStringTrim("--ab--", '-', false, false) == "--ab--");
-		// multi-character token, repeated
 		REQUIRE(Utility::stdStringTrim("APPAPPmeshAPP", "APP") == "mesh");
 		REQUIRE(Utility::stdStringTrim("ab/x/x", "/x") == "ab");
 		REQUIRE(Utility::stdStringTrim("/x/x", "/x") == "");
@@ -595,7 +555,6 @@ TEST_CASE("Dependency-backed helpers regression", "[Utility]")
 	{
 		const auto parts = Utility::splitString("a:: b::::c", "::");
 		REQUIRE(parts == std::vector<std::string>{"a", "b", "c"});
-		// no delimiter: the whole (trimmed) string is one token
 		REQUIRE(Utility::splitString(" ab ", "::") == std::vector<std::string>{"ab"});
 		REQUIRE(Utility::splitString("", "::") == std::vector<std::string>{});
 	}
@@ -613,7 +572,6 @@ TEST_CASE("Dependency-backed helpers regression", "[Utility]")
 	SECTION("stringFormat")
 	{
 		REQUIRE(Utility::stringFormat("%s=%d", "a", 42) == "a=42");
-		// output far larger than the format string itself
 		const std::string longStr(4096, 'x');
 		REQUIRE(Utility::stringFormat("<%s>", longStr.c_str()) == "<" + longStr + ">");
 		REQUIRE(Utility::stringFormat("%f", 1.5) == "1.500000");
@@ -625,11 +583,9 @@ TEST_CASE("Dependency-backed helpers regression", "[Utility]")
 		REQUIRE(Utility::decode64("") == "");
 		REQUIRE(Utility::encode64("123") == "MTIz");
 		REQUIRE(Utility::decode64("MTIz") == "123");
-		// trailing NUL bytes must survive (32-byte keys can end in 0x00)
 		const std::string nulTail = std::string("ab\0\0", 4);
 		REQUIRE(Utility::decode64(Utility::encode64(nulTail)) == nulTail);
 		REQUIRE(Utility::decode64(Utility::encode64(std::string("\0", 1))) == std::string("\0", 1));
-		// embedded NUL anywhere
 		const std::string nulMid = std::string("a\0b", 3);
 		REQUIRE(Utility::decode64(Utility::encode64(nulMid)) == nulMid);
 	}
@@ -643,21 +599,20 @@ TEST_CASE("Dependency-backed helpers regression", "[Utility]")
 
 	SECTION("utf8LeadByteLength")
 	{
-		REQUIRE(Utility::utf8LeadByteLength(0x41) == 0); // ASCII is not a lead
-		REQUIRE(Utility::utf8LeadByteLength(0x80) == 0); // continuation byte
-		REQUIRE(Utility::utf8LeadByteLength(0xC0) == 0); // overlong lead
+		REQUIRE(Utility::utf8LeadByteLength(0x41) == 0);
+		REQUIRE(Utility::utf8LeadByteLength(0x80) == 0);
+		REQUIRE(Utility::utf8LeadByteLength(0xC0) == 0);
 		REQUIRE(Utility::utf8LeadByteLength(0xC2) == 2);
 		REQUIRE(Utility::utf8LeadByteLength(0xDF) == 2);
 		REQUIRE(Utility::utf8LeadByteLength(0xE0) == 3);
 		REQUIRE(Utility::utf8LeadByteLength(0xEF) == 3);
 		REQUIRE(Utility::utf8LeadByteLength(0xF0) == 4);
 		REQUIRE(Utility::utf8LeadByteLength(0xF4) == 4);
-		REQUIRE(Utility::utf8LeadByteLength(0xF5) == 0); // above U+10FFFF
+		REQUIRE(Utility::utf8LeadByteLength(0xF5) == 0);
 	}
 
 	SECTION("Uri query decoding")
 	{
-		// '+' becomes space, %XX decodes
 		const auto plus = Uri::parse("http://h/p?a+b=1").queryParams();
 		REQUIRE(plus.begin()->first == "a b");
 		const auto params = Uri::parse("http://h/p?a=%41&b=%42").queryParams();
@@ -668,9 +623,8 @@ TEST_CASE("Dependency-backed helpers regression", "[Utility]")
 	SECTION("parseFilePermission accepts decimal bits only")
 	{
 		REQUIRE(Utility::parseFilePermission("0") == 0);
-		REQUIRE(Utility::parseFilePermission("493") == 493); // 0755 as decimal, what fileAttributeHeaders sends
+		REQUIRE(Utility::parseFilePermission("493") == 493);
 		REQUIRE(Utility::parseFilePermission("511") == 511);
-		// octal-style text is out of the decimal range, never reinterpreted
 		REQUIRE_FALSE(Utility::parseFilePermission("755").has_value());
 		REQUIRE_FALSE(Utility::parseFilePermission("0755").has_value());
 		REQUIRE_FALSE(Utility::parseFilePermission("-1").has_value());
@@ -704,7 +658,6 @@ TEST_CASE("resolveHostAddress", "[Utility]")
 		const auto resolved = Utility::resolveHostAddress("localhost", errorText);
 		if (!errorText.empty())
 		{
-			// A resolver-less sandbox still proves the failure contract.
 			LOG_INF << "resolveHostAddress(localhost) error: " << errorText;
 			REQUIRE(resolved.empty());
 		}
@@ -721,9 +674,6 @@ TEST_CASE("resolveHostAddress", "[Utility]")
 
 	SECTION("unknown name either resolves numerically or reports an error")
 	{
-		// Some sandboxes run a wildcard DNS (fake-IP proxies resolve anything),
-		// so a hard failure cannot be forced; the contract is: never throws,
-		// never returns a non-numeric non-empty string.
 		std::string errorText;
 		const auto resolved = Utility::resolveHostAddress("nonexistent.invalid.appmesh", errorText);
 		if (resolved.empty())
@@ -840,9 +790,6 @@ TEST_CASE("yaml-json conversion", "[Utility]")
 {
 	init();
 
-	// Empty YAML collections must convert to empty JSON collections, not null:
-	// authorization.yaml ships `service_principal_roles: {}` and `roles: []`, and the
-	// AuthorizationStore rejects them with "must be an object/array" if they parse as null.
 	const auto root = Utility::yamlToJson(YAML::Load("Authorization:\n"
 													 "  service_principal_roles: {}\n"
 													 "  principals:\n"
@@ -853,12 +800,9 @@ TEST_CASE("yaml-json conversion", "[Utility]")
 	REQUIRE(root["Authorization"]["service_principal_roles"].isObject());
 	REQUIRE(root["Authorization"]["principals"]["system:appmesh"]["roles"].isArray());
 
-	// AuthorizationStore::saveLocked() persists this shape via jsonToYaml and the next
-	// daemon start reloads it via yamlToJson; the round-trip must be lossless.
 	const auto reloaded = Utility::yamlToJson(YAML::Load(Utility::jsonToYaml(root)));
 	REQUIRE(reloaded == root);
 
-	// Null and scalar conversion behavior stays unchanged.
 	const auto scalars = Utility::yamlToJson(YAML::Load("a: null\nb: true\nc: 3\nd: 1.5\ne: text\n"));
 	REQUIRE(scalars["a"].isNull());
 	REQUIRE(scalars["b"].asBool());
@@ -866,18 +810,12 @@ TEST_CASE("yaml-json conversion", "[Utility]")
 	REQUIRE(scalars["d"].asDouble() == 1.5);
 	REQUIRE(scalars["e"].asString() == "text");
 
-	// Quoted scalars stay strings even when the text looks like bool/number/null:
-	// app env values (e.g. auth-dex DEX_CLIENT_CREDENTIAL_GRANT_ENABLED_BY_DEFAULT)
-	// are read with get<std::string>() and a coerced boolean aborts daemon startup.
 	const auto quoted = Utility::yamlToJson(YAML::Load("a: \"true\"\nb: \"3\"\nc: \"null\"\nd: \"+08\"\n"));
 	REQUIRE(quoted["a"].asString() == "true");
 	REQUIRE(quoted["b"].asString() == "3");
 	REQUIRE(quoted["c"].asString() == "null");
 	REQUIRE(quoted["d"].asString() == "+08");
 
-	// Application::save() persists app definitions via jsonToYaml and the next
-	// daemon start reloads them via yamlToJson; bool/number-looking strings must
-	// survive that round-trip or the app file becomes unloadable after an update.
 	Json::Value appEnv;
 	appEnv["env"]["DEX_CLIENT_CREDENTIAL_GRANT_ENABLED_BY_DEFAULT"] = "true";
 	appEnv["env"]["PORT"] = "6062";
@@ -887,13 +825,11 @@ TEST_CASE("yaml-json conversion", "[Utility]")
 TEST_CASE("boost_regex", "[boost_regex]")
 {
 	constexpr auto REST_PATH_CLOUD_APP_OUT_VIEW = R"(/appmesh/cloud/app/([^/\*]+)/output/([^/\*]+))";
-	// constexpr auto REST_PATH_CLOUD_APP_ADD = R"(/appmesh/cloud/app/([^/\*]+))";
 
 	boost::regex expression(REST_PATH_CLOUD_APP_OUT_VIEW);
 	boost::smatch what;
 	REQUIRE((boost::regex_search(std::string("/appmesh/cloud/app/a1/output/2b"), what, expression) && what.size() > 1));
 	{
-		// NOTE: start from position 1, skip the REST patch prefix
 		for (size_t i = 1; i < what.size(); ++i)
 		{
 			REQUIRE(what[i].matched);
@@ -937,12 +873,11 @@ TEST_CASE("JSON::dump replaces invalid UTF-8", "[json]")
 
 	std::string body;
 	REQUIRE_NOTHROW(body = JSON::dump(j));
-	REQUIRE(body.find("\xEF\xBF\xBD") != std::string::npos); // U+FFFD
+	REQUIRE(body.find("\xEF\xBF\xBD") != std::string::npos);
 	REQUIRE(body.find("ab") != std::string::npos);
 
-	// Valid UTF-8 passes through unchanged
 	Json::Value ok;
-	ok["name"] = "\xE6\x96\xB0\xE5\x8A\xA0\xE5\x8D\xB7"; // 新加卷
+	ok["name"] = "\xE6\x96\xB0\xE5\x8A\xA0\xE5\x8D\xB7";
 	REQUIRE(JSON::dump(ok).find("\xE6\x96\xB0\xE5\x8A\xA0\xE5\x8D\xB7") != std::string::npos);
 }
 
@@ -957,7 +892,6 @@ TEST_CASE("yamlToJson keeps overflow double text as string", "[Utility]")
 	REQUIRE(j["overflow"].isString());
 	REQUIRE(j["overflow"].asString() == overflow);
 
-	// In-range doubles still become JSON numbers
 	const auto fine = Utility::yamlToJson(YAML::Load("value: 150.5"));
 	REQUIRE(fine["value"].isNumeric());
 	REQUIRE(fine["value"].asDouble() == 150.5);
@@ -989,16 +923,13 @@ TEST_CASE("EventTypes - stringToEventBit", "[EventTypes]")
 
 TEST_CASE("fileBytesToUtf8", "[Utility]")
 {
-	// The daemon's stdout/log read path (Utility::readFileCpp) converts non-UTF-8
-	// app output to UTF-8: a GBK-emitting app must render correctly on every
-	// platform, and UTF-8 output must pass through byte-identical.
 
 	SECTION("valid UTF-8 passes through unchanged")
 	{
 		const std::string ascii = "plain ascii output\n";
 		REQUIRE(Utility::fileBytesToUtf8(ascii) == ascii);
 
-		const std::string chinese = "output: \xE6\x96\xB0\xE5\x8A\xA0\xE5\x8D\xB7\n"; // 新加卷
+		const std::string chinese = "output: \xE6\x96\xB0\xE5\x8A\xA0\xE5\x8D\xB7\n";
 		REQUIRE(Utility::fileBytesToUtf8(chinese) == chinese);
 	}
 
@@ -1006,7 +937,6 @@ TEST_CASE("fileBytesToUtf8", "[Utility]")
 
 	SECTION("GBK converts to UTF-8")
 	{
-		// "中文" encoded in GBK
 		REQUIRE(Utility::fileBytesToUtf8("\xD6\xD0\xCE\xC4") == "\xE4\xB8\xAD\xE6\x96\x87");
 	}
 
@@ -1015,17 +945,13 @@ TEST_CASE("fileBytesToUtf8", "[Utility]")
 		// 0xA2 0xAB is valid Big5 but invalid GBK on both glibc and libiconv
 		REQUIRE(Utility::fileBytesToUtf8("\xA2\xAB") == "\xE2\x97\xA4");
 
-		// Half-width katakana separated by ASCII is invalid GBK/Big5 but valid Shift-JIS
 		REQUIRE(Utility::fileBytesToUtf8("\xB1\x21\xB2\x21\xB3\x21") == "\xEF\xBD\xB1\x21\xEF\xBD\xB2\x21\xEF\xBD\xB3\x21");
 	}
 
 	SECTION("trailing incomplete multi-byte character splits cleanly")
 	{
-		// "中" (D6 D0) complete plus a dangling CE lead byte: the chunk boundary cut
-		// the next character, the prefix converts and the tail passes through raw
 		REQUIRE(Utility::fileBytesToUtf8("hi \xD6\xD0\xCE") == "hi \xE4\xB8\xAD\xCE");
 
-		// Same for a cut UTF-8 character: the bytes stay untouched for the next chunk
 		const std::string splitUtf8 = std::string("abc\xE6\x96", 5);
 		REQUIRE(Utility::fileBytesToUtf8(splitUtf8) == splitUtf8);
 	}
@@ -1050,8 +976,6 @@ TEST_CASE("fileBytesToUtf8", "[Utility]")
 
 	SECTION("readFileCpp converts the file content it returns")
 	{
-		// Call-path smoke: the app output view and event tail reads go through
-		// readFileCpp, so GBK bytes on disk must come back as UTF-8.
 		const std::string path = "/tmp/appmesh_test_gbk.out";
 		const std::string gbk = "out \xD6\xD0\xCE\xC4\n";
 		{
@@ -1067,37 +991,30 @@ TEST_CASE("fileBytesToUtf8", "[Utility]")
 	SECTION("utf8IncompleteTailBytes reports cut characters only")
 	{
 		REQUIRE(Utility::utf8IncompleteTailBytes("abc") == 0);
-		REQUIRE(Utility::utf8IncompleteTailBytes("abc\xE4\xB8\xAD") == 0); // complete character
-		REQUIRE(Utility::utf8IncompleteTailBytes("abc\xE6\x96") == 2);     // 3-byte char missing one byte
-		REQUIRE(Utility::utf8IncompleteTailBytes("abc\xF0\x9F\x98") == 3); // 4-byte char missing one byte
-		REQUIRE(Utility::utf8IncompleteTailBytes("abc\x96") == 0);         // continuation byte without a lead
+		REQUIRE(Utility::utf8IncompleteTailBytes("abc\xE4\xB8\xAD") == 0);
+		REQUIRE(Utility::utf8IncompleteTailBytes("abc\xE6\x96") == 2);
+		REQUIRE(Utility::utf8IncompleteTailBytes("abc\xF0\x9F\x98") == 3);
+		REQUIRE(Utility::utf8IncompleteTailBytes("abc\x96") == 0);
 		REQUIRE(Utility::utf8IncompleteTailBytes(std::string("\x80\x80", 2)) == 0);
 	}
 }
 
 TEST_CASE("EventTypes - parseEventMask", "[EventTypes]")
 {
-	// Empty string -> ALL
 	REQUIRE(parseEventMask("") == static_cast<uint32_t>(AppEventType::ALL_EVENTS));
 
-	// Single event
 	REQUIRE(parseEventMask("STDOUT") == static_cast<uint32_t>(AppEventType::STDOUT_OUTPUT));
 
-	// Multiple events
 	uint32_t expected =
 		static_cast<uint32_t>(AppEventType::PROCESS_START) | static_cast<uint32_t>(AppEventType::PROCESS_EXIT);
 	REQUIRE(parseEventMask("START,EXIT") == expected);
 
-	// "ALL" keyword
 	REQUIRE(parseEventMask("ALL") == static_cast<uint32_t>(AppEventType::ALL_EVENTS));
 
-	// Unknown tokens are ignored (return 0), so "junk" alone returns 0 (caller rejects)
 	REQUIRE(parseEventMask("junk") == 0);
 
-	// Unknown mixed with valid: only valid bits set
 	REQUIRE(parseEventMask("STDOUT,bogus") == static_cast<uint32_t>(AppEventType::STDOUT_OUTPUT));
 
-	// Bitmask correctness
 	REQUIRE((static_cast<uint32_t>(AppEventType::ALL_EVENTS) & static_cast<uint32_t>(AppEventType::PROCESS_START)) != 0);
 	REQUIRE((static_cast<uint32_t>(AppEventType::ALL_EVENTS) & static_cast<uint32_t>(AppEventType::APP_REMOVED)) != 0);
 }
@@ -1106,11 +1023,8 @@ TEST_CASE("JSON dump golden baseline", "[json golden]")
 {
 	init();
 
-	// Byte-exact wire contract for the reply body: key order (alphabetical),
-	// separators, string escaping, and number formats. Any change to these
-	// literals is a wire-format change and must be recorded in the JSON ADR.
 	Json::Value j;
-	j["chinese"] = "\xE6\x96\xB0\xE5\x8A\xA0\xE5\x8D\xB7"; // 新加卷
+	j["chinese"] = "\xE6\x96\xB0\xE5\x8A\xA0\xE5\x8D\xB7";
 	j["int64"] = (Json::Int64)9223372036854775807LL;
 	j["uint"] = (Json::UInt64)18446744073709551615ULL;
 	j["dbl1"] = 0.1;
@@ -1118,7 +1032,7 @@ TEST_CASE("JSON dump golden baseline", "[json golden]")
 	j["dbl3"] = 12.34;
 	j["esc"] = std::string("a\"b\\c\nd\te\001f");
 
-	const std::string cn = "\xE6\x96\xB0\xE5\x8A\xA0\xE5\x8D\xB7"; // 新加卷
+	const std::string cn = "\xE6\x96\xB0\xE5\x8A\xA0\xE5\x8D\xB7";
 	REQUIRE(
 		JSON::dump(j) ==
 		R"({"chinese":")" + cn +
@@ -1135,14 +1049,10 @@ TEST_CASE("JSON dump golden baseline", "[json golden]")
 								"  \"uint\" : 18446744073709551615\n"
 								"}");
 
-	// EventDispatcher::dispatch splices ,"subscription_id":"..." before the
-	// final '}' by raw string concat: compact output must stay single-line,
-	// end with '}' and carry no trailing newline.
 	const auto compact = JSON::dump(j);
 	REQUIRE((!compact.empty() && compact.back() == '}'));
 	REQUIRE(compact.find('\n') == std::string::npos);
 
-	// Lossless round-trip: parse(dump(j)) renders identically again
 	REQUIRE(JSON::dump(JSON::parse(compact)) == compact);
 }
 
@@ -1153,12 +1063,12 @@ TEST_CASE("JSON::dump invalid UTF-8 golden baseline", "[json golden]")
 	// A non-UTF-8 argv in pstree must not fail the whole reply. JSON::dump
 	// replaces each invalid run with U+FFFD and always produces valid UTF-8.
 	const std::string invalidInputs[] = {
-		"ab\xE6\x96\xFF",   // truncated 3-byte sequence + bad byte
-		"\xC0\xAF",         // overlong '/'
-		"\xED\xA0\x80",     // surrogate D800
-		"\xF5\x80\x80\x80", // above U+10FFFF
-		"\x80",             // lone continuation
-		"\xFF",             // bad lead byte
+		"ab\xE6\x96\xFF",
+		"\xC0\xAF",
+		"\xED\xA0\x80",
+		"\xF5\x80\x80\x80",
+		"\x80",
+		"\xFF",
 	};
 	for (const auto &input : invalidInputs)
 	{
@@ -1166,12 +1076,10 @@ TEST_CASE("JSON::dump invalid UTF-8 golden baseline", "[json golden]")
 		payload["v"] = input;
 		std::string body;
 		REQUIRE_NOTHROW(body = JSON::dump(payload));
-		REQUIRE(body.find("\xEF\xBF\xBD") != std::string::npos); // U+FFFD present
-		REQUIRE(Utility::isValidUTF8(body));                     // output is valid UTF-8
+		REQUIRE(body.find("\xEF\xBF\xBD") != std::string::npos);
+		REQUIRE(Utility::isValidUTF8(body));
 	}
 
-	// Byte-exact run folding: one U+FFFD per invalid run (lead + continuations
-	// consumed together; a bad lead and lone continuations are separate runs)
 	Json::Value run;
 	run["v"] = std::string("\xED\xA0\x80");
 	REQUIRE(JSON::dump(run) == "{\"v\":\"\xEF\xBF\xBD\"}");
@@ -1180,13 +1088,11 @@ TEST_CASE("JSON::dump invalid UTF-8 golden baseline", "[json golden]")
 	run["v"] = std::string("ok\xE6\x96");
 	REQUIRE(JSON::dump(run) == "{\"v\":\"ok\xEF\xBF\xBD\"}");
 
-	// Valid multi-byte content around invalid bytes is preserved
 	Json::Value mixed;
 	mixed["v"] = std::string("ok\xE6\x96\x87 big\xFFtail");
 	const auto body = JSON::dump(mixed);
 	REQUIRE(body.find("ok\xE6\x96\x87 big") != std::string::npos);
 
-	// Valid UTF-8 passes through byte-identical
 	Json::Value ok;
 	ok["v"] = "ok\xE6\x96\x87 big";
 	REQUIRE(JSON::dump(ok) == "{\"v\":\"ok\xE6\x96\x87 big\"}");
@@ -1196,36 +1102,30 @@ TEST_CASE("JSON parse golden baseline", "[json golden]")
 {
 	init();
 
-	// The 400 contract: a malformed or non-UTF-8 request body must fail the
-	// parse (HttpRequest::extractJson maps the throw to HTTP 400).
 	const std::string rejected[] = {
 		"",
 		"{",
-		"{\"a\":1,}",      // trailing comma
-		"{\"a\":1} xx",    // trailing garbage
-		"// c\n{\"a\":1}", // comment
-		"{\"a\":NaN}",     // not a JSON number
+		"{\"a\":1,}",
+		"{\"a\":1} xx",
+		"// c\n{\"a\":1}",
+		"{\"a\":NaN}",
 		"{\"a\":-Infinity}",
-		std::string("{\"a\":\"\xE6\x96\xFF\"}"), // invalid UTF-8 raw
+		std::string("{\"a\":\"\xE6\x96\xFF\"}"),
 	};
 	for (const auto &text : rejected)
 		REQUIRE_THROWS_AS(JSON::parse(text), std::invalid_argument);
 
-	// Non-throwing variant reports the error and returns null
 	std::string error;
 	REQUIRE(JSON::parse("{", &error).isNull());
 	REQUIRE(!error.empty());
 	REQUIRE(JSON::parse("{}", &error).isNull() == false);
 	REQUIRE(error.empty());
 
-	// Accepted shapes
 	REQUIRE(JSON::parse("123").isNumeric());
 	REQUIRE(JSON::parse("\"hi\"").isString());
 	REQUIRE(JSON::parse("\"\\u0000\"").isString());
-	REQUIRE(JSON::parse("{\"a\":1,\"a\":2}")["a"].asInt() == 2); // dup key: last wins
+	REQUIRE(JSON::parse("{\"a\":1,\"a\":2}")["a"].asInt() == 2);
 
-	// Deep nesting beyond the reader stack limit throws out of CharReader; both
-	// overloads must honor their contract (throw invalid_argument / error path)
 	std::string deep(1500, '[');
 	deep.append(1500, ']');
 	REQUIRE_THROWS_AS(JSON::parse(deep), std::invalid_argument);
@@ -1237,8 +1137,6 @@ TEST_CASE("JSON merge-patch golden baseline", "[json golden]")
 {
 	init();
 
-	// hotUpdate contract: nested objects merge, siblings survive, null deletes,
-	// scalars replace the whole section
 	Json::Value target;
 	target["Labels"] = Json::Value(Json::objectValue);
 	target["Labels"]["env"] = "dev";
@@ -1256,7 +1154,6 @@ TEST_CASE("JSON merge-patch golden baseline", "[json golden]")
 	JSON::mergePatch(target, JSON::parse(R"({"Labels":"reset"})"));
 	REQUIRE(target["Labels"].asString() == "reset");
 
-	// A non-object target is replaced by the patched object
 	Json::Value scalar = Json::Value("str");
 	JSON::mergePatch(scalar, JSON::parse(R"({"a":1})"));
 	REQUIRE(scalar["a"].asInt() == 1);
@@ -1266,9 +1163,6 @@ TEST_CASE("yaml/json round-trip golden baseline", "[json golden]")
 {
 	init();
 
-	// The config/app persistence path: quoted scalars keep their string type,
-	// plain scalars infer bool/null/number, and jsonToYaml re-quotes strings
-	// that would otherwise change type on reload (app env "true").
 	const auto j = Utility::yamlToJson(YAML::Load("quoted: \"123\"\n"
 												  "plain: 123\n"
 												  "qtrue: \"true\"\n"
@@ -1290,7 +1184,6 @@ TEST_CASE("yaml/json round-trip golden baseline", "[json golden]")
 	REQUIRE(reloaded["plain"].isIntegral());
 	REQUIRE(reloaded["plain_true"].isBool());
 
-	// int64/uint64 boundaries survive the round trip
 	Json::Value limits;
 	limits["i64max"] = (Json::Int64)9223372036854775807LL;
 	limits["u64max"] = (Json::UInt64)18446744073709551615ULL;
@@ -1303,9 +1196,6 @@ TEST_CASE("JSON helper macro golden baseline", "[json golden]")
 {
 	init();
 
-	// Reply/default contract of the macro layer: missing or null fields fall
-	// back to type defaults, wrong-typed fields throw (surfaced as 4xx/5xx by
-	// the request layer, never silently coerced beyond GET_JSON_STR_INT_TEXT).
 	Json::Value obj;
 	obj["str"] = "hi ";
 	obj["int"] = 7;
@@ -1316,7 +1206,7 @@ TEST_CASE("JSON helper macro golden baseline", "[json golden]")
 	REQUIRE(!HAS_JSON_FIELD(obj, "missing"));
 	REQUIRE(!HAS_JSON_FIELD(obj, "nullv"));
 	REQUIRE(HAS_JSON_FIELD(obj, "str"));
-	REQUIRE(GET_JSON_STR_VALUE(obj, "str") == "hi"); // trimmed
+	REQUIRE(GET_JSON_STR_VALUE(obj, "str") == "hi");
 	REQUIRE(GET_JSON_STR_VALUE(obj, "missing") == "");
 	REQUIRE(GET_JSON_INT_VALUE(obj, "int") == 7);
 	REQUIRE(GET_JSON_INT_VALUE(obj, "missing") == 0);
@@ -1325,23 +1215,19 @@ TEST_CASE("JSON helper macro golden baseline", "[json golden]")
 	REQUIRE(GET_JSON_BOOL_VALUE(obj, "missing") == false);
 	REQUIRE_THROWS_AS(GET_JSON_INT_VALUE(obj, "str"), Json::Exception);
 
-	// jsoncpp would coerce these ("7"/true); the strict getters keep the 400 contract
 	REQUIRE_THROWS_AS(GET_JSON_STR_VALUE(obj, "int"), std::invalid_argument);
 	REQUIRE_THROWS_AS(GET_JSON_BOOL_VALUE(obj, "int"), std::invalid_argument);
 	REQUIRE_THROWS_AS(GET_JSON_BOOL_VALUE(obj, "str"), std::invalid_argument);
 
-	// Text-or-integer fields accept both shapes
 	Json::Value mixed;
 	mixed["asText"] = "42";
 	mixed["asNum"] = 42;
 	REQUIRE(GET_JSON_STR_INT_TEXT(mixed, "asText") == "42");
 	REQUIRE(GET_JSON_STR_INT_TEXT(mixed, "asNum") == "42");
 
-	// text2json error body shape
 	REQUIRE(JSON::dump(Utility::text2json("boom")) == R"({"message":"boom"})");
 }
 
-// jsonStringField keeps wrong-typed client fields a 400 instead of jsoncpp coercion.
 TEST_CASE("jsonStringField rejects coerced scalars", "[json]")
 {
 	const auto json = JSON::parse(R"({"name":"ok","num":42,"flag":true})");
@@ -1355,7 +1241,6 @@ TEST_CASE("jsonStringField rejects coerced scalars", "[json]")
 	REQUIRE(json["num"].asString() == "42");
 }
 
-// resolveHostAddress(timeout): literal fast path and bounded failure.
 TEST_CASE("resolveHostAddress literal fast path and bounded failure", "[network]")
 {
 	std::string error;
@@ -1478,7 +1363,6 @@ TEST_CASE("initPaths, path tokens, resolveReadablePath, and split-tree validateF
 		REQUIRE(Utility::expandPathTokens("${APPMESH_HOME}:${APPMESH_HOME}:${APPMESH_WORK_DIR}") ==
 				home + ":" + home + ":" + work);
 
-		// A path containing another token literally must not undergo a second pass.
 		const fs::path literalTokenHome = tmpRoot / "${APPMESH_WORK_DIR}";
 		REQUIRE(fs::create_directories(literalTokenHome));
 		Utility::initPaths(literalTokenHome.string(), customWork.string());

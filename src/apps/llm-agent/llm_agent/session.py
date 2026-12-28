@@ -15,9 +15,6 @@ import time
 
 
 _STARTED = ".llmagent-started"
-# Subdirectories of the workspace that belong to the runtime, never to a session:
-# the Claude Code config dir lives here by default (see __main__), so the idle reaper
-# must never treat it as an abandoned session workdir.
 _RESERVED = {".claude", ".llmagent"}
 
 
@@ -86,8 +83,6 @@ def remove(workspace: str, sid: str, history_root: str = "") -> None:
     effort: the CLI encodes the cwd path as its directory name)."""
     d = workdir(workspace, sid)
     if d:
-        # Resolve before deleting d: the canonical name must not depend on the
-        # workdir still existing.
         names = {project_dir_name(d), project_dir_name(os.path.realpath(d))}
         shutil.rmtree(d, ignore_errors=True)
         if history_root:

@@ -1,4 +1,3 @@
-// src/daemon/process/TimerStdoutStrategy.cpp
 #include "TimerStdoutStrategy.h"
 
 #include <json/json.h>
@@ -15,7 +14,6 @@ TimerStdoutStrategy::TimerStdoutStrategy(std::string appName, std::weak_ptr<Appl
 
 TimerStdoutStrategy::~TimerStdoutStrategy()
 {
-	// Destructors must not throw: shutdown may already have torn down the timer service.
 	try
 	{
 		teardown();
@@ -79,10 +77,9 @@ bool TimerStdoutStrategy::onTimerDispatch(const std::shared_ptr<State> &state)
 			if (state->stopped.load(std::memory_order_acquire))
 				return false;
 			if (output.empty())
-				return true; // stopped was checked false above
+				return true;
 			state->dispatchInProgress = true;
 		}
-		// Wakes teardown() on every exit path.
 		struct DispatchInProgressGuard
 		{
 			State &state;
@@ -96,7 +93,6 @@ bool TimerStdoutStrategy::onTimerDispatch(const std::shared_ptr<State> &state)
 				state.dispatchCv.notify_all();
 			}
 		} inProgressGuard(*state);
-		// Runs unlocked: dispatch() may block on a slow subscriber.
 		Json::Value data;
 		data["output"] = output;
 		data["position"] = (Json::Int64)startPos;

@@ -542,7 +542,6 @@ class OAuthClient(TokenProvider):
             }
 
         authorization_endpoint = self.metadata["authorization_endpoint"]
-        # Validate metadata, but preserve the canonical public URL for the browser.
         self._access_endpoint(authorization_endpoint)
         separator = "&" if parse.urlsplit(authorization_endpoint).query else "?"
         return {
@@ -652,7 +651,6 @@ class OAuthClient(TokenProvider):
         )
         for key in ("verification_uri", "verification_uri_complete"):
             if device.get(key):
-                # Validate the URL, but preserve the canonical public front-channel URL.
                 self._access_endpoint(device[key])
         return device
 
@@ -793,7 +791,6 @@ class ClientCredentialsProvider(OAuthClient):
     The token endpoint must use HTTPS, or plain HTTP only on a loopback host.
     """
 
-    # Errors that mean the client credentials are dead, not the request.
     _DEAD_CREDENTIAL_ERRORS = ("invalid_client", "unauthorized_client")
 
     def __init__(

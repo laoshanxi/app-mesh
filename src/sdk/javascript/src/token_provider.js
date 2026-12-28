@@ -204,7 +204,6 @@ class RefreshTokenProvider {
         validateStatus: () => true
       });
     } catch (error) {
-      // Network-level failure: keep the stored tokens so a later call can retry.
       throw new Error(`token refresh request failed: ${error.message || 'unknown error'}`);
     }
 

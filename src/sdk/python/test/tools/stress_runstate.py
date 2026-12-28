@@ -47,7 +47,7 @@ import threading
 import time
 
 current_directory = os.path.dirname(os.path.abspath(__file__))
-sys.path.insert(0, os.path.abspath(os.path.join(current_directory, "..", "..")))  # -> src/sdk/python
+sys.path.insert(0, os.path.abspath(os.path.join(current_directory, "..", "..")))
 
 from appmesh import AppMeshClient, App
 
@@ -58,9 +58,6 @@ CONCURRENCY = int(os.environ.get("STRESS_CONCURRENCY", "3"))
 RETENTION_SEC = int(os.environ.get("STRESS_RETENTION_SEC", "6"))
 PREFIX = "stress_runstate_"
 
-# Timing assertions scale by this (set in main from worker count): the daemon runs all timers
-# on one thread, so multi-event timing (restart/periodic/remove) slows under load; structural
-# assertions (toggle/fault/read) don't scale.
 SLOW = 1.0
 
 
@@ -106,8 +103,6 @@ def app_exists(client, name) -> bool:
     return any(a.name == name for a in client.list_apps())
 
 
-# enabled: 0=DISABLED 1=ENABLED. Reads strand (ENABLED+pid=0+no next_start) vs
-# slow (pid>0 or next_start armed) on failure.
 def app_state(client, name) -> str:
     try:
         a = client.get_app(name)
@@ -117,7 +112,6 @@ def app_state(client, name) -> str:
         return f"<get_app failed: {ex}>"
 
 
-# --- scenarios: each creates `name`, asserts, and is cleaned up by the driver ---
 
 def _judge(client, name, kind, r):
     """Turn a progress() verdict into pass (return) / slow (raise Slow) / fail (raise)."""
@@ -125,8 +119,8 @@ def _judge(client, name, kind, r):
         return
     detail = f"{name}: {kind}; {app_state(client, name)}"
     if r == "slow":
-        raise Slow(detail)  # recovered in grace -> forward progress, not a bug
-    raise AssertionError(detail)  # never recovered -> stranded
+        raise Slow(detail)
+    raise AssertionError(detail)
 
 
 def scenario_restart(client, name):
@@ -150,7 +144,6 @@ def scenario_periodic(client, name):
     client.register_app(App({"name": name, "command": "echo tick", "shell": True,
                         "interval": "2"}))
     base = starts(client, name)
-    # interval=2s -> 2 occurrences need >=4s ideal, plus scheduling latency under load.
     r = progress(lambda: starts(client, name) >= base + 2, int(16 * SLOW), int(12 * SLOW))
     _judge(client, name, f"periodic did not run repeatedly (base={base})", r)
 
@@ -173,24 +166,17 @@ def scenario_read(client, name):
     poll(lambda: pid(client, name) > 0, timeout=10)
     end = time.time() + 3
     while time.time() < end:
-        # Concurrent read during rapid restart: must not raise/return a torn snapshot
-        # (RunState + LogFileQueue::size). None fields between runs are valid.
         client.get_app(name)
 
 
 def scenario_fault(client, name):
-    # Disable/delete an app mid restart-loop: races disable->cancelTimer / delete->destroy
-    # against process start and lifecycle maintenance; must leave consistent state.
     client.register_app(App({"name": name, "command": "sh -c 'sleep 0.2; exit 1'",
                         "shell": True, "behavior": {"exit": "restart"}}))
     if not poll(lambda: pid(client, name) > 0, timeout=10):
         raise AssertionError(f"{name}: never started before fault injection")
-    # land the fault at a varied point within the ~0.2-0.8s spawn/exit cycle
     time.sleep(random.uniform(0.0, 0.6))
 
     if random.random() < 0.5:
-        # fault A: disable mid-restart -> must stop & stay stopped & survive; then re-enable
-        # must bring it back (R3: disable racing the restart-arm must not strand it forever).
         client.disable_app(name)
         if not poll(lambda: pid(client, name) <= 0, timeout=12):
             raise AssertionError(f"{name}: restart loop did not stop after disable")
@@ -201,11 +187,9 @@ def scenario_fault(client, name):
             raise AssertionError(f"{name}: disabled app restarted (should stay stopped)")
         base = starts(client, name)
         client.enable_app(name)
-        # check starts growth, not pid: the ~0.2s-per-run app makes pid>0 flaky.
         if not poll(lambda: starts(client, name) > base, timeout=15):
             raise AssertionError(f"{name}: stranded after disable-during-restart + enable (R3)")
     else:
-        # fault B: delete a restarting app -> must be fully removed
         client.delete_app(name)
         if not poll(lambda: not app_exists(client, name), timeout=12):
             raise AssertionError(f"{name}: running app not removed after delete")
@@ -220,16 +204,15 @@ SCENARIOS = {
     "fault": scenario_fault,
 }
 
-# thread-safe counters
 _lock = threading.Lock()
-_stats = {}  # scenario -> [passed, slow, failed]
-_errors = []  # (scenario, message) for hard failures (strands)
-_slows = []   # (scenario, message) for slow-but-recovered
+_stats = {}
+_errors = []
+_slows = []
 
 _IDX = {"pass": 0, "slow": 1, "fail": 2}
 
 
-def record(scn, outcome, msg=None):  # outcome: "pass" | "slow" | "fail"
+def record(scn, outcome, msg=None):
     with _lock:
         _stats.setdefault(scn, [0, 0, 0])
         _stats[scn][_IDX[outcome]] += 1
@@ -249,8 +232,6 @@ def worker(scn, fn, widx, deadline):
     it = 0
     while time.time() < deadline:
         if client is None:
-            # Record connect failures (don't kill the thread) so an unreachable daemon
-            # can't report a vacuous "0 failures".
             try:
                 client = new_client()
             except Exception as ex:  # noqa: BLE001
@@ -263,11 +244,11 @@ def worker(scn, fn, widx, deadline):
             fn(client, name)
             record(scn, "pass")
         except Slow as s:
-            record(scn, "slow", str(s))  # forward progress under load, not a failure
+            record(scn, "slow", str(s))
         except Exception as ex:  # noqa: BLE001
             record(scn, "fail", str(ex))
             if _is_conn_error(ex):
-                client = None  # connection lost (e.g. daemon restart): reconnect next iter
+                client = None
         finally:
             if client is not None:
                 try:
@@ -280,7 +261,6 @@ def reporter(deadline):
     while time.time() < deadline:
         time.sleep(5)
         with _lock:
-            # pass/slow/fail per scenario; fail is the only hard signal
             line = " ".join(f"{s}:{p}+{sl}~/{f}x" for s, (p, sl, f) in sorted(_stats.items()))
         remain = int(deadline - time.time())
         print(f"[{remain:>4}s left] pass+slow~/failx  {line}", flush=True)
@@ -295,11 +275,10 @@ def main():
             return 2
 
     global SLOW, CONCURRENCY
-    # Positional arg overrides concurrency, e.g. `stress_runstate.py 1` (avoids env-var typos).
     if len(sys.argv) > 1 and sys.argv[1].isdigit():
         CONCURRENCY = int(sys.argv[1])
     total_workers = CONCURRENCY * len(names)
-    SLOW = min(4.0, max(1.0, total_workers / 8.0))  # scale timing assertions with timer-thread contention
+    SLOW = min(4.0, max(1.0, total_workers / 8.0))
 
     print(f"soak: {DURATION}s, {CONCURRENCY} workers x {len(names)} scenarios "
           f"({names}), stop_grace_period={RETENTION_SEC}s, load_factor={SLOW:.2f}", flush=True)
@@ -311,7 +290,6 @@ def main():
         futs = [pool.submit(worker, scn, fn, w, deadline) for scn, fn, w in tasks]
         concurrent.futures.wait(futs)
 
-    # best-effort sweep of any leftovers
     try:
         sweeper = new_client()
         for a in sweeper.list_apps():
@@ -339,7 +317,6 @@ def main():
         for scn, msg in _errors[:10]:
             print(f"    [{scn}] {msg}", flush=True)
 
-    # A run that completed zero iterations is NOT a pass — the daemon was unreachable.
     if total_pass + total_slow + total_fail == 0:
         print("  NO ITERATIONS RAN — daemon unreachable? (vacuous run, not a pass)", flush=True)
         return 2

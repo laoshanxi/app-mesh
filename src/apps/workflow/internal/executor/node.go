@@ -52,8 +52,6 @@ func ResolveTargetNode(localClient *appmesh.AppMeshClient, serverURI string, nod
 		remoteLabels, err := probe.ListLabels()
 		probe.CloseConnection()
 		if err != nil {
-			// A permission denial is not "this node has no such labels": the caller's
-			// bearer lacks host-forward, and a label miss would misdirect the fix.
 			var apiErr *appmesh.APIError
 			if errors.As(err, &apiErr) && (apiErr.StatusCode == http.StatusForbidden ||
 				apiErr.StatusCode == http.StatusUnauthorized) {

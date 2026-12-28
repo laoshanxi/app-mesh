@@ -1,10 +1,8 @@
-// src/daemon/process/StdoutStrategy.cpp
 #include "StdoutStrategy.h"
 #include "../../common/Utility.h"
 #include "PipeStdoutStrategy.h"
 #include "TimerStdoutStrategy.h"
 
-// No-op strategy for processes without stdout capture.
 class NullStdoutStrategy : public StdoutStrategy
 {
 public:

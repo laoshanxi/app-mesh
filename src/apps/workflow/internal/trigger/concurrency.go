@@ -16,10 +16,8 @@ type pendingRun struct {
 	wfName string
 	source string
 	inputs map[string]string
-	// caller Dex bearer (in-memory only; never persisted; forward_token payload identity, not the execution
-	// credential), empty for automatic triggers
 	token string
-	actor string // triggering Principal ID for audit, empty for automatic triggers
+	actor string
 }
 
 func NewRunManager() *RunManager {
@@ -78,27 +76,16 @@ func (rm *RunManager) Complete(group, runID string) *pendingRun {
 
 	active, ok := rm.running[group]
 	if !ok {
-		// Group no longer exists — either we never registered (no-op caller)
-		// or another completer has already drained it. Don't pop the queue.
 		return nil
 	}
 	if _, was := active[runID]; !was {
-		// runID was evicted (cancel-in-progress) or never registered here.
 		return nil
 	}
 	delete(active, runID)
 	if len(active) != 0 {
-		// Other runs still active in this group.
 		return nil
 	}
 
-	// Atomically promote the next queued run INTO `running` before releasing
-	// the lock. If we instead deleted the group and let the caller re-register
-	// later (via MarkRunning), a concurrent TryStart landing in that window
-	// would see an empty group and start in parallel — violating concurrency=1.
-	// The caller MUST either launch the returned run or call Complete again to
-	// release it (e.g. if its workflow no longer exists), otherwise the group
-	// stays occupied forever.
 	if q, ok := rm.queued[group]; ok && len(q) > 0 {
 		next := q[0]
 		rm.queued[group] = q[1:]

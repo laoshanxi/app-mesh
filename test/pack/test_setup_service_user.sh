@@ -1,13 +1,4 @@
 #!/usr/bin/env bash
-################################################################################
-# Unit tests for native install service-user selection in setup.sh.
-#
-# A fresh native install must not create an OS account: the daemon service uses
-# the OS user that starts the install unless APPMESH_DAEMON_EXEC_USER is set.
-# root is never selected implicitly, and upgrades keep the persisted identity.
-#
-# Run: bash test/pack/test_setup_service_user.sh
-################################################################################
 set -euo pipefail
 
 SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
@@ -26,7 +17,6 @@ ok() {
 CASE_DIR=$(mktemp -d "${TMPDIR:-/tmp}/appmesh-setup-user.XXXXXX")
 trap 'rm -rf "${CASE_DIR}"' EXIT
 
-# Keep platform fallbacks out of the deterministic env-driven cases.
 mkdir -p "${CASE_DIR}/bin" "${CASE_DIR}/alias-bin"
 printf '#!/bin/sh\necho TestOS\n' >"${CASE_DIR}/bin/uname"
 cat >"${CASE_DIR}/alias-bin/id" <<'EOF'

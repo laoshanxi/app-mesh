@@ -14,14 +14,10 @@ import (
 )
 
 func TestAppmeshTCPFile(t *testing.T) {
-	// Skip before dialing so offline runs skip instead of failing on connect.
 	token := requireBearerToken(t)
 	client, err := NewTCPClient(Option{InsecureSkipVerify: true, JWTToken: token})
 	require.Nil(t, err)
 
-	// With FileAllowedBaseDir unset the file API jails transfers to the daemon
-	// work tree, and inside it only work/share is exchangeable: upload to that
-	// scratch, then download back and compare.
 	var scratch string
 	if runtime.GOOS == "windows" {
 		scratch = `C:\local\appmesh\work\share`
@@ -47,19 +43,16 @@ func TestAppmeshTCPFile(t *testing.T) {
 }
 
 func TestAppmeshTCPOperations(t *testing.T) {
-	// Skip before dialing so offline runs skip instead of failing on connect.
 	token := requireBearerToken(t)
 	client, err := NewTCPClient(Option{InsecureSkipVerify: true, JWTToken: token})
 	require.NoError(t, err)
 	defer client.CloseConnection()
 
-	// 2. ListApps - verify count > 0
 	apps, err := client.ListApps()
 	require.NoError(t, err, "TCP ListApps should succeed")
 	require.Greater(t, len(apps), 0, "TCP ListApps should return at least one app")
 	t.Logf("TCP ListApps count: %d", len(apps))
 
-	// 3. RunApp - echo command, verify exit code 0
 	cmd := "echo hello_tcp"
 	shellMode := true
 	runApp := Application{
@@ -73,19 +66,16 @@ func TestAppmeshTCPOperations(t *testing.T) {
 	require.Contains(t, output, "hello_tcp", "TCP RunApp output should contain echoed text")
 	t.Logf("TCP RunApp output: %q, exit: %d", output, exitCode)
 
-	// 4. GetHostResources - verify non-empty
 	res, err := client.GetHostResources()
 	require.NoError(t, err, "TCP GetHostResources should succeed")
 	require.NotEmpty(t, res, "TCP GetHostResources should return non-empty data")
 	t.Logf("TCP GetHostResources keys: %d", len(res))
 
-	// 5. GetConfig - verify non-empty
 	cfg, err := client.GetConfig()
 	require.NoError(t, err, "TCP GetConfig should succeed")
 	require.NotEmpty(t, cfg, "TCP GetConfig should return non-empty data")
 	t.Logf("TCP GetConfig keys: %d", len(cfg))
 
-	// 6. UpdateLabel / ListLabels / DeleteLabel
 	const tagName = "go-tcp-test-tag"
 	const tagValue = "tcp-test-value"
 
@@ -109,10 +99,6 @@ func TestAppmeshTCPOperations(t *testing.T) {
 
 }
 
-// startPlainFrameListener stands in for a daemon frame port that answers
-// plaintext (SSL.SSLEnabled=false) by accepting and immediately dropping TCP
-// connections: enough for the SDK to distinguish a plain dial (connect OK)
-// from a TLS dial (handshake failure).
 func startPlainFrameListener(t *testing.T) string {
 	t.Helper()
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
@@ -130,18 +116,12 @@ func startPlainFrameListener(t *testing.T) string {
 	return ln.Addr().String()
 }
 
-// TestNewTCPClientPlainTransportSelection pins the dial-mode selection: with
-// PlainTransport the client connects to a plaintext frame port and reconnects
-// in plain mode after the connection drops, while the default TLS mode fails
-// its handshake against the same plaintext port.
 func TestNewTCPClientPlainTransportSelection(t *testing.T) {
 	addr := startPlainFrameListener(t)
 
 	client, err := NewTCPClient(Option{AppMeshURI: addr, PlainTransport: true})
 	require.NoError(t, err, "plain dial against a plaintext frame port must connect")
 	require.True(t, client.tcpReq.Connected(), "plain client must report connected")
-	// The SSE side channel follows the transport: a plaintext daemon serves
-	// plaintext REST too.
 	require.Equal(t, "http", client.tcpReq.restBase.Scheme, "SSE side channel scheme")
 
 	client.CloseConnection()
@@ -150,14 +130,10 @@ func TestNewTCPClientPlainTransportSelection(t *testing.T) {
 	require.True(t, client.tcpReq.Connected(), "plain reconnect must succeed")
 	client.CloseConnection()
 
-	// Default mode dials TLS, so the same plaintext port fails the handshake.
 	_, err = NewTCPClient(Option{AppMeshURI: addr, InsecureSkipVerify: true})
 	require.Error(t, err, "TLS dial against a plaintext port must fail its handshake")
 }
 
-// startStaleFirstFrameServer accepts plaintext frames and records every
-// request. The first accepted connection closes right after reading its request
-// without replying (daemon idle-close); later connections answer 200.
 func startStaleFirstFrameServer(t *testing.T) (string, func() []Request) {
 	t.Helper()
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
@@ -210,9 +186,6 @@ func startStaleFirstFrameServer(t *testing.T) (string, func() []Request) {
 	}
 }
 
-// TestTCPRequesterRetriesIdempotentOnStaleConnection pins the direct-TCP
-// recovery rule: a GET that found its pooled connection closed by the daemon is
-// replayed once on a fresh connection.
 func TestTCPRequesterRetriesIdempotentOnStaleConnection(t *testing.T) {
 	addr, requests := startStaleFirstFrameServer(t)
 	client, err := NewTCPClient(Option{AppMeshURI: addr, PlainTransport: true, JWTToken: "test-token"})
@@ -230,9 +203,6 @@ func TestTCPRequesterRetriesIdempotentOnStaleConnection(t *testing.T) {
 	require.NotEqual(t, seen[0].UUID, seen[1].UUID, "the retry must use a fresh request UUID")
 }
 
-// TestTCPRequesterDoesNotReplayNonIdempotent pins the other half of the rule: a
-// request that may already have executed is never replayed (only GET/HEAD/
-// OPTIONS are considered idempotent; PUT included).
 func TestTCPRequesterDoesNotReplayNonIdempotent(t *testing.T) {
 	addr, requests := startStaleFirstFrameServer(t)
 	client, err := NewTCPClient(Option{AppMeshURI: addr, PlainTransport: true, JWTToken: "test-token"})

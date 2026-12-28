@@ -1,15 +1,8 @@
-# =============================================================================
-# Install Rules & Layout
-# =============================================================================
 
 set(SRC ${CMAKE_SOURCE_DIR})
 
-# Repo-native authentication configuration is installed on every platform.
-# Prepared third-party Dex executables remain outside the CMake install graph
-# and are copied into the package by the platform packaging script.
 set(APPMESH_INSTALL_AUTH_CONFIG ON)
 
-# Configuration Files (Root)
 install(FILES
     "${SRC}/src/daemon/config.yaml"
     "${SRC}/src/daemon/security/authorization.yaml"
@@ -18,8 +11,6 @@ install(FILES
     COMPONENT configs
 )
 
-# Project and dependency notices are package contents. Prepared runtime
-# components add their own exact upstream license beside these files later.
 install(FILES
     "${SRC}/LICENSE"
     "${SRC}/NOTICE"
@@ -39,11 +30,7 @@ if(APPMESH_INSTALL_AUTH_CONFIG)
     )
 endif()
 
-# Application definitions (apps/) are installed by their owning directories
-# under src/apps/. The Windows-only fixups live in cmake/InstallAppsWindows.cmake,
-# included after add_subdirectory(src) so that it sees the installed files.
 
-# Scripts (script/)
 install(FILES
     "${SRC}/script/pack/grafana_infinity.html"
     "${SRC}/src/daemon/rest/openapi.yaml"
@@ -57,7 +44,6 @@ install(FILES
     COMPONENT scripts
 )
 
-# OS-Specific Service Files
 if(APPLE)
     install(PROGRAMS
         "${SRC}/script/pack/appmesh.launchd.plist"
@@ -82,8 +68,6 @@ else()
         COMPONENT scripts)
 endif()
 
-# Prometheus/monitoring configs; the compose stacks themselves stay in the
-# repository (they drive host-side docker compose, never the packaged runtime).
 if(UNIX)
     install(DIRECTORY "${SRC}/script/docker/"
         DESTINATION script
@@ -93,7 +77,6 @@ if(UNIX)
     )
 endif()
 
-# SSL Scripts and Binaries (ssl/)
 if(WIN32)
     install(FILES "${SRC}/script/ssl/generate_ssl_cert.ps1" DESTINATION ssl COMPONENT scripts)
     # Package the OpenSSL the daemon links, not whatever `openssl` is first on
@@ -126,13 +109,11 @@ else()
     # TODO: macOS ssl can not work with pure openssl 
     if(APPLE)
         foreach(bin cfssl cfssljson)
-            # cfssl lives at /usr/local/bin by bootstrap contract (install_build_deps.sh pins GOBIN)
             install(PROGRAMS "/usr/local/bin/${bin}" DESTINATION ssl COMPONENT scripts)
         endforeach()
     endif()
 endif()
 
-# Windows: NSSM Service Manager
 if(WIN32)
     file(TO_CMAKE_PATH "$ENV{ChocolateyInstall}/lib/nssm/tools/nssm.exe" NSSM_EXE)
     install(PROGRAMS "${NSSM_EXE}" DESTINATION bin COMPONENT binaries)

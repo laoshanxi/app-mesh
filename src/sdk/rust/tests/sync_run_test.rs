@@ -1,4 +1,3 @@
-// sync_run_test.rs: paging of truncated `run_app` output against a stub server.
 
 use appmesh::{
     AppMeshClient, AppMeshError, ClientBuilder, SYNC_RUN_OUTPUT_PAGE_BYTES, SYNC_RUN_TRUNCATED_RETENTION_SECONDS,
@@ -51,7 +50,6 @@ async fn first_page_over_ceiling_raises_without_paging() {
 
 #[tokio::test]
 async fn short_final_page_crossing_ceiling_raises_and_keeps_the_run() {
-    // 1.4 pages: the first page is under the ceiling, the short final page crosses it.
     let mut server = Server::new_with_opts_async(ServerOpts { assert_on_drop: true, ..Default::default() }).await;
     let mut mocks: Vec<Mock> = Vec::new();
     mocks.push(truncated_sync_run(&mut server, "run-8", full_page(b'a')).await);
@@ -78,7 +76,6 @@ async fn short_final_page_crossing_ceiling_raises_and_keeps_the_run() {
 
 #[tokio::test]
 async fn empty_final_page_is_still_under_ceiling() {
-    // One full page and an empty follow-up: exactly the ceiling, so the run is returned and deleted.
     let mut server = Server::new_with_opts_async(ServerOpts { assert_on_drop: true, ..Default::default() }).await;
     let mut mocks: Vec<Mock> = Vec::new();
     mocks.push(truncated_sync_run(&mut server, "run-9", full_page(b'a')).await);
@@ -125,7 +122,6 @@ async fn exactly_at_ceiling_with_short_final_page_deletes_the_run() {
     drop(mocks);
 }
 
-/// A truncated sync-run reply (full first page, truncated headers, named run).
 async fn truncated_sync_run(server: &mut Server, run_name: &str, first_page: Vec<u8>) -> Mock {
     server
         .mock("POST", "/appmesh/apps/run")
@@ -143,7 +139,6 @@ async fn truncated_sync_run(server: &mut Server, run_name: &str, first_page: Vec
 #[tokio::test]
 async fn untruncated_run_keeps_legacy_return_value() {
     let mut server = Server::new_with_opts_async(ServerOpts { assert_on_drop: true, ..Default::default() }).await;
-    // assert_on_drop checks each expect(n) when the mocks are dropped.
     let mut mocks: Vec<Mock> = Vec::new();
     mocks.push(
         server
@@ -161,13 +156,11 @@ async fn untruncated_run_keeps_legacy_return_value() {
     let (exit_code, output) = client.run_sync("echo hello", 60, 120).await.unwrap();
     assert_eq!(exit_code, Some(3));
     assert_eq!(output, "execution successful");
-    // No truncation headers: nothing is paged and nothing is deleted.
 }
 
 #[tokio::test]
 async fn truncated_run_collects_pages_and_advances_byte_cursor() {
     let mut server = Server::new_with_opts_async(ServerOpts { assert_on_drop: true, ..Default::default() }).await;
-    // assert_on_drop checks each expect(n) when the mocks are dropped.
     let mut mocks: Vec<Mock> = Vec::new();
     mocks.push(
         server
@@ -183,7 +176,6 @@ async fn truncated_run_collects_pages_and_advances_byte_cursor() {
             .create_async()
             .await,
     );
-    // Second page is full, third is short: the run ends there.
     mocks.push(
         server
             .mock("GET", "/appmesh/apps/run-1/output")
@@ -227,7 +219,6 @@ async fn truncated_run_collects_pages_and_advances_byte_cursor() {
 #[tokio::test]
 async fn exactly_one_page_reads_one_empty_page() {
     let mut server = Server::new_with_opts_async(ServerOpts { assert_on_drop: true, ..Default::default() }).await;
-    // assert_on_drop checks each expect(n) when the mocks are dropped.
     let mut mocks: Vec<Mock> = Vec::new();
     mocks.push(
         server
@@ -242,7 +233,6 @@ async fn exactly_one_page_reads_one_empty_page() {
             .create_async()
             .await,
     );
-    // Exactly one page: the follow-up read returns nothing, which also means "complete".
     mocks.push(
         server
             .mock("GET", "/appmesh/apps/run-2/output")
@@ -266,9 +256,7 @@ async fn exactly_one_page_reads_one_empty_page() {
 #[tokio::test]
 async fn multibyte_character_split_across_pages_is_kept() {
     let mut server = Server::new_with_opts_async(ServerOpts { assert_on_drop: true, ..Default::default() }).await;
-    // assert_on_drop checks each expect(n) when the mocks are dropped.
     let mut mocks: Vec<Mock> = Vec::new();
-    // The 3-byte character lands on the page boundary: 1 byte on page 1, 2 bytes on page 2.
     let mut first = full_page(b'a');
     first[SYNC_RUN_OUTPUT_PAGE_BYTES - 1] = "世".as_bytes()[0];
     mocks.push(
@@ -306,7 +294,6 @@ async fn multibyte_character_split_across_pages_is_kept() {
 #[tokio::test]
 async fn max_output_exceeded_errors_and_keeps_the_run() {
     let mut server = Server::new_with_opts_async(ServerOpts { assert_on_drop: true, ..Default::default() }).await;
-    // assert_on_drop checks each expect(n) when the mocks are dropped.
     let mut mocks: Vec<Mock> = Vec::new();
     mocks.push(
         server
@@ -331,7 +318,6 @@ async fn max_output_exceeded_errors_and_keeps_the_run() {
             .create_async()
             .await,
     );
-    // The run must stay readable: no DELETE, no further paging.
 
     let client = create_test_client(&server);
     let ceiling = SYNC_RUN_OUTPUT_PAGE_BYTES as u64 + 1024;
@@ -355,7 +341,6 @@ async fn max_output_exceeded_errors_and_keeps_the_run() {
 #[tokio::test]
 async fn max_output_not_exceeded_still_deletes_the_run() {
     let mut server = Server::new_with_opts_async(ServerOpts { assert_on_drop: true, ..Default::default() }).await;
-    // assert_on_drop checks each expect(n) when the mocks are dropped.
     let mut mocks: Vec<Mock> = Vec::new();
     mocks.push(
         server
@@ -390,7 +375,6 @@ async fn max_output_not_exceeded_still_deletes_the_run() {
 #[tokio::test]
 async fn failed_run_delete_is_tolerated() {
     let mut server = Server::new_with_opts_async(ServerOpts { assert_on_drop: true, ..Default::default() }).await;
-    // assert_on_drop checks each expect(n) when the mocks are dropped.
     let mut mocks: Vec<Mock> = Vec::new();
     mocks.push(
         server
@@ -467,7 +451,6 @@ async fn untruncated_max_output_enforced_by_byte_length() {
         .await;
 
     let client = create_test_client(&server);
-    // "café" is 5 UTF-8 bytes (4 chars); ceiling counts raw bytes.
     let err = client.run_sync_with_max_output("echo cafe", 60, 120, Some(4)).await.unwrap_err();
     assert!(matches!(
         err,

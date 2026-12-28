@@ -1,4 +1,3 @@
-# src/daemon/process/CMakeLists.txt
 
 file(GLOB SRC_LIST CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/*.cpp)
 if (WIN32)
@@ -8,6 +7,4 @@ endif()
 add_library(process STATIC ${SRC_LIST})
 add_library(${PROJECT_NAME}::process ALIAS process)
 
-# Boost.Process V2 compiled symbols (process_environment, close_all, error categories)
-# spdlog: keep the inline registry out of these objects (see rest/CMakeLists.txt).
 target_link_libraries(process PRIVATE Boost::process spdlog::spdlog)

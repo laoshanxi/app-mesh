@@ -2,10 +2,7 @@ import { createRouter, createWebHashHistory } from "vue-router";
 
 import Layout from "@/layout/index.vue";
 
-// Route meta legend: hidden = hide in sidebar; alwaysShow keeps a single-child root visible;
-// name is needed by <keep-alive>; meta: roles, title, icon, breadcrumb:false, activeMenu.
 
-// constantRoutes — base pages with no permission requirements.
 export const constantRoutes = [
   {
     path: "/login",
@@ -82,7 +79,6 @@ export const constantRoutes = [
       }
     ]
   },
-  // Workflow + AI Agent share a group: the engine orchestrates the LLM agent (Scenario A).
   {
     path: "/workflow",
     component: Layout,
@@ -125,7 +121,6 @@ export const constantRoutes = [
       }
     ]
   },
-  // back-compat for old bookmarks
   {
     path: "/shell",
     redirect: "/compute/shell",
@@ -193,7 +188,6 @@ export const constantRoutes = [
         meta: {
           title: "Access Control",
           icon: "security",
-          // Binding, role, group, and policy export endpoints require policy-view.
           roles: ["policy-view"]
         }
       }
@@ -211,7 +205,6 @@ export const constantRoutes = [
         meta: {
           title: "Namespaces",
           icon: "nodes",
-          // GET /appmesh/namespaces requires policy-view; create/delete need namespace-set.
           roles: ["policy-view"]
         }
       }
@@ -237,7 +230,6 @@ export const constantRoutes = [
         path: "index",
         name: "Prometheus",
         component: () => import("@/views/prometheus/index.vue"),
-        // /appmesh/metrics requires config-view when REST.MetricsRequireAuth is on (the default)
         meta: { title: "Prometheus", icon: "Prometheus", roles: ["config-view"] }
       }
     ]
@@ -259,7 +251,6 @@ export const constantRoutes = [
     component: () => import("@/views/refresh.vue"),
     hidden: true
   },
-  // 404 catch-all must be last
   { path: "/:pathMatch(.*)*", redirect: "/404", hidden: true }
 ];
 

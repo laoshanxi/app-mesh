@@ -11,7 +11,6 @@ import (
 	"testing"
 )
 
-// workflowSecretRequester records one broker call and returns a scripted reply.
 type workflowSecretRequester struct {
 	method   string
 	path     string

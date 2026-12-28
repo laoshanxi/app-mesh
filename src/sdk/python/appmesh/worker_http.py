@@ -10,7 +10,6 @@ import time
 from http import HTTPStatus
 from typing import Optional, Tuple, Union
 
-# Local imports
 from .client_http import AppMeshClient
 from .exceptions import AppMeshError, AppMeshProcessSupersededError, AppMeshWorkerRejectedError
 
@@ -150,9 +149,6 @@ class AppMeshWorker:
             if max_retries is not None and failed_attempts > max_retries:
                 raise AppMeshError(f"fetch_task failed after {failed_attempts} attempts (max_retries={max_retries})")
 
-            # Progressive backoff: the first retries stay fast for transient
-            # blips, a sustained outage (wrong port, daemon down) idles instead
-            # of burning CPU at ten attempts per second.
             delay = min(self._RETRY_DELAY_SECONDS * (2 ** min(failed_attempts - 1, 6)),
                         self._RETRY_DELAY_MAX_SECONDS)
             remaining = delay - (time.monotonic() - attempt_start)

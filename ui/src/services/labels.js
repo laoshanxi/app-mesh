@@ -9,8 +9,8 @@ export default {
         vueComp.listError = false;
       })
       .catch(() => {
-        vueComp.listError = true; // failed fetch: retryable empty-state, not "No Data"
-      }) // onError already showed the toast
+        vueComp.listError = true;
+      })
       .finally(() => {
         vueComp.listLoading = false;
       });
@@ -21,7 +21,6 @@ export default {
       ElMessage.error('Label key and value cannot be empty');
       return;
     }
-    // backend route /appmesh/labels/([^/\*]+) rejects keys containing '/' or '*'
     if (/[/*]/.test(row.key.trim())) {
       ElMessage.error('Label key cannot contain "/" or "*"');
       return;
@@ -33,7 +32,7 @@ export default {
         ElMessage.success('Label updated successfully');
         vueComp.refresh();
       })
-      .catch(() => { }) // onError already showed the toast
+      .catch(() => { })
       .finally(() => {
         vueComp.listLoading = false;
       });
@@ -62,7 +61,7 @@ export default {
         ElMessage.success(`Label "${row.key}" removed successfully`);
         vueComp.refresh();
       })
-      .catch(() => { }) // cancel, or onError already showed the toast
+      .catch(() => { })
       .finally(() => {
         vueComp.listLoading = false;
       });

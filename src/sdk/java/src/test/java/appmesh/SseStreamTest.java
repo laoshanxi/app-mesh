@@ -19,13 +19,8 @@ import java.util.concurrent.atomic.AtomicInteger;
 
 import org.junit.jupiter.api.Test;
 
-/**
- * Offline framing and error-mapping coverage for {@link SseStream} (no daemon, no sockets);
- * vectors mirror the wire examples in docs/source/Streaming.md and the Python iter_sse_events parser.
- */
 public class SseStreamTest {
 
-    /** Minimal read-only connection answering a fixed body with HTTP 200. */
     private static final class FakeConnection extends HttpURLConnection {
         private final byte[] body;
 

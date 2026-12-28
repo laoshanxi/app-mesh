@@ -19,9 +19,6 @@ import (
 	appmesh "github.com/laoshanxi/app-mesh/src/sdk/go"
 )
 
-// unsetEnv removes an environment variable for the test, restoring it after.
-// Unlike t.Setenv(key, "") this makes LookupEnv report the variable as absent,
-// which the daemon's env-override semantics distinguish from an empty value.
 func unsetEnv(t *testing.T, key string) {
 	t.Helper()
 	saved, had := os.LookupEnv(key)
@@ -35,9 +32,6 @@ func unsetEnv(t *testing.T, key string) {
 	t.Cleanup(func() { _ = os.Unsetenv(key) })
 }
 
-// isolateHostInstall pins install/work discovery to a scratch root so host
-// /opt/appmesh (or exported APPMESH_HOME/WORK_DIR) cannot leak into policy
-// tests that assert TLS-verification behavior only.
 func isolateHostInstall(t *testing.T) {
 	t.Helper()
 	t.Setenv(EnvConfigRoot, t.TempDir())
@@ -47,11 +41,6 @@ func isolateHostInstall(t *testing.T) {
 	unsetEnv(t, EnvSSLEnabled)
 }
 
-// TestApplyDefaultsToVerify pins the policy defaults: verification is on
-// unless explicitly opted out, an opt-out wins over a pinned CA, and a
-// typo in the opt-out value fails closed to verification. Engine clients
-// carry real bearers/capabilities, so a policy that silently skipped
-// verification would leak those credentials to a network attacker.
 func TestApplyDefaultsToVerify(t *testing.T) {
 	isolateHostInstall(t)
 	const anyCA = "/opt/appmesh/ssl/ca.pem"
@@ -75,8 +64,6 @@ func TestApplyDefaultsToVerify(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Setenv(EnvVerify, tc.verifyEnv)
 			t.Setenv(EnvCA, tc.caEnv)
-			// Pin the transport probes away from a possible host /opt/appmesh:
-			// these cases assert the TLS-verification policy only.
 			t.Setenv(EnvTransport, "tls")
 			opt := appmesh.Option{}
 			Apply(&opt)
@@ -93,11 +80,6 @@ func TestApplyDefaultsToVerify(t *testing.T) {
 	}
 }
 
-// TestApplyVerifiesDaemonCertificate proves the policy is enforced on the
-// wire, not just in Option fields: a client built via Apply connects to a
-// self-signed TLS daemon when APPMESH_CA pins that certificate, and fails
-// closed (TLS verification error) when the CA does not match. This is the
-// local self-signed development path E2E relies on.
 func TestApplyVerifiesDaemonCertificate(t *testing.T) {
 	addr, goodCA := startTestTLSDaemon(t)
 	badDER, _ := generateSelfSigned(t)
@@ -105,7 +87,6 @@ func TestApplyVerifiesDaemonCertificate(t *testing.T) {
 
 	t.Setenv(EnvVerify, "")
 	t.Setenv(EnvCA, goodCA)
-	// Pin the transport to TLS: this test asserts certificate verification.
 	t.Setenv(EnvTransport, "tls")
 	opt := appmesh.Option{AppMeshURI: addr}
 	Apply(&opt)
@@ -118,7 +99,6 @@ func TestApplyVerifiesDaemonCertificate(t *testing.T) {
 	}
 	client.CloseConnection()
 
-	// A mismatched CA must fail closed instead of silently connecting.
 	t.Setenv(EnvCA, badCA)
 	opt = appmesh.Option{AppMeshURI: addr}
 	Apply(&opt)
@@ -128,9 +108,6 @@ func TestApplyVerifiesDaemonCertificate(t *testing.T) {
 	}
 }
 
-// generateSelfSigned returns a fresh self-signed certificate (DER) plus its
-// TLS form, usable as both the server certificate and its own root CA, like a
-// dev self-signed App Mesh deployment.
 func generateSelfSigned(t *testing.T) ([]byte, tls.Certificate) {
 	t.Helper()
 	key, err := rsa.GenerateKey(rand.Reader, 2048)
@@ -164,8 +141,6 @@ func writeCert(t *testing.T, der []byte) string {
 	return path
 }
 
-// startTestTLSDaemon runs a local TLS listener presenting a self-signed
-// certificate and returns its address plus the CA file that verifies it.
 func startTestTLSDaemon(t *testing.T) (addr, caFile string) {
 	t.Helper()
 	der, serverCert := generateSelfSigned(t)
@@ -186,8 +161,6 @@ func startTestTLSDaemon(t *testing.T) (addr, caFile string) {
 			if err != nil {
 				return
 			}
-			// Drive the server-side handshake, then drop the connection; the
-			// SDK client only needs the handshake to verify the certificate.
 			go func() {
 				defer conn.Close()
 				if err := conn.SetDeadline(time.Now().Add(5 * time.Second)); err != nil {
@@ -201,8 +174,6 @@ func startTestTLSDaemon(t *testing.T) (addr, caFile string) {
 	return ln.Addr().String(), caFile
 }
 
-// writeDaemonConfig writes a daemon config.yaml at rel (relative to the test's
-// config root) and returns the root.
 func writeDaemonConfig(t *testing.T, rel, content string) string {
 	t.Helper()
 	root := t.TempDir()
@@ -216,16 +187,10 @@ func writeDaemonConfig(t *testing.T, rel, content string) string {
 	return root
 }
 
-// sslConfig renders a daemon REST.SSL block with the given SSLEnabled value.
 func sslConfig(enabled bool) string {
 	return fmt.Sprintf("REST:\n  SSL:\n    SSLEnabled: %v\n", enabled)
 }
 
-// TestTransportPlainResolvesByEnvThenConfig pins the transport-selection
-// priority: APPMESH_ENGINE_TRANSPORT wins outright, otherwise the daemon's
-// effective config.yaml decides in the daemon's own search order
-// (work/config/config.yaml before config/config.yaml), and a missing key,
-// missing file or broken YAML fails closed to TLS.
 func TestTransportPlainResolvesByEnvThenConfig(t *testing.T) {
 	cases := []struct {
 		name      string
@@ -250,7 +215,7 @@ func TestTransportPlainResolvesByEnvThenConfig(t *testing.T) {
 			if tc.envSet {
 				t.Setenv(EnvTransport, tc.env)
 			} else {
-				t.Setenv(EnvTransport, "") // empty behaves as unset
+				t.Setenv(EnvTransport, "")
 			}
 			if tc.workCfg != "" {
 				t.Setenv(EnvConfigRoot, writeDaemonConfig(t, filepath.Join("work", "config", "config.yaml"), tc.workCfg))
@@ -272,9 +237,6 @@ func TestTransportPlainResolvesByEnvThenConfig(t *testing.T) {
 	}
 }
 
-// TestApplyPlainSkipsCA pins the plain-mode Apply behavior: no CA is pinned
-// (a leftover or missing APPMESH_CA must not hard-fail client creation on a
-// plaintext daemon) and the TLS verification fields stay untouched.
 func TestApplyPlainSkipsCA(t *testing.T) {
 	isolateHostInstall(t)
 	t.Setenv(EnvTransport, "plain")
@@ -293,10 +255,6 @@ func TestApplyPlainSkipsCA(t *testing.T) {
 	}
 }
 
-// TestRESTPortResolvesEffectiveConfig pins the local Engine REST entry: the
-// native WebSocketPort listener when enabled, else the agent RestListenPort;
-// APPMESH_REST_<Key> overrides win, and an existing config without the port
-// keys mirrors the daemon's parsed zero values.
 func TestRESTPortUsesAppMeshHomeWhenConfigRootUnset(t *testing.T) {
 	home := writeDaemonConfig(t, filepath.Join("work", "config", "config.yaml"),
 		"REST:\n  WebSocketPort: 0\n  RestListenPort: 7070\n")
@@ -342,9 +300,6 @@ func TestRESTPortResolvesEffectiveConfig(t *testing.T) {
 	}
 }
 
-// TestResolveInstallRootFrom pins install-root discovery: config-root env,
-// then APPMESH_HOME, then the <bin>/.. layout carrying config/ or work/, then
-// the OS default.
 func TestResolveInstallRootFrom(t *testing.T) {
 	t.Setenv("APPMESH_WORK_DIR", "")
 	t.Setenv("APPMESH_BaseConfig_WorkingDirectory", "")
@@ -432,8 +387,6 @@ func TestResolveInstallRootFrom(t *testing.T) {
 	})
 }
 
-// TestResolveWorkDir pins work-dir resolution: APPMESH_WORK_DIR, then
-// APPMESH_BaseConfig_WorkingDirectory, then <root>/work; relative joins root.
 func TestResolveWorkDir(t *testing.T) {
 	root := t.TempDir()
 
@@ -469,8 +422,6 @@ func TestResolveWorkDir(t *testing.T) {
 	})
 }
 
-// TestResolveCA pins CA discovery: APPMESH_CA, then <workDir>/ssl/ca.pem,
-// then <root>/ssl/ca.pem; non-files (directories, missing paths) are skipped.
 func TestResolveCA(t *testing.T) {
 	isolateHostInstall(t)
 	root := t.TempDir()
@@ -534,9 +485,6 @@ func TestResolveCA(t *testing.T) {
 	})
 }
 
-// TestApplyCAPrecedence pins Apply's CA selection: explicit APPMESH_CA wins
-// over discovered <workDir>/ssl/ca.pem and <root>/ssl/ca.pem, while verify
-// opt-out and plain mode skip CA pinning.
 func TestApplyCAPrecedence(t *testing.T) {
 	isolateHostInstall(t)
 	root := t.TempDir()
@@ -615,14 +563,6 @@ func TestApplyCAPrecedence(t *testing.T) {
 	})
 }
 
-// TestEnvSSLEnabledOverridesConfigFile pins the env-override deployment: the
-// daemon coerces APPMESH_REST_SSL_SSLEnabled onto its REST.SSL.SSLEnabled leaf
-// after loading config.yaml (Configuration::applyEnvConfig on the bool leaf),
-// so an env-only plain deployment — file absent or still TLS — must dial
-// plaintext frames. Before this input existed the engine kept TLS-dialing the
-// plaintext frame port and crash-looped on the daemon's "invalid frame header"
-// answers (fix5 report, env-override scenario). APPMESH_ENGINE_TRANSPORT still
-// wins outright; this decides only when it is unset.
 func TestEnvSSLEnabledOverridesConfigFile(t *testing.T) {
 	cases := []struct {
 		name      string
@@ -647,9 +587,6 @@ func TestEnvSSLEnabledOverridesConfigFile(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			isolateHostInstall(t)
-			// isolateHostInstall unsets the variable; a row that names an env
-			// value re-sets it present, distinguishing "" (present-empty, the
-			// daemon coerces it to disabled) from absent (file decides).
 			if tc.name != "env unset keeps the config file decision" {
 				t.Setenv(EnvSSLEnabled, tc.sslEnv)
 			}
@@ -664,11 +601,6 @@ func TestEnvSSLEnabledOverridesConfigFile(t *testing.T) {
 	}
 }
 
-// TestEnvSSLEnabledParsing pins the envSSLEnabled coercion tuples against the
-// daemon's Configuration::applyEnvConfig bool semantics: Utility::isNumber
-// values ("[+-]?[0-9]+") decide by > 0 (sign alone beyond int range), any other
-// value only the exact "true" enables; presence — even empty — applies the
-// override, absence does not.
 func TestEnvSSLEnabledParsing(t *testing.T) {
 	cases := []struct {
 		name           string
@@ -710,10 +642,6 @@ func TestEnvSSLEnabledParsing(t *testing.T) {
 	}
 }
 
-// TestResolveClientCertificate pins client certificate discovery: the first
-// complete pair at <workDir>/ssl, then <root>/ssl. Workflow must present this
-// certificate when the daemon runs with VerifyClient=true, or it crash-loops
-// on the TLS handshake.
 func TestResolveClientCertificate(t *testing.T) {
 	isolateHostInstall(t)
 	root := t.TempDir()
@@ -762,9 +690,6 @@ func TestResolveClientCertificate(t *testing.T) {
 	})
 }
 
-// TestApplyPresentsClientCertificate proves the workflow connects to a
-// VerifyClient=true daemon: Apply loads the discovered client pair, and the
-// TLS handshake succeeds only when the daemon trusts that certificate.
 func TestApplyPresentsClientCertificate(t *testing.T) {
 	isolateHostInstall(t)
 	root := t.TempDir()
@@ -807,7 +732,6 @@ func TestApplyPresentsClientCertificate(t *testing.T) {
 	}
 	client.CloseConnection()
 
-	// Without the certificate the same daemon rejects the handshake.
 	if err := os.Remove(filepath.Join(dir, "client.pem")); err != nil {
 		t.Fatal(err)
 	}
@@ -822,8 +746,6 @@ func TestApplyPresentsClientCertificate(t *testing.T) {
 	}
 }
 
-// startTestMTLSDaemon runs a local TLS listener that requires a client
-// certificate signed by clientDER (the self-signed client certificate itself).
 func startTestMTLSDaemon(t *testing.T, clientDER []byte) (addr, caFile string) {
 	t.Helper()
 	der, serverCert := generateSelfSigned(t)

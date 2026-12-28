@@ -6,7 +6,6 @@ yarn-debug.log*
 yarn-error.log*
 .vite/
 
-# Editor directories and files
 .idea
 .vscode
 *.suo
@@ -14,5 +13,4 @@ yarn-error.log*
 *.njsproj
 *.sln
 
-# local clone of the laoshanxi/picture image repo (screenshots)
 /picture/

@@ -42,7 +42,7 @@ def test_other_approver_decides_once(tmp_path, monkeypatch):
 	_isolated(tmp_path, monkeypatch)
 	rec = approval.create("t", "zhangsan", "high")
 	assert approval.decide(rec["id"], "approved", "wangwu")["status"] == "ok"
-	assert approval.decide(rec["id"], "rejected", "wangwu")["status"] == "error"  # already approved
+	assert approval.decide(rec["id"], "rejected", "wangwu")["status"] == "error"
 
 
 def test_oa_create_ignores_caller_payload(tmp_path, monkeypatch):
@@ -66,21 +66,14 @@ def test_gate_blocks_forged_payload_approval(tmp_path, monkeypatch):
 
 def test_gate_end_to_end_single_use(tmp_path, monkeypatch):
 	_isolated(tmp_path, monkeypatch)
-	# 登记审批
 	r = ops_action.handler({"action": "restart-service", "service": "nginx", "requester": "zhangsan"})
 	assert r["status"] == "approval_required"
 	aid = r["approval_id"]
-	# 申请人自审批被拒
 	assert oa_approval.handler({"action": "approve", "id": aid, "by": "zhangsan"})["status"] == "error"
-	# 未审批先执行被拒
 	assert ops_action.handler({"action": "restart-service", "service": "nginx", "approval_id": aid})["status"] == "approval_required"
-	# 审批人通过
 	assert oa_approval.handler({"action": "approve", "id": aid, "by": "wangwu"})["status"] == "ok"
-	# 服务不匹配被拒
 	assert ops_action.handler({"action": "restart-service", "service": "mysql", "approval_id": aid})["status"] == "error"
-	# 正确执行
 	assert ops_action.handler({"action": "restart-service", "service": "nginx", "approval_id": aid})["status"] == "ok"
-	# 第二次执行被拒
 	again = ops_action.handler({"action": "restart-service", "service": "nginx", "approval_id": aid})
 	assert again["status"] == "error"
 	assert "已被使用" in again["message"]
@@ -144,7 +137,7 @@ def test_corrupt_db_is_quarantined_and_service_recovers(tmp_path, monkeypatch):
 	quarantined = list(tmp_path.glob("approvals.db.corrupt-*"))
 	assert len(quarantined) == 1
 	assert quarantined[0].read_bytes().startswith(b"SQLite format 3")
-	assert not (tmp_path / "approvals.db-journal").exists()  # 旧库的旁车不回放进新空库
+	assert not (tmp_path / "approvals.db-journal").exists()
 	assert stat.S_IMODE((tmp_path / "approvals.db").stat().st_mode) == 0o600
 
 
@@ -152,7 +145,7 @@ def test_foreign_file_is_deleted_not_archived(tmp_path, monkeypatch):
 	"""非 SQLite 的遗留数据文件直接删除重建，不挥 .corrupt 存档。"""
 	_isolated(tmp_path, monkeypatch)
 	(tmp_path / "approvals.db").write_text('{"AP-old0001": {"id": "AP-old0001", "title": "旧单"}}', encoding="utf-8")
-	assert approval.get("AP-old0001") is None  # 遗留数据不迁移不保留
+	assert approval.get("AP-old0001") is None
 	db = tmp_path / "approvals.db"
-	assert db.read_bytes().startswith(b"SQLite format 3")  # 服务直接以全新空账本继续
+	assert db.read_bytes().startswith(b"SQLite format 3")
 	assert not list(tmp_path.glob("approvals.db.corrupt-*"))

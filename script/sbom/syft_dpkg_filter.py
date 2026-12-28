@@ -44,7 +44,6 @@ class Package:
 
         output = []
         for key, value in self.fields.items():
-            # Handle multiline values with proper indentation
             if "\n" in value:
                 lines = value.split("\n")
                 output.append(f"{key}: {lines[0]}")
@@ -67,7 +66,6 @@ def parse_status_file(file_path: Path) -> Dict[str, Package]:
             for line_num, line in enumerate(f, 1):
                 line = line.rstrip()
 
-                # Empty line indicates end of a package block
                 if not line:
                     if current_package and "Package" in current_package.fields:
                         pkg_name = current_package.fields["Package"]
@@ -77,7 +75,6 @@ def parse_status_file(file_path: Path) -> Dict[str, Package]:
                     continue
 
                 if line.startswith((" ", "\t")):
-                    # Continuation line
                     if current_package and current_field:
                         current_package.fields[current_field] += "\n" + line
                     else:
@@ -97,7 +94,6 @@ def parse_status_file(file_path: Path) -> Dict[str, Package]:
                 else:
                     logging.warning(f"Skipping malformed line {line_num}: {line[:50]}...")
 
-            # Final package (if file doesn’t end with a newline)
             if current_package and "Package" in current_package.fields:
                 pkg_name = current_package.fields["Package"]
                 packages[pkg_name] = current_package
@@ -121,10 +117,9 @@ def write_status_file(packages: Dict[str, Package], output_path: Path) -> None:
             package_list = list(packages.values())
             for i, package in enumerate(package_list):
                 package_str = package.to_string()
-                if package_str:  # Only write non-empty packages
+                if package_str:
                     f.write(package_str)
                     f.write("\n")
-                    # Add separator between packages (except after the last one)
                     if i < len(package_list) - 1:
                         f.write("\n")
     except Exception as e:
@@ -144,11 +139,9 @@ def read_package_list(file_path: Path) -> Set[str]:
             packages: Set[str] = set()
             for line_num, line in enumerate(f, 1):
                 line = line.strip()
-                # Skip empty lines and comments
                 if not line or line.startswith("#"):
                     continue
 
-                # Warn if name looks suspicious
                 if not line.replace("-", "").replace(".", "").replace("+", "").replace("_", "").isalnum():
                     logging.warning(f"Suspicious package name on line {line_num}: {line}")
 
@@ -191,14 +184,11 @@ def main() -> None:
     package_list_file = Path(sys.argv[3])
 
     try:
-        # Validate inputs
         validate_inputs(status_file, output_file, package_list_file)
 
-        # Read the package list from file
         keep_packages = read_package_list(package_list_file)
         logging.info(f"Loaded {len(keep_packages)} packages to keep")
 
-        # Parse the status file
         logging.info("Parsing dpkg status file...")
         all_packages = parse_status_file(status_file)
         logging.info(f"Found {len(all_packages)} total packages in status file")
@@ -207,19 +197,16 @@ def main() -> None:
             logging.warning("Package list is empty; retaining all packages")
             filtered_packages = all_packages
         else:
-            # Filter packages
             filtered_packages = {name: pkg for name, pkg in all_packages.items() if name in keep_packages}
 
             logging.info(f"Filtered down to {len(filtered_packages)} packages")
 
-            # Report missing packages
             missing_packages = keep_packages - set(filtered_packages.keys())
             if missing_packages:
                 logging.warning(f"{len(missing_packages)} packages not found in status file:")
                 for name in sorted(missing_packages):
                     logging.warning(f"  - {name}")
 
-        # Write filtered results
         logging.info(f"Writing filtered status file to: {output_file}")
         write_status_file(filtered_packages, output_file)
 

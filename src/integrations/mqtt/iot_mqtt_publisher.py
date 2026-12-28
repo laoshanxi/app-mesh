@@ -8,10 +8,8 @@ import paho.mqtt.client as mqtt
 from config import BROKER, PORT, TOPIC
 
 
-# Logical device ID (this identifies your device in the backend)
 DEVICE_ID = "device-001"
 
-# MQTT client ID must be globally unique per connection
 CLIENT_ID = f"{DEVICE_ID}-{uuid.uuid4().hex[:6]}"
 
 
@@ -42,11 +40,10 @@ def main():
     client = mqtt.Client(client_id=CLIENT_ID, callback_api_version=mqtt.CallbackAPIVersion.VERSION2)
     client.on_connect = on_connect
     client.on_disconnect = on_disconnect
-    client.reconnect_delay_set(min_delay=1, max_delay=30)  # Auto-reconnect
+    client.reconnect_delay_set(min_delay=1, max_delay=30)
     client.connect(BROKER, PORT, keepalive=60)
     client.loop_start()
 
-    # Wait until connected
     while not client.is_connected():
         time.sleep(0.1)
 
@@ -54,7 +51,7 @@ def main():
         message = simulate_device_data()
         print(f"[PUBLISH] {message}")
         client.publish(TOPIC, message)
-        time.sleep(2)  # every 2 seconds
+        time.sleep(2)
 
 
 if __name__ == "__main__":

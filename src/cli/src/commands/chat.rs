@@ -18,7 +18,6 @@ const READY_POLL_INTERVAL: Duration = Duration::from_millis(250);
 const READY_TIMEOUT: Duration = Duration::from_secs(15);
 const CLOSE_TIMEOUT: i32 = 20;
 const CLEANUP_GRACE_SECONDS: i32 = 120;
-// Matches the daemon's MAX_RUN_APP_TIMEOUT_SECONDS (3 days).
 const MAX_RUN_TIMEOUT_SECONDS: u64 = 259_200;
 
 static INTERRUPT_CLEANUP: Mutex<Option<(Arc<AppMeshClientWSS>, String, String)>> = Mutex::new(None);
@@ -43,15 +42,11 @@ struct SessionInfo<'a> {
 }
 
 pub async fn chat(cli: &Cli, args: &ChatArgs) -> Result<i32> {
-    // Validate everything locally before connecting so bad arguments fail fast.
     let env_overrides = parse_env_overrides(&args.env)?;
     let timeout = validate_timeout(args.timeout)?;
     let max_time = max_time_seconds(args.max_hours)?;
     let single = single_message(&args.message)?;
 
-    // The session id identifies both the worker and the conversation the CLI prints,
-    // so -e must not redirect it to a different id. The worker max lifetime follows
-    // --max-hours so its reaper cleans up before the daemon run timeout kills it.
     let session_id = Uuid::new_v4().simple().to_string();
     let env_map = build_session_env(&session_id, args.max_hours, env_overrides);
     let client: Arc<AppMeshClientWSS> = build_client_with_auth(cli).await?;
@@ -78,8 +73,6 @@ pub async fn chat(cli: &Cli, args: &ChatArgs) -> Result<i32> {
         run_session(&client, &info, single).await
     }
     .await;
-    // Best effort: session_close deletes the session and makes a Scenario B worker exit,
-    // so the daemon removes the OneShot run instance. Failures must not mask the outcome.
     let _ = client.run_task(&run_name, session_close_payload(&session_id), CLOSE_TIMEOUT).await;
     clear_interrupt_cleanup();
     outcome
@@ -180,7 +173,6 @@ fn parse_repl_action(input: &str) -> ReplAction {
         "/help" => ReplAction::Help,
         "/clear" | "/new" => ReplAction::Clear,
         "/status" => ReplAction::Status,
-        // The Claude Code engine handles /compact itself (query_source=compact).
         "/compact" => ReplAction::Turn,
         other if other.starts_with('/') => ReplAction::Unknown(other.to_string()),
         _ => ReplAction::Turn,
@@ -319,7 +311,6 @@ async fn send_turn(client: &AppMeshClientWSS, run_name: &str, session_id: &str, 
                 }
             }
             Ok(None) => break,
-            // next() maps error/timeout end frames to an error and records the end marker.
             Err(error) => {
                 if !ended_with_newline {
                     eprintln!();
@@ -388,8 +379,6 @@ fn max_time_seconds(hours: u32) -> Result<i32> {
     if hours == 0 {
         bail!("--max-hours must be greater than 0");
     }
-    // Extra grace over the worker's own max-lifetime so its reaper cleans the
-    // session workdir before the daemon hard-kills the process.
     let seconds = (hours as u64).saturating_mul(3600) + CLEANUP_GRACE_SECONDS as u64;
     if seconds > MAX_RUN_TIMEOUT_SECONDS {
         bail!("--max-hours must be at most 71 (the daemon run timeout limit is 72 hours)");
@@ -492,7 +481,6 @@ mod tests {
         for exit in ["exit", "q", "/exit", "/quit"] {
             assert!(matches!(parse_repl_action(exit), ReplAction::Exit), "{}", exit);
         }
-        // /compact must reach the Claude Code engine, which owns compaction.
         assert!(matches!(parse_repl_action("/compact"), ReplAction::Turn));
         assert!(matches!(parse_repl_action("hello"), ReplAction::Turn));
         assert!(matches!(parse_repl_action("/hemp"), ReplAction::Unknown(_)));
@@ -545,7 +533,6 @@ mod tests {
     fn session_env_carries_id_max_hours_and_overrides() {
         let env = build_session_env("sid", 3, vec![("M".into(), "v".into())]);
         assert_eq!(env.get("LLMAGENT_SESSION_ID").map(String::as_str), Some("sid"));
-        // The worker reaper must use the same ceiling as the daemon run timeout.
         assert_eq!(env.get("LLMAGENT_SESSION_MAX_HOURS").map(String::as_str), Some("3"));
         assert_eq!(env.get("M").map(String::as_str), Some("v"));
         assert_eq!(env.len(), 3);

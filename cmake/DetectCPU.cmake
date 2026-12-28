@@ -1,5 +1,3 @@
-# cmake/Utils/DetectCPU.cmake
-# Detect number of CPU cores and set PARALLEL_BUILD variable
 
 include(ProcessorCount)
 ProcessorCount(NPROC)

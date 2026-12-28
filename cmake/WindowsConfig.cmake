@@ -1,6 +1,3 @@
-# cmake/WindowsConfig.cmake
-# Platform-specific configuration for Windows (MSVC) builds of App-Mesh
-# Intended to be included from the top-level CMakeLists.txt BEFORE project()
 
 if(DEFINED WINDOWS_CONFIG_INCLUDED)
     return()
@@ -11,10 +8,8 @@ if(NOT WIN32)
     message(FATAL_ERROR "windows-config.cmake is intended for Windows builds only.")
 endif()
 
-# --- UTF-8 encoding ---
 add_compile_options("/utf-8")
 
-# Explicitly include vcpkg toolchain
 if(NOT CMAKE_TOOLCHAIN_FILE)
     if(EXISTS "C:/vcpkg/scripts/buildsystems/vcpkg.cmake")
         set(CMAKE_TOOLCHAIN_FILE "C:/vcpkg/scripts/buildsystems/vcpkg.cmake" CACHE FILEPATH "Vcpkg toolchain file" FORCE)
@@ -23,7 +18,6 @@ if(NOT CMAKE_TOOLCHAIN_FILE)
     endif()
 endif()
 
-# --- Local dependencies (C:/local) ---
 set(APP_MESH_LOCAL_ROOT "C:/local" CACHE PATH "Root path for local dependencies")
 
 if(EXISTS "${APP_MESH_LOCAL_ROOT}")
@@ -34,7 +28,6 @@ else()
     message(WARNING "Local dependency root not found: ${APP_MESH_LOCAL_ROOT}")
 endif()
 
-# --- Preprocessor definitions ---
 add_compile_definitions(
     WIN32
     _WIN32
@@ -44,13 +37,10 @@ add_compile_definitions(
     WIN32_LEAN_AND_MEAN
 )
 
-# --- Compiler flags ---
 # Note: _INIT only applies on first CMake configure
 set(CMAKE_CXX_FLAGS_RELEASE_INIT "/O2 /Ob2 /DNDEBUG /MD")
 set(CMAKE_C_FLAGS_RELEASE_INIT  "/O2 /Ob2 /DNDEBUG /MD")
 
-# --- Warning suppression ---
-# COMPLETE WARNING SUPPRESSION
 add_compile_options(
     /w /EHsc
     /wd4242 /wd4244 /wd4267 /wd4371 /wd4820 /wd4866 /wd4868 /wd4701 /wd4702 /wd4710 /wd4711 /wd4996 /wd5045 /wd5204
@@ -58,7 +48,6 @@ add_compile_options(
 )
 add_compile_definitions(_WINSOCK_DEPRECATED_NO_WARNINGS)
 
-# --- Diagnostics ---
 message(STATUS "App-Mesh Windows config:")
 message(STATUS "  toolchain:         ${CMAKE_TOOLCHAIN_FILE}")
 message(STATUS "  local root:        ${APP_MESH_LOCAL_ROOT}")

@@ -1,4 +1,3 @@
-// src/daemon/rest/http/drogon/Adaptor.h
 #ifndef DROGON_ADAPTOR_H
 #define DROGON_ADAPTOR_H
 
@@ -23,7 +22,7 @@ namespace dgn
 {
 	// Upper bound for an Authorization header value; oversized headers are rejected
 	// before token parsing on both the HTTP and WS entry points.
-	constexpr std::size_t MAX_JWT_TOKEN_LENGTH = 8 * 1024; // 8KB
+	constexpr std::size_t MAX_JWT_TOKEN_LENGTH = 8 * 1024;
 	// Transport identity pinned at WS upgrade time; stored as the drogon
 	// connection context.
 	struct WsSession

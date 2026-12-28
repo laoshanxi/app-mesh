@@ -1,21 +1,4 @@
 #!/usr/bin/env bash
-################################################################################
-# Install all 3rd-party build dependencies for Linux, in one of two modes:
-#
-#   source (default) - build the C++ libraries (OpenSSL-linked Drogon, yaml-cpp,
-#       jsoncpp, uriparser, CMake) from source. Pair with install_openssl.sh so
-#       the daemon links the self-contained /usr/local/ssl; without it the
-#       distro OpenSSL headers are used. Used by Dockerfile.build_centos8 /
-#       build_ubuntu22 / build_ubuntu24 and the documented local-host flow.
-#
-#   --distro - Debian/Ubuntu only: link against the distro libraries (system
-#       OpenSSL, libjsoncpp, libyaml-cpp, liburiparser, apt CMake). Used by
-#       Dockerfile.build_ubuntu / build_debian13 for distro-integrated
-#       packages. Boost and spdlog are still built from source in both modes
-#       (distro versions are older than required / unpinned).
-#
-#   sudo bash script/bootstrap/install_build_deps.sh [--distro]
-################################################################################
 set -x
 set -e
 
@@ -35,14 +18,11 @@ WGET_A="wget --continue --quiet --backups=1 --tries=30 --no-check-certificate"
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 SRC_DIR="$(dirname "$(dirname "$(dirname "$(readlink -f "$0")")")")"
 
-# check root permission
 if [ "$(id -u)" != "0" ]; then
     echo "This script must be run as root"
     exit 1
 fi
 
-# only used to pick the CMake binary tarball in source mode
-# https://stackoverflow.com/questions/48678152/how-to-detect-386-amd64-arm-or-arm64-os-architecture-via-shell-bash
 architecture="arm64"
 case $(uname -m) in
     i386)    architecture="386" ;;
@@ -61,10 +41,6 @@ if [ "$MODE" = "source" ]; then
     export LD_LIBRARY_PATH=/usr/local/ssl/lib:$LD_LIBRARY_PATH
 fi
 
-# -----------------------------------------------------------------------------
-# OS packages: compiler and build tools
-# (ninja: the main Dockerfile builds with -G Ninja)
-# -----------------------------------------------------------------------------
 if [ "$MODE" = "distro" ]; then
     export DEBIAN_FRONTEND=noninteractive
     apt update
@@ -73,7 +49,6 @@ if [ "$MODE" = "distro" ]; then
     # spdlog are newer than what distros ship, both build from source below.
     apt install -y uuid-dev libssl-dev libjsoncpp-dev libyaml-cpp-dev liburiparser-dev
 elif [ -f "/usr/bin/yum" ]; then
-    # RHEL family
     RHEL_VER=$(cat /etc/redhat-release | sed -r 's/.* ([0-9]+)\..*/\1/')
     if [[ $RHEL_VER = "8" ]]; then
         sed -i -e "s|mirrorlist=|#mirrorlist=|g" /etc/yum.repos.d/CentOS-*
@@ -85,15 +60,14 @@ elif [ -f "/usr/bin/yum" ]; then
     yum install -y python3-pip
     # old EPEL lacks the ninja-build package
     yum install -y ninja-build 2>/dev/null || pip3 install ninja
-    yum install -y libuuid-devel #for drogon
+    yum install -y libuuid-devel
 else
-    # Debian family
     export DEBIAN_FRONTEND=noninteractive
     apt update
     apt install -y g++ git make ninja-build patchelf
     apt install -y wget gettext
     apt install -y python3-pip
-    apt install -y uuid-dev #for drogon
+    apt install -y uuid-dev
 fi
 # Provision pip without ever uninstalling the distro copy: a debian-managed pip
 # has no RECORD and dies on "Cannot uninstall", and an in-place upgrade races
@@ -103,21 +77,14 @@ PIP_BREAK=""
 python3 -m pip install --help 2>/dev/null | grep -q -- --break-system-packages && PIP_BREAK="--break-system-packages"
 python3 -m pip install $PIP_BREAK --ignore-installed pip || true
 
-# -----------------------------------------------------------------------------
-# Toolchains: Go, Rust, OpenSSL, CMake
-# -----------------------------------------------------------------------------
-# Golang
 bash "$SCRIPT_DIR/install_golang.sh"
 go env -w GOPROXY=https://goproxy.cn,direct;go env -w GOBIN=/usr/local/bin;go env -w GO111MODULE=on
 
-# Rust (for CLI build)
 bash "$SCRIPT_DIR/install_rust.sh"
 
 if [ "$MODE" = "source" ]; then
-    # check libssl in case of bootstrap/install_openssl.sh not executed
     if [ -f "/usr/local/ssl/include/openssl/ssl.h" ]; then
         echo 'openssl was already installed'
-        # set for appmesh cmake
         export OPENSSL_ROOT_DIR=/usr/local/ssl
     else
         if [ -f "/usr/bin/yum" ]; then
@@ -127,8 +94,6 @@ if [ "$MODE" = "source" ]; then
         fi
     fi
 
-    # install cmake (depend on g++, make, openssl-devel)
-    # https://askubuntu.com/questions/355565/how-do-i-install-the-latest-version-of-cmake-from-the-command-line
     cmake_version=3.31
     cmake_build=12
     os="linux"
@@ -140,11 +105,7 @@ if [ "$MODE" = "source" ]; then
     sh cmake-$cmake_version.$cmake_build-$os-$platform.sh --prefix=/usr/local/ --skip-license
 fi
 
-# -----------------------------------------------------------------------------
-# C++ libraries built from source
-# -----------------------------------------------------------------------------
 # boost (1.86+: Boost.Process V2), newer than any distro package
-# https://www.boost.org/users/download/
 BOOST_VER=92
 $WGET_A https://zenlayer.dl.sourceforge.net/project/boost/boost/1.${BOOST_VER}.0/boost_1_${BOOST_VER}_0.tar.gz
 tar zxvf boost_1_${BOOST_VER}_0.tar.gz >/dev/null
@@ -157,8 +118,6 @@ sed -i '/<local-visibility>hidden/d' libs/histogram/build.jam
 ls -al /usr/local/lib/libboost_process.so.1.${BOOST_VER}.0 /usr/local/include/boost/thread.hpp
 cd "$ROOTDIR"
 
-# spdlog - build from source (pinned to v1.17.0 for stable behaviour);
-# source mode ships a size-optimized lib, distro mode keeps its historical flags
 SPDLOG_FLAGS="-DSPDLOG_BUILD_SHARED=ON -DSPDLOG_BUILD_EXAMPLES=OFF -DSPDLOG_BUILD_TESTS=OFF"
 if [ "$MODE" = "source" ]; then
     SPDLOG_FLAGS="-DCMAKE_BUILD_TYPE=MinSizeRel $SPDLOG_FLAGS"
@@ -171,8 +130,6 @@ cmake --build . --parallel
 cmake --install .
 cd "$ROOTDIR"
 
-# Message Pack
-# https://github.com/msgpack/msgpack-c/tree/cpp_master
 git clone -b cpp_master --depth 1 https://github.com/msgpack/msgpack-c.git
 cd msgpack-c
 cmake .
@@ -180,15 +137,12 @@ cmake --build . --target install
 cd "$ROOTDIR"
 
 if [ "$MODE" = "source" ]; then
-    # yaml-cpp
-    # Config parsing only: build for size, the lib ships in the package
     git clone https://github.com/jbeder/yaml-cpp.git
     cd yaml-cpp && mkdir build && cd build
     cmake -DCMAKE_BUILD_TYPE=MinSizeRel -DBUILD_SHARED_LIBS=ON ..
     make && make install
     cd "$ROOTDIR"
 
-    # jsoncpp
     git clone --depth=1 -b 1.9.8 https://github.com/open-source-parsers/jsoncpp.git
     cd jsoncpp && mkdir build && cd build
     cmake -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=ON -DJSONCPP_WITH_TESTS=OFF -DJSONCPP_WITH_POST_BUILD_UNITTEST=OFF ..
@@ -217,7 +171,6 @@ else
 fi
 
 if [ "$MODE" = "source" ]; then
-    # uriparser
     git clone --depth=1 https://github.com/uriparser/uriparser.git
     cd uriparser && mkdir build && cd build
     cmake -DCMAKE_BUILD_TYPE=Release -DURIPARSER_BUILD_TESTS=OFF -DURIPARSER_BUILD_DOCS=OFF ..
@@ -225,9 +178,6 @@ if [ "$MODE" = "source" ]; then
     cd "$ROOTDIR"
 fi
 
-# -----------------------------------------------------------------------------
-# Header-only libraries copied to /usr/local/include
-# -----------------------------------------------------------------------------
 git clone --depth=1 https://github.com/mariusbancila/croncpp.git
 cp croncpp/include/croncpp.h /usr/local/include/
 
@@ -253,9 +203,6 @@ cp Catch2/single_include/catch2/catch.hpp /usr/local/include/
 git clone --depth=1 https://github.com/cameron314/concurrentqueue.git
 cp -rf concurrentqueue /usr/local/include/
 
-# -----------------------------------------------------------------------------
-# Go binaries: cfssl, nfpm, Dex OIDC server
-# -----------------------------------------------------------------------------
 export GOBIN=/usr/local/bin
 export CGO_ENABLED=0
 LDFLAGS="-s -w"
@@ -287,30 +234,17 @@ DEX_LDFLAGS="-s -w -X ${DEX_VERSION_SYM}=${DEX_VERSION}"
 # Dex administration web UI (the fork's examples/example-app, a separate Go
 # module): packaged as dexuser and run as the dexuser System App.
 (cd dex/examples && CGO_ENABLED=0 go build -trimpath -buildvcs=false -tags "netgo,osusergo" -ldflags "${DEX_LDFLAGS}" -o /usr/local/bin/dexuser ./example-app)
-# After a fork change, re-run the ci-image-* workflows (workflow_dispatch) so
-# the build images pick up the new pair; `dex version` shows the baked stamp.
 
-# -----------------------------------------------------------------------------
-# Python SDK packages and SBOM tooling
-# -----------------------------------------------------------------------------
 PIP_PACKAGES="msgpack requests requests_toolbelt aniso8601 twine wheel"
 python3 -m pip install $PIP_BREAK --ignore-installed $PIP_PACKAGES
 
-# syft for SBOM
 curl -sSfL https://raw.githubusercontent.com/anchore/syft/main/install.sh | sh -s -- -b /usr/local/bin
 
-# -----------------------------------------------------------------------------
-# Warm the dependency download caches only; nothing is compiled here.
-# -----------------------------------------------------------------------------
 (cd "$SRC_DIR/src/apps/workflow" && go mod download)
 for d in src/cli src/apps/identity/passhash src/sdk/rust; do
     (cd "$SRC_DIR/$d" && cargo fetch)
 done
 
-# -----------------------------------------------------------------------------
-# Keep the download caches (Go modules, cargo registry/git) for offline
-# builds; only the compiled Go build cache is wiped (too large).
-# -----------------------------------------------------------------------------
 cd "${SRC_DIR}"
 rm -rf ${ROOTDIR}
 go clean -cache -fuzzcache

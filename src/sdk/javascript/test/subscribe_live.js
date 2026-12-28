@@ -1,9 +1,3 @@
-/**
- * Live-daemon tests for the TCP sub/pub fixes.
- * No server required to import — every case skips unless APPMESH_BEARER_TOKEN is set.
- *
- * Run: APPMESH_BEARER_TOKEN=<dex-token> node test/subscribe_live.js
- */
 
 import { AppMeshClientTCP } from '../src/appmesh_tcp.js'
 
@@ -41,7 +35,6 @@ const unique = (prefix) => `${prefix}-${Date.now() % 1000000}`
 console.log('Subscribe Live Tests')
 console.log('='.repeat(50))
 
-// Subscribe-based wait streams STDOUT and returns the exit code over TCP.
 await assertLive('live TCP wait_for_run streams stdout', async () => {
   const client = liveTCP()
   try {
@@ -58,7 +51,6 @@ await assertLive('live TCP wait_for_run streams stdout', async () => {
   }
 })
 
-// File transfers use an ephemeral connection while the demuxer owns the primary socket.
 await assertLive('live TCP file transfer while subscribed', async () => {
   const client = liveTCP()
   try {
@@ -70,8 +62,6 @@ await assertLive('live TCP file transfer while subscribed', async () => {
   }
 })
 
-// A stale bearer is rejected with 401, the provider rotates it once, and the
-// replayed request succeeds over TCP.
 await assertLive('live TCP 401 refresh retry', async () => {
   const client = new AppMeshClientTCP(false, ['127.0.0.1', 6062])
   let refreshed = 0

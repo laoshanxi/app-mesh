@@ -55,8 +55,6 @@ class HandlerTest(unittest.TestCase):
         self.assertEqual(r["code"], "invalid_request")
 
     def test_blank_input_is_rejected(self):
-        # A missing or blank "input" must fail fast instead of silently burning a
-        # full agent turn on an empty prompt.
         h, eng, _ = _handler()
         for fields in ({"session_id": "s1"}, {"session_id": "s1", "input": ""},
                        {"session_id": "s1", "input": "   "}):
@@ -64,18 +62,16 @@ class HandlerTest(unittest.TestCase):
             self.assertEqual(r["status"], "error")
             self.assertEqual(r["code"], "invalid_request")
             self.assertIn("input", r["message"])
-        self.assertFalse(eng.calls)  # never reached the engine
+        self.assertFalse(eng.calls)
 
     def test_send_runs_engine_and_returns_answer(self):
         h, eng, _ = _handler()
         r = _send(h, session_id="s1", input="hi")
         self.assertEqual(r["data"]["answer"], "stub: hi")
         self.assertEqual(r["data"]["turn_tokens"], 42)
-        self.assertTrue(eng.calls[0]["cwd"])  # a per-session workdir was passed as cwd
+        self.assertTrue(eng.calls[0]["cwd"])
 
     def test_first_turn_fresh_then_continues(self):
-        # The cwd's existence is the continuity signal: created on the first send, so the
-        # second send must continue the conversation rather than start over.
         h, eng, _ = _handler()
         _send(h, session_id="s1", input="one")
         _send(h, session_id="s1", input="two")
@@ -90,8 +86,6 @@ class HandlerTest(unittest.TestCase):
         self.assertFalse(os.path.isdir(session.workdir(ws, "s1")))
 
     def test_clear_resets_context_but_keeps_the_worker(self):
-        # Clearing starts a fresh conversation in the same process: the SDK history
-        # (workdir + marker) goes away, the worker does not exit, and the next turn is fresh.
         h, eng, ws = _handler(worker_session_id="W")
         _send(h, session_id="W", input="one")
         r = h.dispatch(json.dumps({"action": "session_clear", "session_id": "W"}))
@@ -117,14 +111,12 @@ class HandlerTest(unittest.TestCase):
 
     def test_request_may_only_tighten_iteration_ceiling(self):
         h, eng, _ = _handler(max_iterations=5)
-        _send(h, session_id="s1", input="hi", max_iterations=3)   # tighter → applies
-        _send(h, session_id="s2", input="hi", max_iterations=9)   # looser → clamped to 5
+        _send(h, session_id="s1", input="hi", max_iterations=3)
+        _send(h, session_id="s2", input="hi", max_iterations=9)
         self.assertEqual(eng.calls[0]["max_iterations"], 3)
         self.assertEqual(eng.calls[1]["max_iterations"], 5)
 
     def test_shared_app_streams_partials(self):
-        # Streaming rides the task RPC on the shared App too: partials reach the
-        # streaming caller and the engine saw the stream sink.
         h, eng, _ = _handler()
         chunks = []
         r = h.dispatch(json.dumps({"action": "session_send", "session_id": "s1",
@@ -134,7 +126,6 @@ class HandlerTest(unittest.TestCase):
         self.assertTrue(eng.calls[0]["streamed"])
 
     def test_streaming_caller_gets_partials_by_default(self):
-        # A streaming caller needs no flag; only an explicit "stream": false opts out.
         h, eng, _ = _handler()
         chunks = []
         payload = {"action": "session_send", "session_id": "s1", "input": "hi"}
@@ -147,9 +138,6 @@ class HandlerTest(unittest.TestCase):
         self.assertFalse(eng.calls[1]["streamed"])
 
     def test_streaming_coalesces_token_bursts(self):
-        # A partial is one HTTP round trip plus one SSE frame: streaming must not pay
-        # that per token. A burst of deltas reaches the caller as a handful of chunks
-        # with the text intact and the tail delivered before the final reply.
         h, _, _ = _handler()
         tokens = [f"tok{i} " for i in range(200)]
 
@@ -167,8 +155,6 @@ class HandlerTest(unittest.TestCase):
         self.assertLess(len(chunks), len(tokens))
 
     def test_streaming_size_cap_forces_mid_turn_flush(self):
-        # Output keeps arriving during a long turn: the size threshold flushes before
-        # the turn ends, and the remainder is still flushed before the reply.
         h, _, _ = _handler()
 
         def burst_engine(user_input, *, cwd, continue_conversation, max_iterations, stream):
@@ -206,28 +192,22 @@ class HandlerTest(unittest.TestCase):
         self.assertTrue(h.exit_requested)
 
     def test_worker_close_rejects_other_session(self):
-        # A worker's close must be scoped to its own session — it must not delete a
-        # sibling session's workdir or exit on someone else's close.
         h, _, ws = _handler(worker_session_id="W")
         other = session.workdir(ws, "other")
         os.makedirs(other)
         r = h.dispatch(json.dumps({"action": "session_close", "session_id": "other"}))
         self.assertEqual(r["status"], "error")
         self.assertFalse(h.exit_requested)
-        self.assertTrue(os.path.isdir(other))  # sibling workdir untouched
+        self.assertTrue(os.path.isdir(other))
 
     def test_failed_first_turn_does_not_poison_resume(self):
-        # First turn errors → cwd exists but no conversation was persisted; the retry must
-        # start FRESH (continue=False), not resume into an empty cwd.
         h, eng, _ = _handler(raise_first=True)
         self.assertEqual(_send(h, session_id="s1", input="one")["status"], "error")
         self.assertEqual(_send(h, session_id="s1", input="two")["status"], "ok")
         self.assertFalse(eng.calls[0]["continue"])
-        self.assertFalse(eng.calls[1]["continue"])  # not poisoned by the dir existing
+        self.assertFalse(eng.calls[1]["continue"])
 
     def test_failed_first_turn_leaves_no_empty_workdir(self):
-        # The empty session directory created before a failed first turn is removed;
-        # a directory with any content (a turn that did write files) survives.
         h, _, ws = _handler(raise_first=True)
         self.assertEqual(_send(h, session_id="s1", input="one")["status"], "error")
         self.assertFalse(os.path.isdir(session.workdir(ws, "s1")))
@@ -236,7 +216,7 @@ class HandlerTest(unittest.TestCase):
         with open(os.path.join(session.workdir(ws2, "s1"), "artifact.txt"), "w") as f:
             f.write("x")
         self.assertEqual(_send(keep, session_id="s1", input="one")["status"], "error")
-        self.assertTrue(os.path.isdir(session.workdir(ws2, "s1")))  # non-empty dir untouched
+        self.assertTrue(os.path.isdir(session.workdir(ws2, "s1")))
 
 
 class WorkerTransportTest(unittest.TestCase):

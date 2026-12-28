@@ -18,7 +18,6 @@ type Log interface {
 	Error(msg string)
 }
 
-// globalLog wraps the package-level functions to satisfy the Log interface.
 type globalLog struct{}
 
 func (g globalLog) WorkflowStarted(name, runID string) { WorkflowStarted(name, runID) }

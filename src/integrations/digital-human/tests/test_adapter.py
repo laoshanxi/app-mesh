@@ -32,7 +32,7 @@ def test_dedup_is_bounded(monkeypatch):
 	for e in ("b", "c", "d"):
 		adapter._dedup_event(e)
 	assert len(adapter._seen_events) == 3
-	assert "a" not in adapter._seen_events  # 最旧的被淘汰
+	assert "a" not in adapter._seen_events
 
 
 def test_client_is_singleton(monkeypatch):
@@ -56,15 +56,15 @@ def test_inbox_is_bounded(monkeypatch):
 	adapter._inbox.clear()
 	for i in range(30):
 		adapter._reply("u1", f"m{i}")
-	assert len(adapter._inbox["u1"]) == 20  # 单户上限 20
-	assert adapter._inbox["u1"][0] == "m10"  # 丢最旧
+	assert len(adapter._inbox["u1"]) == 20
+	assert adapter._inbox["u1"][0] == "m10"
 	adapter._inbox.clear()
 	for u in ("a", "b", "c"):
 		for i in range(3):
 			adapter._reply(u, f"{u}{i}")
 	total = sum(len(v) for v in adapter._inbox.values())
 	assert total <= 5
-	assert "a" not in adapter._inbox  # 最旧用户被整体淘汰
+	assert "a" not in adapter._inbox
 	assert "c" in adapter._inbox
 
 
@@ -83,7 +83,6 @@ def test_authorization_header(monkeypatch):
 	assert h._authorized()
 
 
-# ---- 真实 HTTP 层 ----
 
 
 @pytest.fixture
@@ -133,7 +132,7 @@ def test_non_object_json_is_400(server):
 def test_queue_full_is_429_and_inbox_roundtrip(server):
 	payload = json.dumps({"user": "u1", "text": "hi"}).encode()
 	assert _raw_post(server, "/webhook/mock", payload, len(payload))[0] == 202
-	assert _raw_post(server, "/webhook/mock", payload, len(payload))[0] == 429  # maxsize=1
+	assert _raw_post(server, "/webhook/mock", payload, len(payload))[0] == 429
 	adapter._reply("u1", "answer")
 	conn = http.client.HTTPConnection("127.0.0.1", server, timeout=3)
 	conn.request("GET", "/mock/inbox/u1?x=1")
@@ -151,7 +150,7 @@ def test_token_required_when_configured(server, monkeypatch):
 	conn.request("GET", "/mock/inbox/u1")
 	assert conn.getresponse().status == 401
 	conn.request("GET", "/healthz")
-	assert conn.getresponse().status == 200  # 健康检查不鉴权
+	assert conn.getresponse().status == 200
 	conn.request("GET", "/mock/inbox/u1", headers={"X-IM-Token": "s3"})
 	assert conn.getresponse().status == 200
 	conn.close()

@@ -14,7 +14,7 @@ func TestInjectToken(t *testing.T) {
 	cases := []struct {
 		name, payload, token, want string
 	}{
-		{"object without token gets it", `{"a":1}`, "JWT", `{"a":1,"token":"JWT"}`}, // map marshal sorts keys
+		{"object without token gets it", `{"a":1}`, "JWT", `{"a":1,"token":"JWT"}`},
 		{"author token wins", `{"token":"mine","a":1}`, "JWT", `{"token":"mine","a":1}`},
 		{"json array untouched", `[1,2,3]`, "JWT", `[1,2,3]`},
 		{"json scalar untouched", `"hi"`, "JWT", `"hi"`},
@@ -60,10 +60,6 @@ func TestStepAppMetadata(t *testing.T) {
 	ectx.WfName = "sub-workflow"
 	ectx.WfRunID = "sub-sub-workflow-c4t9"
 
-	// The daemon validates temporary App metadata against the capability claims
-	// with exact equality. A sub-workflow runs under the top-level run capability,
-	// so its Apps must carry the top-level identity — the sub-workflow context
-	// identity would be rejected with 403.
 	meta := stepAppMetadata("top-wf", "top-run-1", ectx, "proc-1")
 	var m map[string]string
 	if err := json.Unmarshal(meta, &m); err != nil {
@@ -76,8 +72,6 @@ func TestStepAppMetadata(t *testing.T) {
 		t.Fatalf("capability identity must override the sub-workflow context identity, got: %v", m)
 	}
 
-	// A top-level run has no inherited capability identity: the metadata falls
-	// back to the run's own workflow and run identity.
 	meta = stepAppMetadata("", "", ectx, "proc-1")
 	if err := json.Unmarshal(meta, &m); err != nil {
 		t.Fatalf("metadata is not valid JSON: %v", err)
@@ -88,8 +82,6 @@ func TestStepAppMetadata(t *testing.T) {
 }
 
 func TestResolveTargetNodeNoClusterNodes(t *testing.T) {
-	// Without -cluster-nodes the error must name the missing configuration,
-	// and the host key must still route directly.
 	_, err := ResolveTargetNode(nil, "https://127.0.0.1:6063", map[string]string{"role": "test"}, nil, "bearer")
 	if err == nil {
 		t.Fatal("expected an error for a remote selector without cluster nodes")
@@ -100,14 +92,12 @@ func TestResolveTargetNodeNoClusterNodes(t *testing.T) {
 		}
 	}
 
-	// The direct host key routes without any cluster configuration.
 	node, err := ResolveTargetNode(nil, "https://127.0.0.1:6063", map[string]string{"host": "node-a"}, nil, "bearer")
 	if err != nil || node != "node-a" {
 		t.Errorf("host key must route directly, got node=%q err=%v", node, err)
 	}
 }
 
-// The outputs.answer miss fails at substitution, before any App runs.
 func TestExecCommandMessageOutputsMissFailsBeforeShell(t *testing.T) {
 	ectx := expression.NewContext()
 	ectx.SetStepResult("j", "qa", "answer-from-py", 0, "success", "answer-from-py", nil)
@@ -154,8 +144,6 @@ func TestTaskEnvelopeAnswer(t *testing.T) {
 	}
 }
 
-// An env value referencing a missing outputs.answer fails the step before any
-// App runs, naming both the env key and the missing output.
 func TestExecuteEnvMessageOutputsMissFails(t *testing.T) {
 	ectx := expression.NewContext()
 	ectx.SetStepResult("j", "qa", "answer-from-py", 0, "success", "answer-from-py", nil)
@@ -174,7 +162,6 @@ func TestExecuteEnvMessageOutputsMissFails(t *testing.T) {
 	}
 }
 
-// workdir and docker_image share the miss contract; both fail before any App runs.
 func TestExecCommandWorkdirAndImageMissFail(t *testing.T) {
 	ectx := expression.NewContext()
 	ectx.SetStepResult("j", "qa", "answer-from-py", 0, "success", "answer-from-py", nil)
@@ -196,8 +183,6 @@ func TestExecCommandWorkdirAndImageMissFail(t *testing.T) {
 	}
 }
 
-// execMessage drives the message→message chain: a downstream payload referencing
-// the upstream plain-text step's missing answer fails before any client call.
 func TestExecMessageDownstreamPayloadMissFails(t *testing.T) {
 	ectx := expression.NewContext()
 	ectx.SetStepResult("j", "qa", "answer-from-py", 0, "success", "answer-from-py", nil)

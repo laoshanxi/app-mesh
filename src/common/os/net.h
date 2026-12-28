@@ -1,4 +1,3 @@
-// src/common/os/net.h
 #pragma once
 
 #include <list>
@@ -29,4 +28,4 @@ namespace net
 	// Retrieves active physical and virtual network interfaces, excluding loopback.
 	std::list<NetworkInterfaceInfo> getNetworkLinks();
 
-} // namespace net
+}

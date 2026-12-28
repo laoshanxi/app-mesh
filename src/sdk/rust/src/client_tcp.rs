@@ -87,7 +87,6 @@ impl TCPRequester {
         self.token.lock().unwrap_or_else(|e| e.into_inner()).clone()
     }
 
-    /// Direct (legacy) read path: lock the transport and read one response.
     fn read_response_direct(&self) -> Result<ResponseMessage> {
         let mut transport = self.tcp_transport.lock().unwrap_or_else(|e| e.into_inner());
 
@@ -137,14 +136,13 @@ impl Requester for TCPRequester {
             let mut transport = self.tcp_transport.lock().unwrap_or_else(|e| e.into_inner());
 
             if !transport.connected() {
-                transport.connect()?; // TransportError → AppMeshError via From
+                transport.connect()?;
             }
 
             let mut req = RequestMessage::new();
             req.uuid = req_uuid.clone();
             req.http_method = method.to_string();
             req.request_uri = path.to_string();
-            // Informational; hostname on TCP vs "wss-client" on WSS, per the Python reference SDK.
             req.client_addr = hostname::get().ok().and_then(|h| h.into_string().ok()).unwrap_or_else(|| "unknown".into());
             req.headers.insert(HTTP_HEADER_KEY_USER_AGENT.into(), HTTP_USER_AGENT_TCP.into());
 
@@ -180,12 +178,10 @@ impl Requester for TCPRequester {
 
             Ok(())
         })();
-        // Transport lock released here.
 
         match send_result {
             Ok(()) => {}
             Err(e) => {
-                // Nothing was sent; remove the pending entry so it cannot leak.
                 if let Some(ref demuxer) = active_demuxer {
                     demuxer.unregister_request(&req_uuid).await;
                 }
@@ -197,8 +193,6 @@ impl Requester for TCPRequester {
             match rx.await {
                 Ok(resp) => resp,
                 Err(_) => {
-                    // Demuxer stopped (read error/EOF): drop the transport so the
-                    // next request reconnects instead of sending into a dead socket.
                     self.tcp_transport.lock().unwrap_or_else(|e| e.into_inner()).close();
                     return Err(AppMeshError::ConnectionError("Connection closed while waiting for response".into()));
                 }
@@ -241,7 +235,6 @@ impl Requester for TCPRequester {
     }
 
     fn close(&self) {
-        // Stop the demuxer first
         if let Some(ref d) = *self.demuxer.lock().unwrap_or_else(|e| e.into_inner()) {
             d.stop();
         }
@@ -257,7 +250,7 @@ impl Requester for TCPRequester {
         }
         let mut guard = self.demuxer.lock().unwrap_or_else(|e| e.into_inner());
         if guard.as_ref().map(|d| d.is_running()).unwrap_or(false) {
-            return Ok(()); // already enabled
+            return Ok(());
         }
         let demuxer = Arc::new(MessageDemuxer::new());
         let reader = Arc::new(TCPMessageReader { transport: Arc::clone(&self.tcp_transport) });
@@ -407,7 +400,7 @@ impl AppMeshClientTCP {
 
         loop {
             match transport.receive_message()? {
-                Some(data) if data.is_empty() => break, // EOF signal
+                Some(data) if data.is_empty() => break,
                 Some(data) => file.write_all(&data)?,
                 None => break,
             }

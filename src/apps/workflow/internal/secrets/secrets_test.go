@@ -10,8 +10,6 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-// parseSecretEnvsForTest collects every secret_env mapping (workflow/job/step)
-// from a workflow YAML document into one merged map.
 func parseSecretEnvsForTest(t *testing.T, doc string) map[string]string {
 	t.Helper()
 	var node yaml.Node
@@ -45,7 +43,6 @@ func encodeForTest(workflow, key, value string) string {
 	return formatPrefix + base64.RawStdEncoding.EncodeToString([]byte(workflow+"\x00"+key+"\x00"+value))
 }
 
-// fakeBroker mirrors the daemon's workflow+key binding.
 type fakeBroker struct {
 	protectCalls   [][]Entry
 	unprotectCalls [][]Entry
@@ -92,7 +89,6 @@ func (f *fakeBroker) Unprotect(ctx context.Context, workflow string, values []En
 	return out, nil
 }
 
-// ProtectYAML must encrypt every schema level and keep the rest of the document.
 func TestProtectYAMLEncryptsAllLevels(t *testing.T) {
 	const doc = `name: wf-sec
 secret_env:
@@ -152,7 +148,6 @@ func TestProtectYAMLIdempotent(t *testing.T) {
 	}
 }
 
-// Re-adding the same workflow keeps its own ciphertext unchanged.
 func TestProtectYAMLKeepsCiphertextForSameWorkflow(t *testing.T) {
 	ct := encodeForTest("wf-same", "TOKEN", "reused-secret")
 	doc := "name: wf-same\nsecret_env:\n  TOKEN: \"" + ct + "\"\n"
@@ -174,7 +169,6 @@ func TestProtectYAMLKeepsCiphertextForSameWorkflow(t *testing.T) {
 	}
 }
 
-// A renamed workflow carries ciphertext bound to the old name; reject it.
 func TestProtectYAMLRejectsCiphertextBoundToAnotherWorkflow(t *testing.T) {
 	ct := encodeForTest("wf-old", "TOKEN", "old-secret")
 	doc := "name: wf-new\nsecret_env:\n  TOKEN: \"" + ct + "\"\n"
@@ -189,7 +183,6 @@ func TestProtectYAMLRejectsCiphertextBoundToAnotherWorkflow(t *testing.T) {
 	}
 }
 
-// A literal value with the ciphertext prefix must fail, not be double-protected.
 func TestProtectYAMLRejectsLiteralPrefixValue(t *testing.T) {
 	const doc = "name: wf-literal\nsecret_env:\n  TOKEN: \"sp1:not-a-ciphertext\"\n"
 	_, err := ProtectYAML(context.Background(), &fakeBroker{}, doc, "wf-literal")
@@ -203,7 +196,6 @@ func TestProtectYAMLRejectsLiteralPrefixValue(t *testing.T) {
 	}
 }
 
-// The same key at several levels keeps its own value and ciphertext.
 func TestProtectYAMLProtectsSameKeyAtDifferentLevels(t *testing.T) {
 	const doc = `name: wf-levels
 secret_env:

@@ -5,8 +5,6 @@ on:
   push:
     branches: [main]
     paths:
-      # Same package inputs as release-linux, plus the workspace Go SDK that the
-      # test job exercises against the fresh pkg. test/** compiles under make -j.
       - .github/workflows/release-macos.yml
       - CMakeLists.txt
       - cmake/**
@@ -24,8 +22,6 @@ on:
       - src/sdk/go/**
       - test/**
 
-# Asset republish overwrites the same release, so a newer push supersedes the
-# in-flight build instead of stacking parallel full rebuilds.
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
@@ -101,7 +97,6 @@ jobs:
         run: |
           set -x
           echo "Testing the project..."
-          # Install App Mesh
           os_ver="${{ matrix.os }}"
           os_ver="${os_ver#*-}"
           pkg_file=$(ls appmesh_*_macos_${os_ver}_*.pkg | head -n1)
@@ -116,7 +111,6 @@ jobs:
           fi
           cat /var/log/install.log | tail -n 100
 
-          # Enable core dumps so any crash leaves an analyzable artifact (initd.sh also sets ulimit -c).
           # macOS only honors /cores when sysctl kern.coredump=1 and the directory is writable.
           sudo sysctl -w kern.coredump=1 || true
           sudo mkdir -p /cores && sudo chmod 1777 /cores
@@ -155,22 +149,16 @@ jobs:
           '
           echo "seeded authorization principal $PRINCIPAL_ID"
 
-          # Integration tests expect the packaged opt-in guest principal.
           printf '%s\n' 'APPMESH_AUTH_GUEST=on' | sudo tee -a /opt/appmesh/appmesh.default >/dev/null
           sudo chmod 600 /opt/appmesh/appmesh.default
           sudo bash /opt/appmesh/script/appmesh.initd.sh start
 
-          # Check
           sudo otool /opt/appmesh/bin/appmesh -L
 
-          # hostname resolve need some time
           sleep 10
 
-          # Test
           tail /opt/appmesh/work/server.log
-          # runtime/stdout is 0700 daemon-private; the runner user needs sudo to read it.
           sudo tail /opt/appmesh/work/runtime/stdout/appmesh.agent.out
-          # sudo lldb -p $(cat /opt/appmesh/work/runtime/appmesh.pid) -o "thread backtrace all" -o "quit" || true
 
           TOKEN=""
           for _ in $(seq 1 15); do
@@ -182,13 +170,9 @@ jobs:
           export APPMESH_TEST_ACCESS_TOKEN="$TOKEN"
           appm ls && appm resource
 
-          # Force daemon LogLevel=DEBUG at runtime via REST API (most reliable).
           appm log -L DEBUG || true
 
-          # test appmesh python sdk
           python3 -m pip install --break-system-packages --upgrade appmesh pyotp
-          # Run both scripts under the same wrapper so a sample.py crash also dumps
-          # daemon backtrace / wrapper log / server.log via dump_failure_context.
           bash script/run_python_test_with_debug.sh \
             src/sdk/python/test/integration/test_client.py \
             src/sdk/python/test/integration/test_routes.py \
@@ -203,8 +187,6 @@ jobs:
 
           cd src/sdk/go
           go test -v || {
-            # Use the unified diagnostic wrapper so go-test failures show full
-            # backtrace / dmesg / server.log just like python-test failures do.
             bash "${GITHUB_WORKSPACE}/script/run_python_test_with_debug.sh" --dump-only "go test failed (macOS)"
             exit 1
           }

@@ -1,4 +1,3 @@
-// src/daemon/process/ShellScriptLaunch.h
 #pragma once
 
 #include <string>

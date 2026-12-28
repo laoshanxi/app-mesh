@@ -7,9 +7,6 @@ import (
 	"testing"
 )
 
-// corsTestConfig mirrors the agent wiring: DefaultCORSConfig with a non-empty
-// allowlist. DefaultCORSConfig itself keeps the daemon default (empty list =
-// no CORS headers at all).
 func corsTestConfig() CORSConfig {
 	config := DefaultCORSConfig
 	config.AllowedOrigins = []string{"https://ui.example.com"}
@@ -46,8 +43,6 @@ func serveThroughCORS(t *testing.T, config CORSConfig, request *http.Request) *h
 	return recorder
 }
 
-// The daemon semantics: with the default empty allowlist no CORS header is
-// ever sent, whatever the Origin.
 func TestCorsDefaultAllowlistSendsNoHeaders(t *testing.T) {
 	for _, origin := range []string{"", "https://ui.example.com", "https://evil.example"} {
 		request := httptest.NewRequest(http.MethodGet, "/appmesh/apps", nil)
@@ -62,8 +57,6 @@ func TestCorsDefaultAllowlistSendsNoHeaders(t *testing.T) {
 	}
 }
 
-// A request without an Origin header is not a CORS request: no Allow-* header,
-// no preflight answer, the routed handler runs.
 func TestCorsNoOriginRequestGetsNoHeaders(t *testing.T) {
 	request := httptest.NewRequest(http.MethodGet, "/appmesh/apps", nil)
 	recorder := serveThroughCORS(t, corsTestConfig(), request)
@@ -72,7 +65,6 @@ func TestCorsNoOriginRequestGetsNoHeaders(t *testing.T) {
 	}
 	assertNoCORSHeaders(t, recorder)
 
-	// Even OPTIONS without Origin is not a preflight.
 	request = httptest.NewRequest(http.MethodOptions, "/appmesh/apps", nil)
 	recorder = serveThroughCORS(t, corsTestConfig(), request)
 	if recorder.Code != http.StatusOK {
@@ -81,7 +73,6 @@ func TestCorsNoOriginRequestGetsNoHeaders(t *testing.T) {
 	assertNoCORSHeaders(t, recorder)
 }
 
-// An Origin outside the allowlist is never echoed and gets no CORS headers.
 func TestCorsUnlistedOriginGetsNoHeaders(t *testing.T) {
 	request := httptest.NewRequest(http.MethodGet, "/appmesh/apps", nil)
 	request.Header.Set("Origin", "https://evil.example")
@@ -92,8 +83,6 @@ func TestCorsUnlistedOriginGetsNoHeaders(t *testing.T) {
 	assertNoCORSHeaders(t, recorder)
 }
 
-// A "*" allowlist entry must not reopen the wildcard: browsers never send an
-// Origin of "*", so the configuration fails closed.
 func TestCorsWildcardEntryNeverMatches(t *testing.T) {
 	config := corsTestConfig()
 	config.AllowedOrigins = []string{"*"}
@@ -106,8 +95,6 @@ func TestCorsWildcardEntryNeverMatches(t *testing.T) {
 	assertNoCORSHeaders(t, recorder)
 }
 
-// A simple (actual) request with a listed Origin is answered by echoing that
-// origin only; Allow-Methods/Allow-Headers/Max-Age are preflight-only headers.
 func TestCorsListedOriginEchoedOnSimpleRequest(t *testing.T) {
 	request := httptest.NewRequest(http.MethodGet, "/appmesh/apps", nil)
 	request.Header.Set("Origin", "https://ui.example.com")
@@ -132,8 +119,6 @@ func TestCorsListedOriginEchoedOnSimpleRequest(t *testing.T) {
 	}
 }
 
-// A preflight (OPTIONS + Access-Control-Request-Method) from a listed origin
-// is answered 204 with the preflight headers.
 func TestCorsPreflightFromListedOrigin(t *testing.T) {
 	request := httptest.NewRequest(http.MethodOptions, "/appmesh/apps", nil)
 	request.Header.Set("Origin", "https://ui.example.com")
@@ -157,7 +142,6 @@ func TestCorsPreflightFromListedOrigin(t *testing.T) {
 	if got := recorder.Header().Get("Access-Control-Max-Age"); got == "" {
 		t.Fatal("preflight must carry Max-Age")
 	}
-	// The internal forwarding/file-socket headers must not be advertised.
 	for _, forbidden := range []string{"X-Target-Host", "X-Send-File-Socket", "X-Recv-File-Socket"} {
 		if got := recorder.Header().Get("Access-Control-Allow-Headers"); containsToken(got, forbidden) {
 			t.Fatalf("preflight must not advertise %s: %q", forbidden, got)
@@ -165,8 +149,6 @@ func TestCorsPreflightFromListedOrigin(t *testing.T) {
 	}
 }
 
-// A preflight from an unlisted origin is not answered: no CORS header, no 204,
-// the request falls through to the routed handler.
 func TestCorsPreflightFromUnlistedOriginNotAnswered(t *testing.T) {
 	request := httptest.NewRequest(http.MethodOptions, "/appmesh/apps", nil)
 	request.Header.Set("Origin", "https://evil.example")
@@ -178,8 +160,6 @@ func TestCorsPreflightFromUnlistedOriginNotAnswered(t *testing.T) {
 	assertNoCORSHeaders(t, recorder)
 }
 
-// The global switch (agent REST.CorsDisabled) turns the middleware into a
-// pass-through even for a listed origin.
 func TestCorsDisabledPassesThrough(t *testing.T) {
 	EnableGlobalCORS(false)
 	defer EnableGlobalCORS(true)

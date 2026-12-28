@@ -43,7 +43,6 @@ public class ResponseMessage {
     /** Deserialize TCP msgpack buffer. */
     public static ResponseMessage deserialize(byte[] buf) throws IOException {
         ResponseMessage msg = MAPPER.readValue(buf, ResponseMessage.class);
-        // Ensure non-null defaults (matching Python's _convert_type behavior)
         if (msg.uuid == null) msg.uuid = "";
         if (msg.requestUri == null) msg.requestUri = "";
         if (msg.bodyMsgType == null) msg.bodyMsgType = "";

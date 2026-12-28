@@ -1,4 +1,3 @@
-// src/daemon/process/StdoutPump.h
 #pragma once
 
 #if !defined(_WIN32)

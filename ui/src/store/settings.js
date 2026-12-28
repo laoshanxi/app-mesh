@@ -21,8 +21,6 @@ export const useSettingsStore = defineStore('settings', () => {
       if (!Array.isArray(apiUrls.value)) {
         apiUrls.value = []
       }
-      // The datalist suggestions come straight from this history: non-empty targets
-      // only, deduped case-insensitively, most recent first, capped at 16.
       const target = typeof value === 'string' ? value.trim() : ''
       apiUrls.value = apiUrls.value
         .map((item) => (typeof item?.value === 'string' ? item.value.trim() : ''))

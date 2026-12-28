@@ -18,16 +18,15 @@ from pathlib import Path
 import approval
 from common import serve
 
-# 与审批账本同目录（runtime/<team>/），各 team 不混写。
 _EXEC_LOG = Path(os.getenv("OPS_EXEC_LOG", str(approval._FILE.parent / "ops-exec.log")))
 
 
 def _log(line):
 	_EXEC_LOG.parent.mkdir(parents=True, exist_ok=True)
 	try:
-		os.close(os.open(_EXEC_LOG, os.O_CREAT | os.O_EXCL, 0o600))  # 创建即 0600，无暴露窗口
+		os.close(os.open(_EXEC_LOG, os.O_CREAT | os.O_EXCL, 0o600))
 	except FileExistsError:
-		pass  # 另一进程刚建好，直接追加
+		pass
 	with _EXEC_LOG.open("a", encoding="utf-8") as fh:
 		fh.write(f"{time.strftime('%Y-%m-%d %H:%M:%S')} {line}\n")
 
@@ -56,7 +55,6 @@ def handler(request):
 		if result["status"] != "ok":
 			return result
 		record = result["approval"]
-		# mock 执行（审批已在锁内标记为已消费，先到者得）
 		_log(f"RESTART {service} approved_by={record.get('decided_by')} approval={record['id']}")
 		return {"status": "ok", "data": {"service": service, "restarted": True, "approval": record["id"], "note": "mock restart"}}
 

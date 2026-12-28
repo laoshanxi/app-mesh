@@ -1,4 +1,3 @@
-// src/daemon/rest/event/ForwardingStream.h
 #pragma once
 
 #include <cstddef>

@@ -26,11 +26,9 @@ var buildTag string
 var logger = utils.GetLogger()
 var parentPID = os.Getppid()
 
-// monitorParentProcess monitors the parent process and exits gracefully
-// when either the parent exits or the context is canceled.
 func monitorParentProcess(ctx context.Context, stop context.CancelFunc) {
 	if parentPID <= 1 {
-		return // No valid parent to monitor
+		return
 	}
 
 	timer := time.NewTimer(parentCheckInterval)
@@ -46,27 +44,21 @@ func monitorParentProcess(ctx context.Context, stop context.CancelFunc) {
 	for {
 		select {
 		case <-ctx.Done():
-			// Context canceled — exit loop, timer will be cleaned up by defer
 			return
 		case <-timer.C:
-			// Check if parent still alive
 			if !utils.IsProcessRunning(parentPID) {
 				logger.Warn("Parent process exited, canceling context...")
-				stop() // Gracefully signal upper layers to stop
+				stop()
 				return
 			}
-			// Reset timer for next check
 			timer.Reset(parentCheckInterval)
 		}
 	}
 }
 
-// initializeServices starts all necessary services based on the configuration.
-// The returned channel is closed once the REST server has fully stopped.
 func initializeServices(ctx context.Context) <-chan struct{} {
 	restDone := make(chan struct{})
 
-	// REST proxy
 	logger.Infof("RESTEnabled: %t", config.ConfigData.REST.RESTEnabled)
 	if config.ConfigData.REST.RESTEnabled {
 		go func() {
@@ -79,7 +71,6 @@ func initializeServices(ctx context.Context) <-chan struct{} {
 		close(restDone)
 	}
 
-	// Prometheus exporter
 	logger.Infof("PrometheusExporterListenPort: %d", config.ConfigData.REST.PrometheusExporterListenPort)
 	if port := config.ConfigData.REST.PrometheusExporterListenPort; port > minPort {
 		go func() {
@@ -93,19 +84,18 @@ func initializeServices(ctx context.Context) <-chan struct{} {
 	return restDone
 }
 
-// createSignalContext sets up signal handling for exit
 func createSignalContext() (context.Context, context.CancelFunc) {
 	baseCtx, cancel := context.WithCancel(context.Background())
 
 	signals := []os.Signal{
-		os.Interrupt,    // Ctrl+C
-		syscall.SIGTERM, // kill cmd
+		os.Interrupt,
+		syscall.SIGTERM,
 	}
 
 	if runtime.GOOS != "windows" {
 		signals = append(signals,
-			syscall.SIGQUIT, // Ctrl+\
-			syscall.SIGHUP,  // Console
+			syscall.SIGQUIT,
+			syscall.SIGHUP,
 		)
 	}
 
@@ -143,27 +133,22 @@ func main() {
 
 	config.ResolveAbsolutePaths()
 
-	// Read PSK from shared memory
 	psk, err := appmesh.ReadPSKFromSHM()
 	if err != nil || len(psk) == 0 {
 		logger.Fatal("failed to read PSK from shared memory")
 	}
 	cloud.AgentToCPPHMAC = cloud.NewHMACVerify(string(psk))
 
-	// Start all services
 	restDone := initializeServices(ctx)
 	go monitorParentProcess(ctx, stop)
 
-	// Docker container events -> daemon push (noop without a Docker endpoint)
 	agent.StartContainerEventsPush(ctx)
 
 	changeWorkDir(filepath.Join(config.GetAppMeshWorkDir(), config.ShareDirName))
 
-	// Wait for shutdown signal
 	<-ctx.Done()
 	logger.Info("Received shutdown signal, initiating graceful shutdown...")
 
-	// Wait for the REST server to drain in-flight requests (bounded).
 	select {
 	case <-restDone:
 		logger.Info("Graceful shutdown complete")

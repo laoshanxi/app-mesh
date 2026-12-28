@@ -1,4 +1,3 @@
-// src/common/os/proc.cpp
 #include "proc.h"
 
 #include <chrono>
@@ -10,7 +9,6 @@
 #include <sstream>
 #include <string>
 
-// Platform-specific headers
 #if defined(_WIN32)
 #include <windows.h>
 
@@ -25,12 +23,11 @@
 #include <unistd.h>
 #endif
 
-// macOS-specific headers
 #if defined(__APPLE__)
 #include <libproc.h>
 #endif
 
-#include <filesystem> // directory_iterator
+#include <filesystem>
 
 #include "../Utility.h"
 #include "handler.hpp"
@@ -40,13 +37,11 @@
 namespace os
 {
 
-	// Returns the number of open file descriptors for the specified process.
 	size_t getOpenFileDescriptorCount(pid_t pid)
 	{
 		const static char fname[] = "os::getOpenFileDescriptorCount() ";
 		size_t result = 0;
 
-		// Check if the pid is valid.
 		if (pid <= 0)
 		{
 			LOG_WAR << fname << "Invalid PID provided: " << pid << ". PID must be greater than zero.";
@@ -54,7 +49,6 @@ namespace os
 		}
 
 #if defined(_WIN32)
-		// Windows implementation using RAII
 		HandleRAII hProcess(OpenProcess(PROCESS_QUERY_INFORMATION, FALSE, pid));
 		if (!hProcess.valid())
 		{
@@ -62,7 +56,6 @@ namespace os
 			return result;
 		}
 
-		// Get handle count (approximate file descriptors)
 		DWORD handleCount = 0;
 		if (GetProcessHandleCount(hProcess.get(), &handleCount))
 		{
@@ -75,8 +68,6 @@ namespace os
 		}
 
 #elif defined(__APPLE__)
-		// Two-call pattern: query exact size first to avoid truncation when a
-		// process has more fds than any fixed buffer would hold.
 		const int needed = proc_pidinfo(pid, PROC_PIDLISTFDS, 0, nullptr, 0);
 		if (needed <= 0)
 		{
@@ -96,19 +87,12 @@ namespace os
 			}
 			else
 			{
-				// PROC_PIDLISTFDS enumerates every open fd. Do NOT also add
-				// pbi_nfiles from PROC_PIDTASKALLINFO — it is the SAME count
-				// (open files), not a distinct memory-mapped-file metric.
 				result = static_cast<size_t>(got) / sizeof(proc_fdinfo);
 				LOG_DBG << fname << "Found " << result << " file descriptors for process " << pid;
 			}
 		}
 
 #else
-		// Linux: only count entries in /proc/pid/fd/. /proc/pid/maps lines are
-		// virtual memory regions (libc, .so segments, anon mappings) — NOT file
-		// descriptors. Mixing them in here would inflate the metric by hundreds
-		// per process for no reason matching the function's name/contract.
 		const auto procFdPath = std::string("/proc/") + std::to_string(pid) + "/fd";
 		try
 		{
@@ -142,7 +126,6 @@ namespace os
 		}
 
 #if defined(_WIN32)
-		// Windows implementation using RAII
 		HandleRAII hProcess(OpenProcess(PROCESS_QUERY_INFORMATION, FALSE, pid));
 		if (!hProcess.valid())
 		{
@@ -168,7 +151,6 @@ namespace os
 		hToken.reset(tempToken);
 
 		DWORD tokenLength = 0;
-		// First call to get required buffer size
 		GetTokenInformation(hToken.get(), TokenUser, NULL, 0, &tokenLength);
 		if (GetLastError() != ERROR_INSUFFICIENT_BUFFER)
 		{
@@ -189,8 +171,6 @@ namespace os
 			return std::nullopt;
 		}
 
-		// Convert SID to a simple numeric representation
-		// In Windows, we'll use the relative identifier (RID) as the UID equivalent
 		PSID_IDENTIFIER_AUTHORITY pIdentifierAuthority = GetSidIdentifierAuthority(tokenUser->User.Sid);
 		DWORD subAuthorityCount = *GetSidSubAuthorityCount(tokenUser->User.Sid);
 		uid_t uid = 0;
@@ -204,15 +184,11 @@ namespace os
 		return uid;
 
 #elif defined(__linux__)
-		// Linux implementation using /proc
 		std::string procPath = std::string("/proc/") + std::to_string(pid);
 		struct stat statBuf;
 
-		// Get the stat information for the /proc/[pid] directory
-		// Using lstat to handle symbolic links
 		if (lstat(procPath.c_str(), &statBuf) != 0)
 		{
-			// More specific error reporting
 			if (errno == ENOENT)
 			{
 				LOG_WAR << fname << "Process " << pid << " does not exist";
@@ -224,7 +200,6 @@ namespace os
 			return std::nullopt;
 		}
 
-		// Check if it's a symbolic link
 		if (S_ISLNK(statBuf.st_mode))
 		{
 			LOG_WAR << fname << "Path is a symbolic link: " << procPath;
@@ -235,7 +210,6 @@ namespace os
 		return statBuf.st_uid;
 
 #elif defined(__APPLE__)
-		// macOS implementation using proc_pidinfo
 		struct proc_bsdinfo procInfo;
 		if (proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &procInfo, sizeof(procInfo)) <= 0)
 		{
@@ -259,4 +233,4 @@ namespace os
 #endif
 	}
 
-} // namespace os
+}

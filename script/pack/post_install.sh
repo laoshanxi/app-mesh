@@ -1,16 +1,10 @@
 #!/usr/bin/env bash
 
-################################################################################
-## RPM/DEB/PKG Post-installation script
-## Handles native relocation (macOS/RPM) and runs setup.sh
-################################################################################
 
-set -u # Exit on undefined variables
+set -u
 
-# The fixed path where the package payload was originally built to go
 readonly BUILT_IN_PREFIX="/opt/appmesh"
 
-# Default target is the built-in prefix, unless detected otherwise
 declare TARGET_INSTALL_PATH="$BUILT_IN_PREFIX"
 declare NATIVE_RELOCATION=0
 
@@ -26,7 +20,6 @@ detect_os() {
     esac
 }
 
-# Cross-platform realpath function
 get_realpath() {
     local path="$1"
     if command -v realpath >/dev/null 2>&1; then
@@ -34,7 +27,6 @@ get_realpath() {
     elif command -v readlink >/dev/null 2>&1; then
         local resolved
         resolved=$(readlink -f "$path" 2>/dev/null) && echo "$resolved" && return
-        # Fallback for macOS
         if [[ "$(detect_os)" == "macos" ]]; then
             python3 -c "import os,sys; print(os.path.realpath(sys.argv[1]))" "$path" 2>/dev/null || echo "$path"
         else
@@ -49,7 +41,6 @@ get_realpath() {
     fi
 }
 
-# 1. Detect where the user/installer WANTS the files
 determine_target_path() {
     local os_type
     os_type=$(detect_os)
@@ -73,24 +64,19 @@ determine_target_path() {
     fi
 }
 
-# 2. Verify installation files at target path
 finalize_files() {
-    # Normalize paths (remove trailing slashes)
     TARGET_INSTALL_PATH="${TARGET_INSTALL_PATH%/}"
     local built_in_normalized="${BUILT_IN_PREFIX%/}"
 
-    # Resolve to absolute path
     TARGET_INSTALL_PATH=$(get_realpath "$TARGET_INSTALL_PATH")
 
     info "Finalizing installation at: $TARGET_INSTALL_PATH"
 
-    # If target == built-in, nothing to relocate
     if [[ "$TARGET_INSTALL_PATH" == "$built_in_normalized" ]]; then
         info "Installing to default location, no relocation needed."
         return
     fi
 
-    # Native relocation (RPM/macOS) places files directly at TARGET_INSTALL_PATH.
     if [[ "$NATIVE_RELOCATION" -eq 1 ]]; then
         [[ -d "$TARGET_INSTALL_PATH/bin" ]] || die "Cannot find natively relocated installation files at $TARGET_INSTALL_PATH"
         info "Files found at target. Native relocation successful."
@@ -100,7 +86,6 @@ finalize_files() {
         die "Cannot find installation files at $TARGET_INSTALL_PATH"
     fi
 
-    # Update service templates with the relocated path
     update_service_paths "$TARGET_INSTALL_PATH"
 }
 
@@ -152,5 +137,4 @@ main() {
     info "Post-install complete."
 }
 
-# Execute main function
 main "$@"

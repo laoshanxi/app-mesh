@@ -31,31 +31,27 @@ from urllib.parse import quote
 import requests
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
-sys.path.insert(0, os.path.abspath(os.path.join(_HERE, "..")))        # test/  -> _support package
-sys.path.insert(0, os.path.abspath(os.path.join(_HERE, "..", "..")))  # src/sdk/python -> appmesh
+sys.path.insert(0, os.path.abspath(os.path.join(_HERE, "..")))
+sys.path.insert(0, os.path.abspath(os.path.join(_HERE, "..", "..")))
 from appmesh import App, AppMeshClient, AppMeshClientTCP, AppMeshRequestError
 from _support import config
 from _support import ssl_shim  # noqa: F401  # APPMESH_TEST_SSL_VERIFY override for self-signed daemons
 from _support import app_cleanup
 
-# End the module at the app list it started with; one-shot run apps otherwise leak.
 setUpModule = app_cleanup.setUpModule
 tearDownModule = app_cleanup.tearDownModule
 
 SHARE_ROOT = os.environ.get("APPMESH_TEST_WORK_SHARE", "/opt/appmesh/work/share")
-ENGINE_URL = "https://127.0.0.1:{}".format(config.WSS_REST_PORT)  # drogon file routes
-AGENT_URL = config.BASE_URL                                       # front agent proxy face
+ENGINE_URL = "https://127.0.0.1:{}".format(config.WSS_REST_PORT)
+AGENT_URL = config.BASE_URL
 TCP_ADDRESS = ("127.0.0.1", config.TCP_PORT)
 FILES_ROUTE = "/appmesh/files"
 LARGE_BYTES = 4 * 1024 * 1024
 
-# Daemon-side python one-liners; the bodies avoid quote characters because the
-# command string is wrapped in double quotes (also valid on the cmd.exe shell).
 _STAT_MODE_CODE = "import os,sys; print(oct(os.stat(sys.argv[1]).st_mode & 0o777))"
 _LISTDIR_CODE = "import os,sys; print(chr(10).join(sorted(os.listdir(sys.argv[1]))))"
 _RMTREE_CODE = "import shutil,sys; shutil.rmtree(sys.argv[1], ignore_errors=True)"
 
-# Daemon-side python binary; a Windows daemon runs python.exe, not python3.
 DAEMON_PY = "python" if sys.platform == "win32" else "python3"
 
 
@@ -67,8 +63,6 @@ def _bearer_headers():
     token = os.environ.get(config.ACCESS_TOKEN_ENV)
     if not token:
         raise RuntimeError("{} must contain a Dex access token".format(config.ACCESS_TOKEN_ENV))
-    # Replay protection is enforced by default; each direct engine request needs
-    # a fresh nonce.
     return {"Authorization": "Bearer " + token, "X-Nonce": uuid.uuid4().hex}
 
 
@@ -176,7 +170,7 @@ class TestFilesRouteContract(FilesContractBase):
         missing = self._remote("nope.txt")
         r = self._engine_request("GET", missing)
         self.assertEqual(404, r.status_code)
-        nested = self._remote("d").rstrip(os.sep)  # upload below auto-creates this directory
+        nested = self._remote("d").rstrip(os.sep)
         upload = self._engine_request("POST", os.path.join(nested, "f.txt"), data=b"dir-holder")
         self.assertEqual(201, upload.status_code)
         r = self._engine_request("GET", nested)
@@ -482,7 +476,7 @@ class TestFilesTcpTransport(FilesContractBase):
         self.assertIsNone(self.tcp.upload_file(local_file=local, remote_file=remote,
                                                preserve_permissions=True, overwrite=True))
         r = self._engine_request("GET", remote)
-        self.assertEqual("416", r.headers.get("x-file-mode"))  # 416 == 0o640 decimal
+        self.assertEqual("416", r.headers.get("x-file-mode"))
         rc, output = self._daemon_run(_STAT_MODE_CODE, remote)
         self.assertEqual(0, rc, output)
         self.assertEqual("0o640", output.strip())

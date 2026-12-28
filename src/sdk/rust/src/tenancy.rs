@@ -51,7 +51,6 @@ impl AppMeshClient {
         }
     }
 
-    // -- Namespaces ---------------------------------------------------------
 
     /// Lists all namespaces.
     pub async fn list_namespaces(&self) -> Result<Value> {
@@ -82,7 +81,6 @@ impl AppMeshClient {
         self.tenancy_delete(&path, query).await
     }
 
-    // -- Roles --------------------------------------------------------------
 
     /// Lists namespace-scoped roles.
     pub async fn list_namespace_roles(&self, namespace: &str) -> Result<Value> {
@@ -109,7 +107,6 @@ impl AppMeshClient {
         self.tenancy_delete(&path, None).await
     }
 
-    // -- Bindings -----------------------------------------------------------
 
     /// Lists bindings in a namespace.
     pub async fn list_namespace_bindings(&self, namespace: &str) -> Result<Value> {
@@ -152,7 +149,6 @@ impl AppMeshClient {
         self.tenancy_request(Method::GET, &path, None, Some(query)).await
     }
 
-    // -- Groups -------------------------------------------------------------
 
     /// Lists security groups.
     pub async fn list_groups(&self) -> Result<Value> {
@@ -178,7 +174,6 @@ impl AppMeshClient {
         self.tenancy_delete(&path, None).await
     }
 
-    // -- Policy -------------------------------------------------------------
 
     /// Exports the current policy documents.
     pub async fn export_policy(&self) -> Result<Value> {

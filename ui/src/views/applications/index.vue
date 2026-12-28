@@ -17,7 +17,6 @@
       </el-button-group>
 
       <el-button-group>
-        <!-- daemon enable = start/restart now: block only an enabled app with a live process -->
         <el-button v-if="canApp('app-control', 'control')" type="success" :icon="Open" :disabled="!isSelected || !!(isEnabled && currentRow && currentRow.pid)" @click="btnClick('enable')">
           Enable
         </el-button>
@@ -178,7 +177,6 @@
       <app-reg :prop-form="selectedForm" @close="registerFormVisible = false" @success="regSuccess()" />
     </el-drawer>
 
-    <!-- show application detail -->
     <el-drawer v-model="isShowDetail" size="50%">
       <template #header>
         <span>
@@ -192,7 +190,6 @@
       </div>
     </el-drawer>
 
-    <!-- show application logs -->
     <el-drawer v-model="isShowLog" size="50%">
       <template #header>
         <span>
@@ -286,8 +283,6 @@ export default {
     formatMemory,
     formatCpu,
     formatDate,
-    // An enabled app between runs (no live process, last exit 0) is standing by
-    // for its next schedule, not unhealthy; only failed runs keep the alarm color.
     isIdleStandby(row) {
       return row.enabled && !row.pid && row.return_code === 0;
     },
@@ -375,7 +370,6 @@ export default {
   margin-bottom: 8px;
 }
 
-/* Flex-fill: page fills app-main; the table row fills the rest. No pixel heights. */
 .app-container {
   display: flex;
   flex-direction: column;
@@ -387,9 +381,6 @@ export default {
   flex: 1 1 auto;
   min-height: 0;
   margin-bottom: 0;
-  /* el-row is a wrapping row-flex container: a height:100% child inside it resolves
-     against content height and overflows. Block layout keeps the percentage chain
-     so the table's horizontal scrollbar pins to the bottom of the viewport. */
   display: block;
 }
 
@@ -397,7 +388,6 @@ export default {
   height: 100% !important;
 }
 
-/* keep cell links on one line so show-overflow-tooltip can ellipsis them */
 :deep(.el-table .cell .el-link) {
   white-space: nowrap;
 }
@@ -417,7 +407,6 @@ export default {
   margin-right: 10px;
 }
 
-/* the register/edit form manages its own flex layout — no body padding, single scroll */
 :deep(.right-drawer .el-drawer__body) {
   padding: 0;
   overflow: hidden;

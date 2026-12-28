@@ -1,4 +1,3 @@
-// src/daemon/process/AppProcess.h
 #pragma once
 
 #include <atomic>
@@ -45,7 +44,6 @@ public:
 	explicit AppProcess(std::weak_ptr<Application> owner);
 	virtual ~AppProcess();
 
-	// Lifecycle
 	ProcessStartResult start(std::string cmd, std::string user, std::string workDir,
 							 std::map<std::string, std::string> envMap, std::shared_ptr<ResourceLimitation> limit,
 							 const std::string &stdoutFile = "", const Json::Value &stdinFileContent = EMPTY_STR_JSON,
@@ -62,7 +60,6 @@ public:
 	// A zero timeout polls.
 	pid_t wait(std::chrono::milliseconds timeout, int *status = nullptr);
 
-	// Identity and result
 	virtual pid_t getpid() const;
 	virtual int returnValue() const;
 	const std::string &getUuid() const;
@@ -70,7 +67,6 @@ public:
 	const std::string startError() const;
 	virtual std::string containerId() const { return std::string(); }
 
-	// Output and process metrics
 	virtual const std::string getOutputMsg(long *position = nullptr, int maxSize = APP_STD_OUT_VIEW_DEFAULT_SIZE,
 										   bool readLine = false);
 	/// Injects bytes into a pipe-backed stdin (see start(stdinPipe=true)).
@@ -102,14 +98,12 @@ public:
 	getProcessDetails(void *ptree = nullptr, bool includeTreeString = true, bool metricsSample = false);
 
 protected:
-	// Backend contract
 	virtual pid_t startImpl(std::string cmd, std::string user, std::string workDir,
 							std::map<std::string, std::string> envMap, std::shared_ptr<ResourceLimitation> limit,
 							const std::string &stdoutFile, const Json::Value &stdinFileContent, int maxStdoutSize,
 							bool stdinPipe, const SandboxSpec &sandbox);
 	virtual void terminateImpl();
 
-	// Backend state publication
 	void attach(int pid, const std::string &stdoutFile = "");
 	void detach();
 	// Container backends may prove that creation/start succeeded after the host PID
@@ -131,7 +125,6 @@ private:
 	static constexpr int FORCED_TERMINATION_EXIT_CODE = 9;
 	friend class Application;
 
-	// Application integration
 	void markRecovered();
 	bool isRecovered() const;
 	void startStdoutMonitoring();
@@ -146,7 +139,6 @@ private:
 	// callbacks may block safely outside the exit-observation context.
 	void finalizeExit() noexcept;
 
-	// Native process and resource helpers
 	int validateCommand(const std::vector<std::string> &argv, const std::string &workDir);
 	void prepareEnvironment(std::map<std::string, std::string> &envMap);
 	long cleanupResources();
@@ -155,7 +147,6 @@ private:
 	static bool running(pid_t pid);
 	static bool sameProcessRunning(pid_t pid, std::uint64_t expectedStart);
 
-	// Ownership and timers
 	const std::weak_ptr<Application> m_owner;
 	// Ownerless runs (health checks, docker CLI helpers) log start/exit at debug.
 	const bool m_internal;
@@ -164,7 +155,6 @@ private:
 	off_t m_stdOutMaxSize;
 	mutable std::mutex m_processMutex;
 
-	// Redirected I/O
 	AtomicHandleGuard m_stdinHandler;
 	// Daemon-side write end of an interactive stdin pipe (invalid otherwise).
 	AtomicHandleGuard m_stdinWriteHandler;
@@ -178,27 +168,23 @@ private:
 	SharedHandle m_job;
 #endif
 
-	// Metrics sampling
 	mutable std::mutex m_cpuMutex;
 	uint64_t m_lastProcCpuTime;
 	std::chrono::steady_clock::time_point m_lastCpuSampleTime;
 	uint64_t m_lastMetricProcCpuTime;
 	std::chrono::steady_clock::time_point m_lastMetricCpuSampleTime;
 
-	// Native resources and identity
 	std::unique_ptr<LinuxCgroup> m_cgroup;
 	const std::string m_uuid;
 	const std::string m_key;
 	std::atomic<pid_t> m_pid;
-	std::atomic<pid_t> m_lastPid; // startImpl() writes without m_processMutex
+	std::atomic<pid_t> m_lastPid;
 	std::uint64_t m_processStartToken;
 	bool m_recovered;
 	std::atomic<int> m_returnValue;
 
-	// Start/exit coordination
 	struct Lifecycle;
 	std::unique_ptr<Lifecycle> m_lifecycle;
 
-	// Runtime stdout delivery
 	std::unique_ptr<StdoutStrategy> m_stdoutStrategy;
 };

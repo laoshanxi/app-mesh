@@ -1,19 +1,18 @@
-// src/common/os/procstat.hpp
 #pragma once
 
-#include <atomic> // std::atomic
-#include <chrono> // std::chrono::system_clock
+#include <atomic>
+#include <chrono>
 #include <cstdint>
-#include <ctime>   // time_t, time()
-#include <fstream> // std::ifstream
-#include <mutex>   // std::once_flag, std::call_once
-#include <string>  // std::string
+#include <ctime>
+#include <fstream>
+#include <mutex>
+#include <string>
 
 #if defined(_WIN32)
-#include <windows.h> // Windows types and API
+#include <windows.h>
 #elif defined(__linux__) || defined(__APPLE__)
 #include <sys/types.h>
-#include <unistd.h> // pid_t, sysconf
+#include <unistd.h>
 #endif
 
 namespace os
@@ -34,17 +33,15 @@ namespace os
 		std::chrono::system_clock::time_point getStartTime() const
 		{
 #if defined(_WIN32)
-			// Windows: starttime already represents time_t
 			return std::chrono::system_clock::from_time_t(static_cast<time_t>(starttime));
 
 #elif defined(__linux__)
 			static const long ticks_per_second = []
 			{
 				long tps = sysconf(_SC_CLK_TCK);
-				return (tps > 0) ? tps : 100; // Fallback if sysconf fails
+				return (tps > 0) ? tps : 100;
 			}();
 
-			// Read system uptime fresh each call for accuracy
 			double uptime_seconds = 0.0;
 			std::ifstream uptime_file("/proc/uptime");
 			if (uptime_file)
@@ -52,22 +49,18 @@ namespace os
 				uptime_file >> uptime_seconds;
 			}
 
-			// System boot time in seconds since epoch
 			const time_t system_boot_time = time(nullptr) - static_cast<time_t>(uptime_seconds);
 
-			// Process start time = boot_time + (jiffies / ticks_per_second)
 			const double start_time_seconds =
 				static_cast<double>(system_boot_time) + (static_cast<double>(starttime) / ticks_per_second);
 
 			return std::chrono::system_clock::from_time_t(static_cast<time_t>(start_time_seconds));
 
 #elif defined(__APPLE__)
-			// macOS: interpret starttime as epoch time (approximation)
 			return std::chrono::system_clock::from_time_t(static_cast<time_t>(starttime));
 #endif
 		}
 
-		// Process information fields
 		const pid_t pid;
 		const std::string comm;
 		const char state;
@@ -84,4 +77,4 @@ namespace os
 		const int64_t rss;
 	};
 
-} // namespace os
+}

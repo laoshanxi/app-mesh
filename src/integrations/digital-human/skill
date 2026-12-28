@@ -1,9 +1,4 @@
 #!/usr/bin/env bash
-# 数字人技能调用 CLI —— agent 会话内（Bash 工具）与人工调试共用。
-# 用法: skill <技能名，不带 team 前缀> '<JSON 参数>'
-# 依赖: DH_TEAM（默认 demo）、APPMESH_URL / APPMESH_CA 与凭据二选一：
-#       APPMESH_BEARER_TOKEN（静态 token），或 DH_CLIENT_CREDENTIAL_FILE
-#       + DH_TOKEN_URL（SDK ClientCredentialsProvider，重跑 setup.sh 自动生成）。
 set -euo pipefail
 
 NAME=${1:?usage: skill <name> '<json>'}

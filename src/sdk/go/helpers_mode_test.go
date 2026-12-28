@@ -10,10 +10,6 @@ import (
 	"testing"
 )
 
-// X-File-Mode is decimal permission bits (493 = 0755), the same convention the
-// daemon applies. An out-of-range value such as the octal digits "755" must be
-// ignored, not masked: 755 & 0777 = 0363 would silently grant write access to
-// group and other.
 func TestApplyFileAttributesModeRange(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "f")
@@ -23,9 +19,9 @@ func TestApplyFileAttributesModeRange(t *testing.T) {
 		header string
 		want   os.FileMode
 	}{
-		{"755", os.FileMode(created)}, // octal digits as-is: out of range, ignored
-		{"493", 0o755},                // decimal 0755: applied
-		{"0", 0},                      // decimal 0: applied
+		{"755", os.FileMode(created)},
+		{"493", 0o755},
+		{"0", 0},
 	}
 	for _, m := range modes {
 		f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, os.FileMode(created))

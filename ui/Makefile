@@ -1,8 +1,6 @@
 DOCKER_IMG_NAME=laoshanxi/appmesh
 DOCKER_IMG_TAG=ui
 
-# Images are built and published by CI only (release-image-ui.yml); local
-# targets below consume the published image or run the dev server.
 
 # Run the UI container against a daemon on this host. host.docker.internal rather
 # than --net=host: a container's 127.0.0.1 is its own network namespace, so the

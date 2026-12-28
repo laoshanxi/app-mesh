@@ -1,4 +1,3 @@
-// src/common/os/handler.hpp
 #pragma once
 
 #if defined(_WIN32)
@@ -23,11 +22,9 @@ namespace os
 			}
 		}
 
-		// Non-copyable
 		HandleRAII(const HandleRAII &) = delete;
 		HandleRAII &operator=(const HandleRAII &) = delete;
 
-		// Movable
 		HandleRAII(HandleRAII &&other) noexcept : m_handle(other.m_handle) { other.m_handle = INVALID_HANDLE_VALUE; }
 
 		HandleRAII &operator=(HandleRAII &&other) noexcept
@@ -60,7 +57,6 @@ namespace os
 
 		bool valid() const { return m_handle != INVALID_HANDLE_VALUE && m_handle != NULL; }
 
-		// Allow implicit conversion to HANDLE for API calls
 		operator HANDLE() const { return m_handle; }
 	};
 }

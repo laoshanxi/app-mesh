@@ -1,12 +1,7 @@
 #!/usr/bin/env bash
 
-################################################################################
-# RPM/DEB/PKG Pre-Uninstallation Script
-# Purpose: Stop non-system applications without changing their persisted state,
-# then stop the App Mesh service (and its protected System Apps) last.
-################################################################################
 
-set +e # Authentication/daemon failures must never block package removal.
+set +e
 set -u
 
 log() { echo "[$(date '+%Y-%m-%d %H:%M:%S')] $*"; }
@@ -190,8 +185,6 @@ main() {
 
     disable_applications
 
-    # The daemon shuts down protected System Apps in reverse startup order, so
-    # the bundled issuer remains available through the token/disable phase.
     case "$(detect_os)" in
     macos) stop_launchd_service ;;
     linux)

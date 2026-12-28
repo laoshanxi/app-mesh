@@ -126,8 +126,6 @@ export default {
     document.removeEventListener("keydown", this.onKeyDown);
   },
   mounted() {
-    // Focus leaves the input while a command runs, so the shortcut has to be
-    // listened for at the document level to stay reachable.
     document.addEventListener("keydown", this.onKeyDown);
     this.$nextTick(() => this.moveFocus());
   },
@@ -146,8 +144,6 @@ export default {
     },
     onKeyDown(e) {
       if (!e.ctrlKey || e.key.toLowerCase() !== "c") return;
-      // Leave Ctrl+C to the browser while text is selected, so copying output
-      // is not turned into a kill.
       const selection = window.getSelection();
       if (selection && selection.toString().length > 0) return;
       if (this.inputDisabled) {
@@ -184,7 +180,6 @@ export default {
         this.input = this.commands[this.index];
         return;
       }
-      // Walked past the newest entry: return to an empty prompt, as bash does.
       this.index = -1;
       this.input = "";
     },
@@ -195,7 +190,6 @@ export default {
       this.runShell();
     },
     runShell() {
-      // Empty input: just echo a fresh prompt, no backend call (like a real shell).
       if (this.input.trim().length === 0) {
         this.shellContents.push({ content: "# " + this.input, type: "command" });
         this.input = "";
@@ -219,18 +213,14 @@ export default {
       shellService.run(this);
     },
     async download(obj) {
-      // dir is "/" when listing the root; dropping the trailing slash keeps the
-      // join from producing "//name".
       const dir = obj.dir.replace(/\/+$/, "");
       const filePath = dir + "/" + obj.fileName;
-      // The listed name is derived from ls output, so show the path that will
-      // actually be fetched before anything is downloaded.
       try {
         await ElMessageBox.confirm(`Download <${filePath}>?`, "Download", {
           type: "info", confirmButtonText: "Download", cancelButtonText: "Cancel",
         });
       } catch {
-        return; // dismissed
+        return;
       }
       await fileService.downloadFile(this, filePath);
     },
@@ -243,8 +233,6 @@ export default {
   width: 100% !important;
 }
 
-/* Same face, size and green as the echoed "# command" lines, so the prompt row
-   reads as one more line of the session rather than a form field. */
 .shell-input .el-input__wrapper,
 .shell-input .el-input__inner {
   border: 0px !important;
@@ -271,8 +259,6 @@ export default {
   box-shadow: 0 0 0 1px var(--console-accent) inset !important;
 }
 
-/* The prepend's <pre> keeps a default 1em margin that drops the prompt below
-   the echoed lines it is meant to line up with. */
 .shell-input .el-input-group__prepend pre {
   margin: 0 !important;
   font-family: var(--mono-font);
@@ -281,7 +267,6 @@ export default {
 }
 </style>
 <style scoped>
-/* Fill app-main below the page title (same pattern as the other pages). */
 .app-container {
   display: flex;
   flex-direction: column;
@@ -331,8 +316,6 @@ export default {
   color: #606266;
 }
 
-/* One monospace face and one line rhythm for the whole console, so the prompt,
-   what you type, and the echoed "# command" lines all share a baseline. */
 .shell-div {
   flex: 1 1 auto;
   min-height: 0;
@@ -345,8 +328,6 @@ export default {
   line-height: 20px;
 }
 
-/* Pinned to the top of the scrolling console so the prompt stays reachable
-   while output grows underneath it. */
 .shell-command {
   position: sticky;
   top: 0;

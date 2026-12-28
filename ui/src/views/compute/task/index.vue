@@ -88,8 +88,6 @@ export default {
 </script>
 
 <style scoped>
-/* follow Shell: dark, full-height body flush to card edges */
-/* Fill app-main below the page title (same pattern as the other pages). */
 .app-container {
   display: flex;
   flex-direction: column;

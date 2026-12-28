@@ -1,4 +1,3 @@
-// src/daemon/rest/event/EventDispatcher.h
 #pragma once
 
 #include <cstdint>
@@ -54,7 +53,7 @@ struct EventEnvelope
 		}
 		else
 		{
-			out = base; // defensive: shouldn't happen with valid JSON
+			out = base;
 		}
 		return out;
 	}
@@ -84,7 +83,6 @@ public:
 	explicit EventDispatcher(std::shared_ptr<Configuration> configuration);
 	~EventDispatcher();
 
-	// Non-copyable, non-movable
 	EventDispatcher(const EventDispatcher &) = delete;
 	EventDispatcher &operator=(const EventDispatcher &) = delete;
 	EventDispatcher(EventDispatcher &&) = delete;

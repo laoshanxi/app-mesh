@@ -17,8 +17,6 @@ def _response(status, payload):
     response.status_code = status
     response.reason = "test"
     response._content = json.dumps(payload).encode("utf-8")
-    # Content is materialized directly; without this flag requests' close()
-    # would dereference the unset ``raw`` connection.
     response._content_consumed = True
     response.headers["Content-Type"] = "application/json"
     return response
@@ -60,10 +58,6 @@ class _OAuthSession:
 
     def __init__(self):
         self.posted_forms = []
-        # patch("appmesh.token_provider.requests.Session") patches the shared
-        # requests module, so AppMeshClient constructed inside the patched scope
-        # also gets this fake; give it the jar surface the Engine client
-        # configures.
         self.cookies = requests.cookies.RequestsCookieJar()
 
     def get(self, url, **kwargs):
@@ -236,10 +230,8 @@ class TokenProviderTests(unittest.TestCase):
         device_scope = _session.return_value.posted_forms[-1]["scope"]
         self.assertNotIn("offline_access", device_scope.split())
 
-        # Caller-supplied scopes are stripped only in the effective request.
         self.assertEqual(["openid", "profile", "offline_access"], caller_scopes)
 
-        # Without an issued refresh token there is nothing to refresh with.
         oauth._install({"access_token": "access-token", "token_type": "Bearer", "expires_in": 300})
         self.assertFalse(oauth.can_refresh)
 
@@ -306,7 +298,6 @@ class FromTokenSetTests(unittest.TestCase):
 
         self.assertIsInstance(oauth, TokenProvider)
         self.assertTrue(oauth.can_refresh)
-        # Not yet near expiry: the stored token is returned, nothing is posted.
         self.assertEqual("access-1", oauth.get_access_token())
         self.assertEqual([], session.posted_forms)
 
@@ -320,7 +311,6 @@ class FromTokenSetTests(unittest.TestCase):
 
     def test_refreshes_proactively_near_expiry(self):
         session = _TokenOnlySession()
-        # Lifetime 20s: refresh margin max(30s, 10%) puts refresh_at in the past.
         oauth = self._client(session, expires_in=20)
 
         self.assertEqual("refreshed-token", oauth.get_access_token())
@@ -334,23 +324,18 @@ class FromTokenSetTests(unittest.TestCase):
 
     def test_refresh_access_token_coalesces_with_rejected_token(self):
         session = _TokenOnlySession()
-        oauth = self._client(session)  # unknown expiry: refresh on 401 only
+        oauth = self._client(session)
 
-        # A concurrent request already refreshed: the rejected token is no longer
-        # current, so the current token is returned without a second refresh.
         self.assertEqual("access-1", oauth.refresh_access_token(rejected_token="superseded-token"))
         self.assertEqual([], session.posted_forms)
 
-        # The current token itself was rejected by the Engine: refresh once.
         self.assertEqual("refreshed-token", oauth.refresh_access_token(rejected_token="access-1"))
         self.assertEqual(1, len(session.posted_forms))
 
     def test_refresh_token_rotation_and_retention(self):
         session = _TokenOnlySession(
             responses=[
-                # No refresh_token in the response: the old one stays valid.
                 _response(200, {"access_token": "access-2", "token_type": "Bearer", "expires_in": 300}),
-                # Rotated refresh token replaces the stored one.
                 _response(
                     200,
                     {

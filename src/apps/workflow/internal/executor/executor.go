@@ -26,8 +26,6 @@ const (
 	maxStdoutCapture = 65536
 	maxWorkflowDepth = 4
 	defaultMaxTime   = 172800
-	// maxStepLogFileSize caps the archived step log (the streamed file keeps the
-	// full output; the in-memory Stdout stays capped by maxStdoutCapture).
 	maxStepLogFileSize = 50 << 20
 )
 
@@ -89,13 +87,11 @@ func (e *StepExecutor) Execute(step *models.Step, env, secretEnv map[string]stri
 		return e.execApp(step, resolved, resolvedSecretEnv)
 	default:
 		result := e.execLocal(step, resolved, resolvedSecretEnv)
-		// Workflow/message steps have no streaming app output; archive it to the step log.
 		e.archiveStepLog(result.Stdout)
 		return result
 	}
 }
 
-// execLocal runs the step types that produce no on-demand App.
 func (e *StepExecutor) execLocal(step *models.Step, env, secretEnv map[string]string) models.StepResult {
 	switch step.Type {
 	case models.StepMessage:
@@ -107,7 +103,6 @@ func (e *StepExecutor) execLocal(step *models.Step, env, secretEnv map[string]st
 	}
 }
 
-// archiveStepLog appends non-streamed step stdout to the step log file.
 func (e *StepExecutor) archiveStepLog(content string) {
 	if e.StepLogPath == "" || content == "" {
 		return
@@ -129,18 +124,14 @@ func (e *StepExecutor) execCommand(step *models.Step, env, secretEnv map[string]
 	var exprEnv map[string]string
 	var err error
 	if shell {
-		// Shell commands receive expression values through $WF_E<N> environment
-		// variables: a value like "a; rm -rf /" must never become command text.
 		command, exprEnv, err = expression.SubstituteForCommand(step.Command, e.Ctx, e.JobName)
 	} else {
-		// No shell expands the variable, so keep direct substitution.
 		command, err = expression.SubstituteCommandText(step.Command, e.Ctx, e.JobName)
 	}
 	if err != nil {
 		return fail(1, err.Error(), 0)
 	}
 	if len(exprEnv) > 0 {
-		// Fresh map: the caller's env is the job's and must not be mutated.
 		merged := make(map[string]string, len(env)+len(exprEnv))
 		maps.Copy(merged, env)
 		maps.Copy(merged, exprEnv)
@@ -190,7 +181,7 @@ func (e *StepExecutor) execMessage(step *models.Step) models.StepResult {
 		return fail(1, err.Error(), 0)
 	}
 	if step.Message.ForwardToken && e.CallerToken != "" {
-		payload = injectToken(payload, e.CallerToken) // identity for llm-agent-style targets; never logged
+		payload = injectToken(payload, e.CallerToken)
 	}
 	timeout := step.Timeout
 	if timeout <= 0 {
@@ -219,15 +210,10 @@ func (e *StepExecutor) execMessage(step *models.Step) models.StepResult {
 		if r.err != nil {
 			return fail(1, r.err.Error(), dur)
 		}
-		// App-level error: a target that follows the platform task-response convention
-		// ({"status":"error","message":...}, used by llm-agent and the engine itself)
-		// reports a logical failure with a transport-success RPC. Surface it as a failed
-		// step so downstream `if:`/`needs` see it, instead of silently treating it as
-		// success. Non-conforming responses (other JSON, plain text) are unaffected.
 		env := parseTaskEnvelope(r.resp)
 		if msg, isErr := env.appError(); isErr {
 			res := fail(1, msg, dur)
-			res.Response = r.resp // keep the full body for ${{ steps.<name>.response }}
+			res.Response = r.resp
 			return res
 		}
 		code := 0
@@ -240,9 +226,6 @@ func (e *StepExecutor) execMessage(step *models.Step) models.StepResult {
 			Duration: dur,
 		}
 	case <-ctx.Done():
-		// Best-effort cancel: the DELETE task API can't abort the target's in-flight work
-		// (and may hit another caller's task on a shared App). Drain the abandoned RunTask
-		// so its eventual result is logged, not leaked.
 		go func() {
 			r := <-ch
 			if r.err != nil {
@@ -256,9 +239,6 @@ func (e *StepExecutor) execMessage(step *models.Step) models.StepResult {
 	}
 }
 
-// taskEnvelope is the platform task-response convention used by llm-agent and
-// the engine itself: {"status":"ok","data":{"answer":...}} or
-// {"status":"error","message":...}. One parse per message-step response.
 type taskEnvelope struct {
 	Status  json.RawMessage `json:"status"`
 	Message json.RawMessage `json:"message"`
@@ -273,8 +253,6 @@ func parseTaskEnvelope(resp string) taskEnvelope {
 	return env
 }
 
-// appError reports whether the envelope carries status "error" and returns its
-// message. Non-JSON, arrays, or other statuses are not failures.
 func (e taskEnvelope) appError() (string, bool) {
 	if len(e.Status) == 0 {
 		return "", false
@@ -295,11 +273,6 @@ func (e taskEnvelope) appError() (string, bool) {
 	return msg, true
 }
 
-// answer extracts the platform task-response convention's answer field
-// ({"status":"ok","data":{"answer":...}}, used by llm-agent) so pipelines can use
-// ${{ steps.<name>.outputs.answer }} instead of parsing the JSON envelope in shell.
-// Scalar answers (string/number/bool) become their text form; nil when the
-// response carries no answer, an empty string, or a non-scalar (object/array/null).
 func (e taskEnvelope) answer() map[string]string {
 	if len(e.Data) == 0 {
 		return nil
@@ -317,7 +290,6 @@ func (e taskEnvelope) answer() map[string]string {
 	switch val.(type) {
 	case string, bool, float64:
 		text := strings.TrimSpace(string(data.Answer))
-		// A string scalar keeps only its content, without the JSON quotes.
 		if s, ok := val.(string); ok {
 			text = s
 		}
@@ -326,20 +298,16 @@ func (e taskEnvelope) answer() map[string]string {
 		}
 		return map[string]string{"answer": text}
 	}
-	return nil // object, array or null: no scalar answer
+	return nil
 }
 
-// injectToken adds the run's Dex bearer as the "token" field of a JSON-object payload, for
-// message steps with forward_token. It is a no-op when the payload is not a JSON object
-// or already carries a "token" (an author-set value wins). Field order is not preserved
-// (irrelevant for JSON). The caller guarantees token != "".
 func injectToken(payload, token string) string {
 	var obj map[string]json.RawMessage
 	if err := json.Unmarshal([]byte(payload), &obj); err != nil || obj == nil {
-		return payload // not a JSON object → leave untouched
+		return payload
 	}
 	if _, ok := obj["token"]; ok {
-		return payload // explicit author value wins
+		return payload
 	}
 	tok, err := json.Marshal(token)
 	if err != nil {
@@ -380,20 +348,16 @@ func (e *StepExecutor) execWorkflow(step *models.Step, _, _ map[string]string) m
 	start := time.Now()
 	exitCode, outputs, subRunID, subErr := e.RunSubWorkflow(subCtx, step.WorkflowRef, resolvedInputs, e.Depth+1)
 	dur := time.Since(start).Seconds()
-	// The sub run id makes the sub run findable from the parent step.
 	failed := func(msg string) models.StepResult {
 		return fail(1, fmt.Sprintf("%s (sub run: %s)", msg, subRunID), dur)
 	}
 	if subErr != "" {
 		if subRunID == "" {
-			return fail(1, subErr, dur) // the sub run never started
+			return fail(1, subErr, dur)
 		}
 		return failed(subErr)
 	}
 
-	// Only report a cancel/timeout error if the sub-workflow was actually disrupted
-	// (exit != 0). A cancel that arrives after the sub finishes its last layer is
-	// too late to affect the result — match engine.go's between-layer cancel semantics.
 	if subCtx.Err() != nil && exitCode != 0 {
 		if subCtx.Err() == context.DeadlineExceeded {
 			return failed("sub-workflow timeout")
@@ -412,10 +376,6 @@ func (e *StepExecutor) execWorkflow(step *models.Step, _, _ map[string]string) m
 	}
 }
 
-// stepAppMetadata binds a temporary command-step App to the run capability.
-// The daemon rejects an App whose metadata does not equal the capability claims
-// exactly, so a sub-workflow must stamp the top-level run identity here even
-// though its expression context carries the sub-workflow identity.
 func stepAppMetadata(capabilityWorkflowID, capabilityRunID string, ectx *expression.Context,
 	processUUID string) json.RawMessage {
 	workflowID, runID := capabilityWorkflowID, capabilityRunID
@@ -460,8 +420,7 @@ func (e *StepExecutor) runAndWait(app appmesh.Application, timeout int) models.S
 		mu      sync.Mutex
 		stdout  strings.Builder
 		logFile *os.File
-		fenced  bool // set true after we read stdout/closed logFile; blocks late writes
-		// logBytes caps the archived step log so a runaway step cannot fill the disk.
+		fenced  bool
 		logBytes int64
 	)
 	if e.StepLogPath != "" {
@@ -478,7 +437,7 @@ func (e *StepExecutor) runAndWait(app appmesh.Application, timeout int) models.S
 		mu.Lock()
 		defer mu.Unlock()
 		if fenced {
-			return // WaitForRun already returned; ignore late goroutine
+			return
 		}
 		if stdout.Len() < maxStdoutCapture {
 			stdout.WriteString(data)
@@ -499,7 +458,6 @@ func (e *StepExecutor) runAndWait(app appmesh.Application, timeout int) models.S
 
 	exitCode, waitErr := client.WaitForRun(e.cancelContext(), run, onOutput, time.Duration(maxTime)*time.Second)
 
-	// Fence: prevent any late onOutput goroutines from touching stdout/logFile.
 	mu.Lock()
 	fenced = true
 	out := stdout.String()
@@ -534,9 +492,6 @@ func (e *StepExecutor) runAndWait(app appmesh.Application, timeout int) models.S
 	if ec != 0 {
 		status = models.StatusFailure
 	}
-	// The daemon kills a run at its max time, surfacing as SIGKILL (exit 9)
-	// rather than a client-side error; label it so a timeout is tellable from
-	// an ordinary crash exit.
 	var reason string
 	if !disconnected {
 		switch {
@@ -556,8 +511,6 @@ func (e *StepExecutor) runAndWait(app appmesh.Application, timeout int) models.S
 		Stdout:   truncate(strings.TrimSpace(out), maxStdoutCapture),
 		Response: reason,
 		Duration: dur,
-		// The streamed file (if any) holds the uncapped archive; flag it so the
-		// engine does not overwrite it with this capped Stdout.
 		StreamedLog: f != nil,
 	}
 }
@@ -569,9 +522,6 @@ func (e *StepExecutor) cancelContext() context.Context {
 	return context.Background()
 }
 
-// clientForTarget uses the node-local run capability only for local execution.
-// A remote request carries the transient human caller bearer, which is valid on
-// every node sharing the same Dex issuer. The local capability is never copied.
 func (e *StepExecutor) clientForTarget() (*appmesh.AppMeshClient, error) {
 	if e.TargetHost == "" {
 		return e.Client, nil

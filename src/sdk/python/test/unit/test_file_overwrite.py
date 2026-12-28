@@ -26,7 +26,7 @@ def _octet_stream_response(body: bytes = b"") -> requests.Response:
     resp.status_code = 200
     resp.headers = CaseInsensitiveDict({"Content-Type": "application/octet-stream"})
     resp._content = body
-    resp._content_consumed = True  # iter_content() then slices _content instead of reading raw
+    resp._content_consumed = True
     return resp
 
 
@@ -76,7 +76,7 @@ class TestWssUploadOverwrite(_UploadHeaderCase):
     def test_overwrite_sends_header_on_both_hops(self):
         client = AppMeshClientWSS(("gateway.local", 6063), ssl_verify=False, bearer_token="token")
         client.forward_to = None
-        client._request_http = mock.Mock()  # control-channel precheck answers 200
+        client._request_http = mock.Mock()
         with tempfile.TemporaryDirectory() as tmp, mock.patch.object(
             client.session, "post", return_value=_octet_stream_response()
         ) as post:

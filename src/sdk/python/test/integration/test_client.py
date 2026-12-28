@@ -24,8 +24,8 @@ from urllib.parse import urlsplit
 import requests
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
-sys.path.insert(0, os.path.abspath(os.path.join(_HERE, "..")))        # test/  -> _support package
-sys.path.insert(0, os.path.abspath(os.path.join(_HERE, "..", "..")))  # src/sdk/python -> appmesh
+sys.path.insert(0, os.path.abspath(os.path.join(_HERE, "..")))
+sys.path.insert(0, os.path.abspath(os.path.join(_HERE, "..", "..")))
 from appmesh import AppMeshClient, AppMeshClientTCP, AppMeshClientWSS, App, AppMeshRequestError
 from _support import ssl_shim  # noqa: F401  # APPMESH_TEST_SSL_VERIFY override for self-signed daemons
 from _support import config
@@ -51,7 +51,6 @@ from _support.client_mixins import (
 
 from _support import app_cleanup
 
-# End the module at the app list it started with; one-shot run apps otherwise leak.
 setUpModule = app_cleanup.setUpModule
 tearDownModule = app_cleanup.tearDownModule
 
@@ -59,7 +58,6 @@ _WSS_REST_PORT = config.WSS_REST_PORT
 _TCP_PORT = config.TCP_PORT
 
 
-# ---------------------------------------------------------------------------
 class TestHTTP(ProtocolTestMixin, AppOutputMixin, PrincipalManagementMixin, TaskOperationMixin,
                FileTransferMixin, StressTestMixin, TestCase):
     """Tests using HTTP REST client (AppMeshClient)."""
@@ -68,9 +66,6 @@ class TestHTTP(ProtocolTestMixin, AppOutputMixin, PrincipalManagementMixin, Task
         self.client = AppMeshClient(base_url=config.BASE_URL)
 
     def tearDown(self):
-        # Close the per-test client; otherwise the requests.Session keepalive
-        # socket + token-refresh thread linger and the daemon's fd count grows
-        # by ~3 per test across the suite.
         try:
             self.client.close()
         except Exception:
@@ -98,20 +93,15 @@ class TestHTTP(ProtocolTestMixin, AppOutputMixin, PrincipalManagementMixin, Task
         document["REST"]["SSL"]["VerifyServer"] = not original_verify
         updated = self.client.set_config(document)
         self.assertEqual(updated["REST"]["SSL"]["VerifyServer"], document["REST"]["SSL"]["VerifyServer"])
-        # The echoed SSLEnabled round-trips as an unchanged no-op; flipping it is a 400.
         updated2 = self.client.set_config(copy.deepcopy(document))
         self.assertEqual(updated2["REST"]["SSL"]["SSLEnabled"], document["REST"]["SSL"]["SSLEnabled"])
         changed = copy.deepcopy(document)
         changed["REST"]["SSL"]["SSLEnabled"] = not changed["REST"]["SSL"]["SSLEnabled"]
         try:
-            # The SDK wraps HTTP errors in AppMeshRequestError carrying the status.
             with self.assertRaises(AppMeshRequestError) as ctx:
                 self.client.set_config(changed)
             self.assertEqual(400, ctx.exception.status_code)
         finally:
-            # Restore the flipped VerifyServer so the persisted config stays as
-            # the test found it; agents hot-reload the file and the flip would
-            # otherwise leak into every later test suite.
             document["REST"]["SSL"]["VerifyServer"] = original_verify
             restored = self.client.set_config(document)
             self.assertEqual(original_verify, restored["REST"]["SSL"]["VerifyServer"])
@@ -227,8 +217,6 @@ class TestWSS(
                     self.client.unsubscribe(sub_result.subscription_id)
                 except Exception:
                     pass
-            # The app and the subscription live behind the hop: keep the target
-            # set until both are cleaned up.
             self.client.delete_app(app_name)
             self.client.forward_to = None
 
@@ -293,9 +281,6 @@ class TestWSSRest(ProtocolTestMixin, AppOutputMixin, PrincipalManagementMixin, T
         return AppMeshClient(base_url=f"https://127.0.0.1:{_WSS_REST_PORT}")
 
 
-# ---------------------------------------------------------------------------
-# Protocol-specific edge case tests
-# ---------------------------------------------------------------------------
 class TestProtocolFixes(TestCase):
     """Tests targeting specific issues found during code review."""
 
@@ -388,9 +373,6 @@ class TestProtocolFixes(TestCase):
         client.set_config({"REST": {"SSL": {"VerifyServer": False}}})
 
 
-# ---------------------------------------------------------------------------
-# The unauthenticated surface must not disclose the running release
-# ---------------------------------------------------------------------------
 class TestUnauthenticatedSurface(TestCase):
     """Public responses must not reveal version information.
 

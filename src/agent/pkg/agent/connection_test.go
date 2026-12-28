@@ -20,7 +20,6 @@ import (
 	appmesh "github.com/laoshanxi/app-mesh/src/sdk/go"
 )
 
-// resetConnectionState isolates a test from the pool, the globals and the TLS file settings.
 func resetConnectionState(t *testing.T) {
 	t.Helper()
 	ssl := &config.ConfigData.REST.SSL
@@ -38,7 +37,6 @@ func resetConnectionState(t *testing.T) {
 	})
 }
 
-// clearConnections empties the pool and closes the pooled sockets.
 func clearConnections() {
 	remoteConnections.Range(func(key, value interface{}) bool {
 		remoteConnections.Delete(key)
@@ -49,7 +47,6 @@ func clearConnections() {
 	})
 }
 
-// newWSSTestServer starts a TLS WebSocket daemon stand-in that counts pings and reports session end.
 func newWSSTestServer(t *testing.T) (hostPort string, pingCount func() int64, sessionClosed <-chan struct{}) {
 	t.Helper()
 	var pings int64
@@ -81,7 +78,6 @@ func newWSSTestServer(t *testing.T) (hostPort string, pingCount func() int64, se
 	return strings.TrimPrefix(server.URL, "https://"), func() int64 { return atomic.LoadInt64(&pings) }, closed
 }
 
-// freeTCPAddr returns an unbound address and a function that starts a TLS listener on it.
 func freeTCPAddr(t *testing.T) (net.Addr, func() net.Addr) {
 	t.Helper()
 	probe, err := net.Listen("tcp", "127.0.0.1:0")
@@ -99,7 +95,6 @@ func freeTCPAddr(t *testing.T) (net.Addr, func() net.Addr) {
 		return addr
 	}
 	listen := func() net.Addr {
-		// httptest supplies a certificate the SDK accepts; the socket is then held open.
 		certServer := httptest.NewTLSServer(http.NotFoundHandler())
 		t.Cleanup(certServer.Close)
 		ln, err := tls.Listen("tcp", address, certServer.TLS)
@@ -124,7 +119,6 @@ func freeTCPAddr(t *testing.T) (net.Addr, func() net.Addr) {
 	return resolve(), listen
 }
 
-// waitFor polls until cond holds so tests do not depend on fixed sleeps.
 func waitFor(t *testing.T, what string, cond func() bool) {
 	t.Helper()
 	deadline := time.Now().Add(5 * time.Second)
@@ -137,7 +131,6 @@ func waitFor(t *testing.T, what string, cond func() bool) {
 	t.Fatalf("timed out waiting for %s", what)
 }
 
-// TestConnectionPoolSeparatesTCPAndWSSEntries pins that one transport is never returned for the other's key.
 func TestConnectionPoolSeparatesTCPAndWSSEntries(t *testing.T) {
 	resetConnectionState(t)
 	tcpAddr, startTCP := freeTCPAddr(t)
@@ -169,7 +162,6 @@ func TestConnectionPoolSeparatesTCPAndWSSEntries(t *testing.T) {
 		t.Fatal("both transports were pooled as one connection")
 	}
 
-	// Each lookup returns its own pooled entry.
 	if again, err := getOrCreateWSSConnection(wssHostPort, false); err != nil || again != wssConn {
 		t.Fatalf("WSS lookup = %v (err %v), want the pooled entry", again, err)
 	}
@@ -177,7 +169,6 @@ func TestConnectionPoolSeparatesTCPAndWSSEntries(t *testing.T) {
 		t.Fatalf("TCP lookup = %v (err %v), want the pooled entry", again, err)
 	}
 
-	// Dropping the WSS fallback must not disturb the TCP entry.
 	deleteConnection(wssConn)
 	if _, ok := remoteConnections.Load(wssPoolKey(wssHostPort)); ok {
 		t.Fatal("WSS entry still pooled after deleteConnection")
@@ -187,7 +178,6 @@ func TestConnectionPoolSeparatesTCPAndWSSEntries(t *testing.T) {
 	}
 }
 
-// TestGetLocalConnectionPrefersTCPAndFallsBackToWSS pins that WSS carries requests only while the TCP port is closed.
 func TestGetLocalConnectionPrefersTCPAndFallsBackToWSS(t *testing.T) {
 	resetConnectionState(t)
 	wssHostPort, _, _ := newWSSTestServer(t)
@@ -215,7 +205,6 @@ func TestGetLocalConnectionPrefersTCPAndFallsBackToWSS(t *testing.T) {
 	}
 }
 
-// TestTCPRecoveryReclaimsWSSFallback pins that a recovered TCP port retires the WSS fallback and its keepalive.
 func TestTCPRecoveryReclaimsWSSFallback(t *testing.T) {
 	resetConnectionState(t)
 	wssPingInterval = 5 * time.Millisecond
@@ -248,7 +237,6 @@ func TestTCPRecoveryReclaimsWSSFallback(t *testing.T) {
 		t.Fatal("daemon-side WSS session is still open after TCP recovery")
 	}
 
-	// Let a tick already in flight finish before sampling.
 	time.Sleep(10 * wssPingInterval)
 	stopped := pingCount()
 	time.Sleep(20 * wssPingInterval)
@@ -257,8 +245,6 @@ func TestTCPRecoveryReclaimsWSSFallback(t *testing.T) {
 	}
 }
 
-// TestReclaimWaitsForInFlightRequests pins that a reclaimed fallback keeps
-// serving the requests it already accepted; the socket closes only after they finish.
 func TestReclaimWaitsForInFlightRequests(t *testing.T) {
 	resetConnectionState(t)
 	wssHostPort, _, _ := newWSSTestServer(t)
@@ -270,7 +256,6 @@ func TestReclaimWaitsForInFlightRequests(t *testing.T) {
 		t.Fatalf("fall back to WSS: %v", err)
 	}
 
-	// Hold one request in flight on the fallback.
 	respCh := fallback.registerPendingResp("uuid-in-flight")
 
 	startTCP()
@@ -281,20 +266,17 @@ func TestReclaimWaitsForInFlightRequests(t *testing.T) {
 		t.Fatal("WSS fallback is still pooled after TCP recovery")
 	}
 
-	// The pool entry is gone, but the socket survives the in-flight request.
 	time.Sleep(50 * time.Millisecond)
 	wss := fallback.messageConnection.(*appmesh.WSSConnection)
 	if !wss.Connected() {
 		t.Fatal("reclaim closed the fallback while a request was in flight")
 	}
 
-	// The request finishes; the fallback then closes.
 	fallback.unregisterPendingResp("uuid-in-flight")
 	waitFor(t, "the reclaimed fallback to close after the last request", func() bool { return !wss.Connected() })
 	_ = respCh
 }
 
-// fakeMessageConnection is a transport stand-in for the keepalive test.
 type fakeMessageConnection struct{}
 
 func (f *fakeMessageConnection) ReadMessage() ([]byte, error) { return nil, io.EOF }
@@ -305,7 +287,6 @@ func (f *fakeMessageConnection) Close() {}
 
 func (f *fakeMessageConnection) ClientAddress() string { return "fake" }
 
-// TestKeepWSSAliveStopsOnClose pins that the keepalive stops on the close signal, not on a ping error.
 func TestKeepWSSAliveStopsOnClose(t *testing.T) {
 	resetConnectionState(t)
 

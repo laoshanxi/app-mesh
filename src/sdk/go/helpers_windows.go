@@ -17,7 +17,6 @@ func fileAttributes(filePath string) (map[string]string, error) {
 		return nil, err
 	}
 
-	// Capture only the permission bits
 	return map[string]string{
 		headerFileMode: strconv.FormatUint(uint64(info.Mode().Perm()), 10),
 	}, nil

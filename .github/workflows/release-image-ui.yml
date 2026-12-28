@@ -9,15 +9,9 @@ on:
       - "ui/**"
       - .github/workflows/release-image-ui.yml
 
-# Same race as release-image: overlapping runs fight over the shared arch tags
-# (a dispatch during a push build deletes tags the other run folds into its
-# manifest), so serialize in one group. No cancel-in-progress, matching the
-# reason documented there.
 concurrency:
   group: ${{ github.workflow }}
 
-# The image tag tracks ui/package.json — the single version source; the old
-# workflow carried a hand-maintained APPMESH_VERSION that had already drifted
 env:
   DOCKER_REGISTRY: docker.io
   DOCKER_IMAGE: laoshanxi/appmesh

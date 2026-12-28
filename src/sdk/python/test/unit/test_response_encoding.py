@@ -31,8 +31,6 @@ class TestUtf8ResponsePassthrough(unittest.TestCase):
         raw = _utf8_text_response("Hello, 世界!")
         with mock.patch.object(client.session, "get", return_value=raw):
             resp = client._request_http(AppMeshClient._Method.GET, path="/appmesh/apps/dummy/output")
-        # The response is the object requests delivered: no wrapper subclass,
-        # no code page round-trip.
         self.assertIs(type(resp), requests.Response)
         self.assertEqual(resp.text, "Hello, 世界!")
 

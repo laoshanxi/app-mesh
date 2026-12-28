@@ -1,4 +1,3 @@
-// src/daemon/rest/handler/WorkflowHandler.h
 #pragma once
 
 #include <memory>

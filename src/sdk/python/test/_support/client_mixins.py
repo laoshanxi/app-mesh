@@ -10,24 +10,17 @@ import time
 
 import requests
 
-sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..")))  # -> src/sdk/python
+sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..")))
 from appmesh import App, AppMeshAuthError, AppMeshClient, AppMeshRequestError, print_output_handler
 from _support import config
 
 
 def get_test_paths():
-    # With REST.FileAllowedBaseDir unset the file API jails transfers to the
-    # daemon work tree, and inside it only work/share is exchangeable, so remote
-    # transfers exercise the work/share exchange area of the standard install.
-    # "system_file" stays outside the jail and must be refused.
     if sys.platform == "win32":
         return {
             "remote_tmp": r"C:\local\appmesh\work\share\2.log",
             "system_file": r"C:\Windows\System32\drivers\etc\hosts",
         }
-    # Sandboxes with a non-standard daemon home override the scratch location
-    # (the work/share DIRECTORY; the file name is appended here);
-    # the default matches the standard install (file jail covers the work tree).
     share_dir = os.environ.get("APPMESH_TEST_WORK_SHARE", "/opt/appmesh/work/share")
     return {
         "remote_tmp": os.path.join(share_dir, "2.log"),
@@ -58,16 +51,12 @@ def sample_daemon_fd(client, samples=3, interval=0.5):
     return min(values)
 
 
-# ---------------------------------------------------------------------------
-# Mixin: shared tests for all protocols (01-15)
-# ---------------------------------------------------------------------------
 class ProtocolTestMixin:
     """Tests every protocol must pass. Subclasses set self.client in setUp."""
 
     def _create_client(self):
         raise NotImplementedError
 
-    # -- Authentication -----------------------------------------------------
 
     def test_01_bearer_context(self):
         """A caller-supplied Dex token is attached and can be cleared locally."""
@@ -99,7 +88,6 @@ class ProtocolTestMixin:
         self.assertIsInstance(self.client.list_principals(), dict)
         self.assertIsInstance(self.client.list_roles(), dict)
 
-    # -- Labels / Tags ------------------------------------------------------
 
     def test_07_labels(self):
         """CRUD for labels."""
@@ -109,13 +97,10 @@ class ProtocolTestMixin:
         self.assertIsNone(self.client.delete_label("PyTag"))
         self.assertNotIn("PyTag", self.client.list_labels())
 
-    # -- Application CRUD ---------------------------------------------------
 
     def test_08_app_list_and_get(self):
         """List applications and inspect one."""
         config.attach_test_bearer(self.client)
-        # Self-contained: run instances deregister after their process exits, so
-        # leftover apps from earlier tests cannot be relied on.
         self.client.register_app(App({"command": "sleep 1000", "name": "SDK_LIST_08"}))
         try:
             apps = self.client.list_apps()
@@ -141,7 +126,6 @@ class ProtocolTestMixin:
         self.assertTrue(self.client.delete_app("SDK_TEST"))
         self.assertFalse(self.client.delete_app("SDK_TEST"))
 
-    # -- Run / Exec ---------------------------------------------------------
 
     def test_10_app_run_sync(self):
         """Synchronous app execution."""
@@ -163,7 +147,6 @@ class ProtocolTestMixin:
         run = self.client.run_app_nowait(App({"command": get_long_running_command(), "shell": True}), max_time=4)
         run.wait()
 
-    # -- Config / Metrics ---------------------------------------------------
 
     def test_13_config_and_metrics(self):
         """Server config, metrics, and log level."""
@@ -219,7 +202,6 @@ class ProtocolTestMixin:
         metric also sums dex/agent/child churn the test does not control.
         """
         config.attach_test_bearer(self.client)
-        # Warm-up: ensures lazy resources (sockets, log files) are already open.
         for i in range(3):
             name = f"SDK_FD_WARM_{i}"
             self.client.register_app(App({"command": "true", "name": name, "shell": True}))
@@ -227,17 +209,15 @@ class ProtocolTestMixin:
         time.sleep(2)
         baseline = sample_daemon_fd(self.client)
 
-        # Spawn-and-delete a batch of short-lived apps.
         N = 20
         for i in range(N):
             name = f"SDK_FD_LOOP_{i}"
             self.client.register_app(App({"command": "echo fd_test", "name": name, "shell": True}))
             self.client.delete_app(name)
-        time.sleep(5)  # let exit finalization / ~AppProcess run for all of them
+        time.sleep(5)
 
         after = sample_daemon_fd(self.client)
         delta = after - baseline
-        # Generous threshold — anything close to N would indicate a per-spawn leak.
         self.assertLess(delta, 10, f"fd_daemon grew by {delta} after {N} spawns (baseline={baseline}, after={after})")
 
     def test_18_app_depends_on_gate(self):
@@ -250,12 +230,9 @@ class ProtocolTestMixin:
         dep_name = "SDK_DEP_18_DEP"
         app_name = "SDK_DEP_18"
         try:
-            # Self-dependency is rejected at registration: it could never be satisfied.
-            # All transports raise AppMeshRequestError for rejected requests.
             with self.assertRaises(AppMeshRequestError):
                 self.client.register_app(App({"command": "true", "name": app_name, "shell": True, "depends_on": [app_name]}))
 
-            # Dependency registered but disabled: the dependent must be held back.
             self.client.register_app(App({"command": "sleep 120", "name": dep_name, "shell": True, "enabled": 0}))
             self.client.register_app(App({"command": "sleep 120", "name": app_name, "shell": True, "depends_on": [dep_name]}))
             deadline = time.time() + 3
@@ -267,7 +244,6 @@ class ProtocolTestMixin:
             self.assertIsNone(held.pid, "dependent must not start while its dependency is down")
             self.assertEqual(held.waiting_for, [dep_name])
 
-            # Once the dependency runs, the held start must fire on its own.
             self.client.enable_app(dep_name)
             deadline = time.time() + 15
             while time.time() < deadline:
@@ -299,20 +275,17 @@ class ProtocolTestMixin:
                 time.sleep(0.5)
             self.assertIsNotNone(self.client.get_app(app_name).pid, "dependent must be running before the failure")
 
-            # Dependency failure: the dependent must keep running.
             self.client.disable_app(dep_name)
             time.sleep(3)
             survivor = self.client.get_app(app_name)
             self.assertIsNotNone(survivor.pid, "dependent must survive its dependency stopping")
             self.assertEqual(survivor.waiting_for, [dep_name])
 
-            # The next start is held while the dependency is down.
             self.client.disable_app(app_name)
             self.client.enable_app(app_name)
             time.sleep(3)
             self.assertIsNone(self.client.get_app(app_name).pid, "restart must wait for the dependency")
 
-            # Recovery: re-enabling the dependency releases the held start.
             self.client.enable_app(dep_name)
             deadline = time.time() + 15
             while time.time() < deadline:
@@ -325,9 +298,6 @@ class ProtocolTestMixin:
             self.client.delete_app(dep_name)
 
 
-# ---------------------------------------------------------------------------
-# App output detailed tests (30-34)
-# ---------------------------------------------------------------------------
 class AppOutputMixin:
     """Tests for get_app_output() with various parameters."""
 
@@ -395,9 +365,6 @@ class AppOutputMixin:
             self.client.delete_app(app_name)
 
 
-# ---------------------------------------------------------------------------
-# Principal authorization tests (40-43)
-# ---------------------------------------------------------------------------
 class PrincipalManagementMixin:
     """Tests for Dex-principal authorization overlays and roles."""
 
@@ -431,9 +398,6 @@ class PrincipalManagementMixin:
                 pass
 
 
-# ---------------------------------------------------------------------------
-# Task operation tests (50-51)
-# ---------------------------------------------------------------------------
 class TaskOperationMixin:
     """Tests for run_task and cancel_task."""
 
@@ -465,9 +429,6 @@ class TaskOperationMixin:
             self.client.delete_app(app_name)
 
 
-# ---------------------------------------------------------------------------
-# Streaming tests — SSE over plain HTTP (70-75)
-# ---------------------------------------------------------------------------
 def drain(gen):
     """Drains a generator; returns (items, return_value)."""
     items = []
@@ -492,7 +453,6 @@ class StreamingMixin:
             "for i in 1 2 3; do echo line$i; sleep 0.3; done", max_time=30, lifecycle=60))
         self.assertEqual("exit", end.reason)
         self.assertEqual(0, end.exit_code)
-        # Incremental delivery: the sleeps separate three chunk arrivals.
         self.assertGreaterEqual(len(chunks), 2)
         self.assertIn("line1", "".join(chunks))
         self.assertIn("line3", "".join(chunks))
@@ -509,7 +469,6 @@ class StreamingMixin:
             self.assertEqual("exit", end.reason)
             self.assertEqual(0, end.exit_code)
             self.assertEqual(10, end.position)
-            # A cursor replay returns only the tail.
             tail, tail_end = drain(self.client.follow_output("SDK_STREAM_71", stdout_position=4, follow=False,
                                                              timeout=30))
             self.assertEqual("456789", "".join(tail))
@@ -539,9 +498,6 @@ class StreamingMixin:
             self.client.get_app("py-task")
         except Exception:
             self.skipTest("bundled py-task app is not registered on this daemon")
-        # The payload builds its own worker over the test client's base URL (shifted
-        # sandbox ports); the warning filter keeps noise out of the captured worker
-        # stdout, which is the task's final result.
         payload = ("import warnings; warnings.filterwarnings('ignore')\n"
                    "from appmesh import AppMeshWorker\n"
                    f"w = AppMeshWorker(base_url='{self.client.base_url}', ssl_verify=False)\n"
@@ -570,8 +526,6 @@ class StreamingMixin:
         app_name = "SDK_STREAM_75"
         try:
             self.client.register_app(App({"command": "cat", "name": app_name, "stdin": "pipe", "permission": 0}))
-            # The scheduler needs a moment to start the process; a send before
-            # that answers 409, so retry briefly.
             for _ in range(20):
                 try:
                     self.client.send_input(app_name, "ping-input\n")
@@ -580,7 +534,6 @@ class StreamingMixin:
                     time.sleep(0.5)
             else:
                 self.fail("send_input never accepted: process did not start")
-            # cat echoes the write; the pump lands it on disk within ~200ms.
             echoed = ""
             for _ in range(10):
                 chunks, _end = drain(self.client.follow_output(app_name, follow=False, timeout=30))
@@ -589,7 +542,6 @@ class StreamingMixin:
                     break
                 time.sleep(0.5)
             self.assertIn("ping-input", echoed)
-            # EOF closes the conversation: cat exits 0 and the stream ends.
             self.client.send_input(app_name, b"", close=True)
             end_chunks, end = drain(self.client.follow_output(app_name, follow=True, timeout=30))
             self.assertIn("ping-input", "".join(end_chunks))
@@ -600,9 +552,6 @@ class StreamingMixin:
                 self.client.delete_app(app_name)
 
 
-# ---------------------------------------------------------------------------
-# File transfer tests (TCP/WSS only, 20-22)
-# ---------------------------------------------------------------------------
 class FileTransferMixin:
     """Tests for download_file / upload_file across HTTP / TCP / WSS transports."""
 
@@ -687,9 +636,6 @@ class FileTransferMixin:
             )
 
 
-# ---------------------------------------------------------------------------
-# Subscribe tests — single app (TCP/WSS only, 60-68)
-# ---------------------------------------------------------------------------
 class SubscribeMixin:
     """Subscribe/publish integration tests. Requires TCP or WSS transport."""
 
@@ -847,8 +793,6 @@ class SubscribeMixin:
             self.assertTrue(sub_result.subscription_id)
             self.assertEqual(sub_result.app_name, app_name)
             self.assertIsInstance(sub_result.events, list)
-            # events is the confirmed event-type list from daemon response;
-            # should be ["START","EXIT"] but WSS demuxer may mis-route.
             if len(sub_result.events) > 0:
                 self.assertIn(sub_result.events[0], ["START", "EXIT", "STDOUT", "STATUS_CHANGE", "REMOVED"])
         finally:
@@ -1004,9 +948,6 @@ class SubscribeMixin:
             raise
 
 
-# ---------------------------------------------------------------------------
-# Subscribe wildcard and multi-subscription tests (TCP/WSS only, 70-73)
-# ---------------------------------------------------------------------------
 class SubscribeWildcardMixin:
     """Wildcard subscribe and multi-subscription tests."""
 
@@ -1145,11 +1086,6 @@ class SubscribeWildcardMixin:
             self.client.disable_app(app_name)
 
             got_enough.wait(timeout=10)
-            # Atomic counter on the daemon issues a unique, increasing sequence per event.
-            # Receive order may interleave (multiple dispatch threads enqueue on the socket
-            # without holding a serializer across fetch_add+enqueue), so sort by sequence
-            # before checking strict monotonicity — which proves no duplicate seq and the
-            # counter is monotonic.
             if len(received) >= 2:
                 seqs = sorted(e.sequence for e in received)
                 for i in range(1, len(seqs)):
@@ -1163,9 +1099,6 @@ class SubscribeWildcardMixin:
             self.client.delete_app(app_name)
 
 
-# ---------------------------------------------------------------------------
-# Stress tests (all protocols, 80-86)
-# ---------------------------------------------------------------------------
 class StressTestMixin:
     """Rapid lifecycle and concurrent client stress tests."""
 
@@ -1280,7 +1213,7 @@ class StressTestMixin:
         """
         config.attach_test_bearer(self.client)
         N = 6
-        DEADLINE = 60  # whole test must finish well under this
+        DEADLINE = 60
         barrier = threading.Barrier(N, timeout=15)
         errors = []
         done = [False] * N
@@ -1290,7 +1223,6 @@ class StressTestMixin:
             try:
                 c = self._create_client()
                 config.attach_test_bearer(c)
-                # All workers start the lifecycle storm together
                 barrier.wait()
                 c.register_app(App({"command": "sleep 30", "name": name, "enabled": 0}))
                 c.enable_app(name)
@@ -1313,11 +1245,9 @@ class StressTestMixin:
             t.join(timeout=DEADLINE)
         elapsed = time.time() - t_start
         stuck = [i for i, t in enumerate(threads) if t.is_alive()]
-        # Stuck threads almost always indicate a daemon-side deadlock
         self.assertEqual(stuck, [], f"Threads stuck (likely daemon deadlock): {stuck}, elapsed={elapsed:.1f}s")
         self.assertEqual(errors, [], f"Errors: {errors}")
         self.assertTrue(all(done), f"Not all workers finished: done={done}")
-        # Cleanup just in case
         for i in range(N):
             try:
                 self.client.delete_app(f"SDK_STRESS_87_{i}")
@@ -1333,7 +1263,6 @@ class StressTestMixin:
         stuck > 0 and ~AppProcess never runs — leaking pipe + log fds per spawn.
         """
         config.attach_test_bearer(self.client)
-        # Warm-up to settle lazy resources before baseline.
         for i in range(3):
             n = f"SDK_FD_STRESS_WARM_{i}"
             self.client.register_app(App({"command": "true", "name": n, "shell": True}))
@@ -1346,9 +1275,6 @@ class StressTestMixin:
         errors = []
 
         def delete_with_retry(c, name):
-            # Delete is idempotent. Under the storm a benign process-gone race
-            # can surface once as 412/409; one retry separates that from a real fault.
-            # A 404 on the retry means the first delete did remove the app.
             try:
                 c.delete_app(name)
             except Exception as e:
@@ -1372,8 +1298,6 @@ class StressTestMixin:
             except Exception as e:
                 errors.append(f"[{idx}] {type(e).__name__}: {e}")
             finally:
-                # Per-worker client must be closed; otherwise its keepalive socket
-                # + refresh thread persist and inflate `delta` by N_WORKERS.
                 try:
                     c.close()
                 except Exception:
@@ -1385,19 +1309,15 @@ class StressTestMixin:
         for t in threads:
             t.join(timeout=60)
         self.assertEqual(errors, [], f"Worker errors: {errors}")
-        time.sleep(5)  # let exit finalization / ~AppProcess fully drain
+        time.sleep(5)
 
         after = sample_daemon_fd(self.client)
         delta = after - baseline
         total_spawns = N_WORKERS * CYCLES_PER_WORKER
-        # A per-spawn leak would push delta well above this.
         self.assertLess(delta, 5, f"fd_daemon grew by {delta} after {total_spawns} concurrent spawns "
                                    f"(baseline={baseline}, after={after})")
 
 
-# ---------------------------------------------------------------------------
-# Subscribe stress/chaos tests (TCP/WSS only, 90-94)
-# ---------------------------------------------------------------------------
 class SubscribeStressMixin:
     """Chaos tests: subscribe under rapid lifecycle churn."""
 
@@ -1554,9 +1474,8 @@ class SubscribeStressMixin:
 
             def on_event(event):
                 received.append(event)
-                done.set()  # the assertion is >0; wake on the first event
+                done.set()
 
-            # Subscribe atomically with registration (before the process spawns).
             result = self.client.register_app(
                 App({"command": "for i in $(seq 1 100); do echo line $i; sleep 0.03; done",
                      "name": app_name, "shell": True}),
@@ -1570,7 +1489,3 @@ class SubscribeStressMixin:
                 except Exception:
                     pass
             self.client.delete_app(app_name)
-
-
-# ---------------------------------------------------------------------------
-# Concrete test classes per protocol

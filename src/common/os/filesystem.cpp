@@ -1,5 +1,3 @@
-// src/common/os/filesystem.cpp
-// Platform-agnostic filesystem utilities.
 
 #include "filesystem.h"
 
@@ -31,4 +29,4 @@ namespace os
 		return fileChmod(path, octalMode);
 	}
 
-} // namespace os
+}

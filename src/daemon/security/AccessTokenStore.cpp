@@ -87,7 +87,7 @@ namespace
 			throw std::domain_error("access token is invalid or expired");
 		}
 	}
-} // namespace
+}
 
 AccessTokenStore::AccessTokenStore(std::string directory) : m_directory(std::move(directory)) {}
 

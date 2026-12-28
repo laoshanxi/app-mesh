@@ -1,4 +1,3 @@
-// src/common/QuitHandler.h
 #pragma once
 
 #include <atomic>

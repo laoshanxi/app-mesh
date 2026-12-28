@@ -1,6 +1,5 @@
 name: "ui-lint-build"
 
-# Verifies dependency-bump PRs; publishing runs in the docker workflow on main
 on:
   pull_request:
     paths: &ui_paths

@@ -106,7 +106,6 @@ UploadTicket::Claims UploadTicket::redeem(const std::string &ticket, const std::
 		sweepLocked(now);
 		const auto pending = m_pending.find(claims.jti);
 		if (pending == m_pending.end())
-			// Replay, a ticket issued before a daemon restart, or a forged jti.
 			throw std::domain_error("upload ticket was already used or is unknown");
 		m_pending.erase(pending);
 		return claims;
@@ -140,7 +139,7 @@ void UploadTicket::sweepLocked(std::int64_t now)
 
 std::string UploadTicket::base64UrlEncode(const std::string &value)
 {
-	return drogon::utils::base64EncodeUnpadded(value, /*urlSafe=*/true);
+	return drogon::utils::base64EncodeUnpadded(value,true);
 }
 
 std::string UploadTicket::base64UrlDecode(const std::string &value)

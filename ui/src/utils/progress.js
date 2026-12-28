@@ -1,5 +1,3 @@
-// Tiny top-of-page route progress bar (replaces nprogress): a single fixed div
-// driven by CSS transitions. start() crawls toward ~80%; done() completes and fades.
 import '@/styles/progress.css'
 
 let bar = null

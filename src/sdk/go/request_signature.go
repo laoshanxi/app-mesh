@@ -48,17 +48,11 @@ func isEmptyBodySignedPath(path string) bool {
 		strings.HasSuffix(path, "/output/stream") || strings.HasSuffix(path, "/task/stream")
 }
 
-// requestSigner holds the per-principal API key used for opt-in HMAC request
-// signing. The secret is never logged and never crosses the wire; only its
-// HMAC does.
 type requestSigner struct {
 	keyID  string
 	secret []byte
 }
 
-// newRequestSigner builds a signer from an API key id and its secret (the
-// POST /appmesh/security/apikeys response returns the secret exactly once).
-// An empty key ID or secret is rejected at construction (same wording as the sibling SDKs).
 func newRequestSigner(keyID, secret string) (*requestSigner, error) {
 	if strings.TrimSpace(keyID) == "" {
 		return nil, fmt.Errorf("key_id must be a non-empty string")
@@ -76,14 +70,11 @@ func shouldRefreshOnUnauthorized(signed bool, wwwAuthenticate string) bool {
 	return !signed || strings.Contains(wwwAuthenticate, "invalid_token")
 }
 
-// sha256Hex returns the lowercase hex SHA-256 of data; an empty or nil input
-// hashes the empty string.
 func sha256Hex(data []byte) string {
 	sum := sha256.Sum256(data)
 	return hex.EncodeToString(sum[:])
 }
 
-// signCanonical returns the lowercase hex HMAC-SHA256 of canonical under secret.
 func signCanonical(secret []byte, canonical string) string {
 	mac := hmac.New(sha256.New, secret)
 	mac.Write([]byte(canonical))
@@ -174,8 +165,6 @@ func canonicalSigningPath(path string) string {
 	return path
 }
 
-// sign computes the timestamp and signature header values for one request.
-// nonce must be unique per request; the caller owns its generation.
 func (s *requestSigner) sign(method, path, sortedQuery, bodySha256Hex, nonce string) (timestamp, signature string) {
 	timestamp = strconv.FormatInt(time.Now().Unix(), 10)
 	return timestamp, signCanonical(s.secret,
@@ -207,7 +196,6 @@ func applyRequestSignature(request *Request, signer *requestSigner) {
 	request.Headers[headerSignature] = signature
 }
 
-// newRequestNonce returns a fresh per-request value for replay protection.
 func newRequestNonce() string {
 	return xid.New().String()
 }

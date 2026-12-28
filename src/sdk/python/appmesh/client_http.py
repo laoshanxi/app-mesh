@@ -2,7 +2,6 @@
 
 """App Mesh HTTP Client SDK for REST API interactions."""
 
-# Standard library imports
 import json
 import logging
 import os
@@ -19,12 +18,10 @@ from pathlib import Path
 from typing import Any, Dict, Iterator, List, Optional, Tuple, Union
 from urllib import parse
 
-# Third-party imports
 import aniso8601
 import requests
 from requests.structures import CaseInsensitiveDict
 
-# Local imports
 from . import request_signature
 from .app import App
 from .app_output import AppOutput
@@ -179,16 +176,13 @@ class AppMeshClient:
         >>> app = client.get_app(app_name="ping")
     """
 
-    # Polling interval for wait_for_run (seconds)
     _POLL_INTERVAL = 1
 
-    # Whether this client can deliver app events (True on TCP/WSS transports only)
     supports_events = False
 
     _DURATION_TWO_DAYS_ISO = "P2D"
     _DURATION_TWO_DAYS_HALF_ISO = "P2DT12H"
 
-    # HTTP headers and constants
     _JSON_KEY_MESSAGE = "message"
     _HTTP_USER_AGENT = "appmesh/python"
     _HTTP_HEADER_KEY_AUTH = "Authorization"
@@ -236,8 +230,6 @@ class AppMeshClient:
                 if not os.path.exists(env_ca):
                     raise ValueError(f"APPMESH_CA path '{env_ca}' does not exist")
                 return env_ca
-            # Plain-string probes: os.path keeps the POSIX flavour even when a
-            # test mocks os.name, and foreign-flavour Path() would raise.
             candidates = []
             work_dir = os.environ.get("APPMESH_WORK_DIR", "").strip()
             if work_dir:
@@ -305,10 +297,8 @@ class AppMeshClient:
         self._forward_to = None
         self.namespace = namespace or None
 
-        # One attribute holds the (key_id, secret) pair so enable/disable is a single assignment.
         self._api_credentials: Optional[Tuple[str, str]] = None
         if api_key is not None or api_secret is not None:
-            # Validate through the shared setter so partial pairs are rejected.
             self.enable_request_signature(api_key or "", api_secret or "")
 
         if bearer_token is not None and token_provider is not None:
@@ -319,8 +309,6 @@ class AppMeshClient:
         elif bearer_token is not None:
             self.set_bearer_token(bearer_token)
         self.session = requests.Session()
-        # CLI/SDK authentication is bearer-only. Reject Engine/proxy cookies at
-        # the jar policy layer so concurrent requests cannot retain or replay them.
         self.session.cookies.set_policy(_RejectAllCookiesPolicy())
 
     @staticmethod
@@ -534,9 +522,6 @@ class AppMeshClient:
         """
         self._forward_to = host
 
-    ########################################
-    # Security
-    ########################################
     def get_auth_config(self) -> Dict[str, Any]:
         """Return the public OAuth/OIDC configuration advertised by App Mesh."""
         resp = self._request_http(AppMeshClient._Method.GET, path="/appmesh/auth/config")
@@ -547,9 +532,6 @@ class AppMeshClient:
         resp = self._request_http(AppMeshClient._Method.GET, path="/appmesh/principals/self")
         return resp.json()
 
-    ########################################
-    # Application view
-    ########################################
     def get_app(self, app_name: str) -> App:
         """Get information about a specific application."""
         resp = self._request_http(AppMeshClient._Method.GET, path=f"/appmesh/apps/{app_name}")
@@ -608,9 +590,6 @@ class AppMeshClient:
         resp = self._request_http(AppMeshClient._Method.GET, path=f"/appmesh/apps/{app_name}/health")
         return int(resp.text) == 0
 
-    ########################################
-    # Application manage
-    ########################################
     def register_app(self, app: App, subscribe_events: Optional[List[str]] = None) -> App:
         """Register a new application.
 
@@ -653,9 +632,6 @@ class AppMeshClient:
         """Disable an application."""
         self._request_http(AppMeshClient._Method.POST, path=f"/appmesh/apps/{app_name}/disable")
 
-    ########################################
-    # Configuration
-    ########################################
     def get_host_resources(self) -> Dict[str, Any]:
         """Get a report of host resources including CPU, memory, and disk."""
         resp = self._request_http(AppMeshClient._Method.GET, path="/appmesh/resources")
@@ -677,9 +653,6 @@ class AppMeshClient:
         config_dict = self.set_config(config={"BaseConfig": {"LogLevel": level}})
         return config_dict["BaseConfig"]["LogLevel"]
 
-    ########################################
-    # Principal and authorization management
-    ########################################
     def list_principals(self) -> Dict[str, Any]:
         """List App Mesh authorization overlays keyed by immutable principal ID."""
         resp = self._request_http(method=AppMeshClient._Method.GET, path="/appmesh/principals")
@@ -718,9 +691,6 @@ class AppMeshClient:
         """Delete an App Mesh authorization role."""
         self._request_http(method=AppMeshClient._Method.DELETE, path=f"/appmesh/roles/{role_name}")
 
-    ########################################
-    # Namespaces and policy management
-    ########################################
     @staticmethod
     def _segment(value: str) -> str:
         if not isinstance(value, str) or not value.strip():
@@ -865,9 +835,6 @@ class AppMeshClient:
             body={"documents": documents if documents is not None else [], "dry_run": dry_run})
         return self._json_or_true(resp)
 
-    ########################################
-    # Label management
-    ########################################
     def update_label(self, label_name: str, label_value: str) -> None:
         """Create or update a label."""
         self._request_http(AppMeshClient._Method.PUT, query={"value": label_value}, path=f"/appmesh/labels/{label_name}")
@@ -882,17 +849,11 @@ class AppMeshClient:
         return resp.json()
 
 
-    ########################################
-    # Prometheus metrics
-    ########################################
     def get_metrics(self) -> str:
         """Get Prometheus metrics."""
         resp = self._request_http(AppMeshClient._Method.GET, path="/appmesh/metrics")
         return resp.text
 
-    ########################################
-    # File management
-    ########################################
     @staticmethod
     def _apply_file_attributes(local_path: Path, headers: CaseInsensitiveDict) -> None:
         """
@@ -914,11 +875,9 @@ class AppMeshClient:
                 try:
                     import pwd
                     import grp
-                    # Try to resolve as username/groupname first
                     try:
                         uid = pwd.getpwnam(user_header).pw_uid
                     except KeyError:
-                        # Fall back to numeric UID if name lookup fails
                         try:
                             uid = int(user_header)
                         except ValueError:
@@ -927,7 +886,6 @@ class AppMeshClient:
                     try:
                         gid = grp.getgrnam(group_header).gr_gid
                     except KeyError:
-                        # Fall back to numeric GID if name lookup fails
                         try:
                             gid = int(group_header)
                         except ValueError:
@@ -946,7 +904,6 @@ class AppMeshClient:
         if AppMeshClient._HTTP_HEADER_KEY_X_FILE_MODE in headers:
             try:
                 file_mode = int(headers[AppMeshClient._HTTP_HEADER_KEY_X_FILE_MODE])
-                # Validate mode is within valid range (0-511 for 0o777)
                 if 0 <= file_mode <= 0o777:
                     with suppress(OSError):
                         local_path.chmod(file_mode)
@@ -966,20 +923,17 @@ class AppMeshClient:
             import grp
             st = local_path.stat()
             result = {
-                AppMeshClient._HTTP_HEADER_KEY_X_FILE_MODE: str(st.st_mode & 0o777),  # Mask to keep only permission bits
+                AppMeshClient._HTTP_HEADER_KEY_X_FILE_MODE: str(st.st_mode & 0o777),
             }
 
-            # Get username/groupname for portability
             try:
                 result[AppMeshClient._HTTP_HEADER_KEY_X_FILE_USER] = pwd.getpwuid(st.st_uid).pw_name
             except KeyError:
-                # User not found, fall back to UID
                 result[AppMeshClient._HTTP_HEADER_KEY_X_FILE_USER] = str(st.st_uid)
 
             try:
                 result[AppMeshClient._HTTP_HEADER_KEY_X_FILE_GROUP] = grp.getgrgid(st.st_gid).gr_name
             except KeyError:
-                # Group not found, fall back to GID
                 result[AppMeshClient._HTTP_HEADER_KEY_X_FILE_GROUP] = str(st.st_gid)
 
             return result
@@ -1069,9 +1023,6 @@ class AppMeshClient:
         finally:
             r.close()
 
-    ########################################
-    # Application run
-    ########################################
     @staticmethod
     def _parse_duration(timeout: Union[int, str]) -> int:
         """Parse duration from int or ISO 8601 string."""
@@ -1120,9 +1071,6 @@ class AppMeshClient:
         _raise_for_response(resp)
         return False
 
-    ########################################
-    # Streaming (SSE)
-    ########################################
     def _sse_request(
         self,
         method: _Method,
@@ -1407,7 +1355,6 @@ class AppMeshClient:
                 last_output_position = app_out.output_position
 
             if app_out.exit_code is not None:
-                # success
                 with suppress(Exception):
                     self.delete_app(run.app_name)
                 return app_out.exit_code
@@ -1417,7 +1364,6 @@ class AppMeshClient:
                     f"{app_out.status_code}: {app_out.output}")
 
             if timeout > 0 and (datetime.now() - start).total_seconds() > timeout:
-                # timeout
                 break
 
         return None
@@ -1549,7 +1495,6 @@ class AppMeshClient:
 
         base_headers[self._HTTP_HEADER_KEY_USER_AGENT] = self._HTTP_USER_AGENT
 
-        # Convert body to JSON string if it's a dict or list
         # allow_nan=False: NaN/Infinity are invalid JSON and the daemon rejects
         # them with an opaque 400; fail at the sender instead.
         if isinstance(body, (dict, list)):
@@ -1574,9 +1519,8 @@ class AppMeshClient:
             prepared = requests.Request(method=wire_method, url=url, params=params).prepare()
             wire_path = parse.urlsplit(prepared.url).path
             url = prepared.url
-            params = None  # the query is already inside the prepared URL
+            params = None
 
-        # Streaming/multipart bodies cannot be assumed replayable after a 401 response.
         replayable = body is None or isinstance(body, (str, bytes, bytearray)) or callable(body)
         rejected_token = None
 

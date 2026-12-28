@@ -1,7 +1,7 @@
 import { useAppStore } from '@/store/app'
 
 const { body } = document
-const WIDTH = 992 // refer to Bootstrap's responsive design
+const WIDTH = 992
 
 export default {
   watch: {
@@ -25,7 +25,6 @@ export default {
     }
   },
   methods: {
-    // use $_ for mixin-private properties (Vue style guide)
     $_isMobile() {
       const rect = body.getBoundingClientRect()
       return rect.width - 1 < WIDTH

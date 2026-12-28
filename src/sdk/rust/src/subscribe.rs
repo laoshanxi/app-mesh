@@ -92,7 +92,7 @@ impl MessageDemuxer {
     /// Stop the background reader and fail all pending requests.
     pub fn stop(&self) {
         if !self.running.swap(false, Ordering::SeqCst) {
-            return; // already stopped
+            return;
         }
 
         // Broadcast a synthetic disconnect event to all registered event
@@ -100,7 +100,6 @@ impl MessageDemuxer {
         // events buffered for never-registered subs so nothing leaks.
         Self::broadcast_disconnect(&self.event_state);
 
-        // Signal the read loop to exit
         if let Some(tx) = self.stop_tx.lock().unwrap_or_else(|e| e.into_inner()).take() {
             let _ = tx.send(true);
         }
@@ -133,7 +132,6 @@ impl MessageDemuxer {
         if self.running.load(Ordering::SeqCst) {
             map.insert(uuid.to_string(), tx);
         }
-        // When stopped, `tx` drops here so `rx.await` fails immediately instead of hanging.
         rx
     }
 
@@ -148,8 +146,6 @@ impl MessageDemuxer {
     pub fn register_event_callback(&self, sub_id: &str, callback: EventCallback) {
         let (tx, mut rx) = mpsc::unbounded_channel::<AppEvent>();
 
-        // Single dispatch worker per subscription: drains the channel and invokes
-        // the callback serially in arrival order.
         tokio::spawn(async move {
             while let Some(event) = rx.recv().await {
                 // Isolate callback panics (e.g. print! on a closed stdout pipe) so
@@ -169,14 +165,12 @@ impl MessageDemuxer {
                 let _ = tx.send(event);
             }
         }
-        // Replacing an existing sender drops it, stopping the old worker after it drains.
         state.senders.insert(sub_id.to_string(), tx);
     }
 
     /// Remove an event callback and discard any events buffered for it.
     pub fn unregister_event_callback(&self, sub_id: &str) {
         let mut state = self.event_state.lock().unwrap_or_else(|e| e.into_inner());
-        // Dropping the sender stops the dispatch worker after it drains.
         state.senders.remove(sub_id);
         state.buffers.remove(sub_id);
     }
@@ -203,8 +197,6 @@ impl MessageDemuxer {
         let mut state = event_state.lock().unwrap_or_else(|e| e.into_inner());
         state.buffers.clear();
 
-        // Enqueue through the per-subscription dispatch channels so the
-        // disconnect event is observed after any events already in flight.
         for (sub_id, sender) in state.senders.iter() {
             let event = AppEvent {
                 subscription_id: sub_id.clone(),
@@ -228,7 +220,6 @@ impl MessageDemuxer {
         debug!("MessageDemuxer: read loop started");
 
         loop {
-            // Check for stop signal (non-blocking)
             if *stop_rx.borrow() {
                 break;
             }
@@ -302,7 +293,6 @@ impl MessageDemuxer {
         let mut state = event_state.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(sender) = state.senders.get(&sub_id) {
             debug!("MessageDemuxer: event matched sub_id={}", sub_id);
-            // Unbounded send never blocks; the dispatch worker preserves order.
             let _ = sender.send(event);
         } else if !sub_id.is_empty() {
             // Race: event arrived before its callback registered (e.g. atomic
@@ -354,7 +344,6 @@ impl MessageDemuxer {
 
 impl Drop for MessageDemuxer {
     fn drop(&mut self) {
-        // Best-effort stop without spawning
         self.running.store(false, Ordering::SeqCst);
         if let Some(tx) = self.stop_tx.lock().unwrap_or_else(|e| e.into_inner()).take() {
             let _ = tx.send(true);
@@ -388,13 +377,9 @@ mod tests {
             body: body.to_vec(),
             ..Default::default()
         };
-        // Struct-map encoding, matching the daemon wire format
-        // (see RequestMessage::serialize).
         rmp_serde::to_vec_named(&resp).expect("serialize response")
     }
 
-    // A zero-length frame is not a message: the read loop skips it and keeps
-    // reading instead of treating it as EOF (Python parity).
     #[tokio::test]
     async fn read_loop_skips_zero_length_frames() {
         let (tx, rx) = mpsc::unbounded_channel::<Vec<u8>>();
@@ -419,7 +404,7 @@ mod tests {
             sequence: 1,
             data: serde_json::Value::Null,
         };
-        tx.send(Vec::new()).unwrap(); // zero-length frame: must not read as EOF
+        tx.send(Vec::new()).unwrap();
         tx.send(response_bytes("evt-zero", EVENT_URI, &serde_json::to_vec(&event).unwrap())).unwrap();
 
         let received = tokio::time::timeout(Duration::from_secs(2), event_rx.recv())
@@ -430,9 +415,6 @@ mod tests {
         demuxer.stop();
     }
 
-    // A frame that fails msgpack decoding means the stream is corrupted: the
-    // demuxer stops and broadcasts __disconnected__ instead of leaving the
-    // matching waiter hung forever (Python parity).
     #[tokio::test]
     async fn read_loop_stops_on_undecodable_frame() {
         let (tx, rx) = mpsc::unbounded_channel::<Vec<u8>>();
@@ -448,7 +430,7 @@ mod tests {
         );
         let waiter = demuxer.register_request("req-bad").await;
 
-        tx.send(vec![0xC1, 0xFF, 0xEE]).unwrap(); // 0xC1 is reserved: never decodes
+        tx.send(vec![0xC1, 0xFF, 0xEE]).unwrap();
 
         let event = tokio::time::timeout(Duration::from_secs(2), event_rx.recv())
             .await
@@ -461,8 +443,6 @@ mod tests {
         assert!(result.is_err());
     }
 
-    // Conformance: S7 (partial) — pending waiter registered before the response
-    // arrives is routed by UUID; see docs/source/SDKContract.md.
     #[tokio::test]
     async fn conformance_s7_response_routed_to_pre_registered_waiter() {
         let (tx, rx) = mpsc::unbounded_channel();
@@ -481,10 +461,6 @@ mod tests {
         demuxer.stop();
     }
 
-    // Conformance: S2 (demuxer) — transport EOF broadcasts the synthetic
-    // __disconnected__ event to every registered callback and fails pending
-    // request waiters instead of leaving them hanging; see
-    // docs/source/SDKContract.md.
     #[tokio::test]
     async fn conformance_s2_disconnect_broadcast_unblocks() {
         let (tx, rx) = mpsc::unbounded_channel::<Vec<u8>>();
@@ -500,7 +476,7 @@ mod tests {
         );
         let waiter = demuxer.register_request("req-s2").await;
 
-        drop(tx); // transport EOF
+        drop(tx);
 
         let event = tokio::time::timeout(Duration::from_secs(2), event_rx.recv())
             .await
@@ -509,16 +485,11 @@ mod tests {
         assert_eq!(event.event_type, EVENT_TYPE_DISCONNECTED);
         assert_eq!(event.subscription_id, "sub-s2");
 
-        // Pending waiter is woken with an error (disconnect), never "slow request".
         let result =
             tokio::time::timeout(Duration::from_secs(2), waiter).await.expect("pending waiter not woken on disconnect");
         assert!(result.is_err());
     }
 
-    // Conformance: S4 — atomic register_app(subscribe_events) on a fast app: events
-    // pushed before the callback registers are buffered per sub_id and flushed
-    // in order by register_event_callback; none lost and later live events keep
-    // arriving after the buffered ones; see docs/source/SDKContract.md.
     #[tokio::test]
     async fn conformance_s4_events_buffered_before_registration_flush_in_order() {
         let (tx, rx) = mpsc::unbounded_channel::<Vec<u8>>();
@@ -537,12 +508,9 @@ mod tests {
             response_bytes("evt-s4", EVENT_URI, &serde_json::to_vec(&event).unwrap())
         };
 
-        // Two events race the add-app response: no callback registered yet.
         tx.send(event_bytes(1)).unwrap();
         tx.send(event_bytes(2)).unwrap();
 
-        // Wait until the read loop has buffered both events so the test really
-        // exercises the pre-registration buffer, not the direct dispatch path.
         let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
         loop {
             let buffered = {
@@ -564,7 +532,6 @@ mod tests {
             }),
         );
 
-        // A live event sent after registration must land after the buffered ones.
         tx.send(event_bytes(3)).unwrap();
 
         for expected in 1..=3u64 {

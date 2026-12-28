@@ -1,5 +1,4 @@
-// src/common/DurationParse.cpp
-#include <algorithm> // For std::max
+#include <algorithm>
 #include <limits>
 #include <stdexcept>
 
@@ -11,22 +10,18 @@
 #define DURATION_WEEK R"(^P([0-9]+W)$)"
 #define DURATION_DATE_TIME R"(^P(([0-9]+Y)?([0-9]+M)?([0-9]+D)?)?(T([0-9]+H)?([0-9]+M)?([0-9]+S)?)?$)"
 
-// https://github.com/ChannelMeter/iso8601duration/blob/master/duration.go
 int DurationParse::parse(const std::string &duration)
 {
 	const static char fname[] = "DurationParse::parse ";
 	LOG_DBG << fname << "Parsing duration: <" << duration << ">";
 	int totalSeconds = 0;
 
-	// return 0 for empty input
 	if (duration.empty())
 	{
 		return 0;
 	}
 	if (Utility::isNumber(duration))
 	{
-		// stoi() throws out_of_range (surfaced as a 500) on values beyond int; reject those as invalid input.
-		// Negative values parse as negative seconds; callers own the sign check.
 		const long long seconds = std::stoll(duration);
 		if (seconds > std::numeric_limits<int>::max() || seconds < std::numeric_limits<int>::min())
 			throw std::invalid_argument("duration is out of range: " + duration);
@@ -35,7 +30,6 @@ int DurationParse::parse(const std::string &duration)
 		return totalSeconds;
 	}
 
-	// regex parse (static: compiled once, the expressions are constants)
 	static const boost::regex weekRegex(DURATION_WEEK);
 	static const boost::regex dateTimeRegex(DURATION_DATE_TIME);
 	boost::cmatch what;
@@ -50,18 +44,6 @@ int DurationParse::parse(const std::string &duration)
 	}
 	else if (boost::regex_match(duration.c_str(), what, dateTimeRegex))
 	{
-		/*
-		// note that the index position is depend on reges expression
-		0:P1Y2M3DT4H5M6S
-		1:1Y2M3D
-		2:1Y
-		3:2M
-		4:3D
-		5:T4H5M6S
-		6:4H
-		7:5M
-		8:6S
-		*/
 		totalSeconds += parsePart("date", what[2]);
 		totalSeconds += parsePart("date", what[3]);
 		totalSeconds += parsePart("date", what[4]);

@@ -1,14 +1,4 @@
 #!/usr/bin/env bash
-################################################################################
-# Bind appmesh-container-agent to a dedicated docker-operator role with only
-# the route permissions needed for Docker applications and Docker images.
-# The daemon rewrites authorization.yaml on shutdown, so stop the container,
-# edit the file through a one-shot helper container, and start it again.
-# No App Mesh source code changes.
-#
-# Usage:
-#   apply-docker-role.sh <container-name>
-################################################################################
 set -euo pipefail
 CONTAINER=${1:?usage: apply-docker-role.sh <container-name>}
 

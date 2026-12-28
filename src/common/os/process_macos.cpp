@@ -1,5 +1,3 @@
-// src/common/os/process_macos.cpp
-// macOS-specific process utilities using libproc and sysctl.
 
 #include "process.h"
 
@@ -78,7 +76,7 @@ namespace os
 											   task_info.pti_resident_size / getpagesize());
 	}
 
-	std::string cmdline(pid_t pid /* = 0 */)
+	std::string cmdline(pid_t pid)
 	{
 		const static char fname[] = "proc::cmdline() ";
 
@@ -127,9 +125,6 @@ namespace os
 
 	static std::list<Process> processSnapshotImpl(const std::vector<pid_t> &rootPids, bool allProcesses)
 	{
-		// One bulk sysctl(KERN_PROC_ALL) for the whole table: it already
-		// carries ppid/pgid/state/comm, so status()'s per-process
-		// PROC_PIDTBSDINFO (which re-fetched the same fields) is dropped.
 		int mib[3] = {CTL_KERN, KERN_PROC, KERN_PROC_ALL};
 		size_t size = 0;
 		if (sysctl(mib, 3, nullptr, &size, nullptr, 0) != 0)
@@ -200,9 +195,6 @@ namespace os
 			}
 		}
 
-		// Detail fetch only for the selected set: PROC_PIDTASKINFO (rss/cpu,
-		// not in kinfo_proc). Excludes a process whose task info fails (e.g. zombie),
-		// matching status(). starttime/vsize are unused by Process, so passed as 0.
 		std::list<Process> result;
 		for (pid_t pid : selected)
 		{
@@ -229,4 +221,4 @@ namespace os
 
 	std::list<Process> processSnapshot(const std::vector<pid_t> &rootPids) { return processSnapshotImpl(rootPids, false); }
 
-} // namespace os
+}

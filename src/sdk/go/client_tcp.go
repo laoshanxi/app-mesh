@@ -21,9 +21,7 @@ const (
 	// match (method, path) pairs, never the path alone.
 	restPathFiles = "/appmesh/files"
 
-	// defaultRESTPort is the SSE side channel's REST port when Option.RestPort is unset.
 	defaultRESTPort = 6063
-	// defaultAgentPort is the agent REST listener a forwarded SSE side channel dials
 	// when Option.AgentPort is unset.
 	defaultAgentPort = 6060
 )
@@ -31,12 +29,11 @@ const (
 // AppMeshClientTCP interacts with the TCP server using REST API requests via a socket.
 type AppMeshClientTCP struct {
 	*AppMeshClient
-	tcpReq *TCPRequester // Used for file operations.
+	tcpReq *TCPRequester
 }
 
 // NewTCPClient creates a TCP transport client that reuses the standard App Mesh client API.
 func NewTCPClient(options Option) (*AppMeshClientTCP, error) {
-	// Determine the connection URL, defaulting to DefaultTCPURI if not provided.
 	uri := options.AppMeshURI
 	if uri == "" {
 		uri = DefaultTCPURI
@@ -50,7 +47,6 @@ func NewTCPClient(options Option) (*AppMeshClientTCP, error) {
 		return nil, fmt.Errorf("failed to resolve address %s: %v", uri, err)
 	}
 
-	// The SSE side channel dials the REST listener on the same host; shifted ports pass Option.RestPort.
 	restPort := options.RestPort
 	if restPort <= 0 {
 		restPort = defaultRESTPort
@@ -65,7 +61,6 @@ func NewTCPClient(options Option) (*AppMeshClientTCP, error) {
 		agentPort = defaultAgentPort
 	}
 
-	// Set up TCP requester and client.
 	tcpRequester := &TCPRequester{
 		TCPConnection:  NewTCPConnection(),
 		baseURL:        *parsed,
@@ -76,7 +71,6 @@ func NewTCPClient(options Option) (*AppMeshClientTCP, error) {
 		agentBase:      url.URL{Scheme: restScheme, Host: net.JoinHostPort(parsed.Hostname(), strconv.Itoa(agentPort))},
 	}
 
-	// Create the AppMeshClientTCP.
 	httpClient, err := newHTTPClientWithRequester(options, tcpRequester)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create HTTP Client: %v", err)
@@ -86,13 +80,10 @@ func NewTCPClient(options Option) (*AppMeshClientTCP, error) {
 		tcpReq:        tcpRequester,
 	}
 
-	// Retain the TLS parameters so a request after a transport error can
-	// transparently re-establish the connection.
 	tcpRequester.sslClientCert = tcpClient.sslClientCert
 	tcpRequester.sslClientCertKey = tcpClient.sslClientCertKey
 	tcpRequester.sslCAFile = tcpClient.sslCAFile
 
-	// Plain mode dials the frame port without a TLS handshake.
 	if options.PlainTransport {
 		if err := tcpRequester.ConnectPlain(connectAddr); err != nil {
 			return nil, err
@@ -132,7 +123,6 @@ func (c *AppMeshClientTCP) DownloadFileContext(ctx context.Context, remoteFile, 
 	if remoteFile == "" {
 		return errors.New("remote file path cannot be empty")
 	}
-	// Default the local filename to the remote file's base name when omitted.
 	if localFile == "" {
 		localFile = filepath.Base(remoteFile)
 	}
@@ -218,7 +208,6 @@ func (c *AppMeshClientTCP) UploadFileContext(ctx context.Context, localFile, rem
 	if localFile == "" {
 		return errors.New("local file path cannot be empty")
 	}
-	// Default the remote filename to the local file's base name when omitted.
 	if remoteFile == "" {
 		remoteFile = filepath.Base(localFile)
 	}
@@ -236,7 +225,6 @@ func (c *AppMeshClientTCP) UploadFileContext(ctx context.Context, localFile, rem
 	}
 	applyUploadOptions(headers, opts)
 
-	// Get the file attributes.
 	if applyFileAttributes {
 		attrs, err := fileAttributes(localFile)
 		if err != nil {
@@ -309,7 +297,7 @@ func uploadFileChunksTo(ctx context.Context, conn *TCPConnection, file *os.File)
 			return fmt.Errorf("send chunk failed: %w", err)
 		}
 	}
-	return conn.SendMessage(ctx, []byte{}) // EOF marker
+	return conn.SendMessage(ctx, []byte{})
 }
 
 // UploadFile uploads a local file via the TCP file-socket side channel.
@@ -327,7 +315,6 @@ func (t *TCPRequester) sseRequest(ctx context.Context, method string, apiPath st
 	headers map[string]string, body []byte) (int, io.ReadCloser, http.Header, error) {
 	base := t.restBase
 	if base.Host == "" {
-		// No REST base: derive it from the frame address (same host, default REST port).
 		scheme := t.baseURL.Scheme
 		if scheme == "" {
 			scheme = "https"
@@ -343,7 +330,6 @@ func (t *TCPRequester) sseRequest(ctx context.Context, method string, apiPath st
 		queries, headers, body)
 }
 
-// requireHeader ensures a required header exists.
 func requireHeader(headers http.Header, key string) error {
 	if headers.Get(key) == "" {
 		return fmt.Errorf("missing required header %q", key)
