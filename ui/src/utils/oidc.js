@@ -235,6 +235,7 @@ export async function startAuthorizationLogin({ popup = false } = {}) {
   });
   const base = authorizeBaseUrl(cfg);
   const url = `${base}/auth?${params.toString()}`;
+  const entryOrigin = new URL(webRedirectUri(cfg)).origin;
   if (popup) {
     const width = 520;
     // The Dex login form is ~400px tall; 540 leaves balanced whitespace without the dead area of a taller window.
@@ -245,6 +246,9 @@ export async function startAuthorizationLogin({ popup = false } = {}) {
       url, "appmesh-login", `width=${width},height=${height},left=${left},top=${top}`
     );
     if (win) return "popup";
+  }
+  if (window.location.origin !== entryOrigin) {
+    throw new Error("Sign-in from a different UI address requires an enabled pop-up window");
   }
   window.location.assign(url);
   return "redirect";
@@ -259,33 +263,26 @@ function parseHttpOrigin(value) {
   }
 }
 
-/** Finish the flow on /oauth/callback?code&state (direct or entry-relayed); a popup hands the code to the opener. */
+/** Finish the flow on /oauth/callback?code&state; a popup hands the code to the opener. */
 export async function completeAuthorizationLogin() {
   const query = new URLSearchParams(window.location.search);
   const code = query.get("code");
   if (!code) return false;
   const state = query.get("state");
-  const origin = decodeStateParam(state)?.o;
-
-  const cfg = await getAuthConfig();
-  const entryOrigin = new URL(webRedirectUri(cfg)).origin;
-  const foreignOrigin =
-    origin && origin !== window.location.origin ? parseHttpOrigin(origin) : null;
-  const relayTarget =
-    foreignOrigin && window.location.origin === entryOrigin ? foreignOrigin : null;
 
   if (window.opener) {
+    const origin = parseHttpOrigin(decodeStateParam(state)?.o);
+    const cfg = await getAuthConfig();
+    const entryOrigin = new URL(webRedirectUri(cfg)).origin;
+    const relayTarget =
+      origin && origin !== window.location.origin && window.location.origin === entryOrigin
+        ? origin
+        : null;
     window.opener.postMessage(
       { type: "appmesh-oauth", code, state },
       relayTarget || window.location.origin
     );
     window.close();
-    return "relayed";
-  }
-
-  if (relayTarget) {
-    // codeql[js/client-side-unvalidated-url-redirection] relayTarget is a parsed http/https origin honored only when this window is the registered browser entry; the relayed code is unusable without the PKCE verifier held in the originating session.
-    window.location.replace(`${relayTarget}/oauth/callback${window.location.search}`); // codeql[js/xss] relayTarget is pinned to an http(s) origin by parseHttpOrigin, so a javascript: URL is impossible.
     return "relayed";
   }
 
