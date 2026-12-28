@@ -24,7 +24,7 @@ _appm() {
     local auth_commands="grant bind deny can effective ls list get"
     local group_commands="ls list create add-member remove-member get delete rm"
 
-    local flags_logon="-u --username --password --password-stdin --device --browser --auth-access-url --auth-allow-http --login-timeout"
+    local flags_logon="--device --browser --auth-access-url --auth-allow-http --login-timeout"
     local flags_logoff="--local-only"
     local flags_loginfo=""
     local flags_add="--app --cmd --description --working-dir --enabled --shell --session-login --health-check --docker-image --pid --begin-time --end-time --daily-begin --daily-end --interval --cron-schedule --memory-limit --virtual-memory --cpu-shares --stdout-backup-count --permission --metadata --env --secret-env --stop-grace-period --exit --exit-code-actions --stdin --force --depends-on"

@@ -7,9 +7,10 @@
 #   bash setup.sh --team demo --no-agent                    # 只部署技能，不部署大脑
 #
 # 可用环境变量覆盖默认值:
-#   APPMESH_URL / APPMESH_WSS / APPMESH_CA / APPMESH_BEARER_TOKEN  连接与部署引导
-#   DH_TOKEN_URL / DH_BOT_USER     运行时 provider 的认证端点与账号
-#   DH_ADMIN_PASSWORD              dh-bot 不可用时的管理员回退（写入 600 密码文件）
+#   APPMESH_URL / APPMESH_WSS / APPMESH_CA  连接与部署引导
+#   APPMESH_BEARER_TOKEN          可选部署 token；未设时沿用本机 `appm logon` 会话
+#   DH_TOKEN_URL / DH_CLIENT_CREDENTIAL_FILE
+#                                  运行时 provider 的认证端点与客户端凭据来源
 #   DH_PYTHON      建 venv 用的 Python（需 >=3.10，默认 python3.14）
 set -euo pipefail
 
@@ -53,71 +54,67 @@ IM_PORT="${DH_IM_PORT:-7070}"
 IM_BIND="${DH_IM_BIND:-127.0.0.1}"
 IM_TOKEN="${DH_IM_TOKEN:-}"
 TCP_API="${DH_TCP_API:-127.0.0.1:6062}"
-if [ -z "${APPMESH_BEARER_TOKEN:-}" ]; then
-	# 部署引导 token：仅本脚本内的 API 调用使用（root 安装需 sudo 才能铸出）；
-	# 运行时凭据见下方 provider 密码文件，不走这里
-	APPMESH_BEARER_TOKEN="$(bash "$AUTH_SCRIPT" print-initial-password 2>/dev/null | bash "$AUTH_SCRIPT" user-token 2>/dev/null || true)"
-	export APPMESH_BEARER_TOKEN
-fi
-if [ -z "${APPMESH_BEARER_TOKEN:-}" ]; then
-	echo "error: 无法取得管理员 token — 新安装不再保存明文初始口令，且默认关闭 password grant。" >&2
-	echo "       请先 export APPMESH_BEARER_TOKEN=<有效管理员 token>；或启用 APPMESH_AUTH_PASSWORD_FLOW=true 并用 set-initial-password 设置口令后再用 user-token。" >&2
+# ---- 运行时机器身份：client_credentials ----
+# 运行时凭据 = SDK ClientCredentialsProvider + 600 权限凭据文件（每次授予时重读，
+# 客户端 secret 轮换免重启）。凭据来自打包的 appmesh-digital-human 机密客户端。
+CLIENT_ID="appmesh-digital-human"
+CLIENT_FILE="$TEAM_RT/dh-client.credentials"
+mkdir -p "$TEAM_RT"
+TMP_CLIENT="$(mktemp "$TEAM_RT/.dh-client.XXXXXX")" || {
+	echo "error: 无法创建运行时凭据临时文件" >&2
+	exit 1
+}
+chmod 600 "$TMP_CLIENT"
+if [ -n "${DH_CLIENT_CREDENTIAL_FILE:-}" ]; then
+	if ! cat "$DH_CLIENT_CREDENTIAL_FILE" > "$TMP_CLIENT"; then
+		rm -f "$TMP_CLIENT"
+		echo "error: 无法读取 DH_CLIENT_CREDENTIAL_FILE=$DH_CLIENT_CREDENTIAL_FILE" >&2
+		exit 1
+	fi
+elif [ -r "${APPMESH_WORK_DIR}/auth/secrets/digital-human-client" ]; then
+	cat "${APPMESH_WORK_DIR}/auth/secrets/digital-human-client" > "$TMP_CLIENT"
+elif [ -r "${APPMESH_HOME}/work/auth/secrets/digital-human-client" ]; then
+	cat "${APPMESH_HOME}/work/auth/secrets/digital-human-client" > "$TMP_CLIENT"
+elif ! bash "$AUTH_SCRIPT" service-client-secret "$CLIENT_ID" > "$TMP_CLIENT" 2>/dev/null; then
+	rm -f "$TMP_CLIENT"
+	echo "error: 无法读取 $CLIENT_ID 的客户端凭据。" >&2
+	echo "       请在认证服务主机执行: sudo $AUTH_SCRIPT service-client-secret $CLIENT_ID > $CLIENT_FILE && chmod 600 $CLIENT_FILE" >&2
+	echo "       然后重跑本脚本，或 export DH_CLIENT_CREDENTIAL_FILE=<凭据文件路径>." >&2
 	exit 1
 fi
-
-# ---- P1-3: 专用最小权限 principal（幂等；失败回退管理员密码文件）----
-# 运行时凭据 = SDK PasswordGrantProvider + 600 权限密码文件（每次授予时重读，
-# 密码轮换免重启；铸造/过期前刷新/401 重认证全部由 SDK 处理）。
-mkdir -p "$TEAM_RT"
-BOT_ENV="$TEAM_RT/dh-bot.env"
-if [ ! -f "$BOT_ENV" ]; then
-	BOT_PW="dhbot-$(openssl rand -hex 8 2>/dev/null || date +%s)"
-	_sq() { printf "%s" "$1" | sed "s/'/'\\\\''/g"; } # 值统一单引号包裹，防特殊字符破坏 source
-	printf "DH_BOT_USER='%s'\nDH_BOT_PASSWORD='%s'\n" "$(_sq "${DH_BOT_USER:-dh-bot@$TEAM.local}")" "$(_sq "$BOT_PW")" > "$BOT_ENV"
-	chmod 600 "$BOT_ENV"
-fi
-# shellcheck disable=SC1090
-. "$BOT_ENV"
-BOT_PW_FILE="$TEAM_RT/dh-bot.password"
-printf '%s' "$DH_BOT_PASSWORD" > "$BOT_PW_FILE"
-chmod 600 "$BOT_PW_FILE"
-role_code=$(curl -s --cacert "$APPMESH_CA" -X PUT -H "Authorization: Bearer $APPMESH_BEARER_TOKEN" -H "X-Nonce: $(openssl rand -hex 16)" -H "Content-Type: application/json" \
-	-d '["app-run-task","app-view","app-output-view"]' -o /dev/null -w '%{http_code}' "${APPMESH_URL}/appmesh/roles/digital-human")
-case "$role_code" in 200|201|204) ;; *) echo "警告: 角色 digital-human 创建失败 (HTTP $role_code) — dh-bot 将无法通过密码流认证" >&2 ;; esac
-if add_out=$(printf '%s' "$DH_BOT_PASSWORD" | bash "$AUTH_SCRIPT" add-user "$DH_BOT_USER" digital-human 2>&1); then
-	echo "$add_out" | grep -m1 . || true
-elif grep -qi "already exists" <<<"$add_out"; then
-	echo "dh-bot 用户已存在，跳过创建（幂等重跑）"
+mv -f "$TMP_CLIENT" "$CLIENT_FILE"
+chmod 600 "$CLIENT_FILE"
+credential_value() {
+	awk -F= -v wanted="$1" '$1 == wanted {sub(/^[^=]*=/, ""); print; found=1; exit} END {if (!found) exit 1}' "$CLIENT_FILE"
+}
+credential_client_id=$(credential_value client_id) || {
+	echo "error: $CLIENT_FILE 缺少 client_id" >&2
+	exit 1
+}
+credential_secret=$(credential_value secret) || {
+	echo "error: $CLIENT_FILE 缺少 secret" >&2
+	exit 1
+}
+[ "$credential_client_id" = "$CLIENT_ID" ] || {
+	echo "error: $CLIENT_FILE 的 client_id 是 $credential_client_id，期望 $CLIENT_ID" >&2
+	exit 1
+}
+TOKEN_ENDPOINT="${TOKEN_URL%/}"
+case "$TOKEN_ENDPOINT" in
+	*/auth/token) ;;
+	*) TOKEN_ENDPOINT="${TOKEN_ENDPOINT}/auth/token" ;;
+esac
+if curl -s --max-time 10 -X POST "$TOKEN_ENDPOINT" \
+	-u "$credential_client_id:$credential_secret" \
+	-d 'grant_type=client_credentials' \
+	-d 'scope=audience:server:client_id:appmesh-api' | grep -q access_token; then
+	echo "==> 运行时凭据: 客户端 $credential_client_id（角色 digital-human）"
 else
-	echo "警告: dh-bot 用户创建失败: $add_out" >&2
-	echo "      （多节点部署需在 authentication owner 节点执行；角色落盘若有延迟可稍候重试）" >&2
+	CRED_BROKEN=1
+	echo "    警告: $CLIENT_ID 的 client_credentials 探测失败 — 运行时无凭据，" >&2
+	echo "    IM 适配器与技能将无法认证（启动即失败）。确认认证服务可达且 Dex 已重启加载客户端凭据。" >&2
 fi
-# 探测 dh-bot 密码流是否可用（--data-urlencode 防特殊字符）
-if curl -s -u 'appmesh-cli:' -X POST "$TOKEN_URL/auth/token" \
-	-d 'grant_type=password' --data-urlencode "username=$DH_BOT_USER" \
-	--data-urlencode "password=$DH_BOT_PASSWORD" \
-	-d 'scope=openid audience:server:client_id:appmesh-api' | grep -q access_token; then
-	echo "==> 运行时凭据: 专用最小权限账号 $DH_BOT_USER（角色 digital-human）"
-	rm -f "$TEAM_RT/admin.password" # 上次回退遗留，不再需要
-else
-	rm -f "$BOT_PW_FILE" # 死凭据；路径发现 dh-bot 优先，留着必然认证失败
-	# 回退管理员密码文件（DH_ADMIN_PASSWORD 原样写入 600 文件，不进任何脚本正文）
-	if [ -n "${DH_ADMIN_PASSWORD:-}" ]; then
-		BOT_USER_FOR_HINT="$DH_BOT_USER"
-		BOT_PW_FILE="$TEAM_RT/admin.password"
-		printf '%s' "$DH_ADMIN_PASSWORD" > "$BOT_PW_FILE"
-		chmod 600 "$BOT_PW_FILE"
-		DH_BOT_USER="admin@appmesh.local"
-		echo "    警告: dh-bot 密码流不可用，回退管理员账号（仅限开发）。启用最小权限账号请 sudo 运行:"
-		echo "    printf '%s' '$DH_BOT_PASSWORD' | sudo $AUTH_SCRIPT add-user $BOT_USER_FOR_HINT digital-human"
-	else
-		BOT_PW_FILE=""
-		CRED_BROKEN=1
-		rm -f "$TEAM_RT/admin.password"
-		echo "    警告: dh-bot 密码流不可用且未设置 DH_ADMIN_PASSWORD — 运行时无凭据，"
-		echo "    IM 适配器与技能将无法认证（启动即失败）。请 sudo 启用 dh-bot，或 export DH_ADMIN_PASSWORD 后重跑。" >&2
-	fi
-fi
+credential_secret=""
 
 # ---- venv（claude-agent-sdk 需要 Python >= 3.10）----
 VENV="$RUNTIME/venv"
@@ -127,7 +124,7 @@ if [ ! -x "$VENV/bin/python" ]; then
 fi
 echo "==> 安装依赖（appmesh + claude-agent-sdk）"
 "$VENV/bin/pip" install -q --disable-pip-version-check --upgrade pip
-"$VENV/bin/pip" install -q --disable-pip-version-check -r "$LLM_DIR/requirements.txt" "appmesh>=3.0.10" # 3.0.10 起提供 PasswordGrantProvider
+"$VENV/bin/pip" install -q --disable-pip-version-check -r "$LLM_DIR/requirements.txt" "appmesh>=3.2.15" # 3.2.15 起提供 ClientCredentialsProvider
 
 mkdir -p "$TEAM_RT/workspace" "$TEAM_RT/apps"
 
@@ -143,8 +140,7 @@ render() { # render <模板> <输出>
 		-e "s|@TCP_API@|$TCP_API|g" \
 	-e "s|@HOME@|$HOME|g" \
 	-e "s|@TOKEN_URL@|$TOKEN_URL|g" \
-	-e "s|@BOT_USER@|$DH_BOT_USER|g" \
-	-e "s|@BOT_PW_FILE@|$BOT_PW_FILE|g" \
+	-e "s|@CLIENT_CREDENTIAL_FILE@|$CLIENT_FILE|g" \
 		-e "s|@APPMESH_URL@|$APPMESH_URL|g" \
 		-e "s|@APPMESH_CA@|$APPMESH_CA|g" \
 		-e "s|@IM_PORT@|$IM_PORT|g" \

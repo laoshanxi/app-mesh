@@ -10,9 +10,9 @@ const EXPIRY_SKEW_MS = 30 * 1000;
 // Upper bound for one round trip to the engine; an unanswered call would keep the sign-in spinner up.
 export const REQUEST_TIMEOUT_MS = 15 * 1000;
 
-// Pre-registered Dex browser client, used by the auth-code + PKCE flow and the password
-// form alike. Dex keeps one refresh-token chain per account and client ID, so signing in
-// with the CLI's public_client_id would end the user's `appm logon` session.
+// Pre-registered Dex browser client. Dex keeps one refresh-token chain per account and
+// client ID, so signing in with the CLI's public_client_id would end the user's
+// `appm logon` session.
 const WEB_CLIENT_ID = "appmesh-web";
 
 let authConfig = null;
@@ -151,25 +151,6 @@ export function clearSession() {
 function scopeString(cfg) {
   // auth/config scopes already include the required audience:server:client_id:<audience> scope.
   return (cfg.scopes || ["openid", "profile", "email"]).join(" ");
-}
-
-// Built-in password identities are full emails; expand short names like the CLI does.
-const BUILTIN_EMAIL_DOMAIN = "appmesh.local";
-
-/** Direct password grant against Dex (builtin auth mode only). */
-export async function passwordLogin(username, password) {
-  const cfg = await getAuthConfig();
-  const user = username.includes("@")
-    ? username
-    : `${username}@${BUILTIN_EMAIL_DOMAIN}`;
-  const form = {
-    grant_type: "password",
-    username: user,
-    password,
-    scope: scopeString(cfg),
-    client_id: WEB_CLIENT_ID,
-  };
-  return installTokens(await tokenRequest(form), WEB_CLIENT_ID);
 }
 
 // ---- Authorization-code + PKCE (client `appmesh-web`) ----

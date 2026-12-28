@@ -1,7 +1,7 @@
 //! Optional live coverage for the standards-based Dex provider.
 //!
 //! These tests are skipped unless DEX_ISSUER and DEX_ACCESS_URL are set. They never
-//! use a username/password grant and never send refresh tokens to App Mesh.
+//! send refresh tokens to App Mesh.
 
 use appmesh::{DevicePoll, OAuthClient, OAuthConfig};
 

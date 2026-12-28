@@ -11,16 +11,12 @@
 //!   unset) jails transfers to the daemon's work tree where only work/share and
 //!   work/workspaces are exchangeable (RESTAPI.md, "File transfer notes"), so
 //!   file-transfer tests exchange through this area instead of /tmp.
-//! - APPMESH_TEST_PASSWORD — built-in admin@appmesh.local password. When set,
-//!   cli_auth() self-heals a missing CLI session with a non-interactive
-//!   `appm logon --password-stdin`, removing the historical "run appm logon
-//!   first" manual precondition; cli_99 uses it to create its own session.
-//!   A live compose run also needs the Dex issuer override for the password
-//!   grant: APPMESH_AUTH_ACCESS_URL (e.g. http://127.0.0.1:<dex-port>/auth)
-//!   and APPMESH_AUTH_ALLOW_HTTP=1 for the plaintext issuer. Set them in the
-//!   runner environment, or set APPMESH_TEST_AUTH_ACCESS_URL /
-//!   APPMESH_TEST_AUTH_ALLOW_HTTP and appm() forwards them to every CLI child
-//!   as APPMESH_AUTH_ACCESS_URL / APPMESH_AUTH_ALLOW_HTTP.
+//! - APPMESH_TEST_AUTH_ACCESS_URL / APPMESH_TEST_AUTH_ALLOW_HTTP — optional
+//!   issuer overrides forwarded to every CLI child as APPMESH_AUTH_ACCESS_URL /
+//!   APPMESH_AUTH_ALLOW_HTTP.
+//!
+//! The cli_* cases need an interactive `appm logon` session (browser or device
+//! flow); CI skips them with `--skip cli_`.
 //!
 //! Every appm() child runs with APPMESH_CLI_HOME and APPMESH_HOME pointing at
 //! a fresh per-run temp directory, so the suite never reads or writes the
@@ -159,46 +155,16 @@ fn appm() -> std::process::Command {
     cmd
 }
 
-/// Non-interactive built-in password logon: `appm logon --username
-/// admin@appmesh.local --password-stdin` with APPMESH_TEST_PASSWORD piped in.
-/// The ambient APPMESH_BEARER_TOKEN is stripped so the CLI does not mistake
-/// the runner's SDK token for an existing sign-in (client.rs treats a non-empty
-/// APPMESH_BEARER_TOKEN as an already-acquired token and skips the session).
-fn password_logon() {
-    let password = std::env::var("APPMESH_TEST_PASSWORD").expect("APPMESH_TEST_PASSWORD must be set for a password logon");
-    let mut child = appm()
-        .args(["logon", "--username", "admin@appmesh.local", "--password-stdin"])
-        .env("APPMESH_BEARER_TOKEN", "")
-        .stdin(std::process::Stdio::piped())
-        .spawn()
-        .expect("spawn appm logon");
-    use std::io::Write as _;
-    child
-        .stdin
-        .as_mut()
-        .expect("piped stdin")
-        .write_all(format!("{password}\n").as_bytes())
-        .expect("pipe password to appm logon");
-    let out = child.wait_with_output().expect("wait for appm logon");
-    assert!(out.status.success(), "appm logon failed: {}", String::from_utf8_lossy(&out.stderr));
-}
-
 fn cli_auth() {
     // Interactive OAuth is intentionally not automated with a bearer import.
-    // A session created by `appm logon` is normally a one-time manual
-    // precondition; with APPMESH_TEST_PASSWORD set the suite self-heals instead:
-    // a failed loginfo means neither a local session nor a usable bearer exists,
-    // so run the non-interactive password logon once before proceeding.
+    // The cli_* cases need a session created by `appm logon` (browser or device
+    // flow); CI skips them.
     let out = appm().arg("loginfo").output().unwrap();
     if out.status.success() {
         return;
     }
-    if std::env::var("APPMESH_TEST_PASSWORD").is_ok_and(|p| !p.trim().is_empty()) {
-        password_logon();
-        return;
-    }
     panic!(
-        "CLI session missing; run appm logon first (or set APPMESH_TEST_PASSWORD for self-heal): {}",
+        "CLI session missing; run appm logon first (browser or device flow): {}",
         String::from_utf8_lossy(&out.stderr)
     );
 }
@@ -511,13 +477,8 @@ fn cli_99_logon_logoff() {
     // session exists" and never prints the cleared message. Strip the variable
     // from the session-flow invocations below so this test exercises the real
     // logon/logoff path.
-    if std::env::var("APPMESH_TEST_PASSWORD").is_ok_and(|p| !p.trim().is_empty()) {
-        // Create this test's own session non-interactively; bearer stripped.
-        password_logon();
-    } else {
-        // Fall back to the shared session every other cli_* test uses.
-        cli_auth();
-    }
+    // Use the shared session every other cli_* test uses.
+    cli_auth();
     let out = appm().args(["logoff"]).env("APPMESH_BEARER_TOKEN", "").output().unwrap();
     assert!(out.status.success());
     let stderr = String::from_utf8_lossy(&out.stderr);

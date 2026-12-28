@@ -37,12 +37,11 @@ printf '%s\n' 'your-password' | docker compose -f docker-compose-all-in-one.yaml
 docker compose -f docker-compose-all-in-one.yaml restart appmesh_node
 ```
 
-On a fresh stack, the first sign-in claims the administrator role. Enrollment accepts a loopback client only, so do it once from the node container. The demo stack enables the password grant for this step:
+On a fresh stack, the first sign-in claims the administrator role. Enrollment accepts a loopback client only, so do it once from the node container with device authorization:
 
 ```shell
-docker compose -f docker-compose-all-in-one.yaml exec -T appmesh_node sh -c \
-  'printf "%s\n" "your-password" \
-   | /opt/appmesh/bin/appm -H wss://127.0.0.1:6063 logon --username admin@appmesh.local --password-stdin --auth-allow-http'
+docker compose -f docker-compose-all-in-one.yaml exec appmesh_node \
+  /opt/appmesh/bin/appm -H wss://127.0.0.1:6063 logon --device --auth-allow-http
 ```
 
 <img src="https://raw.githubusercontent.com/laoshanxi/picture/master/appmesh/1.png" />

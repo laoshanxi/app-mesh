@@ -4,24 +4,20 @@ Use `appm` to manage an App Mesh Engine. Run `appm logon` before you use a prote
 
 ## Sign-in methods
 
-The CLI supports three sign-in methods. Without flags, `appm logon` picks one from the flows the Engine advertises and the local display: browser authorization on a desktop computer, device authorization on a headless computer, and the built-in password method when no other flow is available.
+The CLI supports two sign-in methods. Without flags, `appm logon` picks one from the flows the Engine advertises and the local display: browser authorization on a desktop computer, device authorization on a headless computer.
 
 | Method | Command | Use |
 | --- | --- | --- |
 | Browser authorization | `appm logon` or `appm logon --browser` | Default on a desktop computer. The CLI opens the system browser. |
 | Device authorization | `appm logon` or `appm logon --device` | Default on a headless computer. Complete the approval on a second device. |
-| Built-in password | `appm logon --password` | Use this method for the packaged administrator or viewer. The CLI reads the password from the terminal, or from standard input with `--password-stdin`. |
 
-Built-in password login is an explicit choice: pass `--password`, `--username`, or `--password-stdin` to select it. It also requires the deployment to enable the password grant (`password_flow: true` or `APPMESH_AUTH_PASSWORD_FLOW=true`); the default is off. You can supply the non-secret username with `--username`. The CLI reads the password from the terminal prompt without echoing it. Add `--password-stdin` to read the password from standard input instead. Use this option in a pipeline that has no terminal.
+Local password users enter their password on the authentication service page during either flow; the CLI never asks for a password.
 
 ```bash
-appm logon --username admin@appmesh.local
+appm logon
 appm loginfo
 appm ls
 appm logoff
-
-# Sign in without a terminal (Docker or CI)
-printf '%s\n' 'your-password' | appm logon --username admin@appmesh.local --password-stdin
 ```
 
 Use `--auth-access-url` only when the client needs a different network route to the same authentication service. You can also set `APPMESH_AUTH_ACCESS_URL`.
@@ -32,7 +28,7 @@ appm logon --auth-access-url https://auth-route.example.com/auth
 
 Use `--auth-allow-http` to allow a plain-HTTP authentication service on a non-loopback host. Use it on trusted networks only. You can also set `APPMESH_AUTH_ALLOW_HTTP`; the value `0`, `false`, or `no` disables it. `--login-timeout` sets the maximum wait for the browser callback. The default is 300 seconds.
 
-The CLI gets the issuer, audience, client ID, scopes, and supported flows from the selected Engine. The CLI sends only the access token to the Engine. It does not send the password or refresh token to the Engine.
+The CLI gets the issuer, audience, client ID, scopes, and supported flows from the selected Engine. The CLI sends only the access token to the Engine. It does not send the refresh token to the Engine.
 
 ## First administrator
 
@@ -40,7 +36,8 @@ A new built-in installation has no active administrator role. Complete one sign-
 
 ```bash
 appm logon --device
-# With the optional password grant enabled: appm logon --username admin@appmesh.local
+# Or, on a desktop computer:
+appm logon --browser
 ```
 
 This command assigns the first administrator role when all security checks pass. The assignment is automatic and can occur only once.
@@ -160,7 +157,7 @@ Options:
       --client-key <PATH>        Client private key (PEM) for mutual TLS; applies to any endpoint, including an explicit remote -H; requires --client-cert and is not remembered
       --no-verify                Skip Engine TLS certificate verification (insecure; remembered at logon)
       --api-key <KEY_ID>         API key id for HMAC request signing (env: APPMESH_API_KEY); requires --api-secret
-      --api-secret <SECRET>      API key secret for HMAC request signing (env: APPMESH_API_SECRET); never stored. Use `-` to read one line from stdin and keep the secret out of argv; with `logon --password-stdin` the secret line comes first, the password second
+      --api-secret <SECRET>      API key secret for HMAC request signing (env: APPMESH_API_SECRET); never stored. Use `-` to read one line from stdin and keep the secret out of argv
   -n, --namespace <NS>           Namespace for namespaced commands and legacy app requests (default: server default). For application dependencies, use `add --depends-on`; -n is the namespace option
   -v, --verbose                  Enable debug logging
   -h, --help                     Print help

@@ -19,8 +19,8 @@ Mock 模式（当前）:
 - 请求体上限 DH_IM_MAX_BODY（默认 1MB），Content-Length 非法/为负直接 400；
 - 飞书 event_id 去重表有界（DH_IM_MAX_EVENTS，默认 1 万），长期运行不涨内存；
 - 队列有界（DH_IM_MAX_QUEUE，默认 200），满了返回 429 而不是无限堆积；
-- 凭据走 SDK PasswordGrantProvider（DH_BOT_PASSWORD_FILE + DH_BOT_USER + DH_TOKEN_URL）：
-  铸造、过期前刷新、401 后重认证均由 SDK 处理；密码文件每次授予时重读，轮换免重启。
+- 凭据走 SDK ClientCredentialsProvider（DH_CLIENT_CREDENTIAL_FILE + DH_TOKEN_URL）：
+  铸造、过期前刷新、401 后重认证均由 SDK 处理；凭据文件每次授予时重读，轮换免重启。
 """
 
 import hmac

@@ -188,15 +188,25 @@ jobs:
           image: ${{ env.DOCKER_REGISTRY }}/${{ env.DOCKER_IMAGE }}:${{ env.APPMESH_VERSION }}
           shell: bash
           run: |
-            # No plaintext bootstrap password is written to disk. Seed a known
-            # password through the mounted secret file and opt in to the password
-            # grant for this verification only.
-            ADMIN_PW="ci-admin-password"
-            printf '%s' "$ADMIN_PW" > /tmp/appmesh-admin-password
-            chmod 600 /tmp/appmesh-admin-password
-            APPMESH_AUTH_PASSWORD_FLOW=true \
-            APPMESH_ADMIN_PASSWORD_FILE=/tmp/appmesh-admin-password \
-              timeout 60s /opt/appmesh/script/docker-entrypoint.sh &
+            # Seed the automation client Principal with admin permissions so the
+            # image verification exercises a client_credentials bearer.
+            DEX_ISSUER="http://127.0.0.1:6065/auth"
+            AUTOMATION_SUB=$(python3 -c "import base64; cid=b\"appmesh-automation\"; print(base64.urlsafe_b64encode(bytes([0x0A,len(cid)])+cid).decode().rstrip(\"=\"))")
+            PRINCIPAL_ID="oidc:$(DEX_ISSUER="$DEX_ISSUER" AUTOMATION_SUB="$AUTOMATION_SUB" python3 -c "import hashlib,os; print(hashlib.sha256(os.environ[\"DEX_ISSUER\"].encode()+b\"\x00\"+os.environ[\"AUTOMATION_SUB\"].encode()).hexdigest())")"
+            install -d -m 700 /opt/appmesh/work/config
+            SEED=/opt/appmesh/work/config/authorization.yaml
+            {
+                sed -n "1,/^  principals:$/p" /opt/appmesh/config/authorization.yaml
+                printf "    %s:\n" "$PRINCIPAL_ID"
+                printf "      kind: service\n      issuer: %s\n      subject: %s\n      status: active\n      execution_user: \"\"\n      roles: [appmesh-ci]\n" "$DEX_ISSUER" "$AUTOMATION_SUB"
+                sed -n "/^  principals:$/,/^  roles:$/p" /opt/appmesh/config/authorization.yaml | tail -n +2
+                printf "    appmesh-ci:\n"
+                sed -n "/^    appmesh-admin:$/,/^    appmesh-viewer:$/p" /opt/appmesh/config/authorization.yaml | sed "1d;\$d"
+                sed -n "/^  roles:$/,\$p" /opt/appmesh/config/authorization.yaml | tail -n +2
+            } > "$SEED"
+            chmod 600 "$SEED"
+            echo "seeded authorization principal $PRINCIPAL_ID"
+            timeout 60s /opt/appmesh/script/docker-entrypoint.sh &
             sleep 5
             # Dex-only image: every request needs a bearer. Use the launcher as
             # the single owner of machine-credential location and token exchange.
@@ -207,23 +217,6 @@ jobs:
             done
             [ -n "$TOKEN" ] || { echo "failed to obtain the client_credentials token"; exit 1; }
             APPMESH_BEARER_TOKEN="$TOKEN" appm ls
-            # Password grant through bundled Dex verifies the seeded bootstrap
-            # credential; enroll the first administrator from loopback.
-            for _ in $(seq 1 15); do
-              # echo, not printf with a newline escape: docker-run-action rewrites it to ';'.
-              echo "$ADMIN_PW" | appm -H wss://127.0.0.1:6063 logon \
-                --username admin@appmesh.local --password-stdin \
-                --auth-access-url http://127.0.0.1:6065/auth --auth-allow-http >/dev/null 2>&1 || true
-              curl -sk https://127.0.0.1:6060/appmesh/auth/config |
-                grep -q '"first_admin_enrollment":{"available":false' && break
-              sleep 2
-            done
-            ADMIN_JWT=$(curl -s -X POST \
-              -d "grant_type=password&client_id=appmesh-cli&username=admin@appmesh.local&password=${ADMIN_PW}&scope=openid%20audience:server:client_id:appmesh-api" \
-              http://127.0.0.1:6065/auth/token |
-              sed -n 's/.*"access_token"[[:space:]]*:[[:space:]]*"\([A-Za-z0-9._~-]*\)".*/\1/p')
-            [ -n "$ADMIN_JWT" ] || { echo "failed to obtain the password-grant token"; exit 1; }
-            APPMESH_BEARER_TOKEN="$ADMIN_JWT" appm ls >/dev/null
 
       - name: Verify LLM Image
         uses: addnab/docker-run-action@v3

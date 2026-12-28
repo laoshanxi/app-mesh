@@ -9,13 +9,12 @@
 
 param(
     [Parameter(Position = 0)]
-    [ValidateSet("bootstrap", "service", "service-health", "dex", "dex-health", "admin-ui", "admin-ui-health", "automation-token", "user-token", "print-initial-password", "rotate-initial-password", "set-initial-password", "forget-initial-password", "add-user", "delete-user")]
+    [ValidateSet("bootstrap", "service", "service-health", "dex", "dex-health", "admin-ui", "admin-ui-health", "automation-token", "service-client-token", "service-client-secret", "print-initial-password", "rotate-initial-password", "set-initial-password", "forget-initial-password", "add-user", "delete-user")]
     [string]$Action = "",
     [Parameter(Position = 1)]
     [string]$Username = "",
     [Parameter(Position = 2)]
-    [string]$Role = "",
-    [switch]$WithRefresh
+    [string]$Role = ""
 )
 
 Set-StrictMode -Version Latest
@@ -61,6 +60,8 @@ $AdminMarker = Join-Path $AuthSecretDir "dex-initial-admin-initialized"
 $GuestCredentials = Join-Path $AuthSecretDir "initial-viewer-credentials"
 $GuestMarker = Join-Path $AuthSecretDir "dex-initial-guest-initialized"
 $AutomationClientFile = Join-Path $AuthSecretDir "automation-client"
+$ContainerAgentClientFile = Join-Path $AuthSecretDir "container-agent-client"
+$DigitalHumanClientFile = Join-Path $AuthSecretDir "digital-human-client"
 $AuthorizationTemplate = Join-Path $AppMeshRoot "config\authorization.yaml"
 $AuthorizationRuntime = Join-Path $AppMeshWorkDir "config\authorization.yaml"
 $PasshashHelper = Join-Path $AppMeshRoot "bin\passhash.exe"
@@ -91,6 +92,12 @@ $GuestSubject = "CiQ5M2FkMzliNC1lYjZmLTQ5NDUtOTdhMS0zMzY2NDUxODY3ZmISBWxvY2Fs"
 $AutomationClientId = "appmesh-automation"
 $AutomationSubject = "ChJhcHBtZXNoLWF1dG9tYXRpb24"
 $AutomationRole = "appmesh-maintenance"
+$ContainerAgentClientId = "appmesh-container-agent"
+$ContainerAgentSubject = "ChdhcHBtZXNoLWNvbnRhaW5lci1hZ2VudA"
+$ContainerAgentRole = "appmesh-agent"
+$DigitalHumanClientId = "appmesh-digital-human"
+$DigitalHumanSubject = "ChVhcHBtZXNoLWRpZ2l0YWwtaHVtYW4"
+$DigitalHumanRole = "digital-human"
 
 function Fail {
     param([string]$Message)
@@ -287,20 +294,40 @@ function Ensure-InitialCredential {
     }
 }
 
-function Ensure-AutomationClient {
-    if (Test-Path -LiteralPath $AutomationClientFile) {
-        $credential = Read-KeyValueFile $AutomationClientFile
-        if ($credential.client_id -ne $AutomationClientId -or $credential.secret -notmatch '^[0-9a-f]{64}$') {
-            throw "automation client credential is invalid"
+function Ensure-ServiceClientFile {
+    param([string]$Path, [string]$ClientId, [string]$Label)
+    if (Test-Path -LiteralPath $Path) {
+        $credential = Read-KeyValueFile $Path
+        if ($credential.client_id -ne $ClientId -or $credential.secret -notmatch '^[0-9a-f]{64}$') {
+            throw "$Label client credential is invalid"
         }
         return
     }
     $secret = New-SecureHex 32
     try {
-        Write-PrivateText $AutomationClientFile "client_id=$AutomationClientId`nsecret=$secret`n"
+        Write-PrivateText $Path "client_id=$ClientId`nsecret=$secret`n"
     } finally {
         $secret = $null
     }
+}
+
+function Ensure-ServiceClients {
+    Ensure-ServiceClientFile $AutomationClientFile $AutomationClientId "automation"
+    Ensure-ServiceClientFile $ContainerAgentClientFile $ContainerAgentClientId "container-agent"
+    Ensure-ServiceClientFile $DigitalHumanClientFile $DigitalHumanClientId "digital-human"
+}
+
+function Write-ServiceClientSecret {
+    param([string]$ClientId)
+    Assert-BuiltinOwner
+    $path = switch ($ClientId) {
+        $AutomationClientId { $AutomationClientFile }
+        $ContainerAgentClientId { $ContainerAgentClientFile }
+        $DigitalHumanClientId { $DigitalHumanClientFile }
+        default { throw "usage: appmesh-auth.ps1 service-client-secret {appmesh-automation|appmesh-container-agent|appmesh-digital-human}" }
+    }
+    Assert-PlainFile $path "service client credential file"
+    [Console]::Out.Write(([System.IO.File]::ReadAllText($path)))
 }
 
 function Get-StablePrincipalId {
@@ -445,6 +472,8 @@ function Seed-BuiltinPrincipals {
     Assert-PlainFile $AuthorizationTemplate "authorization template"
     $issuer = Get-AuthEnvironmentOrYaml "APPMESH_AUTH_ISSUER" $OidcConfig "issuer" "http://127.0.0.1:6065/auth"
     $automationId = Get-StablePrincipalId $issuer $AutomationSubject
+    $containerId = Get-StablePrincipalId $issuer $ContainerAgentSubject
+    $digitalId = Get-StablePrincipalId $issuer $DigitalHumanSubject
     $guestId = Get-StablePrincipalId $issuer $GuestSubject
     $guestEnabled = Test-GuestEnabled
     $source = if (Test-Path -LiteralPath $AuthorizationRuntime) { $AuthorizationRuntime } else { $AuthorizationTemplate }
@@ -471,15 +500,43 @@ function Seed-BuiltinPrincipals {
     $text = $lines -join "`n"
     $issuerYaml = ConvertTo-YamlSingleQuotedScalar $issuer
 
-    if ($text -notmatch ('(?m)^\s{4}' + [regex]::Escape($automationId) + ':\s*$')) {
-        $index = $lines.IndexOf("  principals:")
-        if ($index -lt 0) { throw "authorization policy has no principals section" }
-        $block = [string[]]@(
-            "    ${automationId}:", "      kind: service", "      issuer: $issuerYaml",
-            "      subject: $AutomationSubject", "      status: active", "      execution_user: `"`"",
-            "      roles: [$AutomationRole]", ""
-        )
-        $lines.InsertRange($index + 1, $block)
+    foreach ($serviceClient in @(
+        @($automationId, $AutomationSubject, $AutomationRole),
+        @($containerId, $ContainerAgentSubject, $ContainerAgentRole),
+        @($digitalId, $DigitalHumanSubject, $DigitalHumanRole)
+    )) {
+        $text = $lines -join "`n"
+        if ($text -notmatch ('(?m)^\s{4}' + [regex]::Escape($serviceClient[0]) + ':\s*$')) {
+            $index = $lines.IndexOf("  principals:")
+            if ($index -lt 0) { throw "authorization policy has no principals section" }
+            $block = [string[]]@(
+                "    $($serviceClient[0]):", "      kind: service", "      issuer: $issuerYaml",
+                "      subject: $($serviceClient[1])", "      status: active", "      execution_user: `"`"",
+                "      roles: [$($serviceClient[2])]", ""
+            )
+            $lines.InsertRange($index + 1, $block)
+        }
+    }
+    foreach ($roleEntry in @(
+        @($AutomationRole, @("app-control", "app-manage-all", "app-view-all", "config-view", "host-resource-view")),
+        @($ContainerAgentRole, @("app-delete", "app-output-view", "app-run-async", "app-view")),
+        @($DigitalHumanRole, @("app-run-task", "app-view", "app-output-view"))
+    )) {
+        $inRoles = $false
+        $foundRole = $false
+        foreach ($line in $lines) {
+            if ($line -eq "  roles:") { $inRoles = $true; continue }
+            if ($inRoles -and $line -match '^  [^ ]') { $inRoles = $false }
+            if ($inRoles -and $line -eq "    $($roleEntry[0]):") { $foundRole = $true; break }
+        }
+        if (-not $foundRole) {
+            $rolesIndex = $lines.IndexOf("  roles:")
+            if ($rolesIndex -lt 0) { throw "authorization policy has no roles section" }
+            $insert = [System.Collections.Generic.List[string]]::new()
+            $insert.Add("    $($roleEntry[0]):")
+            foreach ($permission in $roleEntry[1]) { $insert.Add("      - $permission") }
+            $lines.InsertRange($rolesIndex + 1, $insert)
+        }
     }
     $text = $lines -join "`n"
     if ($guestEnabled) {
@@ -515,7 +572,7 @@ function Initialize-AuthState {
             if (Test-Path -LiteralPath $path) { Remove-Item -LiteralPath $path -Force }
         }
     }
-    Ensure-AutomationClient
+    Ensure-ServiceClients
     Seed-BuiltinPrincipals
     $ready = Join-Path $AuthStateDir "bootstrap.ready"
     if (-not (Test-Path -LiteralPath $ready)) { Write-PrivateText $ready "ready`n" }
@@ -548,6 +605,8 @@ function Render-DexConfig {
     $guestEnabled = Test-GuestEnabled
     $guest = if ($guestEnabled) { Read-KeyValueFile $GuestCredentials } else { @{ password_hash = "" } }
     $automation = Read-KeyValueFile $AutomationClientFile
+    $containerAgent = Read-KeyValueFile $ContainerAgentClientFile
+    $digitalHuman = Read-KeyValueFile $DigitalHumanClientFile
     $issuer = Get-AuthEnvironmentOrYaml "APPMESH_AUTH_ISSUER" $OidcConfig "issuer" "http://127.0.0.1:6065/auth"
     $listen = Get-EnvironmentOrYaml "APPMESH_AUTH_LISTEN" $AuthStackConfig "listen" "127.0.0.1:6065"
     $telemetry = Get-EnvironmentOrYaml "APPMESH_AUTH_TELEMETRY_LISTEN" $AuthStackConfig "telemetry_listen" "127.0.0.1:6066"
@@ -568,19 +627,6 @@ function Render-DexConfig {
         }
         $content = $content.Replace("  http: __APPMESH_AUTH_LISTEN__", "  https: __APPMESH_AUTH_LISTEN__`r`n  tlsCert: __APPMESH_AUTH_TLS_CERT__`r`n  tlsKey: __APPMESH_AUTH_TLS_KEY__")
     }
-    # Pure PKCE deployments drop the resource-owner password grant from the Dex
-    # grant types; the Engine reads the same setting to advertise the flows.
-    # The password database stays enabled, so browser sign-in keeps working.
-    # Keep this in sync with the grantTypes rewrite in appmesh-auth.sh.
-    $passwordFlow = Get-AuthEnvironmentOrYaml "APPMESH_AUTH_PASSWORD_FLOW" $OidcConfig "password_flow" "false"
-    $passwordFlowDisabled = $false
-    if ($passwordFlow -match '^(?i)(0|false|off|disabled)$') {
-        $passwordFlowDisabled = $true
-    }
-    elseif ($passwordFlow -notmatch '^(?i)(1|true)$') {
-        # Keep this accepted set identical to the Engine's (OidcTokenVerifier.cpp).
-        throw "APPMESH_AUTH_PASSWORD_FLOW must be true or false"
-    }
     # Deployments without refresh tokens drop the refresh_token grant from the
     # Dex grant types; sessions then end at access-token expiry. The Engine
     # reads the same setting to advertise "refresh_token" in the auth config.
@@ -593,15 +639,10 @@ function Render-DexConfig {
         # Keep this accepted set identical to the Engine's (OidcTokenVerifier.cpp).
         throw "APPMESH_AUTH_REFRESH_TOKEN must be true or false"
     }
-    if ($passwordFlowDisabled -or $refreshTokenDisabled) {
-        $grants = '"authorization_code"'
-        if (-not $refreshTokenDisabled) { $grants += ', "refresh_token"' }
-        $grants += ', "urn:ietf:params:oauth:grant-type:device_code"'
-        if (-not $passwordFlowDisabled) { $grants += ', "password"' }
-        $grants += ', "client_credentials"'
-        $updated = $content -replace '(?m)^  grantTypes: \["authorization_code", "refresh_token", "urn:ietf:params:oauth:grant-type:device_code", "password", "client_credentials"\]\r?$', "  grantTypes: [$grants]"
+    if ($refreshTokenDisabled) {
+        $updated = $content -replace '(?m)^  grantTypes: \["authorization_code", "refresh_token", "urn:ietf:params:oauth:grant-type:device_code", "client_credentials"\]\r?$', '  grantTypes: ["authorization_code", "urn:ietf:params:oauth:grant-type:device_code", "client_credentials"]'
         # A template drift must never silently keep a grant the operator disabled.
-        if ($updated -eq $content) { throw "The authentication configuration template grantTypes line does not match; cannot drop the disabled grant" }
+        if ($updated -eq $content) { throw "The authentication configuration template grantTypes line does not match; cannot drop the refresh_token grant" }
         $content = $updated
     }
     # Absolute cap of a refresh-token chain (Dex expiry.refreshTokens
@@ -664,6 +705,8 @@ function Render-DexConfig {
         "__APPMESH_AUTH_INITIAL_GUEST_USERNAME__" = $GuestUsername
         "__APPMESH_AUTH_INITIAL_GUEST_USER_ID__" = $GuestUserId
         "__APPMESH_AUTH_AUTOMATION_SECRET__" = $automation.secret
+        "__APPMESH_AUTH_CONTAINER_AGENT_SECRET__" = $containerAgent.secret
+        "__APPMESH_AUTH_DIGITAL_HUMAN_SECRET__" = $digitalHuman.secret
     }
     if ($webTls) {
         $replacements["__APPMESH_AUTH_TLS_CERT__"] = $GrpcTlsCert
@@ -704,10 +747,16 @@ function Assert-BuiltinOwner {
     }
 }
 
-function Request-AutomationToken {
-    param([switch]$PassThru)
+function Request-ServiceClientToken {
+    param([string]$ClientId, [switch]$PassThru)
     Assert-BuiltinOwner
-    $credential = Read-KeyValueFile $AutomationClientFile
+    $path = switch ($ClientId) {
+        $AutomationClientId { $AutomationClientFile }
+        $ContainerAgentClientId { $ContainerAgentClientFile }
+        $DigitalHumanClientId { $DigitalHumanClientFile }
+        default { throw "usage: appmesh-auth.ps1 service-client-token {appmesh-automation|appmesh-container-agent|appmesh-digital-human}" }
+    }
+    $credential = Read-KeyValueFile $path
     $accessUrl = Get-AuthEnvironmentOrYaml "APPMESH_AUTH_ACCESS_URL" $OidcConfig "access_url" "http://127.0.0.1:6065/auth"
     $tlsVerify = Get-AuthEnvironmentOrYaml "APPMESH_AUTH_TLS_VERIFY" $OidcConfig "tls_verify" "true"
     $caPath = Get-AuthEnvironmentOrYaml "APPMESH_AUTH_CA_PATH" $OidcConfig "ca_path" ""
@@ -723,7 +772,7 @@ function Request-AutomationToken {
             $curlArguments += @("--cacert", $caPath)
         }
     }
-    $body = "grant_type=client_credentials&client_id=$AutomationClientId&client_secret=$($credential.secret)&scope=audience%3Aserver%3Aclient_id%3Aappmesh-api"
+    $body = "grant_type=client_credentials&client_id=$ClientId&client_secret=$($credential.secret)&scope=audience%3Aserver%3Aclient_id%3Aappmesh-api"
     # Pass the body as an argument: piping a string into a native command under
     # Windows PowerShell 5.1 appends CRLF, and the trailing newline in the last
     # form field makes dex reject the token request with 400.
@@ -738,87 +787,9 @@ function Request-AutomationToken {
     [Console]::Out.Write($token)
 }
 
-function Request-UserToken {
-    param([string]$User, [switch]$WithRefresh)
-    Assert-BuiltinOwner
-    if (-not $User) { $User = $AdminEmail }
-    $passwordFlowSetting = Get-AuthEnvironmentOrYaml "APPMESH_AUTH_PASSWORD_FLOW" $OidcConfig "password_flow" "false"
-    if ($passwordFlowSetting -match '^(?i)(0|false|off|disabled)$') {
-        throw "The password grant is disabled for this deployment (APPMESH_AUTH_PASSWORD_FLOW / oidc.yaml password_flow: false); enable it or use browser/device sign-in"
-    }
-    elseif ($passwordFlowSetting -notmatch '^(?i)(1|true)$') {
-        throw "APPMESH_AUTH_PASSWORD_FLOW must be true or false"
-    }
-    $scope = "openid audience:server:client_id:appmesh-api"
-    if ($WithRefresh) {
-        # Fail fast (before the password read) when the deployment issues no
-        # refresh tokens, instead of silently returning a set without one.
-        # Same setting and value set as the Render-DexConfig grant rewrite.
-        $refreshSetting = Get-AuthEnvironmentOrYaml "APPMESH_AUTH_REFRESH_TOKEN" $OidcConfig "refresh_token" "true"
-        if ($refreshSetting -match '^(?i)(0|false|off|disabled)$') {
-            throw "Refresh tokens are disabled for this deployment (APPMESH_AUTH_REFRESH_TOKEN / oidc.yaml refresh_token); user-token -WithRefresh is unavailable"
-        }
-        elseif ($refreshSetting -notmatch '^(?i)(1|true)$') {
-            throw "APPMESH_AUTH_REFRESH_TOKEN must be true or false"
-        }
-        $scope = "$scope offline_access"
-    }
-    # The password comes from standard input, never from arguments or
-    # environment; only the access token is printed, unless -WithRefresh asks
-    # for the full token set.
-    $password = [Console]::In.ReadLine()
-    if ([string]::IsNullOrEmpty($password)) { throw "Provide the password on standard input" }
-    if ($null -ne [Console]::In.ReadLine()) { throw "The password must be a single line" }
-    $accessUrl = Get-AuthEnvironmentOrYaml "APPMESH_AUTH_ACCESS_URL" $OidcConfig "access_url" "http://127.0.0.1:6065/auth"
-    $tlsVerify = Get-AuthEnvironmentOrYaml "APPMESH_AUTH_TLS_VERIFY" $OidcConfig "tls_verify" "true"
-    $caPath = Get-AuthEnvironmentOrYaml "APPMESH_AUTH_CA_PATH" $OidcConfig "ca_path" ""
-    if (-not $caPath -and $accessUrl -like "https://*" -and (Test-Path -LiteralPath $GrpcTlsClientCA -PathType Leaf)) {
-        $caPath = $GrpcTlsClientCA
-    }
-    $curlArguments = @("--fail", "--silent", "--show-error", "--connect-timeout", "2", "--max-time", "8", "--request", "POST")
-    if ($tlsVerify -in @("false", "False", "FALSE", "0")) { $curlArguments += "--insecure" }
-    if ($caPath) {
-        if (Test-Path -LiteralPath $caPath -PathType Container) {
-            $curlArguments += @("--capath", $caPath)
-        } else {
-            $curlArguments += @("--cacert", $caPath)
-        }
-    }
-    $curlArguments += @(
-        "--user", "appmesh-cli:",
-        "--data-urlencode", "grant_type=password",
-        "--data-urlencode", "username=$User",
-        "--data-urlencode", "password=$password",
-        "--data-urlencode", "scope=$scope",
-        "--url", ($accessUrl.TrimEnd('/') + "/token")
-    )
-    $response = (& curl.exe @curlArguments) -join ""
-    $password = $null
-    if ($LASTEXITCODE -ne 0) { throw "The token request failed" }
-    $grant = $response | ConvertFrom-Json
-    $response = $null
-    # Strict mode makes a missing JSON property throw before the checks below;
-    # probe through PSObject so the messages stay the shell port's.
-    $grantFields = $grant.PSObject.Properties
-    $token = if ($grantFields["access_token"]) { $grant.access_token } else { $null }
-    if (-not $token) { throw "The token response has no access_token" }
-    if ($WithRefresh) {
-        $refreshToken = if ($grantFields["refresh_token"]) { $grant.refresh_token } else { $null }
-        if (-not $refreshToken) { throw "The token response has no refresh_token" }
-        # The shell port prints expires_in:0 when the grant omits the field.
-        $expiresIn = if ($grantFields["expires_in"]) { $grant.expires_in } else { 0 }
-        $tokenSet = [ordered]@{
-            access_token  = $token
-            refresh_token = $refreshToken
-            expires_in    = $expiresIn
-            token_type    = "Bearer"
-        }
-        $grant = $null
-        [Console]::Out.Write(($tokenSet | ConvertTo-Json -Compress))
-        return
-    }
-    $grant = $null
-    [Console]::Out.Write($token)
+function Request-AutomationToken {
+    param([switch]$PassThru)
+    Request-ServiceClientToken -ClientId $AutomationClientId -PassThru:$PassThru
 }
 
 function Print-InitialPassword {
@@ -1212,14 +1183,15 @@ try {
             Test-AdminUiHealth
         }
         "automation-token" { Request-AutomationToken }
-        "user-token" { Request-UserToken -User $Username -WithRefresh:$WithRefresh }
+        "service-client-token" { Request-ServiceClientToken -ClientId $Username }
+        "service-client-secret" { Write-ServiceClientSecret $Username }
         "print-initial-password" { Print-InitialPassword }
         "rotate-initial-password" { Rotate-InitialPassword }
         "set-initial-password" { Set-InitialPassword }
         "forget-initial-password" { Forget-InitialPassword }
         "add-user" { Add-User $Username $Role }
         "delete-user" { Remove-User $Username }
-        default { throw "usage: appmesh-auth.ps1 {bootstrap|service|service-health|admin-ui|admin-ui-health|automation-token|user-token|print-initial-password|rotate-initial-password|set-initial-password|forget-initial-password|add-user|delete-user} [username] [role] ; user-token accepts -WithRefresh to add offline_access and print the full JSON token set for SDK use" }
+        default { throw "usage: appmesh-auth.ps1 {bootstrap|service|service-health|admin-ui|admin-ui-health|automation-token|service-client-token|service-client-secret|print-initial-password|rotate-initial-password|set-initial-password|forget-initial-password|add-user|delete-user} [arg] [role]" }
     }
 } catch {
     Fail $_.Exception.Message

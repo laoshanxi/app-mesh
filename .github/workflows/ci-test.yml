@@ -71,10 +71,9 @@ jobs:
             # Tail server.log only on non-zero exit, for failed-run diagnostics.
             trap '"'"'rc=$?; [ $rc -ne 0 ] && { echo "===== EXIT TRAP (rc=$rc): server.log tail ====="; tail -200 /opt/appmesh/work/server.log 2>&1 || true; echo "===== END server.log tail ====="; }'"'"' EXIT
 
-            # The administration UI and password grant are off by default; the
-            # UI/password checks below opt in. Guest is seeded for the auth test.
+            # The administration UI is off by default; the UI checks below opt
+            # in. Guest is seeded for the auth test.
             export APPMESH_AUTH_ADMIN_UI=on
-            export APPMESH_AUTH_PASSWORD_FLOW=true
             export APPMESH_AUTH_GUEST=on
             apt update
             apt install -y wget iputils-ping gdb curl python3 python3-pip
@@ -162,7 +161,7 @@ jobs:
             }
 
             # test appmesh rust cli + sdk (cli_* cases need an interactive
-            # `appm logon` session, which a client_credentials token cannot provide)
+            # `appm logon` browser/device session)
             bash /work/script/bootstrap/install_rust.sh
             cd /work/src/cli
             # The unit tests and the offline integration tests only run here;
@@ -192,10 +191,9 @@ jobs:
             # Tail server.log only on non-zero exit, for failed-run diagnostics.
             trap '"'"'rc=$?; [ $rc -ne 0 ] && { echo "===== EXIT TRAP (rc=$rc): server.log tail ====="; tail -200 /opt/appmesh/work/server.log 2>&1 || true; echo "===== END server.log tail ====="; }'"'"' EXIT
 
-            # The administration UI and password grant are off by default; the
-            # UI/password checks below opt in. Guest is seeded for the auth test.
+            # The administration UI is off by default; the UI checks below opt
+            # in. Guest is seeded for the auth test.
             export APPMESH_AUTH_ADMIN_UI=on
-            export APPMESH_AUTH_PASSWORD_FLOW=true
             export APPMESH_AUTH_GUEST=on
             apt update
             apt install -y wget iputils-ping gdb curl python3 python3-pip
@@ -284,7 +282,7 @@ jobs:
             }
 
             # test appmesh rust cli + sdk (cli_* cases need an interactive
-            # `appm logon` session, which a client_credentials token cannot provide)
+            # `appm logon` browser/device session)
             bash /work/script/bootstrap/install_rust.sh
             cd /work/src/cli
             CARGO_TARGET_DIR=/tmp/cargo-target-ubuntu24 cargo test --locked

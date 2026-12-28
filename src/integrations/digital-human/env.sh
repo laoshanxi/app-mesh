@@ -13,10 +13,3 @@ if [ -z "${APPMESH_CA:-}" ]; then
 	fi
 fi
 export APPMESH_CA
-if [ -z "${APPMESH_BEARER_TOKEN:-}" ]; then
-	if ! APPMESH_BEARER_TOKEN="$(bash "${APPMESH_HOME}/script/appmesh-auth.sh" print-initial-password 2>/dev/null | bash "${APPMESH_HOME}/script/appmesh-auth.sh" user-token 2>/dev/null)"; then
-		echo "error: 需要 export APPMESH_BEARER_TOKEN（新安装不保存明文口令且默认关闭 password grant；见 Authentication.md）" >&2
-		return 1
-	fi
-	export APPMESH_BEARER_TOKEN
-fi

@@ -48,8 +48,6 @@ std::set<std::string> SecurityOidc::allPermissions() const { return m_authorizat
 Json::Value SecurityOidc::authConfig() const
 {
 	auto config = m_verifier.publicConfig();
-	if (m_authorization.builtinAuthentication() && m_verifier.config().passwordFlow)
-		config["flows"].append("password");
 	config["first_admin_enrollment"] = m_authorization.firstAdminEnrollment();
 	return config;
 }

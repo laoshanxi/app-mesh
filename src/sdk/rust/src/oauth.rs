@@ -501,7 +501,7 @@ impl OAuthClient {
     /// was supplied; `force_refresh()` posts the refresh grant on demand (the
     /// Engine 401 retry path). The HTTPS policy matches discovery: plain HTTP
     /// requires a loopback host or `options.allow_plain_http`. Grant-starting
-    /// flows (authorization request, device flow, password login) are not
+    /// flows (authorization request, device flow) are not
     /// available on a provider built this way; use `discover` for those.
     pub fn from_token_set(
         token_url: impl Into<String>,
@@ -743,38 +743,6 @@ impl OAuthClient {
                 DevicePoll::SlowDown => interval = interval.saturating_add(5),
             }
         }
-    }
-
-    /// Exchange a built-in username and password directly at the authentication service. The
-    /// credential is borrowed only for the request and is never sent to an App
-    /// Mesh Engine. Deployments must expose this only with a controlled local
-    /// password source. External identities use PKCE or device authorization.
-    pub async fn password_login(&self, username: &str, password: &str) -> Result<TokenSet> {
-        if username.trim().is_empty() || password.is_empty() {
-            return Err(AppMeshError::AuthenticationFailed("A username and password are required".into()));
-        }
-        let scope = self.user_scope();
-        let endpoint = self.access_endpoint(&self.metadata.token_endpoint)?;
-        let response = self
-            .http
-            .post(endpoint)
-            // A public native client authenticates with an empty secret.
-            .basic_auth(self.config.client_id.as_str(), Some(""))
-            .form(&[
-                ("grant_type", "password"),
-                ("username", username.trim()),
-                ("password", password),
-                ("scope", scope.as_str()),
-            ])
-            .send()
-            .await?;
-        let status = response.status();
-        let body = response.bytes().await?;
-        if !status.is_success() {
-            return Err(oauth_http_error("Password login", status, &body));
-        }
-        let response: Value = serde_json::from_slice(&body)?;
-        self.install_response(response, None)
     }
 
     /// Refreshes the access token with the stored refresh token.

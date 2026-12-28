@@ -58,6 +58,18 @@ Authorization:
       - app-delete
       - host-forward
       - label-view
+    # Container/Kubernetes proxy: run host applications and remove its own
+    # shadow and monitor Apps.
+    appmesh-agent:
+      - app-delete
+      - app-output-view
+      - app-run-async
+      - app-view
+    # Digital-human runtime: run task messages and read results.
+    digital-human:
+      - app-run-task
+      - app-view
+      - app-output-view
     appmesh-admin:
       - app-control
       - app-delete

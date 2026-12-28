@@ -106,44 +106,51 @@ jobs:
           wget --quiet --no-check-certificate "https://github.com/laoshanxi/app-mesh/releases/download/${{ env.APPMESH_VERSION }}/appmesh_${{ env.APPMESH_VERSION }}_gcc_13_glibc_2.39_${DEB_ARCH}.deb"
           sudo apt update
           sudo apt install -y ./appmesh_*.deb
-          # Seed a known administrator password (no plaintext is stored on disk)
-          # and opt in to the password grant for this test deployment.
-          ADMIN_PW="ci-admin-password"
-          printf '%s\n' "${ADMIN_PW}" | sudo /opt/appmesh/script/appmesh-auth.sh set-initial-password
-          printf '%s\n' 'APPMESH_AUTH_PASSWORD_FLOW=true' | sudo tee -a /opt/appmesh/appmesh.default >/dev/null
-          sudo chmod 600 /opt/appmesh/appmesh.default
+          # Seed the automation client Principal with admin permissions so the
+          # test deployment yields an admin client_credentials bearer.
+          DEX_ISSUER="http://127.0.0.1:6065/auth"
+          AUTOMATION_SUB=$(python3 -c "import base64; cid=b\"appmesh-automation\"; print(base64.urlsafe_b64encode(bytes([0x0A,len(cid)])+cid).decode().rstrip(\"=\"))")
+          PRINCIPAL_ID="oidc:$(DEX_ISSUER="$DEX_ISSUER" AUTOMATION_SUB="$AUTOMATION_SUB" python3 -c "import hashlib,os; print(hashlib.sha256(os.environ[\"DEX_ISSUER\"].encode()+b\"\x00\"+os.environ[\"AUTOMATION_SUB\"].encode()).hexdigest())")"
+          sudo install -d -m 700 /opt/appmesh/work/config
+          sudo chown --reference=/opt/appmesh/work /opt/appmesh/work/config
+          sudo DEX_ISSUER="$DEX_ISSUER" AUTOMATION_SUB="$AUTOMATION_SUB" PRINCIPAL_ID="$PRINCIPAL_ID" bash -c '
+              SEED=/opt/appmesh/work/config/authorization.yaml
+              {
+                  sed -n "1,/^  principals:$/p" /opt/appmesh/config/authorization.yaml
+                  printf "    %s:\n" "$PRINCIPAL_ID"
+                  printf "      kind: service\n      issuer: %s\n      subject: %s\n      status: active\n      execution_user: \"\"\n      roles: [appmesh-ci]\n" "$DEX_ISSUER" "$AUTOMATION_SUB"
+                  sed -n "/^  principals:$/,/^  roles:$/p" /opt/appmesh/config/authorization.yaml | tail -n +2
+                  printf "    appmesh-ci:\n"
+                  sed -n "/^    appmesh-admin:$/,/^    appmesh-viewer:$/p" /opt/appmesh/config/authorization.yaml | sed "1d;\$d"
+                  sed -n "/^  roles:$/,\$p" /opt/appmesh/config/authorization.yaml | tail -n +2
+              } > "$SEED"
+              chmod 600 "$SEED"
+          '
+          sudo chown --reference=/opt/appmesh/work /opt/appmesh/work/config/authorization.yaml
+          echo "seeded authorization principal $PRINCIPAL_ID"
           sudo /opt/appmesh/script/appmesh.initd.sh start
           sleep 3
-          # The agent needs app-run-async and app-delete, which the automation
-          # Principal lacks. The CLI logon does the one-time first-admin
-          # enrollment; the password grant then yields an admin bearer.
-          # Retry the idempotent logon until enrollment lands: a slow Dex start
-          # otherwise leaves the admin Principal role-less (arm64 flake).
-          ENROLLED=""
-          for _ in $(seq 1 15); do
-            printf '%s\n' "$ADMIN_PW" | sudo script -qc "appm logon -u admin@appmesh.local" /dev/null >/dev/null 2>&1 || true
-            if curl -sk https://127.0.0.1:6060/appmesh/auth/config | grep -q '"first_admin_enrollment":{"available":false'; then
-              ENROLLED=1
-              break
-            fi
-            sleep 2
-          done
-          [ -n "$ENROLLED" ] || { echo "first-admin enrollment did not complete"; exit 1; }
           ADMIN_JWT=""
-          for _ in $(seq 1 10); do
-            ADMIN_JWT=$(curl -s -X POST \
-              -d "grant_type=password&client_id=appmesh-cli&username=admin@appmesh.local&password=${ADMIN_PW}&scope=openid%20audience:server:client_id:appmesh-api" \
-              http://127.0.0.1:6065/auth/token |
-              sed -n 's/.*"access_token"[[:space:]]*:[[:space:]]*"\([A-Za-z0-9._~-]*\)".*/\1/p')
-            [ -n "$ADMIN_JWT" ] && break
+          for _ in $(seq 1 15); do
+            ADMIN_JWT=$(sudo /opt/appmesh/script/appmesh-auth.sh automation-token 2>/dev/null) && break
             sleep 2
           done
-          [ -n "$ADMIN_JWT" ] || { echo "failed to obtain the admin password-grant token"; exit 1; }
-          # container_monitor.py runs on the host, so the host needs both modules
+          [ -n "$ADMIN_JWT" ] || { echo "failed to obtain the client_credentials token"; exit 1; }
+          HOST_CLIENT_FILE=/opt/appmesh/work/auth/secrets/container-agent-client
+          for _ in $(seq 1 10); do
+            sudo test -r "${HOST_CLIENT_FILE}" && break
+            sleep 2
+          done
+          sudo test -r "${HOST_CLIENT_FILE}" || { echo "container-agent client credential was not created"; exit 1; }
+          # container_monitor.py runs on the host and uses its own credential
+          # provider; install the published SDK and Docker client from PyPI.
           sudo python3 -m pip install appmesh docker --break-system-packages
           sudo rm -f /tmp/container.id
-          sudo docker run --net=host --cidfile=/tmp/container.id -v /tmp/container.id:/tmp/container.id \
-            -e APPMESH_BEARER_TOKEN="${ADMIN_JWT}" "${IMG_NAME}" ps -ef
+          sudo docker run --net=host --cidfile=/tmp/container.id \
+            -v /tmp/container.id:/tmp/container.id \
+            -v "${HOST_CLIENT_FILE}:/run/appmesh/agent-client:ro" \
+            -e APPMESH_AGENT_HOST_CLIENT_FILE="${HOST_CLIENT_FILE}" \
+            "${IMG_NAME}" ps -ef
           # container_monitor.py on the host must delete both Apps after exit
           for _ in $(seq 1 10); do
             sudo APPMESH_BEARER_TOKEN="${ADMIN_JWT}" appm ls | grep -qF "$(cat /tmp/container.id)" || exit 0

@@ -1,4 +1,4 @@
-"""Unit coverage for the password-grant TokenProvider."""
+"""Unit coverage for the client_credentials TokenProvider."""
 
 import json
 import os
@@ -10,7 +10,7 @@ import requests
 
 from appmesh.client_http import AppMeshClient
 from appmesh.exceptions import AppMeshRequestError
-from appmesh.token_provider import OAuthError, PasswordGrantProvider, TokenProvider
+from appmesh.token_provider import ClientCredentialsProvider, OAuthError, TokenProvider
 
 
 def _response(status, payload):
@@ -34,7 +34,7 @@ class _TokenSession:
         self.cookies = requests.cookies.RequestsCookieJar()
 
     def get(self, url, **kwargs):
-        raise AssertionError("password grant must not perform discovery")
+        raise AssertionError("client_credentials must not perform discovery")
 
     def post(self, url, **kwargs):
         self.posts.append((url, dict(kwargs.get("data") or {}), kwargs.get("auth")))
@@ -49,17 +49,23 @@ class _TokenSession:
         pass
 
 
-class PasswordGrantProviderTests(unittest.TestCase):
+class ClientCredentialsProviderTests(unittest.TestCase):
     TOKEN_URL = "https://auth.example:6060/auth/token"
+    CLIENT_ID = "appmesh-container-agent"
+    SECRET = "a" * 64
 
     def _provider(self, session, **kwargs):
         kwargs.setdefault("token_url", self.TOKEN_URL)
-        kwargs.setdefault("username", "admin@appmesh.local")
-        kwargs.setdefault("password", "secret")
+        kwargs.setdefault("client_id", self.CLIENT_ID)
+        kwargs.setdefault("client_secret", self.SECRET)
         with patch("appmesh.token_provider.requests.Session", return_value=session):
-            return PasswordGrantProvider(**kwargs)
+            return ClientCredentialsProvider(**kwargs)
 
-    def test_first_call_mints_token_with_password_grant(self):
+    def _write_credential_file(self, path, client_id=None, secret=None):
+        with open(path, "w", encoding="utf-8") as handle:
+            handle.write("client_id={}\nsecret={}\n".format(client_id or self.CLIENT_ID, secret or self.SECRET))
+
+    def test_first_call_mints_token_with_client_credentials_grant(self):
         session = _TokenSession()
         provider = self._provider(session)
 
@@ -69,13 +75,13 @@ class PasswordGrantProviderTests(unittest.TestCase):
 
         url, form, auth = session.posts[0]
         self.assertEqual(self.TOKEN_URL, url)
-        self.assertEqual(("appmesh-cli", ""), auth)
+        # A confidential client authenticates with its id and secret, and the
+        # grant carries no user password.
+        self.assertEqual((self.CLIENT_ID, self.SECRET), auth)
         self.assertEqual(
             {
-                "grant_type": "password",
-                "username": "admin@appmesh.local",
-                "password": "secret",
-                "scope": "openid audience:server:client_id:appmesh-api",
+                "grant_type": "client_credentials",
+                "scope": "audience:server:client_id:appmesh-api",
             },
             form,
         )
@@ -107,22 +113,19 @@ class PasswordGrantProviderTests(unittest.TestCase):
         provider = self._provider(session)
         provider.get_access_token()
 
-        # A concurrent request already re-minted: the rejected token is no
-        # longer current, so no second grant runs.
         self.assertEqual("minted-token", provider.refresh_access_token(rejected_token="superseded-token"))
         self.assertEqual(1, len(session.posts))
 
-        # The current token itself was rejected by the Engine: mint once.
         self.assertEqual("minted-token", provider.refresh_access_token(rejected_token="minted-token"))
         self.assertEqual(2, len(session.posts))
 
     def test_dead_credentials_kill_provider(self):
-        # The bundled Dex answers access_denied; RFC 6749 issuers answer
-        # invalid_grant. Both mean the password can never be exchanged.
-        for status, code in ((401, "access_denied"), (400, "invalid_grant")):
+        # invalid_client / unauthorized_client mean the client secret can
+        # never mint tokens; drop state instead of retrying forever.
+        for status, code in ((401, "invalid_client"), (400, "unauthorized_client")):
             with self.subTest(code=code):
                 session = _TokenSession(
-                    responses=[_response(status, {"error": code, "error_description": "bad credentials"})]
+                    responses=[_response(status, {"error": code, "error_description": "bad client"})]
                 )
                 provider = self._provider(session)
 
@@ -145,7 +148,6 @@ class PasswordGrantProviderTests(unittest.TestCase):
             provider.get_access_token()
 
         self.assertTrue(provider.can_refresh)
-        # The next call re-runs the grant and can succeed.
         self.assertEqual("minted-token", provider.get_access_token())
 
     def test_transport_error_keeps_token_state(self):
@@ -192,9 +194,6 @@ class PasswordGrantProviderTests(unittest.TestCase):
             self._provider(_TokenSession(), token_url=url)
 
     def test_env_allows_plain_http_on_non_loopback(self):
-        # APPMESH_AUTH_ALLOW_HTTP (the documented digital-human opt-in, same
-        # semantics as the Rust CLI) admits plain HTTP on a trusted network;
-        # "0"/"false"/"no"/empty stay fail-closed like an unset variable.
         plain = "http://auth.example:6060/auth/token"
         for enabled in ("1", "true", "yes"):
             with patch.dict(os.environ, {"APPMESH_AUTH_ALLOW_HTTP": enabled}):
@@ -207,39 +206,41 @@ class PasswordGrantProviderTests(unittest.TestCase):
     def test_credential_source_validation(self):
         session = _TokenSession()
         with self.assertRaisesRegex(ValueError, "exactly one"):
-            self._provider(session, password=None)
+            self._provider(session, client_secret=None)
         with self.assertRaisesRegex(ValueError, "exactly one"):
-            self._provider(session, password_file="/tmp/x")
-        with self.assertRaisesRegex(ValueError, "non-empty"):
-            self._provider(session, password="")
-        with self.assertRaisesRegex(ValueError, "username is required"):
-            self._provider(session, username=" ")
+            self._provider(session, client_secret_file="/tmp/x")
+        with self.assertRaisesRegex(ValueError, "client_id is required"):
+            self._provider(session, client_id=" ")
         with self.assertRaisesRegex(ValueError, "not readable"):
-            self._provider(session, password=None, password_file="/nonexistent/agent-password")
+            self._provider(session, client_secret=None, client_secret_file="/nonexistent/client-secret")
+        with self.assertRaisesRegex(ValueError, "not readable"):
+            self._provider(session, client_id=None, client_secret=None, credential_file="/nonexistent/credentials")
+        with self.assertRaisesRegex(ValueError, "cannot be combined"):
+            self._provider(session, client_id=self.CLIENT_ID, credential_file="/nonexistent/credentials")
 
-    def test_password_file_is_reread_on_each_grant(self):
+    def test_credential_file_is_reread_on_each_grant(self):
         session = _TokenSession(
             responses=[
                 _response(200, {"access_token": "first", "token_type": "Bearer", "expires_in": 20}),
             ]
         )
-        with tempfile.NamedTemporaryFile("w", suffix="-password", delete=False) as handle:
-            password_path = handle.name
-            handle.write("old-password\n")
+        with tempfile.NamedTemporaryFile("w", suffix="-client", delete=False) as handle:
+            credential_path = handle.name
+        self._write_credential_file(credential_path)
         try:
-            provider = self._provider(session, password=None, password_file=password_path)
+            provider = self._provider(
+                session, client_id=None, client_secret=None, credential_file=credential_path
+            )
             self.assertEqual("first", provider.get_access_token())
 
-            # Rotate the password on disk; the next grant must use it without
-            # a process restart.
-            with open(password_path, "w", encoding="utf-8") as handle:
-                handle.write("rotated-password\n")
+            rotated = "b" * 64
+            self._write_credential_file(credential_path, secret=rotated)
             self.assertEqual("minted-token", provider.get_access_token())
 
-            passwords = [form["password"] for _url, form, _auth in session.posts]
-            self.assertEqual(["old-password", "rotated-password"], passwords)
+            secrets = [auth[1] for _url, _form, auth in session.posts]
+            self.assertEqual([self.SECRET, rotated], secrets)
         finally:
-            os.unlink(password_path)
+            os.unlink(credential_path)
 
 
 if __name__ == "__main__":

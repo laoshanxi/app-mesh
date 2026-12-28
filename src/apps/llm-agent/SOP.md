@@ -28,7 +28,7 @@ Other installs: start the daemon, then `appm enable -a llm-agent` after step 2.
 echo 'your-password' | /opt/appmesh/script/appmesh-auth.sh set-initial-password
 # Restart the service (or container) so the Dex runtime config renders the new hash.
 sudo systemctl restart appmesh    # or: docker restart appmesh
-appm logon --device    # enable password_flow / APPMESH_AUTH_PASSWORD_FLOW=true for --username admin
+appm logon --device    # or: appm logon --browser
 
 # GLM example (more providers: README "Models & providers"):
 appm add -D @/opt/appmesh/apps/llm-agent.yaml --force \
@@ -50,15 +50,14 @@ Check: `appm ls` shows `llm-agent` as `enabled`, health `OK`.
 
 ## 3. Get an access token
 
-CLI-only users skip this (`appm logon` did it). SDK calls need the raw token. The password grant must be enabled (`password_flow: true` or `APPMESH_AUTH_PASSWORD_FLOW=true`):
+CLI-only users skip this (`appm logon` did it). SDK calls need a raw token. Use a machine client with the `client_credentials` grant:
 
 ```bash
-TOKEN=$(curl -s -u "appmesh-cli:" -X POST http://127.0.0.1:6065/auth/token \
-  -d grant_type=password -d username=admin@appmesh.local -d "password=<your password>" \
-  --data-urlencode "scope=openid audience:server:client_id:appmesh-api" \
-  | sed -n 's/.*"access_token"[[:space:]]*:[[:space:]]*"\([A-Za-z0-9._~-]*\)".*/\1/p')
+TOKEN=$(/opt/appmesh/script/appmesh-auth.sh service-client-token appmesh-digital-human)
 echo ${#TOKEN}   # > 0 means success; expires in 30 minutes
 ```
+
+`appmesh-digital-human` carries `app-run-task`, `app-view`, and `app-output-view`. For an administrator user token, run the OAuth device or browser flow with the Python/Rust SDK `OAuthClient`; `automation-token` provides the separate maintenance client.
 
 ## 4. Workflow mode — staged develop / test pipeline
 

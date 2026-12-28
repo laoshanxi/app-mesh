@@ -52,6 +52,7 @@ Welcome to App Mesh's documentation!
    security/Security.md
    security/MultiTenancy.md
    security/Authentication.md
+   security/ClientCredentials.md
    security/TLS.md
    security/OSUser.md
 

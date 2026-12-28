@@ -42,8 +42,8 @@
 #   CLI and SDK WSS transport: wss://127.0.0.1:6063, e.g.
 #     appm -H wss://127.0.0.1:6063 --ca-cert ./master-ca.pem logon \
 #       --auth-access-url https://127.0.0.1:6065/auth
-#   host password/device flows: https://127.0.0.1:6065/auth
-#   host MCP clients: http://127.0.0.1:6070/mcp with a password-flow token
+#   host device flow: https://127.0.0.1:6065/auth
+#   host MCP clients: http://127.0.0.1:6070/mcp with a device-flow token
 # Only the first sign-in (administrator enrollment) must run inside the master
 # container: enrollment accepts a loopback client only (see "First sign-in in
 # the compose cluster" in docs/source/engine/Cluster.md).
@@ -77,9 +77,6 @@ services:
       # Bind the Dex listener to the protected compose network for followers.
       # A non-loopback listener is TLS-only; publish it on host loopback only.
       - APPMESH_AUTH_LISTEN=0.0.0.0:6065
-      # Test sample only: the first sign-in uses the password grant (see
-      # Cluster.md). Production leaves APPMESH_AUTH_PASSWORD_FLOW off.
-      - APPMESH_AUTH_PASSWORD_FLOW=true
       # The administration UI stays off and is never proxied (Security.md).
       #
       # Cluster authorization replication (owner side): the accept list at
@@ -121,7 +118,7 @@ services:
       - "6060:6060" # Go agent REST API for host REST clients and SDKs
       - "6062:6062" # engine TCP API: SDK TCP transport, event subscriptions, workers
       - "6063:6063" # engine WSS/HTTPS listener: CLI (appm speaks WSS) and SDK WSS clients
-      # TLS issuer route for host-side password/device flows only. It binds to
+      # TLS issuer route for host-side device flows only. It binds to
       # host loopback. Remove it if unneeded.
       - "127.0.0.1:6065:6065"
     cap_drop:
@@ -200,8 +197,6 @@ services:
       # projected read-only out of the shared volume; revoke or rotate one
       # follower without touching the others.
       - APPMESH_AUTH_REPLICATION_FROM=https://appmesh_master:6063
-      # Match the owner's test-only password grant advertisement.
-      - APPMESH_AUTH_PASSWORD_FLOW=true
       - APPMESH_AUTH_REPLICATION_TOKEN_FILE=/opt/appmesh/work/auth/replication/appmesh_slave1.token
       - APPMESH_AUTH_REPLICATION_CA=/mnt/appmesh-tls/ca.pem
       # Same CSRF allow-list as appmesh_llm (see below).
@@ -266,7 +261,6 @@ services:
       - APPMESH_AUTH_CA_PATH=/mnt/appmesh-tls/ca.pem
       - APPMESH_AUTH_BROWSER_ENTRY=https://127.0.0.1/auth
       - APPMESH_AUTH_REPLICATION_FROM=https://appmesh_master:6063
-      - APPMESH_AUTH_PASSWORD_FLOW=true
       - APPMESH_AUTH_REPLICATION_TOKEN_FILE=/opt/appmesh/work/auth/replication/appmesh_llm.token
       - APPMESH_AUTH_REPLICATION_CA=/mnt/appmesh-tls/ca.pem
       # Forwarded writes lose X-Forwarded-Host on the TCP hop; allow-list the UI origin.
@@ -319,8 +313,6 @@ services:
       - APPMESH_AUTH_ISSUER=https://appmesh_master:6065/auth
       - APPMESH_AUTH_ACCESS_URL=https://appmesh_master:6065/auth
       - APPMESH_AUTH_CA_PATH=/mnt/appmesh-tls/ca.pem
-      # Match the owner's test-only password grant advertisement.
-      - APPMESH_AUTH_PASSWORD_FLOW=true
       # Same browser entry as the master; it fronts the issuer path.
       - APPMESH_AUTH_BROWSER_ENTRY=https://127.0.0.1/auth
       - APPMESH_AUTH_REPLICATION_FROM=https://appmesh_master:6063
@@ -360,7 +352,7 @@ services:
   # an OAuth resource server: it validates caller tokens against the master's
   # Dex and forwards the same token to the engine, which enforces RBAC.
   # The OAuth metadata advertises the in-network issuer, which a host client
-  # cannot resolve; the sample enables the password grant for a local token
+  # cannot resolve; use the device flow or a service-client token
   # (https://127.0.0.1:6065/auth, scope audience:server:client_id:appmesh-api).
   appmesh_mcp:
     hostname: appmesh_mcp

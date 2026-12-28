@@ -4,7 +4,7 @@ FROM python:slim-bookworm AS build_stage
 ENV PYTHONDONTWRITEBYTECODE=1
 ENV PYTHONUNBUFFERED=1
 
-# Install Python dependencies
+# Install Python dependencies from PyPI.
 RUN python -m venv /opt/venv && \
     /opt/venv/bin/pip install --no-cache-dir appmesh
 
@@ -18,7 +18,7 @@ ENV PYTHONUNBUFFERED=1
 COPY --from=build_stage /opt/venv /opt/venv
 
 # Ride in the build context so the image tracks the triggering SHA, not raw main.
-COPY src/cli/appmesh_agent.py /appmesh/
+COPY src/cli/appmesh_agent.py src/cli/client_credentials.py /appmesh/
 
 # Set PATH to include Python venv binary
 ENV PATH="/opt/venv/bin:$PATH"

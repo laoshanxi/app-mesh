@@ -1,64 +1,25 @@
 <template>
   <div class="login-container">
-    <el-form
-      ref="loginForm" :model="loginForm" :rules="loginRules" class="login-form"
-      label-position="left" @submit.prevent="handleLogin()"
-    >
+    <el-form class="login-form" label-position="left" @submit.prevent="providerLogin()">
       <div class="title-container">
-        <h1 class="title">{{ loginForm.appName }} Login</h1>
+        <h1 class="title">{{ appName }} Login</h1>
       </div>
-
-      <el-form-item v-if="passwordFlow" prop="UserName">
-        <label for="login-username" class="visually-hidden">User name or email</label>
-        <span class="svg-container" aria-hidden="true">
-          <svg-icon icon-class="user" />
-        </span>
-        <el-input
-          id="login-username" ref="UserName" v-model="loginForm.UserName" placeholder="User name or email"
-          name="username" type="text" autocomplete="username" spellcheck="false" required
-        />
-      </el-form-item>
 
       <el-alert
         v-if="authConfigError" type="error" :closable="false" show-icon class="auth-config-alert"
         title="Failed to load the authentication configuration"
       >
         <template #default>
-          <span>Sign-in options may be incomplete — the service was unreachable.</span>
+          <span>Sign-in is unavailable — the service was unreachable.</span>
           <el-button size="small" text type="primary" :loading="authConfigLoading" @click="loadAuthConfig">
             Retry
           </el-button>
         </template>
       </el-alert>
 
-      <el-form-item v-if="passwordFlow" prop="Password">
-        <label for="login-password" class="visually-hidden">Password</label>
-        <span class="svg-container" aria-hidden="true">
-          <svg-icon icon-class="password" />
-        </span>
-        <el-input
-          id="login-password" :key="passwordType" ref="Password" v-model="loginForm.Password"
-          :type="passwordType" placeholder="Password" name="password" autocomplete="current-password" required
-        />
-        <button
-          type="button" class="show-pwd"
-          :aria-label="passwordType === 'Password' ? 'Show password' : 'Hide password'" @click="showPwd"
-        >
-          <svg-icon :icon-class="passwordType === 'Password' ? 'eye' : 'eye-open'" />
-        </button>
-      </el-form-item>
-
       <el-button
-        v-if="passwordFlow" native-type="submit" :loading="loading" type="primary" class="login-btn"
-      >
-        Sign in
-      </el-button>
-
-      <div v-if="passwordFlow" class="login-divider">or</div>
-
-      <el-button
-        native-type="button" :loading="loading" :type="passwordFlow ? 'default' : 'primary'"
-        class="login-btn" :class="{ 'login-btn-ghost': passwordFlow }" @click.prevent="providerLogin()"
+        native-type="button" :loading="loading" type="primary" class="login-btn"
+        @click.prevent="providerLogin()"
       >
         Sign in with SSO
       </el-button>
@@ -67,48 +28,17 @@
 </template>
 
 <script>
-import { validUsername } from "@/utils/validate";
 import { ElMessage } from "element-plus";
 import { getAuthConfig, startAuthorizationLogin, completeAuthorizationWithCode, webRedirectUri } from "@/utils/oidc";
-import { useSettingsStore } from "@/store/settings";
 import { useUserStore } from "@/store/user";
 
 export default {
   name: "Login",
   data() {
-    const validateUsername = (rule, value, callback) => {
-      if (!validUsername(value)) {
-        callback(new Error("Please enter the correct user name"));
-      } else {
-        callback();
-      }
-    };
-    const validatePassword = (rule, value, callback) => {
-      if (value.length < 5) {
-        callback(new Error("The Password can not be less than 5 digits"));
-      } else {
-        callback();
-      }
-    };
     return {
-      loginForm: {
-        appName: window.VUE_APP_TITLE || "App Mesh",
-        UserName: "",
-        Password: "",
-      },
-      loginRules: {
-        UserName: [
-          { required: true, trigger: "blur", validator: validateUsername },
-        ],
-        Password: [
-          { required: true, trigger: "blur", validator: validatePassword },
-        ],
-      },
+      appName: window.VUE_APP_TITLE || "App Mesh",
       loading: false,
-      passwordType: "Password",
       redirect: undefined,
-      // auth/config advertises "password" only in builtin mode; else only the SSO redirect works.
-      passwordFlow: false,
       authConfigError: false,
       authConfigLoading: false,
     };
@@ -135,50 +65,13 @@ export default {
     // if it still fails, the alert keeps the state visible with a Retry affordance.
     loadAuthConfig() {
       this.authConfigLoading = true;
-      getAuthConfig().then((cfg) => {
-        this.passwordFlow = (cfg?.flows || []).includes("password");
+      getAuthConfig().then(() => {
         this.authConfigError = false;
       }).catch(() => {
         this.authConfigError = true;
       }).finally(() => {
         this.authConfigLoading = false;
       });
-    },
-
-    showPwd() {
-      this.passwordType = this.passwordType === "Password" ? "" : "Password";
-      this.$nextTick(() => this.$refs.Password.focus());
-    },
-
-    /** Password-grant login; forwarding is cleared so auth happens on the local node. */
-    async handleLogin() {
-      if (this.loading) return;
-      this.loading = true;
-      const originalForwarding = useSettingsStore().forwarding;
-      try {
-        const valid = await this.$refs.loginForm.validate();
-        if (!valid) {
-          console.warn("Form validation failed");
-          return;
-        }
-        await useSettingsStore().changeSetting({
-          key: "forwarding",
-          value: null
-        });
-        await useUserStore().login(this.loginForm);
-
-        await this.restoreForwarding(originalForwarding);
-        this.$router.push({ path: this.redirect || "/" });
-      } catch (error) {
-        ElMessage({
-          message: error.message || 'Login failed',
-          type: 'error',
-          duration: 5000
-        });
-        await this.restoreForwarding(originalForwarding);
-      } finally {
-        this.loading = false;
-      }
     },
 
     /** OAuth login (auth code + PKCE) in a popup; falls back to full-page redirect if blocked. */
@@ -219,13 +112,6 @@ export default {
         });
       }
     },
-
-    async restoreForwarding(originalForwarding) {
-      await useSettingsStore().changeSetting({
-        key: "forwarding",
-        value: originalForwarding
-      });
-    }
   },
 };
 </script>
