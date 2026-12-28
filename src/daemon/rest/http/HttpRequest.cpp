@@ -227,11 +227,8 @@ void HttpRequest::dump() const
 	LOG_DBG << fname << "m_method:" << m_method;
 	LOG_DBG << fname << "m_relative_uri:" << m_relative_uri;
 	LOG_DBG << fname << "m_remote_address:" << m_remote_address;
-	// LOG_DBG << fname << "m_body:" << *m_body;
 	for (const auto &[key, value] : m_query)
 		LOG_DBG << fname << "m_query:" << key << "=" << (key == "process_key" ? "<redacted>" : value);
-	// for (const auto &h : m_headers)
-	//	LOG_DBG << fname << "m_headers:" << h.first << "=" << h.second;
 }
 
 bool HttpRequest::reply(const std::string &requestUri, const std::string &uuid, const std::vector<std::uint8_t> &body,

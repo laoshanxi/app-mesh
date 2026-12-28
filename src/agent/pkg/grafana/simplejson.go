@@ -49,10 +49,6 @@ func (h *GrafanaHandler) handleRestRouter(router *http.ServeMux) {
 	router.HandleFunc("POST /appmesh_grafana/search", h.HandleSearch)
 	router.HandleFunc("POST /appmesh_grafana/tag-keys", h.HandleTagKeys)
 	router.HandleFunc("POST /appmesh_grafana/tag-values", h.HandleTagValues)
-
-	// You can also add CORS for OPTIONS requests if needed:
-	// router.HandleFunc("/appmesh_grafana",
-	// utils.Cors(utils.DefaultCORSConfig)(h.HandleOptions)).Methods(http.MethodOptions)
 }
 
 // WithSource will attempt to use the datasource provided as

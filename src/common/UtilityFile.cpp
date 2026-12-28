@@ -362,7 +362,6 @@ bool Utility::createDirectory(const std::string &path, fs::perms perms)
 			LOG_ERR << fname << "Failed to create directory <" << path << "> with error: " << last_error_msg();
 			return false;
 		}
-		// os::chown(getuid(), getgid(), path, false);
 		LOG_DBG << fname << "Created directory <" << path << ">";
 		fs::permissions(directoryPath, perms);
 	}

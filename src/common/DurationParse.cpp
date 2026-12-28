@@ -52,10 +52,6 @@ int DurationParse::parse(const std::string &duration)
 	{
 		/*
 		// note that the index position is depend on reges expression
-		for (size_t i = 0; i < what.size(); i++)
-		{
-			std::cout << "DURATION_DATE_TIME: " << i << " str:" << what[i].str() << std::endl;
-		}
 		0:P1Y2M3DT4H5M6S
 		1:1Y2M3D
 		2:1Y

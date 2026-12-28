@@ -53,10 +53,8 @@ _LAZY_IMPORTS = {
     "AppMeshClientWSS": ("client_wss", "AppMeshClientWSS"),  # from .client_wss import AppMeshClientWSS
     "OAuthClient": ("token_provider", "OAuthClient"),  # from .token_provider import OAuthClient
     "OAuthError": ("token_provider", "OAuthError"),  # from .token_provider import OAuthError
-    # # from .token_provider import ClientCredentialsProvider
     "ClientCredentialsProvider": ("token_provider", "ClientCredentialsProvider"),
     "TokenProvider": ("token_provider", "TokenProvider"),  # from .token_provider import TokenProvider
-    # # from .token_provider import StaticAccessTokenProvider
     "StaticAccessTokenProvider": ("token_provider", "StaticAccessTokenProvider"),
     "AppMeshWorker": ("worker_http", "AppMeshWorker"),  # from .worker_http import AppMeshWorker
     "AppMeshWorkerTCP": ("worker_tcp", "AppMeshWorkerTCP"),  # from .worker_tcp import AppMeshWorkerTCP
@@ -67,9 +65,7 @@ _LAZY_IMPORTS = {
     "AppMeshTimeoutError": ("exceptions", "AppMeshTimeoutError"),  # from .exceptions import AppMeshTimeoutError
     "AppMeshRequestError": ("exceptions", "AppMeshRequestError"),  # from .exceptions import AppMeshRequestError
     "AppMeshAppRemovedError": ("exceptions", "AppMeshAppRemovedError"),  # from .exceptions import AppMeshAppRemovedError
-    # # from .exceptions import AppMeshProcessSupersededError
     "AppMeshProcessSupersededError": ("exceptions", "AppMeshProcessSupersededError"),
-    # # from .exceptions import AppMeshWorkerRejectedError
     "AppMeshWorkerRejectedError": ("exceptions", "AppMeshWorkerRejectedError"),
     "AppEvent": ("subscribe", "AppEvent"),  # from .subscribe import AppEvent
     "SubscriptionResult": ("subscribe", "SubscriptionResult"),  # from .subscribe import SubscriptionResult

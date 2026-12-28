@@ -19,7 +19,7 @@ and writes the filtered result to output_file. Warnings are logged for missing p
 import sys
 import logging
 from pathlib import Path
-from typing import Dict, List, Set, Optional
+from typing import Dict, Set, Optional
 from collections import OrderedDict
 
 logging.basicConfig(level=logging.INFO, format="[%(asctime)s] %(levelname)s: %(message)s", datefmt="%Y-%m-%d %H:%M:%S")

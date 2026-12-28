@@ -130,10 +130,6 @@ func changeWorkDir(dir string) {
 
 func main() {
 
-	//import _ "net/http/pprof"
-	//go func() {
-	//    log.Println(http.ListenAndServe("localhost:7070", nil))
-	//}()
 	if buildTag == "" {
 		buildTag = "dev"
 	}

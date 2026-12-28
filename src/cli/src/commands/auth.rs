@@ -1,5 +1,5 @@
 use anyhow::{bail, Context, Result};
-use appmesh::{AppMeshError, OAuthClient, OAuthConfig, TokenProvider};
+use appmesh::{OAuthClient, OAuthConfig, TokenProvider};
 use serde::Deserialize;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 

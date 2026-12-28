@@ -1,7 +1,6 @@
 # mqtt_subscriber.py
 # pylint: disable=line-too-long,broad-exception-caught
 import os
-import time
 
 import paho.mqtt.client as mqtt
 from appmesh import AppMeshClient
@@ -55,7 +54,6 @@ def on_message(client, userdata, msg):
     """Handle incoming messages."""
     try:
         payload = msg.payload.decode('utf-8')
-        # data = json.loads(payload)
         print(f"[RECEIVED] {payload}")
         process_device_data(payload)
     except Exception as e:

@@ -41,7 +41,6 @@ readonly ENV_FILE
 readonly LSB_OK=0
 readonly LSB_INVALID_ARGS=2
 readonly LSB_NOT_RUNNING=3
-readonly LSB_NOT_ROOT=4
 readonly LSB_NOT_INSTALLED=5
 readonly LSB_NOT_CONFIGURED=6
 readonly LSB_NOT_RUNNING_RELOAD=7
