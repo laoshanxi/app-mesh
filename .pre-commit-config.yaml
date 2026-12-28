@@ -32,3 +32,10 @@ repos:
     rev: v2.17.2
     hooks:
       - id: pylint
+  - repo: local
+    hooks:
+      - id: no-co-author-trailer
+        name: no co-author trailer
+        entry: script/check_commit_msg.sh
+        language: system
+        stages: [commit-msg]
