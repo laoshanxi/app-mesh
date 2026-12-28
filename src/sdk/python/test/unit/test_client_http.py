@@ -1,5 +1,6 @@
 """Unit tests for client_http error handling, delete_app, cancel_task, and run_app ceiling."""
 
+import json
 import os
 import tempfile
 import unittest
@@ -91,6 +92,20 @@ class TestDeleteAppAndCancelTask(unittest.TestCase):
                 client.cancel_task("a")
         self.assertEqual(ctx.exception.status_code, 502)
         self.assertIn("bad gateway", str(ctx.exception))
+
+
+class TestCreateUploadTicket(unittest.TestCase):
+    def test_posts_ticket_request_and_returns_reply(self):
+        client = AppMeshClient("https://127.0.0.1:6060", ssl_verify=False, bearer_token="tok")
+        reply = {"upload_url": "/appmesh/files/redeem", "method": "POST", "headers": {}, "expires_at": 1}
+        resp = _make_response(200, json.dumps(reply).encode(), "OK")
+        with mock.patch.object(client, "_request_http", return_value=resp) as request:
+            self.assertEqual(client.create_upload_ticket("/tmp/a", overwrite=True), reply)
+        request.assert_called_once_with(
+            AppMeshClient._Method.POST,
+            path="/appmesh/files/upload-url",
+            body={"file_path": "/tmp/a", "overwrite": True},
+        )
 
 
 class TestRunAppSinglePageCeiling(unittest.TestCase):

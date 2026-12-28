@@ -2,7 +2,7 @@
 # features this server relies on: stateless Streamable HTTP, server/discover,
 # and cache hints (ttlMs/cacheScope) on tools/list and server/discover.
 fastmcp>=4.2.10
-appmesh>=2.0.4
+appmesh>=3.2.16
 # auth.py imports requests directly; do not rely on fastmcp's transitive
 # dependency tree for it.
 requests>=2.32.0

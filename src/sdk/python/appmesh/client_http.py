@@ -1023,6 +1023,20 @@ class AppMeshClient:
         finally:
             r.close()
 
+    def create_upload_ticket(self, remote_file: str, overwrite: bool = False) -> Dict[str, Any]:
+        """Request a single-use signed upload ticket for ``remote_file``.
+
+        Returns the daemon reply: ``upload_url`` (redeem path relative to the base
+        URL), ``method``, ``headers`` to send verbatim on the POST, and
+        ``expires_at``. A failed upload burns the ticket; request a new one.
+        """
+        resp = self._request_http(
+            AppMeshClient._Method.POST,
+            path="/appmesh/files/upload-url",
+            body={"file_path": remote_file, "overwrite": overwrite},
+        )
+        return resp.json()
+
     @staticmethod
     def _parse_duration(timeout: Union[int, str]) -> int:
         """Parse duration from int or ISO 8601 string."""

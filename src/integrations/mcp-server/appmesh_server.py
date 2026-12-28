@@ -47,7 +47,7 @@ Environment:
     APPMESH_AUTH_AUDIENCE    App Mesh resource audience (default appmesh-api)
 """
 
-# pylint: disable=line-too-long,broad-exception-caught,too-many-arguments,too-many-locals,too-many-branches,too-many-return-statements,protected-access
+# pylint: disable=line-too-long,broad-exception-caught,too-many-arguments,too-many-locals,too-many-branches,too-many-return-statements
 
 import functools
 import json
@@ -408,14 +408,7 @@ def transfer_file(
         )
     if action == "upload_url":
         client = _client(token, target_host)
-        # No public SDK method covers this route yet; the shared request helper
-        # keeps TLS, bearer forwarding and X-Target-Host behavior identical.
-        resp = client._request_http(
-            AppMeshClient._Method.POST,
-            path="/appmesh/files/upload-url",
-            body={"file_path": remote_file, "overwrite": overwrite},
-        )
-        ticket = resp.json()
+        ticket = client.create_upload_ticket(remote_file, overwrite=overwrite)
         upload_path = ticket.get("upload_url") if isinstance(ticket, dict) else None
         headers = ticket.get("headers") if isinstance(ticket, dict) else None
         if not isinstance(upload_path, str) or not upload_path.startswith("/") or "\n" in upload_path:
