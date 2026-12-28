@@ -546,10 +546,10 @@ TEST_CASE("the permission catalog is independent of role grants", "[security][au
 	empty["Authorization"]["principals"][adminId]["subject"] = "subject-packaged-admin";
 	empty["Authorization"]["principals"][adminId]["roles"] = Json::Value(Json::arrayValue);
 	store.applyReplicatedPolicy(empty);
-	REQUIRE(store.allPermissions().size() == 32);
+	REQUIRE(store.allPermissions().size() == 35);
 
 	// The packaged policy uses only known identifiers and the admin role grants
-	// the complete catalog; Authentication.md states the same 32-permission count.
+	// the complete catalog; Authentication.md states the same 35-permission count.
 	Json::Value policy = Utility::yamlToJson(
 		YAML::LoadFile(std::string(APPMESH_SOURCE_ROOT) + "src/daemon/security/authorization.yaml"));
 	Json::Value admin;
@@ -561,7 +561,7 @@ TEST_CASE("the permission catalog is independent of role grants", "[security][au
 	policy["Authorization"]["principals"][adminId] = admin;
 	store.applyReplicatedPolicy(policy);
 	const auto catalog = store.allPermissions();
-	REQUIRE(catalog.size() == 32);
+	REQUIRE(catalog.size() == 35);
 	REQUIRE(catalog.count("app-run-async-output") == 0);
 	REQUIRE(catalog.count("workflow-secret") == 0);
 	REQUIRE(store.permissions(adminId) == catalog);

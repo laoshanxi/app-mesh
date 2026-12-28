@@ -453,6 +453,50 @@ the SDK provider) when you need a raw unattended token. With
 session file, no refresh. `appm loginfo` then works without a stored session
 and reports the principal and expiry from that token.
 
+## Locally issued access tokens (admin command)
+
+An administrator with local access to the node can issue, list, revoke, and
+replace App Mesh access tokens with an explicit lifetime. The command runs on
+the node; it does not use an HTTP API or an administrator token:
+
+```shell
+sudo /opt/appmesh/script/appmesh-auth.sh access-token issue appmesh-container-agent 30d nightly
+# stdout: ampt_<token_id>_<secret> (printed once); stderr: token_id, principal, expires_at
+sudo /opt/appmesh/script/appmesh-auth.sh access-token list
+sudo /opt/appmesh/script/appmesh-auth.sh access-token replace <token-id> 12h
+sudo /opt/appmesh/script/appmesh-auth.sh access-token revoke <token-id>
+```
+
+- `<duration>` uses `s`, `m`, `h`, `d`, `w`, `mo` (30 days), or `y` (365 days),
+  for example `30m`, `12h`, `30d`, or `1mo`. The maximum is 3650 days.
+- `<principal>` is a built-in client ID (`appmesh-container-agent`,
+  `appmesh-automation`, `appmesh-digital-human`) or an explicit `oidc:<sha256>`
+  principal ID present in the authorization policy. The system principal is
+  rejected. The token carries only that principal's roles and permissions.
+- Tokens are stored under `<WorkDir>/auth/tokens/<token_id>.token` as a
+  mode-0600 file containing the SHA-256 hash, principal, label, creation time,
+  and expiry time. The plaintext token is never stored.
+- The Engine accepts `Authorization: Bearer ampt_...` on per-request transports
+  (HTTP and TCP) and validates the file, hash, expiry, and principal status on
+  each request. WebSocket sessions pin the principal at upgrade, so WSS rejects
+  `ampt_` tokens at the upgrade step; use HTTP or TCP.
+- Revoking deletes the file; the token stops working on its next request.
+  Replacing creates a new token and removes the old one; the command uses a lock
+  and rolls back the new file when deleting the old file fails.
+- Issuance is limited to non-administrator principals in built-in owner mode.
+  The command rejects administrators, inactive principals, and the packaged
+  maintenance role; the Engine also rejects a local token whose principal
+  holds administrative permissions (`app-manage-all`, `principal-set`,
+  `role-set`, `policy-set`, `namespace-set`, or `workflow-admin`). External
+  mode does not accept local access tokens, and the command runs only on the
+  built-in authentication owner (a follower never issues them; do not copy
+  token files to followers).
+- The command resolves `<WorkDir>` from `APPMESH_WORK_DIR`,
+  `APPMESH_BaseConfig_WorkingDirectory`, or `BaseConfig.WorkingDirectory` in
+  `config.yaml`, in that order, as the daemon does. The default is
+  `<InstallDir>/work`.
+- In containers, run the command with `docker exec <container> ...`.
+
 ## Using a machine identity from the Python SDK
 
 `AppMeshClient` accepts a `bearer_token`, a `token_provider`, or a static
@@ -548,7 +592,7 @@ processes must re-authenticate after the access token expires.
 
 | Role | Permissions |
 | --- | --- |
-| `appmesh-admin` | All 32 permissions, including `app-reg`, `app-run-task`, `file-delete`, `host-forward`, `principal-set`, `role-set`, `namespace-set`, `policy-set`, `workflow-admin` |
+| `appmesh-admin` | All 35 permissions, including `app-reg`, `app-run-task`, `file-delete`, `host-forward`, `principal-set`, `role-set`, `namespace-set`, `policy-set`, `workflow-admin` |
 | `appmesh-maintenance` | `app-control`, `app-manage-all`, `app-view-all`, `config-view`, `host-resource-view` |
 | `appmesh-workflow-runner` | `app-delete`, `app-output-view`, `app-reg`, `app-run-async`, `app-run-task`, `app-subscribe`, `app-view`, `host-forward`, `label-view`; bound to workflow step applications |
 | `appmesh-agent` | `app-delete`, `app-output-view`, `app-run-async`, `app-view`; bound to `appmesh-container-agent` |

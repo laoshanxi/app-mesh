@@ -431,7 +431,7 @@ std::optional<int> DockerApiProcess::execHealthProbe(const std::string &cmd)
 		cmdArray.append(std::string(arg));
 	body["cmd"] = std::move(cmdArray);
 
-	auto resp = this->requestContainer(web::http::methods::POST,
+	auto resp = requestDockerAgent(web::http::methods::POST,
 									   Utility::stringFormat("/%s/exec", containerId.c_str()), {}, &body);
 	if (resp->statusCode != web::http::status_codes::OK)
 	{
@@ -459,7 +459,7 @@ void DockerApiProcess::archiveContainerLogs(const std::string &containerId)
 		return;
 	try
 	{
-		auto resp = this->requestContainer(web::http::methods::GET,
+		auto resp = requestDockerAgent(web::http::methods::GET,
 											Utility::stringFormat("/%s/logs", containerId.c_str()), {{"tail", "2000"}}, nullptr);
 		if (resp->statusCode == web::http::status_codes::OK)
 		{
@@ -596,7 +596,7 @@ void DockerApiProcess::adoptRecoveredContainer()
 
 	// Same ownership proof the agent's run operation applies: only a container
 	// labeled for this app is adopted.
-	auto resp = this->requestContainer(web::http::methods::GET,
+	auto resp = requestDockerAgent(web::http::methods::GET,
 									   Utility::stringFormat("/%s", m_containerName.c_str()), {}, nullptr);
 	if (resp->statusCode != web::http::status_codes::OK)
 		return;
@@ -639,7 +639,7 @@ void DockerApiProcess::terminateImpl()
 	const auto grace = stopGraceSeconds();
 	Json::Value stopBody;
 	stopBody["graceSeconds"] = grace;
-	auto resp = this->requestContainer(web::http::methods::POST,
+	auto resp = requestDockerAgent(web::http::methods::POST,
 									   Utility::stringFormat("/%s/stop", containerId.c_str()), {}, &stopBody,
 									   grace + DOCKER_REQUEST_TIMEOUT_SECONDS);
 	if (resp->statusCode >= web::http::status_codes::BadRequest && resp->statusCode != web::http::status_codes::NotFound)
@@ -656,7 +656,7 @@ void DockerApiProcess::terminateImpl()
 	const auto state = this->inspectState(containerId);
 	if (!state || (*state)["running"].asBool())
 	{
-		resp = this->requestContainer(web::http::methods::POST, Utility::stringFormat("/%s/kill", containerId.c_str()),
+		resp = requestDockerAgent(web::http::methods::POST, Utility::stringFormat("/%s/kill", containerId.c_str()),
 									  {}, nullptr);
 
 		if (resp->statusCode >= web::http::status_codes::BadRequest && resp->statusCode != web::http::status_codes::NotFound)
@@ -666,7 +666,7 @@ void DockerApiProcess::terminateImpl()
 	}
 
 	// Delete
-	resp = this->requestContainer(web::http::methods::DEL, Utility::stringFormat("/%s", containerId.c_str()),
+	resp = requestDockerAgent(web::http::methods::DEL, Utility::stringFormat("/%s", containerId.c_str()),
 								  {{"force", "1"}, {"volumes", "1"}}, nullptr);
 
 	if (resp->statusCode >= web::http::status_codes::BadRequest && resp->statusCode != web::http::status_codes::NotFound)
@@ -701,7 +701,7 @@ pid_t DockerApiProcess::startImpl(std::string cmd, std::string execUser, std::st
 	}
 
 	// Image presence: on-demand runs never pull, managed applications arm the pull as an intermediate run.
-	auto resp = this->requestContainer(web::http::methods::GET, "/image", {{"ref", m_dockerImage}}, nullptr);
+	auto resp = requestDockerAgent(web::http::methods::GET, "/image", {{"ref", m_dockerImage}}, nullptr);
 	if (resp->statusCode == web::http::status_codes::NotFound)
 	{
 		if (const auto ownerApplication = owner().lock(); ownerApplication && ownerApplication->isOneShot())
@@ -856,7 +856,7 @@ pid_t DockerApiProcess::startImpl(std::string cmd, std::string execUser, std::st
 	runRequest["adoptRunning"] = ownerApplication && !ownerApplication->isOneShot();
 	runRequest["graceSeconds"] = stopGraceSeconds();
 	runRequest["createBody"] = createBody;
-	resp = this->requestContainer(web::http::methods::POST, "/run", {}, &runRequest);
+	resp = requestDockerAgent(web::http::methods::POST, "/run", {}, &runRequest);
 	if (resp->statusCode != web::http::status_codes::OK)
 	{
 		LOG_WAR << fname << "container run failed <" << resp->text << ">";
@@ -960,7 +960,7 @@ void DockerApiProcess::startApiImagePull(std::map<std::string, std::string> envM
 					body["auth"] = auth;
 				}
 
-				const auto resp = self->requestContainer(web::http::methods::POST, "/image/ensure", {}, &body,
+				const auto resp = requestDockerAgent(web::http::methods::POST, "/image/ensure", {}, &body,
 														 pullTimeoutSeconds + PULL_REQUEST_TIMEOUT_MARGIN_SECONDS);
 				if (resp->statusCode != web::http::status_codes::OK)
 				{
@@ -1014,7 +1014,7 @@ const std::string DockerApiProcess::getOutputMsg(long *position, int maxSize, bo
 		std::map<std::string, std::string> query{{"tail", readLine ? "1" : "all"}};
 		if (position && *position > 0)
 			query["sinceNs"] = std::to_string(*position);
-		auto resp = this->requestContainer(web::http::methods::GET,
+		auto resp = requestDockerAgent(web::http::methods::GET,
 											Utility::stringFormat("/%s/logs", containerId.c_str()), std::move(query),
 											nullptr);
 		if (resp->statusCode != web::http::status_codes::OK)
@@ -1113,11 +1113,11 @@ int DockerApiProcess::returnValue() const
 	return AppProcess::returnValue();
 }
 
-const std::shared_ptr<HttpResponse> DockerApiProcess::requestContainer(const web::http::method &mtd, const std::string &path,
-																	   std::map<std::string, std::string> query,
-																	   Json::Value *body, long timeoutSeconds) const
+std::shared_ptr<HttpResponse> DockerApiProcess::requestDockerAgent(const web::http::method &mtd, const std::string &path,
+																	std::map<std::string, std::string> query,
+																	Json::Value *body, long timeoutSeconds)
 {
-	const static char fname[] = "DockerApiProcess::requestContainer() ";
+	const static char fname[] = "DockerApiProcess::requestDockerAgent() ";
 
 	auto wrapperPath = std::string(CONTAINER_SERVICE_BASE) + path;
 	std::map<std::string, std::string> header;
@@ -1127,10 +1127,12 @@ const std::shared_ptr<HttpResponse> DockerApiProcess::requestContainer(const web
 	if (body)
 	{
 		bodyContent = JSON::dump(*body);
-		// Mask container Env in the logged copy.
+		// Mask container Env and registry passwords in the logged copy.
 		auto logBody = *body;
 		if (logBody.isMember("createBody") && logBody["createBody"].isObject() && logBody["createBody"].isMember("Env"))
 			logBody["createBody"]["Env"] = "***";
+		if (logBody.isMember("auth") && logBody["auth"].isObject() && logBody["auth"].isMember("password"))
+			logBody["auth"]["password"] = "***";
 		LOG_DBG << fname << path << " " << JSON::dump(logBody);
 	}
 
@@ -1186,7 +1188,7 @@ const std::shared_ptr<HttpResponse> DockerApiProcess::requestContainer(const web
 // The agent's inspect projection: {id, pid, running, exitCode, health, labels}.
 std::optional<Json::Value> DockerApiProcess::inspectState(const std::string &idOrName) const
 {
-	auto resp = this->requestContainer(web::http::methods::GET, Utility::stringFormat("/%s", idOrName.c_str()), {}, nullptr);
+	auto resp = requestDockerAgent(web::http::methods::GET, Utility::stringFormat("/%s", idOrName.c_str()), {}, nullptr);
 	if (resp->statusCode != web::http::status_codes::OK)
 		return std::nullopt;
 	auto state = JSON::parse(resp->text, nullptr);

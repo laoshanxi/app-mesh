@@ -132,6 +132,7 @@ Which components present a client certificate:
 | External clients (CLI, five SDKs) | Explicit option or flag, as the table under [Client settings](#client-settings) shows. |
 | Node-to-node forwarding (agent delegate, engine forwarding) | `REST.SSL.SSLClientCertificateFile` and `SSLClientCertificateKeyFile` from the node configuration. |
 | Daemon local calls (Docker agent REST, authorization replication from the owner) | The node configuration client certificate pair. |
+| Workflow engine (local worker App) | `<workDir>/ssl/client.pem` and `client-key.pem`, then `<root>/ssl/`. |
 
 Limits:
 
@@ -140,10 +141,11 @@ Limits:
 - `VerifyClient` is one node-level setting. All callers to that node must
   present a client certificate, including local components that do not support
   one. The bundled UI, the MCP server, locally hosted worker Apps (`py-task`,
-  `llm-agent`, `workflow`), OIDC discovery/JWKS fetches, Vault requests, and
+  `llm-agent`), OIDC discovery/JWKS fetches, Vault requests, and
   `appmesh-auth.sh` do not present a client certificate. Do not enable
   `VerifyClient` on nodes that serve those callers. There is no client
-  certificate environment fallback.
+  certificate environment fallback; the workflow engine discovers the node
+  certificate pair under `<workDir>/ssl` or `<root>/ssl`.
 - Outgoing node connections use one node client identity for every target.
   Multi-CA or multi-trust-domain clusters need a CA trust bundle on servers and
   a per-target certificate, gateway, or cross-trust design.

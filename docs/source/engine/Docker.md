@@ -138,6 +138,20 @@ a die event lost in a reconnect gap cannot stall a run.
   application views, or in logs.
 - On-demand runs (below) require the image to be present locally — they
   never pull. Register the application (or pre-pull) first.
+- Image management routes (permission in parentheses):
+  - `GET /appmesh/docker/images` (`docker-image-view`) lists local images.
+  - `GET /appmesh/docker/images/inspect?ref=<image>` (`docker-image-view`) inspects one image.
+  - `POST /appmesh/docker/images/pull` (`docker-image-pull`) pulls an image; the
+    body carries `image`, optional `timeout_seconds` (1-3600), and optional
+    `registry` credentials (`server`, `username`, `password`). Credentials are
+    used for this pull only and are never logged or stored.
+  - `DELETE /appmesh/docker/images?ref=<image>&force=1` (`docker-image-delete`)
+    removes an image.
+- A principal that has any `docker-image-*` permission and does not have
+  `app-manage-all` is Docker-scoped. It can register, update, run, and start
+  only applications that set `docker_image`. Registering, running, or starting
+  a native command application returns 403 Forbidden. Principals with
+  `app-manage-all` are not restricted.
 
 ## Health
 

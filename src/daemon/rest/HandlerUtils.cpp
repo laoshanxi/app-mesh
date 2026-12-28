@@ -105,6 +105,24 @@ bool principalHasPermission(const std::string &principalId, const std::string &p
 	}
 }
 
+bool isDockerScopedPrincipal(const std::set<std::string> &permissions)
+{
+	if (permissions.count(PERMISSION_KEY_app_manage_all) != 0)
+		return false;
+	return permissions.count(PERMISSION_KEY_docker_image_view) != 0 ||
+		   permissions.count(PERMISSION_KEY_docker_image_pull) != 0 ||
+		   permissions.count(PERMISSION_KEY_docker_image_delete) != 0;
+}
+
+void requireContainerAppForDockerScope(const std::set<std::string> &permissions, bool containerized,
+									   const char *operation)
+{
+	if (!isDockerScopedPrincipal(permissions) || containerized)
+		return;
+	throw AuthorizationException(std::string("Docker-scoped principals may only ") + operation +
+								 " applications with docker_image");
+}
+
 void requireSystemNamespaceAdmin(const std::string &principalId, const std::string &namespaceName, const char *operation)
 {
 	if (namespaceName != "system")

@@ -1,4 +1,5 @@
 #include "SecurityOidc.h"
+#include "AccessTokenStore.h"
 #include "SecretProtector.h"
 #include "ReplicationSnapshot.h"
 #include "TenancyStore.h"
@@ -16,6 +17,35 @@ void SecurityOidc::prewarmAuthentication() { m_verifier.prewarm(); }
 
 Principal SecurityOidc::authenticate(const std::string &token)
 {
+	if (AccessTokenStore::isAccessToken(token))
+	{
+		if (!m_authorization.builtinAuthentication())
+			throw std::domain_error("access token is invalid or expired");
+		const auto principalId = AccessTokenStore().resolve(token);
+		try
+		{
+			const auto record = m_authorization.get(principalId);
+			if (!record->active())
+				throw std::domain_error("access token is invalid or expired");
+			auto verified = record->asPrincipal();
+			m_authorization.resolve(verified);
+			const auto granted = m_authorization.permissions(principalId);
+			for (const char *forbidden :
+				 {PERMISSION_KEY_app_manage_all, PERMISSION_KEY_principal_update, PERMISSION_KEY_role_update,
+				  PERMISSION_KEY_policy_set, PERMISSION_KEY_namespace_set, PERMISSION_KEY_workflow_admin})
+				if (granted.count(forbidden) != 0)
+					throw std::domain_error("access token is invalid or expired");
+			return verified;
+		}
+		catch (const NotFoundException &)
+		{
+			throw std::domain_error("access token is invalid or expired");
+		}
+		catch (const AuthorizationException &)
+		{
+			throw std::domain_error("access token is invalid or expired");
+		}
+	}
 	auto verified = m_verifier.verify(token);
 	m_authorization.resolve(verified);
 	return verified;

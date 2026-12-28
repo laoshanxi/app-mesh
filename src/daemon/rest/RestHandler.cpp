@@ -17,6 +17,7 @@ RestHandler::RestHandler(DaemonContext &context)
 	  m_securityHandler(context),
 	  m_workflowHandler(context),
 	  m_configHandler(context),
+	  m_dockerHandler(context),
 	  m_metricsHandler(context, m_metrics),
 	  m_tenancyHandler(context, m_appHandler, m_taskHandler)
 {
@@ -31,6 +32,7 @@ RestHandler::RestHandler(DaemonContext &context)
 	m_securityHandler.registerRoutes(m_router);
 	m_workflowHandler.registerRoutes(m_router);
 	m_configHandler.registerRoutes(m_router);
+	m_dockerHandler.registerRoutes(m_router);
 	m_metricsHandler.registerRoutes(m_router);
 	m_tenancyHandler.registerRoutes(m_router);
 }

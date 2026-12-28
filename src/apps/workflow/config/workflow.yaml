@@ -6,6 +6,7 @@ owner_principal_id: system:appmesh
 system: true
 startup_phase: normal
 # CA auto-discovers from ${APPMESH_WORK_DIR}/ssl/ca.pem then ${APPMESH_HOME}/ssl/ca.pem;
+# client.pem/client-key.pem present the node client certificate for VerifyClient;
 # uncomment env below to override APPMESH_CA or APPMESH_ENGINE_TRANSPORT.
 # env:
 #   APPMESH_CA: /path/to/ca.pem

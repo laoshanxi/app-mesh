@@ -67,6 +67,9 @@ namespace
 			PERMISSION_KEY_namespace_set,
 			PERMISSION_KEY_policy_view,
 			PERMISSION_KEY_policy_set,
+			PERMISSION_KEY_docker_image_view,
+			PERMISSION_KEY_docker_image_pull,
+			PERMISSION_KEY_docker_image_delete,
 		};
 		return permissions;
 	}

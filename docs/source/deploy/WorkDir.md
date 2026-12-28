@@ -48,6 +48,7 @@ The daemon writes only inside `WorkDir` (plus the launchd streams above and a sh
 | `apps/` | 0700 | Application YAML definitions | Refused |
 | `apps/.seeded` | 0600 | Marker for one-time bundled application seeding | Refused |
 | `auth/` | 0700 | Authentication and authorization state | Refused |
+| `auth/tokens/` | 0700 | Locally issued access tokens (hashed, 0600 files) | Refused |
 | `ssl/` | 0700 | Generated or issued TLS certificates and private keys | Refused |
 | `runtime/` | 0711 | Daemon-private state root; daemon working directory; holds the process-proof shared memory file on Windows | Refused |
 | `runtime/appmesh.pid` | 0644 | Daemon process ID file | Refused |

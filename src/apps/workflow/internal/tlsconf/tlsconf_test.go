@@ -709,3 +709,159 @@ func TestEnvSSLEnabledParsing(t *testing.T) {
 		})
 	}
 }
+
+// TestResolveClientCertificate pins client certificate discovery: the first
+// complete pair at <workDir>/ssl, then <root>/ssl. Workflow must present this
+// certificate when the daemon runs with VerifyClient=true, or it crash-loops
+// on the TLS handshake.
+func TestResolveClientCertificate(t *testing.T) {
+	isolateHostInstall(t)
+	root := t.TempDir()
+	t.Setenv(EnvConfigRoot, root)
+	workDir := filepath.Join(root, "work")
+	writeFiles := func(dir string) {
+		t.Helper()
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		for _, name := range []string{"client.pem", "client-key.pem"} {
+			if err := os.WriteFile(filepath.Join(dir, name), []byte(name), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+
+	if cert, key := ResolveClientCertificate(); cert != "" || key != "" {
+		t.Fatalf("ResolveClientCertificate = %q,%q, want empty", cert, key)
+	}
+
+	t.Run("root pair is the fallback", func(t *testing.T) {
+		writeFiles(filepath.Join(root, "ssl"))
+		cert, key := ResolveClientCertificate()
+		if cert != filepath.Join(root, "ssl", "client.pem") || key != filepath.Join(root, "ssl", "client-key.pem") {
+			t.Fatalf("ResolveClientCertificate = %q,%q, want the root pair", cert, key)
+		}
+	})
+
+	t.Run("work pair wins over root pair", func(t *testing.T) {
+		writeFiles(filepath.Join(workDir, "ssl"))
+		cert, key := ResolveClientCertificate()
+		if cert != filepath.Join(workDir, "ssl", "client.pem") || key != filepath.Join(workDir, "ssl", "client-key.pem") {
+			t.Fatalf("ResolveClientCertificate = %q,%q, want the work pair", cert, key)
+		}
+	})
+
+	t.Run("an incomplete work pair falls back to the root pair", func(t *testing.T) {
+		if err := os.Remove(filepath.Join(workDir, "ssl", "client-key.pem")); err != nil {
+			t.Fatal(err)
+		}
+		cert, key := ResolveClientCertificate()
+		if cert != filepath.Join(root, "ssl", "client.pem") || key != filepath.Join(root, "ssl", "client-key.pem") {
+			t.Fatalf("ResolveClientCertificate = %q,%q, want the root pair", cert, key)
+		}
+	})
+}
+
+// TestApplyPresentsClientCertificate proves the workflow connects to a
+// VerifyClient=true daemon: Apply loads the discovered client pair, and the
+// TLS handshake succeeds only when the daemon trusts that certificate.
+func TestApplyPresentsClientCertificate(t *testing.T) {
+	isolateHostInstall(t)
+	root := t.TempDir()
+	t.Setenv(EnvConfigRoot, root)
+	t.Setenv(EnvTransport, "tls")
+	t.Setenv(EnvVerify, "")
+	t.Setenv(EnvCA, "")
+
+	clientDER, clientCert := generateSelfSigned(t)
+	dir := filepath.Join(root, "work", "ssl")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	keyDER, err := x509.MarshalPKCS8PrivateKey(clientCert.PrivateKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "client.pem"),
+		pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: clientCert.Certificate[0]}), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "client-key.pem"),
+		pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: keyDER}), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	addr, caFile := startTestMTLSDaemon(t, clientDER)
+	t.Setenv(EnvCA, caFile)
+	opt := appmesh.Option{AppMeshURI: addr}
+	Apply(&opt)
+	wantCert := filepath.Join(dir, "client.pem")
+	wantKey := filepath.Join(dir, "client-key.pem")
+	if opt.SSLClientCertificateFile != wantCert || opt.SSLClientCertificateKeyFile != wantKey {
+		t.Fatalf("client certificate = %q,%q, want %q,%q", opt.SSLClientCertificateFile,
+			opt.SSLClientCertificateKeyFile, wantCert, wantKey)
+	}
+	client, err := appmesh.NewTCPClient(opt)
+	if err != nil {
+		t.Fatalf("client with node certificate must pass VerifyClient mTLS: %v", err)
+	}
+	client.CloseConnection()
+
+	// Without the certificate the same daemon rejects the handshake.
+	if err := os.Remove(filepath.Join(dir, "client.pem")); err != nil {
+		t.Fatal(err)
+	}
+	noCert := appmesh.Option{AppMeshURI: addr}
+	Apply(&noCert)
+	if noCert.SSLClientCertificateFile != "" || noCert.SSLClientCertificateKeyFile != "" {
+		t.Fatalf("missing client certificate must leave paths empty")
+	}
+	if client, err := appmesh.NewTCPClient(noCert); err == nil {
+		client.CloseConnection()
+		t.Fatal("client without a client certificate must fail the VerifyClient handshake")
+	}
+}
+
+// startTestMTLSDaemon runs a local TLS listener that requires a client
+// certificate signed by clientDER (the self-signed client certificate itself).
+func startTestMTLSDaemon(t *testing.T, clientDER []byte) (addr, caFile string) {
+	t.Helper()
+	der, serverCert := generateSelfSigned(t)
+	caFile = writeCert(t, der)
+	clientRoot, err := x509.ParseCertificate(clientDER)
+	if err != nil {
+		t.Fatal(err)
+	}
+	clientPool := x509.NewCertPool()
+	clientPool.AddCert(clientRoot)
+
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { ln.Close() })
+	tlsLn := tls.NewListener(ln, &tls.Config{
+		MinVersion:   tls.VersionTLS12,
+		MaxVersion:   tls.VersionTLS12,
+		Certificates: []tls.Certificate{serverCert},
+		ClientAuth:   tls.RequireAndVerifyClientCert,
+		ClientCAs:    clientPool,
+	})
+	go func() {
+		for {
+			conn, err := tlsLn.Accept()
+			if err != nil {
+				return
+			}
+			go func() {
+				defer conn.Close()
+				if err := conn.SetDeadline(time.Now().Add(5 * time.Second)); err != nil {
+					return
+				}
+				buf := make([]byte, 1)
+				_, _ = conn.Read(buf)
+			}()
+		}
+	}()
+	return ln.Addr().String(), caFile
+}

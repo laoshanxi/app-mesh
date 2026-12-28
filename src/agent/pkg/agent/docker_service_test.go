@@ -92,6 +92,31 @@ func (f *fakeEngine) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			f.images[ref] = true
 		}
 
+	case path == "/images/json":
+		type summary struct {
+			ID       string   `json:"Id"`
+			RepoTags []string `json:"RepoTags"`
+			Size     int64    `json:"Size"`
+			Created  int64    `json:"Created"`
+		}
+		list := make([]summary, 0, len(f.images))
+		for ref := range f.images {
+			list = append(list, summary{ID: "sha256:img", RepoTags: []string{ref}, Size: 123, Created: 456})
+		}
+		w.WriteHeader(http.StatusOK)
+		_ = json.NewEncoder(w).Encode(list)
+
+	case strings.HasPrefix(path, "/images/") && r.Method == http.MethodDelete:
+		ref := strings.TrimPrefix(path, "/images/")
+		if f.images[ref] {
+			delete(f.images, ref)
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`[{"Deleted":"sha256:img"}]`))
+		} else {
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = w.Write([]byte(`{"message":"no such image"}`))
+		}
+
 	case strings.HasPrefix(path, "/images/") && strings.HasSuffix(path, "/json"):
 		ref := strings.TrimSuffix(strings.TrimPrefix(path, "/images/"), "/json")
 		if f.images[ref] {
@@ -416,6 +441,46 @@ func TestEnsureImageAlreadyPresent(t *testing.T) {
 	resp, body := call(http.MethodPost, "/image/ensure", `{"ref":"present:1","timeoutSeconds":5}`)
 	if resp.StatusCode != http.StatusOK || !strings.Contains(body, `"alreadyPresent":true`) {
 		t.Fatalf("already present: %d %s", resp.StatusCode, body)
+	}
+}
+
+func TestImageListInspectRemove(t *testing.T) {
+	engine := newFakeEngine()
+	engine.images["alpine:3.19"] = true
+	call := newTestService(t, engine)
+
+	resp, body := call(http.MethodGet, "/image/list", "")
+	if resp.StatusCode != http.StatusOK || !strings.Contains(body, "alpine:3.19") {
+		t.Fatalf("list: %d %s", resp.StatusCode, body)
+	}
+	resp, body = call(http.MethodGet, "/image/inspect?ref=alpine:3.19", "")
+	if resp.StatusCode != http.StatusOK || !strings.Contains(body, `"repoTags"`) {
+		t.Fatalf("inspect: %d %s", resp.StatusCode, body)
+	}
+	resp, _ = call(http.MethodGet, "/image/inspect?ref=missing", "")
+	if resp.StatusCode != http.StatusNotFound {
+		t.Fatalf("inspect missing: expected 404, got %d", resp.StatusCode)
+	}
+	resp, body = call(http.MethodDelete, "/image?ref=alpine:3.19", "")
+	if resp.StatusCode != http.StatusOK || !strings.Contains(body, `"ok":true`) {
+		t.Fatalf("remove: %d %s", resp.StatusCode, body)
+	}
+	resp, _ = call(http.MethodDelete, "/image?ref=alpine:3.19", "")
+	if resp.StatusCode != http.StatusNotFound {
+		t.Fatalf("remove missing: expected 404, got %d", resp.StatusCode)
+	}
+}
+
+func TestValidImageRef(t *testing.T) {
+	for _, good := range []string{"alpine:latest", "127.0.0.1:5000/team/app:1.0", "repo:v1..2", "img@sha256:abc"} {
+		if !validImageRef(good) {
+			t.Fatalf("valid ref rejected: %s", good)
+		}
+	}
+	for _, bad := range []string{"", "/etc/passwd", "../containers/x", "a/../b", "a\\b", "bad ref"} {
+		if validImageRef(bad) {
+			t.Fatalf("invalid ref accepted: %q", bad)
+		}
 	}
 }
 

@@ -5,8 +5,9 @@ info:
   version: "1.0"
   description: |
     App Mesh is an OAuth 2.0 protected resource. It trusts one configured issuer.
-    This API never accepts usernames, passwords, MFA codes, upstream IdP tokens,
-    or locally issued App Mesh credentials.
+    This API never accepts usernames, passwords, MFA codes, or upstream IdP
+    tokens. Bearer credentials are OIDC access tokens or node-local App Mesh
+    access tokens issued by the administrator command.
 servers:
   - url: https://127.0.0.1:6060
 
@@ -28,6 +29,7 @@ tags:
   - name: Files
   - name: Labels
   - name: Observability
+  - name: Docker
 
 paths:
   /.well-known/oauth-protected-resource:
@@ -310,6 +312,10 @@ paths:
     put:
       tags: [Applications]
       summary: Register or update a non-system application
+      description: >-
+        A Docker-scoped principal (any docker-image-* permission without
+        app-manage-all) can register only an application with docker_image;
+        a native command application returns 403.
       parameters:
         - name: subscribe_events
           in: query
@@ -353,6 +359,9 @@ paths:
     post:
       tags: [Applications]
       summary: Enable a non-system application
+      description: >-
+        A Docker-scoped principal (any docker-image-* permission without
+        app-manage-all) can enable only an application with docker_image.
       responses:
         "200": { description: Application enabled. }
         "401": { $ref: "#/components/responses/Unauthorized" }
@@ -445,7 +454,9 @@ paths:
         name. A new unnamed run requires command; a run that names a new
         application requires command or docker_image. A Docker run starts the
         container without pulling it, so the image must already exist on the
-        node.
+        node. A Docker-scoped principal (any docker-image-* permission without
+        app-manage-all) can run only an application with docker_image; a native
+        command run returns 403.
       parameters:
         - $ref: "#/components/parameters/NamespaceHeader"
         - name: sync
@@ -756,6 +767,95 @@ paths:
         "401": { $ref: "#/components/responses/Unauthorized" }
         "403": { $ref: "#/components/responses/Forbidden" }
         "404": { $ref: "#/components/responses/NotFound" }
+
+  /appmesh/docker/images:
+    get:
+      tags: [Docker]
+      summary: List local Docker images
+      description: Requires the docker-image-view permission.
+      responses:
+        "200":
+          description: Local images.
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  type: object
+                  properties:
+                    id: { type: string }
+                    repoTags:
+                      type: array
+                      items: { type: string }
+                    size: { type: integer, format: int64 }
+                    created: { type: integer, format: int64 }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+    delete:
+      tags: [Docker]
+      summary: Remove a local Docker image
+      description: Requires the docker-image-delete permission.
+      parameters:
+        - name: ref
+          in: query
+          required: true
+          schema: { type: string }
+          description: Image reference or ID.
+        - name: force
+          in: query
+          required: false
+          schema: { type: boolean }
+      responses:
+        "200": { description: Image removed. }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+  /appmesh/docker/images/inspect:
+    get:
+      tags: [Docker]
+      summary: Inspect a local Docker image
+      description: Requires the docker-image-view permission.
+      parameters:
+        - name: ref
+          in: query
+          required: true
+          schema: { type: string }
+      responses:
+        "200": { description: Image summary. }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+  /appmesh/docker/images/pull:
+    post:
+      tags: [Docker]
+      summary: Pull a Docker image
+      description: >-
+        Requires the docker-image-pull permission. Registry credentials are used
+        for this pull only and are never logged or stored.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [image]
+              properties:
+                image: { type: string }
+                timeout_seconds: { type: integer, minimum: 1, maximum: 3600 }
+                registry:
+                  type: object
+                  properties:
+                    server: { type: string }
+                    username: { type: string }
+                    password: { type: string }
+      responses:
+        "200": { description: Image present (ok, alreadyPresent, progress). }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "502": { description: Image pull failed. }
 
   /appmesh/config:
     get:
@@ -1674,6 +1774,10 @@ paths:
 
 components:
   securitySchemes:
+    localAccessToken:
+      type: http
+      scheme: bearer
+      description: Node-local access token issued by appmesh-auth.sh access-token on the node.
     oidcBearer:
       type: oauth2
       description: Discover authorization endpoints from the configured OpenID Connect metadata.
@@ -2492,3 +2596,4 @@ components:
 
 security:
   - oidcBearer: [openid]
+  - localAccessToken: []

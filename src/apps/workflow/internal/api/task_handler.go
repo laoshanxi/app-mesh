@@ -133,8 +133,16 @@ func newPrincipalHTTPClient(opts appmesh.Option) (*http.Client, string, error) {
 	}
 	verify := tlsconf.VerifyEnabled()
 	tlsConfig := &tls.Config{MinVersion: tls.VersionTLS12, InsecureSkipVerify: !verify}
-	// CA pinning is TLS-only; a leftover APPMESH_CA must not fail a plaintext daemon.
+	// CA pinning and the client certificate are TLS-only; a leftover
+	// APPMESH_CA must not fail a plaintext daemon.
 	if !opts.PlainTransport {
+		if opts.SSLClientCertificateFile != "" && opts.SSLClientCertificateKeyFile != "" {
+			cert, err := tls.LoadX509KeyPair(opts.SSLClientCertificateFile, opts.SSLClientCertificateKeyFile)
+			if err != nil {
+				return nil, "", fmt.Errorf("load App Mesh client certificate: %w", err)
+			}
+			tlsConfig.Certificates = []tls.Certificate{cert}
+		}
 		if caPath := tlsconf.ResolveCA(); caPath != "" {
 			pem, err := os.ReadFile(caPath)
 			if err != nil {

@@ -1,0 +1,20 @@
+# Control-side configuration. Copy to control.properties and adjust paths.
+tls.ca=/opt/appmesh-control/certs/ca.pem
+tls.cert=/opt/appmesh-control/certs/client.pem
+tls.key=/opt/appmesh-control/certs/client-key.pem
+http.read_timeout_ms=3700000
+
+# Node 1 (ECS 1) - primary flow: token issued by admin local command
+node.ecs1.url=https://10.0.0.11:6060
+node.ecs1.token_file=/opt/appmesh-control/tokens/ecs1.token
+
+# Node 2 (ECS 2)
+node.ecs2.url=https://10.0.0.12:6060
+node.ecs2.token_file=/opt/appmesh-control/tokens/ecs2.token
+
+# Optional fallback: client_credentials short token (30-minute auto-renewal).
+# Export machine credentials from each ECS to secrets/ first.
+# node.ecs1.client_id=appmesh-container-agent
+# node.ecs1.secret_file=/opt/appmesh-control/secrets/ecs1-container-agent-client
+# node.ecs2.client_id=appmesh-container-agent
+# node.ecs2.secret_file=/opt/appmesh-control/secrets/ecs2-container-agent-client

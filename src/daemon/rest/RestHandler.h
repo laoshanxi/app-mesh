@@ -8,6 +8,7 @@
 
 #include "handler/AppHandler.h"
 #include "handler/ConfigHandler.h"
+#include "handler/DockerHandler.h"
 #include "handler/FileHandler.h"
 #include "handler/MetricsHandler.h"
 #include "metrics/PrometheusRest.h"
@@ -69,6 +70,7 @@ private:
 	SecurityHandler m_securityHandler;
 	WorkflowHandler m_workflowHandler;
 	ConfigHandler m_configHandler;
+	DockerHandler m_dockerHandler;
 	MetricsHandler m_metricsHandler;
 	TenancyHandler m_tenancyHandler;
 };

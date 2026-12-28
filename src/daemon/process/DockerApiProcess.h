@@ -91,6 +91,11 @@ public:
 	// alive until the pull thread reports its exit.
 	bool running() const override;
 
+	// Request the local agent's container/image service; timeoutSeconds 0 keeps the default.
+	static std::shared_ptr<HttpResponse> requestDockerAgent(const web::http::method &mtd, const std::string &path,
+															std::map<std::string, std::string> query, Json::Value *body,
+															long timeoutSeconds = 0);
+
 protected:
 	// stdinPipe is rejected at registration; unused, satisfies the backend contract.
 	pid_t startImpl(std::string cmd, std::string execUser, std::string workDir, std::map<std::string, std::string> envMap,
@@ -100,11 +105,6 @@ protected:
 	void terminateImpl() override;
 
 private:
-	// Request the agent's container service; timeoutSeconds 0 keeps the default.
-	const std::shared_ptr<HttpResponse> requestContainer(const web::http::method &mtd, const std::string &path,
-														 std::map<std::string, std::string> query, Json::Value *body,
-														 long timeoutSeconds = 0) const;
-
 	// POST /image/ensure on a worker thread; progress lands in the stdout file.
 	void startApiImagePull(std::map<std::string, std::string> envMap, int pullTimeoutSeconds,
 						   const std::string &stdoutFile);

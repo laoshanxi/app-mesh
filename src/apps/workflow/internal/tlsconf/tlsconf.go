@@ -173,6 +173,27 @@ func ResolveCA() string {
 	return ""
 }
 
+// ResolveClientCertificate returns the client certificate and key pair that the
+// workflow presents to a daemon with VerifyClient enabled: the first complete
+// pair found at <workDir>/ssl/client.pem + client-key.pem, then
+// <root>/ssl/client.pem + client-key.pem. Both paths are empty when neither
+// location has the pair.
+func ResolveClientCertificate() (certPath, keyPath string) {
+	root := resolveInstallRoot()
+	workDir := resolveWorkDir(root)
+	for _, dir := range []string{
+		filepath.Join(workDir, "ssl"),
+		filepath.Join(root, "ssl"),
+	} {
+		cert := filepath.Join(dir, "client.pem")
+		key := filepath.Join(dir, "client-key.pem")
+		if isRegularFile(cert) && isRegularFile(key) {
+			return cert, key
+		}
+	}
+	return "", ""
+}
+
 // readDaemonRESTConfig reads the daemon's effective REST settings from the
 // first existing config file in its own search order, then applies the
 // APPMESH_REST_<Key> overrides both processes honor — the port keys and the
@@ -309,10 +330,11 @@ func envSSLEnabled() (enabled, overridden bool) {
 	return value == "true", true
 }
 
-// Apply sets the transport and verification fields of opt from the
-// environment: plaintext dials when the daemon runs plaintext frames (no CA
-// is loaded then — a leftover APPMESH_CA must not become a hard failure), and
-// on TLS verify by default, pin APPMESH_CA when provided, skipping
+// Apply sets the transport, verification, and client-certificate fields of opt
+// from the environment: plaintext dials when the daemon runs plaintext frames
+// (no CA is loaded then — a leftover APPMESH_CA must not become a hard
+// failure), and on TLS verify by default, pin APPMESH_CA when provided, and
+// present the node client certificate pair when it exists, skipping
 // verification only on explicit opt-out. A configured CA that cannot be loaded
 // is a hard error at client creation — never a silent fallback to skipping
 // verification.
@@ -320,6 +342,10 @@ func Apply(opt *appmesh.Option) {
 	if TransportPlain() {
 		opt.PlainTransport = true
 		return
+	}
+	if certPath, keyPath := ResolveClientCertificate(); certPath != "" {
+		opt.SSLClientCertificateFile = certPath
+		opt.SSLClientCertificateKeyFile = keyPath
 	}
 	if !VerifyEnabled() {
 		opt.InsecureSkipVerify = true

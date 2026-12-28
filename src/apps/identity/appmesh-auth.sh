@@ -23,9 +23,35 @@ resolve_script_dir() {
     CDPATH= cd -- "$(dirname -- "${source}")" && pwd -P
 }
 
+# Mirror Utility::initPaths: when no work-dir override is set, peek
+# BaseConfig.WorkingDirectory from <root>/work/config/config.yaml and then
+# <root>/config/config.yaml before falling back to <root>/work.
+peek_working_directory() {
+    local root=$1 config value=""
+    for config in "${root}/work/config/config.yaml" "${root}/config/config.yaml"; do
+        [[ -f "${config}" ]] || continue
+        value=$(awk '
+            /^[^ \t#]/ { in_base = ($0 ~ /^BaseConfig:[ \t]*(#.*)?$/) }
+            in_base && $1 == "WorkingDirectory:" {
+                sub(/^[^:]*:[ \t]*/, "")
+                sub(/[ \t]+#.*$/, "")
+                gsub(/^["\047]|["\047]$/, "")
+                print
+                exit
+            }' "${config}" 2>/dev/null || true)
+        break
+    done
+    printf '%s' "${value}"
+}
+
 SCRIPT_DIR=$(resolve_script_dir)
 APPMESH_ROOT=${APPMESH_HOME:-$(CDPATH= cd -- "${SCRIPT_DIR}/.." && pwd -P)}
-APPMESH_WORK_DIR=${APPMESH_WORK_DIR:-${APPMESH_BaseConfig_WorkingDirectory:-${APPMESH_ROOT}/work}}
+if [[ -z "${APPMESH_WORK_DIR:-}" && -z "${APPMESH_BaseConfig_WorkingDirectory:-}" ]]; then
+    CONFIG_WORK_DIR=$(peek_working_directory "${APPMESH_ROOT}")
+    APPMESH_WORK_DIR=${CONFIG_WORK_DIR:-${APPMESH_ROOT}/work}
+else
+    APPMESH_WORK_DIR=${APPMESH_WORK_DIR:-${APPMESH_BaseConfig_WorkingDirectory}}
+fi
 if [[ "${APPMESH_WORK_DIR}" != /* ]]; then
     APPMESH_WORK_DIR="${APPMESH_ROOT}/${APPMESH_WORK_DIR}"
 fi
@@ -799,6 +825,342 @@ request_service_client_token() {
 
 request_automation_token() {
     request_service_client_token "${DEX_AUTOMATION_CLIENT_ID}"
+}
+
+access_token_dir() {
+    printf '%s' "${AUTH_STATE_DIR}/tokens"
+}
+
+access_token_file_for_id() {
+    local token_id=$1
+    [[ "${token_id}" =~ ^[0-9a-f]{16,64}$ ]] || {
+        echo "invalid token id: ${token_id}" >&2
+        return 1
+    }
+    printf '%s/%s.token' "$(access_token_dir)" "${token_id}"
+}
+
+prepare_access_token_dir() {
+    local dir owner
+    dir=$(access_token_dir)
+    [[ ! -L "${dir}" ]] || {
+        echo "refusing symbolic-link access token directory: ${dir}" >&2
+        return 1
+    }
+    [[ ! -L "${AUTH_STATE_DIR}" ]] || {
+        echo "refusing symbolic-link authentication state directory: ${AUTH_STATE_DIR}" >&2
+        return 1
+    }
+    install -d -m 700 "${AUTH_STATE_DIR}" || return 1
+    owner=$(stat_fmt '%u:%g' "${AUTH_STATE_DIR}") || return 1
+    if [[ ! -e "${dir}" ]]; then
+        mkdir -m 700 "${dir}" || return 1
+    fi
+    [[ -d "${dir}" ]] || {
+        echo "access token path is not a directory: ${dir}" >&2
+        return 1
+    }
+    [[ "$(stat_fmt '%u:%g' "${dir}")" == "${owner}" ]] || {
+        echo "access token directory owner must match ${AUTH_STATE_DIR}: ${dir}" >&2
+        return 1
+    }
+    chmod 700 "${dir}" || return 1
+}
+
+acquire_access_token_lock() {
+    prepare_access_token_dir || return 1
+    ACCESS_TOKEN_LOCK="$(access_token_dir)/.lock"
+    if ! mkdir "${ACCESS_TOKEN_LOCK}" 2>/dev/null; then
+        echo "another access-token command is running" >&2
+        return 1
+    fi
+    trap 'rmdir "${ACCESS_TOKEN_LOCK:-}" 2>/dev/null || true' EXIT
+}
+
+access_token_ttl_seconds() {
+    local value=$1 amount unit multiplier total
+    if [[ ! "${value}" =~ ^([0-9]{1,9})(mo|s|m|h|d|w|y)$ ]]; then
+        echo "duration must look like 30m, 12h, 30d, or 1mo (units: s, m, h, d, w, mo, y)" >&2
+        return 1
+    fi
+    amount=$((10#${BASH_REMATCH[1]}))
+    unit=${BASH_REMATCH[2]}
+    if (( amount <= 0 )); then
+        echo "duration must be greater than zero" >&2
+        return 1
+    fi
+    case "${unit}" in
+        s) multiplier=1 ;;
+        m) multiplier=60 ;;
+        h) multiplier=3600 ;;
+        d) multiplier=86400 ;;
+        w) multiplier=604800 ;;
+        mo) multiplier=2592000 ;;
+        y) multiplier=31536000 ;;
+    esac
+    total=$((amount * multiplier))
+    if (( total > 315360000 )); then
+        echo "duration must not exceed 3650 days" >&2
+        return 1
+    fi
+    printf '%s' "${total}"
+}
+
+format_epoch_utc() {
+    local epoch=$1
+    date -u -d "@${epoch}" '+%Y-%m-%dT%H:%M:%SZ' 2>/dev/null ||
+        date -u -r "${epoch}" '+%Y-%m-%dT%H:%M:%SZ'
+}
+
+resolve_access_token_principal() {
+    local requested=$1 issuer
+    case "${requested}" in
+        "${DEX_AUTOMATION_CLIENT_ID}")
+            issuer=${APPMESH_AUTH_ISSUER:-$(oidc_value issuer http://127.0.0.1:6065/auth)}
+            stable_principal_id "${issuer}" "${DEX_AUTOMATION_SUBJECT}" || return 1
+            ;;
+        "${DEX_CONTAINER_AGENT_CLIENT_ID}")
+            issuer=${APPMESH_AUTH_ISSUER:-$(oidc_value issuer http://127.0.0.1:6065/auth)}
+            stable_principal_id "${issuer}" "${DEX_CONTAINER_AGENT_SUBJECT}" || return 1
+            ;;
+        "${DEX_DIGITAL_HUMAN_CLIENT_ID}")
+            issuer=${APPMESH_AUTH_ISSUER:-$(oidc_value issuer http://127.0.0.1:6065/auth)}
+            stable_principal_id "${issuer}" "${DEX_DIGITAL_HUMAN_SUBJECT}" || return 1
+            ;;
+        oidc:*)
+            [[ "${requested}" =~ ^oidc:[0-9a-f]{64}$ ]] || {
+                echo "invalid principal id: ${requested}" >&2
+                return 1
+            }
+            printf '%s' "${requested}"
+            ;;
+        *)
+            echo "unknown principal '${requested}'; use a built-in client id or an oidc:<sha256> principal id" >&2
+            return 1
+            ;;
+    esac
+}
+
+validate_access_token_principal() {
+    local principal=$1 admin_role
+    [[ -f "${AUTHORIZATION_RUNTIME}" ]] || {
+        echo "authorization policy is not initialized: ${AUTHORIZATION_RUNTIME}" >&2
+        return 1
+    }
+    admin_role=$(awk '$1 == "first_admin_role:" { sub(/^[^:]*:[[:space:]]*/, ""); gsub(/["\047]/, ""); print; exit }' "${AUTHORIZATION_RUNTIME}")
+    admin_role=${admin_role:-appmesh-admin}
+    local rc=0
+    awk -v key="    ${principal}:" -v admin_role="${admin_role}" '
+        BEGIN { in_principals=0; in_block=0; in_roles=0; found=0; status=""; roles="" }
+        /^  principals:[[:space:]]*$/ { in_principals=1; next }
+        in_principals && /^  [^[:space:]]/ { in_principals=0 }
+        !in_principals { next }
+        $0 == key { found=1; in_block=1; in_roles=0; next }
+        in_block && /^    [^[:space:]]/ { in_block=0 }
+        in_block {
+            line=$0
+            if (line ~ /^      status:/) {
+                sub(/^      status:[[:space:]]*/, "", line); gsub(/["\047]/, "", line); status=line
+            } else if (line ~ /^      roles:/) {
+                sub(/^      roles:[[:space:]]*/, "", line)
+                if (line ~ /^\[/) {
+                    gsub(/[][[:space:]"\047]/, "", line); roles=roles "," line
+                } else if (line == "") { in_roles=1 }
+            } else if (in_roles && line ~ /^        - /) {
+                sub(/^        - /, "", line); gsub(/["\047]/, "", line); roles=roles "," line
+            } else if (in_roles && line ~ /^      [^[:space:]]/) { in_roles=0 }
+        }
+        END {
+            if (!found) exit 2
+            gsub(/^,|,$/, "", roles)
+            if (status != "active") exit 3
+            n=split(roles, arr, ",")
+            for (i=1; i<=n; i++)
+                if (arr[i] == admin_role || arr[i] == "appmesh-admin" || arr[i] == "appmesh-maintenance") exit 4
+            exit 0
+        }' "${AUTHORIZATION_RUNTIME}" || rc=$?
+    if [[ ${rc} -ne 0 ]]; then
+        case ${rc} in
+            2) echo "principal is not present in the authorization policy: ${principal}" >&2 ;;
+            3) echo "principal is not active: ${principal}" >&2 ;;
+            4) echo "privileged principals cannot receive local access tokens: ${principal}" >&2 ;;
+            *) echo "invalid authorization policy: ${AUTHORIZATION_RUNTIME}" >&2 ;;
+        esac
+        return 1
+    fi
+}
+
+validate_access_token_label() {
+    local label=$1
+    [[ "${#label}" -le 128 ]] || {
+        echo "label must be at most 128 characters" >&2
+        return 1
+    }
+    [[ "${label}" =~ ^[A-Za-z0-9._:@/\ -]*$ ]] || {
+        echo "label contains unsupported characters" >&2
+        return 1
+    }
+}
+
+write_access_token_file() {
+    local principal=$1 label=$2 ttl_seconds=$3 token=$4
+    local token_id=${token#ampt_}
+    token_id=${token_id%%_*}
+    local file owner temporary
+    file=$(access_token_file_for_id "${token_id}") || return 1
+    owner=$(stat_fmt '%u:%g' "${AUTH_STATE_DIR}") || return 1
+    temporary=$(mktemp "$(access_token_dir)/.${token_id}.XXXXXX") || return 1
+    chmod 600 "${temporary}"
+    match_owner "${owner}" "${temporary}" || {
+        rm -f "${temporary}"
+        return 1
+    }
+    local now expires sha256
+    now=$(date +%s)
+    expires=$((now + ttl_seconds))
+    sha256=$(printf '%s' "${token}" | openssl dgst -sha256 | awk '{print $NF}' | tr 'A-F' 'a-f')
+    [[ "${sha256}" =~ ^[0-9a-f]{64}$ ]] || {
+        rm -f "${temporary}"
+        echo "failed to hash access token" >&2
+        return 1
+    }
+    {
+        printf 'token_id=%s\n' "${token_id}"
+        printf 'principal=%s\n' "${principal}"
+        printf 'label=%s\n' "${label}"
+        printf 'created_at=%s\n' "${now}"
+        printf 'expires_at=%s\n' "${expires}"
+        printf 'token_sha256=%s\n' "${sha256}"
+    } >"${temporary}"
+    mv -f "${temporary}" "${file}"
+    chmod 600 "${file}"
+}
+
+issue_access_token_file() {
+    local principal=$1 label=$2 ttl_seconds=$3
+    prepare_access_token_dir || return 1
+    local token_id token
+    token_id=$(openssl rand -hex 16) || return 1
+    [[ ! -e "$(access_token_dir)/${token_id}.token" ]] || {
+        echo "access token id collision" >&2
+        return 1
+    }
+    token="ampt_${token_id}_$(openssl rand -hex 32)" || return 1
+    write_access_token_file "${principal}" "${label}" "${ttl_seconds}" "${token}" || return 1
+    printf '%s' "${token}"
+}
+
+issue_access_token() {
+    local requested=$1 duration=$2 label=${3:-}
+    if [[ -z "${requested}" || -z "${duration}" ]]; then
+        echo "usage: appmesh-auth.sh access-token issue <principal> <duration> [label]" >&2
+        return 2
+    fi
+    local principal ttl_seconds token token_id file expires
+    principal=$(resolve_access_token_principal "${requested}") || return 1
+    validate_access_token_principal "${principal}" || return 1
+    ttl_seconds=$(access_token_ttl_seconds "${duration}") || return 1
+    validate_access_token_label "${label}" || return 1
+    acquire_access_token_lock || return 1
+    token=$(issue_access_token_file "${principal}" "${label}" "${ttl_seconds}") || return 1
+    token_id=${token#ampt_}
+    token_id=${token_id%%_*}
+    file=$(access_token_file_for_id "${token_id}") || return 1
+    expires=$(credential_value "${file}" expires_at) || return 1
+    printf '%s\n' "${token}"
+    printf 'token_id=%s principal=%s expires_at=%s\n' "${token_id}" "${principal}" "$(format_epoch_utc "${expires}")" >&2
+}
+
+list_access_tokens() {
+    local dir file token_id file_id principal label created expires expired now
+    dir=$(access_token_dir)
+    now=$(date +%s)
+    printf 'TOKEN_ID\tPRINCIPAL\tEXPIRES_AT\tLABEL\tSTATUS\n'
+    [[ -d "${dir}" ]] || return 0
+    [[ ! -L "${dir}" ]] || {
+        echo "refusing symbolic-link access token directory: ${dir}" >&2
+        return 1
+    }
+    for file in "${dir}"/*.token; do
+        [[ ! -L "${file}" && -f "${file}" ]] || continue
+        file_id=$(basename "${file}" .token)
+        [[ "${file_id}" =~ ^[0-9a-f]{16,64}$ ]] || continue
+        token_id=$(credential_value "${file}" token_id) || continue
+        [[ "${token_id}" == "${file_id}" ]] || continue
+        principal=$(credential_value "${file}" principal) || continue
+        [[ "${principal}" =~ ^oidc:[0-9a-f]{64}$ ]] || continue
+        label=$(credential_value "${file}" label) || label=""
+        validate_access_token_label "${label}" >/dev/null 2>&1 || continue
+        created=$(credential_value "${file}" created_at) || created=""
+        expires=$(credential_value "${file}" expires_at) || expires=""
+        [[ "${expires}" =~ ^[0-9]+$ ]] || continue
+        expired=active
+        if (( now >= expires )); then
+            expired=expired
+        fi
+        printf '%s\t%s\t%s\t%s\t%s\n' "${file_id}" "${principal}" "$(format_epoch_utc "${expires}")" "${label}" "${expired}"
+    done
+}
+
+revoke_access_token() {
+    local token_id=$1 file
+    if [[ -z "${token_id}" ]]; then
+        echo "usage: appmesh-auth.sh access-token revoke <token-id>" >&2
+        return 2
+    fi
+    acquire_access_token_lock || return 1
+    file=$(access_token_file_for_id "${token_id}") || return 1
+    if [[ -L "${file}" || ! -f "${file}" ]]; then
+        echo "access token not found: ${token_id}" >&2
+        return 1
+    fi
+    rm -f "${file}" || return 1
+    printf 'revoked %s\n' "${token_id}"
+}
+
+replace_access_token() {
+    local old_id=$1 duration=$2 label_override=${3-}
+    if [[ -z "${old_id}" || -z "${duration}" ]]; then
+        echo "usage: appmesh-auth.sh access-token replace <token-id> <duration> [label]" >&2
+        return 2
+    fi
+    local old_file principal old_label label ttl_seconds token new_id new_file expires
+    acquire_access_token_lock || return 1
+    old_file=$(access_token_file_for_id "${old_id}") || return 1
+    if [[ -L "${old_file}" || ! -f "${old_file}" ]]; then
+        echo "access token not found: ${old_id}" >&2
+        return 1
+    fi
+    principal=$(credential_value "${old_file}" principal) || {
+        echo "access token is corrupted: ${old_id}" >&2
+        return 1
+    }
+    validate_access_token_principal "${principal}" || return 1
+    old_label=$(credential_value "${old_file}" label) || old_label=""
+    if [[ -n "${label_override}" ]]; then
+        label=${label_override}
+    else
+        label=${old_label}
+    fi
+    validate_access_token_label "${label}" || return 1
+    ttl_seconds=$(access_token_ttl_seconds "${duration}") || return 1
+    token=$(issue_access_token_file "${principal}" "${label}" "${ttl_seconds}") || return 1
+    new_id=${token#ampt_}
+    new_id=${new_id%%_*}
+    new_file=$(access_token_file_for_id "${new_id}") || return 1
+    if [[ -L "${new_file}" || ! -f "${new_file}" ]]; then
+        echo "failed to create replacement access token" >&2
+        return 1
+    fi
+    expires=$(credential_value "${new_file}" expires_at) || return 1
+    if ! rm -f "${old_file}"; then
+        rm -f "${new_file}"
+        echo "failed to revoke the old access token; replacement rolled back" >&2
+        return 1
+    fi
+    printf '%s\n' "${token}"
+    printf 'replaced %s with token_id=%s principal=%s expires_at=%s\n' "${old_id}" "${new_id}" "${principal}" \
+        "$(format_epoch_utc "${expires}")" >&2
 }
 
 valid_bcrypt_hash() {
@@ -2459,6 +2821,20 @@ case "${action}" in
         validate_service_client "${client_file}" "${2}" "${2#appmesh-}" || exit 1
         cat "${client_file}"
         ;;
+    access-token)
+        is_builtin_auth || { echo "Access tokens are unavailable in external authentication mode" >&2; exit 1; }
+        is_auth_owner || { echo "Access tokens are managed only on the authentication owner" >&2; exit 1; }
+        case "${2:-}" in
+            issue) issue_access_token "${3:-}" "${4:-}" "${5:-}" ;;
+            list) list_access_tokens ;;
+            revoke) revoke_access_token "${3:-}" ;;
+            replace) replace_access_token "${3:-}" "${4:-}" "${5:-}" ;;
+            *)
+                echo "usage: appmesh-auth.sh access-token {issue <principal> <duration> [label]|list|revoke <token-id>|replace <token-id> <duration> [label]}" >&2
+                exit 2
+                ;;
+        esac
+        ;;
     print-initial-password)
         is_builtin_auth || { echo "The initial password is unavailable in external authentication mode" >&2; exit 1; }
         is_auth_owner || { echo "The initial password is managed only on the authentication owner" >&2; exit 1; }
@@ -2526,7 +2902,11 @@ case "${action}" in
         delete_user "${2:-}"
         ;;
     *)
-        echo "usage: appmesh-auth.sh {bootstrap|service|service-health|admin-ui|admin-ui-health|automation-token|service-client-token|service-client-secret|print-initial-password|rotate-initial-password|set-initial-password|forget-initial-password|add-user|delete-user|replication-token|replication-token-revoke|replication-token-restore|replication-token-list|tls-renew}" >&2
+        echo "usage: appmesh-auth.sh {bootstrap|service|service-health|admin-ui|admin-ui-health|automation-token|service-client-token|service-client-secret|access-token|print-initial-password|rotate-initial-password|set-initial-password|forget-initial-password|add-user|delete-user|replication-token|replication-token-revoke|replication-token-restore|replication-token-list|tls-renew}" >&2
+        echo "  access-token issue <principal> <duration> [label]  issue a bearer token (e.g. 30m, 12h, 30d, 1mo); prints the token once" >&2
+        echo "  access-token list                                  list issued tokens without secrets" >&2
+        echo "  access-token revoke <token-id>                     revoke a token immediately" >&2
+        echo "  access-token replace <token-id> <duration> [label] revoke one token and issue its replacement" >&2
         echo "  service-client-token <client-id>   print a client_credentials access token for a machine client" >&2
         echo "  service-client-secret <client-id>  print the machine client client_id and secret for deployment" >&2
         echo "  replication-token <label>  issue a per-follower replication token (printed once); revoke with replication-token-revoke <label>; undo a Vault revocation with replication-token-restore <label>" >&2

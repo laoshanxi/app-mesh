@@ -84,6 +84,9 @@ Authorization:
       - app-output-view
       - config-set
       - config-view
+      - docker-image-view
+      - docker-image-pull
+      - docker-image-delete
       - file-download
       - file-upload
       - file-delete

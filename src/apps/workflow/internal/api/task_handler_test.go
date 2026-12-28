@@ -386,3 +386,17 @@ func TestAuthenticateSendsFreshNonce(t *testing.T) {
 		t.Fatalf("X-Nonce was reused across requests: %q", first)
 	}
 }
+
+// TestNewPrincipalHTTPClientLoadsClientCertificate proves the raw principal
+// lookup client presents the node client certificate too; the SDK path is
+// covered in tlsconf, and both must work when VerifyClient is enabled.
+func TestNewPrincipalHTTPClientLoadsClientCertificate(t *testing.T) {
+	dir := t.TempDir()
+	_, _, err := newPrincipalHTTPClient(appmesh.Option{
+		SSLClientCertificateFile:    filepath.Join(dir, "missing.pem"),
+		SSLClientCertificateKeyFile: filepath.Join(dir, "missing-key.pem"),
+	})
+	if err == nil || !strings.Contains(err.Error(), "client certificate") {
+		t.Fatalf("missing client certificate error = %v, want load failure", err)
+	}
+}

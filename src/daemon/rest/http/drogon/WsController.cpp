@@ -6,6 +6,7 @@
 
 #include "../../../../common/StreamLogger.h"
 #include "../../../../common/Utility.h"
+#include "../../../security/AccessTokenStore.h"
 #include "../../../security/Security.h"
 #include "Adaptor.h"
 
@@ -67,6 +68,9 @@ namespace dgn
 		{
 			if (authorization.size() > MAX_JWT_TOKEN_LENGTH)
 				throw std::domain_error("Authentication required");
+			const auto bearer = Security::validatedBearerToken(Utility::stdStringTrim(authorization));
+			if (AccessTokenStore::isAccessToken(bearer))
+				throw std::domain_error("local access tokens require per-request transports");
 			const auto principal = Security::authenticateBearerAuthorization(authorization);
 			req->attributes()->insert("principalId", principal.id());
 			fccb();

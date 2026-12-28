@@ -123,6 +123,24 @@ namespace
 	// the agent forwards a run with the prompt-reply client exactly when the
 	// value is not "1", and the OpenAPI schema declares the query boolean.
 
+	std::set<std::string> principalPermissions(const DaemonContext &context, const std::string &principalId)
+	{
+		try
+		{
+			if (context.security())
+				return context.security()->permissions(principalId);
+		}
+		catch (const std::exception &)
+		{
+		}
+		return {};
+	}
+
+	bool definitionIsContainer(const Json::Value &definition)
+	{
+		return !Utility::stdStringTrim(GET_JSON_STR_VALUE(definition, JSON_KEY_APP_docker_image)).empty();
+	}
+
 	// Sync-run held request: HttpRequestAutoCleanup's client-disconnect abort and
 	// post-reply app cleanup, plus the task RPC's explicit 408 at the requested
 	// timeout. The run's own completion reply must not beat the timeout past it:
@@ -242,6 +260,7 @@ void AppHandler::apiAppEnable(const std::shared_ptr<HttpRequest> &message, const
 		throw ConflictException(Utility::stringFormat(
 			"application <%s> is a one-shot run instance; enable/disable only applies to registered applications",
 			appName.c_str()));
+	requireContainerAppForDockerScope(principalPermissions(m_context, principalId), app->isContainerized(), "start");
 	bool stale = false;
 	{
 		const auto mutation = config->lockAppMutation();
@@ -525,6 +544,9 @@ std::shared_ptr<Application> AppHandler::parseAndRegRunApp(const std::shared_ptr
 		}
 	}
 
+	requireContainerAppForDockerScope(principalPermissions(m_context, callerPrincipalId), definitionIsContainer(jsonApp),
+									  "run");
+
 	// New direct runs create a transient registration in the request namespace.
 	if (!fromApp)
 	{
@@ -754,6 +776,8 @@ void AppHandler::apiAppAdd(const std::shared_ptr<HttpRequest> &message, const Re
 	auto appName = normalizeAppName(bodyName);
 	jsonApp[JSON_KEY_APP_name] = appName;
 	LOG_DBG << fname << "Registering application <" << appName << ">";
+	requireContainerAppForDockerScope(principalPermissions(m_context, tokenUser), definitionIsContainer(jsonApp),
+									  "register");
 	auto config = m_context.configuration();
 	const auto observed = config->getAppInNamespace(appName, namespaceName, false);
 	const bool manageAll = principalHasPermission(tokenUser, PERMISSION_KEY_app_manage_all);

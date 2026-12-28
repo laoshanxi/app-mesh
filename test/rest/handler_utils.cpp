@@ -94,3 +94,39 @@ TEST_CASE("system namespace gates deny when no permission store answers", "[rest
 	REQUIRE_THROWS_WITH(requireSystemNamespaceReadAccess("oidc:anyone", "system"),
 						"system namespace access requires app-manage-all permission");
 }
+
+TEST_CASE("Docker-scoped principals cannot register, run, or start native applications", "[rest][docker]")
+{
+	// A docker-operator role carries app-reg/app-control plus docker-image-*.
+	// Without this guard, its token holder can register a native command app and
+	// run arbitrary code inside the agent container, where docker.sock and
+	// work/auth are reachable. It must stay limited to applications with
+	// docker_image.
+	const std::set<std::string> dockerOperator = {PERMISSION_KEY_app_reg, PERMISSION_KEY_app_control,
+												 PERMISSION_KEY_docker_image_view, PERMISSION_KEY_docker_image_pull};
+	REQUIRE(isDockerScopedPrincipal(dockerOperator));
+	REQUIRE_THROWS_WITH(requireContainerAppForDockerScope(dockerOperator, false, "register"),
+						"Docker-scoped principals may only register applications with docker_image");
+	REQUIRE_THROWS_WITH(requireContainerAppForDockerScope(dockerOperator, false, "run"),
+						"Docker-scoped principals may only run applications with docker_image");
+	REQUIRE_THROWS_WITH(requireContainerAppForDockerScope(dockerOperator, false, "start"),
+						"Docker-scoped principals may only start applications with docker_image");
+	REQUIRE_NOTHROW(requireContainerAppForDockerScope(dockerOperator, true, "register"));
+
+	// A single docker-image permission is enough to mark the principal scope.
+	REQUIRE(isDockerScopedPrincipal({PERMISSION_KEY_docker_image_delete}));
+	REQUIRE_THROWS_AS(requireContainerAppForDockerScope({PERMISSION_KEY_docker_image_delete}, false, "register"),
+					  AuthorizationException);
+
+	// app-manage-all principals keep full control of native applications.
+	const std::set<std::string> fullAdmin = {PERMISSION_KEY_docker_image_view, PERMISSION_KEY_app_manage_all};
+	REQUIRE_FALSE(isDockerScopedPrincipal(fullAdmin));
+	REQUIRE_NOTHROW(requireContainerAppForDockerScope(fullAdmin, false, "register"));
+
+	// Principals without Docker image permissions (workflow-runner, appmesh-agent)
+	// are not subject to the Docker scope.
+	const std::set<std::string> workflowRunner = {PERMISSION_KEY_app_reg, PERMISSION_KEY_run_app_async};
+	REQUIRE_FALSE(isDockerScopedPrincipal(workflowRunner));
+	REQUIRE_NOTHROW(requireContainerAppForDockerScope(workflowRunner, false, "run"));
+	REQUIRE_FALSE(isDockerScopedPrincipal({}));
+}

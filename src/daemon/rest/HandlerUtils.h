@@ -2,6 +2,7 @@
 #pragma once
 
 #include <memory>
+#include <set>
 #include <string>
 
 #include <json/json.h>
@@ -39,6 +40,13 @@ std::string resolveNamespace(const std::shared_ptr<HttpRequest> &message);
 std::string resolveNamespaceValue(const std::string &headerValue, const std::string &queryValue);
 
 bool principalHasPermission(const std::string &principalId, const std::string &permission);
+
+// Docker-scoped principals hold docker-image-* permissions without app-manage-all.
+// They manage containers only: native command apps would execute inside the agent
+// container with the daemon UID, docker.sock, and work/auth access.
+bool isDockerScopedPrincipal(const std::set<std::string> &permissions);
+void requireContainerAppForDockerScope(const std::set<std::string> &permissions, bool containerized,
+									   const char *operation);
 
 void requireSystemNamespaceAdmin(const std::string &principalId, const std::string &namespaceName, const char *operation);
 void requireSystemNamespaceReadAccess(const std::string &principalId, const std::string &namespaceName);

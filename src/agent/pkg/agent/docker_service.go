@@ -128,6 +128,9 @@ func RegisterContainerRoutes(router *http.ServeMux) error {
 
 	router.Handle("GET "+ContainerPathPrefix+"/ping", guard(handleContainerPing))
 	router.Handle("GET "+ContainerPathPrefix+"/image", guard(handleImageGet))
+	router.Handle("GET "+ContainerPathPrefix+"/image/list", guard(handleImageList))
+	router.Handle("GET "+ContainerPathPrefix+"/image/inspect", guard(handleImageInspect))
+	router.Handle("DELETE "+ContainerPathPrefix+"/image", guard(handleImageRemove))
 	router.Handle("POST "+ContainerPathPrefix+"/image/ensure", guard(handleImageEnsure))
 	router.Handle("POST "+ContainerPathPrefix+"/run", guard(handleContainerRun))
 	router.Handle("GET "+ContainerPathPrefix+"/list", guard(handleContainerList))
@@ -205,13 +208,38 @@ func requirePSK(listenIPs []net.IP, next http.HandlerFunc) http.Handler {
 }
 
 func writeJSON(w http.ResponseWriter, status int, v any) {
+	payload, err := json.Marshal(v)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	payload = append(payload, '\n')
 	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Content-Length", strconv.Itoa(len(payload)))
 	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(v)
+	_, _ = w.Write(payload)
 }
 
 // engineError maps a Docker client error onto the HTTP statuses the daemon's
 // thin client already distinguishes (404 missing, 409 name conflict).
+
+func validImageRef(ref string) bool {
+	if ref == "" || len(ref) > 512 || ref[0] == '/' || strings.Contains(ref, "\\") {
+		return false
+	}
+	for _, segment := range strings.Split(ref, "/") {
+		if segment == ".." {
+			return false
+		}
+	}
+	for i := 0; i < len(ref); i++ {
+		if ref[i] <= 0x20 || ref[i] == 0x7f {
+			return false
+		}
+	}
+	return true
+}
+
 func engineError(w http.ResponseWriter, err error) {
 	switch {
 	case errdefs.IsNotFound(err):
@@ -239,8 +267,8 @@ func handleContainerPing(w http.ResponseWriter, r *http.Request) {
 
 func handleImageGet(w http.ResponseWriter, r *http.Request) {
 	ref := r.URL.Query().Get("ref")
-	if ref == "" {
-		http.Error(w, "missing ref", http.StatusBadRequest)
+	if !validImageRef(ref) {
+		http.Error(w, "invalid ref", http.StatusBadRequest)
 		return
 	}
 	cli, err := engineClient()
@@ -389,14 +417,102 @@ func runImagePull(ctx context.Context, ref string, auth registryAuth) ensureResu
 	return ensureResult{OK: true, Progress: dump}
 }
 
+func handleImageList(w http.ResponseWriter, r *http.Request) {
+	cli, err := engineClient()
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadGateway)
+		return
+	}
+	summaries, err := cli.ImageList(r.Context(), image.ListOptions{})
+	if err != nil {
+		engineError(w, err)
+		return
+	}
+	type entry struct {
+		ID       string   `json:"id"`
+		RepoTags []string `json:"repoTags"`
+		Size     int64    `json:"size"`
+		Created  int64    `json:"created"`
+	}
+	list := make([]entry, 0, len(summaries))
+	for _, item := range summaries {
+		list = append(list, entry{
+			ID:       item.ID,
+			RepoTags: item.RepoTags,
+			Size:     item.Size,
+			Created:  item.Created,
+		})
+	}
+	writeJSON(w, http.StatusOK, list)
+}
+
+func handleImageInspect(w http.ResponseWriter, r *http.Request) {
+	ref := r.URL.Query().Get("ref")
+	if !validImageRef(ref) {
+		http.Error(w, "invalid ref", http.StatusBadRequest)
+		return
+	}
+	cli, err := engineClient()
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadGateway)
+		return
+	}
+	insp, err := cli.ImageInspect(r.Context(), ref)
+	if err != nil {
+		engineError(w, err)
+		return
+	}
+	created := int64(0)
+	if parsed, err := time.Parse(time.RFC3339Nano, insp.Created); err == nil {
+		created = parsed.Unix()
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"id":           insp.ID,
+		"repoTags":     insp.RepoTags,
+		"repoDigests":  insp.RepoDigests,
+		"size":         insp.Size,
+		"created":      created,
+		"architecture": insp.Architecture,
+		"os":           insp.Os,
+	})
+}
+
+func handleImageRemove(w http.ResponseWriter, r *http.Request) {
+	ref := r.URL.Query().Get("ref")
+	if !validImageRef(ref) {
+		http.Error(w, "invalid ref", http.StatusBadRequest)
+		return
+	}
+	force := r.URL.Query().Get("force") == "1" || r.URL.Query().Get("force") == "true"
+	cli, err := engineClient()
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadGateway)
+		return
+	}
+	removed, err := cli.ImageRemove(r.Context(), ref, image.RemoveOptions{Force: force, PruneChildren: force})
+	if err != nil {
+		engineError(w, err)
+		return
+	}
+	type entry struct {
+		Untagged string `json:"untagged,omitempty"`
+		Deleted  string `json:"deleted,omitempty"`
+	}
+	result := make([]entry, 0, len(removed))
+	for _, item := range removed {
+		result = append(result, entry{Untagged: item.Untagged, Deleted: item.Deleted})
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "removed": result})
+}
+
 func handleImageEnsure(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Ref            string       `json:"ref"`
 		Auth           registryAuth `json:"auth"`
 		TimeoutSeconds int          `json:"timeoutSeconds"`
 	}
-	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&body); err != nil || body.Ref == "" {
-		http.Error(w, "body must carry a ref", http.StatusBadRequest)
+	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&body); err != nil || !validImageRef(body.Ref) {
+		http.Error(w, "body must carry a valid ref", http.StatusBadRequest)
 		return
 	}
 	timeout := defaultPullTimeout

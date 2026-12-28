@@ -1,0 +1,47 @@
+name: ${COMPOSE_PROJECT_NAME:-appmesh-node}
+
+services:
+  appmesh:
+    image: ${APPMESH_IMAGE:-laoshanxi/appmesh:latest}
+    container_name: ${NODE_NAME:-appmesh}
+    hostname: ${NODE_NAME:-appmesh}
+    restart: always
+    environment:
+      # mTLS on every App Mesh listener (agent 6060, engine 6062/6063).
+      APPMESH_REST_SSL_VerifyClient: "true"
+      APPMESH_REST_SSL_VerifyServer: "true"
+      APPMESH_REST_SSL_SSLEnabled: "true"
+      # Only 6060 is published; 6062/6063 stay internal.
+      APPMESH_REST_RestListenAddress: "0.0.0.0"
+      APPMESH_REST_SSL_SSLCertificateFile: "ssl/server.pem"
+      APPMESH_REST_SSL_SSLCertificateKeyFile: "ssl/server-key.pem"
+      APPMESH_REST_SSL_SSLCaPath: "ssl/ca.pem"
+      APPMESH_REST_SSL_SSLClientCertificateFile: "ssl/client.pem"
+      APPMESH_REST_SSL_SSLClientCertificateKeyFile: "ssl/client-key.pem"
+      APPMESH_REST_PrometheusExporterListenPort: "0"
+      APPMESH_AUTH_REFRESH_TOKEN: "false"
+      APPMESH_ADMIN_PASSWORD_FILE: /run/secrets/admin-password
+      # Replaced binaries use the libraries shipped in the image.
+      LD_LIBRARY_PATH: /opt/appmesh/lib
+    ports:
+      - "${LISTEN_BIND:-0.0.0.0}:${PUBLIC_PORT:-6060}:6060"
+    volumes:
+      - ./work:/opt/appmesh/work
+      - ./work/ssl:/opt/appmesh/work/ssl
+      # Built Linux binaries and updated auth launcher replace the image copies.
+      - ./bin/appmesh:/opt/appmesh/bin/appmesh:ro
+      - ./bin/agent:/opt/appmesh/bin/agent:ro
+      - ./bin/appmesh-auth.sh:/opt/appmesh/script/appmesh-auth.sh:ro
+      - ./secrets/admin-password:/run/secrets/admin-password:ro
+      - /var/run/docker.sock:/var/run/docker.sock
+    group_add:
+      - "${DOCKER_GID:-0}"
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"

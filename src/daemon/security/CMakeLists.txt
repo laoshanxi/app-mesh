@@ -2,6 +2,7 @@
 
 # --- Define library ---
 set(SRC_LIST
+  AccessTokenStore.cpp
   AuthReplicator.cpp
   AuthReplicationTokens.cpp
   ClusterNodes.cpp
