@@ -1072,7 +1072,7 @@ issue_access_token() {
 }
 
 list_access_tokens() {
-    local dir file token_id file_id principal label created expires expired now
+    local dir file token_id file_id principal label expires expired now
     dir=$(access_token_dir)
     now=$(date +%s)
     printf 'TOKEN_ID\tPRINCIPAL\tEXPIRES_AT\tLABEL\tSTATUS\n'
@@ -1091,7 +1091,6 @@ list_access_tokens() {
         [[ "${principal}" =~ ^oidc:[0-9a-f]{64}$ ]] || continue
         label=$(credential_value "${file}" label) || label=""
         validate_access_token_label "${label}" >/dev/null 2>&1 || continue
-        created=$(credential_value "${file}" created_at) || created=""
         expires=$(credential_value "${file}" expires_at) || expires=""
         [[ "${expires}" =~ ^[0-9]+$ ]] || continue
         expired=active
