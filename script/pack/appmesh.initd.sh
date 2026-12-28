@@ -184,6 +184,14 @@ start_service() {
             local -a runuser_args=(-u "$APPMESH_DAEMON_EXEC_USER")
             if [ -n "${APPMESH_DAEMON_EXEC_USER_GROUP:-}" ]; then
                 runuser_args+=(-g "$APPMESH_DAEMON_EXEC_USER_GROUP")
+                # runuser skips initgroups(3) when --group is given; pass the
+                # user's supplementary groups so Apps keep e.g. the docker group.
+                local -a user_groups=()
+                local user_group=""
+                read -ra user_groups <<<"$(id -Gn "$APPMESH_DAEMON_EXEC_USER" 2>/dev/null || true)"
+                for user_group in "${user_groups[@]}"; do
+                    runuser_args+=(-G "$user_group")
+                done
             fi
             nohup runuser "${runuser_args[@]}" -- "$PROG" </dev/null >/dev/null 2>&1 &
         else

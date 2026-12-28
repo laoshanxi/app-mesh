@@ -138,10 +138,10 @@ jobs:
           [ -n "$ADMIN_JWT" ] || { echo "failed to obtain the client_credentials token"; exit 1; }
           HOST_CLIENT_FILE=/opt/appmesh/work/auth/secrets/container-agent-client
           for _ in $(seq 1 10); do
-            sudo test -r "${HOST_CLIENT_FILE}" && break
+            [ -r "${HOST_CLIENT_FILE}" ] && break
             sleep 2
           done
-          sudo test -r "${HOST_CLIENT_FILE}" || { echo "container-agent client credential was not created"; exit 1; }
+          [ -r "${HOST_CLIENT_FILE}" ] || { echo "container-agent client credential was not created"; exit 1; }
           # container_monitor.py runs on the host and uses its own credential
           # provider; install the published SDK and Docker client from PyPI.
           sudo python3 -m pip install appmesh docker --break-system-packages
