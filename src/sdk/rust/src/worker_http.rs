@@ -1,4 +1,3 @@
-// worker_http.rs
 // Server SDK implementation for App Mesh (HTTP)
 
 use bytes::Bytes;

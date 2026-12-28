@@ -1,4 +1,3 @@
-# iot_mqtt_publisher.py
 import json
 import random
 import time

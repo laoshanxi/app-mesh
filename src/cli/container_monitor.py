@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-# container_monitor.py
 """Monitor a Docker container and clean up the corresponding App Mesh applications when it exits."""
 
 import os

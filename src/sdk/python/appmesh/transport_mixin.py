@@ -1,4 +1,3 @@
-# transport_mixin.py
 """Shared transport logic for TCP and WSS clients."""
 
 # Standard library imports

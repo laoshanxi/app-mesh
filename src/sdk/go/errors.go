@@ -1,4 +1,3 @@
-// errors.go
 package appmesh
 
 import "fmt"

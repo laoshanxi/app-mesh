@@ -1,4 +1,3 @@
-// client_http.go
 package appmesh
 
 import (

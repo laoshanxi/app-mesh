@@ -1,4 +1,3 @@
-// request_signature.rs
 //! HMAC-SHA256 request signing (anti-tamper layer).
 //!
 //! Mirrors the daemon's `src/daemon/security/RequestSignature.cpp` byte-for-byte;

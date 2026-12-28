@@ -1,4 +1,3 @@
-# app.py
 """Application definition"""
 
 import json

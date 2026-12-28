@@ -1,4 +1,3 @@
-// streaming.go
 package appmesh
 
 import (

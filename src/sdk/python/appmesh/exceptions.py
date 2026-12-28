@@ -1,4 +1,3 @@
-# exceptions.py
 """App Mesh SDK exception hierarchy."""
 
 

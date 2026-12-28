@@ -1,4 +1,3 @@
-// wss_transport.rs
 //! WebSocket Secure transport using tokio-tungstenite with rustls TLS backend.
 //! Read and write halves are split so the demuxer can read concurrently with sends.
 

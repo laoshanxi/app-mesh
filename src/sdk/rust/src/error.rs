@@ -1,4 +1,3 @@
-// error.rs
 
 use reqwest::StatusCode;
 use std::fmt;

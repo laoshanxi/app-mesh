@@ -1,4 +1,3 @@
-# __init__.py
 """
 App Mesh SDK package initializer with lazy loading support.
 

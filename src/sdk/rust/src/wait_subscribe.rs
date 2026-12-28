@@ -1,4 +1,3 @@
-// wait_subscribe.rs
 //! Subscribe-based `wait_for_run` shared by TCP and WSS transports.
 //!
 //! Event-topic contract (docs/source/engine/AppManagement.md, "Lifecycle events"):

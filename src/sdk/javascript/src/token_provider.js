@@ -1,4 +1,3 @@
-// token_provider.js
 //
 // Access-token provider contract and implementations for App Mesh SDK clients.
 // This module is the SDK's single token-management abstraction.

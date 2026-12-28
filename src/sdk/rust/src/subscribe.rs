@@ -1,4 +1,3 @@
-// subscribe.rs
 //! Message demuxer for routing TCP/WSS responses and event notifications.
 //!
 //! When a subscription is active the background reader owns the transport's

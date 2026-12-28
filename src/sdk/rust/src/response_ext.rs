@@ -1,4 +1,3 @@
-// response_ext.rs
 
 use crate::error::AppMeshError;
 use bytes::Bytes;

@@ -1,4 +1,3 @@
-// lib.rs
 //! AppMesh SDK for Rust
 
 mod client_builder;

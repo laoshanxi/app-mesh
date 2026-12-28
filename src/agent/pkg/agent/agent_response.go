@@ -1,4 +1,3 @@
-// agent_response.go
 package agent
 
 import (

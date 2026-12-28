@@ -1,4 +1,3 @@
-# streaming.py
 """Server-sent-events (SSE) primitives shared by the streaming client APIs.
 
 The daemon answers ``GET /appmesh/apps/{name}/output/stream`` and

@@ -1,4 +1,3 @@
-// tcp_transport.rs
 //! TLS-enabled TCP transport with simple framed messaging protocol.
 //!
 //! Framing format:

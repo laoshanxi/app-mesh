@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-# appmesh_agent.py
 """
 Kubernetes proxy container for launch native application in App Mesh.
 Passes user commands to native App Mesh to launch applications outside

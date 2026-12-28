@@ -1,4 +1,3 @@
-# client_http.py
 # pylint: disable=broad-exception-raised,line-too-long,broad-exception-caught,too-many-lines,import-outside-toplevel
 
 """App Mesh HTTP Client SDK for REST API interactions."""

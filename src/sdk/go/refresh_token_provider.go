@@ -1,4 +1,3 @@
-// refresh_token_provider.go
 package appmesh
 
 import (

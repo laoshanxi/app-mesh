@@ -1,4 +1,3 @@
-# tcp_transport.py
 """TCP Transport layer handling socket connections."""
 __all__ = ["TCPTransport"]
 

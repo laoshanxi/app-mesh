@@ -1,4 +1,3 @@
-# config.py
 """MQTT configuration"""
 
 BROKER = "localhost"  # MQTT broker address

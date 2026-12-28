@@ -1,4 +1,3 @@
-# mqtt_subscriber.py
 # pylint: disable=line-too-long,broad-exception-caught
 import os
 

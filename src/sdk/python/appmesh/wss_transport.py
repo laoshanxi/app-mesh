@@ -1,4 +1,3 @@
-# wss_transport.py
 """WebSocket Secure (WSS) Transport layer handling WebSocket connections."""
 __all__ = ["WSSTransport"]
 

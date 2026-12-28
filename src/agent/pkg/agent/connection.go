@@ -1,4 +1,3 @@
-// connection.go
 package agent
 
 import (

@@ -1,4 +1,3 @@
-# app_run.py
 """Application run object for remote application execution."""
 
 from contextlib import contextmanager

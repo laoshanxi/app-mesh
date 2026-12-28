@@ -1,4 +1,3 @@
-// client_tcp.go
 package appmesh
 
 import (

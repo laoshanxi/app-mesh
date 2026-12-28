@@ -1,4 +1,3 @@
-// http_conn.go
 package appmesh
 
 import (

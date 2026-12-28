@@ -1,4 +1,3 @@
-// tls_config.rs
 //! Shared TLS type definitions used by TCP and WSS transports.
 
 use rustls::pki_types::pem::PemObject;

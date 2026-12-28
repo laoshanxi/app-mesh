@@ -1,4 +1,3 @@
-// client_builder.rs
 //! Builder pattern for constructing AppMesh clients with better ergonomics and validation.
 
 use std::path::PathBuf;

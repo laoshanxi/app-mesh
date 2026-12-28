@@ -1,4 +1,3 @@
-// tenancy.go
 package appmesh
 
 import (

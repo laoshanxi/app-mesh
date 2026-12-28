@@ -1,4 +1,3 @@
-// appmesh.js
 import axios from 'axios';
 import { StaticAccessTokenProvider, RefreshTokenProvider } from './token_provider.js';
 import {

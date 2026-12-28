@@ -1,4 +1,3 @@
-// request_signature.go
 package appmesh
 
 import (

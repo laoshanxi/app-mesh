@@ -1,4 +1,3 @@
-# request_signature.py
 """Opt-in HMAC-SHA256 request signing (docs/source/security/Security.md, "Request replay
 protection and signatures").
 

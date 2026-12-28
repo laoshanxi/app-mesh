@@ -1,4 +1,3 @@
-// client_wss.rs
 
 use crate::client_http::{
     build_sse_side_channel, encode_file_path, encode_path_segment, open_sse_side_channel, task_body_bytes, AppMeshClient,
