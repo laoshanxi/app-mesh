@@ -17,7 +17,7 @@ struct SandboxSpec
 	std::vector<std::string> readOnlyPaths; ///< extra strict-mode read rules (the application shell script)
 };
 
-/// Parses off | write | strict (case-insensitive); any other text returns fallback.
+/// Parse off | write | strict (case-insensitive); any other text returns fallback.
 SandboxMode parseSandboxMode(const std::string &text, SandboxMode fallback);
 const char *sandboxModeName(SandboxMode mode);
 /// The stricter of two modes (Off < Write < Strict).
@@ -29,8 +29,7 @@ public:
 	static std::uint64_t handledAccess(SandboxMode mode, int abi);
 	/// Highest Landlock ABI of the running kernel; 0 when Landlock is unavailable.
 	static int detectAbi();
-	/// Read-write on workdir and shareDir, plus the strict baseline and readOnlyPaths.
-	/// Returns -1 and fills error when the policy cannot be applied.
+	/// Read-write on workdir and shareDir plus strict baseline and readOnlyPaths; returns ruleset fd or -1 with error.
 	static int buildRuleset(SandboxMode mode, const std::string &workdir, const std::string &shareDir,
 							const std::vector<std::string> &readOnlyPaths, int abi, std::string &error);
 };

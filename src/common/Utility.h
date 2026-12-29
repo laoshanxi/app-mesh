@@ -71,8 +71,6 @@ namespace fs = std::filesystem;
 #define DEV_NULL "/dev/null"
 #endif
 
-#define GET_HTTP_HEADER(message, headerName)                                                                                \
-	message->m_headers.count(headerName) > 0 ? message->m_headers.find(headerName)->second : std::string()
 #define APPMESH_CONFIG_YAML_FILE "config.yaml"
 #define APPMESH_OIDC_CONFIG_FILE "oidc.yaml"
 #define APPMESH_AUTHORIZATION_CONFIG_FILE "authorization.yaml"
@@ -104,20 +102,23 @@ namespace fs = std::filesystem;
 
 constexpr size_t TCP_MESSAGE_HEADER_LENGTH = 8;    // TCP header protocol: 4 bytes magic number + 4 bytes body length
 constexpr uint32_t TCP_MESSAGE_MAGIC = 0x07C707F8; // Magic number for message validation (host byte order)
-constexpr size_t TCP_CHUNK_BLOCK_SIZE =
-	16 * 1024 - 256;
+constexpr size_t TCP_CHUNK_BLOCK_SIZE = 16 * 1024 - 256;
 constexpr size_t TCP_MAX_BLOCK_SIZE = 2UL * 1024 * 1024 * 1024;
 constexpr size_t TCP_MAX_RECV_MSG_SIZE = 200 * 1024 * 1024;
 constexpr size_t MAX_HTTP_BODY_SIZE = 128 * 1024 * 1024;
 constexpr size_t MAX_APP_DEFINITION_SIZE = 4 * 1024 * 1024;
-constexpr size_t MAX_UPLOAD_SIZE =
-	2ULL * 1024 * 1024 * 1024;
+constexpr size_t MAX_UPLOAD_SIZE = 2ULL * 1024 * 1024 * 1024;
 
 #define DEFAULT_LABEL_HOST_NAME "HOST_NAME"
 #define SNAPSHOT_FILE_NAME ".snapshot"
 #define APPMESH_LOCAL_HOST_URL "https://127.0.0.1:6060"
 
 inline const Json::Value EMPTY_STR_JSON;
+
+inline bool isAsciiAlnum(unsigned char c)
+{
+	return (c >= '0' && c <= '9') || (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z');
+}
 
 /// Namespace name as a DNS label: lowercase alphanumeric or '-', at most 63 characters.
 inline bool isValidNamespaceName(const std::string &name)
@@ -131,11 +132,6 @@ inline bool isValidNamespaceName(const std::string &name)
 		if (!lowerAlnum(c) && c != '-')
 			return false;
 	return true;
-}
-
-inline bool isAsciiAlnum(unsigned char c)
-{
-	return (c >= '0' && c <= '9') || (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z');
 }
 
 /// Role/group identifier: 1-128 characters of ASCII alphanumerics, '-' or '_'.
@@ -159,8 +155,7 @@ class Utility
 public:
 	static const std::string getExecutablePath();
 	static const std::string &getBinDir();
-	// Startup-only configuration: call initPaths() once before worker threads
-	// start; the references below are stable only while no initPaths() re-runs.
+	/// Set startup paths once before worker threads start.
 	static void initPaths(const std::string &homeOverride = "", const std::string &workDirOverride = "",
 						  const std::string &configPeekPath = "");
 	static const std::string &getHomeDir();
@@ -174,17 +169,10 @@ public:
 	static bool isFileExist(const std::string &path);
 	static bool isPathTraversalSafe(const std::string &baseDir, const std::string &filePath);
 	static bool validateFilePath(const std::string &filePath, const std::string &allowedBaseDir);
-	// 403 body text for a jailed file path: names the allowed base so a rejected
-	// client can self-correct instead of guessing.
+	/// 403 body text naming the allowed base directory.
 	static std::string filePathNotAllowedMessage(const std::string &allowedBaseDir);
-	// Returns an owned fd (caller closes) or -1; *rejectedOut=true marks a jail
-	// violation (callers answer 403) versus a plain open failure. dirFdOut (write
-	// path, POSIX only) receives the pinned parent dirfd (caller closes) so the
-	// later publish can stay relative to the verified directory.
-	static int openFileWithinJail(const std::string &filePath, bool forWrite, const std::string &allowedBaseDir,
-								  std::string &resolvedOut, bool *rejectedOut = nullptr, int *dirFdOut = nullptr);
-	/// Outcome of unlinkFileWithinJail: callers map Removed to 200, NotFound to
-	/// 404, Rejected to 403, Failed to 500.
+
+	/// Outcome of unlinkFileWithinJail: Removed=200, NotFound=404, Rejected=403, Failed=500.
 	enum class JailUnlinkStatus
 	{
 		Removed,
@@ -192,12 +180,13 @@ public:
 		Rejected,
 		Failed
 	};
-	// Delete-then-verify mirror of openFileWithinJail: pins each parent with openat(O_NOFOLLOW), re-runs the
-	// validateFilePath rules on the dirfd's RESOLVED location, and requires a regular non-symlink leaf, so a
-	// middle directory swapped outside the jail cannot steer the unlink. Windows stays lexical.
+	/// Open a jailed file and return an owned fd, or -1 on failure.
+	static int openFileWithinJail(const std::string &filePath, bool forWrite, const std::string &allowedBaseDir,
+								  std::string &resolvedOut, bool *rejectedOut = nullptr, int *dirFdOut = nullptr);
+	/// Delete-then-verify mirror of openFileWithinJail; Windows stays lexical.
 	static JailUnlinkStatus unlinkFileWithinJail(const std::string &filePath, const std::string &allowedBaseDir,
 												 std::string &resolvedOut);
-	// explicitDirMode != 0: created components are fchmod'd to it (umask-immune), for shared exchange areas.
+	/// Create directories within the jail; explicitDirMode != 0 sets created components to it.
 	static bool createDirectoriesWithinJail(const std::string &dirPath, const std::string &allowedBaseDir,
 											uint16_t explicitDirMode = 0);
 	static bool createDirectory(const std::string &path, fs::perms perms = fs::perms::owner_all | fs::perms::group_all |
@@ -207,21 +196,17 @@ public:
 														   fs::perms::others_read | fs::perms::others_exec);
 	static bool removeDir(const std::string &path);
 	static void removeFile(const std::string &path);
-	// Throws std::runtime_error naming `what` (e.g. "tenancy configuration").
-	static void writeFileAtomic(const std::string &path, const std::string &content, uint16_t mode,
-								const std::string &what);
+	/// Throws std::runtime_error naming `what` (e.g. "tenancy configuration").
+	static void writeFileAtomic(const std::string &path, const std::string &content, uint16_t mode, const std::string &what);
 	static bool runningInContainer();
 	static bool ensureSystemRoot();
 
 	/// Resolve a host or literal to a numeric address; empty on failure.
-	/// timeoutSeconds > 0 bounds the resolver; literals take a fast path.
 	static std::string resolveHostAddress(const std::string &host, std::string &errorText, long timeoutSeconds = 0);
 
 	static bool isNumber(const std::string &str);
 	static bool isDouble(const std::string &str);
 	static std::string stdStringTrim(const std::string &str);
-	// The credential after a case-insensitive "Bearer" scheme; empty when absent.
-	static std::string bearerCredential(const std::string &authorization);
 	static std::string stdStringTrim(const std::string &str, char trimChar, bool leftTrim = true, bool rightTrim = true);
 	static std::string stdStringTrim(const std::string &str, const std::string &trimChars, bool leftTrim = true,
 									 bool rightTrim = true);
@@ -233,81 +218,75 @@ public:
 									 int startPos = 0);
 	static std::string shortID();
 	static std::string uuid();
-
-	// JSON field reads: wrong-typed fields throw (client fault -> 400)
-	static std::string jsonStringField(const Json::Value &value, const std::string &key);
-	static bool jsonBoolField(const Json::Value &value, const std::string &key);
 	static std::string stringFormat(const char *fmt_str, ...);
 	static std::string strToupper(std::string s);
 	static std::string strTolower(std::string s);
 	static bool containsSpecialCharacters(const std::string &str);
 	static std::vector<std::string> str2argv(const std::string &commandLine);
+
+	/// JSON field reads: wrong-typed fields throw (client fault -> 400).
+	static std::string jsonStringField(const Json::Value &value, const std::string &key);
+	static bool jsonBoolField(const Json::Value &value, const std::string &key);
 	static Json::Value text2json(const std::string &str);
 	static std::string jsonToYaml(const Json::Value &j, std::shared_ptr<YAML::Emitter> out = nullptr);
 	static Json::Value yamlToJson(const YAML::Node &node);
+
 	static void initLogging(const std::string &name);
 	static bool setLogLevel(const std::string &level);
 
 	static unsigned long long getThreadId();
 	static void setThreadName(const std::string &name);
+
 	static std::map<std::string, std::string> fileAttributeHeaders(const std::string &file);
-	// Strict decimal permission bits 0-511; octal-style text ("755", "0755") parses
-	// as 755 and must be rejected, never silently reinterpreted.
+	/// Strict decimal permission bits 0-511; octal-style text ("755", "0755") is rejected.
 	static std::optional<int> parseFilePermission(const std::string &mode);
-	// fd >= 0 (a committed upload) applies the mode change to that still-open
-	// descriptor, so a symlink swapped onto the name after commit cannot take
-	// the chmod outside the jail; ownership already rides lchown and stays on
-	// the path.
+	/// Apply permission bits; fd >= 0 targets that open descriptor instead of the path.
 	static void applyFilePermission(const std::string &file, HttpHeaderMap headers, int fd = -1);
+
 	static std::string getenv(const std::string &envName, const std::string &defaultValue = "");
 	static std::string getenvTrimmed(const std::string &envName, const std::string &defaultValue = "");
 	static std::map<std::string, std::string> getenvs();
 
 	static std::string encode64(const std::string &val);
 	static std::string decode64(const std::string &val);
-
 	static std::string encodeURIComponent(const std::string &str);
 	static std::string decodeURIComponent(const std::string &encoded);
-	// X-File-Path header contract: percent-decode once when '%' is present,
-	// keep values without '%' (legacy raw paths) unchanged.
+	/// Decode X-File-Path once when '%' is present; values without '%' stay unchanged.
 	static std::string decodeHeaderFilePath(const std::string &val);
+	static std::string fileBytesToUtf8(const std::string &input);
+	static std::string localEncodingToUtf8(const std::string &input);
+	static bool isValidUTF8(const std::string &str);
+	/// Length (2-4) of the UTF-8 sequence led by c, or 0 when invalid.
+	static size_t utf8LeadByteLength(unsigned char c);
+	/// Length (0-4) of a trailing incomplete UTF-8 sequence.
+	static size_t utf8IncompleteTailBytes(const std::string &str);
+	static std::string convertToUTF8(const std::string &input, unsigned int codepage);
 
 	static std::string readFile(const std::string &path);
 	static std::string readFileCpp(const std::string &path);
 	static std::string readFileCpp(const std::string &path, long *position, long maxSize, bool readLine = false);
 
-	static std::string fileBytesToUtf8(const std::string &input);
-	static std::string localEncodingToUtf8(const std::string &input);
-	static bool isValidUTF8(const std::string &str);
-	// Length (2-4) of the UTF-8 sequence led by c, or 0 when c is not a valid
-	// lead byte (continuation byte alone, C0/C1 overlong lead, or above U+10FFFF).
-	static size_t utf8LeadByteLength(unsigned char c);
-	// Length (0-4) of a trailing run that may be an incomplete multi-byte UTF-8
-	// character (a lead byte plus too few continuation bytes).
-	static size_t utf8IncompleteTailBytes(const std::string &str);
-	static std::string convertToUTF8(const std::string &input, unsigned int codepage);
 	static bool createPidFile();
 	/// True only for the process that owns the PID-file lock.
 	static bool ownsPidFileLock();
 
-private:
-	static bool &pidFileLockOwned();
-
-public:
 	static void appendStrTimeAttr(Json::Value &jsonObj, const std::string &key);
 	static void appendStrDayTimeAttr(Json::Value &jsonObj, const std::string &key);
 	static void addExtraAppTimeReferStr(Json::Value &jsonObj);
 	static void initDateTimeZone(const std::string &posixTimezone, bool writeLog);
 
+	/// The credential after a case-insensitive "Bearer" scheme; empty when absent.
+	static std::string bearerCredential(const std::string &authorization);
 	static std::string escapeCommandLine(const std::string &input);
 	static std::string maskSecret(const std::string &secret, size_t visibleChars = 2, const std::string &mask = "***");
-
-	// Constant-time string comparison to prevent timing attacks
+	/// Constant-time string comparison to prevent timing attacks.
 	static bool secureCompare(const std::string &a, const std::string &b);
-
-	// Lowercase hex encoding of raw bytes (HMAC digests, principal IDs)
+	/// Lowercase hex encoding of raw bytes (HMAC digests, principal IDs).
 	static std::string toHex(const unsigned char *data, size_t size);
 	static std::string sha256Hex(const std::string &text);
+
+private:
+	static bool &pidFileLockOwned();
 };
 
 #define PID_FILE "appmesh.pid"
@@ -315,16 +294,14 @@ public:
 #define ENV_APPMESH_LAUNCH_TIME "APP_MESH_LAUNCH_TIME"
 #define ENV_APPMESH_PROCESS_KEY "APP_MESH_PROCESS_KEY"
 #define ENV_APPMESH_DOCKER_IMG_PULL_TIMEOUT "APP_DOCKER_IMG_PULL_TIMEOUT"
-// Private-registry credentials for the daemon-side image pull (X-Registry-Auth).
-// Never forwarded into the container environment.
+/// Private-registry credentials for the daemon-side image pull (X-Registry-Auth); never forwarded to containers.
 #define ENV_APPMESH_DOCKER_REGISTRY_SERVER "APP_DOCKER_REGISTRY_SERVER"
 #define ENV_APPMESH_DOCKER_REGISTRY_USER "APP_DOCKER_REGISTRY_USER"
 #define ENV_APPMESH_DOCKER_REGISTRY_PASSWORD "APP_DOCKER_REGISTRY_PASSWORD"
 #define ENV_APPMESH_PREFIX "APPMESH_"
 #define ENV_APPMESH_POSIX_TIMEZONE "APPMESH_POSIX_TIMEZONE"
 #define DEFAULT_TOKEN_EXPIRE_SECONDS int(7 * (60 * 60 * 24))
-#define MAX_TOKEN_EXPIRE_SECONDS                                                                                            \
-	int(30 * (60 * 60 * 24))
+#define MAX_TOKEN_EXPIRE_SECONDS int(30 * (60 * 60 * 24))
 #define REFRESH_TOKEN_EXPIRE_MULTIPLE 2
 #define REFRESH_TOKEN_EXPIRE_MIN_MARGIN_SECONDS int(60 * 60)
 #define JWT_CLOCK_LEEWAY_SECONDS 60
@@ -374,6 +351,9 @@ public:
 #define JSON_KEY_WebSocketPort "WebSocketPort"
 #define JSON_KEY_PrometheusExporterListenPort "PrometheusExporterListenPort"
 
+/// One canonical file route; GET downloads, POST uploads, DELETE removes, addressed by X-File-Path.
+#define REST_PATH_FILES "/appmesh/files"
+
 #define JSON_KEY_ScheduleIntervalSeconds "ScheduleIntervalSeconds"
 #define JSON_KEY_LogLevel "LogLevel"
 #define JSON_KEY_PosixTimezone "PosixTimezone"
@@ -405,9 +385,7 @@ public:
 #define JSON_KEY_APP_depends_on "depends_on"
 #define JSON_KEY_APP_permission "permission"
 #define JSON_KEY_APP_metadata "metadata"
-// stdin wiring: "pipe" keeps the daemon-side write end open so the input API
-// can inject bytes while the process runs (default "none": /dev/null or the
-// metadata launch file).
+/// stdin wiring: "pipe" keeps the daemon-side write end open so the input API can inject bytes.
 #define JSON_KEY_APP_stdin "stdin"
 #define JSON_KEY_APP_stdin_pipe "pipe"
 #define JSON_KEY_APP_shell "shell"
@@ -419,7 +397,7 @@ public:
 #define JSON_KEY_APP_stdout_dispatched_bytes "stdout_dispatched_bytes"
 #define JSON_KEY_APP_health_check_cmd "health_check_cmd"
 #define JSON_KEY_APP_working_dir "working_dir"
-// Runtime-only sandbox view of an application; never accepted as input.
+/// Runtime-only sandbox view of an application; never accepted as input.
 #define JSON_KEY_APP_sandbox_mode "sandbox_mode"
 #define JSON_KEY_APP_sandbox_workdir "sandbox_workdir"
 #define JSON_KEY_APP_register_time "register_time"
@@ -436,13 +414,10 @@ public:
 #define JSON_KEY_APP_docker_network "docker_network"
 #define JSON_KEY_APP_last_error "last_error"
 #define JSON_KEY_APP_from_recover "from_recover"
-// Engine-injected marker: the base application an on-demand run instance was
-// spawned from (generateRunAppName); never accepted from client input.
+/// Engine-injected marker: the base application an on-demand run instance was spawned from.
 #define JSON_KEY_APP_run_base "run_base"
 #define JSON_KEY_APP_starts "starts"
 #define JSON_KEY_APP_waiting_for "waiting_for"
-// One canonical file route; GET downloads, POST uploads, DELETE removes, and the file is addressed by X-File-Path.
-#define REST_PATH_FILES "/appmesh/files"
 
 #define JSON_KEY_APP_behavior "behavior"
 #define JSON_KEY_APP_behavior_exit "exit"
@@ -463,6 +438,7 @@ public:
 #define JSON_KEY_APP_health "health"
 #define JSON_KEY_APP_task_status "task_status"
 #define JSON_KEY_APP_task_id "task_id"
+#define JSON_KEY_process_uuid "process_uuid"
 
 #define JSON_KEY_APP_stop_grace_period "stop_grace_period"
 #define JSON_KEY_APP_interval "interval"
@@ -483,10 +459,12 @@ public:
 #define JSON_KEY_TIME_POSTFIX_STR "_TEXT"
 #define EMPTY_PLACEHOLDER "-"
 
+#define GET_HTTP_HEADER(message, headerName)                                                                                \
+	message->m_headers.count(headerName) > 0 ? message->m_headers.find(headerName)->second : std::string()
 #define HTTP_HEADER_JWT_Authorization web::http::header_names::authorization
 #define HTTP_HEADER_JWT_Bearer "Bearer"
 #define HTTP_HEADER_JWT_BearerSpace "Bearer "
-// WWW-Authenticate challenge value; concatenate ", error=..." spellings onto it.
+/// WWW-Authenticate challenge value; concatenate ", error=..." spellings onto it.
 #define HTTP_HEADER_VALUE_BEARER_CHALLENGE "Bearer realm=\"appmesh\""
 #define HTTP_HEADER_KEY_exit_code "X-Exit-Code"
 #define HTTP_HEADER_KEY_output_pos "X-Output-Position"
@@ -510,30 +488,26 @@ public:
 #define HTTP_HEADER_KEY_X_Timestamp "X-Timestamp"
 #define HTTP_HEADER_KEY_X_Nonce "X-Nonce"
 #define HTTP_HEADER_KEY_X_Signature "X-Signature"
-// Agent forwarding precheck marker: exempts exactly the bearer-only
-// GET /appmesh/principals/self probe from the signature requirement.
+/// Agent forwarding precheck marker: exempts the bearer-only GET /appmesh/principals/self probe.
 #define HTTP_HEADER_KEY_X_Appmesh_Agent_Precheck "X-Appmesh-Agent-Precheck"
 #define HTTP_HEADER_KEY_X_App_Name "X-App-Name"
 #define HTTP_HEADER_KEY_X_Event_Type "X-Event-Type"
 #define HTTP_HEADER_KEY_X_Subscription_Id "X-Subscription-Id"
-// Internal marker (never client-settable behavior: a forged value only fails
-// to resolve): links an SSE task-stream request to its live sink across the
-// msgpack worker boundary.
+/// Internal marker linking an SSE task-stream request to its live sink across the msgpack worker boundary.
 #define HTTP_HEADER_KEY_X_AppMesh_Sse_Stream "X-AppMesh-Sse-Stream"
-// Namespace for legacy /appmesh/apps* routes; also accepted as the namespace query parameter.
+/// Namespace for legacy /appmesh/apps* routes; also accepted as the namespace query parameter.
 #define HTTP_HEADER_KEY_X_AppMesh_Namespace "X-AppMesh-Namespace"
-#define HTTP_QUERY_KEY_namespace "namespace"
-// stdin injection: "true" closes the pipe write end (the process reads EOF).
+/// stdin injection: "true" closes the pipe write end (the process reads EOF).
 #define HTTP_HEADER_KEY_X_Input_Close "X-Input-Close"
 
+#define HTTP_QUERY_KEY_namespace "namespace"
 #define HTTP_QUERY_KEY_stdout_position "stdout_position"
-// Defined only to be rejected at the output endpoint: the wire takes stdout_position.
+/// Defined only to be rejected at the output endpoint: the wire takes stdout_position.
 #define HTTP_QUERY_KEY_position "position"
 #define HTTP_QUERY_KEY_stdout_index "stdout_index"
 #define HTTP_QUERY_KEY_stdout_maxsize "stdout_maxsize"
 #define HTTP_QUERY_KEY_stdout_timeout "timeout"
 #define HTTP_QUERY_KEY_process_uuid "process_uuid"
-#define JSON_KEY_process_uuid "process_uuid"
 #define HTTP_QUERY_KEY_html "html"
 #define HTTP_QUERY_KEY_json "json"
 #define HTTP_QUERY_KEY_timeout "timeout"
@@ -542,7 +516,6 @@ public:
 #define HTTP_QUERY_KEY_action_stop "disable"
 #define HTTP_QUERY_KEY_loglevel "level"
 #define HTTP_QUERY_KEY_label_value "value"
-
 
 #define PERMISSION_KEY_view_app "app-view"
 #define PERMISSION_KEY_view_app_output "app-output-view"
@@ -576,7 +549,7 @@ public:
 #define PERMISSION_KEY_namespace_set "namespace-set"
 #define PERMISSION_KEY_policy_view "policy-view"
 #define PERMISSION_KEY_policy_set "policy-set"
-// Internal Workflow-controller operation; not a role permission.
+/// Internal Workflow-controller operation; not a role permission.
 #define PERMISSION_KEY_workflow_secret "workflow-secret"
 #define PERMISSION_KEY_docker_image_view "docker-image-view"
 #define PERMISSION_KEY_docker_image_pull "docker-image-pull"
@@ -639,8 +612,7 @@ public:
 	explicit NotFoundException(const std::string &) noexcept;
 };
 
-// A request conflicts with current resource state (HTTP 409), e.g. a name
-// or file that already exists.
+/// HTTP 409: a name or file already exists.
 class ConflictException : public std::runtime_error
 {
 public:

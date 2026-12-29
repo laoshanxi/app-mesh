@@ -16,13 +16,6 @@
 namespace os
 {
 
-	size_t pagesize()
-	{
-		long result = ::sysconf(_SC_PAGESIZE);
-		assert(result >= 0);
-		return static_cast<size_t>(result);
-	}
-
 	std::shared_ptr<ProcessStatus> status(pid_t pid)
 	{
 		const static char fname[] = "proc::status() ";
@@ -121,6 +114,13 @@ namespace os
 		}
 
 		return out;
+	}
+
+	size_t pagesize()
+	{
+		long result = ::sysconf(_SC_PAGESIZE);
+		assert(result >= 0);
+		return static_cast<size_t>(result);
 	}
 
 	static std::list<Process> processSnapshotImpl(const std::vector<pid_t> &rootPids, bool allProcesses)

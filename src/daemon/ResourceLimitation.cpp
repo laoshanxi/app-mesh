@@ -58,7 +58,8 @@ std::shared_ptr<ResourceLimitation> ResourceLimitation::FromJson(const Json::Val
 		result->m_memoryVirtMb = GET_JSON_INT_VALUE(jsonObj, JSON_KEY_RESOURCE_LIMITATION_memory_virt_mb);
 		result->m_memoryVirtSpecified = jsonObj.isMember(JSON_KEY_RESOURCE_LIMITATION_memory_virt_mb);
 		result->m_cpuShares = GET_JSON_INT_VALUE(jsonObj, JSON_KEY_RESOURCE_LIMITATION_cpu_shares);
-		if (HAS_JSON_FIELD(jsonObj, JSON_KEY_RESOURCE_LIMITATION_cpu) && jsonObj[JSON_KEY_RESOURCE_LIMITATION_cpu].isNumeric())
+		if (HAS_JSON_FIELD(jsonObj, JSON_KEY_RESOURCE_LIMITATION_cpu) &&
+			jsonObj[JSON_KEY_RESOURCE_LIMITATION_cpu].isNumeric())
 			result->m_cpuCores = jsonObj[JSON_KEY_RESOURCE_LIMITATION_cpu].asDouble();
 		result->m_name = appName;
 		if (result->m_memoryMb < 0 || result->m_memoryVirtMb < 0 || result->m_cpuShares < 0)

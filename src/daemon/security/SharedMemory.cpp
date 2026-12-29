@@ -32,11 +32,10 @@ bool SharedMemory::create()
 
 	auto shmName = m_shmName;
 #if defined(__APPLE__)
-	// macOS: Use POSIX shared memory with /tmp prefix for memory-mapped files
-	// Note: This creates a file-backed shared memory, not true POSIX shm
+	// macOS: file-backed shared memory under /tmp, not true POSIX shm.
 	shmName = (fs::path("/tmp/") / shmName).string();
 #elif defined(__linux__)
-	// Linux: Use tmpfs-based shared memory for fast in-memory access
+	// Linux: tmpfs-based shared memory for fast in-memory access.
 	shmName = (fs::path("/dev/shm/") / shmName).string();
 #elif defined(_WIN32)
 	shmName = (fs::path(Utility::getWorkDir()) / APPMESH_RUNTIME_DIR / shmName).string();
@@ -95,6 +94,41 @@ bool SharedMemory::create()
 
 	std::atomic_thread_fence(std::memory_order_seq_cst);
 	return true;
+}
+
+bool SharedMemory::changeOwner(const std::string &user)
+{
+	const static char fname[] = "SharedMemory::changeOwner() ";
+
+	if (user.empty())
+		return true;
+#if defined(_WIN32)
+	LOG_WAR << fname << "Changing shared memory owner is not supported on Windows";
+	return false;
+#else
+	if (m_shmPath.empty())
+	{
+		LOG_WAR << fname << "Shared memory is not created yet";
+		return false;
+	}
+	const auto ids = os::getUidByName(user);
+	if (!ids)
+	{
+		LOG_WAR << fname << "Failed to resolve user <" << user << "> for shared memory ownership";
+		return false;
+	}
+	if (ids->first == static_cast<unsigned int>(os::getUid()))
+	{
+		LOG_DBG << fname << "Shared memory owner matches target user <" << user << ">";
+		return true;
+	}
+	if (!os::chown(m_shmPath, user))
+	{
+		LOG_WAR << fname << "Failed to change owner of <" << m_shmPath << "> to <" << user << ">";
+		return false;
+	}
+	return true;
+#endif
 }
 
 bool SharedMemory::isFlagSet() const { return m_shmPtr && m_shmPtr->flag.load(std::memory_order_acquire) == 1; }
@@ -186,41 +220,6 @@ void SharedMemory::writeFlag()
 
 const std::string &SharedMemory::shmPath() const { return m_shmPath; }
 
-bool SharedMemory::changeOwner(const std::string &user)
-{
-	const static char fname[] = "SharedMemory::changeOwner() ";
-
-	if (user.empty())
-		return true;
-#if defined(_WIN32)
-	LOG_WAR << fname << "Changing shared memory owner is not supported on Windows";
-	return false;
-#else
-	if (m_shmPath.empty())
-	{
-		LOG_WAR << fname << "Shared memory is not created yet";
-		return false;
-	}
-	const auto ids = os::getUidByName(user);
-	if (!ids)
-	{
-		LOG_WAR << fname << "Failed to resolve user <" << user << "> for shared memory ownership";
-		return false;
-	}
-	if (ids->first == static_cast<unsigned int>(os::getUid()))
-	{
-		LOG_DBG << fname << "Shared memory owner matches target user <" << user << ">";
-		return true;
-	}
-	if (!os::chown(m_shmPath, user))
-	{
-		LOG_WAR << fname << "Failed to change owner of <" << m_shmPath << "> to <" << user << ">";
-		return false;
-	}
-	return true;
-#endif
-}
-
 void SharedMemory::cleanup()
 {
 	if (m_mapping && m_shmPtr)
@@ -230,8 +229,7 @@ void SharedMemory::cleanup()
 		m_shmPtr = nullptr;
 	}
 
-	// Unmap and close before removing the file: on Windows the deletion
-	// fails while our own handle is still open.
+	// Unmap and close before removing the file: Windows fails to delete while a handle is open.
 	m_region.reset();
 	m_mapping.reset();
 	if (!m_shmPath.empty())

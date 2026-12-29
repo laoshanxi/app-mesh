@@ -10,21 +10,17 @@ class VaultClient
 public:
 	struct Config
 	{
-		std::string address;   // scheme://host:port, e.g. http://appmesh_vault:8200
-		std::string tokenFile; // access credential file: one line = static service
-							   // token; two lines = AppRole (role_id, secret_id)
-		/// https verification, on by default; APPMESH_VAULT_TLS_SKIP_VERIFY opts out,
-		/// an empty caPath falls back to APPMESH_VAULT_CACERT then the system store.
+		std::string address;   ///< scheme://host:port, e.g. http://appmesh_vault:8200
+		std::string tokenFile; ///< credential file: one line static token, two lines AppRole (role_id, secret_id)
+		/// HTTPS verify on by default (APPMESH_VAULT_TLS_SKIP_VERIFY opts out); caPath falls back to APPMESH_VAULT_CACERT.
 		bool verifyServer = true;
 		std::string caPath;
 	};
 
-	/// Throws std::runtime_error on transport or HTTP failure; an entry whose
-	/// data was deleted (revoked) is skipped, an empty store lists as none.
+	/// Throws std::runtime_error on transport/HTTP failure; revoked entries are skipped, an empty store lists as none.
 	static std::vector<AuthReplication::AcceptedToken> listReplicationTokens(const Config &config);
 
-	/// Reads one follower's own token (label = KV key). Throws on transport
-	/// or HTTP failure; a missing entry returns an empty token.
+	/// Reads one follower's token (label = KV key); throws on failure, a missing entry returns empty.
 	static std::string readReplicationToken(const Config &config, const std::string &label);
 
 	/// TLS posture follows `config` (https verifies by default).

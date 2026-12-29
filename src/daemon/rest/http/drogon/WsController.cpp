@@ -11,7 +11,6 @@
 
 namespace
 {
-
 	std::string trimToken(std::string_view token)
 	{
 		const auto begin = token.find_first_not_of(" \t");
@@ -24,21 +23,6 @@ namespace
 
 namespace dgn
 {
-	std::string negotiateWsSubprotocol(const std::string &offered)
-	{
-		for (std::string_view rest(offered); !rest.empty();)
-		{
-			const auto comma = rest.find(',');
-			const auto token = trimToken(rest.substr(0, comma));
-			if (token == WS_SUBPROTOCOL)
-				return token;
-			if (comma == std::string_view::npos)
-				break;
-			rest.remove_prefix(comma + 1);
-		}
-		return {};
-	}
-
 	void WsAuthFilter::doFilter(const drogon::HttpRequestPtr &req, drogon::FilterCallback &&fcb,
 								drogon::FilterChainCallback &&fccb)
 	{
@@ -149,5 +133,20 @@ namespace dgn
 			// Nothing left to close; just do not escape.
 			LOG_ERR << fname << "unknown exception";
 		}
+	}
+
+	std::string negotiateWsSubprotocol(const std::string &offered)
+	{
+		for (std::string_view rest(offered); !rest.empty();)
+		{
+			const auto comma = rest.find(',');
+			const auto token = trimToken(rest.substr(0, comma));
+			if (token == WS_SUBPROTOCOL)
+				return token;
+			if (comma == std::string_view::npos)
+				break;
+			rest.remove_prefix(comma + 1);
+		}
+		return {};
 	}
 }

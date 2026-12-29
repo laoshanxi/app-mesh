@@ -4,10 +4,7 @@
 
 class HttpRequest;
 
-/// Query-parameter binding shared by every REST handler: the single place that
-/// reads HttpRequest::m_query. duration() parses plain seconds and ISO8601
-/// durations ("PT30S"); integer() parses plain integers for positions and
-/// indices (byte offsets, log cursors) that a duration parser would reject.
+/// Query-parameter binding over HttpRequest::m_query; duration() parses seconds/ISO8601, integer() plain integers.
 class RestParams
 {
 public:
@@ -17,8 +14,7 @@ public:
 	long duration(const std::string &key, long defaultValue, long min, long max) const;
 	long integer(const std::string &key, long defaultValue, long min, long max) const;
 
-	// POST /appmesh/apps/run picks its variant by the sync VALUE, never by key
-	// presence: only sync=1 blocks until exit. sync=0 must stay asynchronous.
+	// POST /appmesh/apps/run: only sync=1 blocks until exit (value, not presence); sync=0 stays async.
 	bool isSyncRun() const;
 
 private:

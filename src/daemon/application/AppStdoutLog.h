@@ -7,7 +7,6 @@
 
 struct AppLogFile
 {
-public:
 	explicit AppLogFile(const std::string &appName, int index = 0);
 	virtual ~AppLogFile();
 	void increaseIndex();
@@ -35,12 +34,10 @@ public:
 	void detachFiles();
 
 private:
-	// enqueue() (spawn, under the app's process lock) races with size()/getFileName()
-	// (AsJson/getOutput, REST threads). Guard the vector so the queue is self-thread-safe.
+	// enqueue() (spawn) races with size()/getFileName() (REST); guard the queue vector.
 	mutable std::mutex m_mutex;
 	std::vector<std::shared_ptr<AppLogFile>> m_fileQueue;
 	const std::string m_baseFileName;
 	const int m_queueSize;
 	bool m_sweepFiles = true;
 };
-

@@ -29,6 +29,15 @@ namespace os
 		return nullptr;
 	}
 
+	bool ProcessTree::contains(pid_t pid) const { return find(pid) != nullptr; }
+
+	pid_t ProcessTree::findLeafPid() const
+	{
+		if (!this->children.empty())
+			return this->children.front().findLeafPid();
+		return this->process.pid;
+	}
+
 	uint64_t ProcessTree::totalRssMemBytes() const
 	{
 		uint64_t result = std::accumulate(children.begin(), children.end(), process.rss_bytes,
@@ -38,18 +47,6 @@ namespace os
 	}
 
 	uint64_t ProcessTree::totalFileDescriptors() const { return totalFileDescriptors(os::cmdline(process.pid)); }
-
-	uint64_t ProcessTree::totalFileDescriptors(const std::string &rootCommand) const
-	{
-		uint64_t result = os::getOpenFileDescriptorCount(process.pid);
-		for (const ProcessTree &child : children)
-		{
-			if (!rootCommand.empty() && os::cmdline(child.process.pid) == rootCommand)
-				continue;
-			result += child.totalFileDescriptors(rootCommand);
-		}
-		return result;
-	}
 
 	uint64_t ProcessTree::totalCpuTime() const
 	{
@@ -74,22 +71,65 @@ namespace os
 		return result;
 	}
 
-	pid_t ProcessTree::findLeafPid() const
-	{
-		if (!this->children.empty())
-			return this->children.front().findLeafPid();
-		return this->process.pid;
-	}
-
-	bool ProcessTree::contains(pid_t pid) const { return find(pid) != nullptr; }
-
 	ProcessTree::operator Process() const { return process; }
 
 	ProcessTree::operator pid_t() const { return process.pid; }
 
+	std::shared_ptr<ProcessTree> pstree(pid_t pid, const std::list<Process> &processes)
+	{
+		const static char fname[] = "os::pstree() ";
+		std::unordered_map<pid_t, const Process *> byPid;
+		std::unordered_map<pid_t, std::vector<pid_t>> childrenByPid;
+		for (const Process &proc : processes)
+		{
+			byPid[proc.pid] = &proc;
+			childrenByPid[proc.parent].push_back(proc.pid);
+		}
+
+		std::unordered_set<pid_t> visiting;
+		std::function<std::shared_ptr<ProcessTree>(pid_t)> build = [&](pid_t currentPid)
+		{
+			const auto process = byPid.find(currentPid);
+			if (process == byPid.end() || !visiting.insert(currentPid).second)
+				return std::shared_ptr<ProcessTree>();
+
+			std::list<ProcessTree> children;
+			if (auto childPids = childrenByPid.find(currentPid); childPids != childrenByPid.end())
+			{
+				for (const auto childPid : childPids->second)
+				{
+					auto child = build(childPid);
+					if (child)
+						children.push_back(*child);
+				}
+			}
+			visiting.erase(currentPid);
+			return std::make_shared<ProcessTree>(ProcessTree(*process->second, children));
+		};
+
+		auto result = build(pid);
+		if (!result)
+		{
+			LOG_DBG << fname << "No process <" << pid << "> found in process list";
+		}
+		return result;
+	}
+
 	ProcessTree::ProcessTree(const Process &_process, const std::list<ProcessTree> &_children)
 		: process(_process), children(_children)
 	{
+	}
+
+	uint64_t ProcessTree::totalFileDescriptors(const std::string &rootCommand) const
+	{
+		uint64_t result = os::getOpenFileDescriptorCount(process.pid);
+		for (const ProcessTree &child : children)
+		{
+			if (!rootCommand.empty() && os::cmdline(child.process.pid) == rootCommand)
+				continue;
+			result += child.totalFileDescriptors(rootCommand);
+		}
+		return result;
 	}
 
 	std::ostream &operator<<(std::ostream &stream, const ProcessTree &tree)
@@ -150,46 +190,6 @@ namespace os
 		}
 		stream << std::endl << "]";
 		return stream;
-	}
-
-	std::shared_ptr<ProcessTree> pstree(pid_t pid, const std::list<Process> &processes)
-	{
-		const static char fname[] = "os::pstree() ";
-		std::unordered_map<pid_t, const Process *> byPid;
-		std::unordered_map<pid_t, std::vector<pid_t>> childrenByPid;
-		for (const Process &proc : processes)
-		{
-			byPid[proc.pid] = &proc;
-			childrenByPid[proc.parent].push_back(proc.pid);
-		}
-
-		std::unordered_set<pid_t> visiting;
-		std::function<std::shared_ptr<ProcessTree>(pid_t)> build = [&](pid_t currentPid)
-		{
-			const auto process = byPid.find(currentPid);
-			if (process == byPid.end() || !visiting.insert(currentPid).second)
-				return std::shared_ptr<ProcessTree>();
-
-			std::list<ProcessTree> children;
-			if (auto childPids = childrenByPid.find(currentPid); childPids != childrenByPid.end())
-			{
-				for (const auto childPid : childPids->second)
-				{
-					auto child = build(childPid);
-					if (child)
-						children.push_back(*child);
-				}
-			}
-			visiting.erase(currentPid);
-			return std::make_shared<ProcessTree>(ProcessTree(*process->second, children));
-		};
-
-		auto result = build(pid);
-		if (!result)
-		{
-			LOG_DBG << fname << "No process <" << pid << "> found in process list";
-		}
-		return result;
 	}
 
 	std::shared_ptr<ProcessTree> pstree(pid_t pid, void *ptree)

@@ -35,20 +35,6 @@ InternalCapability &InternalCapability::instance()
 	return singleton;
 }
 
-InternalCapability::InternalCapability() : m_signingKey(generatePassword(64, true, true, true, true)) {}
-
-const char *InternalCapability::audienceName(Audience audience)
-{
-	switch (audience)
-	{
-	case Audience::WorkflowControl:
-		return "appmesh-internal-workflow-control";
-	case Audience::WorkflowRun:
-		return "appmesh-internal-workflow-run";
-	}
-	throw std::invalid_argument("unknown internal capability audience");
-}
-
 std::string InternalCapability::issue(Audience audience, const std::string &workflowId, const std::string &runId,
 									  const std::string &ownerPrincipalId, const std::string &processUuid,
 									  const std::set<std::string> &operations, std::int64_t ttlSeconds) const
@@ -142,6 +128,20 @@ InternalCapability::Claims InternalCapability::verify(const std::string &capabil
 	}
 }
 
+const char *InternalCapability::audienceName(Audience audience)
+{
+	switch (audience)
+	{
+	case Audience::WorkflowControl:
+		return "appmesh-internal-workflow-control";
+	case Audience::WorkflowRun:
+		return "appmesh-internal-workflow-run";
+	}
+	throw std::invalid_argument("unknown internal capability audience");
+}
+
+InternalCapability::InternalCapability() : m_signingKey(generatePassword(64, true, true, true, true)) {}
+
 std::string InternalCapability::sign(const std::string &message) const
 {
 	std::string signature;
@@ -152,7 +152,7 @@ std::string InternalCapability::sign(const std::string &message) const
 
 std::string InternalCapability::base64UrlEncode(const std::string &value)
 {
-	return drogon::utils::base64EncodeUnpadded(value,true);
+	return drogon::utils::base64EncodeUnpadded(value, true);
 }
 
 std::string InternalCapability::base64UrlDecode(const std::string &value)

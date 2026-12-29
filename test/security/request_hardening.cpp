@@ -13,14 +13,10 @@ namespace
 {
 	std::int64_t nowSeconds()
 	{
-		return std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch())
-			.count();
+		return std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count();
 	}
 
-	std::string nowTimestamp()
-	{
-		return std::to_string(nowSeconds());
-	}
+	std::string nowTimestamp() { return std::to_string(nowSeconds()); }
 
 	std::string freshNonce(const char *prefix)
 	{
@@ -41,10 +37,7 @@ namespace
 			root["REST"] = rest;
 			Configuration::instance()->hotUpdate(root);
 		}
-		~HardeningConfigGuard()
-		{
-			Configuration::instance(std::make_shared<Configuration>());
-		}
+		~HardeningConfigGuard() { Configuration::instance(std::make_shared<Configuration>()); }
 	};
 }
 
@@ -83,8 +76,7 @@ TEST_CASE("RequestSignature canonical string is exact and stable", "[security][h
 	{
 		const auto bodyHash = RequestSignature::sha256Hex("", 0);
 		REQUIRE(bodyHash == "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855");
-		REQUIRE(RequestSignature::canonicalString("GET", "/appmesh/apps", "a=1&b=2", bodyHash, "1000",
-												  "nonce-1") ==
+		REQUIRE(RequestSignature::canonicalString("GET", "/appmesh/apps", "a=1&b=2", bodyHash, "1000", "nonce-1") ==
 				"GET\n/appmesh/apps\na=1&b=2\n" + bodyHash + "\n1000\nnonce-1");
 	}
 
@@ -119,20 +111,19 @@ TEST_CASE("RequestSignature verifyWithSecret accepts a correct signature and rej
 	const auto timestamp = nowTimestamp();
 	const std::string nonce = "abc123";
 
-	const auto signFor = [&](const std::string &bodyValue, const std::string &ts, const std::string &n) {
-		return RequestSignature::sign(secret, RequestSignature::canonicalString(
-												   method, path, query,
-												   RequestSignature::sha256Hex(bodyValue.data(), bodyValue.size()),
-												   ts, n));
+	const auto signFor = [&](const std::string &bodyValue, const std::string &ts, const std::string &n)
+	{
+		return RequestSignature::sign(
+			secret, RequestSignature::canonicalString(
+						method, path, query, RequestSignature::sha256Hex(bodyValue.data(), bodyValue.size()), ts, n));
 	};
 	const auto signature = signFor(body, timestamp, nonce);
 
 	SECTION("valid signature passes")
 	{
-		const auto result =
-			RequestSignature::verifyWithSecret(secret, method, path, query,
-											   reinterpret_cast<const std::uint8_t *>(body.data()), body.size(),
-											   timestamp, nonce, signature, std::chrono::seconds(300));
+		const auto result = RequestSignature::verifyWithSecret(
+			secret, method, path, query, reinterpret_cast<const std::uint8_t *>(body.data()), body.size(), timestamp, nonce,
+			signature, std::chrono::seconds(300));
 		REQUIRE(result.valid);
 		REQUIRE(result.signedRequest);
 	}
@@ -140,25 +131,25 @@ TEST_CASE("RequestSignature verifyWithSecret accepts a correct signature and rej
 	SECTION("tampered body is rejected")
 	{
 		const std::string evil = R"({"command":"rm -rf /"})";
-		REQUIRE_FALSE(RequestSignature::verifyWithSecret(
-						  secret, method, path, query, reinterpret_cast<const std::uint8_t *>(evil.data()), evil.size(),
-						  timestamp, nonce, signature, std::chrono::seconds(300))
+		REQUIRE_FALSE(RequestSignature::verifyWithSecret(secret, method, path, query,
+														 reinterpret_cast<const std::uint8_t *>(evil.data()), evil.size(),
+														 timestamp, nonce, signature, std::chrono::seconds(300))
 						  .valid);
 	}
 
 	SECTION("tampered method is rejected")
 	{
-		REQUIRE_FALSE(RequestSignature::verifyWithSecret(
-						  secret, "DELETE", path, query, reinterpret_cast<const std::uint8_t *>(body.data()), body.size(),
-						  timestamp, nonce, signature, std::chrono::seconds(300))
+		REQUIRE_FALSE(RequestSignature::verifyWithSecret(secret, "DELETE", path, query,
+														 reinterpret_cast<const std::uint8_t *>(body.data()), body.size(),
+														 timestamp, nonce, signature, std::chrono::seconds(300))
 						  .valid);
 	}
 
 	SECTION("nonce substitution is rejected (nonce is signed material)")
 	{
-		REQUIRE_FALSE(RequestSignature::verifyWithSecret(
-						  secret, method, path, query, reinterpret_cast<const std::uint8_t *>(body.data()), body.size(),
-						  timestamp, "other-nonce", signature, std::chrono::seconds(300))
+		REQUIRE_FALSE(RequestSignature::verifyWithSecret(secret, method, path, query,
+														 reinterpret_cast<const std::uint8_t *>(body.data()), body.size(),
+														 timestamp, "other-nonce", signature, std::chrono::seconds(300))
 						  .valid);
 	}
 
@@ -166,18 +157,17 @@ TEST_CASE("RequestSignature verifyWithSecret accepts a correct signature and rej
 	{
 		const auto stale = std::to_string(nowSeconds() - 4000);
 		const auto staleSignature = signFor(body, stale, nonce);
-		REQUIRE_FALSE(RequestSignature::verifyWithSecret(
-						  secret, method, path, query, reinterpret_cast<const std::uint8_t *>(body.data()), body.size(),
-						  stale, nonce, staleSignature, std::chrono::seconds(300))
+		REQUIRE_FALSE(RequestSignature::verifyWithSecret(secret, method, path, query,
+														 reinterpret_cast<const std::uint8_t *>(body.data()), body.size(),
+														 stale, nonce, staleSignature, std::chrono::seconds(300))
 						  .valid);
 	}
 
 	SECTION("wrong secret is rejected")
 	{
-		REQUIRE_FALSE(RequestSignature::verifyWithSecret(
-						  "other-secret", method, path, query,
-						  reinterpret_cast<const std::uint8_t *>(body.data()), body.size(), timestamp, nonce,
-						  signature, std::chrono::seconds(300))
+		REQUIRE_FALSE(RequestSignature::verifyWithSecret("other-secret", method, path, query,
+														 reinterpret_cast<const std::uint8_t *>(body.data()), body.size(),
+														 timestamp, nonce, signature, std::chrono::seconds(300))
 						  .valid);
 	}
 
@@ -188,7 +178,7 @@ TEST_CASE("RequestSignature verifyWithSecret accepts a correct signature and rej
 						  .valid);
 		REQUIRE_FALSE(RequestSignature::verifyWithSecret(secret, method, path, query, nullptr, 0, timestamp, nonce,
 														 "not-hex-!!", std::chrono::seconds(300))
-							.valid);
+						  .valid);
 	}
 }
 
@@ -234,8 +224,7 @@ TEST_CASE("AuthReplication token file accepts per-follower tokens", "[security][
 
 	SECTION("lengths differing by a multiple of 256 do not prefix-match")
 	{
-		// 300 ^ 44 truncates to zero in an unsigned char; the comparison must
-		// be full-length so a 44-byte prefix of a 300-byte token stays wrong.
+		// 300 ^ 44 truncates to zero in an unsigned char; compare full length so a 44-byte prefix of a 300-byte token fails.
 		const std::string token(300, 'x');
 		const std::string file = token + " master\n";
 		REQUIRE(AuthReplication::matchToken(file, std::string(300, 'x')) == "master");
@@ -246,7 +235,8 @@ TEST_CASE("AuthReplication token file accepts per-follower tokens", "[security][
 
 TEST_CASE("RequestHardening enforces replay protection per mode", "[security][hardening]")
 {
-	const auto makeInput = [] {
+	const auto makeInput = []
+	{
 		RequestHardening::Input input;
 		input.method = "GET";
 		input.path = "/appmesh/apps";
@@ -431,7 +421,8 @@ TEST_CASE("RequestHardening enforces replay protection per mode", "[security][ha
 
 TEST_CASE("RequestHardening exempts the agent forwarding precheck from the signature requirement", "[security][hardening]")
 {
-	const auto precheckInput = [] {
+	const auto precheckInput = []
+	{
 		RequestHardening::Input input;
 		input.method = "GET";
 		input.path = "/appmesh/principals/self";
@@ -451,7 +442,8 @@ TEST_CASE("RequestHardening exempts the agent forwarding precheck from the signa
 	SECTION("enforce: the exemption is exactly that one request shape")
 	{
 		HardeningConfigGuard guard("off", "enforce");
-		const auto rejected = [](const RequestHardening::Input &input) {
+		const auto rejected = [](const RequestHardening::Input &input)
+		{
 			const auto decision = RequestHardening::instance().evaluate(input);
 			REQUIRE(decision.action == RequestHardening::Decision::Action::Reject);
 			REQUIRE(decision.status == 401);
@@ -471,7 +463,8 @@ TEST_CASE("RequestHardening exempts the agent forwarding precheck from the signa
 
 TEST_CASE("RequestHardening replay memory matches the timestamp acceptance window", "[security][hardening]")
 {
-	const auto makeEdgeInput = [](const char *noncePrefix, std::int64_t timestamp) {
+	const auto makeEdgeInput = [](const char *noncePrefix, std::int64_t timestamp)
+	{
 		RequestHardening::Input input;
 		input.method = "GET";
 		input.path = "/appmesh/apps";
@@ -544,9 +537,8 @@ TEST_CASE("RequestSignature golden vectors fix the cross-language wire format", 
 		const auto bodyHash = RequestSignature::sha256Hex(vector.body, std::char_traits<char>::length(vector.body));
 		if (*vector.body == '\0')
 			REQUIRE(bodyHash == "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855");
-		const auto canonical =
-			RequestSignature::canonicalString(vector.method, vector.path, vector.query, bodyHash, vector.timestamp,
-											  vector.nonce);
+		const auto canonical = RequestSignature::canonicalString(vector.method, vector.path, vector.query, bodyHash,
+																 vector.timestamp, vector.nonce);
 		REQUIRE(RequestSignature::sign(secret, canonical) == vector.signature);
 	}
 }

@@ -22,8 +22,7 @@ struct Snapshot
 	bool operator==(const Snapshot &snapshot) const;
 	Json::Value AsJson() const;
 	static std::shared_ptr<Snapshot> FromJson(const Json::Value &obj);
-	/// Absolute snapshot path shared by the writer and the startup recovery
-	/// reader, which runs before the daemon changes its working directory.
+	/// Absolute snapshot path shared by writer and recovery reader (before cwd change).
 	static const std::string &filePath();
 	void persist();
 
@@ -41,6 +40,5 @@ public:
 private:
 	std::shared_ptr<Snapshot> captureSnapshot();
 
-private:
 	std::shared_ptr<Snapshot> m_persistedSnapshot;
 };

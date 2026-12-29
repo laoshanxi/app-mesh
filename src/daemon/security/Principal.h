@@ -4,8 +4,7 @@
 
 #include <json/json.h>
 
-/// Authorization keys are derived exclusively from (issuer, subject); display claims are
-/// deliberately excluded because they are mutable and therefore unsuitable for ownership.
+/// Authorization keys derive from (issuer, subject) only; mutable display claims are excluded from ownership.
 class Principal
 {
 public:
@@ -23,13 +22,13 @@ public:
 	const std::string &subject() const;
 	Kind kind() const;
 
-	void displayName(std::string value);
-	void email(std::string value);
-	void connectorId(std::string value);
-
 	const std::string &displayName() const;
 	const std::string &email() const;
 	const std::string &connectorId() const;
+
+	void displayName(std::string value);
+	void email(std::string value);
+	void connectorId(std::string value);
 
 	Json::Value asJson() const;
 

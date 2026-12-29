@@ -4,148 +4,14 @@
 
 #include "../security/Security.h"
 #include "HandlerUtils.h"
-#include "http/HttpRequest.h"
 #include "RestBase.h"
+#include "http/HttpRequest.h"
 
 RestRouter::RestRouter() {}
 
 RestRouter::~RestRouter() {}
 
 void RestRouter::setPermissionChecker(PermissionChecker checker) { m_permissionChecker = std::move(checker); }
-
-std::vector<RestRouter::Segment> RestRouter::parseTemplate(const std::string &pathTemplate)
-{
-	std::vector<Segment> segments;
-	for (const auto &part : splitPath(pathTemplate))
-	{
-		Segment segment;
-		if (part.size() > 2 && part.front() == '{' && part.back() == '}')
-		{
-			auto inner = part.substr(1, part.size() - 2);
-			segment.isParam = true;
-			const auto exclusion = inner.find(":!");
-			if (exclusion == std::string::npos)
-			{
-				segment.paramName = std::move(inner);
-			}
-			else
-			{
-				segment.paramName = inner.substr(0, exclusion);
-				segment.excludedValue = inner.substr(exclusion + 2);
-			}
-		}
-		else
-		{
-			segment.literal = part;
-		}
-		segments.push_back(std::move(segment));
-	}
-	return segments;
-}
-
-std::vector<std::string> RestRouter::splitPath(const std::string &path)
-{
-	std::vector<std::string> segments;
-	size_t start = (path.empty() || path[0] != '/') ? 0 : 1;
-	for (size_t pos = start; pos <= path.size();)
-	{
-		const auto slash = path.find('/', pos);
-		segments.push_back(path.substr(pos, slash == std::string::npos ? std::string::npos : slash - pos));
-		if (slash == std::string::npos)
-			break;
-		pos = slash + 1;
-	}
-	if (!path.empty() && path.back() == '/' && path.size() > 1)
-		segments.emplace_back();
-	return segments;
-}
-
-int RestRouter::matchSegments(const std::vector<Segment> &segments, const std::vector<std::string> &pathSegments)
-{
-	if (segments.size() != pathSegments.size())
-		return -1;
-	int score = 0;
-	for (size_t i = 0; i < segments.size(); ++i)
-	{
-		const auto &segment = segments[i];
-		const auto &raw = pathSegments[i];
-		if (!segment.isParam)
-		{
-			if (raw != segment.literal)
-				return -1;
-			++score;
-			continue;
-		}
-		if (raw.empty() || raw.find('*') != std::string::npos)
-			return -1;
-		if (!segment.excludedValue.empty() && raw == segment.excludedValue)
-			return -1;
-	}
-	return score;
-}
-
-std::string RestRouter::decodeParam(const Segment &segment, const std::string &raw, const std::string &clientError)
-{
-	auto decoded = Utility::stdStringTrim(Utility::decodeURIComponent(raw));
-	if (decoded.empty())
-		throw std::invalid_argument("Empty path parameter");
-	if (hasUnsafeRouteChars(decoded))
-		throw std::invalid_argument(clientError);
-	return decoded;
-}
-
-bool RestRouter::paramsMatch(const Route &route, const std::vector<std::string> &pathSegments, RestPathParams &params)
-{
-	for (size_t i = 0; i < route.segments.size(); ++i)
-	{
-		const auto &segment = route.segments[i];
-		if (segment.isParam)
-			params[segment.paramName] = decodeParam(segment, pathSegments[i], route.clientError);
-	}
-	return true;
-}
-
-const std::vector<RestRouter::Route> *RestRouter::tableFor(const web::http::method &method) const
-{
-	if (method == web::http::methods::GET || method == web::http::methods::HEAD)
-		return &m_getRoutes;
-	if (method == web::http::methods::PUT)
-		return &m_putRoutes;
-	if (method == web::http::methods::POST)
-		return &m_postRoutes;
-	if (method == web::http::methods::PATCH)
-		return &m_patchRoutes;
-	if (method == web::http::methods::DEL)
-		return &m_deleteRoutes;
-	return nullptr;
-}
-
-const RestRouter::Route *RestRouter::findRoute(const web::http::method &method, const std::string &path,
-											   const std::vector<std::string> &pathSegments) const
-{
-	const auto *routes = tableFor(method);
-	if (!routes)
-		return nullptr;
-
-	const Route *best = nullptr;
-	int bestScore = -1;
-	for (const auto &route : *routes)
-	{
-		if (route.allLiteral)
-		{
-			if (path == route.pathTemplate)
-				return &route;
-			continue;
-		}
-		const int score = matchSegments(route.segments, pathSegments);
-		if (score > bestScore)
-		{
-			best = &route;
-			bestScore = score;
-		}
-	}
-	return best;
-}
 
 void RestRouter::addRoute(const web::http::method &method, const std::string &pathTemplate, const std::string &permission,
 						  RestHandlerFunction handler, const char *clientError)
@@ -195,12 +61,19 @@ void RestRouter::dispatch(const std::shared_ptr<HttpRequest> &message) const
 			return;
 		}
 		std::vector<std::string> allow;
-		for (const auto &table :
-			 {std::pair{&m_getRoutes, "GET"}, {&m_putRoutes, "PUT"}, {&m_postRoutes, "POST"}, {&m_patchRoutes, "PATCH"}, {&m_deleteRoutes, "DELETE"}})
+		for (const auto &table : {std::pair{&m_getRoutes, "GET"},
+								  {&m_putRoutes, "PUT"},
+								  {&m_postRoutes, "POST"},
+								  {&m_patchRoutes, "PATCH"},
+								  {&m_deleteRoutes, "DELETE"}})
 		{
-			const bool matches = std::any_of(table.first->begin(), table.first->end(), [&](const Route &candidate)
-											 { return candidate.allLiteral ? path == candidate.pathTemplate
-																		   : matchSegments(candidate.segments, pathSegments) >= 0; });
+			const bool matches = std::any_of(table.first->begin(), table.first->end(),
+											 [&](const Route &candidate)
+											 {
+												 return candidate.allLiteral
+															? path == candidate.pathTemplate
+															: matchSegments(candidate.segments, pathSegments) >= 0;
+											 });
 			if (matches)
 			{
 				allow.push_back(table.second);
@@ -234,7 +107,7 @@ void RestRouter::dispatch(const std::shared_ptr<HttpRequest> &message) const
 		if (!route->permission.empty())
 			m_permissionChecker(message, route->permission);
 		RestPathParams params;
-		paramsMatch(*route, pathSegments, params);
+		collectParams(*route, pathSegments, params);
 		route->handler(message, params);
 	}
 	catch (const NotFoundException &e)
@@ -296,13 +169,11 @@ std::string RestRouter::normalizedRoute(const web::http::method &method, const s
 
 	if (method == web::http::methods::OPTIONS)
 	{
-		for (const auto *routes :
-			 {&m_getRoutes, &m_putRoutes, &m_postRoutes, &m_patchRoutes, &m_deleteRoutes})
+		for (const auto *routes : {&m_getRoutes, &m_putRoutes, &m_postRoutes, &m_patchRoutes, &m_deleteRoutes})
 		{
 			for (const auto &route : *routes)
 			{
-				if (route.allLiteral ? path == route.pathTemplate
-									 : matchSegments(route.segments, pathSegments) >= 0)
+				if (route.allLiteral ? path == route.pathTemplate : matchSegments(route.segments, pathSegments) >= 0)
 				{
 					std::string label;
 					for (const auto &segment : route.segments)
@@ -341,4 +212,137 @@ std::string RestRouter::normalizedRoute(const web::http::method &method, const s
 	for (const auto &segment : best->segments)
 		label += "/" + (segment.isParam ? std::string(":param") : segment.literal);
 	return label;
+}
+
+std::vector<RestRouter::Segment> RestRouter::parseTemplate(const std::string &pathTemplate)
+{
+	std::vector<Segment> segments;
+	for (const auto &part : splitPath(pathTemplate))
+	{
+		Segment segment;
+		if (part.size() > 2 && part.front() == '{' && part.back() == '}')
+		{
+			auto inner = part.substr(1, part.size() - 2);
+			segment.isParam = true;
+			const auto exclusion = inner.find(":!");
+			if (exclusion == std::string::npos)
+			{
+				segment.paramName = std::move(inner);
+			}
+			else
+			{
+				segment.paramName = inner.substr(0, exclusion);
+				segment.excludedValue = inner.substr(exclusion + 2);
+			}
+		}
+		else
+		{
+			segment.literal = part;
+		}
+		segments.push_back(std::move(segment));
+	}
+	return segments;
+}
+
+std::vector<std::string> RestRouter::splitPath(const std::string &path)
+{
+	std::vector<std::string> segments;
+	size_t start = (path.empty() || path[0] != '/') ? 0 : 1;
+	for (size_t pos = start; pos <= path.size();)
+	{
+		const auto slash = path.find('/', pos);
+		segments.push_back(path.substr(pos, slash == std::string::npos ? std::string::npos : slash - pos));
+		if (slash == std::string::npos)
+			break;
+		pos = slash + 1;
+	}
+	if (!path.empty() && path.back() == '/' && path.size() > 1)
+		segments.emplace_back();
+	return segments;
+}
+
+std::string RestRouter::decodeParam(const std::string &raw, const std::string &clientError)
+{
+	auto decoded = Utility::stdStringTrim(Utility::decodeURIComponent(raw));
+	if (decoded.empty())
+		throw std::invalid_argument("Empty path parameter");
+	if (hasUnsafeRouteChars(decoded))
+		throw std::invalid_argument(clientError);
+	return decoded;
+}
+
+int RestRouter::matchSegments(const std::vector<Segment> &segments, const std::vector<std::string> &pathSegments)
+{
+	if (segments.size() != pathSegments.size())
+		return -1;
+	int score = 0;
+	for (size_t i = 0; i < segments.size(); ++i)
+	{
+		const auto &segment = segments[i];
+		const auto &raw = pathSegments[i];
+		if (!segment.isParam)
+		{
+			if (raw != segment.literal)
+				return -1;
+			++score;
+			continue;
+		}
+		if (raw.empty() || raw.find('*') != std::string::npos)
+			return -1;
+		if (!segment.excludedValue.empty() && raw == segment.excludedValue)
+			return -1;
+	}
+	return score;
+}
+
+void RestRouter::collectParams(const Route &route, const std::vector<std::string> &pathSegments, RestPathParams &params)
+{
+	for (size_t i = 0; i < route.segments.size(); ++i)
+	{
+		const auto &segment = route.segments[i];
+		if (segment.isParam)
+			params[segment.paramName] = decodeParam(pathSegments[i], route.clientError);
+	}
+}
+
+const std::vector<RestRouter::Route> *RestRouter::tableFor(const web::http::method &method) const
+{
+	if (method == web::http::methods::GET || method == web::http::methods::HEAD)
+		return &m_getRoutes;
+	if (method == web::http::methods::PUT)
+		return &m_putRoutes;
+	if (method == web::http::methods::POST)
+		return &m_postRoutes;
+	if (method == web::http::methods::PATCH)
+		return &m_patchRoutes;
+	if (method == web::http::methods::DEL)
+		return &m_deleteRoutes;
+	return nullptr;
+}
+
+const RestRouter::Route *RestRouter::findRoute(const web::http::method &method, const std::string &path,
+											   const std::vector<std::string> &pathSegments) const
+{
+	const auto *routes = tableFor(method);
+	if (!routes)
+		return nullptr;
+
+	const Route *best = nullptr;
+	int bestScore = -1;
+	for (const auto &route : *routes)
+	{
+		if (route.allLiteral)
+		{
+			if (path == route.pathTemplate)
+				return &route;
+			continue;
+		}
+		const int score = matchSegments(route.segments, pathSegments);
+		if (score > bestScore)
+		{
+			best = &route;
+			bestScore = score;
+		}
+	}
+	return best;
 }

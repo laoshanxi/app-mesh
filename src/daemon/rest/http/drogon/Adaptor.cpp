@@ -33,6 +33,7 @@
 #include "../../../../common/Utility.h"
 #include "../../../../common/json.h"
 #include "../../../Configuration.h"
+#include "../../../DaemonContext.h"
 #include "../../../application/Application.h"
 #include "../../../security/AuthorizationEngine.h"
 #include "../../../security/RequestHardening.h"
@@ -40,12 +41,11 @@
 #include "../../../security/TenancyStore.h"
 #include "../../UploadTicket.h"
 #include "../../event/Data.h"
-#include "../../../DaemonContext.h"
 #include "../../event/EventDispatcher.h"
+#include "../../event/Worker.h"
+#include "../FileUpload.h"
 #include "../HttpRequest.h"
 #include "../SseSink.h"
-#include "../FileUpload.h"
-#include "../../event/Worker.h"
 #include "../tcp/FrameCodec.h"
 #include "../tcp/TcpAdaptor.h"
 #include "SseStream.h"
@@ -165,7 +165,8 @@ namespace
 		}
 		if (!Utility::validateFilePath(filePath, Configuration::instance()->getFileAllowedBaseDir()))
 		{
-			callback(plainResponse(drogon::k403Forbidden, Utility::filePathNotAllowedMessage(Configuration::instance()->getFileAllowedBaseDir())));
+			callback(plainResponse(drogon::k403Forbidden,
+								   Utility::filePathNotAllowedMessage(Configuration::instance()->getFileAllowedBaseDir())));
 			return std::nullopt;
 		}
 		return filePath;
@@ -177,7 +178,8 @@ namespace
 			return;
 		resp->addHeader(web::http::header_names::access_control_allow_origin, origin);
 		resp->addHeader(web::http::header_names::access_control_allow_methods, "GET, POST, PUT, PATCH, DELETE, OPTIONS");
-		resp->addHeader(web::http::header_names::access_control_allow_headers, "Authorization, Content-Type, X-Nonce, X-File-Path, X-AppMesh-Namespace");
+		resp->addHeader(web::http::header_names::access_control_allow_headers,
+						"Authorization, Content-Type, X-Nonce, X-File-Path, X-AppMesh-Namespace");
 		resp->addHeader(web::http::header_names::vary, "Origin");
 	}
 
@@ -195,10 +197,7 @@ namespace
 		return out;
 	}
 
-	std::string upperMethod(const drogon::HttpRequestPtr &req)
-	{
-		return Utility::strToupper(req->methodString());
-	}
+	std::string upperMethod(const drogon::HttpRequestPtr &req) { return Utility::strToupper(req->methodString()); }
 
 	bool enforceRouteHardening(const drogon::HttpRequestPtr &req, const drogon::AdviceCallback &callback, bool fileRoute)
 	{
@@ -316,9 +315,10 @@ namespace
 		return true;
 	}
 
-	std::shared_ptr<Application> authorizeStreamApp(const drogon::HttpRequestPtr &req, const drogon::AdviceCallback &callback,
-												   const std::string &appName, const std::string &action,
-												   std::string *principalIdOut = nullptr, std::string *namespaceOut = nullptr)
+	std::shared_ptr<Application> authorizeStreamApp(const drogon::HttpRequestPtr &req,
+													const drogon::AdviceCallback &callback, const std::string &appName,
+													const std::string &action, std::string *principalIdOut = nullptr,
+													std::string *namespaceOut = nullptr)
 	{
 		const static char fname[] = "authorizeStreamApp() ";
 		try
@@ -335,8 +335,8 @@ namespace
 				throw NotFoundException("No such application");
 			if (!streamAccessAllowed(principalId, app, action, namespaceName))
 			{
-				LOG_WAR << fname << "Principal <" << principalId << "> is not allowed to <" << action << "> app <"
-						<< appName << ">";
+				LOG_WAR << fname << "Principal <" << principalId << "> is not allowed to <" << action << "> app <" << appName
+						<< ">";
 				callback(plainResponse(drogon::k403Forbidden, "Permission denied"));
 				return {};
 			}
@@ -468,9 +468,8 @@ namespace
 	{
 		auto sink = std::make_shared<SseStream>(Utility::shortID(), SSE_HEARTBEAT_MILLISECONDS);
 		SseStreamRegistry::instance()->emplace(sink, sink->id());
-		auto resp = drogon::HttpResponse::newAsyncStreamResponse(
-			[sink](drogon::ResponseStreamPtr stream) { sink->attachStream(std::move(stream)); },
-			true);
+		auto resp = drogon::HttpResponse::newAsyncStreamResponse([sink](drogon::ResponseStreamPtr stream)
+																 { sink->attachStream(std::move(stream)); }, true);
 		if (!resp)
 		{
 			SseStreamRegistry::instance()->erase(sink->id());
@@ -588,18 +587,6 @@ void DrogonAdaptor::start()
 	LOG_INF << fname << "Drogon service started";
 }
 
-bool DrogonAdaptor::waitForLoopState(bool running, int timeoutMs)
-{
-	const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeoutMs);
-	while (drogon::app().getLoop()->isRunning() != running)
-	{
-		if (std::chrono::steady_clock::now() >= deadline)
-			return false;
-		std::this_thread::sleep_for(std::chrono::milliseconds(APP_LOOP_POLL_MS));
-	}
-	return true;
-}
-
 void DrogonAdaptor::stop()
 {
 	const static char fname[] = "DrogonAdaptor::stop() ";
@@ -635,15 +622,89 @@ void DrogonAdaptor::stop()
 	LOG_INF << fname << "Drogon service stopped.";
 }
 
+void DrogonAdaptor::onWsOpen(const drogon::HttpRequestPtr &req, const drogon::WebSocketConnectionPtr &conn)
+{
+	const static char fname[] = "DrogonAdaptor::onWsOpen() ";
+
+	auto session = std::make_shared<dgn::WsSession>();
+	session->numericId = m_nextConnId.fetch_add(1);
+	session->connId = "appmesh-ws-" + std::to_string(session->numericId);
+	session->peerAddress = conn->peerAddr().toIp();
+
+	const auto &attrs = req->attributes();
+	if (attrs->find("principalId"))
+		session->principalId = attrs->get<std::string>("principalId");
+
+	{
+		std::lock_guard lock(m_connMutex);
+		if (m_connections.size() >= MAX_WS_CONNECTIONS)
+		{
+			LOG_WAR << fname << "connection limit reached (" << MAX_WS_CONNECTIONS << "), rejecting connection";
+			conn->shutdown(static_cast<drogon::CloseCode>(1013), "connection limit reached");
+			return;
+		}
+		conn->setContext(session);
+		m_connections[session->connId] = conn;
+	}
+
+	LOG_DBG << fname << "New WebSocket connection: " << session->connId;
+}
+
+void DrogonAdaptor::onWsMessage(const drogon::WebSocketConnectionPtr &conn, std::string &&message,
+								drogon::WebSocketMessageType type)
+{
+	if (type != drogon::WebSocketMessageType::Text && type != drogon::WebSocketMessageType::Binary)
+		return;
+	if (message.empty())
+		return;
+
+	if (!conn->hasContext())
+		return;
+	auto session = conn->getContext<dgn::WsSession>();
+	if (!session)
+		return;
+
+	auto replyCtx = createWebSocketReplyContext(conn, session);
+	DaemonContext::instance()->worker().queueWsRequest(std::move(message), std::move(replyCtx));
+}
+
+void DrogonAdaptor::onWsClose(const drogon::WebSocketConnectionPtr &conn)
+{
+	const static char fname[] = "DrogonAdaptor::onWsClose() ";
+
+	std::string connId;
+	uint64_t numericId = 0;
+	if (conn->hasContext())
+	{
+		auto session = conn->getContext<dgn::WsSession>();
+		if (session)
+		{
+			connId = session->connId;
+			numericId = session->numericId;
+		}
+	}
+	if (connId.empty())
+		return;
+
+	{
+		std::lock_guard lock(m_connMutex);
+		m_connections.erase(connId);
+	}
+	if (numericId > 0)
+	{
+		DaemonContext::instance()->eventDispatcher().removeByConnection(ConnectionKey::wss(numericId));
+	}
+
+	LOG_DBG << fname << "Connection " << connId << " closed";
+}
+
 void DrogonAdaptor::setupRoutes()
 {
 	auto &app = drogon::app();
 
 	app.disableSigtermHandling();
-	// drogon's run() pre-creates 256 upload cache directories under its upload path
-	// (default "uploads", relative to the working directory); pin it under work/runtime.
-	const auto uploadDir =
-		(fs::path(Configuration::instance()->getRuntimeDir()) / APPMESH_WORK_UPLOAD_DIR).string();
+	// drogon pre-creates 256 upload cache dirs under its upload path; pin it under work/runtime.
+	const auto uploadDir = (fs::path(Configuration::instance()->getRuntimeDir()) / APPMESH_WORK_UPLOAD_DIR).string();
 	app.setUploadPath(uploadDir);
 	app.enableServerHeader(false);
 	app.setCustomErrorHandler(
@@ -657,11 +718,7 @@ void DrogonAdaptor::setupRoutes()
 		});
 	app.setThreadNum(static_cast<size_t>(m_ioThreads));
 	app.setIdleConnectionTimeout(WS_IDLE_TIMEOUT_SECONDS);
-	// A closed connection stays allocated until its idle-timeout wheel entry
-	// expires; keepAlive() drops the entry's weak reference and frees it now. The
-	// close also answers output long-polls and stops sync runs held on that
-	// connection. drogon (1.9.13) installs this callback on Linux only; elsewhere
-	// the long-poll clamp and the run lifecycle are the bounds.
+	// keepAlive() frees closed connections early, answers long-polls, stops sync runs; Linux only in drogon 1.9.13.
 	app.setConnectionCallback(
 		[](const trantor::TcpConnectionPtr &conn)
 		{
@@ -691,8 +748,7 @@ void DrogonAdaptor::setupRoutes()
 	app.addListener(m_host, static_cast<uint16_t>(m_port), m_useTLS, m_certFile, m_keyFile, false,
 					m_useTLS ? TlsConfig::serverConf(m_caFile) : std::vector<std::pair<std::string, std::string>>{});
 
-	app.registerHandler("/appmesh/files",
-						[this](const drogon::HttpRequestPtr &req, drogon::AdviceCallback &&callback)
+	app.registerHandler("/appmesh/files", [this](const drogon::HttpRequestPtr &req, drogon::AdviceCallback &&callback)
 						{ handleDownload(req, std::move(callback)); }, {drogon::Get});
 	app.registerHandler(
 		"/appmesh/files",
@@ -700,8 +756,7 @@ void DrogonAdaptor::setupRoutes()
 		{ handleUpload(req, std::move(stream), std::move(callback)); }, {drogon::Post});
 	app.registerHandler("/appmesh/files", [this](const drogon::HttpRequestPtr &req, drogon::AdviceCallback &&callback)
 						{ handleFileDelete(req, std::move(callback)); }, {drogon::Delete});
-	app.registerHandler("/appmesh/files/ws",
-						[this](const drogon::HttpRequestPtr &req, drogon::AdviceCallback &&callback)
+	app.registerHandler("/appmesh/files/ws", [this](const drogon::HttpRequestPtr &req, drogon::AdviceCallback &&callback)
 						{ handleDownload(req, std::move(callback)); }, {drogon::Get});
 	app.registerHandler(
 		"/appmesh/files/ws",
@@ -750,9 +805,9 @@ void DrogonAdaptor::setupRoutes()
 			const auto &declaredLength = req->getHeader(web::http::header_names::content_length);
 			std::uint64_t declaredBytes = 0;
 			std::from_chars(declaredLength.data(), declaredLength.data() + declaredLength.size(), declaredBytes);
-			const bool isUpload = req->method() == drogon::Post &&
-								  (req->path() == "/appmesh/files" || req->path() == "/appmesh/files/ws" ||
-								   req->path() == "/appmesh/files/redeem");
+			const bool isUpload =
+				req->method() == drogon::Post && (req->path() == "/appmesh/files" || req->path() == "/appmesh/files/ws" ||
+												  req->path() == "/appmesh/files/redeem");
 			if (isUpload || declaredBytes <= MAX_HTTP_BODY_SIZE)
 			{
 				std::move(chainCallback)();
@@ -770,9 +825,7 @@ void DrogonAdaptor::setupRoutes()
 				resp->setCloseConnection(true);
 		});
 
-	// drogon always answers preflight with wildcard-ish CORS headers of its
-	// own; take every OPTIONS request out of that path so the daemon's
-	// allowlist (REST.CorsAllowOrigins) is the only CORS source.
+	// Take every OPTIONS request out of drogon's CORS path so REST.CorsAllowOrigins is the only source.
 	app.registerPreRoutingAdvice(
 		[](const drogon::HttpRequestPtr &req)
 		{
@@ -786,13 +839,7 @@ void DrogonAdaptor::setupRoutes()
 
 	app.registerWebSocketControllerRegex(".*", dgn::WsController::registrationName(), {"dgn::WsAuthFilter"});
 
-	// drogon has no server-side sub-protocol API; clients fail the handshake
-	// unless the negotiated protocol is echoed on the 101 response.
-	// The same single funnel stamps the CSP on every REST response: the API
-	// serves JSON and files, never active content, so 'none' has no side effects.
-	// A handler-set CSP (the OAuth relay page's pinned script hash) wins over
-	// the default; drogon headers are one value per key, so addHeader would
-	// otherwise overwrite it.
+	// Echo the negotiated WS sub-protocol on 101 and stamp the default CSP on REST responses if no handler set one.
 	app.registerPostHandlingAdvice(
 		[](const drogon::HttpRequestPtr &req, const drogon::HttpResponsePtr &resp)
 		{
@@ -812,55 +859,16 @@ void DrogonAdaptor::setupRoutes()
 		});
 }
 
-std::shared_ptr<WSS::ReplyContext> DrogonAdaptor::createHttpReplyContext(drogon::AdviceCallback &&callback)
+bool DrogonAdaptor::waitForLoopState(bool running, int timeoutMs)
 {
-	auto cb = std::make_shared<drogon::AdviceCallback>(std::move(callback));
-	return std::make_shared<WSS::ReplyContext>(
-		WSS::ReplyContext::ProtocolType::Http,
-		[cb = std::move(cb)](std::string &&data, const std::string &status, const WSS::ReplyContext::Headers &headers,
-							 const std::string &contentType, bool, bool)
-		{
-			// drogon response callbacks may be invoked from any thread; the
-			// framework queues the write back to the owning IO loop. If the
-			// client already disconnected the response is discarded.
-			auto resp = drogon::HttpResponse::newHttpResponse();
-			int code = 0;
-			const auto parsed = std::from_chars(status.data(), status.data() + status.size(), code);
-			if (parsed.ec != std::errc() || code < 100)
-				code = drogon::k500InternalServerError;
-			resp->setStatusCode(static_cast<drogon::HttpStatusCode>(code));
-			for (const auto &[k, v] : headers)
-				resp->addHeader(k, v);
-			if (!contentType.empty())
-				resp->setContentTypeString(contentType);
-			resp->setBody(std::move(data));
-			(*cb)(resp);
-		});
-}
-
-std::shared_ptr<WSS::ReplyContext> DrogonAdaptor::createWebSocketReplyContext(const drogon::WebSocketConnectionPtr &conn,
-																			  const std::shared_ptr<dgn::WsSession> &session)
-{
-	auto ctx = std::make_shared<WSS::ReplyContext>(
-		[conn](const Response &response, bool, bool isBinary)
-		{
-			// WebSocketConnectionPtr is a shared_ptr and send() is safe from
-			// any thread; a dead connection is simply skipped.
-			if (conn && conn->connected())
-			{
-				conn->send(response.serialize(),
-						   isBinary ? drogon::WebSocketMessageType::Binary : drogon::WebSocketMessageType::Text);
-			}
-		},
-		session ? session->connId : std::string(), session ? session->numericId : 0,
-		session ? session->peerAddress : std::string(), session ? session->principalId : std::string());
-	ctx->setAbortHook(
-		[conn]()
-		{
-			if (conn && conn->connected())
-				conn->shutdown(drogon::CloseCode::kProtocolError, "undecodable request");
-		});
-	return ctx;
+	const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeoutMs);
+	while (drogon::app().getLoop()->isRunning() != running)
+	{
+		if (std::chrono::steady_clock::now() >= deadline)
+			return false;
+		std::this_thread::sleep_for(std::chrono::milliseconds(APP_LOOP_POLL_MS));
+	}
+	return true;
 }
 
 void DrogonAdaptor::handleHttpRequest(const drogon::HttpRequestPtr &req, drogon::RequestStreamPtr &&stream,
@@ -994,27 +1002,27 @@ void DrogonAdaptor::handleDownload(const drogon::HttpRequestPtr &req, drogon::Ad
 	{
 		LOG_ERR << fname << (jailRejected ? "resolved path escaped the jail: " : "cannot open file: ") << filePathStr;
 		callback(plainResponse(jailRejected ? drogon::k403Forbidden : drogon::k500InternalServerError,
-							   jailRejected ? Utility::filePathNotAllowedMessage(Configuration::instance()->getFileAllowedBaseDir()) : "Cannot open file for reading"));
+							   jailRejected
+								   ? Utility::filePathNotAllowedMessage(Configuration::instance()->getFileAllowedBaseDir())
+								   : "Cannot open file for reading"));
 		return;
 	}
 	auto stream = std::make_shared<FdFileStream>(fd);
-	struct stat downloadSt
-	{
-	};
+	struct stat downloadSt{};
 	std::string contentLength;
 	if (::fstat(fd, &downloadSt) == 0 && isRegularFile(downloadSt))
 		contentLength = std::to_string(downloadSt.st_size);
 	auto resp = drogon::HttpResponse::newStreamResponse(
-			[stream = std::move(stream), filePathStr](char *buf, std::size_t size) -> std::size_t
-			{
-				if (buf == nullptr)
-					return 0;
-				const auto read = stream->read(buf, size);
-				if (read == 0 && !stream->good())
-					LOG_ERR << "DrogonAdaptor::handleDownload() read error mid-stream on <" << filePathStr << ">";
-				return static_cast<std::size_t>(read);
-			},
-			"", drogon::CT_APPLICATION_OCTET_STREAM, "", req);
+		[stream = std::move(stream), filePathStr](char *buf, std::size_t size) -> std::size_t
+		{
+			if (buf == nullptr)
+				return 0;
+			const auto read = stream->read(buf, size);
+			if (read == 0 && !stream->good())
+				LOG_ERR << "DrogonAdaptor::handleDownload() read error mid-stream on <" << filePathStr << ">";
+			return static_cast<std::size_t>(read);
+		},
+		"", drogon::CT_APPLICATION_OCTET_STREAM, "", req);
 	if (!resp)
 	{
 		LOG_ERR << fname << "newStreamResponse failed for: " << filePathStr;
@@ -1131,7 +1139,8 @@ void DrogonAdaptor::handleUpload(const drogon::HttpRequestPtr &req, drogon::Requ
 	if (upload->m_rejected)
 	{
 		LOG_ERR << fname << "Resolved upload path escaped the jail: " << fullPath;
-		callback(plainResponse(drogon::k403Forbidden, Utility::filePathNotAllowedMessage(Configuration::instance()->getFileAllowedBaseDir())));
+		callback(plainResponse(drogon::k403Forbidden,
+							   Utility::filePathNotAllowedMessage(Configuration::instance()->getFileAllowedBaseDir())));
 		return;
 	}
 	if (!upload->m_file.is_open())
@@ -1222,7 +1231,8 @@ void DrogonAdaptor::handleFileDelete(const drogon::HttpRequestPtr &req, drogon::
 	case Utility::JailUnlinkStatus::Removed:
 		break;
 	case Utility::JailUnlinkStatus::Rejected:
-		callback(plainResponse(drogon::k403Forbidden, Utility::filePathNotAllowedMessage(Configuration::instance()->getFileAllowedBaseDir())));
+		callback(plainResponse(drogon::k403Forbidden,
+							   Utility::filePathNotAllowedMessage(Configuration::instance()->getFileAllowedBaseDir())));
 		return;
 	case Utility::JailUnlinkStatus::NotFound:
 		callback(plainResponse(drogon::k404NotFound, "File not found"));
@@ -1355,13 +1365,13 @@ void DrogonAdaptor::handleOutputStream(const drogon::HttpRequestPtr &req, drogon
 
 	sink->setOnClosed([endFollow]() { endFollow("disconnected", {}); });
 
-	setSseHeartbeatCheck(
-		sink, req->getHeader(web::http::header_names::authorization), streamPrincipalId,
-		[app, streamPrincipalId, streamNamespace]()
-		{
-			const auto current = findStreamApp(app->getName(), streamNamespace);
-			return current == app && streamAccessAllowed(streamPrincipalId, current, "output", streamNamespace);
-		});
+	setSseHeartbeatCheck(sink, req->getHeader(web::http::header_names::authorization), streamPrincipalId,
+						 [app, streamPrincipalId, streamNamespace]()
+						 {
+							 const auto current = findStreamApp(app->getName(), streamNamespace);
+							 return current == app &&
+									streamAccessAllowed(streamPrincipalId, current, "output", streamNamespace);
+						 });
 	const auto subId = DaemonContext::instance()->eventDispatcher().subscribe(
 		appName,
 		static_cast<uint32_t>(AppEventType::STDOUT_OUTPUT) | static_cast<uint32_t>(AppEventType::PROCESS_EXIT) |
@@ -1516,119 +1526,91 @@ void DrogonAdaptor::handleTaskStream(const drogon::HttpRequestPtr &req, drogon::
 	if (!sink)
 		return;
 	sink->setOnClosed([app, streamId = sink->id()]() { app->deleteTask(streamId); });
-	setSseHeartbeatCheck(
-		sink, req->getHeader(web::http::header_names::authorization), taskPrincipalId,
-		[app, taskPrincipalId, streamNamespace]()
-		{
-			const auto current = findStreamApp(app->getName(), streamNamespace);
-			return current == app && streamAccessAllowed(taskPrincipalId, current, "task", streamNamespace);
-		});
+	setSseHeartbeatCheck(sink, req->getHeader(web::http::header_names::authorization), taskPrincipalId,
+						 [app, taskPrincipalId, streamNamespace]()
+						 {
+							 const auto current = findStreamApp(app->getName(), streamNamespace);
+							 return current == app && streamAccessAllowed(taskPrincipalId, current, "task", streamNamespace);
+						 });
 
-	auto replyCtx = std::make_shared<WSS::ReplyContext>(
-		WSS::ReplyContext::ProtocolType::Http,
-		[sink](std::string &&data, const std::string &status, const WSS::ReplyContext::Headers &, const std::string &,
-			   bool, bool)
-		{
-			int code = 0;
-			const auto parsed = std::from_chars(status.data(), status.data() + status.size(), code);
-			if (parsed.ec != std::errc() || code < 100)
-				code = drogon::k500InternalServerError;
-			if (code == 200)
-			{
-				Json::Value result;
-				result["result"] = std::move(data);
-				sink->sendEvent("final", JSON::dump(result));
-				Json::Value end;
-				end["reason"] = "final";
-				sink->sendEvent("end", JSON::dump(end));
-			}
-			else
-			{
-				Json::Value end;
-				end["reason"] = code == 408 ? "timeout" : "error";
-				end["status"] = code;
-				end["message"] = std::move(data);
-				sink->sendEvent("end", JSON::dump(end));
-			}
-			sink->close();
-		});
+	auto replyCtx =
+		std::make_shared<WSS::ReplyContext>(WSS::ReplyContext::ProtocolType::Http,
+											[sink](std::string &&data, const std::string &status,
+												   const WSS::ReplyContext::Headers &, const std::string &, bool, bool)
+											{
+												int code = 0;
+												const auto parsed =
+													std::from_chars(status.data(), status.data() + status.size(), code);
+												if (parsed.ec != std::errc() || code < 100)
+													code = drogon::k500InternalServerError;
+												if (code == 200)
+												{
+													Json::Value result;
+													result["result"] = std::move(data);
+													sink->sendEvent("final", JSON::dump(result));
+													Json::Value end;
+													end["reason"] = "final";
+													sink->sendEvent("end", JSON::dump(end));
+												}
+												else
+												{
+													Json::Value end;
+													end["reason"] = code == 408 ? "timeout" : "error";
+													end["status"] = code;
+													end["message"] = std::move(data);
+													sink->sendEvent("end", JSON::dump(end));
+												}
+												sink->close();
+											});
 
 	handleWorkerRequest(req, std::move(stream), drogon::AdviceCallback([](drogon::HttpResponsePtr) {}),
 						req->getOriginalPath(), std::move(replyCtx), {{HTTP_HEADER_KEY_X_AppMesh_Sse_Stream, sink->id()}});
 }
 
-void DrogonAdaptor::onWsOpen(const drogon::HttpRequestPtr &req, const drogon::WebSocketConnectionPtr &conn)
+std::shared_ptr<WSS::ReplyContext> DrogonAdaptor::createHttpReplyContext(drogon::AdviceCallback &&callback)
 {
-	const static char fname[] = "DrogonAdaptor::onWsOpen() ";
-
-	auto session = std::make_shared<dgn::WsSession>();
-	session->numericId = m_nextConnId.fetch_add(1);
-	session->connId = "appmesh-ws-" + std::to_string(session->numericId);
-	session->peerAddress = conn->peerAddr().toIp();
-
-	const auto &attrs = req->attributes();
-	if (attrs->find("principalId"))
-		session->principalId = attrs->get<std::string>("principalId");
-
-	{
-		std::lock_guard lock(m_connMutex);
-		if (m_connections.size() >= MAX_WS_CONNECTIONS)
+	auto cb = std::make_shared<drogon::AdviceCallback>(std::move(callback));
+	return std::make_shared<WSS::ReplyContext>(
+		WSS::ReplyContext::ProtocolType::Http,
+		[cb = std::move(cb)](std::string &&data, const std::string &status, const WSS::ReplyContext::Headers &headers,
+							 const std::string &contentType, bool, bool)
 		{
-			LOG_WAR << fname << "connection limit reached (" << MAX_WS_CONNECTIONS << "), rejecting connection";
-			conn->shutdown(static_cast<drogon::CloseCode>(1013), "connection limit reached");
-			return;
-		}
-		conn->setContext(session);
-		m_connections[session->connId] = conn;
-	}
-
-	LOG_DBG << fname << "New WebSocket connection: " << session->connId;
+			// drogon queues the write to the owning IO loop; a disconnected client's response is discarded.
+			auto resp = drogon::HttpResponse::newHttpResponse();
+			int code = 0;
+			const auto parsed = std::from_chars(status.data(), status.data() + status.size(), code);
+			if (parsed.ec != std::errc() || code < 100)
+				code = drogon::k500InternalServerError;
+			resp->setStatusCode(static_cast<drogon::HttpStatusCode>(code));
+			for (const auto &[k, v] : headers)
+				resp->addHeader(k, v);
+			if (!contentType.empty())
+				resp->setContentTypeString(contentType);
+			resp->setBody(std::move(data));
+			(*cb)(resp);
+		});
 }
 
-void DrogonAdaptor::onWsMessage(const drogon::WebSocketConnectionPtr &conn, std::string &&message,
-								drogon::WebSocketMessageType type)
+std::shared_ptr<WSS::ReplyContext> DrogonAdaptor::createWebSocketReplyContext(const drogon::WebSocketConnectionPtr &conn,
+																			  const std::shared_ptr<dgn::WsSession> &session)
 {
-	if (type != drogon::WebSocketMessageType::Text && type != drogon::WebSocketMessageType::Binary)
-		return;
-	if (message.empty())
-		return;
-
-	if (!conn->hasContext())
-		return;
-	auto session = conn->getContext<dgn::WsSession>();
-	if (!session)
-		return;
-
-	auto replyCtx = createWebSocketReplyContext(conn, session);
-	DaemonContext::instance()->worker().queueWsRequest(std::move(message), std::move(replyCtx));
-}
-
-void DrogonAdaptor::onWsClose(const drogon::WebSocketConnectionPtr &conn)
-{
-	const static char fname[] = "DrogonAdaptor::onWsClose() ";
-
-	std::string connId;
-	uint64_t numericId = 0;
-	if (conn->hasContext())
-	{
-		auto session = conn->getContext<dgn::WsSession>();
-		if (session)
+	auto ctx = std::make_shared<WSS::ReplyContext>(
+		[conn](const Response &response, bool, bool isBinary)
 		{
-			connId = session->connId;
-			numericId = session->numericId;
-		}
-	}
-	if (connId.empty())
-		return;
-
-	{
-		std::lock_guard lock(m_connMutex);
-		m_connections.erase(connId);
-	}
-	if (numericId > 0)
-	{
-		DaemonContext::instance()->eventDispatcher().removeByConnection(ConnectionKey::wss(numericId));
-	}
-
-	LOG_DBG << fname << "Connection " << connId << " closed";
+			// WebSocketConnectionPtr is a shared_ptr and send() is thread-safe; a dead connection is skipped.
+			if (conn && conn->connected())
+			{
+				conn->send(response.serialize(),
+						   isBinary ? drogon::WebSocketMessageType::Binary : drogon::WebSocketMessageType::Text);
+			}
+		},
+		session ? session->connId : std::string(), session ? session->numericId : 0,
+		session ? session->peerAddress : std::string(), session ? session->principalId : std::string());
+	ctx->setAbortHook(
+		[conn]()
+		{
+			if (conn && conn->connected())
+				conn->shutdown(drogon::CloseCode::kProtocolError, "undecodable request");
+		});
+	return ctx;
 }

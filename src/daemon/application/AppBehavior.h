@@ -16,7 +16,6 @@ public:
 		REMOVE = 3
 	};
 
-public:
 	AppBehavior();
 	virtual ~AppBehavior() {};
 
@@ -26,10 +25,8 @@ public:
 protected:
 	void behaviorInit(Json::Value config);
 	Json::Value behaviorAsJson();
-
 	AppBehavior::Action exitAction(int code);
 
-protected:
 	AppBehavior::Action m_exitEvent;
 	std::map<int, AppBehavior::Action> m_exitCodeEvent;
 };

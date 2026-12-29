@@ -30,8 +30,7 @@ ShellAppFileGen::ShellAppFileGen(const std::string &name, const std::string &cmd
 
 	shellFile << "@echo off" << std::endl;
 
-	// 1. Handle Working Directory
-	// Use /d to ensure drive changes are handled (e.g., C: to D:)
+	// Change drive and directory (the /d flag handles drive changes).
 	if (!workingDir.empty())
 	{
 		shellFile << "cd /d \"" << workingDir << "\"" << std::endl;
@@ -41,8 +40,7 @@ ShellAppFileGen::ShellAppFileGen(const std::string &name, const std::string &cmd
 
 	shellFile.close();
 
-	// 3. Prepare the command line for the child process
-	// cmd.exe /C executes the command (file) and then terminates
+	// Prepare the cmd.exe command line that runs the batch file and exits.
 	m_fileName = fileName;
 	m_shellCmd = Utility::stringFormat("cmd.exe /C \"%s\"", m_fileName.c_str());
 
@@ -156,8 +154,8 @@ void inlineShellScriptCmd(Json::Value &createBody)
 					if (dir.size() >= 2 && dir.front() == '"' && dir.back() == '"')
 						dir = dir.substr(1, dir.size() - 2);
 					content.replace(lineStart, lineEnd - lineStart,
-						cdPrefix + "\"" + dir + "\" 2>/dev/null || echo 'App Mesh: working dir <" + dir +
-							"> not present in this container, using the image default' >&2");
+									cdPrefix + "\"" + dir + "\" 2>/dev/null || echo 'App Mesh: working dir <" + dir +
+										"> not present in this container, using the image default' >&2");
 				}
 			}
 		}

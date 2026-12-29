@@ -1,6 +1,6 @@
+#include "../../src/daemon/rest/RestParams.h"
 #include "../../src/daemon/rest/event/Data.h"
 #include "../../src/daemon/rest/http/HttpRequest.h"
-#include "../../src/daemon/rest/RestParams.h"
 #include <catch.hpp>
 
 #include <map>

@@ -13,14 +13,14 @@
 
 #include "../common/os/models.h"
 
+#define MY_HOST_NAME ResourceCollection::instance()->getHostName()
+
 struct HostNetInterface
 {
 	std::string name;
 	bool ipv6;
 	std::string address;
 };
-
-#define MY_HOST_NAME ResourceCollection::instance()->getHostName()
 
 struct HostResource
 {

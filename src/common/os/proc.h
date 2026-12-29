@@ -24,5 +24,4 @@ namespace os
 	size_t getOpenFileDescriptorCount(pid_t pid = getpid());
 
 	std::optional<uid_t> getProcessUid(pid_t pid);
-
 }

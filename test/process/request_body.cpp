@@ -53,8 +53,7 @@ TEST_CASE("role permission arrays stay valid request bodies", "[rest][json]")
 	}
 	SECTION("extractJsonObject rejects an array root")
 	{
-		REQUIRE_THROWS_WITH(bodyRequest("[\"app-view\"]")->extractJsonObject(),
-							"request body must be a JSON object");
+		REQUIRE_THROWS_WITH(bodyRequest("[\"app-view\"]")->extractJsonObject(), "request body must be a JSON object");
 	}
 }
 

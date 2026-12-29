@@ -35,13 +35,9 @@ public:
 	Worker &operator=(Worker &&) = delete;
 
 	void start(size_t threadCount);
-
 	bool process(const std::shared_ptr<HttpRequest> &request);
-
 	void queueWsRequest(std::string &&data, std::shared_ptr<WSS::ReplyContext> wsContext);
-
 	void shutdown();
-
 	void wait();
 
 protected:
@@ -49,7 +45,7 @@ protected:
 	bool forward(std::string forwardTo, const std::shared_ptr<HttpRequest> &request);
 
 private:
-	// Drops and returns false when the shared queue is saturated. Not for the sentinel.
+	// Drops and returns false when the shared queue is saturated; not for the sentinel.
 	bool enqueueRequest(std::shared_ptr<HttpRequestContext> ctx);
 
 	RestHandler &m_restHandler;

@@ -1,9 +1,9 @@
 #include "../../src/common/Utility.h"
 #include "../../src/common/json.h"
 #include "../../src/daemon/Configuration.h"
-#include "../../src/daemon/security/Security.h"
 #include "../../src/daemon/security/AuthorizationStore.h"
 #include "../../src/daemon/security/ReplicationSnapshot.h"
+#include "../../src/daemon/security/Security.h"
 #include "../../src/daemon/security/TenancyStore.h"
 
 #include <catch.hpp>
@@ -23,10 +23,8 @@ namespace
 				m_value = std::getenv(name);
 			setenv(name, value, 1);
 		}
-		~EnvGuard()
-		{
-			m_hadValue ? setenv(m_name.c_str(), m_value.c_str(), 1) : unsetenv(m_name.c_str());
-		}
+		~EnvGuard() { m_hadValue ? setenv(m_name.c_str(), m_value.c_str(), 1) : unsetenv(m_name.c_str()); }
+
 	private:
 		std::string m_name;
 		std::string m_value;
@@ -59,6 +57,7 @@ namespace
 				std::filesystem::rename(m_backup, m_path, error);
 		}
 		const std::string &path() const { return m_path; }
+
 	private:
 		std::string m_path;
 		std::string m_backup;
@@ -91,6 +90,7 @@ namespace
 		root["groups"] = Json::Value(Json::objectValue);
 		return root;
 	}
+
 	bool roleHas(const AuthorizationStore &store, const char *permission)
 	{
 		const auto roles = store.rolesJson();
@@ -180,7 +180,8 @@ TEST_CASE("authorization persistence failure rolls back joint replication", "[se
 	REQUIRE(roleHas(follower, "label-set"));
 }
 
-TEST_CASE("manual read-only follower loads tenancy file and replica workload gate opens after sync", "[security][replication]")
+TEST_CASE("manual read-only follower loads tenancy file and replica workload gate opens after sync",
+		  "[security][replication]")
 {
 	const auto previousSingleton = TenancyStore::instance().replicationSnapshotJson();
 	EnvGuard source("APPMESH_AUTH_REPLICATION_FROM", "");

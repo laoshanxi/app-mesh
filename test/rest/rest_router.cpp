@@ -1,6 +1,6 @@
+#include "../../src/daemon/rest/RestRouter.h"
 #include "../../src/daemon/rest/event/Data.h"
 #include "../../src/daemon/rest/http/HttpRequest.h"
-#include "../../src/daemon/rest/RestRouter.h"
 #include "../../src/daemon/security/Security.h"
 #include <catch.hpp>
 
@@ -78,8 +78,7 @@ namespace
 		std::vector<std::string> events;
 	};
 
-	template <typename Exception>
-	std::shared_ptr<CapturingRequest> dispatchThrowing(const Exception &error)
+	template <typename Exception> std::shared_ptr<CapturingRequest> dispatchThrowing(const Exception &error)
 	{
 		RestRouter router;
 		router.addRoute(web::http::methods::GET, "/appmesh/apps/{app}", "",
@@ -165,8 +164,7 @@ TEST_CASE("path parameters are percent-decoded and trimmed", "[rest][router]")
 TEST_CASE("empty or unsafe decoded parameters are rejected before the handler", "[rest][router]")
 {
 	RouterFixture f;
-	f.router.addRoute(web::http::methods::GET, "/appmesh/apps/{app}", "", f.handler("view"),
-					  "Invalid application name");
+	f.router.addRoute(web::http::methods::GET, "/appmesh/apps/{app}", "", f.handler("view"), "Invalid application name");
 
 	SECTION("a decoded-empty parameter is 400 with the stable message")
 	{
@@ -241,8 +239,7 @@ TEST_CASE("an excluded parameter value belongs to the more specific sibling rout
 		const auto resp = dispatchTo(f.router, web::http::methods::PUT, "/appmesh/namespaces/team/bindings/effective");
 		REQUIRE(resp->m_status == web::http::status_codes::MethodNotAllowed);
 		REQUIRE(resp->m_body.find("Method not allowed") != std::string::npos);
-		// RFC 9110 §15.5.6: the GET literal owns the path, so Allow names GET and
-		// the HEAD that the GET table serves.
+		// RFC 9110 §15.5.6: the GET literal owns the path, so Allow names GET and the HEAD that the GET table serves.
 		REQUIRE(resp->m_headers.at("Allow") == "GET, HEAD");
 	}
 	SECTION("PUT reaches the parameter route for other names")
@@ -379,9 +376,8 @@ TEST_CASE("permission failures map to 401 and 403 before any route logic", "[res
 
 	SECTION("a denied permission is 403")
 	{
-		f.router.setPermissionChecker(
-			[](const std::shared_ptr<HttpRequest> &, const std::string &) -> std::string
-			{ throw AuthorizationException("missing app-view"); });
+		f.router.setPermissionChecker([](const std::shared_ptr<HttpRequest> &, const std::string &) -> std::string
+									  { throw AuthorizationException("missing app-view"); });
 		const auto resp = dispatchTo(f.router, web::http::methods::GET, "/appmesh/apps/web");
 		REQUIRE(resp->m_status == web::http::status_codes::Forbidden);
 		REQUIRE(resp->m_body.find("missing app-view") != std::string::npos);
@@ -389,9 +385,8 @@ TEST_CASE("permission failures map to 401 and 403 before any route logic", "[res
 	}
 	SECTION("an unauthenticated caller is 401 with a bearer challenge")
 	{
-		f.router.setPermissionChecker(
-			[](const std::shared_ptr<HttpRequest> &, const std::string &) -> std::string
-			{ throw std::domain_error("token expired"); });
+		f.router.setPermissionChecker([](const std::shared_ptr<HttpRequest> &, const std::string &) -> std::string
+									  { throw std::domain_error("token expired"); });
 		const auto resp = dispatchTo(f.router, web::http::methods::GET, "/appmesh/apps/web");
 		REQUIRE(resp->m_status == web::http::status_codes::Unauthorized);
 		REQUIRE(resp->m_body.find("token expired") != std::string::npos);
@@ -400,9 +395,8 @@ TEST_CASE("permission failures map to 401 and 403 before any route logic", "[res
 	}
 	SECTION("authentication precedes even malformed percent encoding")
 	{
-		f.router.setPermissionChecker(
-			[](const std::shared_ptr<HttpRequest> &, const std::string &) -> std::string
-			{ throw std::domain_error("token expired"); });
+		f.router.setPermissionChecker([](const std::shared_ptr<HttpRequest> &, const std::string &) -> std::string
+									  { throw std::domain_error("token expired"); });
 		const auto resp = dispatchTo(f.router, web::http::methods::GET, "/appmesh/apps/%zz");
 		REQUIRE(resp->m_status == web::http::status_codes::Unauthorized);
 	}

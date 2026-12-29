@@ -65,6 +65,15 @@ QuitHandler *QuitHandler::instance()
 
 bool QuitHandler::shouldExit() const { return m_exitFlag.load(std::memory_order_relaxed); }
 
+void QuitHandler::requestExit()
+{
+	const static char fname[] = "QuitHandler::requestExit() ";
+
+	if (!m_exitFlag.exchange(true, std::memory_order_acq_rel))
+		LOG_INF << fname << "Exit requested.";
+	markExit();
+}
+
 void QuitHandler::markExit()
 {
 	m_exitFlag.store(true, std::memory_order_release);
@@ -79,15 +88,6 @@ void QuitHandler::markExit()
 		(void)written;
 	}
 #endif
-}
-
-void QuitHandler::requestExit()
-{
-	const static char fname[] = "QuitHandler::requestExit() ";
-
-	if (!m_exitFlag.exchange(true, std::memory_order_acq_rel))
-		LOG_INF << fname << "Exit requested.";
-	markExit();
 }
 
 bool QuitHandler::waitForExit(std::chrono::milliseconds timeout)

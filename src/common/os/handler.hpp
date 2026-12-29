@@ -7,9 +7,6 @@ namespace os
 {
 	class HandleRAII
 	{
-	private:
-		HANDLE m_handle;
-
 	public:
 		explicit HandleRAII(HANDLE handle = INVALID_HANDLE_VALUE) : m_handle(handle) {}
 
@@ -37,14 +34,6 @@ namespace os
 			return *this;
 		}
 
-		HANDLE get() const { return m_handle; }
-		HANDLE release()
-		{
-			HANDLE temp = m_handle;
-			m_handle = INVALID_HANDLE_VALUE;
-			return temp;
-		}
-
 		void reset(HANDLE newHandle = INVALID_HANDLE_VALUE)
 		{
 			if (m_handle != INVALID_HANDLE_VALUE && m_handle != NULL)
@@ -54,9 +43,21 @@ namespace os
 			m_handle = newHandle;
 		}
 
+		HANDLE release()
+		{
+			HANDLE temp = m_handle;
+			m_handle = INVALID_HANDLE_VALUE;
+			return temp;
+		}
+
+		HANDLE get() const { return m_handle; }
+
 		bool valid() const { return m_handle != INVALID_HANDLE_VALUE && m_handle != NULL; }
 
 		operator HANDLE() const { return m_handle; }
+
+	private:
+		HANDLE m_handle;
 	};
 }
 #endif

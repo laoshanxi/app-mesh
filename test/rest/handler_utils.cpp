@@ -20,9 +20,12 @@ TEST_CASE("hasUnsafeRouteChars rejects delimiters, dot segments and control char
 	CHECK(hasUnsafeRouteChars("%"));
 	CHECK(hasUnsafeRouteChars("a*b"));
 	CHECK(hasUnsafeRouteChars(std::string("a\0b", 3)));
-	CHECK(hasUnsafeRouteChars("a\x01" "b"));
-	CHECK(hasUnsafeRouteChars("a\x1f" "b"));
-	CHECK(hasUnsafeRouteChars("a\x7f" "b"));
+	CHECK(hasUnsafeRouteChars("a\x01"
+							  "b"));
+	CHECK(hasUnsafeRouteChars("a\x1f"
+							  "b"));
+	CHECK(hasUnsafeRouteChars("a\x7f"
+							  "b"));
 	CHECK(hasUnsafeRouteChars("line\nbreak"));
 	CHECK(hasUnsafeRouteChars("\t"));
 
@@ -84,7 +87,7 @@ TEST_CASE("system namespace gates deny when no permission store answers", "[rest
 TEST_CASE("Docker-scoped principals cannot register, run, or start native applications", "[rest][docker]")
 {
 	const std::set<std::string> dockerOperator = {PERMISSION_KEY_app_reg, PERMISSION_KEY_app_control,
-												 PERMISSION_KEY_docker_image_view, PERMISSION_KEY_docker_image_pull};
+												  PERMISSION_KEY_docker_image_view, PERMISSION_KEY_docker_image_pull};
 	REQUIRE(isDockerScopedPrincipal(dockerOperator));
 	REQUIRE_THROWS_WITH(requireContainerAppForDockerScope(dockerOperator, false, "register"),
 						"Docker-scoped principals may only register applications with docker_image");

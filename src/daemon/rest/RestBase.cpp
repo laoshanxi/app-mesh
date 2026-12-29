@@ -9,11 +9,11 @@
 #include "../security/InternalCapability.h"
 #include "../security/Security.h"
 #include "../security/TenancyStore.h"
+#include "RestBase.h"
 #include "handler/AppHandler.h"
 #include "handler/ConfigHandler.h"
 #include "handler/WorkflowHandler.h"
 #include "http/HttpRequest.h"
-#include "RestBase.h"
 
 namespace
 {
@@ -164,8 +164,7 @@ namespace
 			return "internal:workflow-controller:" + claims.processUuid;
 		}
 
-		auto workflow =
-			context.configuration()->getApp(std::string(WORKFLOW_DEFINITION_PREFIX) + claims.workflowId, false);
+		auto workflow = context.configuration()->getApp(std::string(WORKFLOW_DEFINITION_PREFIX) + claims.workflowId, false);
 		if (!workflow || workflow->getOwnerPrincipalId() != claims.ownerPrincipalId)
 			throw AuthorizationException("workflow capability owner binding is no longer current");
 
@@ -180,42 +179,6 @@ namespace
 RestBase::RestBase(DaemonContext &context) : m_context(context) {}
 
 RestBase::~RestBase() {}
-
-void RestBase::checkAppAccessPermission(const std::shared_ptr<HttpRequest> &message,
-										const std::shared_ptr<Application> &app, const std::string &action,
-										const std::string &authenticatedPrincipal)
-{
-	const auto tokenUser = authenticatedPrincipal.empty() ? permissionCheck(message, "") : authenticatedPrincipal;
-	if (!app)
-		throw NotFoundException("Application not found");
-	const auto &appName = app->getName();
-	AuthorizationEngine::Request request;
-	request.principalId = tokenUser;
-	request.action = action;
-	request.resourceType = "apps";
-	request.namespaceName = app->getNamespace();
-	request.resourceName = appName;
-	request.ownerPrincipalId = app->getOwnerPrincipalId();
-	request.legacyPermission = app->getOwnerPermission();
-	if (!AuthorizationEngine::instance().decide(request).allow)
-	{
-		throw AuthorizationException(Utility::stringFormat("Principal <%s> is not allowed to <%s> app <%s>",
-														   tokenUser.c_str(), action.c_str(), appName.c_str()));
-	}
-	const bool readAction = AuthorizationEngine::isLegacyReadAction(action);
-	if (!readAction && appName == SEPARATE_AGENT_APP_NAME)
-	{
-		throw std::invalid_argument("REST service application is not allowed to <EDIT>");
-	}
-}
-
-std::string RestBase::getBearerToken(const std::shared_ptr<HttpRequest> &message)
-{
-	if (!message->m_headers.count(HTTP_HEADER_JWT_Authorization))
-		throw std::domain_error("No authentication token provided");
-
-	return Security::validatedBearerToken(message->m_headers.find(HTTP_HEADER_JWT_Authorization)->second);
-}
 
 std::string RestBase::permissionCheck(const std::shared_ptr<HttpRequest> &message, const std::string &permission)
 {
@@ -243,4 +206,39 @@ std::string RestBase::permissionCheck(const std::shared_ptr<HttpRequest> &messag
 	LOG_DBG << fname << "Authentication successful for client: " << message->m_remote_address
 			<< ", principal: " << principalId << ", permission: " << (permission.empty() ? "none" : permission);
 	return principalId;
+}
+
+std::string RestBase::getBearerToken(const std::shared_ptr<HttpRequest> &message)
+{
+	if (!message->m_headers.count(HTTP_HEADER_JWT_Authorization))
+		throw std::domain_error("No authentication token provided");
+
+	return Security::validatedBearerToken(message->m_headers.find(HTTP_HEADER_JWT_Authorization)->second);
+}
+
+void RestBase::checkAppAccessPermission(const std::shared_ptr<HttpRequest> &message, const std::shared_ptr<Application> &app,
+										const std::string &action, const std::string &authenticatedPrincipal)
+{
+	const auto tokenUser = authenticatedPrincipal.empty() ? permissionCheck(message, "") : authenticatedPrincipal;
+	if (!app)
+		throw NotFoundException("Application not found");
+	const auto &appName = app->getName();
+	AuthorizationEngine::Request request;
+	request.principalId = tokenUser;
+	request.action = action;
+	request.resourceType = "apps";
+	request.namespaceName = app->getNamespace();
+	request.resourceName = appName;
+	request.ownerPrincipalId = app->getOwnerPrincipalId();
+	request.legacyPermission = app->getOwnerPermission();
+	if (!AuthorizationEngine::instance().decide(request).allow)
+	{
+		throw AuthorizationException(Utility::stringFormat("Principal <%s> is not allowed to <%s> app <%s>",
+														   tokenUser.c_str(), action.c_str(), appName.c_str()));
+	}
+	const bool readAction = AuthorizationEngine::isLegacyReadAction(action);
+	if (!readAction && appName == SEPARATE_AGENT_APP_NAME)
+	{
+		throw std::invalid_argument("REST service application is not allowed to <EDIT>");
+	}
 }

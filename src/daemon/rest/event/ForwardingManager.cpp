@@ -19,6 +19,11 @@ namespace
 {
 	constexpr auto EVENT_URI = "/appmesh/event";
 	constexpr auto SUBSCRIPTION_HEADER = HTTP_HEADER_KEY_X_Subscription_Id;
+	constexpr int FORWARD_CONNECT_TIMEOUT_SECONDS = 3;
+	constexpr int64_t FORWARD_STALE_RESPONSE_MS = 30 * 1000;
+	constexpr int64_t FORWARD_IDLE_REAP_MS = 600 * 1000;
+	constexpr std::size_t FORWARD_SWEEP_INTERVAL_MS = 5000;
+	constexpr int64_t FORWARD_TIMEOUT_GRACE_SECONDS = 15;
 
 	bool isPersistentClient(const std::shared_ptr<HttpRequest> &request)
 	{
@@ -67,19 +72,7 @@ namespace
 		return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch())
 			.count();
 	}
-}
 
-constexpr int FORWARD_CONNECT_TIMEOUT_SECONDS = 3;
-
-constexpr int64_t FORWARD_STALE_RESPONSE_MS = 30 * 1000;
-
-constexpr int64_t FORWARD_IDLE_REAP_MS = 600 * 1000;
-
-constexpr std::size_t FORWARD_SWEEP_INTERVAL_MS = 5000;
-constexpr int64_t FORWARD_TIMEOUT_GRACE_SECONDS = 15;
-
-namespace
-{
 	int64_t computeForwardTimeoutMs(const std::shared_ptr<HttpRequest> &request)
 	{
 		if (!request)
@@ -128,32 +121,6 @@ bool ForwardingConnection::addRequest(const std::string &uuid, std::shared_ptr<H
 	if (closed.load(std::memory_order_acquire) && pending_requests.erase(uuid))
 		return false;
 	return true;
-}
-
-bool ForwardingConnection::hasStaleRequests()
-{
-	if (pending_requests.empty())
-		return false;
-	const int64_t now = steadyNowMs();
-	bool stale = false;
-	pending_requests.visit_all(
-		[now, &stale](const auto &entry)
-		{
-			if (now >= entry.second.deadlineMs)
-				stale = true;
-		});
-	return stale;
-}
-
-bool ForwardingConnection::idleReapable()
-{
-	if (closed.load(std::memory_order_acquire))
-		return false;
-	const auto lastResponse = lastResponseTime.load(std::memory_order_relaxed);
-	if (lastResponse == 0 || steadyNowMs() - lastResponse <= FORWARD_IDLE_REAP_MS)
-		return false;
-
-	return pending_requests.empty() && subscriptions.empty();
 }
 
 std::shared_ptr<HttpRequest> ForwardingConnection::findRequest(const std::string &uuid)
@@ -332,6 +299,32 @@ bool ForwardingConnection::expireTimedOut(int64_t nowMs)
 	return evictConnection;
 }
 
+bool ForwardingConnection::hasStaleRequests()
+{
+	if (pending_requests.empty())
+		return false;
+	const int64_t now = steadyNowMs();
+	bool stale = false;
+	pending_requests.visit_all(
+		[now, &stale](const auto &entry)
+		{
+			if (now >= entry.second.deadlineMs)
+				stale = true;
+		});
+	return stale;
+}
+
+bool ForwardingConnection::idleReapable()
+{
+	if (closed.load(std::memory_order_acquire))
+		return false;
+	const auto lastResponse = lastResponseTime.load(std::memory_order_relaxed);
+	if (lastResponse == 0 || steadyNowMs() - lastResponse <= FORWARD_IDLE_REAP_MS)
+		return false;
+
+	return pending_requests.empty() && subscriptions.empty();
+}
+
 ForwardingManager::~ForwardingManager()
 {
 	if (isValidTimerId(m_sweepTimerId))
@@ -345,6 +338,58 @@ ForwardingManager &ForwardingManager::instance()
 	TIMER_MANAGER::instance();
 	static ForwardingManager mgr;
 	return mgr;
+}
+
+bool ForwardingManager::forward(const std::string &host, int port, const std::shared_ptr<HttpRequest> &request)
+{
+	static const char fname[] = "ForwardingManager::forward() ";
+	LOG_DBG << fname << "Forwarding to host: " << host;
+
+	ensureSweepTimer();
+
+	const int targetPort = normalizeForwardPort(port);
+	if (targetPort <= 0)
+	{
+		request->reply(web::http::status_codes::BadGateway,
+					   Utility::text2json("Forwarding target port is invalid or not configured"));
+		return true;
+	}
+
+	try
+	{
+		const auto bearer = request->m_headers.get(HTTP_HEADER_JWT_Authorization);
+		auto conn = getOrCreateConnection(host, targetPort, bearer);
+		if (!conn)
+		{
+			request->reply(web::http::status_codes::BadGateway, Utility::text2json("Failed to connect to forwarding host"));
+			return true;
+		}
+
+		if (!conn->addRequest(request->m_uuid, request, computeForwardTimeoutMs(request)))
+		{
+			request->reply(web::http::status_codes::BadGateway, Utility::text2json("Forwarding connection closed"));
+			return true;
+		}
+
+		auto data = request->serialize();
+		if (data.empty() || !conn->stream->send(data.data(), data.size()))
+		{
+			conn->stream->shutdown();
+			conn->failAll("Failed to send to forwarding host");
+		}
+
+		return true;
+	}
+	catch (const std::exception &ex)
+	{
+		LOG_ERR << fname << "Forwarding to <" << host << ":" << targetPort << "> failed: " << ex.what();
+	}
+	catch (...)
+	{
+		LOG_ERR << fname << "Forwarding to <" << host << ":" << targetPort << "> failed";
+	}
+	request->reply(web::http::status_codes::BadGateway, Utility::text2json("Forwarding to host failed"));
+	return true;
 }
 
 void ForwardingManager::ensureSweepTimer()
@@ -542,56 +587,4 @@ std::shared_ptr<ForwardingConnection> ForwardingManager::getOrCreateConnection(c
 	}
 
 	return conn;
-}
-
-bool ForwardingManager::forward(const std::string &host, int port, const std::shared_ptr<HttpRequest> &request)
-{
-	static const char fname[] = "ForwardingManager::forward() ";
-	LOG_DBG << fname << "Forwarding to host: " << host;
-
-	ensureSweepTimer();
-
-	const int targetPort = normalizeForwardPort(port);
-	if (targetPort <= 0)
-	{
-		request->reply(web::http::status_codes::BadGateway,
-					   Utility::text2json("Forwarding target port is invalid or not configured"));
-		return true;
-	}
-
-	try
-	{
-		const auto bearer = request->m_headers.get(HTTP_HEADER_JWT_Authorization);
-		auto conn = getOrCreateConnection(host, targetPort, bearer);
-		if (!conn)
-		{
-			request->reply(web::http::status_codes::BadGateway, Utility::text2json("Failed to connect to forwarding host"));
-			return true;
-		}
-
-		if (!conn->addRequest(request->m_uuid, request, computeForwardTimeoutMs(request)))
-		{
-			request->reply(web::http::status_codes::BadGateway, Utility::text2json("Forwarding connection closed"));
-			return true;
-		}
-
-		auto data = request->serialize();
-		if (data.empty() || !conn->stream->send(data.data(), data.size()))
-		{
-			conn->stream->shutdown();
-			conn->failAll("Failed to send to forwarding host");
-		}
-
-		return true;
-	}
-	catch (const std::exception &ex)
-	{
-		LOG_ERR << fname << "Forwarding to <" << host << ":" << targetPort << "> failed: " << ex.what();
-	}
-	catch (...)
-	{
-		LOG_ERR << fname << "Forwarding to <" << host << ":" << targetPort << "> failed";
-	}
-	request->reply(web::http::status_codes::BadGateway, Utility::text2json("Forwarding to host failed"));
-	return true;
 }

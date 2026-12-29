@@ -9,6 +9,15 @@ namespace
 	constexpr std::size_t MAX_PENDING_FRAMES_BYTES = 1024 * 1024;
 	constexpr std::size_t FLUSH_INTERVAL_MS = 50;
 	constexpr std::size_t FLUSH_BYTES = 64 * 1024;
+
+	void appendEventFrame(std::string &out, const std::string &eventName, const std::string &dataJson)
+	{
+		out += "event: ";
+		out += eventName;
+		out += "\ndata: ";
+		out += dataJson;
+		out += "\n\n";
+	}
 }
 
 SseStream::SseStream(std::string id, long heartbeatMs) : m_id(std::move(id)), m_heartbeatMs(heartbeatMs) {}
@@ -40,25 +49,6 @@ void SseStream::setOnHeartbeat(std::function<bool()> onHeartbeat)
 {
 	std::lock_guard lock(m_mutex);
 	m_onHeartbeat = std::move(onHeartbeat);
-}
-
-bool SseStream::heartbeatAllowed()
-{
-	std::function<bool()> checker;
-	{
-		std::lock_guard lock(m_mutex);
-		checker = m_onHeartbeat;
-	}
-	if (!checker)
-		return true;
-	try
-	{
-		return checker();
-	}
-	catch (...)
-	{
-		return false;
-	}
 }
 
 void SseStream::startTimers()
@@ -106,18 +96,6 @@ void SseStream::attachStream(drogon::ResponseStreamPtr stream)
 	m_pendingBytes = 0;
 	if (!flushOutLocked())
 		closeLocked();
-}
-
-namespace
-{
-	void appendEventFrame(std::string &out, const std::string &eventName, const std::string &dataJson)
-	{
-		out += "event: ";
-		out += eventName;
-		out += "\ndata: ";
-		out += dataJson;
-		out += "\n\n";
-	}
 }
 
 bool SseStream::sendEvent(const std::string &eventName, const std::string &dataJson)
@@ -225,6 +203,25 @@ bool SseStream::scheduleFlushLocked()
 					  return false;
 				  });
 	return isValidTimerId(m_flushTimerId);
+}
+
+bool SseStream::heartbeatAllowed()
+{
+	std::function<bool()> checker;
+	{
+		std::lock_guard lock(m_mutex);
+		checker = m_onHeartbeat;
+	}
+	if (!checker)
+		return true;
+	try
+	{
+		return checker();
+	}
+	catch (...)
+	{
+		return false;
+	}
 }
 
 void SseStream::closeLocked()

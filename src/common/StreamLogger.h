@@ -6,24 +6,21 @@
 
 class StreamLogger
 {
-private:
-	spdlog::level::level_enum lvl_;
-	spdlog::source_loc loc_;
-	std::ostringstream oss_;
-
 public:
 	StreamLogger(spdlog::level::level_enum lvl, spdlog::source_loc loc) : lvl_(lvl), loc_(loc) {}
 
-	~StreamLogger()
-	{
-		spdlog::log(loc_, lvl_, oss_.str());
-	}
+	~StreamLogger() { spdlog::log(loc_, lvl_, oss_.str()); }
 
 	template <typename T> StreamLogger &operator<<(const T &val)
 	{
 		oss_ << val;
 		return *this;
 	}
+
+private:
+	spdlog::level::level_enum lvl_;
+	spdlog::source_loc loc_;
+	std::ostringstream oss_;
 };
 
 class LogVoidify

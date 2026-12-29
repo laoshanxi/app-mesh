@@ -8,11 +8,11 @@
 #include "../../../../common/StreamLogger.h"
 #include "../../../../common/TlsConfig.h"
 #include "../../../../common/Utility.h"
-#include "../../event/Data.h"
 #include "../../../DaemonContext.h"
+#include "../../event/Data.h"
 #include "../../event/EventDispatcher.h"
-#include "../ReplyContext.h"
 #include "../../event/Worker.h"
+#include "../ReplyContext.h"
 #include "FrameCodec.h"
 
 namespace
@@ -44,8 +44,6 @@ namespace
 		conn->send(std::move(frame));
 	}
 }
-
-TcpAdaptor::~TcpAdaptor() = default;
 
 void TcpAdaptor::initialize(const std::string &host, uint16_t port, const std::string &cert, const std::string &key,
 							const std::string &ca, bool useTLS, int ioThreads)
@@ -84,8 +82,7 @@ void TcpAdaptor::start()
 	if (m_useTLS)
 		m_server->enableSSL(TlsConfig::serverPolicy(m_certFile, m_keyFile, m_caFile));
 
-	// A bind/listen failure aborts the process (trantor logs and exits),
-	// keeping startup fail-fast.
+	// A bind/listen failure aborts the process (trantor logs and exits), keeping startup fail-fast.
 	m_server->start();
 
 	LOG_INF << fname << "TCP service started on <" << m_host << ":" << m_port << ">";
@@ -122,6 +119,8 @@ void TcpAdaptor::stop()
 		LOG_ERR << fname << "unknown exception while stopping";
 	}
 }
+
+TcpAdaptor::~TcpAdaptor() = default;
 
 void TcpAdaptor::onConnection(const trantor::TcpConnectionPtr &conn)
 {
@@ -197,9 +196,7 @@ void TcpAdaptor::onMessage(const trantor::TcpConnectionPtr &conn, trantor::MsgBu
 {
 	const static char fname[] = "TcpAdaptor::onMessage() ";
 
-	// Runs in a trantor I/O loop; an escaping exception terminates the
-	// process. A throw on this path leaves the frame unconsumed, so the stream
-	// position is undefined and the connection must close.
+	// Runs in a trantor I/O loop; a throw leaves the frame unconsumed, so the connection must close.
 	try
 	{
 		auto session = conn->getContext<Session>();
@@ -288,13 +285,13 @@ void TcpAdaptor::dispatch(const trantor::TcpConnectionPtr &conn, const std::shar
 			[weakConn = std::weak_ptr<trantor::TcpConnection>(conn), session, requestMethod](Response &resp)
 			{
 				std::lock_guard lock(session->fileTransfer.transfer_mutex());
-				session->fileTransfer.prepareTransfer(
-					resp, static_cast<int>(session->numericId & ~TCP_CONNECTION_ID_FLAG), requestMethod,
-					[weakConn](const std::string &payload)
-					{
-						if (auto c = weakConn.lock())
-							sendFramed(c, payload);
-					});
+				session->fileTransfer.prepareTransfer(resp, static_cast<int>(session->numericId & ~TCP_CONNECTION_ID_FLAG),
+													  requestMethod,
+													  [weakConn](const std::string &payload)
+													  {
+														  if (auto c = weakConn.lock())
+															  sendFramed(c, payload);
+													  });
 			});
 
 		DaemonContext::instance()->worker().queueWsRequest(std::move(data), std::move(replyCtx));

@@ -30,7 +30,6 @@ namespace
 			std::this_thread::sleep_for(std::chrono::milliseconds(1));
 		return loop;
 	}
-
 }
 
 bool TcpClientStream::connect(const ForwardingConnectOptions &options)
@@ -103,8 +102,7 @@ bool TcpClientStream::connect(const ForwardingConnectOptions &options)
 
 		if (options.useTLS)
 		{
-			m_client->enableSSL(
-				TlsConfig::clientPolicy(verifyPeer, host, ca, options.clientCert, options.clientKey));
+			m_client->enableSSL(TlsConfig::clientPolicy(verifyPeer, host, ca, options.clientCert, options.clientKey));
 		}
 		m_client->setSockOptCallback([](int fd) { tcpframe::enableKeepAlive(fd); });
 	}
@@ -134,6 +132,32 @@ bool TcpClientStream::connect(const ForwardingConnectOptions &options)
 	return future.get();
 }
 
+bool TcpClientStream::send(const char *data, std::size_t len)
+{
+	trantor::TcpConnectionPtr conn;
+	{
+		std::lock_guard lock(m_connMutex);
+		conn = m_conn;
+	}
+	if (!conn || !conn->connected())
+	{
+		shutdown();
+		return false;
+	}
+
+	trantor::MsgBuffer frame;
+	tcpframe::appendFrame(frame, data, len);
+	conn->send(std::move(frame));
+	return true;
+}
+
+void TcpClientStream::shutdown()
+{
+	m_connected.store(false, std::memory_order_release);
+	if (m_client)
+		m_client->disconnect();
+}
+
 void TcpClientStream::onClosed(const std::shared_ptr<TcpClientStream> &self)
 {
 	{
@@ -145,9 +169,7 @@ void TcpClientStream::onClosed(const std::shared_ptr<TcpClientStream> &self)
 	if (m_closeCb)
 		m_closeCb();
 
-	// Defer releasing this reference to the next loop turn: the close callback
-	// may drop the last owner, and destroying the stream (and its trantor
-	// client) inside trantor's own callback stack is not safe.
+	// Defer releasing this reference to the next loop turn: destroying the trantor client in its own callback is unsafe.
 	if (m_client && m_client->getLoop())
 		m_client->getLoop()->queueInLoop([self]() {});
 }
@@ -178,30 +200,4 @@ void TcpClientStream::onMessage(const trantor::TcpConnectionPtr &conn, trantor::
 	{
 		LOG_ERR << fname << "unknown exception";
 	}
-}
-
-bool TcpClientStream::send(const char *data, std::size_t len)
-{
-	trantor::TcpConnectionPtr conn;
-	{
-		std::lock_guard lock(m_connMutex);
-		conn = m_conn;
-	}
-	if (!conn || !conn->connected())
-	{
-		shutdown();
-		return false;
-	}
-
-	trantor::MsgBuffer frame;
-	tcpframe::appendFrame(frame, data, len);
-	conn->send(std::move(frame));
-	return true;
-}
-
-void TcpClientStream::shutdown()
-{
-	m_connected.store(false, std::memory_order_release);
-	if (m_client)
-		m_client->disconnect();
 }

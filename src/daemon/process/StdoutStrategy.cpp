@@ -20,8 +20,8 @@ std::unique_ptr<StdoutStrategy> StdoutStrategy::create(std::string appName, nati
 #if !defined(_WIN32)
 	if (pipeRead != INVALID_FD && diskWrite != INVALID_FD)
 		return std::make_unique<PipeStdoutStrategy>(std::move(appName), static_cast<int>(pipeRead),
-													static_cast<int>(diskWrite), std::move(diskMutex),
-													std::move(stdoutFile), maxBytes);
+													static_cast<int>(diskWrite), std::move(diskMutex), std::move(stdoutFile),
+													maxBytes);
 #else
 	(void)stdoutFile;
 	(void)maxBytes;

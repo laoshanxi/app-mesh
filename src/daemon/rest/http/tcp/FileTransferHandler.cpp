@@ -62,7 +62,8 @@ void FileTransferHandler::prepareTransfer(Response &resp, int clientId, const st
 		}
 		if (!Utility::validateFilePath(fileName, Configuration::instance()->getFileAllowedBaseDir()))
 		{
-			auto msg = JSON::dump(Utility::text2json(Utility::filePathNotAllowedMessage(Configuration::instance()->getFileAllowedBaseDir())));
+			auto msg = JSON::dump(
+				Utility::text2json(Utility::filePathNotAllowedMessage(Configuration::instance()->getFileAllowedBaseDir())));
 			resp.http_status = web::http::status_codes::Forbidden;
 			resp.body = std::vector<std::uint8_t>(msg.begin(), msg.end());
 			LOG_ERR << fname << "Path traversal detected in upload | ClientID=" << clientId << " | FilePath=" << fileName;
@@ -107,7 +108,8 @@ void FileTransferHandler::prepareTransfer(Response &resp, int clientId, const st
 														   Configuration::instance()->getFileAllowedBaseDir());
 		if (uploadInfo->m_rejected)
 		{
-			auto msg = JSON::dump(Utility::text2json(Utility::filePathNotAllowedMessage(Configuration::instance()->getFileAllowedBaseDir())));
+			auto msg = JSON::dump(
+				Utility::text2json(Utility::filePathNotAllowedMessage(Configuration::instance()->getFileAllowedBaseDir())));
 			resp.http_status = web::http::status_codes::Forbidden;
 			resp.body = std::vector<std::uint8_t>(msg.begin(), msg.end());
 			LOG_ERR << fname << "Path traversal detected in upload | ClientID=" << clientId << " | FilePath=" << fileName;
@@ -145,7 +147,8 @@ void FileTransferHandler::prepareTransfer(Response &resp, int clientId, const st
 		}
 		if (!Utility::validateFilePath(fileName, Configuration::instance()->getFileAllowedBaseDir()))
 		{
-			auto msg = JSON::dump(Utility::text2json(Utility::filePathNotAllowedMessage(Configuration::instance()->getFileAllowedBaseDir())));
+			auto msg = JSON::dump(
+				Utility::text2json(Utility::filePathNotAllowedMessage(Configuration::instance()->getFileAllowedBaseDir())));
 			resp.http_status = web::http::status_codes::Forbidden;
 			resp.body = std::vector<std::uint8_t>(msg.begin(), msg.end());
 			LOG_ERR << fname << "Path traversal detected in download | ClientID=" << clientId << " | FilePath=" << fileName;
@@ -160,7 +163,8 @@ void FileTransferHandler::prepareTransfer(Response &resp, int clientId, const st
 		{
 			if (jailRejected)
 			{
-				auto msg = JSON::dump(Utility::text2json(Utility::filePathNotAllowedMessage(Configuration::instance()->getFileAllowedBaseDir())));
+				auto msg = JSON::dump(Utility::text2json(
+					Utility::filePathNotAllowedMessage(Configuration::instance()->getFileAllowedBaseDir())));
 				resp.http_status = web::http::status_codes::Forbidden;
 				resp.body = std::vector<std::uint8_t>(msg.begin(), msg.end());
 				LOG_ERR << fname << "Path traversal detected in download | ClientID=" << clientId
@@ -208,33 +212,14 @@ void FileTransferHandler::startDownload(const trantor::TcpConnectionPtr &conn, i
 			if (readSize == 0)
 			{
 				if (!stream->good() && !stream->eof())
-					LOG_ERR << "FileTransferHandler::startDownload() read error (errno="
-							<< errno << ") ended the download stream early";
+					LOG_ERR << "FileTransferHandler::startDownload() read error (errno=" << errno
+							<< ") ended the download stream early";
 				*terminatorSent = true;
 			}
 			return TCP_MESSAGE_HEADER_LENGTH + readSize;
 		});
 
 	LOG_INF << fname << "Download stream armed | ClientID=" << clientId;
-}
-
-void FileTransferHandler::sendUploadAck(web::http::status_code status, const std::string &reason)
-{
-	if (!m_uploadAck || !m_uploadAckSender)
-		return;
-	m_uploadAck = false;
-	auto sender = std::exchange(m_uploadAckSender, nullptr);
-	const auto uuid = std::exchange(m_uploadUuid, {});
-
-	Response ack;
-	ack.uuid = uuid;
-	ack.request_uri = REST_PATH_FILES;
-	ack.http_status = status;
-	ack.body_msg_type = web::http::mime_types::application_json;
-	ack.headers[web::http::header_names::content_type] = web::http::mime_types::application_json;
-	const auto msg = JSON::dump(Utility::text2json(reason));
-	ack.body.assign(msg.begin(), msg.end());
-	sender(ack.serialize());
 }
 
 void FileTransferHandler::recvNextUploadChunk(const std::string &data, int clientId)
@@ -291,4 +276,23 @@ void FileTransferHandler::recvNextUploadChunk(const std::string &data, int clien
 			sendUploadAck(web::http::status_codes::InternalError, "Failed to commit uploaded file");
 		}
 	}
+}
+
+void FileTransferHandler::sendUploadAck(web::http::status_code status, const std::string &reason)
+{
+	if (!m_uploadAck || !m_uploadAckSender)
+		return;
+	m_uploadAck = false;
+	auto sender = std::exchange(m_uploadAckSender, nullptr);
+	const auto uuid = std::exchange(m_uploadUuid, {});
+
+	Response ack;
+	ack.uuid = uuid;
+	ack.request_uri = REST_PATH_FILES;
+	ack.http_status = status;
+	ack.body_msg_type = web::http::mime_types::application_json;
+	ack.headers[web::http::header_names::content_type] = web::http::mime_types::application_json;
+	const auto msg = JSON::dump(Utility::text2json(reason));
+	ack.body.assign(msg.begin(), msg.end());
+	sender(ack.serialize());
 }

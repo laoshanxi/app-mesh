@@ -62,25 +62,16 @@ public:
 	bool isPersistAble() const;
 	bool isManaged() const;
 	bool isOneShot() const;
-	/// Base application name this on-demand run instance was spawned from
-	/// (empty for unnamed/new-app runs); the engine-injected run_base marker.
+	/// Base app name this on-demand run instance was spawned from (run_base marker); empty otherwise.
 	const std::string &runBaseApp() const { return m_runBaseApp; }
-	/// App-event fan-out name: a run instance reports its process events under
-	/// the base app, where app_event subscribers (workflow triggers) registered.
+	/// App-event fan-out name: run instances report under the base app where subscribers registered.
 	const std::string &eventAppName() const { return m_runBaseApp.empty() ? m_name : m_runBaseApp; }
 	bool isRecurring() const;
-	// stop_grace_period in seconds; 0 when unset. Container backends apply
-	// their own default when the owner did not configure one.
+	// stop_grace_period in seconds; 0 unset (containers apply their own default).
 	int stopGraceSeconds() const { return m_bufferTime; }
 	bool isContainerized() const { return !m_dockerImage.empty(); }
 	std::string sandboxWorkdir() const;
-	/// Health verdict straight from the container: the image HEALTHCHECK status
-	/// Docker already maintains (read, never re-executed) when the image
-	/// defines one — an explicit health_check_cmd is then bypassed to avoid
-	/// duplicate probing; otherwise health_check_cmd executes inside the
-	/// container. nullopt when this app has no container-health semantics
-	/// (native apps, or a container app with neither an image HEALTHCHECK nor
-	/// health_check_cmd) or when the container channel failed.
+	/// Container HEALTHCHECK verdict (read, never re-executed; bypasses health_check_cmd), else nullopt.
 	std::optional<int> probeContainerHealth();
 	/// Starts health_check_cmd of a native application; a refused probe carries the reason.
 	std::shared_ptr<AppProcess> startHealthCheck();
@@ -97,8 +88,7 @@ public:
 	virtual void remove();
 	/// A same-name replacement writes the same stdout paths; destruction must not delete them.
 	void releaseStdoutFiles();
-	/// Workspace housekeeping for a removed application: the scratch workspace of an
-	/// anonymous run, or every workspace named after a deleted definition.
+	/// Remove the scratch workspace of an anonymous run or workspaces of a deleted definition.
 	void removeScratchWorkspace();
 	void removeDefinitionWorkspaces();
 	/// Deletes every workspace of a Principal (work/workspaces/<principal>).
@@ -132,13 +122,11 @@ public:
 	void partialTask(const std::string &processKey, std::string_view payload, bool &delivered);
 	std::tuple<int, std::string> taskStatus();
 
-	// Interactive stdin (apps registered with "stdin": "pipe"): injects bytes
-	// into the running process; `closePipe` sends EOF. Returns bytes written.
+	// Interactive stdin (pipe apps): inject bytes; `closePipe` sends EOF. Returns bytes written.
 	long writeStdin(const std::vector<std::uint8_t> &data, bool closePipe, const std::string &processUuid = "");
 
 	bool isCurrentProcessUuid(const std::string &processUuid);
-	/// Proves the caller holds the current process pre-shared key by verifying
-	/// its per-request HMAC signature, and returns the process UUID.
+	/// Verify the caller's per-request HMAC proof and return the process UUID.
 	std::string currentProcessUuidForProof(const std::string &message, const std::string &hmacSignature);
 	bool verifyProcessProof(const std::string &message, const std::string &hmacSignature);
 	/// Signs a message with the current process pre-shared key; empty when no proof exists.
@@ -184,8 +172,7 @@ private:
 						 std::uint64_t lifecycleGeneration = 0);
 	std::shared_ptr<AppProcess> createProcess(const std::string &dockerImage, const std::string &appName,
 											  const std::string &workingDir);
-	// Merge docker_ports/docker_volumes/docker_network into a copy of the app
-	// metadata as the Docker create request body (PortBindings/Binds/NetworkMode).
+	// Merge docker_ports/volumes/network into a Docker create request body copy.
 	void compileDockerContainerFields(Json::Value &createBody) const;
 	void terminate(std::shared_ptr<AppProcess> process);
 	void onStartAccepted(const std::string &runId, pid_t pid);
@@ -202,8 +189,7 @@ private:
 	RunCompletionSubscription subscribeRunCompletion(const std::string &processUuid, RunCompletionCallback callback);
 	void unsubscribeRunCompletion(RunCompletionSubscription subscription);
 
-	// bypassesSchedule: the restart ignores the timer's spacing (keepalive), so the
-	// crash-loop backoff must throttle it even for recurring apps.
+	// Restart ignores timer spacing (keepalive), so crash-loop backoff must throttle it.
 	std::chrono::seconds restartDelay(bool bypassesSchedule = false);
 	void scheduleNext(std::chrono::system_clock::time_point startFrom = std::chrono::system_clock::now());
 	void scheduleStartAt(const std::chrono::system_clock::time_point &when);
@@ -217,18 +203,16 @@ private:
 	std::string effectiveWorkdir() const;
 	static std::string principalWorkspaceDir(const std::string &principalId);
 	std::string ensureWorkspaceOwner(const std::string &workdir, const std::string &execUser);
-	/// Creates the workspace directories and notes whether this run created them;
-	/// returns the failure reason, empty on success.
+	/// Create workspace directories and note whether this run created them; returns failure reason or empty.
 	std::string createSandboxWorkspace(const std::string &workdir);
-	/// Validates a sandboxed start and readies its workspace; returns the rejection reason, empty when accepted.
+	/// Validate a sandboxed start and ready its workspace; returns rejection reason or empty.
 	std::string prepareSandboxRun(SandboxSpec &sandbox, const std::string &workdir,
 								  std::map<std::string, std::string> &envMap);
 
 	const std::string getExecUser() const;
 	const std::string &getCmdLine() const;
 	std::map<std::string, std::string> getMergedEnvMap() const;
-	// Target user of the sudo login wrapper, empty when the spawn needs no
-	// environment passthrough (no session_login user switch or Docker app).
+	// Sudo login wrapper target user; empty when no passthrough (session_login/Docker) is needed.
 	std::string sudoLoginUser() const;
 
 	void setLastError(const std::string &error) noexcept(false);
@@ -259,9 +243,7 @@ private:
 	int m_startupPhase;
 	std::vector<std::string> m_dependsOn;
 	int m_ownerPermission;
-	// True when the definition carried an explicit permission value: 0 (share
-	// with everyone) must survive a GET->PUT round trip instead of reading back
-	// as the absent-field default.
+	// Definition carried explicit permission; 0 must survive GET->PUT instead of absent-field default.
 	bool m_ownerPermissionExplicit{false};
 	std::string m_workdir;
 	std::string m_stdoutFile;
@@ -273,8 +255,7 @@ private:
 	int m_stdoutCacheNum;
 	std::shared_ptr<ShellAppFileGen> m_shellAppFile;
 	std::shared_ptr<LogFileQueue> m_stdoutFileQueue;
-	// stdout bytes the daemon pumped for the last exited run (-1 before any exit):
-	// distinguishes "output never reached the daemon" from "lost after the pump".
+	// stdout bytes pumped for the last exited run (-1 before exit); distinguishes never-reached vs lost.
 	std::atomic<long> m_lastStdoutDispatchedBytes{-1};
 
 	std::chrono::system_clock::time_point m_startTime;
@@ -309,8 +290,7 @@ private:
 	AppMeshProcess m_process;
 	// This run created its sandbox workspace, so no earlier data lives in it.
 	std::atomic<bool> m_sandboxWorkspaceCreated{false};
-	// Per-spawn pre-shared-key proof for managed system processes (Agent,
-	// Workflow); replaced on every spawn, accessed under the m_process lock.
+	// Per-spawn PSK proof for managed system processes (Agent/Workflow); replaced per spawn, under lock.
 	std::shared_ptr<HMACVerifier> m_processProof;
 	std::atomic_bool m_health;
 	std::atomic<STATUS> m_status;

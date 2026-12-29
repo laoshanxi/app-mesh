@@ -27,19 +27,21 @@ namespace os
 		const pid_t parent;
 		const pid_t group;
 		const pid_t session;
+
 		const uint64_t rss_bytes;
 		const uint64_t utime;
 		const uint64_t stime;
 		const uint64_t cutime;
 		const uint64_t cstime;
+
 		const std::string command;
 		const bool zombie;
 
+		bool operator==(const Process &p) const { return pid == p.pid; }
+		bool operator!=(const Process &p) const { return pid != p.pid; }
 		bool operator<(const Process &p) const { return pid < p.pid; }
 		bool operator<=(const Process &p) const { return pid <= p.pid; }
 		bool operator>(const Process &p) const { return pid > p.pid; }
 		bool operator>=(const Process &p) const { return pid >= p.pid; }
-		bool operator==(const Process &p) const { return pid == p.pid; }
-		bool operator!=(const Process &p) const { return pid != p.pid; }
 	};
-};
+}

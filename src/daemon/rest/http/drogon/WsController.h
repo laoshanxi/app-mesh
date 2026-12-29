@@ -10,11 +10,7 @@ namespace dgn
 {
 	constexpr const char *WS_SUBPROTOCOL = "appmesh-ws";
 
-	// Accepted sub-protocol for a client offer; "" when none is supported.
-	std::string negotiateWsSubprotocol(const std::string &offered);
-
-	// Rejection answers the upgrade with HTTP 401 instead of completing the
-	// handshake.
+	/// Filter rejecting an upgrade with HTTP 401 instead of completing the handshake.
 	class WsAuthFilter : public drogon::HttpFilter<WsAuthFilter>
 	{
 	public:
@@ -30,12 +26,14 @@ namespace dgn
 							  const drogon::WebSocketMessageType &type) override;
 		void handleConnectionClosed(const drogon::WebSocketConnectionPtr &conn) override;
 
-		// Referenced by the adaptor at registration time so this translation
-		// unit is never dropped by the static-library linker.
+		/// Referenced by the adaptor at registration time so this translation unit is never dropped by the linker.
 		static const std::string &registrationName() { return classTypeName(); }
 
 		WS_PATH_LIST_BEGIN
 		WS_PATH_LIST_END
 	};
+
+	/// Accepted sub-protocol for a client offer; "" when none is supported.
+	std::string negotiateWsSubprotocol(const std::string &offered);
 }
 #endif

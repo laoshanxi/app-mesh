@@ -42,5 +42,4 @@ namespace os
 	};
 
 	std::shared_ptr<Load> loadavg();
-
 }

@@ -186,7 +186,6 @@ public:
 
 	int run(const DaemonOptions &opts);
 
-public:
 	void initializeEnvironment();
 	void initializeResourceLimits();
 	void initializeServices();
@@ -359,9 +358,7 @@ void AppMeshDaemon::initializeResourceLimits()
 {
 #if !defined(_WIN32)
 	const static char fname[] = "AppMeshDaemon::initializeResourceLimits() ";
-	// Launch services start daemons with a low soft fd limit (macOS: 256), while
-	// every concurrent run opens an output file, a stdin handle and a stdout
-	// pipe. Raise the soft limit to the hard cap before any listener or app runs.
+	// Raise the soft fd limit to the hard cap (launch services start with a low limit).
 	struct rlimit limits;
 	if (::getrlimit(RLIMIT_NOFILE, &limits) == 0 && limits.rlim_cur < limits.rlim_max)
 	{
@@ -442,8 +439,7 @@ static void migrateLegacyDirectories(const std::string &workDir, const std::stri
 		std::error_code ec;
 		if (!fs::exists(from, ec))
 			return;
-		// Win32 rename cannot replace a directory; drop the freshly created
-		// empty target so both platforms take the same path.
+		// Win32 rename cannot replace a directory; drop an empty target first.
 		if (fs::is_directory(to, ec) && fs::is_empty(to, ec))
 			fs::remove_all(to, ec);
 		fs::rename(from, to);
@@ -820,8 +816,7 @@ void AppMeshDaemon::initializeRestService()
 
 	startWorkerThreadPool();
 
-	// drogon and the TCP transport accept numeric addresses only, and the bind
-	// probe below must check the same address the listeners will use.
+	// drogon and TCP accept numeric addresses only; probe the same address listeners use.
 	std::string resolveError;
 	const std::string listenIp = Utility::resolveHostAddress(config->getRestListenAddress(), resolveError);
 	if (listenIp.empty())

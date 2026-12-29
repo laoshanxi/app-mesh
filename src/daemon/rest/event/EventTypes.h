@@ -44,8 +44,7 @@ inline const char *eventTypeToString(AppEventType type)
 	}
 }
 
-// Returns 0 for unknown event type strings (not ALL_EVENTS). Matching is
-// case-insensitive; the wire contract is the upper-case name.
+// Returns 0 for unknown event type strings; matching is case-insensitive.
 inline uint32_t stringToEventBit(const std::string &str)
 {
 	const auto normalized = [](std::string value)
@@ -72,7 +71,6 @@ inline uint32_t stringToEventBit(const std::string &str)
 }
 
 // Returns 0 if events is non-empty but contains no valid event types.
-// Callers should treat 0 as an error (bad input).
 inline uint32_t parseEventMask(const std::string &events)
 {
 	if (events.empty())

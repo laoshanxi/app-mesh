@@ -60,8 +60,7 @@ void AuthReplicator::start()
 	if (m_worker.joinable())
 		return;
 	const auto vaultAddress = Utility::getenvTrimmed(AuthReplication::ENV_VAULT_ADDR);
-	const bool vaultSource =
-		Utility::getenvTrimmed(AuthReplication::ENV_TOKEN_SOURCE) == "vault" && !vaultAddress.empty();
+	const bool vaultSource = Utility::getenvTrimmed(AuthReplication::ENV_TOKEN_SOURCE) == "vault" && !vaultAddress.empty();
 	m_tokenFile = Utility::getenvTrimmed(AuthReplication::ENV_TOKEN_FILE);
 	if (m_tokenFile.empty() && !vaultSource)
 		return;
@@ -94,46 +93,6 @@ void AuthReplicator::start()
 	m_worker = std::thread(&AuthReplicator::run, this);
 }
 
-AuthReplicator::~AuthReplicator()
-{
-	{
-		std::lock_guard<std::mutex> guard(m_mutex);
-		m_stopped = true;
-	}
-	m_wakeup.notify_all();
-	if (m_worker.joinable())
-		m_worker.join();
-}
-
-void AuthReplicator::ensureOwnerTokenFile()
-{
-	const static char fname[] = "AuthReplicator::ensureOwnerTokenFile() ";
-	const auto path = fs::path(m_tokenFile);
-	std::error_code ec;
-	fs::create_directories(path.parent_path(), ec);
-	if (!ec && !Utility::isFileExist(m_tokenFile))
-	{
-		std::random_device device;
-		std::ostringstream hex;
-		hex << std::hex;
-		for (int i = 0; i < 8; ++i)
-			hex << std::setw(8) << std::setfill('0') << device();
-		const auto tmp = os::createTmpFile(m_tokenFile, hex.str() + "\n", 0600);
-		std::error_code renameError;
-		if (!tmp.empty())
-			fs::rename(tmp, m_tokenFile, renameError);
-		if (tmp.empty() || renameError)
-		{
-			if (!tmp.empty())
-				Utility::removeFile(tmp);
-			LOG_WAR << fname << "could not write the replication token to <" << m_tokenFile << ">";
-			return;
-		}
-		LOG_INF << fname << "generated the cluster replication token in <" << m_tokenFile << ">";
-	}
-	fs::permissions(path, fs::perms::owner_read | fs::perms::owner_write, ec);
-}
-
 void AuthReplicator::notifyPolicyMiss()
 {
 	{
@@ -151,6 +110,17 @@ void AuthReplicator::synchronizeBeforeRecovery()
 	m_tokenFile = Utility::getenvTrimmed(AuthReplication::ENV_TOKEN_FILE);
 	m_caPath = Utility::getenvTrimmed(AuthReplication::ENV_CA);
 	pullOnce();
+}
+
+AuthReplicator::~AuthReplicator()
+{
+	{
+		std::lock_guard<std::mutex> guard(m_mutex);
+		m_stopped = true;
+	}
+	m_wakeup.notify_all();
+	if (m_worker.joinable())
+		m_worker.join();
 }
 
 void AuthReplicator::run()
@@ -233,8 +203,8 @@ void AuthReplicator::pullOnce()
 			if (auto config = Configuration::instance())
 			{
 				TlsConfig::resolveClientCertificate(config->getSSLClientCertificateFile(),
-													config->getSSLClientCertificateKeyFile(),
-													ssl.m_client_cert_location, ssl.m_client_key_location);
+													config->getSSLClientCertificateKeyFile(), ssl.m_client_cert_location,
+													ssl.m_client_key_location);
 			}
 			sslConfig = &ssl;
 		}
@@ -288,4 +258,33 @@ void AuthReplicator::pullOnce()
 	{
 		LOG_WAR << fname << "replication pull failed: " << e.what();
 	}
+}
+
+void AuthReplicator::ensureOwnerTokenFile()
+{
+	const static char fname[] = "AuthReplicator::ensureOwnerTokenFile() ";
+	const auto path = fs::path(m_tokenFile);
+	std::error_code ec;
+	fs::create_directories(path.parent_path(), ec);
+	if (!ec && !Utility::isFileExist(m_tokenFile))
+	{
+		std::random_device device;
+		std::ostringstream hex;
+		hex << std::hex;
+		for (int i = 0; i < 8; ++i)
+			hex << std::setw(8) << std::setfill('0') << device();
+		const auto tmp = os::createTmpFile(m_tokenFile, hex.str() + "\n", 0600);
+		std::error_code renameError;
+		if (!tmp.empty())
+			fs::rename(tmp, m_tokenFile, renameError);
+		if (tmp.empty() || renameError)
+		{
+			if (!tmp.empty())
+				Utility::removeFile(tmp);
+			LOG_WAR << fname << "could not write the replication token to <" << m_tokenFile << ">";
+			return;
+		}
+		LOG_INF << fname << "generated the cluster replication token in <" << m_tokenFile << ">";
+	}
+	fs::permissions(path, fs::perms::owner_read | fs::perms::owner_write, ec);
 }

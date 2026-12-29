@@ -150,7 +150,8 @@ TEST_CASE("a follower boot snapshot hot-applies a newly enrolled principal", "[s
 	setenv("APPMESH_AUTH_ROLE", "follower", 1);
 	const auto cacheFile = Utility::getWorkConfigFilePath("replica-policy.yaml");
 	const auto adminId = Principal::stableId(ISSUER, SUBJECT);
-	const auto writeBootCache = [&cacheFile]() {
+	const auto writeBootCache = [&cacheFile]()
+	{
 		Json::Value boot;
 		boot["Authorization"]["provisioning"] = "explicit-or-minimal";
 		boot["Authorization"]["first_admin_role"] = "appmesh-admin";
@@ -250,8 +251,8 @@ TEST_CASE("app-view-all resolves as a superset of app-view", "[security][authori
 	root["Authorization"]["roles"]["plain-viewer"].append("app-view");
 	root["Authorization"]["roles"]["cluster-monitor"] = Json::Value(Json::arrayValue);
 	root["Authorization"]["roles"]["cluster-monitor"].append("app-view-all");
-	for (const auto &binding : std::vector<std::pair<const char *, const char *>>{{"subject-plain-viewer", "plain-viewer"},
-																				   {"subject-cluster-monitor", "cluster-monitor"}})
+	for (const auto &binding : std::vector<std::pair<const char *, const char *>>{
+			 {"subject-plain-viewer", "plain-viewer"}, {"subject-cluster-monitor", "cluster-monitor"}})
 	{
 		Json::Value principal;
 		principal["kind"] = "user";
@@ -289,8 +290,8 @@ TEST_CASE("workflow gate roles resolve through the policy store", "[security][au
 		const char *subject;
 		const char *role;
 	};
-	for (const auto &binding : std::vector<Binding>{{"subject-wf-runner", "appmesh-workflow-runner"},
-												   {"subject-wf-admin", "appmesh-admin"}})
+	for (const auto &binding :
+		 std::vector<Binding>{{"subject-wf-runner", "appmesh-workflow-runner"}, {"subject-wf-admin", "appmesh-admin"}})
 	{
 		const auto principalId = Principal::stableId(ISSUER, binding.subject);
 		Json::Value principal;
@@ -483,8 +484,8 @@ TEST_CASE("the permission catalog is independent of role grants", "[security][au
 	store.applyReplicatedPolicy(empty);
 	REQUIRE(store.allPermissions().size() == 35);
 
-	Json::Value policy = Utility::yamlToJson(
-		YAML::LoadFile(std::string(APPMESH_SOURCE_ROOT) + "src/daemon/security/authorization.yaml"));
+	Json::Value policy =
+		Utility::yamlToJson(YAML::LoadFile(std::string(APPMESH_SOURCE_ROOT) + "src/daemon/security/authorization.yaml"));
 	Json::Value admin;
 	admin["kind"] = "user";
 	admin["issuer"] = ISSUER;
@@ -520,7 +521,8 @@ TEST_CASE("unknown permission identifiers are rejected", "[security][authorizati
 TEST_CASE("legacy built-in administrator upgrade is explicit and does not expand custom roles", "[security][authorization]")
 {
 	Json::Value root = policyRoot(Principal::stableId(ISSUER, SUBJECT));
-	for (const char *permission : {PERMISSION_KEY_app_manage_all, PERMISSION_KEY_role_update, PERMISSION_KEY_principal_update})
+	for (const char *permission :
+		 {PERMISSION_KEY_app_manage_all, PERMISSION_KEY_role_update, PERMISSION_KEY_principal_update})
 		root["Authorization"]["roles"]["appmesh-admin"].append(permission);
 	REQUIRE(AuthorizationStore::migrateLegacyAdministratorPolicy(root));
 	const auto &upgraded = root["Authorization"]["roles"]["appmesh-admin"];

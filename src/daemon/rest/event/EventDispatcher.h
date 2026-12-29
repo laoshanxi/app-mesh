@@ -59,9 +59,9 @@ struct EventEnvelope
 };
 
 using DeliveryCallback = std::function<bool(const EventEnvelope &envelope)>;
-using DeliveryAuthorizer = std::function<bool(const std::string &principalId, const std::string &action,
-										 const std::string &namespaceName, const std::string &appName,
-										 const std::string &ownerPrincipalId, int legacyPermission, bool concreteResource)>;
+using DeliveryAuthorizer = std::function<bool(
+	const std::string &principalId, const std::string &action, const std::string &namespaceName, const std::string &appName,
+	const std::string &ownerPrincipalId, int legacyPermission, bool concreteResource)>;
 
 struct Subscription
 {
@@ -90,20 +90,15 @@ public:
 	std::string subscribe(const std::string &appName, uint32_t eventMask, const std::string &userName, DeliveryCallback cb,
 						  ConnectionKey connKey, const std::string &namespaceName = "",
 						  const std::string &authorizationAction = "subscribe", DeliveryAuthorizer authorizer = {});
-
-	// Unsubscribe by ID; userName must match the subscription owner.
+	/// Unsubscribe by ID; userName must match the subscription owner.
 	bool unsubscribe(const std::string &subId, const std::string &userName = "");
-
 	void dispatch(const std::string &appName, AppEventType type, const Json::Value &data,
 				  const std::string &namespaceName = "", const std::string &removedOwnerPrincipalId = "",
 				  int removedLegacyPermission = 11, bool removedConcreteResource = false);
-
 	void removeByConnection(const ConnectionKey &connKey);
 	void removeByApp(const std::string &appName);
-
 	bool hasStdoutSubscriber(const std::string &appName) const;
-
-	// Final exit-time drain from the strategy's dispatched position to disk EOF.
+	/// Final exit-time drain from the strategy's dispatched position to disk EOF.
 	void flushStdout(const std::string &appName, AppProcess *process, long pos);
 
 private:
@@ -115,6 +110,5 @@ private:
 	std::map<std::string, Subscription> m_subscriptions;
 	std::multimap<std::string, std::string> m_appIndex;
 	std::multimap<ConnectionKey, std::string> m_connectionIndex;
-
 	uint64_t m_sequence{0};
 };

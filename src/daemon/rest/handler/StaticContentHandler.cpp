@@ -11,18 +11,74 @@ constexpr auto CONTENT_TYPE_YAML = "application/x-yaml";
 constexpr auto CONTENT_TYPE_SVG = "image/svg+xml";
 constexpr auto CONTENT_TYPE_PNG = "image/png";
 
+constexpr auto OAUTH_CALLBACK_RELAY_HTML = R"HTML(<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="robots" content="noindex">
+<title>App Mesh sign-in</title>
+</head>
+<body>
+<p id="message">Completing the sign-in.</p>
+<script>
+(function () {
+  "use strict";
+  var fail = function () {
+    document.getElementById("message").textContent =
+      "The sign-in link is not valid. Start the sign-in again from the App Mesh page.";
+  };
+  var query = new URLSearchParams(window.location.search);
+  var state = query.get("state");
+  var code = query.get("code");
+  if (!state || !code) {
+    fail();
+    return;
+  }
+  var decoded = state.replace(/-/g, "+").replace(/_/g, "/");
+  while (decoded.length % 4 !== 0) {
+    decoded += "=";
+  }
+  var payload;
+  try {
+    payload = JSON.parse(atob(decoded));
+  } catch (error) {
+    fail();
+    return;
+  }
+  var target;
+  try {
+    target = new URL(payload && typeof payload.o === "string" ? payload.o : "");
+  } catch (error) {
+    target = null;
+  }
+  if (!target || (target.protocol !== "https:" && target.protocol !== "http:") || !target.host) {
+    fail();
+    return;
+  }
+  window.location.replace(target.origin + "/oauth/callback" + window.location.search);
+})();
+</script>
+</body>
+</html>)HTML";
+
+constexpr auto OAUTH_CALLBACK_RELAY_CSP =
+	"default-src 'none'; script-src 'sha256-WJHBkicVdWDq2OxtXiYCx4BCaK7EV2KyjwBP8/UzM6Q='; frame-ancestors 'none'";
+
 StaticContentHandler::StaticContentHandler(DaemonContext &context) : RestBase(context) {}
 
 void StaticContentHandler::registerRoutes(RestRouter &router)
 {
 	using std::placeholders::_1;
 	using std::placeholders::_2;
+
 	router.addRoute(web::http::methods::GET, "/swagger/", "", std::bind(&StaticContentHandler::apiSwagger, this, _1, _2));
-	router.addRoute(web::http::methods::GET, "/openapi.yaml", "", std::bind(&StaticContentHandler::apiOpenApi, this, _1, _2));
+	router.addRoute(web::http::methods::GET, "/openapi.yaml", "",
+					std::bind(&StaticContentHandler::apiOpenApi, this, _1, _2));
 	router.addRoute(web::http::methods::GET, "/index.html", "", std::bind(&StaticContentHandler::apiIndex, this, _1, _2));
 	router.addRoute(web::http::methods::GET, "/", "", std::bind(&StaticContentHandler::apiIndex, this, _1, _2));
 	router.addRoute(web::http::methods::GET, REST_PATH_LOGO, "", std::bind(&StaticContentHandler::apiLogo, this, _1, _2));
-	router.addRoute(web::http::methods::GET, REST_PATH_FAVICON, "", std::bind(&StaticContentHandler::apiFavicon, this, _1, _2));
+	router.addRoute(web::http::methods::GET, REST_PATH_FAVICON, "",
+					std::bind(&StaticContentHandler::apiFavicon, this, _1, _2));
 	router.addRoute(web::http::methods::GET, REST_PATH_OAUTH_CALLBACK, "",
 					std::bind(&StaticContentHandler::apiOauthCallback, this, _1, _2));
 }
@@ -81,59 +137,6 @@ void StaticContentHandler::apiFavicon(const std::shared_ptr<HttpRequest> &messag
 	std::string content = getFaviconContent();
 	message->reply(web::http::status_codes::OK, content, CONTENT_TYPE_PNG);
 }
-
-constexpr auto OAUTH_CALLBACK_RELAY_HTML = R"HTML(<!DOCTYPE html>
-<html lang="en">
-<head>
-<meta charset="utf-8">
-<meta name="robots" content="noindex">
-<title>App Mesh sign-in</title>
-</head>
-<body>
-<p id="message">Completing the sign-in.</p>
-<script>
-(function () {
-  "use strict";
-  var fail = function () {
-    document.getElementById("message").textContent =
-      "The sign-in link is not valid. Start the sign-in again from the App Mesh page.";
-  };
-  var query = new URLSearchParams(window.location.search);
-  var state = query.get("state");
-  var code = query.get("code");
-  if (!state || !code) {
-    fail();
-    return;
-  }
-  var decoded = state.replace(/-/g, "+").replace(/_/g, "/");
-  while (decoded.length % 4 !== 0) {
-    decoded += "=";
-  }
-  var payload;
-  try {
-    payload = JSON.parse(atob(decoded));
-  } catch (error) {
-    fail();
-    return;
-  }
-  var target;
-  try {
-    target = new URL(payload && typeof payload.o === "string" ? payload.o : "");
-  } catch (error) {
-    target = null;
-  }
-  if (!target || (target.protocol !== "https:" && target.protocol !== "http:") || !target.host) {
-    fail();
-    return;
-  }
-  window.location.replace(target.origin + "/oauth/callback" + window.location.search);
-})();
-</script>
-</body>
-</html>)HTML";
-
-constexpr auto OAUTH_CALLBACK_RELAY_CSP =
-	"default-src 'none'; script-src 'sha256-WJHBkicVdWDq2OxtXiYCx4BCaK7EV2KyjwBP8/UzM6Q='; frame-ancestors 'none'";
 
 void StaticContentHandler::apiOauthCallback(const std::shared_ptr<HttpRequest> &message, const RestPathParams &)
 {

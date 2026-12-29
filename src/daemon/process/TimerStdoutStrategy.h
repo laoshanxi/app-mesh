@@ -9,8 +9,7 @@
 
 class Application;
 
-// Windows timer-based 1Hz polling fallback for stdout dispatch.
-// Timer is registered via the owning AppProcess.
+// Windows 1Hz timer polling fallback for stdout dispatch, registered via the owning AppProcess.
 class TimerStdoutStrategy : public StdoutStrategy
 {
 public:
@@ -34,7 +33,7 @@ private:
 		std::atomic_long timerId{INVALID_TIMER_ID};
 		std::atomic_bool stopped{true};
 		std::mutex registrationMutex;
-		// Guards dispatchInProgress only; never held across dispatch(). teardown() waits on dispatchCv.
+		// Guards dispatchInProgress only; never held across dispatch(); teardown() waits on dispatchCv.
 		std::mutex dispatchMutex;
 		std::condition_variable dispatchCv;
 		bool dispatchInProgress{false};

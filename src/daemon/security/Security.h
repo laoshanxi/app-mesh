@@ -26,6 +26,7 @@ public:
 class Security
 {
 public:
+	Security() = default;
 	virtual ~Security() = default;
 	virtual void initialize() = 0;
 	virtual void prewarmAuthentication() = 0;
@@ -56,12 +57,9 @@ public:
 	static void init();
 	static std::shared_ptr<Security> instance();
 	static Principal authenticateBearerAuthorization(const std::string &authorization);
-	/// Validated bearer token of an Authorization header value; throws the shared
-	/// scheme/shape errors so every entry point rejects identically.
+	/// Validated bearer token of an Authorization header; throws shared scheme/shape errors.
 	static std::string validatedBearerToken(const std::string &authorization);
 	static void requirePermission(const std::string &principalId, const std::string &permission);
-
-	Security() = default;
 
 private:
 	Security(const Security &) = delete;

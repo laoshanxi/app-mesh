@@ -8,8 +8,7 @@ TEST_CASE("FileAllowedBaseDir defaults to the work tree and honors an explicit v
 	Configuration::instance(std::make_shared<Configuration>());
 	SECTION("unset means the daemon work directory, not the whole filesystem")
 	{
-		REQUIRE(Configuration::instance()->getFileAllowedBaseDir() ==
-				Configuration::instance()->getWorkDir());
+		REQUIRE(Configuration::instance()->getFileAllowedBaseDir() == Configuration::instance()->getWorkDir());
 	}
 	SECTION("an explicit setting passes through unchanged")
 	{
@@ -170,7 +169,8 @@ TEST_CASE("Invalid hardening mode values keep the running setting on reload", "[
 
 TEST_CASE("RequestReplayWindowSeconds clamps into range instead of falling back", "[security][config]")
 {
-	const auto windowFrom = [](int value) {
+	const auto windowFrom = [](int value)
+	{
 		Json::Value rest;
 		rest["RequestReplayWindowSeconds"] = value;
 		Json::Value root;

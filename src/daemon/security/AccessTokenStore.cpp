@@ -101,8 +101,6 @@ bool AccessTokenStore::isAccessToken(const std::string &token)
 	return token.compare(0, std::string(PREFIX).size(), PREFIX) == 0;
 }
 
-const std::string &AccessTokenStore::directory() const { return m_directory; }
-
 std::string AccessTokenStore::resolve(const std::string &token) const
 {
 	if (!isAccessToken(token) || token.size() > MAX_TOKEN_LENGTH)
@@ -135,9 +133,11 @@ std::string AccessTokenStore::resolve(const std::string &token) const
 	if (!constantTimeEqual(digest, hashField->second))
 		throw std::domain_error("access token is invalid or expired");
 
-	const auto now = std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch())
-						 .count();
+	const auto now =
+		std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count();
 	if (now >= parseTimestamp(expiresField->second))
 		throw std::domain_error("access token is invalid or expired");
 	return principalField->second;
 }
+
+const std::string &AccessTokenStore::directory() const { return m_directory; }

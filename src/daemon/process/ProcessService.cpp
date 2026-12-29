@@ -33,7 +33,8 @@ ProcessService *ProcessService::instance()
 
 ProcessService::ProcessService()
 	: m_workGuard(boost::asio::make_work_guard(m_ioContext)),
-	  m_callbackGuard(boost::asio::make_work_guard(m_callbackContext)), m_pollGuard(boost::asio::make_work_guard(m_pollContext))
+	  m_callbackGuard(boost::asio::make_work_guard(m_callbackContext)),
+	  m_pollGuard(boost::asio::make_work_guard(m_pollContext))
 {
 	const static char fname[] = "ProcessService::ProcessService() ";
 	LOG_DBG << fname;
@@ -61,34 +62,6 @@ ProcessService::~ProcessService() { shutdown(); }
 boost::asio::io_context &ProcessService::io() { return m_ioContext; }
 
 void ProcessService::post(std::function<void()> task) { boost::asio::post(m_ioContext, std::move(task)); }
-
-void ProcessService::ensureCallbackThread()
-{
-	std::lock_guard lock(m_callbackMutex);
-	if (m_stopped.load(std::memory_order_acquire) || m_callbackThread.get_id() != std::thread::id())
-		return;
-	m_callbackThread = std::thread(
-		[this]()
-		{
-			Utility::setThreadName("appmesh-exit");
-			m_callbackContext.run();
-		});
-	m_callbackThreadId = m_callbackThread.get_id();
-}
-
-void ProcessService::ensurePollThread()
-{
-	std::lock_guard lock(m_pollMutex);
-	if (m_stopped.load(std::memory_order_acquire) || m_pollThread.get_id() != std::thread::id())
-		return;
-	m_pollThread = std::thread(
-		[this]()
-		{
-			Utility::setThreadName("appmesh-poll");
-			m_pollContext.run();
-		});
-	m_pollThreadId = m_pollThread.get_id();
-}
 
 void ProcessService::postCallback(std::function<void()> task)
 {
@@ -124,20 +97,6 @@ void ProcessService::postPoll(std::function<void()> task)
 		}
 	}
 	boost::asio::post(m_pollContext, std::move(task));
-}
-
-bool ProcessService::onIoThread() const { return std::this_thread::get_id() == m_ioThreadId; }
-
-bool ProcessService::onCallbackThread() const
-{
-	std::lock_guard lock(m_callbackMutex);
-	return std::this_thread::get_id() == m_callbackThreadId;
-}
-
-bool ProcessService::onPollThread() const
-{
-	std::lock_guard lock(m_pollMutex);
-	return std::this_thread::get_id() == m_pollThreadId;
 }
 
 bool ProcessService::dispatchSync(const std::function<void()> &task)
@@ -231,4 +190,46 @@ void ProcessService::shutdown()
 			m_pollThread.join();
 	}
 	LOG_INF << fname << "process service threads stopped";
+}
+
+bool ProcessService::onIoThread() const { return std::this_thread::get_id() == m_ioThreadId; }
+
+bool ProcessService::onCallbackThread() const
+{
+	std::lock_guard lock(m_callbackMutex);
+	return std::this_thread::get_id() == m_callbackThreadId;
+}
+
+bool ProcessService::onPollThread() const
+{
+	std::lock_guard lock(m_pollMutex);
+	return std::this_thread::get_id() == m_pollThreadId;
+}
+
+void ProcessService::ensureCallbackThread()
+{
+	std::lock_guard lock(m_callbackMutex);
+	if (m_stopped.load(std::memory_order_acquire) || m_callbackThread.get_id() != std::thread::id())
+		return;
+	m_callbackThread = std::thread(
+		[this]()
+		{
+			Utility::setThreadName("appmesh-exit");
+			m_callbackContext.run();
+		});
+	m_callbackThreadId = m_callbackThread.get_id();
+}
+
+void ProcessService::ensurePollThread()
+{
+	std::lock_guard lock(m_pollMutex);
+	if (m_stopped.load(std::memory_order_acquire) || m_pollThread.get_id() != std::thread::id())
+		return;
+	m_pollThread = std::thread(
+		[this]()
+		{
+			Utility::setThreadName("appmesh-poll");
+			m_pollContext.run();
+		});
+	m_pollThreadId = m_pollThread.get_id();
 }

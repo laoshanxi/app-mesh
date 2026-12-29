@@ -33,12 +33,10 @@ public:
 
 	virtual ~HttpRequest();
 
-	// Extracts and parses HTTP body as JSON; malformed input throws
-	// std::invalid_argument with a stable client-facing message.
+	/// Extract and parse the HTTP body as JSON; malformed input throws std::invalid_argument.
 	Json::Value extractJson() const;
 
-	// Same as extractJson(), but also rejects a non-object root with
-	// "request body must be a JSON object".
+	/// Same as extractJson(), but rejects a non-object root with "request body must be a JSON object".
 	Json::Value extractJsonObject() const;
 
 	bool reply(web::http::status_code status) const;
@@ -50,8 +48,7 @@ public:
 	bool reply(web::http::status_code status, const Json::Value &body_data,
 			   const std::map<std::string, std::string> &headers) const;
 
-	// Callers do NOT need to block waiting for the response to be sent before the body data is destroyed or goes out of
-	// scope
+	/// Callers need not block until the response is sent before body_data is destroyed.
 	bool reply(web::http::status_code status, std::string &body_data,
 			   const std::string &content_type = web::http::mime_types::text_plain_utf8) const;
 
@@ -64,17 +61,8 @@ public:
 	static const Json::Value emptyJsonMessage();
 	void dump() const;
 	void verifyHMAC() const;
-	// Zero status means no response was sent.
+	/// Reply metric callback; zero status means no response was sent.
 	void setReplyMetricCallback(std::function<void(int)> callback);
-
-	std::string m_uuid;
-	web::http::method m_method;
-	std::string m_relative_uri;
-	std::string m_remote_address;
-	std::string m_connection_id;
-	std::shared_ptr<std::vector<std::uint8_t>> m_body;
-	std::map<std::string, std::string> m_query;
-	HttpHeaderMap m_headers;
 
 	virtual bool reply(const std::string &requestUri, const std::string &uuid, const std::vector<std::uint8_t> &body,
 					   const std::map<std::string, std::string> &headers, const web::http::status_code &status,
@@ -87,9 +75,17 @@ public:
 	bool isManagedPrivateTransport() const;
 	/// True for the loopback peer addresses 127.0.0.1, ::1 and ::ffff:127.0.0.1.
 	static bool isLoopbackPeer(const std::string &addr);
-	/// Keep the on-demand run of a sync reply readable for a client that must page
-	/// the rest of its output. No-op for requests that own no run.
+	/// Keep a sync reply's on-demand run readable for paging; no-op for requests without a run.
 	virtual void setRunRetention(int seconds) {}
+
+	std::string m_uuid;
+	web::http::method m_method;
+	std::string m_relative_uri;
+	std::string m_remote_address;
+	std::string m_connection_id;
+	std::shared_ptr<std::vector<std::uint8_t>> m_body;
+	std::map<std::string, std::string> m_query;
+	HttpHeaderMap m_headers;
 
 private:
 	void notifyReply(int status) const;
@@ -108,8 +104,7 @@ public:
 	virtual ~HttpRequestAutoCleanup();
 
 	static void onConnectionClosed(const std::string &connectionId);
-	/// Pin the request to its connection so onConnectionClosed can find it.
-	/// Call once after construction, while the shared_ptr exists.
+	/// Pin the request to its connection so onConnectionClosed can find it; call once after construction.
 	static void holdForDisconnect(const std::shared_ptr<HttpRequestAutoCleanup> &request);
 
 	void setRunRetention(int seconds) override;
@@ -133,11 +128,10 @@ public:
 	bool onTimerResponse();
 	bool replied() const;
 
-	// Interrupts this request with ExpectationFailed status
+	/// Interrupt this request with ExpectationFailed status.
 	bool interrupt();
 	void abandon();
-	/// Non-empty only for a parked SSE stream request: the sink marker that
-	/// lets a disconnect cancel its own task without touching anyone else's.
+	/// Non-empty only for a parked SSE stream request: the sink marker that lets a disconnect cancel its own task.
 	virtual std::string sseStreamId() const { return {}; }
 
 protected:
@@ -179,7 +173,7 @@ public:
 						  std::string sseStreamId);
 	~HttpRequestTaskStream() override = default;
 
-	// Emits one "partial" event. Returns false when the stream is gone.
+	/// Emit one "partial" event; returns false when the stream is gone.
 	bool sendPartial(std::string_view payload);
 	std::string sseStreamId() const override { return m_sseStreamId; }
 
@@ -201,22 +195,19 @@ public:
 
 	void sendTask(std::shared_ptr<HttpRequestWithTimeout> &taskRequest);
 	bool deleteTask();
-	/// Cancels the active task only when it is the stream's own request: a
-	/// queued client's disconnect must not abort another client's in-flight one.
+	/// Cancel the active task only when it is the stream's own request; another client's disconnect must not abort it.
 	bool deleteTask(const std::string &sseStreamId);
 	void fetchTask(const std::string &processKey, std::shared_ptr<void> &serverRequest);
 	void replyTask(const std::string &processKey, std::shared_ptr<void> &serverRequest);
-	// Worker incremental result (X-Appmesh-Process-Key auth): delivers to the
-	// in-flight caller when it parked an SSE stream, otherwise ignored.
+	/// Worker incremental result (X-Appmesh-Process-Key auth): deliver to the in-flight streaming caller, else ignore.
 	void partialReply(const std::string &processKey, std::string_view payload, bool &delivered);
 	std::tuple<int, std::string> taskStatus();
 
 private:
 	std::shared_ptr<HttpRequestWithTimeout> releaseRepliedRequestLocked(std::shared_ptr<HttpRequestWithTimeout> &request);
-	/// Throws when the worker's process key does not match the accepted one; call with m_mutex held.
+	/// Throw when the worker's process key does not match the accepted one; call with m_mutex held.
 	void verifyProcessKeyLocked(const std::string &processKey) const;
 
-private:
 	std::mutex m_mutex;
 	std::string m_processKey;
 	std::queue<std::shared_ptr<HttpRequestWithTimeout>> m_taskQueue;

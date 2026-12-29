@@ -1,6 +1,6 @@
+#include "../../src/daemon/rest/RestParams.h"
 #include "../../src/daemon/rest/event/Data.h"
 #include "../../src/daemon/rest/http/HttpRequest.h"
-#include "../../src/daemon/rest/RestParams.h"
 #include <catch.hpp>
 
 #include <initializer_list>
@@ -121,8 +121,7 @@ TEST_CASE("RestParams::integer falls back to the default on unparseable or out-o
 	QueryFixture low({{"position", "3"}});
 	CHECK(low.params.integer("position", 7, 5, 1024) == 7);
 
-	// std::stoll consumes a numeric prefix: unlike duration(), a trailing
-	// suffix is silently accepted — pinned as the documented asymmetry.
+	// std::stoll consumes a numeric prefix: unlike duration(), a trailing suffix is silently accepted — pinned asymmetry.
 	QueryFixture suffixed({{"position", "30s"}, {"cursor", "12abc"}});
 	CHECK(suffixed.params.integer("position", 7, 0, 1024) == 30);
 	CHECK(suffixed.params.integer("cursor", 7, 0, 0) == 12);

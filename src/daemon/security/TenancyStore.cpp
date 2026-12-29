@@ -76,8 +76,7 @@ namespace
 
 	const std::set<std::string> &rootFields()
 	{
-		static const std::set<std::string> fields{"apiVersion", "revision", "namespaces", "roles", "bindings",
-												  "groups"};
+		static const std::set<std::string> fields{"apiVersion", "revision", "namespaces", "roles", "bindings", "groups"};
 		return fields;
 	}
 
@@ -107,8 +106,8 @@ namespace
 
 	const std::set<std::string> &bindingFields()
 	{
-		static const std::set<std::string> fields{"id", "namespace", "effect", "role", "actions", "resources",
-												  "resourceNames", "subjects"};
+		static const std::set<std::string> fields{"id",      "namespace", "effect",        "role",
+												  "actions", "resources", "resourceNames", "subjects"};
 		return fields;
 	}
 
@@ -207,16 +206,14 @@ namespace
 		static const std::map<std::string, Json::Value> roles = []()
 		{
 			std::map<std::string, Json::Value> result;
-			const auto allApps = []()
-			{
-				return makeRule({"apps"}, AuthorizationEngine::actionsForResource("apps"));
-			};
+			const auto allApps = []() { return makeRule({"apps"}, AuthorizationEngine::actionsForResource("apps")); };
 			result["namespace-admin"] = makeRoleDef({allApps()});
 			result["app-editor"] = makeRoleDef({allApps()});
-			result["app-operator"] = makeRoleDef({makeRule({"apps"}, {"view", "output", "subscribe", "run", "task", "control"})});
+			result["app-operator"] =
+				makeRoleDef({makeRule({"apps"}, {"view", "output", "subscribe", "run", "task", "control"})});
 			result["app-viewer"] = makeRoleDef({makeRule({"apps"}, {"view", "output", "subscribe"})});
-			result["task-runner"] = makeRoleDef(
-				{makeRule({"apps"}, {"view", "output", "subscribe", "run", "task"}, {"py-exec", "py-task"})});
+			result["task-runner"] =
+				makeRoleDef({makeRule({"apps"}, {"view", "output", "subscribe", "run", "task"}, {"py-exec", "py-task"})});
 			return result;
 		}();
 		return roles;
@@ -245,19 +242,6 @@ TenancyStore &TenancyStore::instance()
 {
 	static TenancyStore store;
 	return store;
-}
-
-TenancyStore::Data TenancyStore::defaultData()
-{
-	Data data;
-	Json::Value labels(Json::objectValue);
-	Json::Value def;
-	def["description"] = "Built-in namespace";
-	def["labels"] = labels;
-	data.namespaces["default"] = normalizeNamespaceDef("default", def);
-	def["description"] = "System namespace";
-	data.namespaces["system"] = normalizeNamespaceDef("system", def);
-	return data;
 }
 
 void TenancyStore::initialize()
@@ -329,307 +313,12 @@ bool TenancyStore::isReplicaMode() const
 	return m_readOnly;
 }
 
-void TenancyStore::requireWritableLocked() const
-{
-	if (m_readOnly)
-		throw AuthorizationException(
-			"this node has a read-only follower tenancy policy; apply the change on the owner node");
-}
-
 void TenancyStore::requireWritable() const
 {
 	const_cast<TenancyStore *>(this)->initialize();
 	std::lock_guard<std::recursive_mutex> snapshotGuard(ReplicationSnapshot::mutex());
 	std::lock_guard<std::recursive_mutex> guard(m_mutex);
 	requireWritableLocked();
-}
-
-Json::Value TenancyStore::normalizeNamespaceDef(const std::string &name, const Json::Value &def)
-{
-	if (!def.isObject())
-		throw std::invalid_argument("namespace definition must be an object");
-	JSON::rejectUnknownFields(def, namespaceFields(), "namespace");
-	if (def.isMember("name") && !def["name"].isNull())
-	{
-		if (!def["name"].isString() || def["name"].asString() != name)
-			throw std::invalid_argument("namespace name does not match key: " + name);
-	}
-	Json::Value labels(Json::objectValue);
-	if (def.isMember("labels") && !def["labels"].isNull())
-	{
-		if (!def["labels"].isObject())
-			throw std::invalid_argument("namespace labels must be an object");
-		for (const auto &key : def["labels"].getMemberNames())
-		{
-			if (key.empty())
-				throw std::invalid_argument("namespace label key must not be empty");
-			if (!def["labels"][key].isString())
-				throw std::invalid_argument("namespace label values must be strings");
-			labels[key] = def["labels"][key].asString();
-		}
-	}
-	Json::Value normalized;
-	normalized["description"] = JSON::optionalString(def, "description");
-	normalized["labels"] = std::move(labels);
-	normalized["created_at"] = JSON::optionalString(def, "created_at");
-	if ((name == "default" || name == "system") && normalized["created_at"].asString().empty())
-		normalized["created_at"] = BUILTIN_NAMESPACE_EPOCH;
-	const auto uid = JSON::optionalString(def, "uid");
-	normalized["uid"] = uid.empty()
-							? Utility::sha256Hex(name + '\0' + normalized["created_at"].asString()).substr(0, 16)
-							: uid;
-	return normalized;
-}
-
-Json::Value TenancyStore::normalizeRoleDef(const Json::Value &def)
-{
-	if (!def.isObject())
-		throw std::invalid_argument("role definition must be an object");
-	JSON::rejectUnknownFields(def, roleFields(), "role");
-	if (!def.isMember("rules"))
-		throw std::invalid_argument("role definition requires rules");
-	Json::Value normalized;
-	normalized["rules"] = normalizeRules(def["rules"]);
-	return normalized;
-}
-
-Json::Value TenancyStore::normalizeBindingDef(const std::string &id, const Json::Value &def, const Data &data)
-{
-	if (!isValidBindingId(id))
-		throw std::invalid_argument("invalid binding id: " + id);
-	if (!def.isObject())
-		throw std::invalid_argument("binding definition must be an object");
-	JSON::rejectUnknownFields(def, bindingFields(), "binding");
-	if (def.isMember("id") && !def["id"].isNull())
-	{
-		if (!def["id"].isString() || def["id"].asString() != id)
-			throw std::invalid_argument("binding id does not match argument: " + id);
-	}
-	const auto effect = requiredString(def, "effect");
-	if (effect != "allow" && effect != "deny")
-		throw std::invalid_argument("binding effect must be allow or deny");
-	const auto namespaceName = JSON::optionalString(def, "namespace");
-	if (!namespaceName.empty())
-	{
-		if (!isValidNamespaceName(namespaceName))
-			throw std::invalid_argument("invalid namespace name: " + namespaceName);
-		if (data.namespaces.count(namespaceName) == 0)
-			throw std::invalid_argument("namespace does not exist: " + namespaceName);
-	}
-	Json::Value normalized;
-	normalized["id"] = id;
-	normalized["namespace"] = namespaceName;
-	normalized["effect"] = effect;
-
-	const bool hasRole = def.isMember("role") && !def["role"].isNull();
-	const bool hasActions = def.isMember("actions") && !def["actions"].isNull();
-	const bool hasResources = def.isMember("resources") && !def["resources"].isNull();
-	if (hasRole && (hasActions || hasResources))
-		throw std::invalid_argument("binding must specify either role or inline actions/resources");
-	if (hasRole)
-	{
-		const auto role = requiredString(def, "role");
-		if (!isBuiltinRole(role) && data.roles.count(role) == 0)
-			throw std::invalid_argument("role does not exist: " + role);
-		normalized["role"] = role;
-	}
-	else
-	{
-		if (!hasActions || !hasResources)
-			throw std::invalid_argument("binding requires role or inline actions and resources");
-		const auto lists = normalizeRuleLists(def, nullptr);
-		normalized["actions"] = lists["actions"];
-		normalized["resources"] = lists["resources"];
-	}
-
-	if (!def.isMember("subjects") || !def["subjects"].isArray() || def["subjects"].empty())
-		throw std::invalid_argument("binding requires a non-empty subjects array");
-	Json::Value subjects(Json::arrayValue);
-	std::set<std::string> seenSubjects;
-	for (const auto &subject : def["subjects"])
-	{
-		if (!subject.isObject())
-			throw std::invalid_argument("binding subject must be an object");
-		JSON::rejectUnknownFields(subject, subjectFields(), "subject");
-		const auto kind = requiredString(subject, "kind");
-		if (kind != "principal" && kind != "group" && kind != "service")
-			throw std::invalid_argument("unknown subject kind: " + kind);
-		const auto name = requiredString(subject, "name");
-		const auto key = kind + '\0' + name;
-		if (!seenSubjects.insert(key).second)
-			continue;
-		Json::Value entry;
-		entry["kind"] = kind;
-		entry["name"] = name;
-		subjects.append(std::move(entry));
-	}
-	normalized["subjects"] = std::move(subjects);
-	const auto resourceNames = readResourceNames(def);
-	if (!resourceNames.empty())
-		normalized["resourceNames"] = JSON::toJsonArray(resourceNames);
-	return normalized;
-}
-
-Json::Value TenancyStore::normalizeGroupDef(const Json::Value &def)
-{
-	if (!def.isObject())
-		throw std::invalid_argument("group definition must be an object");
-	JSON::rejectUnknownFields(def, groupFields(), "group");
-	if (!def.isMember("members") || !def["members"].isArray())
-		throw std::invalid_argument("group definition requires a members array");
-	auto members = JSON::readStringArray<std::vector<std::string>>(def["members"], "members", false);
-	std::sort(members.begin(), members.end());
-	members.erase(std::unique(members.begin(), members.end()), members.end());
-	Json::Value normalized;
-	normalized["members"] = JSON::toJsonArray(members);
-	return normalized;
-}
-
-TenancyStore::Data TenancyStore::parseSnapshot(const Json::Value &root)
-{
-	if (!root.isObject())
-		throw std::invalid_argument("tenancy policy must be an object");
-	JSON::rejectUnknownFields(root, rootFields(), "tenancy policy");
-	if (!root.isMember("apiVersion") || !root["apiVersion"].isString() ||
-		root["apiVersion"].asString() != TENANCY_API_VERSION)
-		throw std::invalid_argument(std::string("tenancy policy apiVersion must be ") + TENANCY_API_VERSION);
-	if (!root.isMember("revision"))
-		throw std::invalid_argument("tenancy policy requires revision");
-	Data data;
-	data.revision = readRevision(root["revision"]);
-
-	if (root.isMember("namespaces") && !root["namespaces"].isNull())
-	{
-		if (!root["namespaces"].isObject())
-			throw std::invalid_argument("tenancy namespaces must be an object");
-		for (const auto &name : root["namespaces"].getMemberNames())
-		{
-			if (!isValidNamespaceName(name))
-				throw std::invalid_argument("invalid namespace name: " + name);
-			data.namespaces[name] = normalizeNamespaceDef(name, root["namespaces"][name]);
-		}
-	}
-	if (data.namespaces.count("default") == 0)
-	{
-		Json::Value def;
-		def["description"] = "Built-in namespace";
-		def["labels"] = Json::Value(Json::objectValue);
-		data.namespaces["default"] = normalizeNamespaceDef("default", def);
-	}
-	if (data.namespaces.count("system") == 0)
-	{
-		Json::Value def;
-		def["description"] = "System namespace";
-		def["labels"] = Json::Value(Json::objectValue);
-		data.namespaces["system"] = normalizeNamespaceDef("system", def);
-	}
-
-	if (root.isMember("roles") && !root["roles"].isNull())
-	{
-		if (!root["roles"].isObject())
-			throw std::invalid_argument("tenancy roles must be an object");
-		for (const auto &name : root["roles"].getMemberNames())
-		{
-			if (!isValidRoleName(name))
-				throw std::invalid_argument("invalid role name: " + name);
-			if (isBuiltinRole(name))
-				throw std::invalid_argument("built-in role cannot be overridden: " + name);
-			data.roles[name] = normalizeRoleDef(root["roles"][name]);
-		}
-	}
-
-	if (root.isMember("bindings") && !root["bindings"].isNull())
-	{
-		if (!root["bindings"].isArray())
-			throw std::invalid_argument("tenancy bindings must be an array");
-		for (const auto &entry : root["bindings"])
-		{
-			if (!entry.isObject() || !entry.isMember("id") || !entry["id"].isString())
-				throw std::invalid_argument("binding requires a string id");
-			const auto id = entry["id"].asString();
-			if (data.bindings.count(id) != 0)
-				throw std::invalid_argument("duplicate binding id: " + id);
-			data.bindings[id] = normalizeBindingDef(id, entry, data);
-		}
-	}
-
-	if (root.isMember("groups") && !root["groups"].isNull())
-	{
-		if (!root["groups"].isObject())
-			throw std::invalid_argument("tenancy groups must be an object");
-		for (const auto &name : root["groups"].getMemberNames())
-		{
-			if (!isValidRoleName(name))
-				throw std::invalid_argument("invalid group name: " + name);
-			data.groups[name] = normalizeGroupDef(root["groups"][name]);
-		}
-	}
-	return data;
-}
-
-Json::Value TenancyStore::snapshotJson(const Data &data)
-{
-	Json::Value root(Json::objectValue);
-	root["apiVersion"] = TENANCY_API_VERSION;
-	root["revision"] = Json::UInt64(data.revision);
-
-	Json::Value namespaces(Json::objectValue);
-	for (const auto &[name, def] : data.namespaces)
-		namespaces[name] = def;
-	root["namespaces"] = std::move(namespaces);
-
-	Json::Value roles(Json::objectValue);
-	for (const auto &[name, def] : data.roles)
-	{
-		Json::Value entry(Json::objectValue);
-		entry["rules"] = def["rules"];
-		roles[name] = std::move(entry);
-	}
-	root["roles"] = std::move(roles);
-
-	Json::Value bindings(Json::arrayValue);
-	for (const auto &[id, def] : data.bindings)
-		bindings.append(def);
-	root["bindings"] = std::move(bindings);
-
-	Json::Value groups(Json::objectValue);
-	for (const auto &[name, def] : data.groups)
-	{
-		Json::Value entry(Json::objectValue);
-		entry["members"] = def["members"];
-		groups[name] = std::move(entry);
-	}
-	root["groups"] = std::move(groups);
-	return root;
-}
-
-bool TenancyStore::commitLocked(const Data &next)
-{
-	if (JSON::dump(snapshotJson(next)) == JSON::dump(snapshotJson(m_data)))
-		return false;
-	Data previous = m_data;
-	m_data = next;
-	try
-	{
-		saveLocked();
-	}
-	catch (...)
-	{
-		m_data = std::move(previous);
-		throw;
-	}
-	++m_generation;
-	return true;
-}
-
-void TenancyStore::saveLocked() const
-{
-	const auto root = snapshotJson(m_data);
-	const auto path =
-		m_replicaMode ? m_replicaCacheFile : Utility::getConfigFilePath(TENANCY_CONFIG_FILE, true);
-	if (m_replicaMode)
-		Utility::createDirectory(fs::path(path).parent_path().string());
-	Utility::writeFileAtomic(path, Utility::jsonToYaml(root), 0600, "tenancy configuration");
 }
 
 Json::Value TenancyStore::replicationSnapshotJson() const
@@ -672,11 +361,6 @@ Json::Value TenancyStore::replicationStatusJson() const
 	return status;
 }
 
-void TenancyStore::validateReplicatedSnapshot(const Json::Value &root) const
-{
-	parseSnapshot(root);
-}
-
 bool TenancyStore::applyReplicatedSnapshot(const Json::Value &root)
 {
 	const static char fname[] = "TenancyStore::applyReplicatedSnapshot() ";
@@ -713,6 +397,8 @@ bool TenancyStore::applyReplicatedSnapshot(const Json::Value &root)
 	return changed;
 }
 
+void TenancyStore::validateReplicatedSnapshot(const Json::Value &root) const { parseSnapshot(root); }
+
 bool TenancyStore::restoreReplicatedSnapshot(const Json::Value &root)
 {
 	const static char fname[] = "TenancyStore::restoreReplicatedSnapshot() ";
@@ -725,6 +411,76 @@ bool TenancyStore::restoreReplicatedSnapshot(const Json::Value &root)
 		LOG_WAR << fname << "restored tenancy snapshot revision <" << previous.revision
 				<< "> after a failed replication apply";
 	return changed;
+}
+
+bool TenancyStore::applyPolicyChanges(const std::vector<PolicyChange> &changes)
+{
+	return applyPolicyChanges(changes, std::numeric_limits<std::uint64_t>::max());
+}
+
+bool TenancyStore::applyPolicyChanges(const std::vector<PolicyChange> &changes, std::uint64_t expectedRevision)
+{
+	const static char fname[] = "TenancyStore::applyPolicyChanges() ";
+	const_cast<TenancyStore *>(this)->initialize();
+	std::lock_guard<std::recursive_mutex> snapshotGuard(ReplicationSnapshot::mutex());
+	std::lock_guard<std::recursive_mutex> guard(m_mutex);
+	requireWritableLocked();
+	if (expectedRevision != std::numeric_limits<std::uint64_t>::max() && m_data.revision != expectedRevision)
+		throw ConflictException("policy revision changed during validation; retry the apply");
+	if (changes.empty())
+		return false;
+	Data next = m_data;
+	for (const auto &change : changes)
+	{
+		switch (change.kind)
+		{
+		case PolicyChange::Kind::Namespace:
+		{
+			if (!change.definition.isObject() || !change.definition.isMember("name") ||
+				!change.definition["name"].isString())
+				throw std::invalid_argument("namespace definition requires a name");
+			const auto name = change.definition["name"].asString();
+			if (!isValidNamespaceName(name))
+				throw std::invalid_argument("invalid namespace name: " + name);
+			if (name == "default" || name == "system")
+				throw std::invalid_argument("namespace is reserved: " + name);
+			if (next.namespaces.count(name) != 0)
+				throw std::invalid_argument("namespace already exists: " + name);
+			Json::Value stored = normalizeNamespaceDef(name, change.definition);
+			stored["created_at"] = DateTime::formatRFC3339Time(
+				std::chrono::time_point_cast<std::chrono::seconds>(std::chrono::system_clock::now()));
+			stored["uid"] = Utility::shortID();
+			next.namespaces[name] = std::move(stored);
+			break;
+		}
+		case PolicyChange::Kind::Role:
+			if (!isValidRoleName(change.name))
+				throw std::invalid_argument("invalid role name: " + change.name);
+			if (isBuiltinRole(change.name))
+				throw std::invalid_argument("built-in role cannot be overridden: " + change.name);
+			next.roles[change.name] = normalizeRoleDef(change.definition);
+			break;
+		case PolicyChange::Kind::RoleBinding:
+		{
+			auto normalized = normalizeBindingDef(change.name, change.definition, next);
+			const auto existing = next.bindings.find(change.name);
+			if (existing != next.bindings.end() &&
+				existing->second["namespace"].asString() != normalized["namespace"].asString())
+				throw std::invalid_argument("binding id is already used in another namespace: " + change.name);
+			next.bindings[change.name] = std::move(normalized);
+			break;
+		}
+		case PolicyChange::Kind::Group:
+			if (!isValidRoleName(change.name))
+				throw std::invalid_argument("invalid group name: " + change.name);
+			next.groups[change.name] = normalizeGroupDef(change.definition);
+			break;
+		}
+	}
+	next.revision = m_data.revision + 1;
+	commitLocked(next);
+	LOG_INF << fname << "applied " << changes.size() << " policy change(s) as revision <" << next.revision << ">";
+	return true;
 }
 
 bool TenancyStore::namespaceExists(const std::string &name) const
@@ -784,8 +540,8 @@ void TenancyStore::createNamespace(const Json::Value &def)
 	if (m_data.namespaces.count(name) != 0)
 		throw std::invalid_argument("namespace already exists: " + name);
 	Json::Value stored = normalizeNamespaceDef(name, def);
-	stored["created_at"] = DateTime::formatRFC3339Time(
-		std::chrono::time_point_cast<std::chrono::seconds>(std::chrono::system_clock::now()));
+	stored["created_at"] =
+		DateTime::formatRFC3339Time(std::chrono::time_point_cast<std::chrono::seconds>(std::chrono::system_clock::now()));
 	stored["uid"] = Utility::shortID();
 	Data next = m_data;
 	next.namespaces[name] = std::move(stored);
@@ -957,8 +713,7 @@ void TenancyStore::putBinding(const std::string &id, const Json::Value &def)
 	requireWritableLocked();
 	auto normalized = normalizeBindingDef(id, def, m_data);
 	const auto existing = m_data.bindings.find(id);
-	if (existing != m_data.bindings.end() &&
-		existing->second["namespace"].asString() != normalized["namespace"].asString())
+	if (existing != m_data.bindings.end() && existing->second["namespace"].asString() != normalized["namespace"].asString())
 		throw std::invalid_argument("binding id is already used in another namespace: " + id);
 	Data next = m_data;
 	next.bindings[id] = std::move(normalized);
@@ -1055,90 +810,24 @@ void TenancyStore::deleteGroup(const std::string &name)
 	LOG_INF << fname << "deleted group <" << name << ">";
 }
 
-bool TenancyStore::applyPolicyChanges(const std::vector<PolicyChange> &changes)
+std::set<std::string> TenancyStore::groupsForPrincipal(const std::string &principalId) const
 {
-	return applyPolicyChanges(changes, std::numeric_limits<std::uint64_t>::max());
-}
-
-bool TenancyStore::applyPolicyChanges(const std::vector<PolicyChange> &changes, std::uint64_t expectedRevision)
-{
-	const static char fname[] = "TenancyStore::applyPolicyChanges() ";
 	const_cast<TenancyStore *>(this)->initialize();
 	std::lock_guard<std::recursive_mutex> snapshotGuard(ReplicationSnapshot::mutex());
 	std::lock_guard<std::recursive_mutex> guard(m_mutex);
-	requireWritableLocked();
-	if (expectedRevision != std::numeric_limits<std::uint64_t>::max() && m_data.revision != expectedRevision)
-		throw ConflictException("policy revision changed during validation; retry the apply");
-	if (changes.empty())
-		return false;
-	Data next = m_data;
-	for (const auto &change : changes)
+	std::set<std::string> result;
+	for (const auto &[name, def] : m_data.groups)
 	{
-		switch (change.kind)
+		for (const auto &member : def["members"])
 		{
-		case PolicyChange::Kind::Namespace:
-		{
-			if (!change.definition.isObject() || !change.definition.isMember("name") ||
-				!change.definition["name"].isString())
-				throw std::invalid_argument("namespace definition requires a name");
-			const auto name = change.definition["name"].asString();
-			if (!isValidNamespaceName(name))
-				throw std::invalid_argument("invalid namespace name: " + name);
-			if (name == "default" || name == "system")
-				throw std::invalid_argument("namespace is reserved: " + name);
-			if (next.namespaces.count(name) != 0)
-				throw std::invalid_argument("namespace already exists: " + name);
-			Json::Value stored = normalizeNamespaceDef(name, change.definition);
-			stored["created_at"] = DateTime::formatRFC3339Time(
-				std::chrono::time_point_cast<std::chrono::seconds>(std::chrono::system_clock::now()));
-			stored["uid"] = Utility::shortID();
-			next.namespaces[name] = std::move(stored);
-			break;
-		}
-		case PolicyChange::Kind::Role:
-			if (!isValidRoleName(change.name))
-				throw std::invalid_argument("invalid role name: " + change.name);
-			if (isBuiltinRole(change.name))
-				throw std::invalid_argument("built-in role cannot be overridden: " + change.name);
-			next.roles[change.name] = normalizeRoleDef(change.definition);
-			break;
-		case PolicyChange::Kind::RoleBinding:
-		{
-			auto normalized = normalizeBindingDef(change.name, change.definition, next);
-			const auto existing = next.bindings.find(change.name);
-			if (existing != next.bindings.end() &&
-				existing->second["namespace"].asString() != normalized["namespace"].asString())
-				throw std::invalid_argument("binding id is already used in another namespace: " + change.name);
-			next.bindings[change.name] = std::move(normalized);
-			break;
-		}
-		case PolicyChange::Kind::Group:
-			if (!isValidRoleName(change.name))
-				throw std::invalid_argument("invalid group name: " + change.name);
-			next.groups[change.name] = normalizeGroupDef(change.definition);
-			break;
+			if (member.asString() == principalId)
+			{
+				result.insert(name);
+				break;
+			}
 		}
 	}
-	next.revision = m_data.revision + 1;
-	commitLocked(next);
-	LOG_INF << fname << "applied " << changes.size() << " policy change(s) as revision <" << next.revision << ">";
-	return true;
-}
-
-bool TenancyStore::subjectMatches(const Json::Value &subjects, const std::string &principalId,
-								  const std::set<std::string> &groups)
-{
-	if (!subjects.isArray())
-		return false;
-	for (const auto &subject : subjects)
-	{
-		const auto kind = subject.get("kind", "").asString();
-		const auto name = subject.get("name", "").asString();
-		if (((kind == "principal" || kind == "service") && name == principalId) ||
-			(kind == "group" && groups.count(name) != 0))
-			return true;
-	}
-	return false;
+	return result;
 }
 
 bool TenancyStore::hasNamespaceAdminBinding(const std::string &principalId, const std::string &namespaceName) const
@@ -1164,22 +853,324 @@ bool TenancyStore::hasNamespaceAdminBinding(const std::string &principalId, cons
 	return false;
 }
 
-std::set<std::string> TenancyStore::groupsForPrincipal(const std::string &principalId) const
+bool TenancyStore::subjectMatches(const Json::Value &subjects, const std::string &principalId,
+								  const std::set<std::string> &groups)
 {
-	const_cast<TenancyStore *>(this)->initialize();
-	std::lock_guard<std::recursive_mutex> snapshotGuard(ReplicationSnapshot::mutex());
-	std::lock_guard<std::recursive_mutex> guard(m_mutex);
-	std::set<std::string> result;
-	for (const auto &[name, def] : m_data.groups)
+	if (!subjects.isArray())
+		return false;
+	for (const auto &subject : subjects)
 	{
-		for (const auto &member : def["members"])
+		const auto kind = subject.get("kind", "").asString();
+		const auto name = subject.get("name", "").asString();
+		if (((kind == "principal" || kind == "service") && name == principalId) ||
+			(kind == "group" && groups.count(name) != 0))
+			return true;
+	}
+	return false;
+}
+
+TenancyStore::Data TenancyStore::parseSnapshot(const Json::Value &root)
+{
+	if (!root.isObject())
+		throw std::invalid_argument("tenancy policy must be an object");
+	JSON::rejectUnknownFields(root, rootFields(), "tenancy policy");
+	if (!root.isMember("apiVersion") || !root["apiVersion"].isString() ||
+		root["apiVersion"].asString() != TENANCY_API_VERSION)
+		throw std::invalid_argument(std::string("tenancy policy apiVersion must be ") + TENANCY_API_VERSION);
+	if (!root.isMember("revision"))
+		throw std::invalid_argument("tenancy policy requires revision");
+	Data data;
+	data.revision = readRevision(root["revision"]);
+
+	if (root.isMember("namespaces") && !root["namespaces"].isNull())
+	{
+		if (!root["namespaces"].isObject())
+			throw std::invalid_argument("tenancy namespaces must be an object");
+		for (const auto &name : root["namespaces"].getMemberNames())
 		{
-			if (member.asString() == principalId)
-			{
-				result.insert(name);
-				break;
-			}
+			if (!isValidNamespaceName(name))
+				throw std::invalid_argument("invalid namespace name: " + name);
+			data.namespaces[name] = normalizeNamespaceDef(name, root["namespaces"][name]);
 		}
 	}
-	return result;
+	if (data.namespaces.count("default") == 0)
+	{
+		Json::Value def;
+		def["description"] = "Built-in namespace";
+		def["labels"] = Json::Value(Json::objectValue);
+		data.namespaces["default"] = normalizeNamespaceDef("default", def);
+	}
+	if (data.namespaces.count("system") == 0)
+	{
+		Json::Value def;
+		def["description"] = "System namespace";
+		def["labels"] = Json::Value(Json::objectValue);
+		data.namespaces["system"] = normalizeNamespaceDef("system", def);
+	}
+
+	if (root.isMember("roles") && !root["roles"].isNull())
+	{
+		if (!root["roles"].isObject())
+			throw std::invalid_argument("tenancy roles must be an object");
+		for (const auto &name : root["roles"].getMemberNames())
+		{
+			if (!isValidRoleName(name))
+				throw std::invalid_argument("invalid role name: " + name);
+			if (isBuiltinRole(name))
+				throw std::invalid_argument("built-in role cannot be overridden: " + name);
+			data.roles[name] = normalizeRoleDef(root["roles"][name]);
+		}
+	}
+
+	if (root.isMember("bindings") && !root["bindings"].isNull())
+	{
+		if (!root["bindings"].isArray())
+			throw std::invalid_argument("tenancy bindings must be an array");
+		for (const auto &entry : root["bindings"])
+		{
+			if (!entry.isObject() || !entry.isMember("id") || !entry["id"].isString())
+				throw std::invalid_argument("binding requires a string id");
+			const auto id = entry["id"].asString();
+			if (data.bindings.count(id) != 0)
+				throw std::invalid_argument("duplicate binding id: " + id);
+			data.bindings[id] = normalizeBindingDef(id, entry, data);
+		}
+	}
+
+	if (root.isMember("groups") && !root["groups"].isNull())
+	{
+		if (!root["groups"].isObject())
+			throw std::invalid_argument("tenancy groups must be an object");
+		for (const auto &name : root["groups"].getMemberNames())
+		{
+			if (!isValidRoleName(name))
+				throw std::invalid_argument("invalid group name: " + name);
+			data.groups[name] = normalizeGroupDef(root["groups"][name]);
+		}
+	}
+	return data;
+}
+
+Json::Value TenancyStore::snapshotJson(const Data &data)
+{
+	Json::Value root(Json::objectValue);
+	root["apiVersion"] = TENANCY_API_VERSION;
+	root["revision"] = Json::UInt64(data.revision);
+
+	Json::Value namespaces(Json::objectValue);
+	for (const auto &[name, def] : data.namespaces)
+		namespaces[name] = def;
+	root["namespaces"] = std::move(namespaces);
+
+	Json::Value roles(Json::objectValue);
+	for (const auto &[name, def] : data.roles)
+	{
+		Json::Value entry(Json::objectValue);
+		entry["rules"] = def["rules"];
+		roles[name] = std::move(entry);
+	}
+	root["roles"] = std::move(roles);
+
+	Json::Value bindings(Json::arrayValue);
+	for (const auto &[id, def] : data.bindings)
+		bindings.append(def);
+	root["bindings"] = std::move(bindings);
+
+	Json::Value groups(Json::objectValue);
+	for (const auto &[name, def] : data.groups)
+	{
+		Json::Value entry(Json::objectValue);
+		entry["members"] = def["members"];
+		groups[name] = std::move(entry);
+	}
+	root["groups"] = std::move(groups);
+	return root;
+}
+
+Json::Value TenancyStore::normalizeNamespaceDef(const std::string &name, const Json::Value &def)
+{
+	if (!def.isObject())
+		throw std::invalid_argument("namespace definition must be an object");
+	JSON::rejectUnknownFields(def, namespaceFields(), "namespace");
+	if (def.isMember("name") && !def["name"].isNull())
+	{
+		if (!def["name"].isString() || def["name"].asString() != name)
+			throw std::invalid_argument("namespace name does not match key: " + name);
+	}
+	Json::Value labels(Json::objectValue);
+	if (def.isMember("labels") && !def["labels"].isNull())
+	{
+		if (!def["labels"].isObject())
+			throw std::invalid_argument("namespace labels must be an object");
+		for (const auto &key : def["labels"].getMemberNames())
+		{
+			if (key.empty())
+				throw std::invalid_argument("namespace label key must not be empty");
+			if (!def["labels"][key].isString())
+				throw std::invalid_argument("namespace label values must be strings");
+			labels[key] = def["labels"][key].asString();
+		}
+	}
+	Json::Value normalized;
+	normalized["description"] = JSON::optionalString(def, "description");
+	normalized["labels"] = std::move(labels);
+	normalized["created_at"] = JSON::optionalString(def, "created_at");
+	if ((name == "default" || name == "system") && normalized["created_at"].asString().empty())
+		normalized["created_at"] = BUILTIN_NAMESPACE_EPOCH;
+	const auto uid = JSON::optionalString(def, "uid");
+	normalized["uid"] =
+		uid.empty() ? Utility::sha256Hex(name + '\0' + normalized["created_at"].asString()).substr(0, 16) : uid;
+	return normalized;
+}
+
+Json::Value TenancyStore::normalizeRoleDef(const Json::Value &def)
+{
+	if (!def.isObject())
+		throw std::invalid_argument("role definition must be an object");
+	JSON::rejectUnknownFields(def, roleFields(), "role");
+	if (!def.isMember("rules"))
+		throw std::invalid_argument("role definition requires rules");
+	Json::Value normalized;
+	normalized["rules"] = normalizeRules(def["rules"]);
+	return normalized;
+}
+
+Json::Value TenancyStore::normalizeBindingDef(const std::string &id, const Json::Value &def, const Data &data)
+{
+	if (!isValidBindingId(id))
+		throw std::invalid_argument("invalid binding id: " + id);
+	if (!def.isObject())
+		throw std::invalid_argument("binding definition must be an object");
+	JSON::rejectUnknownFields(def, bindingFields(), "binding");
+	if (def.isMember("id") && !def["id"].isNull())
+	{
+		if (!def["id"].isString() || def["id"].asString() != id)
+			throw std::invalid_argument("binding id does not match argument: " + id);
+	}
+	const auto effect = requiredString(def, "effect");
+	if (effect != "allow" && effect != "deny")
+		throw std::invalid_argument("binding effect must be allow or deny");
+	const auto namespaceName = JSON::optionalString(def, "namespace");
+	if (!namespaceName.empty())
+	{
+		if (!isValidNamespaceName(namespaceName))
+			throw std::invalid_argument("invalid namespace name: " + namespaceName);
+		if (data.namespaces.count(namespaceName) == 0)
+			throw std::invalid_argument("namespace does not exist: " + namespaceName);
+	}
+	Json::Value normalized;
+	normalized["id"] = id;
+	normalized["namespace"] = namespaceName;
+	normalized["effect"] = effect;
+
+	const bool hasRole = def.isMember("role") && !def["role"].isNull();
+	const bool hasActions = def.isMember("actions") && !def["actions"].isNull();
+	const bool hasResources = def.isMember("resources") && !def["resources"].isNull();
+	if (hasRole && (hasActions || hasResources))
+		throw std::invalid_argument("binding must specify either role or inline actions/resources");
+	if (hasRole)
+	{
+		const auto role = requiredString(def, "role");
+		if (!isBuiltinRole(role) && data.roles.count(role) == 0)
+			throw std::invalid_argument("role does not exist: " + role);
+		normalized["role"] = role;
+	}
+	else
+	{
+		if (!hasActions || !hasResources)
+			throw std::invalid_argument("binding requires role or inline actions and resources");
+		const auto lists = normalizeRuleLists(def, nullptr);
+		normalized["actions"] = lists["actions"];
+		normalized["resources"] = lists["resources"];
+	}
+
+	if (!def.isMember("subjects") || !def["subjects"].isArray() || def["subjects"].empty())
+		throw std::invalid_argument("binding requires a non-empty subjects array");
+	Json::Value subjects(Json::arrayValue);
+	std::set<std::string> seenSubjects;
+	for (const auto &subject : def["subjects"])
+	{
+		if (!subject.isObject())
+			throw std::invalid_argument("binding subject must be an object");
+		JSON::rejectUnknownFields(subject, subjectFields(), "subject");
+		const auto kind = requiredString(subject, "kind");
+		if (kind != "principal" && kind != "group" && kind != "service")
+			throw std::invalid_argument("unknown subject kind: " + kind);
+		const auto name = requiredString(subject, "name");
+		const auto key = kind + '\0' + name;
+		if (!seenSubjects.insert(key).second)
+			continue;
+		Json::Value entry;
+		entry["kind"] = kind;
+		entry["name"] = name;
+		subjects.append(std::move(entry));
+	}
+	normalized["subjects"] = std::move(subjects);
+	const auto resourceNames = readResourceNames(def);
+	if (!resourceNames.empty())
+		normalized["resourceNames"] = JSON::toJsonArray(resourceNames);
+	return normalized;
+}
+
+Json::Value TenancyStore::normalizeGroupDef(const Json::Value &def)
+{
+	if (!def.isObject())
+		throw std::invalid_argument("group definition must be an object");
+	JSON::rejectUnknownFields(def, groupFields(), "group");
+	if (!def.isMember("members") || !def["members"].isArray())
+		throw std::invalid_argument("group definition requires a members array");
+	auto members = JSON::readStringArray<std::vector<std::string>>(def["members"], "members", false);
+	std::sort(members.begin(), members.end());
+	members.erase(std::unique(members.begin(), members.end()), members.end());
+	Json::Value normalized;
+	normalized["members"] = JSON::toJsonArray(members);
+	return normalized;
+}
+
+TenancyStore::Data TenancyStore::defaultData()
+{
+	Data data;
+	Json::Value labels(Json::objectValue);
+	Json::Value def;
+	def["description"] = "Built-in namespace";
+	def["labels"] = labels;
+	data.namespaces["default"] = normalizeNamespaceDef("default", def);
+	def["description"] = "System namespace";
+	data.namespaces["system"] = normalizeNamespaceDef("system", def);
+	return data;
+}
+
+void TenancyStore::requireWritableLocked() const
+{
+	if (m_readOnly)
+		throw AuthorizationException(
+			"this node has a read-only follower tenancy policy; apply the change on the owner node");
+}
+
+void TenancyStore::saveLocked() const
+{
+	const auto root = snapshotJson(m_data);
+	const auto path = m_replicaMode ? m_replicaCacheFile : Utility::getConfigFilePath(TENANCY_CONFIG_FILE, true);
+	if (m_replicaMode)
+		Utility::createDirectory(fs::path(path).parent_path().string());
+	Utility::writeFileAtomic(path, Utility::jsonToYaml(root), 0600, "tenancy configuration");
+}
+
+bool TenancyStore::commitLocked(const Data &next)
+{
+	if (JSON::dump(snapshotJson(next)) == JSON::dump(snapshotJson(m_data)))
+		return false;
+	Data previous = m_data;
+	m_data = next;
+	try
+	{
+		saveLocked();
+	}
+	catch (...)
+	{
+		m_data = std::move(previous);
+		throw;
+	}
+	++m_generation;
+	return true;
 }

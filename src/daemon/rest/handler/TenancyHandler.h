@@ -8,8 +8,7 @@
 class AppHandler;
 class TaskHandler;
 
-// "{name:!literal}" excludes one literal value a more specific
-// sibling route owns.
+// "{name:!literal}" excludes one literal value owned by a more specific sibling route.
 constexpr auto REST_PATH_NAMESPACES = "/appmesh/namespaces";
 constexpr auto REST_PATH_NAMESPACE = "/appmesh/namespaces/{namespace}";
 constexpr auto REST_PATH_NAMESPACE_APPS = "/appmesh/namespaces/{namespace}/apps";

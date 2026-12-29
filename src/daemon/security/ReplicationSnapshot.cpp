@@ -2,8 +2,8 @@
 
 #include "../../common/Utility.h"
 #include "../../common/json.h"
-#include "AuthorizationStore.h"
 #include "../Configuration.h"
+#include "AuthorizationStore.h"
 #include "TenancyStore.h"
 
 #include <algorithm>
@@ -14,10 +14,7 @@ namespace
 {
 	const char *TRANSACTION_FILE = "replica-policy-transaction.yaml";
 
-	std::string transactionPath()
-	{
-		return Utility::getWorkConfigFilePath(TRANSACTION_FILE);
-	}
+	std::string transactionPath() { return Utility::getWorkConfigFilePath(TRANSACTION_FILE); }
 
 	void writeTransaction(const Json::Value &snapshot)
 	{
@@ -44,14 +41,6 @@ std::recursive_mutex &ReplicationSnapshot::mutex()
 	return value;
 }
 
-std::string ReplicationSnapshot::contentHash(const Json::Value &root)
-{
-	Json::Value content(Json::objectValue);
-	content["Authorization"] = root["Authorization"];
-	content["Tenancy"] = root["Tenancy"];
-	return Utility::sha256Hex(JSON::dump(content));
-}
-
 Json::Value ReplicationSnapshot::capture(const AuthorizationStore &authorization, const TenancyStore &tenancy)
 {
 	std::lock_guard<std::recursive_mutex> guard(mutex());
@@ -63,19 +52,6 @@ Json::Value ReplicationSnapshot::capture(const AuthorizationStore &authorization
 	root["owner_revision"] = root["Tenancy"]["revision"];
 	root["content_hash"] = contentHash(root);
 	return root;
-}
-
-Json::Value ReplicationSnapshot::recoveredSection(const char *section)
-{
-	const auto path = transactionPath();
-	if (!Utility::isFileExist(path))
-		return Json::Value(Json::nullValue);
-	const auto journal = Utility::yamlToJson(YAML::LoadFile(path));
-	if (!journal.isObject() || !journal.isMember("snapshot") || !journal["snapshot"].isObject())
-		throw std::invalid_argument("replication transaction journal is invalid");
-	if (!journal["snapshot"].isMember(section))
-		throw std::invalid_argument("replication transaction journal is incomplete");
-	return journal["snapshot"][section];
 }
 
 bool ReplicationSnapshot::apply(AuthorizationStore &authorization, TenancyStore &tenancy, const Json::Value &root)
@@ -152,4 +128,25 @@ bool ReplicationSnapshot::apply(AuthorizationStore &authorization, TenancyStore 
 	guard.unlock();
 	Configuration::instance()->reconcileTenancyNamespaces();
 	return tenancyChanged || authorizationChanged;
+}
+
+Json::Value ReplicationSnapshot::recoveredSection(const char *section)
+{
+	const auto path = transactionPath();
+	if (!Utility::isFileExist(path))
+		return Json::Value(Json::nullValue);
+	const auto journal = Utility::yamlToJson(YAML::LoadFile(path));
+	if (!journal.isObject() || !journal.isMember("snapshot") || !journal["snapshot"].isObject())
+		throw std::invalid_argument("replication transaction journal is invalid");
+	if (!journal["snapshot"].isMember(section))
+		throw std::invalid_argument("replication transaction journal is incomplete");
+	return journal["snapshot"][section];
+}
+
+std::string ReplicationSnapshot::contentHash(const Json::Value &root)
+{
+	Json::Value content(Json::objectValue);
+	content["Authorization"] = root["Authorization"];
+	content["Tenancy"] = root["Tenancy"];
+	return Utility::sha256Hex(JSON::dump(content));
 }

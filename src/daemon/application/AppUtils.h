@@ -7,8 +7,6 @@
 #include <string>
 #include <vector>
 
-std::string normalizeAppName(const std::string &name);
-
 enum class STATUS : int
 {
 	DISABLED = 0,
@@ -26,10 +24,7 @@ enum class PERMISSION : int
 	OTHER_WRITE = 30
 };
 
-/// Crash-loop restart backoff (k8s CrashLoopBackOff style): the delay before the next
-/// start grows exponentially (base, 2x, 4x ... capped) across consecutive short-lived runs,
-/// and resets to zero once a run survives the "stable" threshold. Not thread-safe; the
-/// caller serializes (Application invokes it under its runtime lifecycle lock).
+/// Crash-loop restart backoff: exponential delay on short-lived runs, reset after a stable run; not thread-safe.
 class RestartBackoff
 {
 public:
@@ -54,3 +49,5 @@ public:
 private:
 	int m_failures = 0;
 };
+
+std::string normalizeAppName(const std::string &name);

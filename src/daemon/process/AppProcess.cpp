@@ -208,7 +208,6 @@ struct AppProcess::Lifecycle
 	std::string startError;
 };
 
-
 AppProcess::AppProcess(std::weak_ptr<Application> owner)
 	: m_owner(owner), m_internal(owner.expired()), m_timerTerminateId(INVALID_TIMER_ID),
 	  m_timerCheckStdoutId(INVALID_TIMER_ID), m_stdOutMaxSize(0), m_outFileMutex(std::make_shared<std::mutex>()),
@@ -248,240 +247,48 @@ AppProcess::~AppProcess()
 	}
 }
 
-void AppProcess::attach(int pid, const std::string &stdoutFile)
+ProcessStartResult AppProcess::start(std::string cmd, std::string user, std::string workDir,
+									 std::map<std::string, std::string> envMap, std::shared_ptr<ResourceLimitation> limit,
+									 const std::string &stdoutFile, const Json::Value &stdinFileContent, int maxStdoutSize,
+									 bool stdinPipe, const SandboxSpec &sandbox)
 {
-	std::lock_guard guard(m_processMutex);
-	m_pid.store(pid);
-	m_lastPid = pid;
-	if (const auto status = os::status(pid))
-		m_processStartToken = status->starttime;
-	else
-		m_processStartToken = 0;
-	m_stdoutFileName = stdoutFile;
-
-#if !defined(_WIN32)
-	if (pid != INVALID_PID)
-	{
-		const std::string stdOut = Utility::stringFormat("/proc/%d/fd/1", pid);
-		m_stdoutHandler.reset(::open(stdOut.c_str(), O_RDWR | O_APPEND));
-		if (m_stdoutHandler.valid())
-		{
-			m_stdOutMaxSize = APP_STD_OUT_MAX_FILE_SIZE;
-		}
-	}
-#endif
+	const pid_t pid = startImpl(std::move(cmd), std::move(user), std::move(workDir), std::move(envMap), std::move(limit),
+								stdoutFile, stdinFileContent, maxStdoutSize, stdinPipe, sandbox);
+	resolveStart(pid > 1, pid);
+	const bool accepted = isStartAccepted();
+	if (!accepted)
+		cleanupResources();
+	if (accepted && m_lifecycle->terminating.load(std::memory_order_acquire))
+		terminate();
+	ProcessStartResult result;
+	result.accepted = accepted;
+	result.pid = pid;
+	result.error = startError();
+	return result;
 }
 
-void AppProcess::detach()
+void AppProcess::terminate()
 {
-	std::lock_guard guard(m_processMutex);
-	m_pid.store(INVALID_PID);
-	m_processStartToken = 0;
-	m_stdoutFileName.clear();
-	m_stdoutHandler.reset();
-	m_stdOutMaxSize = 0;
+	m_lifecycle->terminating.store(true, std::memory_order_release);
+	terminateImpl();
+	if (isStartAccepted() && lastPid() > 1)
+		onExit(FORCED_TERMINATION_EXIT_CODE);
 }
 
-pid_t AppProcess::getpid() const { return m_pid.load(); }
-
-int AppProcess::returnValue() const { return m_returnValue.load(); }
-
-void AppProcess::markRecovered() { m_recovered = true; }
-
-bool AppProcess::isRecovered() const { return m_recovered; }
-
-pid_t AppProcess::lastPid() const
+void AppProcess::scheduleTermination(std::size_t timeout, const std::string &from)
 {
-	std::lock_guard guard(m_processMutex);
-	return m_lastPid;
-}
-
-void AppProcess::onExit(int exitCode)
-{
-	const static char fname[] = "AppProcess::onExit() ";
-
-	bool shouldFinalize = false;
-	{
-		std::lock_guard guard(m_lifecycle->mutex);
-		const auto phase = m_lifecycle->exitPhase.load(std::memory_order_relaxed);
-		if (phase == Lifecycle::ExitPhase::Active)
-		{
-			m_returnValue.store(exitCode, std::memory_order_relaxed);
-			m_pid.store(INVALID_PID, std::memory_order_relaxed);
-			m_lifecycle->exitPhase.store(Lifecycle::ExitPhase::Observed, std::memory_order_release);
-		}
-		else if (phase != Lifecycle::ExitPhase::Observed)
-		{
-			LOG_DBG << fname << "duplicate onExit blocked by exit-phase guard";
-			return;
-		}
-		if (m_lifecycle->startPhase == Lifecycle::StartPhase::Accepted && !m_lifecycle->finalizeScheduled)
-		{
-			m_lifecycle->finalizeScheduled = true;
-			shouldFinalize = true;
-		}
-	}
-
-	const int observedExitCode = m_returnValue.load(std::memory_order_acquire);
-	LOG_DBG << fname << "exitCode=" << observedExitCode << " uuid=" << m_uuid;
-	if (!shouldFinalize)
-		return;
-
-	auto self = std::dynamic_pointer_cast<AppProcess>(shared_from_this());
-	ProcessService::instance()->post([self = std::move(self)]() { self->finalizeExit(); });
-}
-
-void AppProcess::resolveStart(bool accepted, pid_t pid)
-{
-	{
-		std::lock_guard guard(m_lifecycle->mutex);
-		if (m_lifecycle->startPhase != Lifecycle::StartPhase::Pending ||
-			m_lifecycle->exitPhase.load(std::memory_order_relaxed) == Lifecycle::ExitPhase::Finalized)
-			return;
-		if (!accepted)
-		{
-			m_lifecycle->exitPhase.store(Lifecycle::ExitPhase::Finalized, std::memory_order_release);
-			m_lifecycle->completionCv.notify_all();
-			return;
-		}
-		m_lifecycle->startPhase = Lifecycle::StartPhase::Publishing;
-	}
-
-	if (auto owner = m_owner.lock())
-	{
-		try
-		{
-			owner->onStartAccepted(m_uuid, pid);
-		}
-		catch (...)
-		{
-			LOG_CRT << "AppProcess::resolveStart() FATAL: start publication failed for <" << m_uuid << ">";
-		}
-	}
-	{
-		std::lock_guard guard(m_processMutex);
-		if (m_stdoutStrategy)
-			m_stdoutStrategy->activate(*this, m_uuid);
-	}
-
-	{
-		std::lock_guard guard(m_lifecycle->mutex);
-		m_lifecycle->startPhase = Lifecycle::StartPhase::Accepted;
-	}
-	if (m_lifecycle->exitPhase.load(std::memory_order_acquire) == Lifecycle::ExitPhase::Observed)
-		onExit(m_returnValue.load(std::memory_order_acquire));
-}
-
-bool AppProcess::isStartAccepted() const
-{
+	const static char fname[] = "AppProcess::scheduleTermination() ";
 	std::lock_guard guard(m_lifecycle->mutex);
-	return m_lifecycle->startPhase == Lifecycle::StartPhase::Accepted;
-}
-
-void AppProcess::reportEarlyExit(int exitCode)
-{
-	resolveStart(true, INVALID_PID);
-	onExit(exitCode);
-}
-
-void AppProcess::reportPolledExitAsync()
-{
-	if (m_recovered && containerId().empty())
-	{
-		onExit(0);
+	if (m_lifecycle->exitPhase.load(std::memory_order_relaxed) != Lifecycle::ExitPhase::Active)
 		return;
-	}
-	if (m_lifecycle->exitPollInFlight.exchange(true))
-		return;
-	auto self = std::dynamic_pointer_cast<AppProcess>(shared_from_this());
-	ProcessService::instance()->postPoll(
-		[self = std::move(self)]
-		{
-			try
-			{
-				self->reportBackendExit();
-			}
-			catch (...)
-			{
-				LOG_CRT << "AppProcess::reportPolledExitAsync() FATAL: exit code fetch failed for <" << self->getUuid()
-						<< ">";
-			}
-			self->m_lifecycle->exitPollInFlight.store(false, std::memory_order_release);
-		});
-}
 
-void AppProcess::reportBackendExit() { onExit(returnValue()); }
-
-void AppProcess::finalizeExit() noexcept
-{
-	const static char fname[] = "AppProcess::finalizeExit() ";
-	const int exitCode = m_returnValue.load(std::memory_order_acquire);
-	long stdoutDispatchedBytes = 0;
-	try
+	if (!isValidTimerId(m_timerTerminateId))
 	{
-		LOG_DBG << fname << "uuid=" << m_uuid << " exitCode=" << exitCode;
-		try
-		{
-			stdoutDispatchedBytes = cleanupResources();
-		}
-		catch (...)
-		{
-			LOG_CRT << fname << "FATAL: exit cleanup failed for <" << m_uuid << ">";
-		}
+		this->registerTimer(m_timerTerminateId, 1000L * timeout, 0, from, std::bind(&AppProcess::onTimerTerminate, this));
 	}
-	catch (...)
+	else
 	{
-	}
-	if (m_owner.expired())
-	{
-		{
-			const std::lock_guard guard(m_lifecycle->mutex);
-			m_lifecycle->exitPhase.store(Lifecycle::ExitPhase::Finalized, std::memory_order_release);
-		}
-		m_lifecycle->completionCv.notify_all();
-		return;
-	}
-	auto self = std::dynamic_pointer_cast<AppProcess>(shared_from_this());
-	const bool naturalExit = !m_lifecycle->terminating.load();
-	auto finalizeAppSide = [self = std::move(self), exitCode, naturalExit, stdoutDispatchedBytes]()
-	{
-		std::shared_ptr<Application> owner;
-		try
-		{
-			owner = self->m_owner.lock();
-			if (owner)
-				owner->recordProcessExit(exitCode, naturalExit, self.get(), stdoutDispatchedBytes);
-		}
-		catch (...)
-		{
-			LOG_CRT << "AppProcess::finalizeExit() FATAL: exit update failed for <" << self->getUuid() << ">";
-		}
-		{
-			const std::lock_guard guard(self->m_lifecycle->mutex);
-			self->m_lifecycle->exitPhase.store(Lifecycle::ExitPhase::Finalized, std::memory_order_release);
-		}
-		self->m_lifecycle->completionCv.notify_all();
-		if (owner)
-		{
-			try
-			{
-				owner->completeRun(self->getUuid());
-			}
-			catch (...)
-			{
-				LOG_CRT << "AppProcess::finalizeExit() FATAL: completion notification failed for <" << self->getUuid()
-						<< ">";
-			}
-		}
-	};
-	try
-	{
-		ProcessService::instance()->postCallback(finalizeAppSide);
-	}
-	catch (...)
-	{
-		LOG_CRT << fname << "FATAL: callback queue unavailable for <" << m_uuid << ">, finalizing inline";
-		finalizeAppSide();
+		LOG_WAR << fname << "kill already pending with timer ID <" << m_timerTerminateId << ">, ignoring duplicate request";
 	}
 }
 
@@ -489,25 +296,6 @@ bool AppProcess::running() const
 {
 	std::lock_guard guard(m_processMutex);
 	return sameProcessRunning(m_pid.load(std::memory_order_relaxed), m_processStartToken);
-}
-
-bool AppProcess::sameProcessRunning(pid_t pid, std::uint64_t expectedStart)
-{
-	if (pid > 1 && expectedStart != 0)
-	{
-		const auto status = os::status(pid);
-		return status && status->state != 'Z' && status->starttime == expectedStart;
-	}
-	return running(pid);
-}
-
-bool AppProcess::running(pid_t pid)
-{
-#if defined(_WIN32)
-	return pid > 1;
-#else
-	return pid > 1 && (::kill(pid, 0) == 0 || errno != ESRCH);
-#endif
 }
 
 pid_t AppProcess::wait(std::chrono::milliseconds timeout, int *status)
@@ -536,238 +324,29 @@ pid_t AppProcess::wait(std::chrono::milliseconds timeout, int *status)
 	return lastPid();
 }
 
-bool AppProcess::isFinalized() const noexcept
-{
-	return m_lifecycle->exitPhase.load(std::memory_order_acquire) == Lifecycle::ExitPhase::Finalized;
-}
+pid_t AppProcess::getpid() const { return m_pid.load(); }
 
-bool AppProcess::canReportExit() const noexcept
-{
-	return m_lifecycle->exitPhase.load(std::memory_order_acquire) == Lifecycle::ExitPhase::Active;
-}
-
-bool AppProcess::onTimerTerminate()
-{
-	terminate();
-	return false;
-}
-
-long AppProcess::cleanupResources()
-{
-	cancelTimer(m_timerCheckStdoutId);
-	cancelTimer(m_timerTerminateId);
-
-	std::unique_ptr<StdoutStrategy> stdoutStrategy;
-	{
-		std::lock_guard guard(m_processMutex);
-		stdoutStrategy = std::move(m_stdoutStrategy);
-		m_stdOutMaxSize = 0;
-	}
-
-	long dispatchedBytes = 0;
-	if (stdoutStrategy)
-	{
-		stdoutStrategy->teardown();
-		dispatchedBytes = stdoutStrategy->dispatchedBytes();
-	}
-
-	std::string stdinFileName;
-	{
-		std::lock_guard guard(m_processMutex);
-		m_stdoutHandler.reset();
-		m_stdinHandler.reset();
-		stdinFileName = m_stdinFileName;
-	}
-	{
-		std::lock_guard guard(m_stdinWriteMutex);
-		m_stdinWriteHandler.reset();
-	}
-	Utility::removeFile(stdinFileName);
-	return dispatchedBytes;
-}
-
-void AppProcess::terminate()
-{
-	m_lifecycle->terminating.store(true, std::memory_order_release);
-	terminateImpl();
-	if (isStartAccepted() && lastPid() > 1)
-		onExit(FORCED_TERMINATION_EXIT_CODE);
-}
-
-void AppProcess::terminateImpl()
-{
-	const static char fname[] = "AppProcess::terminateImpl() ";
-
-	pid_t pid = INVALID_PID;
-	{
-		std::lock_guard lock(m_processMutex);
-		pid = m_pid.exchange(INVALID_PID);
-		const auto expectedStart = m_processStartToken;
-		m_processStartToken = 0;
-
-		if (sameProcessRunning(pid, expectedStart))
-		{
-			LOG_INF << fname << "kill process <" << pid << ">.";
-
-#if defined(_WIN32)
-			if (!os::kill_job(m_job))
-				LOG_WAR << fname << "kill job object <" << pid << "> failed with error: " << last_error_msg();
-#else
-			if (::kill(-pid, SIGKILL) != 0 && ::kill(pid, SIGKILL) != 0)
-				LOG_WAR << fname << "kill process <" << pid << "> failed with error: " << last_error_msg();
-#endif
-
-			LOG_DBG << fname << "process <" << pid << "> killed";
-		}
-	}
-}
+int AppProcess::returnValue() const { return m_returnValue.load(); }
 
 const std::string &AppProcess::getUuid() const { return m_uuid; }
 
 const std::string &AppProcess::getKey() const { return m_key; }
 
-void AppProcess::scheduleTermination(std::size_t timeout, const std::string &from)
+const std::string AppProcess::startError() const
 {
-	const static char fname[] = "AppProcess::scheduleTermination() ";
 	std::lock_guard guard(m_lifecycle->mutex);
-	if (m_lifecycle->exitPhase.load(std::memory_order_relaxed) != Lifecycle::ExitPhase::Active)
-		return;
-
-	if (!isValidTimerId(m_timerTerminateId))
-	{
-		this->registerTimer(m_timerTerminateId, 1000L * timeout, 0, from, std::bind(&AppProcess::onTimerTerminate, this));
-	}
-	else
-	{
-		LOG_WAR << fname << "kill already pending with timer ID <" << m_timerTerminateId << ">, ignoring duplicate request";
-	}
+	return m_lifecycle->startError;
 }
 
-void AppProcess::startStdoutMonitoring()
+const std::string AppProcess::getOutputMsg(long *position, int maxSize, bool readLine)
 {
-	const static char fname[] = "AppProcess::startStdoutMonitoring() ";
+	std::string stdoutFileName;
 	{
 		std::lock_guard guard(m_processMutex);
-		if (m_stdoutStrategy && m_stdoutStrategy->isActive())
-			return;
+		stdoutFileName = m_stdoutFileName;
 	}
-	std::lock_guard guard(m_lifecycle->mutex);
-	if (m_lifecycle->exitPhase.load(std::memory_order_relaxed) != Lifecycle::ExitPhase::Active)
-		return;
-
-	if (!isValidTimerId(m_timerCheckStdoutId))
-	{
-		static const int TIMEOUT_SEC = STDOUT_FILE_SIZE_CHECK_INTERVAL;
-		this->registerTimer(m_timerCheckStdoutId, 1000L * TIMEOUT_SEC, 1000L * TIMEOUT_SEC, fname,
-							std::bind(&AppProcess::onTimerCheckStdout, this));
-	}
-	else
-	{
-		LOG_WAR << fname << "stdout check timer already registered with ID <" << m_timerCheckStdoutId
-				<< ">, ignoring duplicate request";
-	}
-}
-
-bool AppProcess::onTimerCheckStdout()
-{
-	const static char fname[] = "AppProcess::onTimerCheckStdout() ";
-
-	std::lock_guard guard(m_processMutex);
-
-	if (m_stdoutStrategy && m_stdoutStrategy->isActive())
-		return isValidTimerId(m_timerCheckStdoutId);
-
-	if (m_stdoutHandler.valid() && m_stdOutMaxSize)
-	{
-#if defined(_WIN32)
-		LARGE_INTEGER size{};
-		const HANDLE handle = reinterpret_cast<HANDLE>(m_stdoutHandler.get());
-		if (::GetFileSizeEx(handle, &size) && size.QuadPart > 0)
-		{
-			if (size.QuadPart > m_stdOutMaxSize)
-			{
-				OVERLAPPED overlapped{};
-				if (!::LockFileEx(handle, LOCKFILE_EXCLUSIVE_LOCK, 0, MAXDWORD, MAXDWORD, &overlapped))
-					LOG_WAR << fname << "Failed to acquire exclusive lock on stdout file <" << m_stdoutFileName
-							<< ">: " << last_error_msg();
-
-				const auto backupFile = fs::path(m_stdoutFileName + STDOUT_BAK_POSTFIX);
-				fs::copy_file(fs::path(m_stdoutFileName), backupFile, fs::copy_options::overwrite_existing);
-				LARGE_INTEGER zero{};
-				::SetFilePointerEx(handle, zero, nullptr, FILE_BEGIN);
-				::SetEndOfFile(handle);
-				::UnlockFileEx(handle, 0, MAXDWORD, MAXDWORD, &overlapped);
-
-				LOG_INF << fname << "stdout file <" << m_stdoutFileName << "> size <" << size.QuadPart << "> reached limit <"
-						<< m_stdOutMaxSize << ">, backed up and truncated";
-			}
-		}
-		else
-		{
-			LOG_WAR << fname << "GetFileSizeEx on stdout file <" << m_stdoutFileName << "> failed";
-		}
-#else
-		struct stat st;
-		if (::fstat(m_stdoutHandler.get(), &st) == 0)
-		{
-			if (st.st_size > m_stdOutMaxSize)
-			{
-				std::lock_guard outGuard(*m_outFileMutex);
-				const int lockFd = ::dup(m_stdoutHandler.get());
-				if (lockFd >= 0 && ::flock(lockFd, LOCK_EX) != 0)
-					LOG_WAR << fname << "Failed to acquire exclusive lock on stdout file <" << m_stdoutFileName
-							<< ">: " << last_error_msg();
-
-				if (!m_stdoutFileName.empty())
-				{
-					std::error_code ec;
-					const auto backupFile = fs::path(m_stdoutFileName + STDOUT_BAK_POSTFIX);
-					fs::copy_file(fs::path(m_stdoutFileName), backupFile, fs::copy_options::overwrite_existing, ec);
-					if (ec)
-						LOG_WAR << fname << "Failed to backup stdout file <" << m_stdoutFileName << ">: " << ec.message();
-				}
-				if (::ftruncate(m_stdoutHandler.get(), 0) != 0)
-					LOG_WAR << fname << "Failed to truncate stdout file <" << m_stdoutFileName
-							<< ">: " << last_error_msg();
-				::lseek(m_stdoutHandler.get(), 0, SEEK_SET);
-				if (lockFd >= 0)
-					::close(lockFd);
-
-				LOG_INF << fname << "stdout file <" << m_stdoutFileName << "> size <" << st.st_size << "> reached limit <"
-						<< m_stdOutMaxSize << ">, backed up and truncated";
-			}
-		}
-		else
-		{
-			LOG_WAR << fname << "fstat on stdout file <" << m_stdoutFileName
-					<< "> failed, reopening handle: " << last_error_msg();
-			const auto stdOut = Utility::stringFormat("/proc/%d/fd/1", getpid());
-			m_stdoutHandler.reset(::open(stdOut.c_str(), O_RDWR | O_APPEND));
-		}
-#endif
-	}
-
-	return isValidTimerId(m_timerCheckStdoutId);
-}
-
-ProcessStartResult AppProcess::start(std::string cmd, std::string user, std::string workDir,
-									 std::map<std::string, std::string> envMap, std::shared_ptr<ResourceLimitation> limit,
-									 const std::string &stdoutFile, const Json::Value &stdinFileContent, int maxStdoutSize,
-									 bool stdinPipe, const SandboxSpec &sandbox)
-{
-	const pid_t pid = startImpl(std::move(cmd), std::move(user), std::move(workDir), std::move(envMap), std::move(limit),
-								stdoutFile, stdinFileContent, maxStdoutSize, stdinPipe, sandbox);
-	resolveStart(pid > 1, pid);
-	const bool accepted = isStartAccepted();
-	if (!accepted)
-		cleanupResources();
-	if (accepted && m_lifecycle->terminating.load(std::memory_order_acquire))
-		terminate();
-	ProcessStartResult result;
-	result.accepted = accepted;
-	result.pid = pid;
-	result.error = startError();
-	return result;
+	std::lock_guard guard(*m_outFileMutex);
+	return Utility::readFileCpp(stdoutFileName, position, maxSize, readLine);
 }
 
 long AppProcess::writeStdin(const std::vector<std::uint8_t> &data, bool closePipe)
@@ -808,6 +387,74 @@ long AppProcess::writeStdin(const std::vector<std::uint8_t> &data, bool closePip
 	}
 	return static_cast<long>(written);
 #endif
+}
+
+void AppProcess::reportBackendExit() { onExit(returnValue()); }
+
+std::tuple<bool, uint64_t, float, uint64_t, std::string, pid_t>
+AppProcess::getProcessDetails(void *ptree, bool includeTreeString, bool metricsSample)
+{
+	const static char fname[] = "AppProcess::getProcessDetails() ";
+	std::lock_guard guard(m_cpuMutex);
+	try
+	{
+		auto tree = os::pstree(getpid(), ptree);
+
+		const auto totalMemory = tree ? tree->totalRssMemBytes() : 0;
+		const auto totalFileDescriptors = tree ? tree->totalFileDescriptors() : 0;
+		std::string pstreeStr;
+		pid_t leafPid = INVALID_PID;
+
+		if (tree)
+		{
+			if (includeTreeString)
+			{
+				std::stringstream ss;
+				ss << *tree;
+				pstreeStr = ss.str();
+			}
+			leafPid = tree->findLeafPid();
+		}
+		else
+		{
+			return std::make_tuple(false, static_cast<uint64_t>(0), 0.0f, static_cast<uint64_t>(0), std::string(),
+								   static_cast<pid_t>(INVALID_PID));
+		}
+
+		const auto curSampleTime = std::chrono::steady_clock::now();
+		const auto curProcCpuTime = tree->totalCpuTime();
+		double cpuTimeUnitsPerSecond = 1000.0;
+#if defined(__APPLE__)
+		cpuTimeUnitsPerSecond = 1000000000.0;
+#elif defined(__linux__)
+		const auto clockTicks = ::sysconf(_SC_CLK_TCK);
+		cpuTimeUnitsPerSecond = clockTicks > 0 ? static_cast<double>(clockTicks) : 100.0;
+#endif
+
+		auto &lastProcCpuTime = metricsSample ? m_lastMetricProcCpuTime : m_lastProcCpuTime;
+		auto &lastCpuSampleTime = metricsSample ? m_lastMetricCpuSampleTime : m_lastCpuSampleTime;
+		float cpuUsage = 0.0f;
+		if (lastCpuSampleTime.time_since_epoch().count() > 0 && curProcCpuTime >= lastProcCpuTime &&
+			cpuTimeUnitsPerSecond > 0)
+		{
+			const auto elapsedSeconds = std::chrono::duration<double>(curSampleTime - lastCpuSampleTime).count();
+			if (elapsedSeconds > 0)
+				cpuUsage = static_cast<float>(
+					100.0 * (static_cast<double>(curProcCpuTime - lastProcCpuTime) / cpuTimeUnitsPerSecond) /
+					elapsedSeconds);
+		}
+
+		lastProcCpuTime = curProcCpuTime;
+		lastCpuSampleTime = curSampleTime;
+
+		return std::make_tuple(true, totalMemory, cpuUsage, totalFileDescriptors, pstreeStr, leafPid);
+	}
+	catch (const std::exception &e)
+	{
+		LOG_WAR << fname << "proc-read race, skipping runtime details: " << e.what();
+		return std::make_tuple(false, static_cast<uint64_t>(0), 0.0f, static_cast<uint64_t>(0), std::string(),
+							   static_cast<pid_t>(INVALID_PID));
+	}
 }
 
 pid_t AppProcess::startImpl(std::string cmd, std::string user, std::string workDir,
@@ -1130,9 +777,9 @@ pid_t AppProcess::startImpl(std::string cmd, std::string user, std::string workD
 #else
 	const native_fd pipeReadForStrategy = pipeReadForDaemon;
 #endif
-	m_stdoutStrategy = StdoutStrategy::create(std::move(appName), pipeReadForStrategy, m_stdoutHandler.get(), m_outFileMutex,
-											  m_owner, m_stdoutFileName,
-											  m_stdOutMaxSize > 0 ? static_cast<size_t>(m_stdOutMaxSize) : 0);
+	m_stdoutStrategy =
+		StdoutStrategy::create(std::move(appName), pipeReadForStrategy, m_stdoutHandler.get(), m_outFileMutex, m_owner,
+							   m_stdoutFileName, m_stdOutMaxSize > 0 ? static_cast<size_t>(m_stdOutMaxSize) : 0);
 	if (pipeReadForDaemon >= 0 && m_stdoutHandler.valid())
 		pipeReadForDaemon = -1;
 
@@ -1163,27 +810,304 @@ pid_t AppProcess::startImpl(std::string cmd, std::string user, std::string workD
 	return startedPid;
 }
 
-const std::string AppProcess::getOutputMsg(long *position, int maxSize, bool readLine)
+void AppProcess::terminateImpl()
 {
-	std::string stdoutFileName;
+	const static char fname[] = "AppProcess::terminateImpl() ";
+
+	pid_t pid = INVALID_PID;
 	{
-		std::lock_guard guard(m_processMutex);
-		stdoutFileName = m_stdoutFileName;
+		std::lock_guard lock(m_processMutex);
+		pid = m_pid.exchange(INVALID_PID);
+		const auto expectedStart = m_processStartToken;
+		m_processStartToken = 0;
+
+		if (sameProcessRunning(pid, expectedStart))
+		{
+			LOG_INF << fname << "kill process <" << pid << ">.";
+
+#if defined(_WIN32)
+			if (!os::kill_job(m_job))
+				LOG_WAR << fname << "kill job object <" << pid << "> failed with error: " << last_error_msg();
+#else
+			if (::kill(-pid, SIGKILL) != 0 && ::kill(pid, SIGKILL) != 0)
+				LOG_WAR << fname << "kill process <" << pid << "> failed with error: " << last_error_msg();
+#endif
+
+			LOG_DBG << fname << "process <" << pid << "> killed";
+		}
 	}
-	std::lock_guard guard(*m_outFileMutex);
-	return Utility::readFileCpp(stdoutFileName, position, maxSize, readLine);
 }
 
-const std::string AppProcess::startError() const
+void AppProcess::attach(int pid, const std::string &stdoutFile)
 {
-	std::lock_guard guard(m_lifecycle->mutex);
-	return m_lifecycle->startError;
+	std::lock_guard guard(m_processMutex);
+	m_pid.store(pid);
+	m_lastPid = pid;
+	if (const auto status = os::status(pid))
+		m_processStartToken = status->starttime;
+	else
+		m_processStartToken = 0;
+	m_stdoutFileName = stdoutFile;
+
+#if !defined(_WIN32)
+	if (pid != INVALID_PID)
+	{
+		const std::string stdOut = Utility::stringFormat("/proc/%d/fd/1", pid);
+		m_stdoutHandler.reset(::open(stdOut.c_str(), O_RDWR | O_APPEND));
+		if (m_stdoutHandler.valid())
+		{
+			m_stdOutMaxSize = APP_STD_OUT_MAX_FILE_SIZE;
+		}
+	}
+#endif
+}
+
+void AppProcess::detach()
+{
+	std::lock_guard guard(m_processMutex);
+	m_pid.store(INVALID_PID);
+	m_processStartToken = 0;
+	m_stdoutFileName.clear();
+	m_stdoutHandler.reset();
+	m_stdOutMaxSize = 0;
+}
+
+void AppProcess::reportEarlyExit(int exitCode)
+{
+	resolveStart(true, INVALID_PID);
+	onExit(exitCode);
+}
+
+void AppProcess::onExit(int exitCode)
+{
+	const static char fname[] = "AppProcess::onExit() ";
+
+	bool shouldFinalize = false;
+	{
+		std::lock_guard guard(m_lifecycle->mutex);
+		const auto phase = m_lifecycle->exitPhase.load(std::memory_order_relaxed);
+		if (phase == Lifecycle::ExitPhase::Active)
+		{
+			m_returnValue.store(exitCode, std::memory_order_relaxed);
+			m_pid.store(INVALID_PID, std::memory_order_relaxed);
+			m_lifecycle->exitPhase.store(Lifecycle::ExitPhase::Observed, std::memory_order_release);
+		}
+		else if (phase != Lifecycle::ExitPhase::Observed)
+		{
+			LOG_DBG << fname << "duplicate onExit blocked by exit-phase guard";
+			return;
+		}
+		if (m_lifecycle->startPhase == Lifecycle::StartPhase::Accepted && !m_lifecycle->finalizeScheduled)
+		{
+			m_lifecycle->finalizeScheduled = true;
+			shouldFinalize = true;
+		}
+	}
+
+	const int observedExitCode = m_returnValue.load(std::memory_order_acquire);
+	LOG_DBG << fname << "exitCode=" << observedExitCode << " uuid=" << m_uuid;
+	if (!shouldFinalize)
+		return;
+
+	auto self = std::dynamic_pointer_cast<AppProcess>(shared_from_this());
+	ProcessService::instance()->post([self = std::move(self)]() { self->finalizeExit(); });
 }
 
 void AppProcess::setStartError(const std::string &error)
 {
 	std::lock_guard guard(m_lifecycle->mutex);
 	m_lifecycle->startError = error;
+}
+
+void AppProcess::resolveStart(bool accepted, pid_t pid)
+{
+	{
+		std::lock_guard guard(m_lifecycle->mutex);
+		if (m_lifecycle->startPhase != Lifecycle::StartPhase::Pending ||
+			m_lifecycle->exitPhase.load(std::memory_order_relaxed) == Lifecycle::ExitPhase::Finalized)
+			return;
+		if (!accepted)
+		{
+			m_lifecycle->exitPhase.store(Lifecycle::ExitPhase::Finalized, std::memory_order_release);
+			m_lifecycle->completionCv.notify_all();
+			return;
+		}
+		m_lifecycle->startPhase = Lifecycle::StartPhase::Publishing;
+	}
+
+	if (auto owner = m_owner.lock())
+	{
+		try
+		{
+			owner->onStartAccepted(m_uuid, pid);
+		}
+		catch (...)
+		{
+			LOG_CRT << "AppProcess::resolveStart() FATAL: start publication failed for <" << m_uuid << ">";
+		}
+	}
+	{
+		std::lock_guard guard(m_processMutex);
+		if (m_stdoutStrategy)
+			m_stdoutStrategy->activate(*this, m_uuid);
+	}
+
+	{
+		std::lock_guard guard(m_lifecycle->mutex);
+		m_lifecycle->startPhase = Lifecycle::StartPhase::Accepted;
+	}
+	if (m_lifecycle->exitPhase.load(std::memory_order_acquire) == Lifecycle::ExitPhase::Observed)
+		onExit(m_returnValue.load(std::memory_order_acquire));
+}
+
+bool AppProcess::isStartAccepted() const
+{
+	std::lock_guard guard(m_lifecycle->mutex);
+	return m_lifecycle->startPhase == Lifecycle::StartPhase::Accepted;
+}
+
+void AppProcess::markRecovered() { m_recovered = true; }
+
+bool AppProcess::isRecovered() const { return m_recovered; }
+
+void AppProcess::startStdoutMonitoring()
+{
+	const static char fname[] = "AppProcess::startStdoutMonitoring() ";
+	{
+		std::lock_guard guard(m_processMutex);
+		if (m_stdoutStrategy && m_stdoutStrategy->isActive())
+			return;
+	}
+	std::lock_guard guard(m_lifecycle->mutex);
+	if (m_lifecycle->exitPhase.load(std::memory_order_relaxed) != Lifecycle::ExitPhase::Active)
+		return;
+
+	if (!isValidTimerId(m_timerCheckStdoutId))
+	{
+		static const int TIMEOUT_SEC = STDOUT_FILE_SIZE_CHECK_INTERVAL;
+		this->registerTimer(m_timerCheckStdoutId, 1000L * TIMEOUT_SEC, 1000L * TIMEOUT_SEC, fname,
+							std::bind(&AppProcess::onTimerCheckStdout, this));
+	}
+	else
+	{
+		LOG_WAR << fname << "stdout check timer already registered with ID <" << m_timerCheckStdoutId
+				<< ">, ignoring duplicate request";
+	}
+}
+
+bool AppProcess::isFinalized() const noexcept
+{
+	return m_lifecycle->exitPhase.load(std::memory_order_acquire) == Lifecycle::ExitPhase::Finalized;
+}
+
+bool AppProcess::canReportExit() const noexcept
+{
+	return m_lifecycle->exitPhase.load(std::memory_order_acquire) == Lifecycle::ExitPhase::Active;
+}
+
+pid_t AppProcess::lastPid() const
+{
+	std::lock_guard guard(m_processMutex);
+	return m_lastPid;
+}
+
+void AppProcess::reportPolledExitAsync()
+{
+	if (m_recovered && containerId().empty())
+	{
+		onExit(0);
+		return;
+	}
+	if (m_lifecycle->exitPollInFlight.exchange(true))
+		return;
+	auto self = std::dynamic_pointer_cast<AppProcess>(shared_from_this());
+	ProcessService::instance()->postPoll(
+		[self = std::move(self)]
+		{
+			try
+			{
+				self->reportBackendExit();
+			}
+			catch (...)
+			{
+				LOG_CRT << "AppProcess::reportPolledExitAsync() FATAL: exit code fetch failed for <" << self->getUuid()
+						<< ">";
+			}
+			self->m_lifecycle->exitPollInFlight.store(false, std::memory_order_release);
+		});
+}
+
+void AppProcess::finalizeExit() noexcept
+{
+	const static char fname[] = "AppProcess::finalizeExit() ";
+	const int exitCode = m_returnValue.load(std::memory_order_acquire);
+	long stdoutDispatchedBytes = 0;
+	try
+	{
+		LOG_DBG << fname << "uuid=" << m_uuid << " exitCode=" << exitCode;
+		try
+		{
+			stdoutDispatchedBytes = cleanupResources();
+		}
+		catch (...)
+		{
+			LOG_CRT << fname << "FATAL: exit cleanup failed for <" << m_uuid << ">";
+		}
+	}
+	catch (...)
+	{
+	}
+	if (m_owner.expired())
+	{
+		{
+			const std::lock_guard guard(m_lifecycle->mutex);
+			m_lifecycle->exitPhase.store(Lifecycle::ExitPhase::Finalized, std::memory_order_release);
+		}
+		m_lifecycle->completionCv.notify_all();
+		return;
+	}
+	auto self = std::dynamic_pointer_cast<AppProcess>(shared_from_this());
+	const bool naturalExit = !m_lifecycle->terminating.load();
+	auto finalizeAppSide = [self = std::move(self), exitCode, naturalExit, stdoutDispatchedBytes]()
+	{
+		std::shared_ptr<Application> owner;
+		try
+		{
+			owner = self->m_owner.lock();
+			if (owner)
+				owner->recordProcessExit(exitCode, naturalExit, self.get(), stdoutDispatchedBytes);
+		}
+		catch (...)
+		{
+			LOG_CRT << "AppProcess::finalizeExit() FATAL: exit update failed for <" << self->getUuid() << ">";
+		}
+		{
+			const std::lock_guard guard(self->m_lifecycle->mutex);
+			self->m_lifecycle->exitPhase.store(Lifecycle::ExitPhase::Finalized, std::memory_order_release);
+		}
+		self->m_lifecycle->completionCv.notify_all();
+		if (owner)
+		{
+			try
+			{
+				owner->completeRun(self->getUuid());
+			}
+			catch (...)
+			{
+				LOG_CRT << "AppProcess::finalizeExit() FATAL: completion notification failed for <" << self->getUuid()
+						<< ">";
+			}
+		}
+	};
+	try
+	{
+		ProcessService::instance()->postCallback(finalizeAppSide);
+	}
+	catch (...)
+	{
+		LOG_CRT << fname << "FATAL: callback queue unavailable for <" << m_uuid << ">, finalizing inline";
+		finalizeAppSide();
+	}
 }
 
 int AppProcess::validateCommand(const std::vector<std::string> &argv, const std::string &workDir)
@@ -1226,8 +1150,6 @@ void AppProcess::prepareEnvironment(std::map<std::string, std::string> &envMap)
 	{
 		for (auto &[key, value] : envMap)
 		{
-			if (owner && owner->m_secEnvMap.count(key) != 0)
-				continue;
 			value = Utility::expandPathTokens(value);
 		}
 	}
@@ -1243,68 +1165,142 @@ void AppProcess::prepareEnvironment(std::map<std::string, std::string> &envMap)
 		envMap[ENV_APPMESH_APPLICATION_NAME] = owner->getName();
 }
 
-std::tuple<bool, uint64_t, float, uint64_t, std::string, pid_t>
-AppProcess::getProcessDetails(void *ptree, bool includeTreeString, bool metricsSample)
+long AppProcess::cleanupResources()
 {
-	const static char fname[] = "AppProcess::getProcessDetails() ";
-	std::lock_guard guard(m_cpuMutex);
-	try
+	cancelTimer(m_timerCheckStdoutId);
+	cancelTimer(m_timerTerminateId);
+
+	std::unique_ptr<StdoutStrategy> stdoutStrategy;
 	{
-		auto tree = os::pstree(getpid(), ptree);
+		std::lock_guard guard(m_processMutex);
+		stdoutStrategy = std::move(m_stdoutStrategy);
+		m_stdOutMaxSize = 0;
+	}
 
-		const auto totalMemory = tree ? tree->totalRssMemBytes() : 0;
-		const auto totalFileDescriptors = tree ? tree->totalFileDescriptors() : 0;
-		std::string pstreeStr;
-		pid_t leafPid = INVALID_PID;
+	long dispatchedBytes = 0;
+	if (stdoutStrategy)
+	{
+		stdoutStrategy->teardown();
+		dispatchedBytes = stdoutStrategy->dispatchedBytes();
+	}
 
-		if (tree)
+	std::string stdinFileName;
+	{
+		std::lock_guard guard(m_processMutex);
+		m_stdoutHandler.reset();
+		m_stdinHandler.reset();
+		stdinFileName = m_stdinFileName;
+	}
+	{
+		std::lock_guard guard(m_stdinWriteMutex);
+		m_stdinWriteHandler.reset();
+	}
+	Utility::removeFile(stdinFileName);
+	return dispatchedBytes;
+}
+
+bool AppProcess::onTimerTerminate()
+{
+	terminate();
+	return false;
+}
+
+bool AppProcess::onTimerCheckStdout()
+{
+	const static char fname[] = "AppProcess::onTimerCheckStdout() ";
+
+	std::lock_guard guard(m_processMutex);
+
+	if (m_stdoutStrategy && m_stdoutStrategy->isActive())
+		return isValidTimerId(m_timerCheckStdoutId);
+
+	if (m_stdoutHandler.valid() && m_stdOutMaxSize)
+	{
+#if defined(_WIN32)
+		LARGE_INTEGER size{};
+		const HANDLE handle = reinterpret_cast<HANDLE>(m_stdoutHandler.get());
+		if (::GetFileSizeEx(handle, &size) && size.QuadPart > 0)
 		{
-			if (includeTreeString)
+			if (size.QuadPart > m_stdOutMaxSize)
 			{
-				std::stringstream ss;
-				ss << *tree;
-				pstreeStr = ss.str();
+				OVERLAPPED overlapped{};
+				if (!::LockFileEx(handle, LOCKFILE_EXCLUSIVE_LOCK, 0, MAXDWORD, MAXDWORD, &overlapped))
+					LOG_WAR << fname << "Failed to acquire exclusive lock on stdout file <" << m_stdoutFileName
+							<< ">: " << last_error_msg();
+
+				const auto backupFile = fs::path(m_stdoutFileName + STDOUT_BAK_POSTFIX);
+				fs::copy_file(fs::path(m_stdoutFileName), backupFile, fs::copy_options::overwrite_existing);
+				LARGE_INTEGER zero{};
+				::SetFilePointerEx(handle, zero, nullptr, FILE_BEGIN);
+				::SetEndOfFile(handle);
+				::UnlockFileEx(handle, 0, MAXDWORD, MAXDWORD, &overlapped);
+
+				LOG_INF << fname << "stdout file <" << m_stdoutFileName << "> size <" << size.QuadPart << "> reached limit <"
+						<< m_stdOutMaxSize << ">, backed up and truncated";
 			}
-			leafPid = tree->findLeafPid();
 		}
 		else
 		{
-			return std::make_tuple(false, static_cast<uint64_t>(0), 0.0f, static_cast<uint64_t>(0), std::string(),
-								   static_cast<pid_t>(INVALID_PID));
+			LOG_WAR << fname << "GetFileSizeEx on stdout file <" << m_stdoutFileName << "> failed";
 		}
-
-		const auto curSampleTime = std::chrono::steady_clock::now();
-		const auto curProcCpuTime = tree->totalCpuTime();
-		double cpuTimeUnitsPerSecond = 1000.0;
-#if defined(__APPLE__)
-		cpuTimeUnitsPerSecond = 1000000000.0;
-#elif defined(__linux__)
-		const auto clockTicks = ::sysconf(_SC_CLK_TCK);
-		cpuTimeUnitsPerSecond = clockTicks > 0 ? static_cast<double>(clockTicks) : 100.0;
-#endif
-
-		auto &lastProcCpuTime = metricsSample ? m_lastMetricProcCpuTime : m_lastProcCpuTime;
-		auto &lastCpuSampleTime = metricsSample ? m_lastMetricCpuSampleTime : m_lastCpuSampleTime;
-		float cpuUsage = 0.0f;
-		if (lastCpuSampleTime.time_since_epoch().count() > 0 && curProcCpuTime >= lastProcCpuTime &&
-			cpuTimeUnitsPerSecond > 0)
+#else
+		struct stat st;
+		if (::fstat(m_stdoutHandler.get(), &st) == 0)
 		{
-			const auto elapsedSeconds = std::chrono::duration<double>(curSampleTime - lastCpuSampleTime).count();
-			if (elapsedSeconds > 0)
-				cpuUsage = static_cast<float>(
-					100.0 * (static_cast<double>(curProcCpuTime - lastProcCpuTime) / cpuTimeUnitsPerSecond) /
-					elapsedSeconds);
+			if (st.st_size > m_stdOutMaxSize)
+			{
+				std::lock_guard outGuard(*m_outFileMutex);
+				const int lockFd = ::dup(m_stdoutHandler.get());
+				if (lockFd >= 0 && ::flock(lockFd, LOCK_EX) != 0)
+					LOG_WAR << fname << "Failed to acquire exclusive lock on stdout file <" << m_stdoutFileName
+							<< ">: " << last_error_msg();
+
+				if (!m_stdoutFileName.empty())
+				{
+					std::error_code ec;
+					const auto backupFile = fs::path(m_stdoutFileName + STDOUT_BAK_POSTFIX);
+					fs::copy_file(fs::path(m_stdoutFileName), backupFile, fs::copy_options::overwrite_existing, ec);
+					if (ec)
+						LOG_WAR << fname << "Failed to backup stdout file <" << m_stdoutFileName << ">: " << ec.message();
+				}
+				if (::ftruncate(m_stdoutHandler.get(), 0) != 0)
+					LOG_WAR << fname << "Failed to truncate stdout file <" << m_stdoutFileName << ">: " << last_error_msg();
+				::lseek(m_stdoutHandler.get(), 0, SEEK_SET);
+				if (lockFd >= 0)
+					::close(lockFd);
+
+				LOG_INF << fname << "stdout file <" << m_stdoutFileName << "> size <" << st.st_size << "> reached limit <"
+						<< m_stdOutMaxSize << ">, backed up and truncated";
+			}
 		}
-
-		lastProcCpuTime = curProcCpuTime;
-		lastCpuSampleTime = curSampleTime;
-
-		return std::make_tuple(true, totalMemory, cpuUsage, totalFileDescriptors, pstreeStr, leafPid);
+		else
+		{
+			LOG_WAR << fname << "fstat on stdout file <" << m_stdoutFileName
+					<< "> failed, reopening handle: " << last_error_msg();
+			const auto stdOut = Utility::stringFormat("/proc/%d/fd/1", getpid());
+			m_stdoutHandler.reset(::open(stdOut.c_str(), O_RDWR | O_APPEND));
+		}
+#endif
 	}
-	catch (const std::exception &e)
+
+	return isValidTimerId(m_timerCheckStdoutId);
+}
+
+bool AppProcess::running(pid_t pid)
+{
+#if defined(_WIN32)
+	return pid > 1;
+#else
+	return pid > 1 && (::kill(pid, 0) == 0 || errno != ESRCH);
+#endif
+}
+
+bool AppProcess::sameProcessRunning(pid_t pid, std::uint64_t expectedStart)
+{
+	if (pid > 1 && expectedStart != 0)
 	{
-		LOG_WAR << fname << "proc-read race, skipping runtime details: " << e.what();
-		return std::make_tuple(false, static_cast<uint64_t>(0), 0.0f, static_cast<uint64_t>(0), std::string(),
-							   static_cast<pid_t>(INVALID_PID));
+		const auto status = os::status(pid);
+		return status && status->state != 'Z' && status->starttime == expectedStart;
 	}
+	return running(pid);
 }

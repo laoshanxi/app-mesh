@@ -18,18 +18,15 @@ void addOwnerDisplayNames(Json::Value &applications);
 bool isBuiltinNamespace(const std::string &name);
 void requireNamespaceExists(const std::string &namespaceName);
 
-/// Resolve the namespace of a legacy /appmesh/apps* request from the
-/// X-AppMesh-Namespace header or the namespace query parameter (default "default").
-std::string resolveNamespace(const std::shared_ptr<HttpRequest> &message);
-/// Resolve a namespace from raw header and query values; throws on mismatch,
-/// invalid syntax, or an unknown namespace.
+/// Resolve raw header/query namespace values; throws on mismatch, invalid syntax, or unknown namespace.
 std::string resolveNamespaceValue(const std::string &headerValue, const std::string &queryValue);
+/// Resolve a legacy /appmesh/apps* namespace from X-AppMesh-Namespace header or query (default "default").
+std::string resolveNamespace(const std::shared_ptr<HttpRequest> &message);
 
 bool principalHasPermission(const std::string &principalId, const std::string &permission);
 
 bool isDockerScopedPrincipal(const std::set<std::string> &permissions);
-void requireContainerAppForDockerScope(const std::set<std::string> &permissions, bool containerized,
-									   const char *operation);
+void requireContainerAppForDockerScope(const std::set<std::string> &permissions, bool containerized, const char *operation);
 
 void requireSystemNamespaceAdmin(const std::string &principalId, const std::string &namespaceName, const char *operation);
 void requireSystemNamespaceReadAccess(const std::string &principalId, const std::string &namespaceName);

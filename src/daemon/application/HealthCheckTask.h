@@ -9,9 +9,7 @@ public:
 	HealthCheckTask();
 	virtual ~HealthCheckTask();
 	void doHealthCheck();
-	/// Health checks spawn processes and wait, so they must stay off the
-	/// scheduler loop. Call once, after the startup readiness phases (which
-	/// run doHealthCheck() inline).
+	/// Start the worker thread (checks spawn/wait, off the scheduler loop); call once after inline checks.
 	void start();
 
 private:

@@ -1,12 +1,4 @@
-//
-// The daemon's only process-launch primitive. fork() runs daemon code in the
-// child, so the child side here is exclusively raw system calls — no library
-// calls, no allocation, no logging — between fork and execve (the pattern the
-// previous Boost.Process launcher broke by calling asio's notify_fork and
-// opendir in the child). The parent learns from the child over a pipe:
-// EOF means execve succeeded (the pipe is close-on-exec), an 8-byte report
-// means a step failed and carries its errno; silence past the timeout means
-// a stuck child, which is killed so a launch can never wedge the daemon.
+// Raw system calls only between fork and execve; parent learns failure over a pipe; a timeout kills a stuck child.
 #if !defined(_WIN32)
 
 #include "ForkExec.h"
@@ -222,8 +214,7 @@ ForkExecResult forkExec(const ForkExecRequest &request)
 		}
 		if (request.uid != 0)
 		{
-			// Supplementary groups are the daemon's; gid before uid, because
-			// after setuid the process may no longer change groups.
+			// Supplementary groups are the daemon's; gid before uid since setuid may block group changes.
 			if (::geteuid() == 0 && ::setgroups(0, nullptr) != 0)
 				failInChild(STAGE_SETGROUPS, reportFd);
 			if (::setgid(static_cast<gid_t>(request.gid)) != 0)

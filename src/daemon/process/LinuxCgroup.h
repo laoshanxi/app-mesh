@@ -24,61 +24,41 @@ class LinuxCgroup
 public:
 	virtual ~LinuxCgroup() = default;
 
-	/// @param memoryLimitBytes Physical memory limit in bytes (0 = no limit)
-	/// @param memorySwapBytes Swap-only limit in bytes; explicit zero disables swap
+	/// Create a cgroup; memoryLimitBytes 0 = no limit, memorySwapBytes swap-only with explicit zero disabling swap.
 	static std::unique_ptr<LinuxCgroup> create(long long memoryLimitBytes, long long memorySwapBytes, long long cpuShares,
 											   bool swapLimitSpecified = false);
-
 	static CgroupVersion detectCgroupVersion();
-
-	/// Number of logical CPUs this process may actually use. Honors cgroup cpuset
-	/// and quota limits, which hardware_concurrency() reports as the host count
-	/// inside a container.
-	/// @return CPU count, or 0 when it cannot be determined
+	/// Logical CPUs this process may actually use (cgroup cpuset/quota aware); 0 when undetermined.
 	static int hostCpuCount();
 	/// Prepare a delegated cgroup v2 domain before application processes start.
 	static void initializeApplicationCgroups();
-
-	/// True when app-level memory/cpu limits can be enforced (v2 delegation done
-	/// at startup, or v1 controller mounts available).
+	/// True when app-level memory/cpu limits can be enforced.
 	static bool isApplicationLimitEnforceable();
 
-	/// Create the cgroup leaves and write the limits, before the child is
-	/// forked (the forked child inherits the daemon leaf and joins the
-	/// application leaf itself while exec'ing).
+	/// Create the cgroup leaves and write limits before the child forks.
 	virtual void prepareGroup(const std::string &appName, int index) = 0;
-
 	/// Absolute procs/tasks file paths the child writes "0" into at exec time.
 	virtual std::vector<std::string> procsFilePaths() const = 0;
-
 	/// Parent-side fallback attach, best effort.
 	virtual bool attachPid(int pid) = 0;
-
 	virtual std::optional<long long> readHostMemoryValue(const std::string &cgroupFileName) = 0;
-	/// Effective headroom across the current cgroup and all of its ancestors.
+	/// Effective headroom across the current cgroup and all ancestors.
 	virtual std::optional<long long> readHostMemoryAvailableValue(const std::string &limitFileName,
 																  const std::string &currentFileName) = 0;
 	virtual std::optional<CgroupSwapStats> readHostSwapStats() = 0;
-
-	/// Get the number of CPUs available in the cpuset
-	/// and CPU quota. An unlimited quota is ignored.
+	/// CPUs available in the cpuset and CPU quota; an unlimited quota is ignored.
 	virtual std::optional<int> readHostCpuCount() = 0;
-
-	/// @return Quota in cores, 0 when unlimited, or no value on failure.
+	/// Quota in cores; 0 when unlimited, no value on failure.
 	virtual std::optional<double> readHostCpuQuotaCores() = 0;
-
 	virtual bool isSwapLimitSupported() const = 0;
-
 	virtual bool isEnabled() const = 0;
 
 protected:
 	LinuxCgroup() = default;
 
 	static bool writeValueToFile(const std::string &filePath, long long value);
-
-	/// @return Value read from the file, or no value on I/O/parse failure.
+	/// Value read from the file, or no value on I/O/parse failure.
 	static std::optional<long long> readValueFromFile(const std::string &filePath);
-
 	static bool addProcessToCgroup(const std::string &cgroupPath, int pid, const std::string &procsFileName);
 };
 
@@ -103,16 +83,11 @@ public:
 
 private:
 	void discoverMountPoints();
-
 	bool applyMemoryLimit(const std::string &cgroupPath);
-
 	bool applySwapLimit(const std::string &cgroupPath);
-
 	bool applyCpuShares(const std::string &cgroupPath);
-
 	void cleanup();
 
-private:
 	long long m_memoryLimitBytes;
 	long long m_memorySwapBytes;
 	bool m_swapLimitSpecified;
@@ -151,29 +126,20 @@ public:
 	bool isSwapLimitSupported() const override;
 	bool isEnabled() const override;
 	void initializeManagement();
-
 	/// True once the delegated v2 application root exists (startup init done).
 	static bool managementInitialized();
 
 private:
 	void discoverMountPoint();
-
 	bool enableControllers(const std::string &cgroupPath);
-
-	/// Set memory limits (memory.max and memory.swap.max)
+	/// Set memory limits (memory.max and memory.swap.max).
 	bool applyMemoryLimit(const std::string &cgroupPath);
-
-	/// Set CPU weight (replaces cpu.shares in v2)
+	/// Set CPU weight (replaces cpu.shares in v2).
 	bool applyCpuWeight(const std::string &cgroupPath);
-
 	void cleanup();
-
-	/// Convert CPU shares (v1) to CPU weight (v2)
-	/// V1 shares: 2-262144, default 1024
-	/// V2 weight: 1-10000, default 100
+	/// Convert v1 CPU shares (2-262144) to v2 weight (1-10000).
 	static long long sharesToWeight(long long shares);
 
-private:
 	long long m_memoryLimitBytes;
 	long long m_memorySwapBytes;
 	bool m_swapLimitSpecified;

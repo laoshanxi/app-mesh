@@ -18,20 +18,22 @@ class Application;
 
 struct JsonDocker
 {
+	static std::shared_ptr<JsonDocker> FromJson(const Json::Value &jsonValue);
+	Json::Value AsJson() const;
+
 	bool m_enable = true;
 	// Host security policy: off | audit | enforce; anything else keeps the default.
 	std::string m_hostSecurityPolicy = "enforce";
-	static std::shared_ptr<JsonDocker> FromJson(const Json::Value &jsonValue);
-	Json::Value AsJson() const;
 };
 
 struct JsonSandbox
 {
-	bool m_enable = true;
-	std::string m_mode = "write";
 	/// `previous` seeds the invalid-value fallback on reload.
 	static std::shared_ptr<JsonSandbox> FromJson(const Json::Value &jsonValue, const JsonSandbox *previous = nullptr);
 	Json::Value AsJson() const;
+
+	bool m_enable = true;
+	std::string m_mode = "write";
 };
 
 class Configuration
@@ -50,10 +52,13 @@ public:
 		std::string m_logLevel;
 		std::string m_posixTimezone;
 	};
+
 	struct JsonSsl
 	{
+		JsonSsl();
 		static std::shared_ptr<JsonSsl> FromJson(const Json::Value &jsonObj);
 		Json::Value AsJson() const;
+
 		bool m_sslEnabled;
 		bool m_sslVerifyServer;
 		bool m_sslVerifyClient;
@@ -62,30 +67,23 @@ public:
 		std::string m_clientCertFile;
 		std::string m_clientCertKeyFile;
 		std::string m_sslCaPath = "ssl/ca.pem";
-		JsonSsl();
 	};
 
 	struct JsonRest
 	{
 		JsonRest();
-		/// `previous` seeds the invalid-value fallbacks on reload (SIGHUP):
-		/// an unusable hardening mode keeps the running setting instead of
-		/// silently resetting to the boot default.
+		/// `previous` keeps a running hardening mode across SIGHUP reload instead of resetting it.
 		static std::shared_ptr<JsonRest> FromJson(const Json::Value &jsonObj, const JsonRest *previous = nullptr);
 		Json::Value AsJson() const;
 
 		bool m_restEnabled;
 		bool m_corsDisabled;
-		// Metrics endpoints require bearer auth + config-view; false is an escape
-		// hatch for a trusted-network Prometheus scraper (exposes host internals).
+		// Metrics require bearer auth + config-view; false is an escape hatch for trusted scrapers.
 		bool m_metricsRequireAuth;
-		// CORS: Origins echoed in Access-Control-Allow-Origin. Empty (default)
-		// sends no CORS headers at all — the UI is a same-origin proxy.
+		// CORS origins echoed in Access-Control-Allow-Origin; empty sends none (UI is same-origin).
 		std::set<std::string> m_corsAllowOrigins;
 		std::set<std::string> m_csrfAllowedOrigins; // CSRF: Origins allowed for cookie-auth state-changing requests
-		// Request hardening: nonce replay protection and HMAC request signature,
-		// each one of off | audit | enforce; window bounds both the nonce memory
-		// and the accepted X-Timestamp skew (10..3600s).
+		// Hardening modes (off | audit | enforce); window bounds nonce memory and skew (10..3600s).
 		std::string m_requestReplayProtection;
 		std::string m_requestSignature;
 		int m_requestReplayWindowSeconds;
@@ -113,8 +111,7 @@ public:
 	/// Reload the configuration if SIGHUP asked for it; call from the main loop.
 	static void reloadOnSignal();
 
-	/// `previous` (hot reload) seeds invalid-value fallbacks in the nested
-	/// FromJson parsers, so a bad reload keeps the running setting.
+	/// `previous` (hot reload) keeps running values when nested FromJson sees invalid input.
 	static std::shared_ptr<Configuration> FromJson(Json::Value &jsonValue, bool applyEnv = false,
 												   const Configuration *previous = nullptr) noexcept(false);
 	Json::Value AsJson();
@@ -130,22 +127,37 @@ public:
 	bool prometheusEnabled() const;
 
 	std::vector<std::shared_ptr<Application>> getApps() const;
-	/// Registers or replaces an application. With enforceRegistration, returns
-	/// nullptr on a stale add (registered app != expectedRegistration); slow
-	/// replacement and start-up run outside the mutation lock.
+	/// Register or replace an app; with enforceRegistration, nullptr on stale add; slow work runs unlocked.
 	std::shared_ptr<Application> addApp(const Json::Value &jsonApp, bool persistable = true,
 										const std::shared_ptr<Application> &expectedRegistration = {},
 										bool enforceRegistration = false);
-	/// Removes an application. Returns false when `expected` no longer matches
-	/// the registered application (stale remove). The map update is atomic;
-	/// process destruction and persistence run outside the mutation lock.
+	/// Remove an app; false when `expected` is stale. Map update is atomic; persistence and destroy run unlocked.
 	bool removeApp(const std::string &appName, const Application *expected = nullptr);
 	/// Existing name matching `appName` case-insensitively but not exactly, or empty.
 	std::string caseInsensitiveNameConflict(const std::string &appName) const;
-	/// Graph-wide depends_on validation of recovered apps; call once after all
-	/// loadApps calls. Cycles refuse partial recovery, dangling names only warn.
+	/// Validate recovered depends_on; cycles refuse recovery, dangling names only warn.
 	void validateRecoveredDependencies() const noexcept(false);
 	void reconcileTenancyNamespaces();
+	std::shared_ptr<Application> getApp(const std::string &appName, bool throwOnNotFound = true) const noexcept(false);
+	/// Name lookup restricted to a namespace; an app in another namespace is treated as not found.
+	std::shared_ptr<Application> getAppInNamespace(const std::string &appName, const std::string &namespaceName,
+												   bool throwOnNotFound = true) const noexcept(false);
+	std::shared_ptr<Application> getApp(const void *app) const;
+	bool isAppExist(const std::string &appName);
+	std::string generateRunAppName(const std::string &provideAppName);
+	/// Stop/remove on-demand instances spawned from `baseName` (base delete cascades); count or -1 if endless.
+	int removeRunInstances(const std::string &baseName);
+	/// Remove runtime/stdout files of unregistered apps (restart-spanning runs); call once per boot after restore.
+	void sweepOrphanStdoutFiles();
+	/// Disable an app; false on stale disable. Status flip and save under lock, termination outside.
+	bool disableApp(const std::string &appName, const Application *expected = nullptr);
+	void enableApp(const std::string &appName);
+	const Json::Value getAgentAppJson() const;
+	Json::Value serializeApplication(bool returnRuntimeInfo, const std::string &user, bool returnUnPersistApp,
+									 const std::string &namespaceName = "default") const;
+
+	bool checkOwnerPermission(const std::string &principalId, const std::string &ownerPrincipalId, int appPermission,
+							  bool requestWrite) const;
 
 	int getScheduleInterval();
 	int getRestListenPort();
@@ -159,33 +171,8 @@ public:
 	std::string getRestListenAddress();
 	int getTcpApiPort();
 	int getWebSocketPort();
-	Json::Value serializeApplication(bool returnRuntimeInfo, const std::string &user, bool returnUnPersistApp,
-									 const std::string &namespaceName = "default") const;
-	std::shared_ptr<Application> getApp(const std::string &appName, bool throwOnNotFound = true) const noexcept(false);
-	/// Name lookup restricted to a namespace; an app in another namespace is treated as not found.
-	std::shared_ptr<Application> getAppInNamespace(const std::string &appName, const std::string &namespaceName,
-												   bool throwOnNotFound = true) const noexcept(false);
-	std::shared_ptr<Application> getApp(const void *app) const;
-	bool isAppExist(const std::string &appName);
-	std::string generateRunAppName(const std::string &provideAppName);
-	/// Stops and removes the on-demand run instances spawned from `baseName`
-	/// (their `<base>_N` registrations). Used by base-app delete; the delete
-	/// permission check on the base governs the cascade. Returns the removal
-	/// count, or -1 when instances kept re-registering past the resweep bound.
-	int removeRunInstances(const std::string &baseName);
-	/// Removes runtime/stdout files of applications that are no longer registered
-	/// (run instances whose exit-grace window spanned a daemon restart). Call once
-	/// per boot after every application object is restored (recovered definitions
-	/// and the agent app alike), so their files count as owned.
-	void sweepOrphanStdoutFiles();
-	/// Disables an application; false on a stale disable. Status flip and save
-	/// under the mutation lock, termination outside it.
-	bool disableApp(const std::string &appName, const Application *expected = nullptr);
-	void enableApp(const std::string &appName);
-	const Json::Value getAgentAppJson() const;
 
 	std::shared_ptr<Label> getLabel() { return m_label; }
-
 	const std::string getLogLevel() const;
 	const std::string getDefaultExecUser() const;
 	bool getDisableExecUser() const;
@@ -212,15 +199,11 @@ public:
 	int getRequestReplayWindowSeconds() const;
 	std::set<std::string> getCsrfAllowedOrigins() const;
 	std::string getFileAllowedBaseDir() const;
-	/// Effective worker threads: the configured value, or the CPU-derived default
-	/// (capped) when the configuration leaves it at 0.
+	/// Effective worker threads: configured value or CPU-derived capped default when 0.
 	std::size_t getWorkerThreads() const;
 	/// Effective IO threads per transport listener, CPU-derived when configured as 0.
 	std::size_t getTransportIoThreads() const;
 	const std::string getPosixTimezone() const;
-
-	bool checkOwnerPermission(const std::string &principalId, const std::string &ownerPrincipalId, int appPermission,
-							  bool requestWrite) const;
 
 	void dump();
 
@@ -230,11 +213,9 @@ private:
 	friend class AuthorizationStore;
 	static bool applyEnvConfig(Json::Value &jsonValue, std::string envValue);
 	std::shared_ptr<Application> parseApp(const Json::Value &jsonApp);
-	/// Registers a parsed application from app recovery without REST-path
-	/// validation (see validateRecoveredDependencies). Takes the app mutation lock.
+	/// Register a recovered app without REST-path validation.
 	void registerRecoveredApp(const std::shared_ptr<Application> &app);
-	/// Rejects non-converging depends_on: on-demand or recurring apps, unknown
-	/// names, cycles.
+	/// Reject non-converging depends_on: on-demand, recurring, unknown names, cycles.
 	void validateDependencies(const std::shared_ptr<Application> &app, bool persistable) const noexcept(false);
 	bool getCorsDisabled() const;
 	std::unique_lock<std::recursive_mutex> lockAppMutation() const;
@@ -243,10 +224,7 @@ private:
 	bool dependencyCycleExists(const std::vector<std::string> &seedDeps, const std::string &targetName,
 							   const std::string &namespaceName) const;
 
-private:
-	// Registered applications keyed by name; the concurrent maps lock
-	// internally per operation. The mutex below still serializes same-name
-	// replacement across parse, metric transfer and map mutation.
+	// Concurrent maps lock per operation; this mutex serializes same-name replacement.
 	mutable boost::concurrent_flat_map<std::string, std::shared_ptr<Application>> m_apps;
 	mutable boost::concurrent_flat_map<std::string, int> m_appNameIndexMap;
 	mutable std::mutex m_appIndexGenMutex;

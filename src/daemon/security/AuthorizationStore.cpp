@@ -5,8 +5,8 @@
 #include "../../common/json.h"
 #include "../Configuration.h"
 #include "../application/Application.h"
-#include "AuthReplicator.h"
 #include "AuthReplicationTokens.h"
+#include "AuthReplicator.h"
 #include "ReplicationSnapshot.h"
 #include "SecretProtector.h"
 #include "Security.h"
@@ -22,9 +22,7 @@ namespace
 	const char *BUILTIN_AUTH_MODE = "builtin";
 	const char *EXTERNAL_AUTH_MODE = "external";
 	const char *AUTH_STACK_CONFIG_FILE = "auth-stack.yaml";
-	// Dex derives the static-password subject from the immutable packaged admin
-	// userID and the local connector. This value is public identity metadata, not
-	// a credential. It is used only to restrict the one-time local bootstrap claim.
+	// Dex static-password subject from the packaged admin userID; public identity metadata, not a credential.
 	const char *DEFAULT_FIRST_ADMIN_SUBJECT = "CiQyZDFjOGMzOC0zODk4LTRjODktYTc4Yi0zY2FhNDJmMjAzYzESBWxvY2Fs";
 	constexpr std::size_t MAX_API_KEYS_PER_PRINCIPAL = 10;
 
@@ -95,10 +93,7 @@ namespace
 
 	const char *PROTECTED_SECRET_PREFIX = "sp1:";
 
-	std::string apiKeySecretContext(const std::string &keyId)
-	{
-		return std::string("api_key") + '\0' + keyId;
-	}
+	std::string apiKeySecretContext(const std::string &keyId) { return std::string("api_key") + '\0' + keyId; }
 
 	std::string readStoredSecret(const std::string &keyId, const std::string &stored)
 	{
@@ -111,7 +106,6 @@ namespace
 	{
 		return JSON::readStringArray<std::set<std::string>>(value, field);
 	}
-
 }
 
 AuthorizationPrincipal::AuthorizationPrincipal(std::string principalId, Principal::Kind kind, std::string issuer,
@@ -267,190 +261,12 @@ void AuthorizationStore::init()
 		if (migrated)
 		{
 			std::lock_guard<std::recursive_mutex> snapshotGuard(ReplicationSnapshot::mutex());
-	std::lock_guard guard(m_mutex);
+			std::lock_guard guard(m_mutex);
 			saveLocked();
 			LOG_INF << fname << "upgraded the legacy appmesh-admin role with namespace and policy permissions";
 		}
 	}
 	initializeFirstAdminEnrollment();
-}
-
-bool AuthorizationStore::migrateLegacyAdministratorPolicy(Json::Value &root)
-{
-	if (!root.isObject() || !root.isMember("Authorization") || !root["Authorization"].isObject())
-		return false;
-	auto &authorization = root["Authorization"];
-	if (authorization.get("first_admin_role", "appmesh-admin").asString() != "appmesh-admin" ||
-		!authorization.isMember("roles") || !authorization["roles"].isObject() ||
-		!authorization["roles"].isMember("appmesh-admin"))
-		return false;
-	auto permissions = readStringSet(authorization["roles"]["appmesh-admin"], "role permissions");
-	for (const char *required : {PERMISSION_KEY_app_manage_all, PERMISSION_KEY_role_update, PERMISSION_KEY_principal_update})
-		if (permissions.count(required) == 0)
-			return false;
-	bool changed = false;
-	for (const char *permission : {PERMISSION_KEY_namespace_set, PERMISSION_KEY_policy_view, PERMISSION_KEY_policy_set})
-		changed = permissions.insert(permission).second || changed;
-	if (changed)
-		authorization["roles"]["appmesh-admin"] = JSON::toJsonArray(permissions);
-	return changed;
-}
-
-AuthorizationStore::PolicyData AuthorizationStore::parsePolicy(const Json::Value &root, ApiKeySecretEncoding encoding)
-{
-	if (!root.isMember("Authorization") || !root["Authorization"].isObject())
-		throw std::invalid_argument("authorization.yaml must contain an Authorization object");
-	const auto &authorization = root["Authorization"];
-	PolicyData data;
-	data.provisioningMode = GET_JSON_STR_VALUE(authorization, "provisioning");
-	if (data.provisioningMode.empty())
-		data.provisioningMode = "explicit-or-minimal";
-	if (data.provisioningMode != "explicit" && data.provisioningMode != "explicit-or-minimal")
-		throw std::invalid_argument("Authorization.provisioning must be explicit or explicit-or-minimal");
-	data.firstAdminRole = GET_JSON_STR_VALUE(authorization, "first_admin_role");
-	if (data.firstAdminRole.empty())
-		data.firstAdminRole = GET_JSON_STR_VALUE(authorization, "bootstrap_admin_role");
-	if (data.firstAdminRole.empty())
-		data.firstAdminRole = "appmesh-admin";
-	data.firstAdminSubject = GET_JSON_STR_VALUE(authorization, "first_admin_subject");
-	if (data.firstAdminSubject.empty())
-		data.firstAdminSubject = DEFAULT_FIRST_ADMIN_SUBJECT;
-	data.firstAdminEnrolled = GET_JSON_BOOL_VALUE(authorization, "first_admin_enrolled");
-
-	if (authorization.isMember("roles"))
-	{
-		if (!authorization["roles"].isObject())
-			throw std::invalid_argument("Authorization.roles must be an object");
-		for (const auto &role : authorization["roles"].getMemberNames())
-		{
-			auto permissions = readStringSet(authorization["roles"][role], "role permissions");
-			validateRolePermissions(permissions);
-			data.roles[role] = std::move(permissions);
-		}
-	}
-	if (data.roles.count(data.firstAdminRole) == 0)
-		throw std::invalid_argument("first_admin_role is not defined in Authorization.roles");
-
-	if (authorization.isMember("principals"))
-	{
-		if (!authorization["principals"].isObject())
-			throw std::invalid_argument("Authorization.principals must be an object");
-		for (const auto &principalId : authorization["principals"].getMemberNames())
-		{
-			const auto &definition = authorization["principals"][principalId];
-			const auto kind = parseKind(GET_JSON_STR_VALUE(definition, "kind"));
-			const auto issuer = GET_JSON_STR_VALUE(definition, "issuer");
-			const auto subject = GET_JSON_STR_VALUE(definition, "subject");
-			if (kind != Principal::Kind::System && principalId != Principal::stableId(issuer, subject))
-				throw std::invalid_argument("OIDC principal key '" + principalId +
-											"' must equal the stable (issuer, subject) identifier '" +
-											Principal::stableId(issuer, subject) +
-											"'; re-key principals in Authorization.principals after an issuer URL change");
-			auto principal = std::make_shared<AuthorizationPrincipal>(principalId, kind, issuer, subject);
-			principal->updatePolicy(definition);
-			for (const auto &role : principal->roles())
-				if (data.roles.count(role) == 0)
-					throw std::invalid_argument("principal references an undefined role: " + role);
-			data.principals[principalId] = std::move(principal);
-		}
-	}
-	if (data.principals.count(SYSTEM_PRINCIPAL_ID) == 0)
-		data.principals[SYSTEM_PRINCIPAL_ID] = std::make_shared<AuthorizationPrincipal>(
-			SYSTEM_PRINCIPAL_ID, Principal::Kind::System, "appmesh-internal", "appmesh");
-
-	if (authorization.isMember("api_keys"))
-	{
-		if (!authorization["api_keys"].isObject())
-			throw std::invalid_argument("Authorization.api_keys must be an object");
-		for (const auto &keyId : authorization["api_keys"].getMemberNames())
-			{
-				const auto &definition = authorization["api_keys"][keyId];
-				const auto principalId = GET_JSON_STR_VALUE(definition, "principal");
-				std::string secret;
-				if (encoding == ApiKeySecretEncoding::Plaintext)
-				{
-					secret = GET_JSON_STR_VALUE(definition, "secret");
-				}
-				else
-				{
-					try
-					{
-						secret = readStoredSecret(keyId, GET_JSON_STR_VALUE(definition, "secret"));
-					}
-					catch (const std::exception &)
-					{
-						LOG_WAR << "AuthorizationStore::parsePolicy() dropped request-signing API key <" << keyId
-								<< ">: the stored secret is not a readable encrypted secret; restore the "
-								   "SecretProtector master key or reissue the key";
-						continue;
-					}
-				}
-				if (principalId.empty() || secret.empty() || data.principals.count(principalId) == 0)
-				{
-					LOG_WAR << "AuthorizationStore::parsePolicy() dropped request-signing API key <" << keyId
-							<< ">: principal is missing or the secret is empty";
-					continue;
-				}
-				ApiKey key{keyId, principalId, std::move(secret), GET_JSON_INT64_VALUE(definition, "created_at")};
-				data.apiKeys[keyId] = std::move(key);
-			}
-	}
-	return data;
-}
-
-Json::Value AuthorizationStore::policyToJson(const PolicyData &data)
-{
-	Json::Value authorization;
-	authorization["provisioning"] = data.provisioningMode;
-	authorization["first_admin_role"] = data.firstAdminRole;
-	authorization["first_admin_subject"] = data.firstAdminSubject;
-	authorization["first_admin_enrolled"] = data.firstAdminEnrolled;
-	Json::Value roles(Json::objectValue);
-	for (const auto &[role, permissions] : data.roles)
-		roles[role] = JSON::toJsonArray(permissions);
-	authorization["roles"] = roles;
-	Json::Value principals(Json::objectValue);
-	for (const auto &[id, principal] : data.principals)
-		principals[id] = principal->asJson();
-	authorization["principals"] = principals;
-	Json::Value apiKeys(Json::objectValue);
-	for (const auto &[keyId, key] : data.apiKeys)
-	{
-		Json::Value entry;
-		entry["principal"] = key.principalId;
-		entry["secret"] = key.secret;
-		entry["created_at"] = key.createdAt;
-		apiKeys[keyId] = std::move(entry);
-	}
-	authorization["api_keys"] = std::move(apiKeys);
-	Json::Value root;
-	root["Authorization"] = std::move(authorization);
-	return root;
-}
-
-void AuthorizationStore::commitPolicyLocked(const PolicyData &data)
-{
-	m_provisioningMode = data.provisioningMode;
-	m_firstAdminRole = data.firstAdminRole;
-	m_firstAdminSubject = data.firstAdminSubject;
-	m_firstAdminEnrolled = data.firstAdminEnrolled;
-	m_roles = data.roles;
-	m_principals = data.principals;
-	m_apiKeys = data.apiKeys;
-}
-
-void AuthorizationStore::requireWritablePolicyLocked() const
-{
-	if (m_replicaMode)
-		throw AuthorizationException(
-			"this node replicates the owner's authorization policy; apply the change on the owner node");
-}
-
-void AuthorizationStore::load(const Json::Value &root)
-{
-	std::lock_guard<std::recursive_mutex> snapshotGuard(ReplicationSnapshot::mutex());
-	std::lock_guard guard(m_mutex);
-	commitPolicyLocked(parsePolicy(root, ApiKeySecretEncoding::Protected));
 }
 
 std::shared_ptr<AuthorizationPrincipal> AuthorizationStore::resolve(const Principal &principal)
@@ -560,7 +376,7 @@ std::shared_ptr<AuthorizationPrincipal> AuthorizationStore::enrollFirstAdmin(con
 	return candidate;
 }
 
-	std::shared_ptr<AuthorizationPrincipal> AuthorizationStore::get(const std::string &principalId) const
+std::shared_ptr<AuthorizationPrincipal> AuthorizationStore::get(const std::string &principalId) const
 {
 	std::lock_guard<std::recursive_mutex> snapshotGuard(ReplicationSnapshot::mutex());
 	std::lock_guard guard(m_mutex);
@@ -588,10 +404,7 @@ std::set<std::string> AuthorizationStore::permissions(const std::string &princip
 	return result;
 }
 
-std::set<std::string> AuthorizationStore::allPermissions() const
-{
-	return knownPermissions();
-}
+std::set<std::string> AuthorizationStore::allPermissions() const { return knownPermissions(); }
 
 bool AuthorizationStore::builtinAuthentication() const
 {
@@ -854,6 +667,13 @@ void AuthorizationStore::deleteRole(const std::string &role)
 	LOG_INF << fname << "deleted role <" << role << ">";
 }
 
+void AuthorizationStore::save() const
+{
+	std::lock_guard<std::recursive_mutex> snapshotGuard(ReplicationSnapshot::mutex());
+	std::lock_guard guard(m_mutex);
+	saveLocked();
+}
+
 Json::Value AuthorizationStore::issueApiKey(const std::string &principalId)
 {
 	const static char fname[] = "AuthorizationStore::issueApiKey() ";
@@ -872,16 +692,14 @@ Json::Value AuthorizationStore::issueApiKey(const std::string &principalId)
 		if (entry.second.principalId == principalId)
 			++owned;
 	if (owned >= MAX_API_KEYS_PER_PRINCIPAL)
-		throw AuthorizationException("principal already holds the maximum of " +
-									 std::to_string(MAX_API_KEYS_PER_PRINCIPAL) +
+		throw AuthorizationException("principal already holds the maximum of " + std::to_string(MAX_API_KEYS_PER_PRINCIPAL) +
 									 " API keys; revoke one first");
 
 	ApiKey key;
 	key.principalId = principalId;
 	key.secret = generatePassword(48, true, true, true, true);
-	key.createdAt = std::chrono::duration_cast<std::chrono::seconds>(
-						std::chrono::system_clock::now().time_since_epoch())
-						.count();
+	key.createdAt =
+		std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count();
 	do
 	{
 		key.keyId = "ak-" + generatePassword(12, true, false, true, false);
@@ -967,11 +785,307 @@ bool AuthorizationStore::apiKeySecret(const std::string &keyId, std::string &pri
 	return true;
 }
 
-void AuthorizationStore::save() const
+Json::Value AuthorizationStore::replicationSnapshotJson() const
 {
 	std::lock_guard<std::recursive_mutex> snapshotGuard(ReplicationSnapshot::mutex());
 	std::lock_guard guard(m_mutex);
-	saveLocked();
+	PolicyData current;
+	current.provisioningMode = m_provisioningMode;
+	current.firstAdminRole = m_firstAdminRole;
+	current.firstAdminSubject = m_firstAdminSubject;
+	current.firstAdminEnrolled = m_firstAdminEnrolled;
+	current.roles = m_roles;
+	current.principals = m_principals;
+	current.apiKeys = m_apiKeys;
+	return policyToJson(current);
+}
+
+bool AuthorizationStore::applyReplicatedPolicy(const Json::Value &root)
+{
+	const static char fname[] = "AuthorizationStore::applyReplicatedPolicy() ";
+	std::lock_guard<std::recursive_mutex> snapshotGuard(ReplicationSnapshot::mutex());
+	std::lock_guard guard(m_mutex);
+	const auto incoming = parsePolicy(root, ApiKeySecretEncoding::Plaintext);
+
+	PolicyData current;
+	current.provisioningMode = m_provisioningMode;
+	current.firstAdminRole = m_firstAdminRole;
+	current.firstAdminSubject = m_firstAdminSubject;
+	current.firstAdminEnrolled = m_firstAdminEnrolled;
+	current.roles = m_roles;
+	current.principals = m_principals;
+	current.apiKeys = m_apiKeys;
+
+	if (JSON::dump(policyToJson(incoming)) == JSON::dump(policyToJson(current)))
+		return false;
+	commitPolicyLocked(incoming);
+	try
+	{
+		saveLocked();
+	}
+	catch (...)
+	{
+		commitPolicyLocked(current);
+		try
+		{
+			saveLocked();
+		}
+		catch (const std::exception &rollbackError)
+		{
+			LOG_ERR << fname << "failed to restore the previous authorization cache after a persistence failure: "
+					<< rollbackError.what();
+		}
+		throw;
+	}
+	LOG_INF << fname << "applied replicated policy: " << incoming.principals.size() << " principals, "
+			<< incoming.roles.size() << " roles";
+	return true;
+}
+
+void AuthorizationStore::validateReplicatedPolicy(const Json::Value &root) const
+{
+	parsePolicy(root, ApiKeySecretEncoding::Plaintext);
+}
+
+const std::string &AuthorizationStore::systemPrincipalId() { return SYSTEM_PRINCIPAL_ID; }
+
+bool AuthorizationStore::migrateLegacyAdministratorPolicy(Json::Value &root)
+{
+	if (!root.isObject() || !root.isMember("Authorization") || !root["Authorization"].isObject())
+		return false;
+	auto &authorization = root["Authorization"];
+	if (authorization.get("first_admin_role", "appmesh-admin").asString() != "appmesh-admin" ||
+		!authorization.isMember("roles") || !authorization["roles"].isObject() ||
+		!authorization["roles"].isMember("appmesh-admin"))
+		return false;
+	auto permissions = readStringSet(authorization["roles"]["appmesh-admin"], "role permissions");
+	for (const char *required : {PERMISSION_KEY_app_manage_all, PERMISSION_KEY_role_update, PERMISSION_KEY_principal_update})
+		if (permissions.count(required) == 0)
+			return false;
+	bool changed = false;
+	for (const char *permission : {PERMISSION_KEY_namespace_set, PERMISSION_KEY_policy_view, PERMISSION_KEY_policy_set})
+		changed = permissions.insert(permission).second || changed;
+	if (changed)
+		authorization["roles"]["appmesh-admin"] = JSON::toJsonArray(permissions);
+	return changed;
+}
+
+AuthorizationStore::PolicyData AuthorizationStore::parsePolicy(const Json::Value &root, ApiKeySecretEncoding encoding)
+{
+	if (!root.isMember("Authorization") || !root["Authorization"].isObject())
+		throw std::invalid_argument("authorization.yaml must contain an Authorization object");
+	const auto &authorization = root["Authorization"];
+	PolicyData data;
+	data.provisioningMode = GET_JSON_STR_VALUE(authorization, "provisioning");
+	if (data.provisioningMode.empty())
+		data.provisioningMode = "explicit-or-minimal";
+	if (data.provisioningMode != "explicit" && data.provisioningMode != "explicit-or-minimal")
+		throw std::invalid_argument("Authorization.provisioning must be explicit or explicit-or-minimal");
+	data.firstAdminRole = GET_JSON_STR_VALUE(authorization, "first_admin_role");
+	if (data.firstAdminRole.empty())
+		data.firstAdminRole = GET_JSON_STR_VALUE(authorization, "bootstrap_admin_role");
+	if (data.firstAdminRole.empty())
+		data.firstAdminRole = "appmesh-admin";
+	data.firstAdminSubject = GET_JSON_STR_VALUE(authorization, "first_admin_subject");
+	if (data.firstAdminSubject.empty())
+		data.firstAdminSubject = DEFAULT_FIRST_ADMIN_SUBJECT;
+	data.firstAdminEnrolled = GET_JSON_BOOL_VALUE(authorization, "first_admin_enrolled");
+
+	if (authorization.isMember("roles"))
+	{
+		if (!authorization["roles"].isObject())
+			throw std::invalid_argument("Authorization.roles must be an object");
+		for (const auto &role : authorization["roles"].getMemberNames())
+		{
+			auto permissions = readStringSet(authorization["roles"][role], "role permissions");
+			validateRolePermissions(permissions);
+			data.roles[role] = std::move(permissions);
+		}
+	}
+	if (data.roles.count(data.firstAdminRole) == 0)
+		throw std::invalid_argument("first_admin_role is not defined in Authorization.roles");
+
+	if (authorization.isMember("principals"))
+	{
+		if (!authorization["principals"].isObject())
+			throw std::invalid_argument("Authorization.principals must be an object");
+		for (const auto &principalId : authorization["principals"].getMemberNames())
+		{
+			const auto &definition = authorization["principals"][principalId];
+			const auto kind = parseKind(GET_JSON_STR_VALUE(definition, "kind"));
+			const auto issuer = GET_JSON_STR_VALUE(definition, "issuer");
+			const auto subject = GET_JSON_STR_VALUE(definition, "subject");
+			if (kind != Principal::Kind::System && principalId != Principal::stableId(issuer, subject))
+				throw std::invalid_argument("OIDC principal key '" + principalId +
+											"' must equal the stable (issuer, subject) identifier '" +
+											Principal::stableId(issuer, subject) +
+											"'; re-key principals in Authorization.principals after an issuer URL change");
+			auto principal = std::make_shared<AuthorizationPrincipal>(principalId, kind, issuer, subject);
+			principal->updatePolicy(definition);
+			for (const auto &role : principal->roles())
+				if (data.roles.count(role) == 0)
+					throw std::invalid_argument("principal references an undefined role: " + role);
+			data.principals[principalId] = std::move(principal);
+		}
+	}
+	if (data.principals.count(SYSTEM_PRINCIPAL_ID) == 0)
+		data.principals[SYSTEM_PRINCIPAL_ID] = std::make_shared<AuthorizationPrincipal>(
+			SYSTEM_PRINCIPAL_ID, Principal::Kind::System, "appmesh-internal", "appmesh");
+
+	if (authorization.isMember("api_keys"))
+	{
+		if (!authorization["api_keys"].isObject())
+			throw std::invalid_argument("Authorization.api_keys must be an object");
+		for (const auto &keyId : authorization["api_keys"].getMemberNames())
+		{
+			const auto &definition = authorization["api_keys"][keyId];
+			const auto principalId = GET_JSON_STR_VALUE(definition, "principal");
+			std::string secret;
+			if (encoding == ApiKeySecretEncoding::Plaintext)
+			{
+				secret = GET_JSON_STR_VALUE(definition, "secret");
+			}
+			else
+			{
+				try
+				{
+					secret = readStoredSecret(keyId, GET_JSON_STR_VALUE(definition, "secret"));
+				}
+				catch (const std::exception &)
+				{
+					LOG_WAR << "AuthorizationStore::parsePolicy() dropped request-signing API key <" << keyId
+							<< ">: the stored secret is not a readable encrypted secret; restore the "
+							   "SecretProtector master key or reissue the key";
+					continue;
+				}
+			}
+			if (principalId.empty() || secret.empty() || data.principals.count(principalId) == 0)
+			{
+				LOG_WAR << "AuthorizationStore::parsePolicy() dropped request-signing API key <" << keyId
+						<< ">: principal is missing or the secret is empty";
+				continue;
+			}
+			ApiKey key{keyId, principalId, std::move(secret), GET_JSON_INT64_VALUE(definition, "created_at")};
+			data.apiKeys[keyId] = std::move(key);
+		}
+	}
+	return data;
+}
+
+Json::Value AuthorizationStore::policyToJson(const PolicyData &data)
+{
+	Json::Value authorization;
+	authorization["provisioning"] = data.provisioningMode;
+	authorization["first_admin_role"] = data.firstAdminRole;
+	authorization["first_admin_subject"] = data.firstAdminSubject;
+	authorization["first_admin_enrolled"] = data.firstAdminEnrolled;
+	Json::Value roles(Json::objectValue);
+	for (const auto &[role, permissions] : data.roles)
+		roles[role] = JSON::toJsonArray(permissions);
+	authorization["roles"] = roles;
+	Json::Value principals(Json::objectValue);
+	for (const auto &[id, principal] : data.principals)
+		principals[id] = principal->asJson();
+	authorization["principals"] = principals;
+	Json::Value apiKeys(Json::objectValue);
+	for (const auto &[keyId, key] : data.apiKeys)
+	{
+		Json::Value entry;
+		entry["principal"] = key.principalId;
+		entry["secret"] = key.secret;
+		entry["created_at"] = key.createdAt;
+		apiKeys[keyId] = std::move(entry);
+	}
+	authorization["api_keys"] = std::move(apiKeys);
+	Json::Value root;
+	root["Authorization"] = std::move(authorization);
+	return root;
+}
+
+void AuthorizationStore::commitPolicyLocked(const PolicyData &data)
+{
+	m_provisioningMode = data.provisioningMode;
+	m_firstAdminRole = data.firstAdminRole;
+	m_firstAdminSubject = data.firstAdminSubject;
+	m_firstAdminEnrolled = data.firstAdminEnrolled;
+	m_roles = data.roles;
+	m_principals = data.principals;
+	m_apiKeys = data.apiKeys;
+}
+
+void AuthorizationStore::requireWritablePolicyLocked() const
+{
+	if (m_replicaMode)
+		throw AuthorizationException(
+			"this node replicates the owner's authorization policy; apply the change on the owner node");
+}
+
+void AuthorizationStore::load(const Json::Value &root)
+{
+	std::lock_guard<std::recursive_mutex> snapshotGuard(ReplicationSnapshot::mutex());
+	std::lock_guard guard(m_mutex);
+	commitPolicyLocked(parsePolicy(root, ApiKeySecretEncoding::Protected));
+}
+
+void AuthorizationStore::initializeFirstAdminEnrollment()
+{
+	const static char fname[] = "AuthorizationStore::initializeFirstAdminEnrollment() ";
+	std::lock_guard<std::recursive_mutex> snapshotGuard(ReplicationSnapshot::mutex());
+	std::lock_guard guard(m_mutex);
+	const auto authMode = Utility::getenv(AUTH_MODE_ENV, BUILTIN_AUTH_MODE);
+	if (authMode != BUILTIN_AUTH_MODE && authMode != EXTERNAL_AUTH_MODE)
+		throw std::invalid_argument(std::string(AUTH_MODE_ENV) + " must be builtin or external");
+	m_builtinAuthentication = authMode == BUILTIN_AUTH_MODE;
+
+	const auto legacyProofPath = SecretProtector::secretsFilePath("first-admin-enrollment-token");
+	if (Utility::isFileExist(legacyProofPath))
+		Utility::removeFile(legacyProofPath);
+
+	const auto authRole = resolveAuthRole();
+	m_firstAdminEnrollmentEnabled =
+		authMode == BUILTIN_AUTH_MODE && (authRole == "standalone" || authRole == "owner") && !m_replicaMode;
+
+	if (!m_replicaMode)
+		mergeDiskPolicyLocked();
+	const bool inferredEnrollment = hasFirstAdminLocked();
+	if (inferredEnrollment && !m_firstAdminEnrolled)
+	{
+		m_firstAdminEnrolled = true;
+		if (!m_replicaMode)
+			saveLocked();
+	}
+	if (!m_firstAdminEnrollmentEnabled || m_firstAdminEnrolled)
+		return;
+
+	LOG_INF << fname << "first-admin enrollment is available only to the packaged administrator from loopback";
+}
+
+bool AuthorizationStore::hasFirstAdminLocked() const
+{
+	for (const auto &[id, principal] : m_principals)
+	{
+		if (id != SYSTEM_PRINCIPAL_ID && principal->roles().count(m_firstAdminRole) != 0)
+			return true;
+	}
+	return false;
+}
+
+void AuthorizationStore::validateRoles(const std::set<std::string> &roles) const
+{
+	for (const auto &role : roles)
+		if (m_roles.count(role) == 0)
+			throw std::invalid_argument("principal references an undefined role: " + role);
+}
+
+std::size_t AuthorizationStore::activeFirstAdminCountLocked() const
+{
+	std::size_t count = 0;
+	for (const auto &[id, principal] : m_principals)
+	{
+		if (id != SYSTEM_PRINCIPAL_ID && principal->active() && principal->roles().count(m_firstAdminRole) != 0)
+			++count;
+	}
+	return count;
 }
 
 void AuthorizationStore::mergeDiskPolicyLocked()
@@ -1081,129 +1195,6 @@ void AuthorizationStore::saveLocked() const
 	Utility::writeFileAtomic(path, Utility::jsonToYaml(root), 0600, "authorization configuration");
 }
 
-Json::Value AuthorizationStore::replicationSnapshotJson() const
-{
-	std::lock_guard<std::recursive_mutex> snapshotGuard(ReplicationSnapshot::mutex());
-	std::lock_guard guard(m_mutex);
-	PolicyData current;
-	current.provisioningMode = m_provisioningMode;
-	current.firstAdminRole = m_firstAdminRole;
-	current.firstAdminSubject = m_firstAdminSubject;
-	current.firstAdminEnrolled = m_firstAdminEnrolled;
-	current.roles = m_roles;
-	current.principals = m_principals;
-	current.apiKeys = m_apiKeys;
-	return policyToJson(current);
-}
-
-void AuthorizationStore::validateReplicatedPolicy(const Json::Value &root) const
-{
-	parsePolicy(root, ApiKeySecretEncoding::Plaintext);
-}
-
-bool AuthorizationStore::applyReplicatedPolicy(const Json::Value &root)
-{
-	const static char fname[] = "AuthorizationStore::applyReplicatedPolicy() ";
-	std::lock_guard<std::recursive_mutex> snapshotGuard(ReplicationSnapshot::mutex());
-	std::lock_guard guard(m_mutex);
-	const auto incoming = parsePolicy(root, ApiKeySecretEncoding::Plaintext);
-
-	PolicyData current;
-	current.provisioningMode = m_provisioningMode;
-	current.firstAdminRole = m_firstAdminRole;
-	current.firstAdminSubject = m_firstAdminSubject;
-	current.firstAdminEnrolled = m_firstAdminEnrolled;
-	current.roles = m_roles;
-	current.principals = m_principals;
-	current.apiKeys = m_apiKeys;
-
-	if (JSON::dump(policyToJson(incoming)) == JSON::dump(policyToJson(current)))
-		return false;
-	commitPolicyLocked(incoming);
-	try
-	{
-		saveLocked();
-	}
-	catch (...)
-	{
-		commitPolicyLocked(current);
-		try
-		{
-			saveLocked();
-		}
-		catch (const std::exception &rollbackError)
-		{
-			LOG_ERR << fname << "failed to restore the previous authorization cache after a persistence failure: "
-					<< rollbackError.what();
-		}
-		throw;
-	}
-	LOG_INF << fname << "applied replicated policy: " << incoming.principals.size() << " principals, "
-			<< incoming.roles.size() << " roles";
-	return true;
-}
-
-void AuthorizationStore::initializeFirstAdminEnrollment()
-{
-	const static char fname[] = "AuthorizationStore::initializeFirstAdminEnrollment() ";
-	std::lock_guard<std::recursive_mutex> snapshotGuard(ReplicationSnapshot::mutex());
-	std::lock_guard guard(m_mutex);
-	const auto authMode = Utility::getenv(AUTH_MODE_ENV, BUILTIN_AUTH_MODE);
-	if (authMode != BUILTIN_AUTH_MODE && authMode != EXTERNAL_AUTH_MODE)
-		throw std::invalid_argument(std::string(AUTH_MODE_ENV) + " must be builtin or external");
-	m_builtinAuthentication = authMode == BUILTIN_AUTH_MODE;
-
-	const auto legacyProofPath = SecretProtector::secretsFilePath("first-admin-enrollment-token");
-	if (Utility::isFileExist(legacyProofPath))
-		Utility::removeFile(legacyProofPath);
-
-	const auto authRole = resolveAuthRole();
-	m_firstAdminEnrollmentEnabled =
-		authMode == BUILTIN_AUTH_MODE && (authRole == "standalone" || authRole == "owner") && !m_replicaMode;
-
-	if (!m_replicaMode)
-		mergeDiskPolicyLocked();
-	const bool inferredEnrollment = hasFirstAdminLocked();
-	if (inferredEnrollment && !m_firstAdminEnrolled)
-	{
-		m_firstAdminEnrolled = true;
-		if (!m_replicaMode)
-			saveLocked();
-	}
-	if (!m_firstAdminEnrollmentEnabled || m_firstAdminEnrolled)
-		return;
-
-	LOG_INF << fname << "first-admin enrollment is available only to the packaged administrator from loopback";
-}
-
-bool AuthorizationStore::hasFirstAdminLocked() const
-{
-	for (const auto &[id, principal] : m_principals)
-	{
-		if (id != SYSTEM_PRINCIPAL_ID && principal->roles().count(m_firstAdminRole) != 0)
-			return true;
-	}
-	return false;
-}
-
-std::size_t AuthorizationStore::activeFirstAdminCountLocked() const
-{
-	std::size_t count = 0;
-	for (const auto &[id, principal] : m_principals)
-	{
-		if (id != SYSTEM_PRINCIPAL_ID && principal->active() && principal->roles().count(m_firstAdminRole) != 0)
-			++count;
-	}
-	return count;
-}
-
-void AuthorizationStore::validateRoles(const std::set<std::string> &roles) const
-{
-	for (const auto &role : roles)
-		if (m_roles.count(role) == 0)
-			throw std::invalid_argument("principal references an undefined role: " + role);
-}
-
 Principal::Kind AuthorizationStore::parseKind(const std::string &kind)
 {
 	if (kind == "user")
@@ -1214,5 +1205,3 @@ Principal::Kind AuthorizationStore::parseKind(const std::string &kind)
 		return Principal::Kind::System;
 	throw std::invalid_argument("principal kind must be user, service, or system");
 }
-
-const std::string &AuthorizationStore::systemPrincipalId() { return SYSTEM_PRINCIPAL_ID; }

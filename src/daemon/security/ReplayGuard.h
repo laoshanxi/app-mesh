@@ -16,20 +16,21 @@ public:
 		Duplicate,
 	};
 
-	/// Records `nonce` under `namespaceKey`. Returns Duplicate when the same
-	/// pair was already recorded and has not expired yet.
+	/// Hard cap so unique-nonce floods cannot grow the cache; expired entries are swept first.
+	static constexpr std::size_t MAX_ENTRIES = 100000;
+
+	ReplayGuard() = default;
+
+	/// Record `nonce` under `namespaceKey`; returns Duplicate when the pair is still recorded.
 	Verdict check(const std::string &namespaceKey, const std::string &nonce, std::chrono::seconds window);
 
 	std::size_t size() const;
 	void clear();
 
-	/// Hard cap so a flood of unique nonces cannot grow the cache unbounded;
-	/// expired entries are swept first, oldest-inserted entries after that.
-	static constexpr std::size_t MAX_ENTRIES = 100000;
-
-	ReplayGuard() = default;
-
 private:
+	ReplayGuard(const ReplayGuard &) = delete;
+	ReplayGuard &operator=(const ReplayGuard &) = delete;
+
 	struct Entry
 	{
 		std::chrono::steady_clock::time_point recordedAt;
@@ -41,7 +42,4 @@ private:
 	mutable std::mutex m_mutex;
 	std::unordered_map<std::string, Entry> m_seen;
 	std::uint64_t m_insertCounter = 0;
-
-	ReplayGuard(const ReplayGuard &) = delete;
-	ReplayGuard &operator=(const ReplayGuard &) = delete;
 };

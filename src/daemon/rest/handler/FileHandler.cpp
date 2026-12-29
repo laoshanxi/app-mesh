@@ -112,8 +112,8 @@ void FileHandler::apiFileDownload(const std::shared_ptr<HttpRequest> &message, c
 		if (jailRejected)
 		{
 			LOG_ERR << fname << "Resolved file path is not allowed | FilePath=" << file;
-			message->reply(web::http::status_codes::Forbidden,
-						   Utility::text2json(Utility::filePathNotAllowedMessage(m_context.configuration()->getFileAllowedBaseDir())));
+			message->reply(web::http::status_codes::Forbidden, Utility::text2json(Utility::filePathNotAllowedMessage(
+																   m_context.configuration()->getFileAllowedBaseDir())));
 			return;
 		}
 		message->reply(web::http::status_codes::InternalError, Utility::text2json("failed to read file"));
@@ -211,8 +211,8 @@ void FileHandler::apiFileUpload(const std::shared_ptr<HttpRequest> &message, con
 		if (upload.m_rejected)
 		{
 			LOG_ERR << fname << "Resolved upload path is not allowed | FilePath=" << file;
-			message->reply(web::http::status_codes::Forbidden,
-						   Utility::text2json(Utility::filePathNotAllowedMessage(m_context.configuration()->getFileAllowedBaseDir())));
+			message->reply(web::http::status_codes::Forbidden, Utility::text2json(Utility::filePathNotAllowedMessage(
+																   m_context.configuration()->getFileAllowedBaseDir())));
 			return;
 		}
 		if (!upload.m_file.is_open())
@@ -277,8 +277,8 @@ void FileHandler::apiFileUploadUrl(const std::shared_ptr<HttpRequest> &message, 
 
 	const auto issued = UploadTicket::instance().issue(file, overwrite, principalId, ttlSeconds);
 	const auto &[ticket, claims] = issued;
-	LOG_INF << fname << "Issued single-use upload ticket for <" << file << "> to <" << principalId << "> (ttl "
-			<< ttlSeconds << "s)";
+	LOG_INF << fname << "Issued single-use upload ticket for <" << file << "> to <" << principalId << "> (ttl " << ttlSeconds
+			<< "s)";
 
 	Json::Value headers(Json::objectValue);
 	headers[HTTP_HEADER_KEY_file_path] = Utility::encodeURIComponent(file);
@@ -322,8 +322,8 @@ void FileHandler::apiFileDelete(const std::shared_ptr<HttpRequest> &message, con
 	case Utility::JailUnlinkStatus::Removed:
 		break;
 	case Utility::JailUnlinkStatus::Rejected:
-		message->reply(web::http::status_codes::Forbidden,
-					   Utility::text2json(Utility::filePathNotAllowedMessage(m_context.configuration()->getFileAllowedBaseDir())));
+		message->reply(web::http::status_codes::Forbidden, Utility::text2json(Utility::filePathNotAllowedMessage(
+															   m_context.configuration()->getFileAllowedBaseDir())));
 		return;
 	case Utility::JailUnlinkStatus::NotFound:
 		message->reply(web::http::status_codes::NotFound, Utility::text2json("file not found"));

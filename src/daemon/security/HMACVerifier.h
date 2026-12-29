@@ -11,10 +11,7 @@
 
 class SharedMemory;
 
-/*
-One instance per managed system process spawn: the constructor generates a
-fresh pre-shared key, so a restart always proves itself with a new key.
-*/
+/// One instance per managed system process spawn; the constructor generates a fresh pre-shared key.
 class HMACVerifier : public TimerHandler
 {
 public:
@@ -24,22 +21,18 @@ public:
 	std::string generateHMAC(const std::string &message) const;
 	bool verifyHMAC(const std::string &message, const std::string &receivedHmac) const;
 
-	// Returns the absolute path of the segment holding the key, for export to
-	// the child via ENV_PSK_SHM (empty on failure).
-	// execUser: when non-empty, the shared memory segment is handed to that
-	// user so a child running under it can read the key.
+	/// Absolute path of the key segment for ENV_PSK_SHM (empty on failure); execUser hands the segment to that user.
 	std::string writePSKToSHM(const std::string &execUser = "");
-	bool waitPSKRead();      // blocking; after waitPSKReadAsync it reports the async result instead
-	void waitPSKReadAsync(); // polls on the timer thread; for restart paths that must not block the caller
+	bool waitPSKRead();      ///< Blocking; after waitPSKReadAsync reports the async result instead
+	void waitPSKReadAsync(); ///< Polls on the timer thread for restart paths that must not block
 
 private:
-	const std::string m_psk;
-
-	std::shared_ptr<SharedMemory> m_shmPtr;
-	std::shared_future<bool> m_readResult;
-
 	HMACVerifier(const HMACVerifier &) = delete;
 	HMACVerifier &operator=(const HMACVerifier &) = delete;
 	HMACVerifier(HMACVerifier &&) = delete;
 	HMACVerifier &operator=(HMACVerifier &&) = delete;
+
+	const std::string m_psk;
+	std::shared_ptr<SharedMemory> m_shmPtr;
+	std::shared_future<bool> m_readResult;
 };

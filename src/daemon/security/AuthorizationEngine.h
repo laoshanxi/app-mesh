@@ -34,15 +34,14 @@ public:
 	{
 		std::string principalId;
 		std::string action;
-		std::string resourceType; // "apps"; unknown type is denied
+		std::string resourceType; ///< "apps"; unknown type is denied
 		std::string namespaceName;
 		std::string resourceName;
 		std::string ownerPrincipalId;
-		int legacyPermission = 11;    // App share bits; ignored outside default namespace
-		std::string legacyGlobalPermission; // Checked only after explicit deny bindings.
-		const SubjectContext *context = nullptr; // null resolves via Security and TenancyStore
-		/// False when the request names a type or a resource that was not resolved
-		/// to a concrete existing app; disables legacy ownerless/share rules.
+		int legacyPermission = 11;               ///< App share bits; ignored outside default namespace
+		std::string legacyGlobalPermission;      ///< Checked only after explicit deny bindings
+		const SubjectContext *context = nullptr; ///< null resolves via Security and TenancyStore
+		/// False when the resource was not resolved to an existing app; disables legacy ownerless/share rules.
 		bool concreteResource = true;
 	};
 
@@ -50,20 +49,16 @@ public:
 	AuthorizationDecision decide(const Request &request) const;
 	/// {allow, reason, revision, effective_actions: [...]}
 	Json::Value explain(const Request &request) const;
-	/// Canonical action list of a resource type in policy order; an unknown
-	/// resource type yields an empty list.
+	/// Canonical action list of a resource type in policy order; unknown type yields an empty list.
 	static const std::vector<std::string> &actionsForResource(const std::string &resourceType);
-	/// Read actions ("view"/"output"/"subscribe"); the legacy set is identical
-	/// ("run" is never a read: execution requires an explicit grant).
+	/// Read actions ("view"/"output"/"subscribe"); legacy set is identical, and "run" is never a read.
 	static bool isReadAction(const std::string &action);
 	static bool isLegacyReadAction(const std::string &action);
-	/// Resolve a principal through the supplied lookups. Fails closed when the
-	/// principal is missing or inactive; only an existing active principal
-	/// yields an active context and loads its permissions.
-	static SubjectContext resolveSubjectContext(
-		const std::string &principalId,
-		const std::function<std::shared_ptr<AuthorizationPrincipal>(const std::string &)> &principalLookup,
-		const std::function<std::set<std::string>(const std::string &)> &permissionsLookup);
+	/// Resolve a principal via the supplied lookups; fails closed when missing or inactive.
+	static SubjectContext
+	resolveSubjectContext(const std::string &principalId,
+						  const std::function<std::shared_ptr<AuthorizationPrincipal>(const std::string &)> &principalLookup,
+						  const std::function<std::set<std::string>(const std::string &)> &permissionsLookup);
 
 private:
 	struct CompiledRule

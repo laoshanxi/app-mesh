@@ -43,7 +43,6 @@ public:
 	virtual void shutdown() = 0;
 	virtual bool connected() const = 0;
 
-	/// True when the peer pins the identity presented at the upgrade, so one
-	/// connection cannot serve two bearers.
+	/// True when the peer pins the identity presented at the upgrade, so one connection cannot serve two bearers.
 	virtual bool pinsHandshakePrincipal() const { return false; }
 };

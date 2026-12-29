@@ -436,6 +436,86 @@ void Utility::writeFileAtomic(const std::string &path, const std::string &conten
 	}
 }
 
+std::map<std::string, std::string> Utility::fileAttributeHeaders(const std::string &file)
+{
+	std::map<std::string, std::string> headers;
+	if (const auto stat = os::fileStat(file))
+	{
+		const auto &[fileMode, fileUser, fileGroup] = *stat;
+		headers[HTTP_HEADER_KEY_file_mode] = std::to_string(fileMode);
+		headers[HTTP_HEADER_KEY_file_user] = fileUser;
+		headers[HTTP_HEADER_KEY_file_group] = fileGroup;
+	}
+	return headers;
+}
+
+std::optional<int> Utility::parseFilePermission(const std::string &mode)
+{
+	if (mode.empty() || mode.size() > 10)
+		return std::nullopt;
+	unsigned int value = 0;
+	const auto parsed = std::from_chars(mode.data(), mode.data() + mode.size(), value);
+	if (parsed.ec != std::errc{} || parsed.ptr != mode.data() + mode.size() || value > 0777)
+		return std::nullopt;
+	return static_cast<int>(value);
+}
+
+void Utility::applyFilePermission(const std::string &file, HttpHeaderMap headers, int fd)
+{
+	const static char fname[] = "Utility::applyFilePermission() ";
+
+	if (fd < 0 && !Utility::isFileExist(file))
+	{
+		return;
+	}
+
+#if !defined(_WIN32)
+	auto userIt = headers.find(HTTP_HEADER_KEY_file_user);
+	auto groupIt = headers.find(HTTP_HEADER_KEY_file_group);
+	if (userIt != headers.end() && groupIt != headers.end() && !userIt->second.empty() && !groupIt->second.empty())
+	{
+		if (Utility::runningInContainer())
+		{
+			LOG_DBG << fname << "Ignoring remote owner <" << userIt->second << ":" << groupIt->second
+					<< "> for container file <" << file << ">";
+		}
+		else
+		{
+			try
+			{
+				if (fd >= 0)
+					os::fchown(fd, userIt->second, groupIt->second);
+				else
+					os::chown(file, userIt->second, groupIt->second);
+			}
+			catch (...)
+			{
+				LOG_WAR << fname << "Invalid user/group ID value: " << userIt->second << "/" << groupIt->second;
+			}
+		}
+	}
+#endif
+
+	if (auto modeIt = headers.find(HTTP_HEADER_KEY_file_mode); modeIt != headers.end() && !modeIt->second.empty())
+	{
+		const auto parsedMode = Utility::parseFilePermission(modeIt->second);
+		if (!parsedMode)
+		{
+			LOG_WAR << fname << "Invalid file mode value: " << modeIt->second;
+			return;
+		}
+		int mode = *parsedMode;
+		if (Utility::runningInContainer())
+			mode |= 0400;
+#if !defined(_WIN32)
+		if (fd >= 0)
+			os::fileChmodFd(fd, static_cast<uint16_t>(mode));
+		else
+#endif
+			os::fileChmod(file, static_cast<uint16_t>(mode));
+	}
+}
+
 std::string Utility::readFile(const std::string &path)
 {
 	const static char fname[] = "Utility::readFile() ";
@@ -663,86 +743,6 @@ std::string Utility::readFileCpp(const std::string &path, long *position, long m
 	return fileBytesToUtf8(result);
 }
 
-std::map<std::string, std::string> Utility::fileAttributeHeaders(const std::string &file)
-{
-	std::map<std::string, std::string> headers;
-	if (const auto stat = os::fileStat(file))
-	{
-		const auto &[fileMode, fileUser, fileGroup] = *stat;
-		headers[HTTP_HEADER_KEY_file_mode] = std::to_string(fileMode);
-		headers[HTTP_HEADER_KEY_file_user] = fileUser;
-		headers[HTTP_HEADER_KEY_file_group] = fileGroup;
-	}
-	return headers;
-}
-
-std::optional<int> Utility::parseFilePermission(const std::string &mode)
-{
-	if (mode.empty() || mode.size() > 10)
-		return std::nullopt;
-	unsigned int value = 0;
-	const auto parsed = std::from_chars(mode.data(), mode.data() + mode.size(), value);
-	if (parsed.ec != std::errc{} || parsed.ptr != mode.data() + mode.size() || value > 0777)
-		return std::nullopt;
-	return static_cast<int>(value);
-}
-
-void Utility::applyFilePermission(const std::string &file, HttpHeaderMap headers, int fd)
-{
-	const static char fname[] = "Utility::applyFilePermission() ";
-
-	if (fd < 0 && !Utility::isFileExist(file))
-	{
-		return;
-	}
-
-#if !defined(_WIN32)
-	auto userIt = headers.find(HTTP_HEADER_KEY_file_user);
-	auto groupIt = headers.find(HTTP_HEADER_KEY_file_group);
-	if (userIt != headers.end() && groupIt != headers.end() && !userIt->second.empty() && !groupIt->second.empty())
-	{
-		if (Utility::runningInContainer())
-		{
-			LOG_DBG << fname << "Ignoring remote owner <" << userIt->second << ":" << groupIt->second
-					<< "> for container file <" << file << ">";
-		}
-		else
-		{
-			try
-			{
-				if (fd >= 0)
-					os::fchown(fd, userIt->second, groupIt->second);
-				else
-					os::chown(file, userIt->second, groupIt->second);
-			}
-			catch (...)
-			{
-				LOG_WAR << fname << "Invalid user/group ID value: " << userIt->second << "/" << groupIt->second;
-			}
-		}
-	}
-#endif
-
-	if (auto modeIt = headers.find(HTTP_HEADER_KEY_file_mode); modeIt != headers.end() && !modeIt->second.empty())
-	{
-		const auto parsedMode = Utility::parseFilePermission(modeIt->second);
-		if (!parsedMode)
-		{
-			LOG_WAR << fname << "Invalid file mode value: " << modeIt->second;
-			return;
-		}
-		int mode = *parsedMode;
-		if (Utility::runningInContainer())
-			mode |= 0400;
-#if !defined(_WIN32)
-		if (fd >= 0)
-			os::fileChmodFd(fd, static_cast<uint16_t>(mode));
-		else
-#endif
-			os::fileChmod(file, static_cast<uint16_t>(mode));
-	}
-}
-
 namespace
 {
 	bool pathPrefixMatch(const std::string &path, const std::string &prefixWithSlash, const std::string &prefixExact)
@@ -783,15 +783,56 @@ namespace
 	}
 }
 
-std::string Utility::filePathNotAllowedMessage(const std::string &allowedBaseDir)
+bool Utility::isPathTraversalSafe(const std::string &baseDir, const std::string &filePath)
 {
-	if (allowedBaseDir == getWorkDir())
+	std::error_code ec;
+
+	fs::path canonicalBase = fs::canonical(fs::path(baseDir), ec);
+	if (ec)
 	{
-		const auto workDir = fs::path(getWorkDir());
-		return "File path is not allowed; only <" + (workDir / APPMESH_WORK_SHARE_DIR).string() + "> and <" +
-			   (workDir / APPMESH_WORKSPACES_DIR).string() + "> are exchangeable under the default file jail";
+		return false;
 	}
-	return "File path is not allowed; the allowed base directory is <" + allowedBaseDir + ">";
+
+	fs::path file(filePath);
+
+	fs::path resolvedPath = fs::canonical(file, ec);
+	if (ec)
+	{
+		fs::path remaining;
+		fs::path ancestor = std::move(file);
+		while (!ancestor.empty())
+		{
+			fs::path parent = ancestor.parent_path();
+			if (parent == ancestor)
+				break;
+			remaining = ancestor.filename() / remaining;
+			ancestor = std::move(parent);
+			fs::path canonicalAncestor = fs::canonical(ancestor, ec);
+			if (!ec)
+			{
+				resolvedPath = canonicalAncestor / remaining;
+				break;
+			}
+		}
+		if (ec)
+		{
+			return false;
+		}
+	}
+
+	std::string baseStr = canonicalBase.string();
+	if (baseStr.back() != fs::path::preferred_separator)
+	{
+		baseStr += fs::path::preferred_separator;
+	}
+	std::string resolvedStr = resolvedPath.string();
+
+	if (!pathPrefixMatch(resolvedStr, baseStr, canonicalBase.string()))
+	{
+		return false;
+	}
+
+	return true;
 }
 
 bool Utility::validateFilePath(const std::string &filePath, const std::string &allowedBaseDir)
@@ -835,6 +876,17 @@ bool Utility::validateFilePath(const std::string &filePath, const std::string &a
 	if (!resolveEc && isPseudoFsPath(resolvedPath.string()))
 		return false;
 	return true;
+}
+
+std::string Utility::filePathNotAllowedMessage(const std::string &allowedBaseDir)
+{
+	if (allowedBaseDir == getWorkDir())
+	{
+		const auto workDir = fs::path(getWorkDir());
+		return "File path is not allowed; only <" + (workDir / APPMESH_WORK_SHARE_DIR).string() + "> and <" +
+			   (workDir / APPMESH_WORKSPACES_DIR).string() + "> are exchangeable under the default file jail";
+	}
+	return "File path is not allowed; the allowed base directory is <" + allowedBaseDir + ">";
 }
 
 int Utility::openFileWithinJail(const std::string &filePath, bool forWrite, const std::string &allowedBaseDir,
@@ -1122,56 +1174,4 @@ bool Utility::createDirectoriesWithinJail(const std::string &dirPath, const std:
 		return false;
 	return validateFilePath(resolvedDir, allowedBaseDir);
 #endif
-}
-
-bool Utility::isPathTraversalSafe(const std::string &baseDir, const std::string &filePath)
-{
-	std::error_code ec;
-
-	fs::path canonicalBase = fs::canonical(fs::path(baseDir), ec);
-	if (ec)
-	{
-		return false;
-	}
-
-	fs::path file(filePath);
-
-	fs::path resolvedPath = fs::canonical(file, ec);
-	if (ec)
-	{
-		fs::path remaining;
-		fs::path ancestor = std::move(file);
-		while (!ancestor.empty())
-		{
-			fs::path parent = ancestor.parent_path();
-			if (parent == ancestor)
-				break;
-			remaining = ancestor.filename() / remaining;
-			ancestor = std::move(parent);
-			fs::path canonicalAncestor = fs::canonical(ancestor, ec);
-			if (!ec)
-			{
-				resolvedPath = canonicalAncestor / remaining;
-				break;
-			}
-		}
-		if (ec)
-		{
-			return false;
-		}
-	}
-
-	std::string baseStr = canonicalBase.string();
-	if (baseStr.back() != fs::path::preferred_separator)
-	{
-		baseStr += fs::path::preferred_separator;
-	}
-	std::string resolvedStr = resolvedPath.string();
-
-	if (!pathPrefixMatch(resolvedStr, baseStr, canonicalBase.string()))
-	{
-		return false;
-	}
-
-	return true;
 }

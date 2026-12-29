@@ -20,11 +20,9 @@
 
 namespace dgn
 {
-	// Upper bound for an Authorization header value; oversized headers are rejected
-	// before token parsing on both the HTTP and WS entry points.
+	/// Upper bound for an Authorization header on HTTP and WS; oversized values are rejected before parsing.
 	constexpr std::size_t MAX_JWT_TOKEN_LENGTH = 8 * 1024;
-	// Transport identity pinned at WS upgrade time; stored as the drogon
-	// connection context.
+	/// Transport identity pinned at WS upgrade time; stored as the drogon connection context.
 	struct WsSession
 	{
 		std::string connId;
@@ -32,7 +30,6 @@ namespace dgn
 		std::string peerAddress;
 		std::string principalId;
 	};
-
 }
 
 class DrogonAdaptor
@@ -49,7 +46,7 @@ public:
 	void start();
 	void stop();
 
-	// WS controller callbacks (run on drogon IO loop threads).
+	/// WS controller callbacks (run on drogon IO loop threads).
 	void onWsOpen(const drogon::HttpRequestPtr &req, const drogon::WebSocketConnectionPtr &conn);
 	void onWsMessage(const drogon::WebSocketConnectionPtr &conn, std::string &&message, drogon::WebSocketMessageType type);
 	void onWsClose(const drogon::WebSocketConnectionPtr &conn);
@@ -65,24 +62,20 @@ private:
 	bool waitForLoopState(bool running, int timeoutMs);
 	void handleHttpRequest(const drogon::HttpRequestPtr &req, drogon::RequestStreamPtr &&stream,
 						   drogon::AdviceCallback &&callback);
-	// Generic pipeline into the shared worker (auth, X-Target-Host forwarding,
-	// REST dispatch); `requestPath` normalizes the path. A prebuilt `replyCtx`
-	// replaces the default HTTP callback; `extraHeaders` ride on the request.
+	// Worker pipeline: auth, forwarding, REST dispatch; replyCtx replaces the HTTP callback, extraHeaders ride along.
 	void handleWorkerRequest(const drogon::HttpRequestPtr &req, drogon::RequestStreamPtr &&stream,
 							 drogon::AdviceCallback &&callback, std::string requestPath,
 							 std::shared_ptr<WSS::ReplyContext> replyCtx = nullptr,
 							 std::map<std::string, std::string> extraHeaders = {});
 	void handleDownload(const drogon::HttpRequestPtr &req, drogon::AdviceCallback &&callback);
-	// SSE output follow: served natively (subscription + backfill), never enters
-	// the worker pipeline.
-	void handleOutputStream(const drogon::HttpRequestPtr &req, drogon::AdviceCallback &&callback);
-	// SSE task RPC: opens the chunked response here, then hands the request to
-	// the worker pipeline so auth/hardening/CSRF apply unchanged.
-	void handleTaskStream(const drogon::HttpRequestPtr &req, drogon::RequestStreamPtr &&stream,
-						  drogon::AdviceCallback &&callback);
 	void handleUpload(const drogon::HttpRequestPtr &req, drogon::RequestStreamPtr &&stream,
 					  drogon::AdviceCallback &&callback, bool ticketRedeem = false);
 	void handleFileDelete(const drogon::HttpRequestPtr &req, drogon::AdviceCallback &&callback);
+	// SSE output follow: served natively (subscription + backfill), never enters the worker pipeline.
+	void handleOutputStream(const drogon::HttpRequestPtr &req, drogon::AdviceCallback &&callback);
+	// SSE task RPC: opens the chunked response here, then hands to the worker pipeline so auth/CSRF apply unchanged.
+	void handleTaskStream(const drogon::HttpRequestPtr &req, drogon::RequestStreamPtr &&stream,
+						  drogon::AdviceCallback &&callback);
 
 	std::shared_ptr<WSS::ReplyContext> createHttpReplyContext(drogon::AdviceCallback &&callback);
 	std::shared_ptr<WSS::ReplyContext> createWebSocketReplyContext(const drogon::WebSocketConnectionPtr &conn,

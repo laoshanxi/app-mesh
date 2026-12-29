@@ -23,6 +23,8 @@ namespace
 	{
 		return path == "/appmesh/auth/replication/policy" && !bearer.empty();
 	}
+
+	bool isFileRoute(const std::string &path) { return path == "/appmesh/files"; }
 }
 
 RequestHardening &RequestHardening::instance()
@@ -31,16 +33,7 @@ RequestHardening &RequestHardening::instance()
 	return singleton;
 }
 
-namespace
-{
-	bool isFileRoute(const std::string &path)
-	{
-		return path == "/appmesh/files";
-	}
-}
-
-std::string RequestHardening::canonicalFileRoute(const std::string &path, const std::uint8_t *&body,
-												 std::size_t &bodySize)
+std::string RequestHardening::canonicalFileRoute(const std::string &path, const std::uint8_t *&body, std::size_t &bodySize)
 {
 	auto signingPath = path;
 	if (signingPath == "/appmesh/files/ws")
@@ -65,8 +58,7 @@ RequestHardening::Decision RequestHardening::evaluate(const Input &input)
 		return decision;
 
 	const auto window = std::clamp(config->getRequestReplayWindowSeconds(), 10, 3600);
-	const bool hasSignatureHeaders =
-		!input.keyId.empty() || !input.timestamp.empty() || !input.signature.empty();
+	const bool hasSignatureHeaders = !input.keyId.empty() || !input.timestamp.empty() || !input.signature.empty();
 	const bool authenticated = !input.bearer.empty() || !input.transportPrincipal.empty();
 	if (isInternalCapabilityBearer(input.bearer))
 		return decision;
@@ -80,10 +72,9 @@ RequestHardening::Decision RequestHardening::evaluate(const Input &input)
 	{
 		if (hasSignatureHeaders)
 		{
-			const auto verification =
-				RequestSignature::verify(input.method, input.path, RequestSignature::canonicalQuery(input.query),
-										 input.body, input.bodySize, input.keyId, input.timestamp, input.nonce,
-										 input.signature, std::chrono::seconds(window));
+			const auto verification = RequestSignature::verify(
+				input.method, input.path, RequestSignature::canonicalQuery(input.query), input.body, input.bodySize,
+				input.keyId, input.timestamp, input.nonce, input.signature, std::chrono::seconds(window));
 			if (!verification.valid)
 			{
 				if (signatureMode == "enforce")
@@ -101,8 +92,8 @@ RequestHardening::Decision RequestHardening::evaluate(const Input &input)
 		}
 		else if (authenticated)
 		{
-			const bool agentPrecheck = input.agentPrecheck && input.method == "GET" &&
-									   input.path == "/appmesh/principals/self";
+			const bool agentPrecheck =
+				input.agentPrecheck && input.method == "GET" && input.path == "/appmesh/principals/self";
 			if (!agentPrecheck)
 			{
 				if (signatureMode == "enforce")
@@ -165,9 +156,10 @@ RequestHardening::Decision RequestHardening::evaluate(const Input &input)
 			else if (const auto credential = Utility::bearerCredential(input.bearer); !credential.empty())
 				namespaceKey = "bearer:" + RequestSignature::sha256Hex(credential.data(), credential.size()).substr(0, 16);
 			if (namespaceKey.empty())
-				namespaceKey = input.keyId.empty()
-								   ? "anonymous"
-								   : "key:" + RequestSignature::sha256Hex(input.keyId.data(), input.keyId.size()).substr(0, 16);
+				namespaceKey =
+					input.keyId.empty()
+						? "anonymous"
+						: "key:" + RequestSignature::sha256Hex(input.keyId.data(), input.keyId.size()).substr(0, 16);
 			if (m_guard.check(namespaceKey, nonce, std::chrono::seconds(acceptance)) == ReplayGuard::Verdict::Duplicate)
 			{
 				if (replayMode == "enforce")

@@ -9,11 +9,7 @@
 
 #include <json/json.h>
 
-/// A follower announces its advertised host and port on each pull; the owner
-/// keys the announcement by the token label from the pull credential and
-/// returns the node list with the policy snapshot. Followers cache that list,
-/// so every node answers GET /appmesh/cluster/nodes locally. A node without
-/// replication reports itself only.
+/// Cluster node registry: owner keys follower announcements by credential label, followers cache the owner's node list.
 class ClusterNodes
 {
 public:
@@ -32,7 +28,7 @@ public:
 
 	struct LocalNode
 	{
-		std::string role; // owner | follower | standalone
+		std::string role; ///< owner | follower | standalone
 		std::string host;
 		int port = DEFAULT_PORT;
 		std::string ownerSource;
@@ -48,13 +44,14 @@ public:
 	void configure(const std::string &role, const std::string &host, int port, const std::string &ownerSource = "");
 	void reset();
 
-	/// Owner side: record a follower from an authorized pull. Invalid input
-	/// leaves the previous record untouched.
+	/// Owner side: record a follower from an authorized pull; invalid input keeps the previous record.
 	bool observeFollower(const std::string &label, const std::string &hostHeader, const std::string &portHeader,
-						 const std::string &intervalHeader, std::chrono::steady_clock::time_point now = std::chrono::steady_clock::now());
+						 const std::string &intervalHeader,
+						 std::chrono::steady_clock::time_point now = std::chrono::steady_clock::now());
 
 	Json::Value ownerNodesJson(std::chrono::steady_clock::time_point now = std::chrono::steady_clock::now());
-	bool applyOwnerSnapshot(const Json::Value &nodes, std::chrono::steady_clock::time_point now = std::chrono::steady_clock::now());
+	bool applyOwnerSnapshot(const Json::Value &nodes,
+							std::chrono::steady_clock::time_point now = std::chrono::steady_clock::now());
 	/// Any node: local view served by GET /appmesh/cluster/nodes.
 	Json::Value nodesJson(std::chrono::steady_clock::time_point now = std::chrono::steady_clock::now());
 

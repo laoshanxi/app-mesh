@@ -19,8 +19,7 @@ constexpr auto VALGRIND_STOP_FILE = ".valgrind.stop";
 constexpr auto VALGRIND_CHILD_ENV_FLAG = "VALGRIND_PARENT_ENV_FLAG";
 constexpr auto VALGRIND_ENV_RUN_ONCE = "VALGRIND_ENV_RUN_ONCE";
 
-// 'argv' is argv from main()
-//  set 0 if application have no arguments.
+/// argv from main(); set 0 if the application has no arguments.
 #define VALGRIND_ENTRYPOINT(argv)                                                                                           \
 	CMD_ARGV = argv;                                                                                                        \
 	valgrind_main();

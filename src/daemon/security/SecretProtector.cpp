@@ -16,9 +16,9 @@
 #include "../Configuration.h"
 
 #if defined(_WIN32)
-#include <windows.h>
 #include <aclapi.h>
 #include <sddl.h>
+#include <windows.h>
 #else
 #include <fcntl.h>
 #include <sys/stat.h>
@@ -36,9 +36,7 @@ namespace
 	const size_t MAX_ENCODED_KEY_FILE_SIZE = 4096;
 
 #if defined(_WIN32)
-	// Reject the key file if its DACL grants access to anyone except the owner,
-	// SYSTEM (S-1-5-18), Administrators (S-1-5-32-544), or the owner-scoped
-	// Owner Rights SID (S-1-3-4, what createTmpFile's owner-only DACL grants).
+	// Reject a key file whose DACL grants access beyond owner, SYSTEM, Administrators, or Owner Rights.
 	bool isExpectedTrusteeSid(const PSID sid, const PSID owner, const char *wellKnown)
 	{
 		if (!sid)
@@ -58,9 +56,9 @@ namespace
 		PSID owner = nullptr;
 		PACL dacl = nullptr;
 		PSECURITY_DESCRIPTOR descriptor = nullptr;
-		const DWORD result = ::GetNamedSecurityInfoA(path.c_str(), SE_FILE_OBJECT,
-													 OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION, &owner,
-													 nullptr, &dacl, nullptr, &descriptor);
+		const DWORD result =
+			::GetNamedSecurityInfoA(path.c_str(), SE_FILE_OBJECT, OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION,
+									&owner, nullptr, &dacl, nullptr, &descriptor);
 		if (result != ERROR_SUCCESS)
 			throw std::runtime_error("failed to read SecretProtector master key ACL: " + std::to_string(result));
 		if (!owner || !dacl)
@@ -96,176 +94,6 @@ SecretProtector &SecretProtector::instance()
 }
 
 void SecretProtector::initialize() { ensureKey(); }
-
-void SecretProtector::ensureKey()
-{
-	std::lock_guard guard(m_mutex);
-	if (!m_key.empty())
-		return;
-
-	const auto keyFile = masterKeyFile();
-	std::string encoded;
-	try
-	{
-		encoded = readSecureKeyFile(keyFile);
-	}
-	catch (const NotFoundException &)
-	{
-		std::vector<unsigned char> generated(KEY_SIZE);
-		if (RAND_bytes(generated.data(), static_cast<int>(generated.size())) != 1)
-			throw std::runtime_error("failed to generate SecretProtector master key");
-		const std::string raw(reinterpret_cast<const char *>(generated.data()), generated.size());
-		const auto candidate = Utility::encode64(raw);
-		OPENSSL_cleanse(generated.data(), generated.size());
-		publishKeyFile(keyFile, candidate);
-		encoded = readSecureKeyFile(keyFile);
-	}
-
-	m_key = decodeBase64(encoded);
-	if (!encoded.empty())
-		OPENSSL_cleanse(&encoded[0], encoded.size());
-	if (m_key.size() != KEY_SIZE)
-	{
-		OPENSSL_cleanse(m_key.data(), m_key.size());
-		m_key.clear();
-		throw std::runtime_error("SecretProtector master key must decode to 32 bytes");
-	}
-}
-
-std::string SecretProtector::masterKeyFile()
-{
-	if (const char *value = std::getenv(MASTER_KEY_FILE_ENV))
-	{
-		const auto configured = Utility::stdStringTrim(value);
-		if (!configured.empty())
-		{
-			if (!fs::path(configured).is_absolute())
-				throw std::invalid_argument("APPMESH_SECRET_MASTER_KEY_FILE must be an absolute path");
-			return configured;
-		}
-	}
-	if (!Configuration::instance())
-		throw std::logic_error("SecretProtector requires initialized daemon configuration");
-	return secretsFilePath(MASTER_KEY_FILE_NAME);
-}
-
-std::string SecretProtector::secretsFilePath(const std::string &fileName)
-{
-	return (fs::path(Utility::getWorkDir()) / "auth" / "secrets" / fileName).string();
-}
-
-std::string SecretProtector::workflowSecretContext(const std::string &workflow, const std::string &key)
-{
-	std::string context = "workflow:";
-	context.push_back('\0');
-	context.append(workflow);
-	context.push_back('\0');
-	context.append(key);
-	return context;
-}
-
-std::string SecretProtector::readSecureKeyFile(const std::string &path)
-{
-#if defined(_WIN32)
-	std::error_code ec;
-	const auto status = fs::symlink_status(path, ec);
-	if (ec || !fs::exists(status))
-		throw NotFoundException("SecretProtector master key file does not exist");
-	if (fs::is_symlink(status) || !fs::is_regular_file(status))
-		throw std::runtime_error("SecretProtector master key path must be a regular non-link file");
-	verifyWindowsKeyFileAcl(path);
-	const auto value = Utility::readFileCpp(path);
-	if (value.size() > MAX_ENCODED_KEY_FILE_SIZE)
-		throw std::runtime_error("SecretProtector master key file is unexpectedly large");
-	return Utility::stdStringTrim(value);
-#else
-	const int fd = ::open(path.c_str(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
-	if (fd < 0)
-	{
-		if (errno == ENOENT)
-			throw NotFoundException("SecretProtector master key file does not exist");
-		throw std::runtime_error(std::string("failed to open SecretProtector master key file: ") + std::strerror(errno));
-	}
-	struct stat status = {};
-	if (::fstat(fd, &status) != 0)
-	{
-		const auto error = errno;
-		::close(fd);
-		throw std::runtime_error(std::string("failed to stat SecretProtector master key file: ") + std::strerror(error));
-	}
-	if (!S_ISREG(status.st_mode) || status.st_uid != ::geteuid() || (status.st_mode & 0077) != 0)
-	{
-		::close(fd);
-		throw std::runtime_error("SecretProtector master key must be a regular owner-only file owned by the daemon user");
-	}
-	if (status.st_size <= 0 || static_cast<size_t>(status.st_size) > MAX_ENCODED_KEY_FILE_SIZE)
-	{
-		::close(fd);
-		throw std::runtime_error("SecretProtector master key file has an invalid size");
-	}
-	std::string value(static_cast<size_t>(status.st_size), '\0');
-	size_t offset = 0;
-	while (offset < value.size())
-	{
-		const auto count = ::read(fd, &value[offset], value.size() - offset);
-		if (count < 0 && errno == EINTR)
-			continue;
-		if (count <= 0)
-		{
-			const auto error = errno;
-			::close(fd);
-			throw std::runtime_error(std::string("failed to read SecretProtector master key file: ") + std::strerror(error));
-		}
-		offset += static_cast<size_t>(count);
-	}
-	::close(fd);
-	return Utility::stdStringTrim(value);
-#endif
-}
-
-void SecretProtector::publishKeyFile(const std::string &path, const std::string &encoded)
-{
-	const auto directory = fs::path(path).parent_path();
-	if (!Utility::createDirectory(directory.string(), fs::perms::owner_all))
-		throw std::runtime_error("failed to create SecretProtector key directory");
-#if !defined(_WIN32)
-	if (!os::fileChmod(directory.string(), 0700))
-		throw std::runtime_error("failed to secure SecretProtector key directory");
-	if (path == secretsFilePath(MASTER_KEY_FILE_NAME) && !os::fileChmod(directory.parent_path().string(), 0700))
-		throw std::runtime_error("failed to secure SecretProtector key directory parent");
-#endif
-	const auto temporary = os::createTmpFile(path, encoded + "\n", 0600);
-	if (temporary.empty())
-		throw std::runtime_error("failed to create temporary SecretProtector master key");
-
-#if defined(_WIN32)
-	if (!::MoveFileExA(temporary.c_str(), path.c_str(), MOVEFILE_WRITE_THROUGH))
-	{
-		const auto error = ::GetLastError();
-		Utility::removeFile(temporary);
-		if (error != ERROR_ALREADY_EXISTS && error != ERROR_FILE_EXISTS)
-			throw std::runtime_error("failed to atomically publish SecretProtector master key");
-	}
-#else
-	// link(2) publishes the completely written temporary inode only when the
-	// destination does not exist. A concurrent daemon therefore cannot replace a
-	// key another process has already committed.
-	if (::link(temporary.c_str(), path.c_str()) != 0 && errno != EEXIST)
-	{
-		const auto error = errno;
-		Utility::removeFile(temporary);
-		throw std::runtime_error(std::string("failed to atomically publish SecretProtector master key: ") +
-								 std::strerror(error));
-	}
-	Utility::removeFile(temporary);
-	const int directoryFd = ::open(directory.string().c_str(), O_RDONLY | O_CLOEXEC | O_DIRECTORY);
-	if (directoryFd >= 0)
-	{
-		::fsync(directoryFd);
-		::close(directoryFd);
-	}
-#endif
-}
 
 std::string SecretProtector::protect(const std::string &plaintext, const std::string &context)
 {
@@ -355,4 +183,172 @@ std::vector<unsigned char> SecretProtector::decodeBase64(const std::string &valu
 	if (decoded.empty())
 		throw std::invalid_argument("invalid base64 SecretProtector value");
 	return std::vector<unsigned char>(decoded.begin(), decoded.end());
+}
+
+std::string SecretProtector::secretsFilePath(const std::string &fileName)
+{
+	return (fs::path(Utility::getWorkDir()) / "auth" / "secrets" / fileName).string();
+}
+
+std::string SecretProtector::workflowSecretContext(const std::string &workflow, const std::string &key)
+{
+	std::string context = "workflow:";
+	context.push_back('\0');
+	context.append(workflow);
+	context.push_back('\0');
+	context.append(key);
+	return context;
+}
+
+void SecretProtector::ensureKey()
+{
+	std::lock_guard guard(m_mutex);
+	if (!m_key.empty())
+		return;
+
+	const auto keyFile = masterKeyFile();
+	std::string encoded;
+	try
+	{
+		encoded = readSecureKeyFile(keyFile);
+	}
+	catch (const NotFoundException &)
+	{
+		std::vector<unsigned char> generated(KEY_SIZE);
+		if (RAND_bytes(generated.data(), static_cast<int>(generated.size())) != 1)
+			throw std::runtime_error("failed to generate SecretProtector master key");
+		const std::string raw(reinterpret_cast<const char *>(generated.data()), generated.size());
+		const auto candidate = Utility::encode64(raw);
+		OPENSSL_cleanse(generated.data(), generated.size());
+		publishKeyFile(keyFile, candidate);
+		encoded = readSecureKeyFile(keyFile);
+	}
+
+	m_key = decodeBase64(encoded);
+	if (!encoded.empty())
+		OPENSSL_cleanse(&encoded[0], encoded.size());
+	if (m_key.size() != KEY_SIZE)
+	{
+		OPENSSL_cleanse(m_key.data(), m_key.size());
+		m_key.clear();
+		throw std::runtime_error("SecretProtector master key must decode to 32 bytes");
+	}
+}
+
+std::string SecretProtector::masterKeyFile()
+{
+	if (const char *value = std::getenv(MASTER_KEY_FILE_ENV))
+	{
+		const auto configured = Utility::stdStringTrim(value);
+		if (!configured.empty())
+		{
+			if (!fs::path(configured).is_absolute())
+				throw std::invalid_argument("APPMESH_SECRET_MASTER_KEY_FILE must be an absolute path");
+			return configured;
+		}
+	}
+	if (!Configuration::instance())
+		throw std::logic_error("SecretProtector requires initialized daemon configuration");
+	return secretsFilePath(MASTER_KEY_FILE_NAME);
+}
+
+std::string SecretProtector::readSecureKeyFile(const std::string &path)
+{
+#if defined(_WIN32)
+	std::error_code ec;
+	const auto status = fs::symlink_status(path, ec);
+	if (ec || !fs::exists(status))
+		throw NotFoundException("SecretProtector master key file does not exist");
+	if (fs::is_symlink(status) || !fs::is_regular_file(status))
+		throw std::runtime_error("SecretProtector master key path must be a regular non-link file");
+	verifyWindowsKeyFileAcl(path);
+	const auto value = Utility::readFileCpp(path);
+	if (value.size() > MAX_ENCODED_KEY_FILE_SIZE)
+		throw std::runtime_error("SecretProtector master key file is unexpectedly large");
+	return Utility::stdStringTrim(value);
+#else
+	const int fd = ::open(path.c_str(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
+	if (fd < 0)
+	{
+		if (errno == ENOENT)
+			throw NotFoundException("SecretProtector master key file does not exist");
+		throw std::runtime_error(std::string("failed to open SecretProtector master key file: ") + std::strerror(errno));
+	}
+	struct stat status = {};
+	if (::fstat(fd, &status) != 0)
+	{
+		const auto error = errno;
+		::close(fd);
+		throw std::runtime_error(std::string("failed to stat SecretProtector master key file: ") + std::strerror(error));
+	}
+	if (!S_ISREG(status.st_mode) || status.st_uid != ::geteuid() || (status.st_mode & 0077) != 0)
+	{
+		::close(fd);
+		throw std::runtime_error("SecretProtector master key must be a regular owner-only file owned by the daemon user");
+	}
+	if (status.st_size <= 0 || static_cast<size_t>(status.st_size) > MAX_ENCODED_KEY_FILE_SIZE)
+	{
+		::close(fd);
+		throw std::runtime_error("SecretProtector master key file has an invalid size");
+	}
+	std::string value(static_cast<size_t>(status.st_size), '\0');
+	size_t offset = 0;
+	while (offset < value.size())
+	{
+		const auto count = ::read(fd, &value[offset], value.size() - offset);
+		if (count < 0 && errno == EINTR)
+			continue;
+		if (count <= 0)
+		{
+			const auto error = errno;
+			::close(fd);
+			throw std::runtime_error(std::string("failed to read SecretProtector master key file: ") + std::strerror(error));
+		}
+		offset += static_cast<size_t>(count);
+	}
+	::close(fd);
+	return Utility::stdStringTrim(value);
+#endif
+}
+
+void SecretProtector::publishKeyFile(const std::string &path, const std::string &encoded)
+{
+	const auto directory = fs::path(path).parent_path();
+	if (!Utility::createDirectory(directory.string(), fs::perms::owner_all))
+		throw std::runtime_error("failed to create SecretProtector key directory");
+#if !defined(_WIN32)
+	if (!os::fileChmod(directory.string(), 0700))
+		throw std::runtime_error("failed to secure SecretProtector key directory");
+	if (path == secretsFilePath(MASTER_KEY_FILE_NAME) && !os::fileChmod(directory.parent_path().string(), 0700))
+		throw std::runtime_error("failed to secure SecretProtector key directory parent");
+#endif
+	const auto temporary = os::createTmpFile(path, encoded + "\n", 0600);
+	if (temporary.empty())
+		throw std::runtime_error("failed to create temporary SecretProtector master key");
+
+#if defined(_WIN32)
+	if (!::MoveFileExA(temporary.c_str(), path.c_str(), MOVEFILE_WRITE_THROUGH))
+	{
+		const auto error = ::GetLastError();
+		Utility::removeFile(temporary);
+		if (error != ERROR_ALREADY_EXISTS && error != ERROR_FILE_EXISTS)
+			throw std::runtime_error("failed to atomically publish SecretProtector master key");
+	}
+#else
+	// link(2) publishes the written inode only when the destination does not exist.
+	if (::link(temporary.c_str(), path.c_str()) != 0 && errno != EEXIST)
+	{
+		const auto error = errno;
+		Utility::removeFile(temporary);
+		throw std::runtime_error(std::string("failed to atomically publish SecretProtector master key: ") +
+								 std::strerror(error));
+	}
+	Utility::removeFile(temporary);
+	const int directoryFd = ::open(directory.string().c_str(), O_RDONLY | O_CLOEXEC | O_DIRECTORY);
+	if (directoryFd >= 0)
+	{
+		::fsync(directoryFd);
+		::close(directoryFd);
+	}
+#endif
 }

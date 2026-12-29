@@ -12,8 +12,7 @@
 #include "../../common/RestClient.h"
 #include "Principal.h"
 
-/// Generic OIDC Resource Server verifier. It trusts one issuer (Dex), discovers its JWKS,
-/// and never calls an upstream connector, user-info endpoint, or administration API.
+/// Generic OIDC resource server verifier: trusts one issuer (Dex), discovers its JWKS, never calls upstream APIs.
 class OidcTokenVerifier
 {
 public:
@@ -21,17 +20,11 @@ public:
 	{
 		std::string issuer;
 		std::string dexAccessUrl;
-		/// Browser entry that fronts the issuer path (agent or web proxy), advertised
-		/// in the public auth config so WSS/TCP clients can hand browser flows an
-		/// address they can actually reach. The web UI registers <origin>/oauth/callback
-		/// on it as its single redirect URI. Empty: this daemon's own HTTPS REST
-		/// listener is advertised.
+		/// Browser entry fronting the issuer path advertised for WSS/TCP flows; empty advertises this daemon's listener.
 		std::string browserEntry;
 		bool dexTlsVerify{true};
 		std::string dexCaPath;
-		/// Whether the deployment issues refresh tokens (offline_access). When
-		/// false the auth config advertises "refresh_token": false and the
-		/// launchers drop the refresh_token grant from the Dex grant types.
+		/// Whether the deployment issues refresh tokens (offline_access); controls auth config and Dex grant types.
 		bool refreshToken{true};
 		std::string resourceUrl;
 		std::string resourceAudience;
@@ -54,8 +47,7 @@ private:
 
 	struct CachedKey
 	{
-		/// Built once per key refresh; verifying a request must not re-parse the
-		/// JWKS public key. Shared read-only across worker threads.
+		/// Verifier built once per key refresh, shared read-only across worker threads.
 		std::shared_ptr<const Verifier> verifier;
 		std::chrono::steady_clock::time_point fetchedAt;
 	};

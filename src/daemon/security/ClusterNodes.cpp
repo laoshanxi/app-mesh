@@ -22,8 +22,8 @@ namespace
 	bool hostEquals(const std::string &left, const std::string &right)
 	{
 		const auto lower = [](char c) { return static_cast<char>(std::tolower(static_cast<unsigned char>(c))); };
-		return left.size() == right.size() && std::equal(left.begin(), left.end(), right.begin(), [&lower](char a, char b)
-														 { return lower(a) == lower(b); });
+		return left.size() == right.size() && std::equal(left.begin(), left.end(), right.begin(),
+														 [&lower](char a, char b) { return lower(a) == lower(b); });
 	}
 
 	std::string hostFromSourceUrl(const std::string &source)
@@ -82,7 +82,8 @@ namespace
 		if (!ownerSource.empty())
 			return ROLE_FOLLOWER;
 		const auto source = Utility::getenvTrimmed(AuthReplication::ENV_TOKEN_SOURCE);
-		const auto vaultAddress = source == "vault" ? Utility::getenvTrimmed(AuthReplication::ENV_VAULT_ADDR) : std::string();
+		const auto vaultAddress =
+			source == "vault" ? Utility::getenvTrimmed(AuthReplication::ENV_VAULT_ADDR) : std::string();
 		if (!Utility::getenvTrimmed(AuthReplication::ENV_TOKEN_FILE).empty() || !vaultAddress.empty())
 			return ROLE_OWNER;
 		return ROLE_STANDALONE;
@@ -144,42 +145,6 @@ ClusterNodes::LocalNode ClusterNodes::localNode()
 {
 	std::lock_guard<std::mutex> guard(m_mutex);
 	return localNodeLocked();
-}
-
-ClusterNodes::LocalNode ClusterNodes::localNodeLocked()
-{
-	if (m_configured)
-		return m_local;
-
-	const static char fname[] = "ClusterNodes::localNode() ";
-	LocalNode local;
-	local.ownerSource = Utility::getenvTrimmed(AuthReplication::ENV_FROM);
-	local.role = detectRole(local.ownerSource);
-
-	const auto configuredHost = Utility::getenvTrimmed(ENV_ADVERTISE_HOST);
-	local.host = sanitizeHost(configuredHost);
-	if (local.host.empty() && !configuredHost.empty())
-		LOG_WAR << fname << "ignoring invalid " << ENV_ADVERTISE_HOST << " value";
-	if (local.host.empty())
-	{
-		local.host = sanitizeHost(net::hostname());
-		if (local.host.empty())
-			local.host = "localhost";
-	}
-
-	const auto configuredPort = Utility::getenvTrimmed(ENV_ADVERTISE_PORT);
-	local.port = parsePort(configuredPort);
-	if (local.port == 0 && !configuredPort.empty())
-		LOG_WAR << fname << "ignoring invalid " << ENV_ADVERTISE_PORT << " value";
-	if (local.port == 0)
-	{
-		const auto config = Configuration::instance();
-		const auto port = config ? config->getRestListenPort() : 0;
-		local.port = port > 0 && port <= 65535 ? port : DEFAULT_PORT;
-	}
-	m_local = local;
-	m_configured = true;
-	return m_local;
 }
 
 void ClusterNodes::configure(const std::string &role, const std::string &host, int port, const std::string &ownerSource)
@@ -248,7 +213,8 @@ bool ClusterNodes::observeFollower(const std::string &label, const std::string &
 	for (auto it = m_followers.begin(); it != m_followers.end();)
 	{
 		const auto age = std::chrono::duration_cast<std::chrono::seconds>(now - it->second.lastSeen).count();
-		const auto retention = std::max<long long>(STALE_RETENTION_SECONDS, static_cast<long long>(it->second.intervalSeconds) * 10);
+		const auto retention =
+			std::max<long long>(STALE_RETENTION_SECONDS, static_cast<long long>(it->second.intervalSeconds) * 10);
 		it = age > retention ? m_followers.erase(it) : std::next(it);
 	}
 	const bool known = m_followers.find(label) != m_followers.end();
@@ -259,41 +225,6 @@ bool ClusterNodes::observeFollower(const std::string &label, const std::string &
 	}
 	m_followers[label] = Follower{label, host, port, intervalSeconds, now};
 	return true;
-}
-
-Json::Value ClusterNodes::nodeJson(const std::string &name, const std::string &host, int port, const std::string &role,
-								   bool online, bool self, int intervalSeconds, long long ageSeconds) const
-{
-	Json::Value node(Json::objectValue);
-	node["name"] = name;
-	node["host"] = host;
-	node["port"] = port;
-	node["address"] = host + ":" + std::to_string(port);
-	node["role"] = role;
-	node["online"] = online;
-	node["self"] = self;
-	node["interval_seconds"] = intervalSeconds;
-	if (ageSeconds >= 0)
-		node["last_seen_seconds"] = Json::Int64(ageSeconds);
-	return node;
-}
-
-Json::Value ClusterNodes::ownerNodesJsonLocked(std::chrono::steady_clock::time_point now)
-{
-	const auto &local = localNodeLocked();
-	Json::Value nodes(Json::arrayValue);
-	nodes.append(nodeJson(local.host, local.host, local.port, local.role, true, true, DEFAULT_INTERVAL_SECONDS, 0));
-	for (const auto &entry : m_followers)
-	{
-		const auto &follower = entry.second;
-		const auto age = std::max<long long>(
-			0, std::chrono::duration_cast<std::chrono::seconds>(now - follower.lastSeen).count());
-		nodes.append(nodeJson(follower.label, follower.host, follower.port, ROLE_FOLLOWER, isOnline(age, follower.intervalSeconds),
-							  false, follower.intervalSeconds, age));
-	}
-	Json::Value result(Json::objectValue);
-	result["nodes"] = nodes;
-	return result;
 }
 
 Json::Value ClusterNodes::ownerNodesJson(std::chrono::steady_clock::time_point now)
@@ -323,7 +254,8 @@ bool ClusterNodes::applyOwnerSnapshot(const Json::Value &nodes, std::chrono::ste
 		const auto name = Utility::stdStringTrim(node["name"].asString());
 		const auto host = sanitizeHost(node["host"].asString());
 		const auto portValue = node["port"].asInt64();
-		const auto role = node.isMember("role") && node["role"].isString() ? sanitizeRole(node["role"].asString()) : std::string();
+		const auto role =
+			node.isMember("role") && node["role"].isString() ? sanitizeRole(node["role"].asString()) : std::string();
 		if (name.empty() || name.size() > MAX_NODE_NAME_LENGTH || host.empty() || portValue < 1 || portValue > 65535 ||
 			role.empty())
 		{
@@ -336,8 +268,8 @@ bool ClusterNodes::applyOwnerSnapshot(const Json::Value &nodes, std::chrono::ste
 		cached.port = static_cast<int>(portValue);
 		cached.role = role;
 		if (node.isMember("interval_seconds") && node["interval_seconds"].isIntegral())
-			cached.intervalSeconds = static_cast<int>(std::clamp<std::int64_t>(
-				node["interval_seconds"].asInt64(), MIN_INTERVAL_SECONDS, MAX_INTERVAL_SECONDS));
+			cached.intervalSeconds = static_cast<int>(
+				std::clamp<std::int64_t>(node["interval_seconds"].asInt64(), MIN_INTERVAL_SECONDS, MAX_INTERVAL_SECONDS));
 		if (node.isMember("online") && node["online"].isBool())
 			cached.onlineAtSnapshot = node["online"].asBool();
 		if (node.isMember("last_seen_seconds") && node["last_seen_seconds"].isIntegral())
@@ -370,10 +302,12 @@ Json::Value ClusterNodes::nodesJson(std::chrono::steady_clock::time_point now)
 			selfSeen = selfSeen || self;
 			const auto age = self ? 0 : cached.ageSecondsAtSnapshot + elapsed;
 			const auto online = self || (cached.onlineAtSnapshot && isOnline(age, cached.intervalSeconds));
-			nodes.append(nodeJson(cached.name, cached.host, cached.port, cached.role, online, self, cached.intervalSeconds, age));
+			nodes.append(
+				nodeJson(cached.name, cached.host, cached.port, cached.role, online, self, cached.intervalSeconds, age));
 		}
 		if (!selfSeen)
-			nodes.append(nodeJson(local.host, local.host, local.port, ROLE_FOLLOWER, true, true, DEFAULT_INTERVAL_SECONDS, 0));
+			nodes.append(
+				nodeJson(local.host, local.host, local.port, ROLE_FOLLOWER, true, true, DEFAULT_INTERVAL_SECONDS, 0));
 	}
 	else if (local.role == ROLE_FOLLOWER)
 	{
@@ -401,4 +335,75 @@ Json::Value ClusterNodes::nodesJson(std::chrono::steady_clock::time_point now)
 	Json::Value result(Json::objectValue);
 	result["nodes"] = nodes;
 	return result;
+}
+
+ClusterNodes::LocalNode ClusterNodes::localNodeLocked()
+{
+	if (m_configured)
+		return m_local;
+
+	const static char fname[] = "ClusterNodes::localNode() ";
+	LocalNode local;
+	local.ownerSource = Utility::getenvTrimmed(AuthReplication::ENV_FROM);
+	local.role = detectRole(local.ownerSource);
+
+	const auto configuredHost = Utility::getenvTrimmed(ENV_ADVERTISE_HOST);
+	local.host = sanitizeHost(configuredHost);
+	if (local.host.empty() && !configuredHost.empty())
+		LOG_WAR << fname << "ignoring invalid " << ENV_ADVERTISE_HOST << " value";
+	if (local.host.empty())
+	{
+		local.host = sanitizeHost(net::hostname());
+		if (local.host.empty())
+			local.host = "localhost";
+	}
+
+	const auto configuredPort = Utility::getenvTrimmed(ENV_ADVERTISE_PORT);
+	local.port = parsePort(configuredPort);
+	if (local.port == 0 && !configuredPort.empty())
+		LOG_WAR << fname << "ignoring invalid " << ENV_ADVERTISE_PORT << " value";
+	if (local.port == 0)
+	{
+		const auto config = Configuration::instance();
+		const auto port = config ? config->getRestListenPort() : 0;
+		local.port = port > 0 && port <= 65535 ? port : DEFAULT_PORT;
+	}
+	m_local = local;
+	m_configured = true;
+	return m_local;
+}
+
+Json::Value ClusterNodes::ownerNodesJsonLocked(std::chrono::steady_clock::time_point now)
+{
+	const auto &local = localNodeLocked();
+	Json::Value nodes(Json::arrayValue);
+	nodes.append(nodeJson(local.host, local.host, local.port, local.role, true, true, DEFAULT_INTERVAL_SECONDS, 0));
+	for (const auto &entry : m_followers)
+	{
+		const auto &follower = entry.second;
+		const auto age =
+			std::max<long long>(0, std::chrono::duration_cast<std::chrono::seconds>(now - follower.lastSeen).count());
+		nodes.append(nodeJson(follower.label, follower.host, follower.port, ROLE_FOLLOWER,
+							  isOnline(age, follower.intervalSeconds), false, follower.intervalSeconds, age));
+	}
+	Json::Value result(Json::objectValue);
+	result["nodes"] = nodes;
+	return result;
+}
+
+Json::Value ClusterNodes::nodeJson(const std::string &name, const std::string &host, int port, const std::string &role,
+								   bool online, bool self, int intervalSeconds, long long ageSeconds) const
+{
+	Json::Value node(Json::objectValue);
+	node["name"] = name;
+	node["host"] = host;
+	node["port"] = port;
+	node["address"] = host + ":" + std::to_string(port);
+	node["role"] = role;
+	node["online"] = online;
+	node["self"] = self;
+	node["interval_seconds"] = intervalSeconds;
+	if (ageSeconds >= 0)
+		node["last_seen_seconds"] = Json::Int64(ageSeconds);
+	return node;
 }

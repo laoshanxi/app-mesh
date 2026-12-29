@@ -16,7 +16,6 @@
 
 namespace os
 {
-
 	struct ProcessStatus
 	{
 		ProcessStatus(pid_t _pid, const std::string &_comm, char _state, pid_t _ppid, pid_t _pgrp, pid_t _session,

@@ -7,13 +7,11 @@
 
 class StdoutPump;
 
-// POSIX pipe pump strategy: owns a StdoutPump read by the shared pump
-// poller; activation and teardown hop through the ProcessService io thread
-// so pump state stays single-threaded.
+// POSIX pipe pump strategy owning a polled StdoutPump; activation and teardown hop through the ProcessService io thread.
 class PipeStdoutStrategy : public StdoutStrategy
 {
 public:
-	// construction creates the pump (fd ownership transfers to the pump)
+	/// Construction creates the pump; fd ownership transfers to the pump.
 	PipeStdoutStrategy(std::string appName, int pipeReadFd, int diskWriteFd, std::shared_ptr<std::mutex> diskMutex,
 					   std::string stdoutFile = "", size_t maxBytes = 0);
 	~PipeStdoutStrategy() override;

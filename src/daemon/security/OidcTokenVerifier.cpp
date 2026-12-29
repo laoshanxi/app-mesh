@@ -88,138 +88,6 @@ void OidcTokenVerifier::prewarm()
 	refreshKeysLocked();
 }
 
-void OidcTokenVerifier::loadConfig()
-{
-	const auto configFile = Utility::getConfigFilePath(APPMESH_OIDC_CONFIG_FILE);
-	auto root = Utility::yamlToJson(YAML::LoadFile(configFile));
-	Configuration::overrideConfigWithEnv(root, false);
-	if (!root.isMember("OIDC") || !root["OIDC"].isObject())
-		throw std::invalid_argument("oidc.yaml must contain an OIDC object");
-
-	const auto &oidc = root["OIDC"];
-	m_config.issuer = normalizeIssuer(GET_JSON_STR_VALUE(oidc, "issuer"));
-	m_config.dexAccessUrl = normalizeIssuer(GET_JSON_STR_VALUE(oidc, "access_url"));
-	if (oidc.isMember("tls_verify"))
-	{
-		if (!oidc["tls_verify"].isBool())
-			throw std::invalid_argument("OIDC tls_verify must be true or false");
-		m_config.dexTlsVerify = oidc["tls_verify"].asBool();
-	}
-	if (oidc.isMember("refresh_token"))
-	{
-		if (!oidc["refresh_token"].isBool())
-			throw std::invalid_argument("OIDC refresh_token must be true or false");
-		m_config.refreshToken = oidc["refresh_token"].asBool();
-	}
-	// refresh_token_max_lifetime is enforced by Dex alone (expiry.refreshTokens
-	// absoluteLifetime); the launchers render it, the Engine never reads it.
-	m_config.dexCaPath = Utility::stdStringTrim(GET_JSON_STR_VALUE(oidc, "ca_path"));
-	auto environment = [](const char *name)
-	{
-		const char *value = std::getenv(name);
-		return value != nullptr && value[0] != '\0' ? value : nullptr;
-	};
-	const char *issuer = environment("APPMESH_AUTH_ISSUER");
-	const char *accessUrl = environment("APPMESH_AUTH_ACCESS_URL");
-	if (issuer != nullptr && issuer[0] != '\0')
-		m_config.issuer = normalizeIssuer(issuer);
-	if (accessUrl != nullptr && accessUrl[0] != '\0')
-		m_config.dexAccessUrl = normalizeIssuer(accessUrl);
-	else if (issuer != nullptr && issuer[0] != '\0')
-	{
-		m_config.dexAccessUrl = m_config.issuer;
-	}
-	m_config.browserEntry = Utility::stdStringTrim(GET_JSON_STR_VALUE(oidc, "browser_entry"));
-	const char *browserEntry = std::getenv("APPMESH_AUTH_BROWSER_ENTRY");
-	if (browserEntry != nullptr && browserEntry[0] != '\0')
-		m_config.browserEntry = normalizeIssuer(browserEntry);
-	const char *caPath = environment("APPMESH_AUTH_CA_PATH");
-	if (caPath != nullptr && caPath[0] != '\0')
-		m_config.dexCaPath = caPath;
-	const char *tlsVerify = environment("APPMESH_AUTH_TLS_VERIFY");
-	if (tlsVerify != nullptr && tlsVerify[0] != '\0')
-	{
-		const auto value = Utility::strTolower(tlsVerify);
-		if (value == "1" || value == "true")
-			m_config.dexTlsVerify = true;
-		else if (value == "0" || value == "false")
-			m_config.dexTlsVerify = false;
-		else
-			throw std::invalid_argument("APPMESH_AUTH_TLS_VERIFY must be true or false");
-	}
-	const char *refreshToken = environment("APPMESH_AUTH_REFRESH_TOKEN");
-	if (refreshToken != nullptr && refreshToken[0] != '\0')
-	{
-		const auto value = Utility::strTolower(refreshToken);
-		if (value == "1" || value == "true")
-			m_config.refreshToken = true;
-		else if (value == "0" || value == "false" || value == "off" || value == "disabled")
-			m_config.refreshToken = false;
-		else
-			throw std::invalid_argument("APPMESH_AUTH_REFRESH_TOKEN must be true or false");
-	}
-	m_config.resourceUrl = normalizeIssuer(GET_JSON_STR_VALUE(oidc, "resource_url"));
-	m_config.resourceAudience = GET_JSON_STR_VALUE(oidc, "resource_audience");
-	m_config.publicClientId = GET_JSON_STR_VALUE(oidc, "public_client_id");
-	if (oidc.isMember("service_client_ids"))
-		throw std::invalid_argument("OIDC service_client_ids is unsupported; every bearer must use resource_audience");
-
-	if (oidc.isMember("scopes"))
-	{
-		const auto scopes = JSON::readStringArray<std::set<std::string>>(oidc["scopes"], "OIDC scopes");
-		m_config.scopes.insert(scopes.begin(), scopes.end());
-	}
-	if (oidc.isMember("allowed_algorithms"))
-	{
-		const auto algorithms =
-			JSON::readStringArray<std::set<std::string>>(oidc["allowed_algorithms"], "OIDC allowed_algorithms");
-		m_config.allowedAlgorithms.insert(algorithms.begin(), algorithms.end());
-	}
-
-	if (m_config.issuer.empty())
-		throw std::invalid_argument("authentication issuer is not configured");
-	if (m_config.resourceUrl.empty())
-		throw std::invalid_argument("OIDC resource_url is not configured");
-	if (m_config.resourceAudience.empty())
-		throw std::invalid_argument("OIDC resource_audience is not configured");
-	if (m_config.publicClientId.empty())
-		throw std::invalid_argument("OIDC public_client_id is not configured");
-	if (m_config.dexAccessUrl.empty())
-		m_config.dexAccessUrl = m_config.issuer;
-	for (const auto &endpoint : {m_config.issuer, m_config.dexAccessUrl, m_config.resourceUrl})
-	{
-		const auto uri = Uri::parse(endpoint);
-		if ((uri.scheme != "http" && uri.scheme != "https") || uri.host.empty() || !uri.user.empty() || !uri.pass.empty() ||
-			!uri.query.empty() || !uri.fragment.empty())
-		{
-			throw std::invalid_argument("OIDC issuer, access_url, and resource_url must be absolute HTTP(S) URLs "
-										"without credentials, query, or fragment");
-		}
-	}
-	if (m_config.allowedAlgorithms.empty())
-		m_config.allowedAlgorithms.insert("RS256");
-	for (const auto &algorithm : m_config.allowedAlgorithms)
-	{
-		if (algorithm != "RS256" && algorithm != "RS384" && algorithm != "RS512" && algorithm != "PS256" &&
-			algorithm != "PS384" && algorithm != "PS512")
-			throw std::invalid_argument("OIDC allowed_algorithms contains an unsupported algorithm");
-	}
-	m_config.scopes.insert("audience:server:client_id:" + m_config.resourceAudience);
-	if (!m_config.dexCaPath.empty())
-		m_config.dexCaPath = Utility::resolveReadablePath(m_config.dexCaPath);
-	m_dexSslConfig.m_verify_server = m_config.dexTlsVerify;
-	m_dexSslConfig.m_ca_location = m_config.dexCaPath;
-	if (!m_dexSslConfig.m_ca_location.empty() && !Utility::isFileExist(m_dexSslConfig.m_ca_location) &&
-		!Utility::isDirExist(m_dexSslConfig.m_ca_location))
-		throw std::invalid_argument("OIDC ca_path does not exist");
-	if (!m_dexSslConfig.m_ca_location.empty() && m_dexSslConfig.m_verify_server)
-	{
-		if (auto config = Configuration::instance())
-			m_dexSslConfig.m_ca_location =
-				TlsConfig::resolveCaFile(m_dexSslConfig.m_ca_location, config->getRuntimeDir());
-	}
-}
-
 Principal OidcTokenVerifier::verify(const std::string &token)
 {
 	const auto decoded = [&token]()
@@ -329,6 +197,136 @@ Json::Value OidcTokenVerifier::protectedResourceMetadata() const
 	methods.append("header");
 	result["bearer_methods_supported"] = methods;
 	return result;
+}
+
+void OidcTokenVerifier::loadConfig()
+{
+	const auto configFile = Utility::getConfigFilePath(APPMESH_OIDC_CONFIG_FILE);
+	auto root = Utility::yamlToJson(YAML::LoadFile(configFile));
+	Configuration::overrideConfigWithEnv(root, false);
+	if (!root.isMember("OIDC") || !root["OIDC"].isObject())
+		throw std::invalid_argument("oidc.yaml must contain an OIDC object");
+
+	const auto &oidc = root["OIDC"];
+	m_config.issuer = normalizeIssuer(GET_JSON_STR_VALUE(oidc, "issuer"));
+	m_config.dexAccessUrl = normalizeIssuer(GET_JSON_STR_VALUE(oidc, "access_url"));
+	if (oidc.isMember("tls_verify"))
+	{
+		if (!oidc["tls_verify"].isBool())
+			throw std::invalid_argument("OIDC tls_verify must be true or false");
+		m_config.dexTlsVerify = oidc["tls_verify"].asBool();
+	}
+	if (oidc.isMember("refresh_token"))
+	{
+		if (!oidc["refresh_token"].isBool())
+			throw std::invalid_argument("OIDC refresh_token must be true or false");
+		m_config.refreshToken = oidc["refresh_token"].asBool();
+	}
+	// refresh_token_max_lifetime is enforced by Dex alone; the launchers render it, the Engine never reads it.
+	m_config.dexCaPath = Utility::stdStringTrim(GET_JSON_STR_VALUE(oidc, "ca_path"));
+	auto environment = [](const char *name)
+	{
+		const char *value = std::getenv(name);
+		return value != nullptr && value[0] != '\0' ? value : nullptr;
+	};
+	const char *issuer = environment("APPMESH_AUTH_ISSUER");
+	const char *accessUrl = environment("APPMESH_AUTH_ACCESS_URL");
+	if (issuer != nullptr && issuer[0] != '\0')
+		m_config.issuer = normalizeIssuer(issuer);
+	if (accessUrl != nullptr && accessUrl[0] != '\0')
+		m_config.dexAccessUrl = normalizeIssuer(accessUrl);
+	else if (issuer != nullptr && issuer[0] != '\0')
+	{
+		m_config.dexAccessUrl = m_config.issuer;
+	}
+	m_config.browserEntry = Utility::stdStringTrim(GET_JSON_STR_VALUE(oidc, "browser_entry"));
+	const char *browserEntry = std::getenv("APPMESH_AUTH_BROWSER_ENTRY");
+	if (browserEntry != nullptr && browserEntry[0] != '\0')
+		m_config.browserEntry = normalizeIssuer(browserEntry);
+	const char *caPath = environment("APPMESH_AUTH_CA_PATH");
+	if (caPath != nullptr && caPath[0] != '\0')
+		m_config.dexCaPath = caPath;
+	const char *tlsVerify = environment("APPMESH_AUTH_TLS_VERIFY");
+	if (tlsVerify != nullptr && tlsVerify[0] != '\0')
+	{
+		const auto value = Utility::strTolower(tlsVerify);
+		if (value == "1" || value == "true")
+			m_config.dexTlsVerify = true;
+		else if (value == "0" || value == "false")
+			m_config.dexTlsVerify = false;
+		else
+			throw std::invalid_argument("APPMESH_AUTH_TLS_VERIFY must be true or false");
+	}
+	const char *refreshToken = environment("APPMESH_AUTH_REFRESH_TOKEN");
+	if (refreshToken != nullptr && refreshToken[0] != '\0')
+	{
+		const auto value = Utility::strTolower(refreshToken);
+		if (value == "1" || value == "true")
+			m_config.refreshToken = true;
+		else if (value == "0" || value == "false" || value == "off" || value == "disabled")
+			m_config.refreshToken = false;
+		else
+			throw std::invalid_argument("APPMESH_AUTH_REFRESH_TOKEN must be true or false");
+	}
+	m_config.resourceUrl = normalizeIssuer(GET_JSON_STR_VALUE(oidc, "resource_url"));
+	m_config.resourceAudience = GET_JSON_STR_VALUE(oidc, "resource_audience");
+	m_config.publicClientId = GET_JSON_STR_VALUE(oidc, "public_client_id");
+	if (oidc.isMember("service_client_ids"))
+		throw std::invalid_argument("OIDC service_client_ids is unsupported; every bearer must use resource_audience");
+
+	if (oidc.isMember("scopes"))
+	{
+		const auto scopes = JSON::readStringArray<std::set<std::string>>(oidc["scopes"], "OIDC scopes");
+		m_config.scopes.insert(scopes.begin(), scopes.end());
+	}
+	if (oidc.isMember("allowed_algorithms"))
+	{
+		const auto algorithms =
+			JSON::readStringArray<std::set<std::string>>(oidc["allowed_algorithms"], "OIDC allowed_algorithms");
+		m_config.allowedAlgorithms.insert(algorithms.begin(), algorithms.end());
+	}
+
+	if (m_config.issuer.empty())
+		throw std::invalid_argument("authentication issuer is not configured");
+	if (m_config.resourceUrl.empty())
+		throw std::invalid_argument("OIDC resource_url is not configured");
+	if (m_config.resourceAudience.empty())
+		throw std::invalid_argument("OIDC resource_audience is not configured");
+	if (m_config.publicClientId.empty())
+		throw std::invalid_argument("OIDC public_client_id is not configured");
+	if (m_config.dexAccessUrl.empty())
+		m_config.dexAccessUrl = m_config.issuer;
+	for (const auto &endpoint : {m_config.issuer, m_config.dexAccessUrl, m_config.resourceUrl})
+	{
+		const auto uri = Uri::parse(endpoint);
+		if ((uri.scheme != "http" && uri.scheme != "https") || uri.host.empty() || !uri.user.empty() || !uri.pass.empty() ||
+			!uri.query.empty() || !uri.fragment.empty())
+		{
+			throw std::invalid_argument("OIDC issuer, access_url, and resource_url must be absolute HTTP(S) URLs "
+										"without credentials, query, or fragment");
+		}
+	}
+	if (m_config.allowedAlgorithms.empty())
+		m_config.allowedAlgorithms.insert("RS256");
+	for (const auto &algorithm : m_config.allowedAlgorithms)
+	{
+		if (algorithm != "RS256" && algorithm != "RS384" && algorithm != "RS512" && algorithm != "PS256" &&
+			algorithm != "PS384" && algorithm != "PS512")
+			throw std::invalid_argument("OIDC allowed_algorithms contains an unsupported algorithm");
+	}
+	m_config.scopes.insert("audience:server:client_id:" + m_config.resourceAudience);
+	if (!m_config.dexCaPath.empty())
+		m_config.dexCaPath = Utility::resolveReadablePath(m_config.dexCaPath);
+	m_dexSslConfig.m_verify_server = m_config.dexTlsVerify;
+	m_dexSslConfig.m_ca_location = m_config.dexCaPath;
+	if (!m_dexSslConfig.m_ca_location.empty() && !Utility::isFileExist(m_dexSslConfig.m_ca_location) &&
+		!Utility::isDirExist(m_dexSslConfig.m_ca_location))
+		throw std::invalid_argument("OIDC ca_path does not exist");
+	if (!m_dexSslConfig.m_ca_location.empty() && m_dexSslConfig.m_verify_server)
+	{
+		if (auto config = Configuration::instance())
+			m_dexSslConfig.m_ca_location = TlsConfig::resolveCaFile(m_dexSslConfig.m_ca_location, config->getRuntimeDir());
+	}
 }
 
 void OidcTokenVerifier::refreshDiscoveryLocked()
@@ -444,8 +442,7 @@ std::shared_ptr<const OidcTokenVerifier::Verifier> OidcTokenVerifier::resolveKey
 	}
 	catch (const std::exception &e)
 	{
-		// Dex may be temporarily unavailable. A cached key remains safe until the bearer
-		// token expires; never fall back to local signing or another issuer.
+		// Dex may be temporarily unavailable; a cached key stays safe until the token expires.
 		if (existing != m_keys.end())
 		{
 			LOG_WAR << fname << "using a cached signing key after refresh failure: " << e.what();
@@ -508,8 +505,7 @@ std::string OidcTokenVerifier::transportUrl(const std::string &publishedUrl) con
 	if (transportPath == "/")
 		transportPath.clear();
 	std::string path = transportPath + suffix;
-	// Uri::parse strips the leading '/' from absolute-URL paths, so the joined
-	// host and path must be re-separated explicitly (requestJson re-parses this).
+	// Uri::parse strips the leading '/' from absolute-URL paths, so re-separate the joined path.
 	if (path.empty() || path.front() != '/')
 		path.insert(path.begin(), '/');
 	return base + path + (published.query.empty() ? "" : "?" + published.query);
@@ -518,8 +514,7 @@ std::string OidcTokenVerifier::transportUrl(const std::string &publishedUrl) con
 std::string OidcTokenVerifier::normalizeIssuer(std::string issuer)
 {
 	issuer = Utility::stdStringTrim(issuer);
-	// Windows components may hand out native-separator URLs (a path-joined
-	// issuer renders as http://host:port\auth). A URL must use '/' only.
+	// Windows components may hand out native-separator URLs; a URL must use '/' only.
 	std::replace(issuer.begin(), issuer.end(), '\\', '/');
 	while (issuer.size() > 1 && issuer[issuer.size() - 1] == '/')
 		issuer.erase(issuer.size() - 1);
@@ -541,8 +536,7 @@ std::string OidcTokenVerifier::jwkToPem(const Json::Value &jwk)
 	EVP_PKEY *pkey = nullptr;
 
 #if OPENSSL_VERSION_NUMBER >= 0x30000000L && !defined(LIBRESSL_VERSION_NUMBER)
-	// OpenSSL 3 deprecates the low-level RSA constructors, so the public key
-	// is imported through the key-management parameter API instead.
+	// OpenSSL 3 deprecates the low-level RSA constructors; import through the key-management API.
 	OSSL_PARAM_BLD *bld = (n != nullptr && e != nullptr) ? OSSL_PARAM_BLD_new() : nullptr;
 	OSSL_PARAM *params = nullptr;
 	EVP_PKEY_CTX *ctx = (bld != nullptr) ? EVP_PKEY_CTX_new_from_name(nullptr, "RSA", nullptr) : nullptr;
