@@ -35,7 +35,7 @@ private:
 	TcpAdaptor(TcpAdaptor &&) = delete;
 	TcpAdaptor &operator=(TcpAdaptor &&) = delete;
 
-	// Transport identity pinned at accept time; stored as the connection context.
+	/// Transport identity pinned at accept time; stored as the connection context.
 	struct Session
 	{
 		uint64_t numericId{0};

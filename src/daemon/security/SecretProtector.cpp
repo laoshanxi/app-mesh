@@ -16,9 +16,9 @@
 #include "../Configuration.h"
 
 #if defined(_WIN32)
-#include <windows.h>
 #include <aclapi.h>
 #include <sddl.h>
+#include <windows.h>
 #else
 #include <fcntl.h>
 #include <sys/stat.h>
@@ -36,9 +36,7 @@ namespace
 	const size_t MAX_ENCODED_KEY_FILE_SIZE = 4096;
 
 #if defined(_WIN32)
-	// Reject the key file if its DACL grants access to anyone except the owner,
-	// SYSTEM (S-1-5-18), Administrators (S-1-5-32-544), or the owner-scoped
-	// Owner Rights SID (S-1-3-4, what createTmpFile's owner-only DACL grants).
+	// Reject a key file whose DACL grants access beyond owner, SYSTEM, Administrators, or Owner Rights.
 	bool isExpectedTrusteeSid(const PSID sid, const PSID owner, const char *wellKnown)
 	{
 		if (!sid)
@@ -58,9 +56,9 @@ namespace
 		PSID owner = nullptr;
 		PACL dacl = nullptr;
 		PSECURITY_DESCRIPTOR descriptor = nullptr;
-		const DWORD result = ::GetNamedSecurityInfoA(path.c_str(), SE_FILE_OBJECT,
-													 OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION, &owner,
-													 nullptr, &dacl, nullptr, &descriptor);
+		const DWORD result =
+			::GetNamedSecurityInfoA(path.c_str(), SE_FILE_OBJECT, OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION,
+									&owner, nullptr, &dacl, nullptr, &descriptor);
 		if (result != ERROR_SUCCESS)
 			throw std::runtime_error("failed to read SecretProtector master key ACL: " + std::to_string(result));
 		if (!owner || !dacl)
@@ -247,9 +245,7 @@ void SecretProtector::publishKeyFile(const std::string &path, const std::string 
 			throw std::runtime_error("failed to atomically publish SecretProtector master key");
 	}
 #else
-	// link(2) publishes the completely written temporary inode only when the
-	// destination does not exist. A concurrent daemon therefore cannot replace a
-	// key another process has already committed.
+	// link(2) publishes the written inode only when the destination does not exist.
 	if (::link(temporary.c_str(), path.c_str()) != 0 && errno != EEXIST)
 	{
 		const auto error = errno;

@@ -5,9 +5,7 @@
 #include <string>
 #include <tuple>
 
-// croncpp.h ships as a plain header on the default include path (e.g.
-// /usr/local/include), which Apple clang does not treat as a system
-// directory, so its file-local helpers would surface as warnings.
+// croncpp.h sits on the default include path, not a system dir on Apple clang; silence warnings.
 #if defined(__clang__)
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wunneeded-internal-declaration"
@@ -30,13 +28,11 @@ public:
 	bool isInDailyTimeRange(const std::chrono::system_clock::time_point &target);
 	std::chrono::system_clock::time_point adjustDailyTimeRange(std::chrono::system_clock::time_point target);
 
-protected:
-	std::chrono::system_clock::time_point applyStartBoundary(const std::chrono::system_clock::time_point &target);
-
-public:
 	static std::chrono::system_clock::time_point TIME_UNSET;
 
 protected:
+	std::chrono::system_clock::time_point applyStartBoundary(const std::chrono::system_clock::time_point &target);
+
 	const std::chrono::system_clock::time_point m_startTime;
 	const std::chrono::system_clock::time_point m_endTime;
 	std::shared_ptr<DailyLimitation> m_dailyLimit;

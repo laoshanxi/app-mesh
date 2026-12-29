@@ -25,8 +25,7 @@ constexpr auto REST_PATH_PRINCIPAL = "/appmesh/principals/{principal}";
 constexpr auto REST_PATH_SEC_API_KEYS = "/appmesh/security/apikeys";
 constexpr auto REST_PATH_SEC_API_KEY = "/appmesh/security/apikeys/{key}";
 
-// 3. Cluster authorization replication: the owner serves its policy snapshot to
-// followers authenticated by the shared replication token (no principal).
+// Cluster auth replication: owner serves its policy snapshot to followers authenticated by the shared token (no principal).
 constexpr auto REST_PATH_AUTH_REPLICATION_POLICY = "/appmesh/auth/replication/policy";
 constexpr auto REST_PATH_AUTH_REPLICATION_STATUS = "/appmesh/security/replication/status";
 // Cluster node list learned from replication pulls; served locally by every node.
@@ -64,8 +63,7 @@ private:
 	void apiAuthReplicationStatus(const std::shared_ptr<HttpRequest> &message, const RestPathParams &params);
 	void apiClusterNodes(const std::shared_ptr<HttpRequest> &message, const RestPathParams &params);
 
-	/// Vault-sourced replication accept list (unlabeled set match) for
-	/// apiAuthReplicationPolicy; labeled reads pace in m_replicationLabelCache.
+	/// Vault-sourced accept list (unlabeled set) for apiAuthReplicationPolicy; labeled reads use m_replicationLabelCache.
 	struct VaultTokenCache
 	{
 		std::mutex mutex;

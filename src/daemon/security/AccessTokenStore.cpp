@@ -135,8 +135,8 @@ std::string AccessTokenStore::resolve(const std::string &token) const
 	if (!constantTimeEqual(digest, hashField->second))
 		throw std::domain_error("access token is invalid or expired");
 
-	const auto now = std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch())
-						 .count();
+	const auto now =
+		std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count();
 	if (now >= parseTimestamp(expiresField->second))
 		throw std::domain_error("access token is invalid or expired");
 	return principalField->second;

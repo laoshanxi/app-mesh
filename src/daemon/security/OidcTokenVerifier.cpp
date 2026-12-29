@@ -111,8 +111,7 @@ void OidcTokenVerifier::loadConfig()
 			throw std::invalid_argument("OIDC refresh_token must be true or false");
 		m_config.refreshToken = oidc["refresh_token"].asBool();
 	}
-	// refresh_token_max_lifetime is enforced by Dex alone (expiry.refreshTokens
-	// absoluteLifetime); the launchers render it, the Engine never reads it.
+	// refresh_token_max_lifetime is enforced by Dex alone; the launchers render it, the Engine never reads it.
 	m_config.dexCaPath = Utility::stdStringTrim(GET_JSON_STR_VALUE(oidc, "ca_path"));
 	auto environment = [](const char *name)
 	{
@@ -215,8 +214,7 @@ void OidcTokenVerifier::loadConfig()
 	if (!m_dexSslConfig.m_ca_location.empty() && m_dexSslConfig.m_verify_server)
 	{
 		if (auto config = Configuration::instance())
-			m_dexSslConfig.m_ca_location =
-				TlsConfig::resolveCaFile(m_dexSslConfig.m_ca_location, config->getRuntimeDir());
+			m_dexSslConfig.m_ca_location = TlsConfig::resolveCaFile(m_dexSslConfig.m_ca_location, config->getRuntimeDir());
 	}
 }
 
@@ -444,8 +442,7 @@ std::shared_ptr<const OidcTokenVerifier::Verifier> OidcTokenVerifier::resolveKey
 	}
 	catch (const std::exception &e)
 	{
-		// Dex may be temporarily unavailable. A cached key remains safe until the bearer
-		// token expires; never fall back to local signing or another issuer.
+		// Dex may be temporarily unavailable; a cached key stays safe until the token expires.
 		if (existing != m_keys.end())
 		{
 			LOG_WAR << fname << "using a cached signing key after refresh failure: " << e.what();
@@ -508,8 +505,7 @@ std::string OidcTokenVerifier::transportUrl(const std::string &publishedUrl) con
 	if (transportPath == "/")
 		transportPath.clear();
 	std::string path = transportPath + suffix;
-	// Uri::parse strips the leading '/' from absolute-URL paths, so the joined
-	// host and path must be re-separated explicitly (requestJson re-parses this).
+	// Uri::parse strips the leading '/' from absolute-URL paths, so re-separate the joined path.
 	if (path.empty() || path.front() != '/')
 		path.insert(path.begin(), '/');
 	return base + path + (published.query.empty() ? "" : "?" + published.query);
@@ -518,8 +514,7 @@ std::string OidcTokenVerifier::transportUrl(const std::string &publishedUrl) con
 std::string OidcTokenVerifier::normalizeIssuer(std::string issuer)
 {
 	issuer = Utility::stdStringTrim(issuer);
-	// Windows components may hand out native-separator URLs (a path-joined
-	// issuer renders as http://host:port\auth). A URL must use '/' only.
+	// Windows components may hand out native-separator URLs; a URL must use '/' only.
 	std::replace(issuer.begin(), issuer.end(), '\\', '/');
 	while (issuer.size() > 1 && issuer[issuer.size() - 1] == '/')
 		issuer.erase(issuer.size() - 1);
@@ -541,8 +536,7 @@ std::string OidcTokenVerifier::jwkToPem(const Json::Value &jwk)
 	EVP_PKEY *pkey = nullptr;
 
 #if OPENSSL_VERSION_NUMBER >= 0x30000000L && !defined(LIBRESSL_VERSION_NUMBER)
-	// OpenSSL 3 deprecates the low-level RSA constructors, so the public key
-	// is imported through the key-management parameter API instead.
+	// OpenSSL 3 deprecates the low-level RSA constructors; import through the key-management API.
 	OSSL_PARAM_BLD *bld = (n != nullptr && e != nullptr) ? OSSL_PARAM_BLD_new() : nullptr;
 	OSSL_PARAM *params = nullptr;
 	EVP_PKEY_CTX *ctx = (bld != nullptr) ? EVP_PKEY_CTX_new_from_name(nullptr, "RSA", nullptr) : nullptr;

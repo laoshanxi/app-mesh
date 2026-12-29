@@ -5,8 +5,8 @@
 #include "../../common/json.h"
 #include "../Configuration.h"
 #include "../application/Application.h"
-#include "AuthReplicator.h"
 #include "AuthReplicationTokens.h"
+#include "AuthReplicator.h"
 #include "ReplicationSnapshot.h"
 #include "SecretProtector.h"
 #include "Security.h"
@@ -22,9 +22,7 @@ namespace
 	const char *BUILTIN_AUTH_MODE = "builtin";
 	const char *EXTERNAL_AUTH_MODE = "external";
 	const char *AUTH_STACK_CONFIG_FILE = "auth-stack.yaml";
-	// Dex derives the static-password subject from the immutable packaged admin
-	// userID and the local connector. This value is public identity metadata, not
-	// a credential. It is used only to restrict the one-time local bootstrap claim.
+	// Dex static-password subject from the packaged admin userID; public identity metadata, not a credential.
 	const char *DEFAULT_FIRST_ADMIN_SUBJECT = "CiQyZDFjOGMzOC0zODk4LTRjODktYTc4Yi0zY2FhNDJmMjAzYzESBWxvY2Fs";
 	constexpr std::size_t MAX_API_KEYS_PER_PRINCIPAL = 10;
 
@@ -95,10 +93,7 @@ namespace
 
 	const char *PROTECTED_SECRET_PREFIX = "sp1:";
 
-	std::string apiKeySecretContext(const std::string &keyId)
-	{
-		return std::string("api_key") + '\0' + keyId;
-	}
+	std::string apiKeySecretContext(const std::string &keyId) { return std::string("api_key") + '\0' + keyId; }
 
 	std::string readStoredSecret(const std::string &keyId, const std::string &stored)
 	{
@@ -111,7 +106,6 @@ namespace
 	{
 		return JSON::readStringArray<std::set<std::string>>(value, field);
 	}
-
 }
 
 AuthorizationPrincipal::AuthorizationPrincipal(std::string principalId, Principal::Kind kind, std::string issuer,
@@ -267,7 +261,7 @@ void AuthorizationStore::init()
 		if (migrated)
 		{
 			std::lock_guard<std::recursive_mutex> snapshotGuard(ReplicationSnapshot::mutex());
-	std::lock_guard guard(m_mutex);
+			std::lock_guard guard(m_mutex);
 			saveLocked();
 			LOG_INF << fname << "upgraded the legacy appmesh-admin role with namespace and policy permissions";
 		}
@@ -363,37 +357,37 @@ AuthorizationStore::PolicyData AuthorizationStore::parsePolicy(const Json::Value
 		if (!authorization["api_keys"].isObject())
 			throw std::invalid_argument("Authorization.api_keys must be an object");
 		for (const auto &keyId : authorization["api_keys"].getMemberNames())
+		{
+			const auto &definition = authorization["api_keys"][keyId];
+			const auto principalId = GET_JSON_STR_VALUE(definition, "principal");
+			std::string secret;
+			if (encoding == ApiKeySecretEncoding::Plaintext)
 			{
-				const auto &definition = authorization["api_keys"][keyId];
-				const auto principalId = GET_JSON_STR_VALUE(definition, "principal");
-				std::string secret;
-				if (encoding == ApiKeySecretEncoding::Plaintext)
+				secret = GET_JSON_STR_VALUE(definition, "secret");
+			}
+			else
+			{
+				try
 				{
-					secret = GET_JSON_STR_VALUE(definition, "secret");
+					secret = readStoredSecret(keyId, GET_JSON_STR_VALUE(definition, "secret"));
 				}
-				else
-				{
-					try
-					{
-						secret = readStoredSecret(keyId, GET_JSON_STR_VALUE(definition, "secret"));
-					}
-					catch (const std::exception &)
-					{
-						LOG_WAR << "AuthorizationStore::parsePolicy() dropped request-signing API key <" << keyId
-								<< ">: the stored secret is not a readable encrypted secret; restore the "
-								   "SecretProtector master key or reissue the key";
-						continue;
-					}
-				}
-				if (principalId.empty() || secret.empty() || data.principals.count(principalId) == 0)
+				catch (const std::exception &)
 				{
 					LOG_WAR << "AuthorizationStore::parsePolicy() dropped request-signing API key <" << keyId
-							<< ">: principal is missing or the secret is empty";
+							<< ">: the stored secret is not a readable encrypted secret; restore the "
+							   "SecretProtector master key or reissue the key";
 					continue;
 				}
-				ApiKey key{keyId, principalId, std::move(secret), GET_JSON_INT64_VALUE(definition, "created_at")};
-				data.apiKeys[keyId] = std::move(key);
 			}
+			if (principalId.empty() || secret.empty() || data.principals.count(principalId) == 0)
+			{
+				LOG_WAR << "AuthorizationStore::parsePolicy() dropped request-signing API key <" << keyId
+						<< ">: principal is missing or the secret is empty";
+				continue;
+			}
+			ApiKey key{keyId, principalId, std::move(secret), GET_JSON_INT64_VALUE(definition, "created_at")};
+			data.apiKeys[keyId] = std::move(key);
+		}
 	}
 	return data;
 }
@@ -560,7 +554,7 @@ std::shared_ptr<AuthorizationPrincipal> AuthorizationStore::enrollFirstAdmin(con
 	return candidate;
 }
 
-	std::shared_ptr<AuthorizationPrincipal> AuthorizationStore::get(const std::string &principalId) const
+std::shared_ptr<AuthorizationPrincipal> AuthorizationStore::get(const std::string &principalId) const
 {
 	std::lock_guard<std::recursive_mutex> snapshotGuard(ReplicationSnapshot::mutex());
 	std::lock_guard guard(m_mutex);
@@ -588,10 +582,7 @@ std::set<std::string> AuthorizationStore::permissions(const std::string &princip
 	return result;
 }
 
-std::set<std::string> AuthorizationStore::allPermissions() const
-{
-	return knownPermissions();
-}
+std::set<std::string> AuthorizationStore::allPermissions() const { return knownPermissions(); }
 
 bool AuthorizationStore::builtinAuthentication() const
 {
@@ -872,16 +863,14 @@ Json::Value AuthorizationStore::issueApiKey(const std::string &principalId)
 		if (entry.second.principalId == principalId)
 			++owned;
 	if (owned >= MAX_API_KEYS_PER_PRINCIPAL)
-		throw AuthorizationException("principal already holds the maximum of " +
-									 std::to_string(MAX_API_KEYS_PER_PRINCIPAL) +
+		throw AuthorizationException("principal already holds the maximum of " + std::to_string(MAX_API_KEYS_PER_PRINCIPAL) +
 									 " API keys; revoke one first");
 
 	ApiKey key;
 	key.principalId = principalId;
 	key.secret = generatePassword(48, true, true, true, true);
-	key.createdAt = std::chrono::duration_cast<std::chrono::seconds>(
-						std::chrono::system_clock::now().time_since_epoch())
-						.count();
+	key.createdAt =
+		std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count();
 	do
 	{
 		key.keyId = "ak-" + generatePassword(12, true, false, true, false);

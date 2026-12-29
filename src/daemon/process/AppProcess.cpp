@@ -208,7 +208,6 @@ struct AppProcess::Lifecycle
 	std::string startError;
 };
 
-
 AppProcess::AppProcess(std::weak_ptr<Application> owner)
 	: m_owner(owner), m_internal(owner.expired()), m_timerTerminateId(INVALID_TIMER_ID),
 	  m_timerCheckStdoutId(INVALID_TIMER_ID), m_stdOutMaxSize(0), m_outFileMutex(std::make_shared<std::mutex>()),
@@ -285,6 +284,10 @@ void AppProcess::detach()
 pid_t AppProcess::getpid() const { return m_pid.load(); }
 
 int AppProcess::returnValue() const { return m_returnValue.load(); }
+
+const std::string &AppProcess::getUuid() const { return m_uuid; }
+
+const std::string &AppProcess::getKey() const { return m_key; }
 
 void AppProcess::markRecovered() { m_recovered = true; }
 
@@ -622,10 +625,6 @@ void AppProcess::terminateImpl()
 	}
 }
 
-const std::string &AppProcess::getUuid() const { return m_uuid; }
-
-const std::string &AppProcess::getKey() const { return m_key; }
-
 void AppProcess::scheduleTermination(std::size_t timeout, const std::string &from)
 {
 	const static char fname[] = "AppProcess::scheduleTermination() ";
@@ -727,8 +726,7 @@ bool AppProcess::onTimerCheckStdout()
 						LOG_WAR << fname << "Failed to backup stdout file <" << m_stdoutFileName << ">: " << ec.message();
 				}
 				if (::ftruncate(m_stdoutHandler.get(), 0) != 0)
-					LOG_WAR << fname << "Failed to truncate stdout file <" << m_stdoutFileName
-							<< ">: " << last_error_msg();
+					LOG_WAR << fname << "Failed to truncate stdout file <" << m_stdoutFileName << ">: " << last_error_msg();
 				::lseek(m_stdoutHandler.get(), 0, SEEK_SET);
 				if (lockFd >= 0)
 					::close(lockFd);
@@ -1130,9 +1128,9 @@ pid_t AppProcess::startImpl(std::string cmd, std::string user, std::string workD
 #else
 	const native_fd pipeReadForStrategy = pipeReadForDaemon;
 #endif
-	m_stdoutStrategy = StdoutStrategy::create(std::move(appName), pipeReadForStrategy, m_stdoutHandler.get(), m_outFileMutex,
-											  m_owner, m_stdoutFileName,
-											  m_stdOutMaxSize > 0 ? static_cast<size_t>(m_stdOutMaxSize) : 0);
+	m_stdoutStrategy =
+		StdoutStrategy::create(std::move(appName), pipeReadForStrategy, m_stdoutHandler.get(), m_outFileMutex, m_owner,
+							   m_stdoutFileName, m_stdOutMaxSize > 0 ? static_cast<size_t>(m_stdOutMaxSize) : 0);
 	if (pipeReadForDaemon >= 0 && m_stdoutHandler.valid())
 		pipeReadForDaemon = -1;
 

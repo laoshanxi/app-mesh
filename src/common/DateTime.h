@@ -21,7 +21,7 @@ class MachineTimeZone : public boost::local_time::custom_time_zone
 public:
 	MachineTimeZone();
 
-	/// @note This method is not precise; real offset may be several seconds off
+	/// Not precise; real offset may be several seconds off.
 	static boost::posix_time::time_duration getUtcOffset();
 
 	static std::string getStdZoneAbbrev();
@@ -47,43 +47,31 @@ public:
 	DateTime(DateTime &&) = delete;
 	DateTime &operator=(DateTime &&) = delete;
 
-	/// @return Posix zone string (e.g., "+08:00:00") in format [%H:%M:%S]
+	/// Posix zone string (e.g., "+08:00:00").
 	static std::string getLocalZoneUtcOffset();
-
-	/// @param posixZone Posix zone string (e.g., "+08:00:00"). Empty uses local zone.
-	/// @thread_safety Thread-safe
+	/// Resolve a Posix zone string; empty uses the local zone.
 	static TimeZonePtr initOutputFormatPosixZone(const std::string &posixZone);
+	/// Remove the trailing ":00" from a timezone offset.
+	static std::string reducePosixZone(const std::string &timeStr);
 
-	/// @param strTime DateTime string (e.g., "2017-09-11 21:52:13+00:00" or "2017-09-11 21:52:13")
-	/// @param posixTimeZone Optional timezone (e.g., "+07:00"). Empty uses local zone.
-	/// @throws std::invalid_argument if parsing fails
+	/// Parse an ISO8601 date-time; throws std::invalid_argument on failure.
 	static TimePoint parseISO8601DateTime(const std::string &strTime, const std::string &posixTimeZone = "");
-
-	static std::string formatISO8601Time(const TimePoint &time);
-
-	/// @return Formatted date-time string, empty on error
-	/// @see https://www.boost.org/doc/libs/1_69_0/doc/html/date_time/date_time_io.html#date_time.format_flags
-	static std::string formatLocalTime(const TimePoint &time, const char *fmt = ISO8601FORMAT_OUT);
-
-	/// @param time UTC time_point
-	static std::string formatRFC3339Time(const TimePoint &time);
-
-	/// @param strTime ISO8601 formatted string (e.g., "2020-10-11T19:50:00+08:00")
-	/// @return Timezone portion (e.g., "+08:00"), empty if not found
+	/// Timezone portion of an ISO8601 string; empty if not found.
 	static std::string getISO8601TimeZone(const std::string &strTime) noexcept;
-
-	/// @param time The time_point (interpreted as UTC)
-	static BoostDuration pickDayTimeUtcDuration(const TimePoint &time) noexcept;
-
-	/// @param strTime Time string in format [%H:%M:%S] or [%H:%M] or [%H]
+	/// Parse a day-time string in [%H:%M:%S], [%H:%M] or [%H].
 	static BoostDuration parseDayTimeUtcDuration(const std::string &strTime);
 
-	/// @return Reduced string with trailing ":00" removed from timezone
-	static std::string reducePosixZone(const std::string &timeStr);
+	static std::string formatISO8601Time(const TimePoint &time);
+	/// Formatted date-time string, empty on error.
+	static std::string formatLocalTime(const TimePoint &time, const char *fmt = ISO8601FORMAT_OUT);
+	/// Format a UTC time as RFC3339.
+	static std::string formatRFC3339Time(const TimePoint &time);
+
+	/// Extract the UTC day-time duration from time.
+	static BoostDuration pickDayTimeUtcDuration(const TimePoint &time) noexcept;
 
 private:
 	static TimeZonePtr getOutputPosixZone();
-
 	static TimeZonePtr getLocalPosixZone();
 
 	static std::mutex s_outputZoneMutex;

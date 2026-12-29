@@ -41,10 +41,7 @@ void AppLogFile::increaseIndex()
 	}
 }
 
-const std::string AppLogFile::getFileName() const
-{
-	return logFileName(m_fileName, m_index);
-}
+const std::string AppLogFile::getFileName() const { return logFileName(m_fileName, m_index); }
 
 LogFileQueue::LogFileQueue(const std::string &baseFileName, int queueSize)
 	: m_baseFileName(baseFileName), m_queueSize(queueSize + 1)
@@ -112,4 +109,3 @@ const std::string LogFileQueue::getFileName(int index)
 	throw NotFoundException(
 		Utility::stringFormat("no such index <%d> of stdout log file for <%s>", index, m_baseFileName.c_str()));
 }
-

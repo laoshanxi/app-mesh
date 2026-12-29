@@ -12,32 +12,28 @@
 
 class Response;
 
-// Wire protocol: after the REST handshake response echoes X-Send/Recv-File-Socket,
-// file bytes flow as raw framed messages (8-byte header + payload, no msgpack
-// envelope) on the same connection. An empty frame marks end of transfer.
-// All public methods require the caller to hold transfer_mutex().
+// Wire: raw 8-byte-header frames (no msgpack) after the handshake; empty frame ends transfer; callers hold transfer_mutex().
 class FileTransferHandler
 {
 public:
+	using FrameSender = std::function<void(const std::string &)>;
+
 	FileTransferHandler() = default;
 	~FileTransferHandler() = default;
 
 	FileTransferHandler(const FileTransferHandler &) = delete;
 	FileTransferHandler &operator=(const FileTransferHandler &) = delete;
 
-	using FrameSender = std::function<void(const std::string &)>;
+	std::mutex &transfer_mutex() { return m_transfer_mutex; }
 
-	// IO loop. Returns true when the frame payload was consumed as upload data.
+	/// IO loop; true when the frame payload was consumed as upload data.
 	bool onFrameReceived(const std::string &data, int clientId);
 
-	// Reply path (worker thread). Inspects response headers to arm
-	// upload/download state before the response frame is sent.
+	/// Reply path (worker thread): inspect headers to arm upload/download state before the reply.
 	void prepareTransfer(Response &resp, int clientId, const std::string &requestMethod, FrameSender ackSender = nullptr);
 
-	// Reply path (worker thread), after the response frame was queued.
+	/// Reply path (worker thread), after the response frame was queued.
 	void startDownload(const trantor::TcpConnectionPtr &conn, int clientId);
-
-	std::mutex &transfer_mutex() { return m_transfer_mutex; }
 
 private:
 	void recvNextUploadChunk(const std::string &data, int clientId);

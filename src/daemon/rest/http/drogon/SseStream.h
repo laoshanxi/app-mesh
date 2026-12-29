@@ -16,8 +16,7 @@
 class SseStream : public SseSink, public TimerHandler
 {
 public:
-	// id: registry key chosen by the creator; heartbeatMs: keep-alive cadence
-	// (0 disables). Lifetime is bounded by the endpoint owner, not this sink.
+	/// id: registry key chosen by the creator; heartbeatMs: keep-alive cadence (0 disables); lifetime is endpoint-owned.
 	SseStream(std::string id, long heartbeatMs);
 	~SseStream() override;
 
@@ -26,16 +25,15 @@ public:
 
 	const std::string &id() const { return m_id; }
 
-	// One-shot hook fired by the first close(), outside the sink mutex so the
-	// owner can tear down without re-entering under a lock. Call before startTimers().
+	/// One-shot hook fired by the first close(), outside the mutex; call before startTimers().
 	void setOnClosed(std::function<void()> onClosed);
 
-	// Optional authorization check on each heartbeat; returning false closes the stream.
+	/// Optional authorization check on each heartbeat; returning false closes the stream.
 	void setOnHeartbeat(std::function<bool()> onHeartbeat);
 
-	// Starts the heartbeat timer; call once after construction.
+	/// Start the heartbeat timer; call once after construction.
 	void startTimers();
-	// Takes ownership of the drogon response stream and flushes buffered frames.
+	/// Take ownership of the drogon response stream and flush buffered frames.
 	void attachStream(drogon::ResponseStreamPtr stream);
 
 	bool sendEvent(const std::string &eventName, const std::string &dataJson) override;

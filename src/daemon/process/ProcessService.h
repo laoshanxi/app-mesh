@@ -10,12 +10,7 @@
 #include <boost/asio/executor_work_guard.hpp>
 #include <boost/asio/io_context.hpp>
 
-/// Single-threaded asio service owning the process engine I/O: BPv2 exit
-/// waits, pump activation/teardown, and exit cleanup. Everything posted here
-/// runs on one thread, so pump state stays confined to it (the pipes
-/// themselves are polled by the shared pump poller). A second
-/// single-threaded context runs application exit callbacks, which may block
-/// on docker backends and must not stall the engine.
+/// Single-threaded asio service for process engine I/O: exit waits and pump lifecycle; a second thread runs exit callbacks.
 class ProcessService
 {
 public:
@@ -31,26 +26,14 @@ public:
 	ProcessService &operator=(ProcessService &&) = delete;
 
 	boost::asio::io_context &io();
-
 	void post(std::function<void()> task);
-
-	/// Queue an application exit-callback task; runs off the engine thread so
-	/// docker-backed callbacks cannot stall it.
+	/// Queue an application exit-callback task off the engine thread so docker-backed callbacks cannot stall it.
 	void postCallback(std::function<void()> task);
-
-	/// Queue a polled liveness task (the periodic docker inspect behind needsAlwaysExitPoll) on its own
-	/// thread: a hung docker channel stalls polling only, never the exit callbacks finalizing other runs.
+	/// Queue a polled liveness task (periodic docker inspect) on its own thread so a hung docker stalls only polling.
 	void postPoll(std::function<void()> task);
-
-	/// Run a task on the io thread and wait for it. Direct call when already
-	/// there. A task exception propagates to the calling thread. Returns false
-	/// when the service stopped before the task could run. Callers may hold
-	/// application locks while they wait, so a task must not take any: the
-	/// engine owns only the locks of the process it is working on.
+	/// Run a task on the io thread and wait (direct when already there); exceptions propagate; tasks must take no app locks.
 	bool dispatchSync(const std::function<void()> &task);
-
-	/// Stop the service and join its threads. Best effort, idempotent;
-	/// pending handlers are dropped, exactly like the timer service.
+	/// Stop the service and join threads; best effort, idempotent; pending handlers are dropped.
 	void shutdown();
 
 private:

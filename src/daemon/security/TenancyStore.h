@@ -9,26 +9,22 @@
 
 #include <json/json.h>
 
-/// Persists to work/config/tenancy.yaml (0600, atomic replace); a replica
-/// serves the owner's replicated snapshot read-only.
+/// Persists to work/config/tenancy.yaml (0600, atomic replace); a replica serves the owner's snapshot read-only.
 class TenancyStore
 {
 public:
 	static TenancyStore &instance();
 
-	/// Idempotent load; ensures the built-in default namespace exists and
-	/// creates the file lazily on the first mutation.
+	/// Idempotent load; ensures the default namespace exists and creates the file on the first mutation.
 	void initialize();
 	std::uint64_t revision() const;
 	bool isReplicaMode() const;
 	void requireWritable() const;
 	Json::Value replicationSnapshotJson() const;
-	/// All policy data that AuthorizationEngine compiles (namespaces, roles,
-	/// bindings, groups) plus revision and cache generation, read under one lock.
+	/// Policy data compiled by AuthorizationEngine plus revision and cache generation under one lock.
 	Json::Value policySnapshotJson() const;
 	Json::Value replicationStatusJson() const;
-	/// Identical content (ignoring revision) is a no-op.
-	/// Throws on invalid input and leaves the current policy untouched.
+	/// Identical content (ignoring revision) is a no-op; throws on invalid input and leaves the policy untouched.
 	bool applyReplicatedSnapshot(const Json::Value &root);
 	void validateReplicatedSnapshot(const Json::Value &root) const;
 	bool restoreReplicatedSnapshot(const Json::Value &root);
@@ -63,8 +59,7 @@ public:
 	void putRole(const std::string &name, const Json::Value &def);
 	void deleteRole(const std::string &name);
 
-	/// namespaceName non-empty: that namespace; allNamespaces=true: every
-	/// binding; empty and allNamespaces=false: cluster-wide bindings.
+	/// namespaceName non-empty: that namespace; allNamespaces=true: every binding; else cluster-wide bindings.
 	Json::Value bindingsJson(const std::string &namespaceName, bool allNamespaces = false) const;
 	Json::Value bindingJson(const std::string &id) const;
 	void putBinding(const std::string &id, const Json::Value &def);
@@ -76,9 +71,7 @@ public:
 	void deleteGroup(const std::string &name);
 	std::set<std::string> groupsForPrincipal(const std::string &principalId) const;
 	bool hasNamespaceAdminBinding(const std::string &principalId, const std::string &namespaceName) const;
-	/// Shared Json subject matching: a principal/service subject matches by name,
-	/// a group subject matches the caller's group set. Mirrors the compiled
-	/// matcher in AuthorizationEngine::decideWithPolicy.
+	/// Json subject matching: principal/service by name, group by caller's groups; mirrors decideWithPolicy.
 	static bool subjectMatches(const Json::Value &subjects, const std::string &principalId,
 							   const std::set<std::string> &groups);
 

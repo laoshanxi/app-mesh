@@ -4,8 +4,7 @@
 #include <memory>
 #include <string>
 
-// File-backed mapping shared with the child processes (Go agent, workflow
-// engine); they open the exported path and mmap the same 128 bytes.
+/// File-backed mapping shared with child processes (Go agent, workflow engine) via the exported path.
 namespace boost::interprocess
 {
 	class file_mapping;
@@ -18,7 +17,7 @@ namespace boost::interprocess
 
 struct PskSharedMemory
 {
-	char message[PSK_FLAG_OFFSET]; // 32 char + 32 buffer
+	char message[PSK_FLAG_OFFSET]; ///< 32 char + 32 buffer
 	std::atomic<int32_t> flag;
 };
 
@@ -34,25 +33,24 @@ public:
 	SharedMemory &operator=(SharedMemory &&) = delete;
 
 	bool create();
-	// Gives the segment file to the process user so a child running under a
-	// different exec user can read it. No-op success for an empty user.
+	/// Hand the segment file to the process user so a child under that user can read it; empty user is a no-op.
 	bool changeOwner(const std::string &user);
-	// Non-blocking check; true once the child process has read the key.
+	/// Non-blocking check; true once the child process has read the key.
 	bool isFlagSet() const;
 	bool waitForFlag(int timeoutSeconds = 10);
 	bool writeData(const char *data);
 	const char *readData() const;
 	void writeFlag();
-	// Absolute path of the segment file, for environment export to the child.
+	/// Absolute path of the segment file for environment export to the child.
 	const std::string &shmPath() const;
 	void cleanup();
 
 private:
+	static std::string generateSharedMemoryName();
+
 	std::string m_shmName;
 	std::string m_shmPath;
 	std::unique_ptr<boost::interprocess::file_mapping> m_mapping;
 	std::unique_ptr<boost::interprocess::mapped_region> m_region;
 	PskSharedMemory *m_shmPtr{nullptr};
-
-	static std::string generateSharedMemoryName();
 };

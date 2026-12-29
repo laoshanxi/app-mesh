@@ -11,7 +11,6 @@
 
 namespace
 {
-
 	std::string trimToken(std::string_view token)
 	{
 		const auto begin = token.find_first_not_of(" \t");

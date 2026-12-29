@@ -22,9 +22,7 @@ namespace
 	}
 }
 
-EventDispatcher::EventDispatcher(std::shared_ptr<Configuration> configuration) : m_configuration(std::move(configuration))
-{
-}
+EventDispatcher::EventDispatcher(std::shared_ptr<Configuration> configuration) : m_configuration(std::move(configuration)) {}
 
 EventDispatcher::~EventDispatcher() {}
 
@@ -122,14 +120,14 @@ void EventDispatcher::dispatch(const std::string &appName, AppEventType type, co
 
 	uint32_t typeBit = static_cast<uint32_t>(type);
 
-		struct PendingDelivery
-		{
-			std::string subId;
-			std::string principalId;
-			std::string action;
-			DeliveryAuthorizer authorizer;
-			DeliveryCallback cb;
-		};
+	struct PendingDelivery
+	{
+		std::string subId;
+		std::string principalId;
+		std::string action;
+		DeliveryAuthorizer authorizer;
+		DeliveryCallback cb;
+	};
 	std::vector<PendingDelivery> pending;
 	{
 		std::lock_guard lock(m_mutex);
@@ -144,8 +142,7 @@ void EventDispatcher::dispatch(const std::string &appName, AppEventType type, co
 					const auto &sub = subIt->second;
 					if (!(sub.eventMask & typeBit))
 						continue;
-					if (!sub.namespaceName.empty() &&
-						(eventNamespace.empty() || sub.namespaceName != eventNamespace))
+					if (!sub.namespaceName.empty() && (eventNamespace.empty() || sub.namespaceName != eventNamespace))
 						continue;
 
 					pending.push_back({sub.subId, sub.userName, sub.authorizationAction, sub.authorizer, sub.deliveryCb});
@@ -170,10 +167,9 @@ void EventDispatcher::dispatch(const std::string &appName, AppEventType type, co
 		authorization.ownerPrincipalId = ownerPrincipalId;
 		authorization.legacyPermission = legacyPermission;
 		authorization.concreteResource = concreteResource;
-		const bool authorized = p.authorizer
-									? p.authorizer(p.principalId, p.action, eventNamespace, appName, ownerPrincipalId,
-												   legacyPermission, concreteResource)
-									: AuthorizationEngine::instance().decide(authorization).allow;
+		const bool authorized = p.authorizer ? p.authorizer(p.principalId, p.action, eventNamespace, appName,
+															ownerPrincipalId, legacyPermission, concreteResource)
+											 : AuthorizationEngine::instance().decide(authorization).allow;
 		if (appName == "*" || eventNamespace.empty() || !concreteResource || !authorized)
 			continue;
 
@@ -261,6 +257,20 @@ void EventDispatcher::removeByApp(const std::string &appName)
 	}
 }
 
+void EventDispatcher::removeSubscriptionLocked(const std::string &subId)
+{
+	auto it = m_subscriptions.find(subId);
+	if (it == m_subscriptions.end())
+		return;
+
+	const auto &sub = it->second;
+
+	removeFromIndex(m_appIndex, sub.appName, subId);
+	removeFromIndex(m_connectionIndex, sub.connKey, subId);
+
+	m_subscriptions.erase(it);
+}
+
 bool EventDispatcher::hasStdoutSubscriber(const std::string &appName) const
 {
 	std::lock_guard lock(m_mutex);
@@ -277,20 +287,6 @@ bool EventDispatcher::hasStdoutSubscriber(const std::string &appName) const
 		return false;
 	};
 	return hasMatching(appName) || (appName != "*" && hasMatching("*"));
-}
-
-void EventDispatcher::removeSubscriptionLocked(const std::string &subId)
-{
-	auto it = m_subscriptions.find(subId);
-	if (it == m_subscriptions.end())
-		return;
-
-	const auto &sub = it->second;
-
-	removeFromIndex(m_appIndex, sub.appName, subId);
-	removeFromIndex(m_connectionIndex, sub.connKey, subId);
-
-	m_subscriptions.erase(it);
 }
 
 void EventDispatcher::flushStdout(const std::string &appName, AppProcess *process, long pos)

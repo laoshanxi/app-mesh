@@ -19,12 +19,6 @@ std::string RestParams::string(const std::string &key) const
 	return rt;
 }
 
-bool RestParams::isSyncRun() const
-{
-	const auto it = m_message.m_query.find("sync");
-	return it != m_message.m_query.end() && it->second == "1";
-}
-
 long RestParams::duration(const std::string &key, long defaultValue, long min, long max) const
 {
 	long rt = defaultValue;
@@ -58,4 +52,10 @@ long RestParams::integer(const std::string &key, long defaultValue, long min, lo
 			rt = defaultValue;
 	}
 	return rt;
+}
+
+bool RestParams::isSyncRun() const
+{
+	const auto it = m_message.m_query.find("sync");
+	return it != m_message.m_query.end() && it->second == "1";
 }

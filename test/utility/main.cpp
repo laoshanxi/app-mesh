@@ -109,16 +109,15 @@ TEST_CASE("Utility Test", "[Utility]")
 		REQUIRE(Utility::validateFilePath("/tmp/new/dir/file", ""));
 		REQUIRE_FALSE(Utility::validateFilePath("/tmp/../etc/passwd", ""));
 		REQUIRE_FALSE(Utility::validateFilePath(std::string("/tmp/a\0b", 8), ""));
-			REQUIRE(Utility::validateFilePath("/tmp/file", "/tmp"));
-			REQUIRE(Utility::validateFilePath("/tmp/" + std::string(255, 'a'), "/tmp"));
-			REQUIRE_FALSE(Utility::validateFilePath("/tmp/" + std::string(256, 'a'), "/tmp"));
-			std::string deepPath = "/tmp";
-			for (int i = 0; i < 32; ++i)
-				deepPath += "/" + std::string(140, 'a');
-			REQUIRE_FALSE(Utility::validateFilePath(deepPath, "/tmp"));
-			REQUIRE_FALSE(Utility::validateFilePath("/etc/hostname", "/tmp"));
-		// Pseudo filesystems are refused even when the jail allows them: procfs
-		// files stat as regular size-0 files and would download as empty bodies.
+		REQUIRE(Utility::validateFilePath("/tmp/file", "/tmp"));
+		REQUIRE(Utility::validateFilePath("/tmp/" + std::string(255, 'a'), "/tmp"));
+		REQUIRE_FALSE(Utility::validateFilePath("/tmp/" + std::string(256, 'a'), "/tmp"));
+		std::string deepPath = "/tmp";
+		for (int i = 0; i < 32; ++i)
+			deepPath += "/" + std::string(140, 'a');
+		REQUIRE_FALSE(Utility::validateFilePath(deepPath, "/tmp"));
+		REQUIRE_FALSE(Utility::validateFilePath("/etc/hostname", "/tmp"));
+		// Pseudo filesystems are refused even inside an allowed jail: procfs files stat size-0 and would download empty.
 		REQUIRE_FALSE(Utility::validateFilePath("/proc/self/environ", ""));
 		REQUIRE_FALSE(Utility::validateFilePath("/proc/self/environ", "/"));
 		REQUIRE_FALSE(Utility::validateFilePath("/sys/kernel/notes", "/"));
@@ -137,7 +136,6 @@ TEST_CASE("Utility Test", "[Utility]")
 		}
 #endif
 	}
-
 
 	SECTION("string operation function test")
 	{
@@ -251,7 +249,8 @@ TEST_CASE("createDirectoriesWithinJail component walk", "[Utility][security]")
 	}
 }
 
-TEST_CASE("openFileWithinJail fd verification", "[Utility][security]"){
+TEST_CASE("openFileWithinJail fd verification", "[Utility][security]")
+{
 	init();
 	const std::string scratch = Utility::getWorkDir() + "/share";
 	const std::string jail = Utility::getWorkDir();
@@ -420,18 +419,20 @@ TEST_CASE("openFileWithinJail fd verification", "[Utility][security]"){
 		const std::string flip = scratch + "/spray.flip";
 
 		std::atomic<bool> stop{false};
-		std::thread sprayer([&] {
-			std::error_code sprayerEc;
-			while (!stop.load())
+		std::thread sprayer(
+			[&]
 			{
-				fs::remove(flip, sprayerEc);
-				fs::create_symlink(benign, flip, sprayerEc);
-				fs::rename(flip, target, sprayerEc);
-				fs::remove(flip, sprayerEc);
-				fs::create_symlink(secret, flip, sprayerEc);
-				fs::rename(flip, target, sprayerEc);
-			}
-		});
+				std::error_code sprayerEc;
+				while (!stop.load())
+				{
+					fs::remove(flip, sprayerEc);
+					fs::create_symlink(benign, flip, sprayerEc);
+					fs::rename(flip, target, sprayerEc);
+					fs::remove(flip, sprayerEc);
+					fs::create_symlink(secret, flip, sprayerEc);
+					fs::rename(flip, target, sprayerEc);
+				}
+			});
 		int accepted = 0, rejectedCount = 0;
 		for (int i = 0; i < 1000; ++i)
 		{
@@ -468,23 +469,25 @@ TEST_CASE("openFileWithinJail fd verification", "[Utility][security]"){
 		fs::remove_all(entry, ec);
 
 		std::atomic<bool> stop{false};
-		std::thread sprayer([&] {
-			std::error_code sprayerEc;
-			while (!stop.load())
+		std::thread sprayer(
+			[&]
 			{
-				fs::remove_all(entry, sprayerEc);
-				fs::create_directory(entry, sprayerEc);
-				fs::remove_all(entry, sprayerEc);
-				fs::create_symlink(escDir, entry, sprayerEc);
-			}
-		});
+				std::error_code sprayerEc;
+				while (!stop.load())
+				{
+					fs::remove_all(entry, sprayerEc);
+					fs::create_directory(entry, sprayerEc);
+					fs::remove_all(entry, sprayerEc);
+					fs::create_symlink(escDir, entry, sprayerEc);
+				}
+			});
 		int accepted = 0, rejectedCount = 0;
 		for (int i = 0; i < 1000; ++i)
 		{
 			std::string resolved;
 			bool rejected = false;
-			const int fd = Utility::openFileWithinJail(entry + "/t" + std::to_string(i) + ".part", true, jail, resolved,
-													   &rejected);
+			const int fd =
+				Utility::openFileWithinJail(entry + "/t" + std::to_string(i) + ".part", true, jail, resolved, &rejected);
 			if (fd < 0)
 			{
 				if (rejected)
@@ -511,12 +514,13 @@ TEST_CASE("packaged authorization policy roles", "[Utility]")
 {
 	init();
 
-	const auto root = Utility::yamlToJson(
-		YAML::LoadFile(std::string(APPMESH_SOURCE_ROOT) + "src/daemon/security/authorization.yaml"));
+	const auto root =
+		Utility::yamlToJson(YAML::LoadFile(std::string(APPMESH_SOURCE_ROOT) + "src/daemon/security/authorization.yaml"));
 	REQUIRE(root["Authorization"].isObject());
 	REQUIRE(root["Authorization"]["roles"].isObject());
 
-	const auto rolePermissions = [&root](const std::string &role) {
+	const auto rolePermissions = [&root](const std::string &role)
+	{
 		std::set<std::string> permissions;
 		const auto &list = root["Authorization"]["roles"][role];
 		REQUIRE(list.isArray());
@@ -636,9 +640,7 @@ TEST_CASE("Dependency-backed helpers regression", "[Utility]")
 	}
 }
 
-// The transports only accept numeric addresses (trantor::InetAddress never
-// resolves; drogon aborts on a hostname listener), so the resolver must hand
-// back a usable numeric IP and must never mangle address literals.
+// Transports take only numeric addresses (trantor never resolves, drogon aborts on hostnames): return a numeric IP verbatim.
 TEST_CASE("resolveHostAddress", "[Utility]")
 {
 	init();
@@ -700,13 +702,10 @@ TEST_CASE("RestClient requests IPv6 literal URLs without bracketed hosts", "[Res
 		return;
 	int reuse = 1;
 	::setsockopt(listenFd, SOL_SOCKET, SO_REUSEADDR, &reuse, sizeof(reuse));
-	struct sockaddr_in6 address
-	{
-	};
+	struct sockaddr_in6 address{};
 	address.sin6_family = AF_INET6;
 	address.sin6_addr = in6addr_loopback;
-	if (::bind(listenFd, reinterpret_cast<struct sockaddr *>(&address), sizeof(address)) != 0 ||
-		::listen(listenFd, 4) != 0)
+	if (::bind(listenFd, reinterpret_cast<struct sockaddr *>(&address), sizeof(address)) != 0 || ::listen(listenFd, 4) != 0)
 	{
 		::close(listenFd);
 		return;
@@ -718,10 +717,7 @@ TEST_CASE("RestClient requests IPv6 literal URLs without bracketed hosts", "[Res
 	std::thread server(
 		[&]()
 		{
-			struct pollfd pfd
-			{
-				listenFd, POLLIN, 0
-			};
+			struct pollfd pfd{listenFd, POLLIN, 0};
 			if (::poll(&pfd, 1, 5000) <= 0)
 				return;
 			const int client = ::accept(listenFd, nullptr, nullptr);
@@ -865,8 +861,7 @@ TEST_CASE("JSON::dump replaces invalid UTF-8", "[json]")
 {
 	init();
 
-	// A payload with invalid UTF-8 (e.g. non-UTF-8 argv in pstree) must not
-	// fail the whole reply: JSON::dump replaces the bad bytes with U+FFFD.
+	// Invalid UTF-8 payloads (e.g. non-UTF-8 argv) must not fail the reply: JSON::dump replaces bad bytes with U+FFFD.
 	const std::string invalid("ab\xE6\x96\xFF");
 	Json::Value j;
 	j["name"] = invalid;
@@ -885,8 +880,7 @@ TEST_CASE("yamlToJson keeps overflow double text as string", "[Utility]")
 {
 	init();
 
-	// A scalar whose magnitude exceeds DBL_MAX makes std::stod throw
-	// std::out_of_range; uncaught it aborts daemon startup (config load).
+	// A scalar beyond DBL_MAX makes std::stod throw std::out_of_range; uncaught it aborts daemon startup (config load).
 	const std::string overflow(std::string(400, '9') + ".5");
 	const auto j = Utility::yamlToJson(YAML::Load("overflow: " + overflow));
 	REQUIRE(j["overflow"].isString());
@@ -923,7 +917,6 @@ TEST_CASE("EventTypes - stringToEventBit", "[EventTypes]")
 
 TEST_CASE("fileBytesToUtf8", "[Utility]")
 {
-
 	SECTION("valid UTF-8 passes through unchanged")
 	{
 		const std::string ascii = "plain ascii output\n";
@@ -935,10 +928,7 @@ TEST_CASE("fileBytesToUtf8", "[Utility]")
 
 	SECTION("UTF-8 BOM is stripped") { REQUIRE(Utility::fileBytesToUtf8("\xEF\xBB\xBFhello") == "hello"); }
 
-	SECTION("GBK converts to UTF-8")
-	{
-		REQUIRE(Utility::fileBytesToUtf8("\xD6\xD0\xCE\xC4") == "\xE4\xB8\xAD\xE6\x96\x87");
-	}
+	SECTION("GBK converts to UTF-8") { REQUIRE(Utility::fileBytesToUtf8("\xD6\xD0\xCE\xC4") == "\xE4\xB8\xAD\xE6\x96\x87"); }
 
 	SECTION("Big5 and Shift-JIS candidates stay reachable")
 	{
@@ -964,11 +954,7 @@ TEST_CASE("fileBytesToUtf8", "[Utility]")
 
 	SECTION("GB18030 four-byte sequences never degrade")
 	{
-		// U+289C0 as GB18030. The bytes also contain 0x98 (undefined in CP1251)
-		// and 0x81 (undefined in CP1252), so no Latin code page can mangle them.
-		// glibc iconv converts the sequence; libiconv lacks the plane-2 range and
-		// rejects it, leaving the bytes unchanged: both outcomes beat mojibake,
-		// so accept either from whatever iconv implementation runs the test.
+		// 0xA2 0xAB is Big5, not GBK; U+289C0 GB18030 bytes avoid Latin pages; glibc converts, libiconv rejects: both safe.
 		const std::string in = std::string("\x98\x30\x81\x30", 4);
 		const std::string out = Utility::fileBytesToUtf8(in);
 		REQUIRE((out == in || out == "\xF0\xA8\xA7\x80"));
@@ -1060,15 +1046,9 @@ TEST_CASE("JSON::dump invalid UTF-8 golden baseline", "[json golden]")
 {
 	init();
 
-	// A non-UTF-8 argv in pstree must not fail the whole reply. JSON::dump
-	// replaces each invalid run with U+FFFD and always produces valid UTF-8.
+	// Non-UTF-8 argv in pstree must not fail the reply: JSON::dump maps invalid runs to U+FFFD and stays valid UTF-8.
 	const std::string invalidInputs[] = {
-		"ab\xE6\x96\xFF",
-		"\xC0\xAF",
-		"\xED\xA0\x80",
-		"\xF5\x80\x80\x80",
-		"\x80",
-		"\xFF",
+		"ab\xE6\x96\xFF", "\xC0\xAF", "\xED\xA0\x80", "\xF5\x80\x80\x80", "\x80", "\xFF",
 	};
 	for (const auto &input : invalidInputs)
 	{
@@ -1255,8 +1235,7 @@ TEST_CASE("resolveHostAddress literal fast path and bounded failure", "[network]
 
 	SECTION("a locally invalid name fails with a diagnostic")
 	{
-		// >63-char labels are rejected by getaddrinfo itself (RFC 1035):
-		// deterministic even behind a hijacking resolver.
+		// >63-char labels are rejected by getaddrinfo itself (RFC 1035): deterministic even behind a hijacking resolver.
 		const std::string invalidLabel(64, 'a');
 		const auto ip = Utility::resolveHostAddress(invalidLabel + ".example.com", error, 5);
 		REQUIRE(ip.empty());
@@ -1504,7 +1483,7 @@ O8oAxNfrZDKwsJvFD+c=
 	const auto writeKeyPair = [](const fs::path &certPath, const fs::path &keyPath, const char *cn)
 	{
 		std::unique_ptr<EVP_PKEY_CTX, decltype(&EVP_PKEY_CTX_free)> ctx(EVP_PKEY_CTX_new_id(EVP_PKEY_RSA, nullptr),
-																	 EVP_PKEY_CTX_free);
+																		EVP_PKEY_CTX_free);
 		EVP_PKEY *rawKey = nullptr;
 		if (!ctx || EVP_PKEY_keygen_init(ctx.get()) <= 0 || EVP_PKEY_CTX_set_rsa_keygen_bits(ctx.get(), 2048) <= 0 ||
 			EVP_PKEY_keygen(ctx.get(), &rawKey) <= 0)
@@ -1521,8 +1500,8 @@ O8oAxNfrZDKwsJvFD+c=
 			return false;
 		std::unique_ptr<X509_NAME, decltype(&X509_NAME_free)> name(X509_NAME_new(), X509_NAME_free);
 		if (!name ||
-			!X509_NAME_add_entry_by_txt(name.get(), "CN", MBSTRING_ASC, reinterpret_cast<const unsigned char *>(cn), -1,
-										-1, 0) ||
+			!X509_NAME_add_entry_by_txt(name.get(), "CN", MBSTRING_ASC, reinterpret_cast<const unsigned char *>(cn), -1, -1,
+										0) ||
 			X509_set_subject_name(cert.get(), name.get()) != 1 || X509_set_issuer_name(cert.get(), name.get()) != 1 ||
 			X509_sign(cert.get(), key.get(), EVP_sha256()) <= 0)
 			return false;
@@ -1543,16 +1522,16 @@ O8oAxNfrZDKwsJvFD+c=
 	REQUIRE_THROWS_AS(TlsConfig::validateKeyPair(cert1.string(), (root / "missing-key.pem").string()), std::runtime_error);
 
 	const auto cipherConf = TlsConfig::cipherConf();
-	REQUIRE(std::find(cipherConf.begin(), cipherConf.end(), std::make_pair(std::string("MinProtocol"), std::string("TLSv1.2"))) !=
-			cipherConf.end());
+	REQUIRE(std::find(cipherConf.begin(), cipherConf.end(),
+					  std::make_pair(std::string("MinProtocol"), std::string("TLSv1.2"))) != cipherConf.end());
 	const auto serverConf = TlsConfig::serverConf("/tmp/ca.pem");
-	REQUIRE(std::find(serverConf.begin(), serverConf.end(), std::make_pair(std::string("VerifyCAFile"), std::string("/tmp/ca.pem"))) !=
-			serverConf.end());
-	REQUIRE(std::find(serverConf.begin(), serverConf.end(), std::make_pair(std::string("VerifyMode"), std::string("require"))) !=
-			serverConf.end());
+	REQUIRE(std::find(serverConf.begin(), serverConf.end(),
+					  std::make_pair(std::string("VerifyCAFile"), std::string("/tmp/ca.pem"))) != serverConf.end());
+	REQUIRE(std::find(serverConf.begin(), serverConf.end(),
+					  std::make_pair(std::string("VerifyMode"), std::string("require"))) != serverConf.end());
 	const auto plainConf = TlsConfig::serverConf("");
-	REQUIRE(std::find(plainConf.begin(), plainConf.end(), std::make_pair(std::string("VerifyMode"), std::string("require"))) ==
-			plainConf.end());
+	REQUIRE(std::find(plainConf.begin(), plainConf.end(),
+					  std::make_pair(std::string("VerifyMode"), std::string("require"))) == plainConf.end());
 
 	const auto serverPolicy = TlsConfig::serverPolicy(cert1.string(), key1.string(), single.string());
 	REQUIRE(serverPolicy->getCertPath() == cert1.string());
@@ -1584,8 +1563,6 @@ TEST_CASE("TlsConfig resolves outbound client certificates from config", "[TlsCo
 	REQUIRE(resolvedCert == configCert);
 	REQUIRE(resolvedKey == configKey);
 
-	REQUIRE_THROWS_AS(TlsConfig::resolveClientCertificate(configCert, "", resolvedCert, resolvedKey),
-					  std::invalid_argument);
-	REQUIRE_THROWS_AS(TlsConfig::resolveClientCertificate("", configKey, resolvedCert, resolvedKey),
-					  std::invalid_argument);
+	REQUIRE_THROWS_AS(TlsConfig::resolveClientCertificate(configCert, "", resolvedCert, resolvedKey), std::invalid_argument);
+	REQUIRE_THROWS_AS(TlsConfig::resolveClientCertificate("", configKey, resolvedCert, resolvedKey), std::invalid_argument);
 }

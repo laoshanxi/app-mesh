@@ -312,18 +312,14 @@ TEST_CASE("TenancyStore validates roles bindings groups and namespace deletion",
 		roleDef["rules"].append(makeRule({"apps"}, {"view", "edit"}));
 		store.putRole("deployer", roleDef);
 
-		store.putBinding("b-team-a-deployer",
-						 makeRoleBinding("b-team-a-deployer", "team-a", "allow", "deployer",
-										 makeSubjects({makeSubject("group", "team-a")})));
-		store.putBinding("b-team-a-named",
-						 makeRoleBinding("b-team-a-named", "team-a", "allow", "deployer",
-										 makeSubjects({makeSubject("principal", "p1")}), {"app-a"}));
-		store.putBinding("b-cluster-deny",
-						 makeInlineBinding("b-cluster-deny", "", "deny", {"apps"}, {"delete"},
-										   makeSubjects({makeSubject("principal", "p2")})));
-		store.putBinding("b-cluster-allow",
-						 makeInlineBinding("b-cluster-allow", "", "allow", {"apps"}, {"view"},
-										   makeSubjects({makeSubject("service", "svc-1")})));
+		store.putBinding("b-team-a-deployer", makeRoleBinding("b-team-a-deployer", "team-a", "allow", "deployer",
+															  makeSubjects({makeSubject("group", "team-a")})));
+		store.putBinding("b-team-a-named", makeRoleBinding("b-team-a-named", "team-a", "allow", "deployer",
+														   makeSubjects({makeSubject("principal", "p1")}), {"app-a"}));
+		store.putBinding("b-cluster-deny", makeInlineBinding("b-cluster-deny", "", "deny", {"apps"}, {"delete"},
+															 makeSubjects({makeSubject("principal", "p2")})));
+		store.putBinding("b-cluster-allow", makeInlineBinding("b-cluster-allow", "", "allow", {"apps"}, {"view"},
+															  makeSubjects({makeSubject("service", "svc-1")})));
 
 		REQUIRE(store.bindingJson("b-team-a-deployer")["role"].asString() == "deployer");
 		REQUIRE(store.bindingsJson("team-a").size() == 2);
@@ -332,15 +328,14 @@ TEST_CASE("TenancyStore validates roles bindings groups and namespace deletion",
 		REQUIRE(store.bindingsJson("", true).size() == 4);
 		REQUIRE_THROWS_AS(store.bindingJson("missing-binding"), NotFoundException);
 
-		Json::Value bad = makeRoleBinding("bad-effect", "team-a", "maybe", "deployer",
-										  makeSubjects({makeSubject("principal", "p1")}));
+		Json::Value bad =
+			makeRoleBinding("bad-effect", "team-a", "maybe", "deployer", makeSubjects({makeSubject("principal", "p1")}));
 		REQUIRE_THROWS_AS(store.putBinding("bad-effect", bad), std::invalid_argument);
 		bad = makeRoleBinding("bad-kind", "team-a", "allow", "deployer", makeSubjects({makeSubject("user", "p1")}));
 		REQUIRE_THROWS_AS(store.putBinding("bad-kind", bad), std::invalid_argument);
 		bad = makeRoleBinding("bad-subjects", "team-a", "allow", "deployer", Json::Value(Json::arrayValue));
 		REQUIRE_THROWS_AS(store.putBinding("bad-subjects", bad), std::invalid_argument);
-		bad = makeRoleBinding("bad-role", "team-a", "allow", "missing-role",
-							  makeSubjects({makeSubject("principal", "p1")}));
+		bad = makeRoleBinding("bad-role", "team-a", "allow", "missing-role", makeSubjects({makeSubject("principal", "p1")}));
 		REQUIRE_THROWS_AS(store.putBinding("bad-role", bad), std::invalid_argument);
 		bad = makeRoleBinding("bad-ns", "ghost", "allow", "deployer", makeSubjects({makeSubject("principal", "p1")}));
 		REQUIRE_THROWS_AS(store.putBinding("bad-ns", bad), std::invalid_argument);
@@ -351,8 +346,7 @@ TEST_CASE("TenancyStore validates roles bindings groups and namespace deletion",
 		bad = makeInlineBinding("bad-wildcard", "team-a", "allow", {"apps"}, {"view"},
 								makeSubjects({makeSubject("principal", "p1")}), {"*"});
 		REQUIRE_THROWS_AS(store.putBinding("bad-wildcard", bad), std::invalid_argument);
-		bad = makeRoleBinding("bad id", "team-a", "allow", "deployer",
-							  makeSubjects({makeSubject("principal", "p1")}));
+		bad = makeRoleBinding("bad id", "team-a", "allow", "deployer", makeSubjects({makeSubject("principal", "p1")}));
 		REQUIRE_THROWS_AS(store.putBinding("bad id", bad), std::invalid_argument);
 
 		REQUIRE_THROWS_AS(store.deleteRole("deployer"), std::invalid_argument);
@@ -405,8 +399,8 @@ TEST_CASE("TenancyStore validates snapshots before commit", "[security][tenancy]
 	const auto base = store.revision();
 	Json::Value policy = makePolicy(base + 1);
 	policy["roles"]["deployer"]["rules"].append(makeRule({"apps"}, {"view", "edit"}));
-	policy["bindings"].append(makeRoleBinding("b-team-a", "team-a", "allow", "deployer",
-											  makeSubjects({makeSubject("group", "team-a")})));
+	policy["bindings"].append(
+		makeRoleBinding("b-team-a", "team-a", "allow", "deployer", makeSubjects({makeSubject("group", "team-a")})));
 	policy["groups"]["team-a"]["members"].append("p1");
 	REQUIRE(store.applyReplicatedSnapshot(policy));
 	REQUIRE(store.revision() == base + 1);
@@ -527,8 +521,7 @@ TEST_CASE("AuthorizationEngine enforces principal state, admin bypass, and valid
 		inactive.active = false;
 		inactive.permissions.insert(PERMISSION_KEY_app_manage_all);
 		REQUIRE_FALSE(engine.decide(appsRequest("p1", "view", "team-a", "app", "", 11, inactive)).allow);
-		REQUIRE(engine.decide(appsRequest("p1", "view", "team-a", "app", "", 11, inactive)).reason ==
-				"principal_inactive");
+		REQUIRE(engine.decide(appsRequest("p1", "view", "team-a", "app", "", 11, inactive)).reason == "principal_inactive");
 
 		Engine::SubjectContext active;
 		REQUIRE(engine.decide(appsRequest("", "view", "team-a", "app", "", 11, active)).reason == "principal_inactive");
@@ -548,18 +541,14 @@ TEST_CASE("AuthorizationEngine enforces principal state, admin bypass, and valid
 		Json::Value tombstonePolicy;
 		tombstonePolicy["status"] = "tombstoned";
 		tombstoned.updatePolicy(tombstonePolicy);
-		const auto grantAll = [](const std::string &) {
-			return std::set<std::string>{PERMISSION_KEY_app_manage_all};
-		};
+		const auto grantAll = [](const std::string &) { return std::set<std::string>{PERMISSION_KEY_app_manage_all}; };
 		const auto resolvedEnabled = Engine::resolveSubjectContext(
-			principalId, [&](const std::string &) { return std::make_shared<AuthorizationPrincipal>(enabled); },
-			grantAll);
+			principalId, [&](const std::string &) { return std::make_shared<AuthorizationPrincipal>(enabled); }, grantAll);
 		REQUIRE(resolvedEnabled.active);
 		REQUIRE(resolvedEnabled.permissions.count(PERMISSION_KEY_app_manage_all) == 1);
 
 		const auto resolvedDisabled = Engine::resolveSubjectContext(
-			principalId, [&](const std::string &) { return std::make_shared<AuthorizationPrincipal>(disabled); },
-			grantAll);
+			principalId, [&](const std::string &) { return std::make_shared<AuthorizationPrincipal>(disabled); }, grantAll);
 		REQUIRE_FALSE(resolvedDisabled.active);
 		REQUIRE(resolvedDisabled.permissions.empty());
 
@@ -643,8 +632,8 @@ TEST_CASE("AuthorizationEngine applies deny, owner, bindings, and resource names
 	auto &store = TenancyStore::instance();
 	Json::Value policy = makePolicy(store.revision() + 1);
 	policy["roles"]["deployer"]["rules"].append(makeRule({"apps"}, {"view", "edit", "delete"}));
-	policy["bindings"].append(makeRoleBinding("b-team-a-deployer", "team-a", "allow", "deployer",
-											  makeSubjects({makeSubject("group", "team-a")})));
+	policy["bindings"].append(
+		makeRoleBinding("b-team-a-deployer", "team-a", "allow", "deployer", makeSubjects({makeSubject("group", "team-a")})));
 	policy["bindings"].append(makeInlineBinding("b-inline-named", "team-a", "allow", {"apps"}, {"view", "edit"},
 												makeSubjects({makeSubject("principal", "p-inline")}), {"app-a"}));
 	policy["bindings"].append(makeInlineBinding("b-deny-delete", "team-a", "deny", {"apps"}, {"delete"},
@@ -708,8 +697,7 @@ TEST_CASE("AuthorizationEngine applies deny, owner, bindings, and resource names
 		REQUIRE(exact.reason == "explicit_allow");
 		REQUIRE_FALSE(engine.decide(appsRequest("p-inline", "view", "team-a", "app-b", "", 11, ctx)).allow);
 		REQUIRE_FALSE(engine.decide(appsRequest("p-inline", "delete", "team-a", "app-a", "", 11, ctx)).allow);
-		const auto roleNamed =
-			engine.decide(appsRequest("p-role-named", "edit", "team-b", "only", "", 11, ctx));
+		const auto roleNamed = engine.decide(appsRequest("p-role-named", "edit", "team-b", "only", "", 11, ctx));
 		REQUIRE(roleNamed.allow);
 		REQUIRE(roleNamed.reason == "explicit_allow");
 		REQUIRE_FALSE(engine.decide(appsRequest("p-role-named", "edit", "team-b", "other", "", 11, ctx)).allow);
@@ -878,13 +866,13 @@ TEST_CASE("TenancyStore rejects cross-namespace binding id replacement and unkno
 	REQUIRE(store.applyReplicatedSnapshot(makePolicy(store.revision() + 1)));
 	REQUIRE(store.namespaceExists("system"));
 
-	Json::Value bad = makeRoleBinding("b-typo", "team-a", "allow", "app-viewer",
-									  makeSubjects({makeSubject("principal", "p1")}));
+	Json::Value bad =
+		makeRoleBinding("b-typo", "team-a", "allow", "app-viewer", makeSubjects({makeSubject("principal", "p1")}));
 	bad["resourceName"].append("app-a");
 	REQUIRE_THROWS_AS(store.putBinding("b-typo", bad), std::invalid_argument);
 
-	bad = makeRoleBinding("b-subject-extra", "team-a", "allow", "app-viewer",
-						  makeSubjects({makeSubject("principal", "p1")}));
+	bad =
+		makeRoleBinding("b-subject-extra", "team-a", "allow", "app-viewer", makeSubjects({makeSubject("principal", "p1")}));
 	bad["subjects"][0]["extra"] = "typo";
 	REQUIRE_THROWS_AS(store.putBinding("b-subject-extra", bad), std::invalid_argument);
 
@@ -913,8 +901,8 @@ TEST_CASE("TenancyStore rejects cross-namespace binding id replacement and unkno
 													makeSubjects({makeSubject("principal", "p1")}));
 	inlineWithRules["rules"] = Json::Value(Json::arrayValue);
 	REQUIRE_THROWS_AS(store.putBinding("b-inline-rules", inlineWithRules), std::invalid_argument);
-	Json::Value roleWithRules = makeRoleBinding("b-role-rules", "team-a", "allow", "app-viewer",
-												makeSubjects({makeSubject("principal", "p1")}));
+	Json::Value roleWithRules =
+		makeRoleBinding("b-role-rules", "team-a", "allow", "app-viewer", makeSubjects({makeSubject("principal", "p1")}));
 	roleWithRules["rules"] = Json::Value(Json::arrayValue);
 	REQUIRE_THROWS_AS(store.putBinding("b-role-rules", roleWithRules), std::invalid_argument);
 
@@ -937,13 +925,13 @@ TEST_CASE("TenancyStore rejects cross-namespace binding id replacement and unkno
 	badSnapshot["groups"]["team-a"]["extra"] = "typo";
 	REQUIRE_THROWS_AS(store.applyReplicatedSnapshot(badSnapshot), std::invalid_argument);
 	badSnapshot = snapshotBase;
-	badSnapshot["bindings"].append(makeRoleBinding("b-snap", "team-a", "allow", "app-viewer",
-												   makeSubjects({makeSubject("principal", "p1")})));
+	badSnapshot["bindings"].append(
+		makeRoleBinding("b-snap", "team-a", "allow", "app-viewer", makeSubjects({makeSubject("principal", "p1")})));
 	badSnapshot["bindings"][0]["extra"] = "typo";
 	REQUIRE_THROWS_AS(store.applyReplicatedSnapshot(badSnapshot), std::invalid_argument);
 	badSnapshot = snapshotBase;
-	badSnapshot["bindings"].append(makeRoleBinding("b-snap-rules", "team-a", "allow", "app-viewer",
-												   makeSubjects({makeSubject("principal", "p1")})));
+	badSnapshot["bindings"].append(
+		makeRoleBinding("b-snap-rules", "team-a", "allow", "app-viewer", makeSubjects({makeSubject("principal", "p1")})));
 	badSnapshot["bindings"][0]["rules"] = Json::Value(Json::arrayValue);
 	REQUIRE_THROWS_AS(store.applyReplicatedSnapshot(badSnapshot), std::invalid_argument);
 
@@ -1005,8 +993,7 @@ TEST_CASE("TenancyStore applies policy changes atomically in one revision", "[se
 	REQUIRE_FALSE(store.applyPolicyChanges({}));
 }
 
-TEST_CASE("AuthorizationEngine handles workflow controller and concrete resources",
-		  "[security][engine]")
+TEST_CASE("AuthorizationEngine handles workflow controller and concrete resources", "[security][engine]")
 {
 	auto &store = TenancyStore::instance();
 	REQUIRE(store.applyReplicatedSnapshot(makePolicy(store.revision() + 1)));
@@ -1056,7 +1043,6 @@ TEST_CASE("AuthorizationEngine handles workflow controller and concrete resource
 		request.concreteResource = false;
 		REQUIRE_FALSE(engine.decide(request).allow);
 	}
-
 }
 
 TEST_CASE("Equal-revision divergence is rejected and an advanced owner revision invalidates the engine cache",
@@ -1073,8 +1059,8 @@ TEST_CASE("Equal-revision divergence is rejected and an advanced owner revision 
 	const auto previous = store.replicationSnapshotJson();
 
 	Json::Value changed = policy;
-	changed["bindings"].append(makeInlineBinding("b-eq", "team-a", "allow", {"apps"}, {"edit"},
-												 makeSubjects({makeSubject("principal", "p-eq")})));
+	changed["bindings"].append(
+		makeInlineBinding("b-eq", "team-a", "allow", {"apps"}, {"edit"}, makeSubjects({makeSubject("principal", "p-eq")})));
 	REQUIRE_THROWS_AS(store.applyReplicatedSnapshot(changed), ConflictException);
 	changed["revision"] = Json::UInt64(base + 2);
 	REQUIRE(store.applyReplicatedSnapshot(changed));
@@ -1093,8 +1079,8 @@ TEST_CASE("TenancyStore policy snapshot is consistent while the policy changes",
 	auto &store = TenancyStore::instance();
 	auto policy = makePolicy(store.revision() + 1);
 	policy["roles"]["snap-role"]["rules"].append(makeRule({"apps"}, {"view", "edit"}));
-	policy["bindings"].append(makeRoleBinding("b-snap-base", "team-a", "allow", "snap-role",
-											  makeSubjects({makeSubject("principal", "p-snap")})));
+	policy["bindings"].append(
+		makeRoleBinding("b-snap-base", "team-a", "allow", "snap-role", makeSubjects({makeSubject("principal", "p-snap")})));
 	policy["groups"]["snap-group"]["members"].append("p-snap");
 	REQUIRE(store.applyReplicatedSnapshot(policy));
 
@@ -1143,8 +1129,8 @@ TEST_CASE("TenancyStore policy snapshot is consistent while the policy changes",
 		bindingChange.kind = TenancyStore::PolicyChange::Kind::RoleBinding;
 		bindingChange.name = "b-flare";
 		bindingChange.namespaceName = "team-a";
-		bindingChange.definition = makeRoleBinding("b-flare", "team-a", "allow", "flare-role",
-												   makeSubjects({makeSubject("principal", "p-flare")}));
+		bindingChange.definition =
+			makeRoleBinding("b-flare", "team-a", "allow", "flare-role", makeSubjects({makeSubject("principal", "p-flare")}));
 		store.applyPolicyChanges({roleChange, bindingChange});
 		store.deleteBinding("b-flare");
 		store.deleteRole("flare-role");
@@ -1154,8 +1140,7 @@ TEST_CASE("TenancyStore policy snapshot is consistent while the policy changes",
 	REQUIRE(failures.load() == 0);
 }
 
-TEST_CASE("Replica snapshots reject equal-revision divergence and restore previous content",
-		  "[security][tenancy][replica]")
+TEST_CASE("Replica snapshots reject equal-revision divergence and restore previous content", "[security][tenancy][replica]")
 {
 	ReplicaModeGuard guard;
 	auto &store = TenancyStore::instance();
@@ -1201,9 +1186,9 @@ TEST_CASE("legacy global app registration and run permissions remain subject to 
 	auto &store = TenancyStore::instance();
 	auto policy = makePolicy(store.revision() + 1);
 	policy["bindings"].append(makeInlineBinding("b-deny-edit", "default", "deny", {"apps"}, {"edit"},
-											 makeSubjects({makeSubject("principal", "p-legacy")}), {"blocked-app"}));
+												makeSubjects({makeSubject("principal", "p-legacy")}), {"blocked-app"}));
 	policy["bindings"].append(makeInlineBinding("b-deny-run", "default", "deny", {"apps"}, {"run"},
-											makeSubjects({makeSubject("principal", "p-legacy")}), {"blocked-run"}));
+												makeSubjects({makeSubject("principal", "p-legacy")}), {"blocked-run"}));
 	REQUIRE(store.applyReplicatedSnapshot(policy));
 	Engine::SubjectContext context;
 	context.permissions = {PERMISSION_KEY_app_reg, PERMISSION_KEY_run_app_async};
@@ -1231,9 +1216,9 @@ TEST_CASE("resource restricted namespace admin bindings cannot manage policy", "
 	auto &store = TenancyStore::instance();
 	auto policy = makePolicy(store.revision() + 1);
 	policy["bindings"].append(makeRoleBinding("b-limited-admin", "team-a", "allow", "namespace-admin",
-										  makeSubjects({makeSubject("principal", "p-admin")}), {"only-app"}));
+											  makeSubjects({makeSubject("principal", "p-admin")}), {"only-app"}));
 	policy["bindings"].append(makeRoleBinding("b-full-admin", "team-b", "allow", "namespace-admin",
-										  makeSubjects({makeSubject("principal", "p-admin")})));
+											  makeSubjects({makeSubject("principal", "p-admin")})));
 	REQUIRE(store.applyReplicatedSnapshot(policy));
 	REQUIRE_FALSE(store.hasNamespaceAdminBinding("p-admin", "team-a"));
 	REQUIRE(store.hasNamespaceAdminBinding("p-admin", "team-b"));
@@ -1257,7 +1242,7 @@ TEST_CASE("groups and bindings apply atomically from one expected revision", "[s
 	binding.kind = TenancyStore::PolicyChange::Kind::RoleBinding;
 	binding.name = "b-roundtrip";
 	binding.definition = makeRoleBinding("b-roundtrip", "team-a", "allow", "app-viewer",
-									 makeSubjects({makeSubject("group", "roundtrip-group")}));
+										 makeSubjects({makeSubject("group", "roundtrip-group")}));
 	REQUIRE(store.applyPolicyChanges({group, binding}, expected));
 	REQUIRE(store.groupJson("roundtrip-group")["members"][0].asString() == "p-roundtrip");
 	REQUIRE(store.bindingJson("b-roundtrip")["subjects"][0]["name"].asString() == "roundtrip-group");

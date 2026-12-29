@@ -81,8 +81,7 @@ namespace
 		ssl.m_verify_server = config->getSslVerifyServer();
 		if (ssl.m_verify_server)
 			ssl.m_ca_location = TlsConfig::resolveCaFile(config->getSSLCaPath(), config->getRuntimeDir());
-		TlsConfig::resolveClientCertificate(config->getSSLClientCertificateFile(),
-											config->getSSLClientCertificateKeyFile(),
+		TlsConfig::resolveClientCertificate(config->getSSLClientCertificateFile(), config->getSSLClientCertificateKeyFile(),
 											ssl.m_client_cert_location, ssl.m_client_key_location);
 		return ssl;
 	}
@@ -118,8 +117,8 @@ namespace
 			return false;
 		for (const unsigned char ch : source)
 		{
-			const bool ok = (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') ||
-							ch == '_' || ch == '.' || ch == '-';
+			const bool ok = (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') || ch == '_' ||
+							ch == '.' || ch == '-';
 			if (!ok)
 				return false;
 		}
@@ -153,8 +152,8 @@ namespace
 		return !resolved.empty() && resolved.front() == '/';
 	}
 
-	bool resolveBindSource(const std::string &source, const std::string &workspaceRoot,
-						   const std::string &hostWorkspaceRoot, std::string &resolvedHost)
+	bool resolveBindSource(const std::string &source, const std::string &workspaceRoot, const std::string &hostWorkspaceRoot,
+						   std::string &resolvedHost)
 	{
 		if (workspaceRoot.empty() || workspaceRoot.front() != '/')
 			return false;
@@ -207,8 +206,8 @@ namespace
 			if (field[i] == '\\' && i + 3 < field.size() && field[i + 1] >= '0' && field[i + 1] <= '7' &&
 				field[i + 2] >= '0' && field[i + 2] <= '7' && field[i + 3] >= '0' && field[i + 3] <= '7')
 			{
-				decoded.push_back(static_cast<char>((field[i + 1] - '0') * 64 + (field[i + 2] - '0') * 8 +
-													(field[i + 3] - '0')));
+				decoded.push_back(
+					static_cast<char>((field[i + 1] - '0') * 64 + (field[i + 2] - '0') * 8 + (field[i + 3] - '0')));
 				i += 3;
 			}
 			else
@@ -300,25 +299,86 @@ namespace
 	std::vector<std::string> normalizeDockerCreateBody(Json::Value &createBody)
 	{
 		static const std::vector<const char *> configFields = {
-			"Hostname", "Domainname", "User", "AttachStdin", "AttachStdout", "AttachStderr", "ExposedPorts",
-			"Tty", "OpenStdin", "StdinOnce", "Env", "Cmd", "Healthcheck", "ArgsEscaped", "Image", "Volumes",
-			"WorkingDir", "Entrypoint", "NetworkDisabled", "MacAddress", "OnBuild", "Labels", "StopSignal",
-			"StopTimeout", "Shell", "HostConfig"};
-		static const std::vector<const char *> hostConfigFields = {
-			"Binds", "ContainerIDFile", "LogConfig", "NetworkMode", "PortBindings", "RestartPolicy", "AutoRemove",
-			"VolumeDriver", "VolumesFrom", "ConsoleSize", "Annotations", "CapAdd", "CapDrop", "CgroupnsMode",
-			"Dns", "DnsOptions", "DnsSearch", "ExtraHosts", "GroupAdd", "IpcMode", "Cgroup", "Links", "OomScoreAdj",
-			"PidMode", "Privileged", "PublishAllPorts", "ReadonlyRootfs", "SecurityOpt", "StorageOpt", "Tmpfs",
-			"UTSMode", "UsernsMode", "ShmSize", "Sysctls", "Runtime", "Isolation", "Resources", "Mounts",
-			"MaskedPaths", "ReadonlyPaths", "Init", "CpuShares", "Memory", "NanoCpus", "CgroupParent",
-			"BlkioWeight", "BlkioWeightDevice", "BlkioDeviceReadBps", "BlkioDeviceWriteBps", "BlkioDeviceReadIOps",
-			"BlkioDeviceWriteIOps", "CpuPeriod", "CpuQuota", "CpuRealtimePeriod", "CpuRealtimeRuntime",
-			"CpusetCpus", "CpusetMems", "Devices", "DeviceCgroupRules", "DeviceRequests", "KernelMemory",
-			"KernelMemoryTCP", "MemoryReservation", "MemorySwap", "MemorySwappiness", "OomKillDisable", "PidsLimit",
-			"Ulimits", "CpuCount", "CpuPercent", "IOMaximumIOps", "IOMaximumBandwidth"};
+			"Hostname",        "Domainname",  "User",      "AttachStdin", "AttachStdout", "AttachStderr",
+			"ExposedPorts",    "Tty",         "OpenStdin", "StdinOnce",   "Env",          "Cmd",
+			"Healthcheck",     "ArgsEscaped", "Image",     "Volumes",     "WorkingDir",   "Entrypoint",
+			"NetworkDisabled", "MacAddress",  "OnBuild",   "Labels",      "StopSignal",   "StopTimeout",
+			"Shell",           "HostConfig"};
+		static const std::vector<const char *> hostConfigFields = {"Binds",
+																   "ContainerIDFile",
+																   "LogConfig",
+																   "NetworkMode",
+																   "PortBindings",
+																   "RestartPolicy",
+																   "AutoRemove",
+																   "VolumeDriver",
+																   "VolumesFrom",
+																   "ConsoleSize",
+																   "Annotations",
+																   "CapAdd",
+																   "CapDrop",
+																   "CgroupnsMode",
+																   "Dns",
+																   "DnsOptions",
+																   "DnsSearch",
+																   "ExtraHosts",
+																   "GroupAdd",
+																   "IpcMode",
+																   "Cgroup",
+																   "Links",
+																   "OomScoreAdj",
+																   "PidMode",
+																   "Privileged",
+																   "PublishAllPorts",
+																   "ReadonlyRootfs",
+																   "SecurityOpt",
+																   "StorageOpt",
+																   "Tmpfs",
+																   "UTSMode",
+																   "UsernsMode",
+																   "ShmSize",
+																   "Sysctls",
+																   "Runtime",
+																   "Isolation",
+																   "Resources",
+																   "Mounts",
+																   "MaskedPaths",
+																   "ReadonlyPaths",
+																   "Init",
+																   "CpuShares",
+																   "Memory",
+																   "NanoCpus",
+																   "CgroupParent",
+																   "BlkioWeight",
+																   "BlkioWeightDevice",
+																   "BlkioDeviceReadBps",
+																   "BlkioDeviceWriteBps",
+																   "BlkioDeviceReadIOps",
+																   "BlkioDeviceWriteIOps",
+																   "CpuPeriod",
+																   "CpuQuota",
+																   "CpuRealtimePeriod",
+																   "CpuRealtimeRuntime",
+																   "CpusetCpus",
+																   "CpusetMems",
+																   "Devices",
+																   "DeviceCgroupRules",
+																   "DeviceRequests",
+																   "KernelMemory",
+																   "KernelMemoryTCP",
+																   "MemoryReservation",
+																   "MemorySwap",
+																   "MemorySwappiness",
+																   "OomKillDisable",
+																   "PidsLimit",
+																   "Ulimits",
+																   "CpuCount",
+																   "CpuPercent",
+																   "IOMaximumIOps",
+																   "IOMaximumBandwidth"};
 		static const std::vector<const char *> mountFields = {
-			"Type", "Source", "Target", "ReadOnly", "Consistency", "BindOptions", "VolumeOptions", "ImageOptions",
-			"TmpfsOptions", "ClusterOptions"};
+			"Type",        "Source",        "Target",       "ReadOnly",     "Consistency",
+			"BindOptions", "VolumeOptions", "ImageOptions", "TmpfsOptions", "ClusterOptions"};
 		static const std::vector<const char *> volumeOptionsFields = {"NoCopy", "Labels", "Subpath", "DriverConfig"};
 
 		std::vector<std::string> findings;
@@ -522,8 +582,7 @@ namespace
 void DockerApiProcess::noteContainerEventsAlive()
 {
 	g_containerEventsAliveMs.store(
-		std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch())
-			.count(),
+		std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count(),
 		std::memory_order_release);
 }
 
@@ -533,8 +592,7 @@ bool DockerApiProcess::containerEventsFresh()
 	if (last == 0)
 		return false;
 	const auto now =
-		std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch())
-			.count();
+		std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
 	return now - last < CONTAINER_EVENTS_FRESH_MS;
 }
 
@@ -551,8 +609,7 @@ int DockerApiProcess::stopGraceSeconds() const
 
 DockerApiProcess::DockerApiProcess(std::weak_ptr<Application> owner, const std::string &appName,
 								   const std::string &dockerImage)
-	: AppProcess(std::move(owner)),
-	  m_containerName(namespacedContainerName(appName)), m_dockerImage(dockerImage),
+	: AppProcess(std::move(owner)), m_containerName(namespacedContainerName(appName)), m_dockerImage(dockerImage),
 	  m_legacyContainerName(appName)
 {
 	const static char fname[] = "DockerApiProcess::DockerApiProcess() ";
@@ -625,8 +682,7 @@ bool DockerApiProcess::backendLivenessPollDue() const
 	if (!needsAlwaysExitPoll())
 		return false;
 	const auto now =
-		std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch())
-			.count();
+		std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
 	return now - m_lastBackendPollMs.load(std::memory_order_acquire) >= CONTAINER_EVENTS_BACKSTOP_MS;
 }
 
@@ -640,8 +696,7 @@ void DockerApiProcess::reportBackendExit()
 	}
 
 	m_lastBackendPollMs.store(
-		std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch())
-			.count(),
+		std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count(),
 		std::memory_order_release);
 
 	const auto state = this->inspectState(containerId);
@@ -701,8 +756,8 @@ std::optional<int> DockerApiProcess::execHealthProbe(const std::string &cmd)
 		cmdArray.append(std::string(arg));
 	body["cmd"] = std::move(cmdArray);
 
-	auto resp = requestDockerAgent(web::http::methods::POST,
-									   Utility::stringFormat("/%s/exec", containerId.c_str()), {}, &body);
+	auto resp =
+		requestDockerAgent(web::http::methods::POST, Utility::stringFormat("/%s/exec", containerId.c_str()), {}, &body);
 	if (resp->statusCode != web::http::status_codes::OK)
 	{
 		LOG_WAR << fname << "exec probe failed <" << resp->statusCode << ">: " << resp->text.substr(0, 200);
@@ -729,8 +784,8 @@ void DockerApiProcess::archiveContainerLogs(const std::string &containerId)
 		return;
 	try
 	{
-		auto resp = requestDockerAgent(web::http::methods::GET,
-											Utility::stringFormat("/%s/logs", containerId.c_str()), {{"tail", "2000"}}, nullptr);
+		auto resp = requestDockerAgent(web::http::methods::GET, Utility::stringFormat("/%s/logs", containerId.c_str()),
+									   {{"tail", "2000"}}, nullptr);
 		if (resp->statusCode == web::http::status_codes::OK)
 		{
 			const auto output = joinLogLines(JSON::parse(resp->text, nullptr));
@@ -765,9 +820,9 @@ void DockerApiProcess::sweepOrphanContainers()
 		std::map<std::string, std::string> header;
 		signContainerRequest(header);
 		const auto ssl = dockerAgentSslConfig();
-		const auto resp = RestClient::request(dockerAgentBaseUrl(), web::http::methods::GET,
-											  std::string(CONTAINER_SERVICE_BASE) + "/list", "", header, {}, 15,
-											  ssl ? &*ssl : nullptr);
+		const auto resp =
+			RestClient::request(dockerAgentBaseUrl(), web::http::methods::GET, std::string(CONTAINER_SERVICE_BASE) + "/list",
+								"", header, {}, 15, ssl ? &*ssl : nullptr);
 		if (resp->statusCode != web::http::status_codes::OK)
 		{
 			LOG_WAR << fname << "labeled container list failed <" << resp->statusCode << ">, skipping sweep";
@@ -796,10 +851,10 @@ void DockerApiProcess::sweepOrphanContainers()
 			{
 				std::map<std::string, std::string> deleteHeader;
 				signContainerRequest(deleteHeader);
-				const auto deleted = RestClient::request(dockerAgentBaseUrl(), web::http::methods::DEL,
-														 Utility::stringFormat("%s/%s", CONTAINER_SERVICE_BASE, containerId.c_str()),
-														 "", deleteHeader, {{"force", "1"}}, 15,
-														 ssl ? &*ssl : nullptr);
+				const auto deleted =
+					RestClient::request(dockerAgentBaseUrl(), web::http::methods::DEL,
+										Utility::stringFormat("%s/%s", CONTAINER_SERVICE_BASE, containerId.c_str()), "",
+										deleteHeader, {{"force", "1"}}, 15, ssl ? &*ssl : nullptr);
 				if (deleted->statusCode >= web::http::status_codes::BadRequest &&
 					deleted->statusCode != web::http::status_codes::NotFound)
 					LOG_WAR << fname << "delete of orphan container <" << containerId << "> failed <" << deleted->text
@@ -861,8 +916,8 @@ void DockerApiProcess::adoptRecoveredContainer()
 	if (!containerId().empty())
 		return;
 
-	auto resp = requestDockerAgent(web::http::methods::GET,
-									   Utility::stringFormat("/%s", m_containerName.c_str()), {}, nullptr);
+	auto resp =
+		requestDockerAgent(web::http::methods::GET, Utility::stringFormat("/%s", m_containerName.c_str()), {}, nullptr);
 	if (resp->statusCode != web::http::status_codes::OK)
 		return;
 	const auto inspect = JSON::parse(resp->text, nullptr);
@@ -901,9 +956,8 @@ void DockerApiProcess::terminateImpl()
 	const auto grace = stopGraceSeconds();
 	Json::Value stopBody;
 	stopBody["graceSeconds"] = grace;
-	auto resp = requestDockerAgent(web::http::methods::POST,
-									   Utility::stringFormat("/%s/stop", containerId.c_str()), {}, &stopBody,
-									   grace + DOCKER_REQUEST_TIMEOUT_SECONDS);
+	auto resp = requestDockerAgent(web::http::methods::POST, Utility::stringFormat("/%s/stop", containerId.c_str()), {},
+								   &stopBody, grace + DOCKER_REQUEST_TIMEOUT_SECONDS);
 	if (resp->statusCode >= web::http::status_codes::BadRequest && resp->statusCode != web::http::status_codes::NotFound)
 	{
 		LOG_WAR << fname << "Graceful stop of container <" << containerId << "> failed <" << resp->text << ">";
@@ -914,8 +968,8 @@ void DockerApiProcess::terminateImpl()
 	const auto state = this->inspectState(containerId);
 	if (!state || (*state)["running"].asBool())
 	{
-		resp = requestDockerAgent(web::http::methods::POST, Utility::stringFormat("/%s/kill", containerId.c_str()),
-									  {}, nullptr);
+		resp = requestDockerAgent(web::http::methods::POST, Utility::stringFormat("/%s/kill", containerId.c_str()), {},
+								  nullptr);
 
 		if (resp->statusCode >= web::http::status_codes::BadRequest && resp->statusCode != web::http::status_codes::NotFound)
 		{
@@ -924,7 +978,7 @@ void DockerApiProcess::terminateImpl()
 	}
 
 	resp = requestDockerAgent(web::http::methods::DEL, Utility::stringFormat("/%s", containerId.c_str()),
-								  {{"force", "1"}, {"volumes", "1"}}, nullptr);
+							  {{"force", "1"}, {"volumes", "1"}}, nullptr);
 
 	if (resp->statusCode >= web::http::status_codes::BadRequest && resp->statusCode != web::http::status_codes::NotFound)
 	{
@@ -978,8 +1032,8 @@ pid_t DockerApiProcess::startImpl(std::string cmd, std::string execUser, std::st
 			}
 			catch (const std::exception &)
 			{
-				LOG_WAR << fname << "ignored invalid " << ENV_APPMESH_DOCKER_IMG_PULL_TIMEOUT << " <" << timeoutSetting->second
-						<< ">, using default <" << pullTimeout << "> seconds";
+				LOG_WAR << fname << "ignored invalid " << ENV_APPMESH_DOCKER_IMG_PULL_TIMEOUT << " <"
+						<< timeoutSetting->second << ">, using default <" << pullTimeout << "> seconds";
 			}
 		}
 		startApiImagePull(std::move(envMap), pullTimeout, stdoutFile);
@@ -1123,8 +1177,8 @@ pid_t DockerApiProcess::startImpl(std::string cmd, std::string execUser, std::st
 		const int exitCode = HAS_JSON_FIELD(runResponse, "exitCode") && runResponse["exitCode"].isIntegral()
 								 ? runResponse["exitCode"].asInt()
 								 : DOCKER_COMMAND_ERROR;
-		LOG_INF << fname << "container <" << m_containerName
-				<< "> completed before host PID inspection, exit code <" << exitCode << ">";
+		LOG_INF << fname << "container <" << m_containerName << "> completed before host PID inspection, exit code <"
+				<< exitCode << ">";
 		reportEarlyExit(exitCode);
 		return INVALID_PID;
 	}
@@ -1152,8 +1206,7 @@ void DockerApiProcess::startApiImagePull(std::map<std::string, std::string> envM
 {
 	const static char fname[] = "DockerApiProcess::startApiImagePull() ";
 
-	LOG_INF << fname << "pulling image <" << m_dockerImage << "> via the agent, timeout <" << pullTimeoutSeconds
-			<< ">s";
+	LOG_INF << fname << "pulling image <" << m_dockerImage << "> via the agent, timeout <" << pullTimeoutSeconds << ">s";
 
 	m_pullCancelled.store(false, std::memory_order_release);
 	m_pullInFlight.store(true, std::memory_order_release);
@@ -1180,19 +1233,21 @@ void DockerApiProcess::startApiImagePull(std::map<std::string, std::string> envM
 				Json::Value body;
 				body["ref"] = self->m_dockerImage;
 				body["timeoutSeconds"] = pullTimeoutSeconds;
-				if (const auto user = envMap.find(ENV_APPMESH_DOCKER_REGISTRY_USER); user != envMap.end() && !user->second.empty())
+				if (const auto user = envMap.find(ENV_APPMESH_DOCKER_REGISTRY_USER);
+					user != envMap.end() && !user->second.empty())
 				{
 					Json::Value auth;
 					auth["username"] = user->second;
 					if (const auto password = envMap.find(ENV_APPMESH_DOCKER_REGISTRY_PASSWORD); password != envMap.end())
 						auth["password"] = password->second;
-					if (const auto server = envMap.find(ENV_APPMESH_DOCKER_REGISTRY_SERVER); server != envMap.end() && !server->second.empty())
+					if (const auto server = envMap.find(ENV_APPMESH_DOCKER_REGISTRY_SERVER);
+						server != envMap.end() && !server->second.empty())
 						auth["server"] = server->second;
 					body["auth"] = auth;
 				}
 
 				const auto resp = requestDockerAgent(web::http::methods::POST, "/image/ensure", {}, &body,
-														 pullTimeoutSeconds + PULL_REQUEST_TIMEOUT_MARGIN_SECONDS);
+													 pullTimeoutSeconds + PULL_REQUEST_TIMEOUT_MARGIN_SECONDS);
 				if (resp->statusCode != web::http::status_codes::OK)
 				{
 					pullError = Utility::stringFormat("image pull failed with status <%ld>: %s", resp->statusCode,
@@ -1244,9 +1299,8 @@ const std::string DockerApiProcess::getOutputMsg(long *position, int maxSize, bo
 		std::map<std::string, std::string> query{{"tail", readLine ? "1" : "all"}};
 		if (position && *position > 0)
 			query["sinceNs"] = std::to_string(*position);
-		auto resp = requestDockerAgent(web::http::methods::GET,
-											Utility::stringFormat("/%s/logs", containerId.c_str()), std::move(query),
-											nullptr);
+		auto resp = requestDockerAgent(web::http::methods::GET, Utility::stringFormat("/%s/logs", containerId.c_str()),
+									   std::move(query), nullptr);
 		if (resp->statusCode != web::http::status_codes::OK)
 		{
 			LOG_WAR << "DockerApiProcess::getOutputMsg() log fetch failed <" << resp->statusCode << ">";
@@ -1335,8 +1389,8 @@ int DockerApiProcess::returnValue() const
 }
 
 std::shared_ptr<HttpResponse> DockerApiProcess::requestDockerAgent(const web::http::method &mtd, const std::string &path,
-																	std::map<std::string, std::string> query,
-																	Json::Value *body, long timeoutSeconds)
+																   std::map<std::string, std::string> query,
+																   Json::Value *body, long timeoutSeconds)
 {
 	const static char fname[] = "DockerApiProcess::requestDockerAgent() ";
 

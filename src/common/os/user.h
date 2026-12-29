@@ -33,5 +33,4 @@ namespace os
 	uid_t getUid();
 
 	std::string getUsernameByUid(uid_t uid = getUid());
-
 }

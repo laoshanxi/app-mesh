@@ -32,11 +32,10 @@ bool SharedMemory::create()
 
 	auto shmName = m_shmName;
 #if defined(__APPLE__)
-	// macOS: Use POSIX shared memory with /tmp prefix for memory-mapped files
-	// Note: This creates a file-backed shared memory, not true POSIX shm
+	// macOS: file-backed shared memory under /tmp, not true POSIX shm.
 	shmName = (fs::path("/tmp/") / shmName).string();
 #elif defined(__linux__)
-	// Linux: Use tmpfs-based shared memory for fast in-memory access
+	// Linux: tmpfs-based shared memory for fast in-memory access.
 	shmName = (fs::path("/dev/shm/") / shmName).string();
 #elif defined(_WIN32)
 	shmName = (fs::path(Utility::getWorkDir()) / APPMESH_RUNTIME_DIR / shmName).string();
@@ -230,8 +229,7 @@ void SharedMemory::cleanup()
 		m_shmPtr = nullptr;
 	}
 
-	// Unmap and close before removing the file: on Windows the deletion
-	// fails while our own handle is still open.
+	// Unmap and close before removing the file: Windows fails to delete while a handle is open.
 	m_region.reset();
 	m_mapping.reset();
 	if (!m_shmPath.empty())

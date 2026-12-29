@@ -29,8 +29,8 @@
 #include "../process/DockerApiProcess.h"
 #endif
 #include "../DaemonContext.h"
-#include "../rest/event/EventDispatcher.h"
 #include "../rest/RestHandler.h"
+#include "../rest/event/EventDispatcher.h"
 #include "../security/HMACVerifier.h"
 #include "../security/SecretProtector.h"
 #include "../security/Security.h"
@@ -217,12 +217,11 @@ struct Application::Runtime
 
 Application::Application()
 	: m_kind(Kind::Managed), m_namespace("default"), m_startupPhase(DEFAULT_STARTUP_PHASE), m_ownerPermission(0),
-	  m_metadata(EMPTY_STR_JSON),
-	  m_shellApp(false), m_sessionLogin(false), m_stdoutCacheNum(0), m_startTime(AppTimer::TIME_UNSET),
-	  m_endTime(std::chrono::system_clock::time_point::max()), m_startInterval(0), m_bufferTime(0),
-	  m_scheduleKind(ScheduleKind::Continuous), m_regTime(std::chrono::system_clock::now()), m_appId(Utility::shortID()),
-	  m_timerRemoveId(INVALID_TIMER_ID), m_health(true), m_status(STATUS::ENABLED), m_runtime(std::make_unique<Runtime>()),
-	  m_metrics(std::make_shared<MetricsState>())
+	  m_metadata(EMPTY_STR_JSON), m_shellApp(false), m_sessionLogin(false), m_stdoutCacheNum(0),
+	  m_startTime(AppTimer::TIME_UNSET), m_endTime(std::chrono::system_clock::time_point::max()), m_startInterval(0),
+	  m_bufferTime(0), m_scheduleKind(ScheduleKind::Continuous), m_regTime(std::chrono::system_clock::now()),
+	  m_appId(Utility::shortID()), m_timerRemoveId(INVALID_TIMER_ID), m_health(true), m_status(STATUS::ENABLED),
+	  m_runtime(std::make_unique<Runtime>()), m_metrics(std::make_shared<MetricsState>())
 {
 	const static char fname[] = "Application::Application() ";
 	m_metrics->owner = this;
@@ -253,8 +252,8 @@ void Application::health(bool newHealth)
 		payload["health"] = newHealth ? 0 : 1;
 		payload["previous_health"] = oldHealth ? 0 : 1;
 		if (auto *context = DaemonContext::instance())
-			context->eventDispatcher().dispatch(m_name, AppEventType::HEALTH_CHANGE, payload, m_namespace, m_ownerPrincipalId,
-												getOwnerPermission(), true);
+			context->eventDispatcher().dispatch(m_name, AppEventType::HEALTH_CHANGE, payload, m_namespace,
+												m_ownerPrincipalId, getOwnerPermission(), true);
 	}
 	syncStateMetrics();
 }
@@ -316,8 +315,7 @@ void Application::FromJson(const std::shared_ptr<Application> &app, const Json::
 	const static char fname[] = "Application::FromJson() ";
 	app->m_name = normalizeAppName(GET_JSON_STR_VALUE(jsonObj, JSON_KEY_APP_name));
 	const bool fromRecover = HAS_JSON_FIELD(jsonObj, JSON_KEY_APP_from_recover);
-	const bool systemProtected = GET_JSON_BOOL_VALUE(jsonObj, JSON_KEY_APP_system) ||
-								 app->m_name == SEPARATE_AGENT_APP_NAME;
+	const bool systemProtected = GET_JSON_BOOL_VALUE(jsonObj, JSON_KEY_APP_system) || app->m_name == SEPARATE_AGENT_APP_NAME;
 	std::string requestedNamespace = "default";
 	if (HAS_JSON_FIELD(jsonObj, JSON_KEY_APP_namespace))
 	{
@@ -368,8 +366,7 @@ void Application::FromJson(const std::shared_ptr<Application> &app, const Json::
 		app->m_startupPhase = phase->second;
 	}
 	app->m_ownerPermissionExplicit = HAS_JSON_FIELD(jsonObj, JSON_KEY_APP_permission);
-	app->m_ownerPermission =
-		app->m_ownerPermissionExplicit ? GET_JSON_INT_VALUE(jsonObj, JSON_KEY_APP_permission) : 11;
+	app->m_ownerPermission = app->m_ownerPermissionExplicit ? GET_JSON_INT_VALUE(jsonObj, JSON_KEY_APP_permission) : 11;
 	if (app->m_ownerPermission < 0 || app->m_ownerPermission > 39 ||
 		(app->m_ownerPermission != 0 && app->m_ownerPermission / 10 < 1))
 	{
@@ -631,7 +628,8 @@ void Application::FromJson(const std::shared_ptr<Application> &app, const Json::
 		}
 		if (!fromRecover && app->m_endTime <= std::chrono::system_clock::now())
 		{
-			throw std::invalid_argument(Utility::stringFormat("end_time has passed (%s)", DateTime::formatLocalTime(app->m_endTime).c_str()));
+			throw std::invalid_argument(
+				Utility::stringFormat("end_time has passed (%s)", DateTime::formatLocalTime(app->m_endTime).c_str()));
 		}
 	}
 
@@ -652,8 +650,8 @@ void Application::FromJson(const std::shared_ptr<Application> &app, const Json::
 	{
 		if (!fromRecover)
 			throw std::invalid_argument("stop_grace_period must not be negative: " + app->m_bufferTimeValue);
-		LOG_WAR << fname << "Negative stop_grace_period <" << app->m_bufferTimeValue << "> for application <"
-				<< app->m_name << ">, clamped to 0";
+		LOG_WAR << fname << "Negative stop_grace_period <" << app->m_bufferTimeValue << "> for application <" << app->m_name
+				<< ">, clamped to 0";
 		app->m_bufferTime = 0;
 	}
 
@@ -728,12 +726,12 @@ void Application::FromJson(const std::shared_ptr<Application> &app, const Json::
 	}
 	if (!app->m_dockerImage.empty() && stdoutCacheNum < 2)
 		stdoutCacheNum = 2;
-	const auto restartsOnAnyExit = app->m_exitEvent == AppBehavior::Action::RESTART ||
-								   std::any_of(app->m_exitCodeEvent.begin(), app->m_exitCodeEvent.end(),
-											   [](const std::pair<const int, AppBehavior::Action> &action) {
-												   return action.second == AppBehavior::Action::RESTART ||
-														  action.second == AppBehavior::Action::KEEPALIVE;
-											   });
+	const auto restartsOnAnyExit =
+		app->m_exitEvent == AppBehavior::Action::RESTART ||
+		std::any_of(
+			app->m_exitCodeEvent.begin(), app->m_exitCodeEvent.end(),
+			[](const std::pair<const int, AppBehavior::Action> &action)
+			{ return action.second == AppBehavior::Action::RESTART || action.second == AppBehavior::Action::KEEPALIVE; });
 	const auto startsAgain = restartsOnAnyExit || app->m_exitEvent == AppBehavior::Action::KEEPALIVE ||
 							 app->m_scheduleKind != ScheduleKind::Continuous;
 	if (startsAgain && stdoutCacheNum < 1)
@@ -1040,10 +1038,7 @@ void Application::save()
 	LOG_INF << fname << "Saved application <" << m_name << "> to file <" << appPath << ">";
 }
 
-void Application::remove()
-{
-	removeOwnedYamlFile(getYamlPath());
-}
+void Application::remove() { removeOwnedYamlFile(getYamlPath()); }
 
 void Application::removeScratchWorkspace()
 {
@@ -1416,8 +1411,7 @@ void Application::maintainRuntime(const std::chrono::system_clock::time_point &n
 #endif
 		return lacksReactorExitCallback &&
 			   (!process->running() ||
-				(process->needsAlwaysExitPoll() &&
-				 (!containerEventsFresh || process->backendLivenessPollDue())));
+				(process->needsAlwaysExitPoll() && (!containerEventsFresh || process->backendLivenessPollDue())));
 	};
 
 	std::shared_ptr<AppProcess> process;
@@ -1509,7 +1503,6 @@ void Application::disable()
 		context->eventDispatcher().dispatch(m_name, AppEventType::STATUS_CHANGE, statusPayload, m_namespace,
 											m_ownerPrincipalId, getOwnerPermission(), true);
 	syncStateMetrics();
-
 }
 
 std::string Application::runAsync(int timeoutSeconds)
@@ -1538,8 +1531,9 @@ std::string Application::startRun(bool onDemand, int timeoutSeconds, const std::
 		return {};
 
 	if (onDemand && std::chrono::system_clock::now() >= m_endTime)
-		throw std::invalid_argument(Utility::stringFormat("end_time has passed; the application may no longer run (end_time: %s)",
-														  DateTime::formatLocalTime(m_endTime).c_str()));
+		throw std::invalid_argument(
+			Utility::stringFormat("end_time has passed; the application may no longer run (end_time: %s)",
+								  DateTime::formatLocalTime(m_endTime).c_str()));
 
 	SandboxSpec sandbox;
 	sandbox.mode = effectiveSandboxMode();
@@ -2239,30 +2233,30 @@ void Application::initMetrics()
 			if (!isManaged())
 				return;
 			const std::map<std::string, std::string> labels = {{"application", getName()}};
-			metrics->startCount =
-				DaemonContext::instance()->restHandler().createPromCounter(PROM_METRIC_NAME_appmesh_application_process_starts_total,
-														   PROM_METRIC_HELP_appmesh_application_process_starts_total, labels);
+			metrics->startCount = DaemonContext::instance()->restHandler().createPromCounter(
+				PROM_METRIC_NAME_appmesh_application_process_starts_total,
+				PROM_METRIC_HELP_appmesh_application_process_starts_total, labels);
 			metrics->startCount->metric().Increment(static_cast<double>(metrics->starts));
 			metrics->collectionError = DaemonContext::instance()->restHandler().createPromCounter(
 				PROM_METRIC_NAME_appmesh_application_metrics_collection_errors_total,
 				PROM_METRIC_HELP_appmesh_application_metrics_collection_errors_total, labels);
-			metrics->appPid = DaemonContext::instance()->restHandler().createPromGauge(PROM_METRIC_NAME_appmesh_application_process_id,
-																	   PROM_METRIC_HELP_appmesh_application_process_id, labels);
+			metrics->appPid = DaemonContext::instance()->restHandler().createPromGauge(
+				PROM_METRIC_NAME_appmesh_application_process_id, PROM_METRIC_HELP_appmesh_application_process_id, labels);
 			metrics->memory = DaemonContext::instance()->restHandler().createPromGauge(
 				PROM_METRIC_NAME_appmesh_application_process_resident_memory_bytes,
 				PROM_METRIC_HELP_appmesh_application_process_resident_memory_bytes, labels);
-			metrics->cpu =
-				DaemonContext::instance()->restHandler().createPromGauge(PROM_METRIC_NAME_appmesh_application_process_cpu_usage_cores,
-														 PROM_METRIC_HELP_appmesh_application_process_cpu_usage_cores, labels);
-			metrics->fileDesc =
-				DaemonContext::instance()->restHandler().createPromGauge(PROM_METRIC_NAME_appmesh_application_process_open_fds,
-														 PROM_METRIC_HELP_appmesh_application_process_open_fds, labels);
-			metrics->enabled = DaemonContext::instance()->restHandler().createPromGauge(PROM_METRIC_NAME_appmesh_application_enabled,
-																		PROM_METRIC_HELP_appmesh_application_enabled, labels);
-			metrics->running = DaemonContext::instance()->restHandler().createPromGauge(PROM_METRIC_NAME_appmesh_application_running,
-																		PROM_METRIC_HELP_appmesh_application_running, labels);
-			metrics->healthy = DaemonContext::instance()->restHandler().createPromGauge(PROM_METRIC_NAME_appmesh_application_healthy,
-																		PROM_METRIC_HELP_appmesh_application_healthy, labels);
+			metrics->cpu = DaemonContext::instance()->restHandler().createPromGauge(
+				PROM_METRIC_NAME_appmesh_application_process_cpu_usage_cores,
+				PROM_METRIC_HELP_appmesh_application_process_cpu_usage_cores, labels);
+			metrics->fileDesc = DaemonContext::instance()->restHandler().createPromGauge(
+				PROM_METRIC_NAME_appmesh_application_process_open_fds, PROM_METRIC_HELP_appmesh_application_process_open_fds,
+				labels);
+			metrics->enabled = DaemonContext::instance()->restHandler().createPromGauge(
+				PROM_METRIC_NAME_appmesh_application_enabled, PROM_METRIC_HELP_appmesh_application_enabled, labels);
+			metrics->running = DaemonContext::instance()->restHandler().createPromGauge(
+				PROM_METRIC_NAME_appmesh_application_running, PROM_METRIC_HELP_appmesh_application_running, labels);
+			metrics->healthy = DaemonContext::instance()->restHandler().createPromGauge(
+				PROM_METRIC_NAME_appmesh_application_healthy, PROM_METRIC_HELP_appmesh_application_healthy, labels);
 		}
 	}
 	syncStateMetrics();
@@ -2299,8 +2293,8 @@ void Application::syncStateMetrics()
 	if (metrics->owner != this)
 		return;
 	const auto run = m_runtime->load();
-	const bool processRunning = run.pid != INVALID_PID &&
-								(run.phase == Runtime::Run::Phase::Running || run.phase == Runtime::Run::Phase::StopRequested);
+	const bool processRunning = run.pid != INVALID_PID && (run.phase == Runtime::Run::Phase::Running ||
+														   run.phase == Runtime::Run::Phase::StopRequested);
 	if (metrics->appPid)
 		metrics->appPid->metric().Set(processRunning ? run.pid : 0);
 	if (metrics->enabled)
@@ -2426,9 +2420,8 @@ void Application::compileDockerContainerFields(Json::Value &createBody) const
 		if (!hostConfig["Binds"].isArray())
 			hostConfig["Binds"] = Json::Value(Json::arrayValue);
 		const auto &binds = hostConfig["Binds"];
-		const bool already = std::any_of(binds.begin(), binds.end(), [&shellBind](const Json::Value &bind) {
-			return bind.isString() && Utility::startWith(bind.asString(), shellBind);
-		});
+		const bool already = std::any_of(binds.begin(), binds.end(), [&shellBind](const Json::Value &bind)
+										 { return bind.isString() && Utility::startWith(bind.asString(), shellBind); });
 		if (!already)
 			hostConfig["Binds"].append(shellBind);
 	}
@@ -2619,7 +2612,7 @@ void Application::applyExitPolicy()
 		LOG_DBG << fname << "Next action for <" << m_name << "> is RESTART";
 		break;
 	case AppBehavior::Action::KEEPALIVE:
-		scheduleStartAt(std::chrono::system_clock::now() + restartDelay( true));
+		scheduleStartAt(std::chrono::system_clock::now() + restartDelay(true));
 		LOG_DBG << fname << "Next action for <" << m_name << "> is KEEPALIVE";
 		break;
 	case AppBehavior::Action::REMOVE:

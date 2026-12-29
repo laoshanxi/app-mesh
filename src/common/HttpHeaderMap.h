@@ -91,9 +91,7 @@ struct CiEqual
 
 #endif
 
-/**
- * Keys are stored in lower-case.
- */
+/// Keys are stored in lower-case.
 class HttpHeaderMap
 {
 public:
@@ -110,7 +108,6 @@ public:
 	using const_iterator = MapType::const_iterator;
 	using value_type = MapType::value_type;
 
-public:
 	HttpHeaderMap() = default;
 
 	HttpHeaderMap(std::initializer_list<std::pair<std::string, std::string>> init)
@@ -132,10 +129,14 @@ public:
 		}
 	}
 
-
 	std::string &operator[](const std::string &key) { return m_headers[normalize(key)]; }
 
 	std::string &operator[](std::string &&key) { return m_headers[normalize(std::move(key))]; }
+
+	template <typename K, typename V> std::pair<iterator, bool> emplace(K &&key, V &&value)
+	{
+		return m_headers.emplace(normalize(std::string(std::forward<K>(key))), std::forward<V>(value));
+	}
 
 	size_t erase(StringParam key)
 	{
@@ -158,12 +159,6 @@ public:
 #endif
 	}
 
-	template <typename K, typename V> std::pair<iterator, bool> emplace(K &&key, V &&value)
-	{
-		return m_headers.emplace(normalize(std::string(std::forward<K>(key))), std::forward<V>(value));
-	}
-
-
 	iterator find(StringParam key)
 	{
 #if __cplusplus >= 202002L
@@ -182,8 +177,7 @@ public:
 #endif
 	}
 
-	[[nodiscard]]
-	bool contains(StringParam key) const noexcept
+	[[nodiscard]] bool contains(StringParam key) const noexcept
 	{
 #if __cplusplus >= 202002L
 		return m_headers.contains(key);
@@ -207,7 +201,6 @@ public:
 		return it != m_headers.end() ? it->second : defaultValue;
 	}
 
-
 	void clear() noexcept { m_headers.clear(); }
 	bool empty() const noexcept { return m_headers.empty(); }
 	size_t size() const noexcept { return m_headers.size(); }
@@ -218,18 +211,6 @@ public:
 	const_iterator end() const noexcept { return m_headers.end(); }
 	const_iterator cbegin() const noexcept { return m_headers.cbegin(); }
 	const_iterator cend() const noexcept { return m_headers.cend(); }
-
-private:
-	static std::string normalize(std::string key)
-	{
-		std::transform(key.begin(), key.end(), key.begin(), ascii_tolower);
-		return key;
-	}
-
-private:
-	MapType m_headers;
-
-public:
 
 	template <typename Packer> void msgpack_pack(Packer &pk) const { pk.pack(m_headers); }
 
@@ -257,4 +238,13 @@ public:
 			m_headers.emplace(normalize(std::move(key)), std::move(val));
 		}
 	}
+
+private:
+	static std::string normalize(std::string key)
+	{
+		std::transform(key.begin(), key.end(), key.begin(), ascii_tolower);
+		return key;
+	}
+
+	MapType m_headers;
 };

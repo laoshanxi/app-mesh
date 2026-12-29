@@ -30,10 +30,7 @@ struct ForkExecResult
 	const char *stage = nullptr; ///< name of the failed step ("fork", "chdir", "execve", ...)
 };
 
-/// Launches the request. The child runs only async-signal-safe calls between
-/// fork and execve, closes every descriptor other than the mapped stdio, and
-/// reports an exec failure to the parent over a pipe; a child that reports
-/// nothing within execTimeout is killed and the launch fails.
+/// Launch the request; the child uses only async-signal-safe calls and reports exec failures over a pipe; timeout kills it.
 ForkExecResult forkExec(const ForkExecRequest &request);
 
 #endif

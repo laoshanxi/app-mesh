@@ -26,8 +26,7 @@ namespace
 
 	std::int64_t nowSeconds()
 	{
-		return std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch())
-			.count();
+		return std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count();
 	}
 
 	std::string writeTokenFile(const std::filesystem::path &dir, const std::string &token, const std::string &principal,
@@ -90,7 +89,8 @@ TEST_CASE("AccessTokenStore resolves valid tokens and fails closed on tamper or 
 
 	SECTION("the system principal never accepts an access token")
 	{
-		const std::string second = std::string(AccessTokenStore::PREFIX) + "fedcba9876543210fedcba9876543210_" + std::string(64, 'd');
+		const std::string second =
+			std::string(AccessTokenStore::PREFIX) + "fedcba9876543210fedcba9876543210_" + std::string(64, 'd');
 		writeTokenFile(dir.path, second, "system:appmesh", Utility::sha256Hex(second), nowSeconds() + 60);
 		REQUIRE_THROWS_AS(store.resolve(second), std::domain_error);
 	}

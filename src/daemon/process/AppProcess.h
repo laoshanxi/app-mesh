@@ -46,13 +46,9 @@ public:
 							 const SandboxSpec &sandbox = {});
 	void terminate();
 	void scheduleTermination(std::size_t timeoutSec, const std::string &from);
-	// Virtual: backends with detached activities (API image pulls) stay alive
-	// without a PID.
+	/// True for backends with detached activities (API image pulls) without a PID.
 	virtual bool running() const;
-	// Wait for AppMesh finalization (stdout drained and Application exit state committed),
-	// not for OS reaping. Returns the run's native PID, 0 on timeout, or
-	// INVALID_PID when a finalized backend run never exposed a native PID.
-	// A zero timeout polls.
+	/// Wait for AppMesh finalization; returns the run PID, 0 on timeout, or INVALID_PID; zero timeout polls.
 	pid_t wait(std::chrono::milliseconds timeout, int *status = nullptr);
 
 	virtual pid_t getpid() const;
@@ -61,33 +57,22 @@ public:
 	const std::string &getKey() const;
 	const std::string startError() const;
 	virtual std::string containerId() const { return std::string(); }
-
 	virtual const std::string getOutputMsg(long *position = nullptr, int maxSize = APP_STD_OUT_VIEW_DEFAULT_SIZE,
 										   bool readLine = false);
-	/// Injects bytes into a pipe-backed stdin (see start(stdinPipe=true)).
-	/// Non-blocking: a full pipe reports the bytes already written. `closePipe`
-	/// closes the write end so the process reads EOF. Returns bytes written.
+	/// Inject bytes into a pipe-backed stdin; closePipe sends EOF, a full pipe reports bytes written; returns bytes written.
 	long writeStdin(const std::vector<std::uint8_t> &data, bool closePipe);
-	// Health probe where the run actually lives: inside the container for
-	// Docker backends. Returns the probe exit code; nullopt when this backend
-	// cannot probe (the caller decides the fail-closed semantics).
+
+	/// Health probe in the run's location; returns the probe exit code, nullopt when unprobeable.
 	virtual std::optional<int> execHealthProbe(const std::string &cmd) { return std::nullopt; }
-	// The image HEALTHCHECK verdict Docker already maintains (State.Health).
-	// 0 healthy / 1 unhealthy / nullopt when the image defines no HEALTHCHECK —
-	// read, never re-executed.
+	/// Docker image HEALTHCHECK verdict: 0 healthy, 1 unhealthy, nullopt when undefined.
 	virtual std::optional<int> containerHealthVerdict() { return std::nullopt; }
-	// Container backends whose host PID is invisible from this process (the
-	// daemon itself runs in a container) cannot gate on PID liveness: they need
-	// the docker-authoritative exit poll on every scheduler tick.
+	/// True when the host PID is invisible and the backend needs the docker exit poll every tick.
 	virtual bool needsAlwaysExitPoll() const { return false; }
-	// True when the backend poll is due even while event markers look fresh.
-	// True by default: a backend without an event channel has no marker to trust.
+	/// True when the backend poll is due even while event markers look fresh.
 	virtual bool backendLivenessPollDue() const { return true; }
-	// After a daemon restart, re-bind a recovered container run to its container (verifying the ownership
-	// labels): without the ID a stop degrades to a host SIGKILL, exit codes fake to 0, the probe loses its target.
+	/// After daemon restart, re-bind a recovered container run to its container by ownership labels.
 	virtual void adoptRecoveredContainer() {}
-	// Fetch the authoritative run state and report the exit when the run really
-	// ended; container backends override to consult Docker instead of the OS.
+	/// Fetch the authoritative run state and report the exit when the run ended.
 	virtual void reportBackendExit();
 	std::tuple<bool, uint64_t, float, uint64_t, std::string, pid_t>
 	getProcessDetails(void *ptree = nullptr, bool includeTreeString = true, bool metricsSample = false);
@@ -101,15 +86,12 @@ protected:
 
 	void attach(int pid, const std::string &stdoutFile = "");
 	void detach();
-	// Container backends may prove that creation/start succeeded after the host PID
-	// has already disappeared. Preserve that accepted start, then report its exit.
+	/// Preserve an accepted start whose host PID already disappeared, then report its exit.
 	void reportEarlyExit(int exitCode);
-	// Publish a run exit; backends without a child-wait callback (attached
-	// containers, detached API pulls) call this exactly once from their own thread.
-	// The exit-phase guard deduplicates every later report.
+	/// Publish a run exit; backends without child-wait call this once from their thread (deduplicated).
 	void onExit(int exitCode);
 	void setStartError(const std::string &error);
-	// The owning Application; expired after the application dropped the run.
+	/// The owning Application; expired after the application dropped the run.
 	std::weak_ptr<Application> owner() const { return m_owner; }
 	void resolveStart(bool accepted, pid_t pid);
 	bool isStartAccepted() const;
@@ -125,11 +107,8 @@ private:
 	bool canReportExit() const noexcept;
 	pid_t lastPid() const;
 	void reportPolledExitAsync();
-
-	// Runs on the ProcessService thread: stdout teardown and application
-	// callbacks may block safely outside the exit-observation context.
+	// Runs on the ProcessService thread: teardown and callbacks may block safely.
 	void finalizeExit() noexcept;
-
 	int validateCommand(const std::vector<std::string> &argv, const std::string &workDir);
 	void prepareEnvironment(std::map<std::string, std::string> &envMap);
 	long cleanupResources();

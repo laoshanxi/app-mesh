@@ -104,8 +104,7 @@ void DockerHandler::apiImagesList(const std::shared_ptr<HttpRequest> &message, c
 	if (!dockerReady(message))
 		return;
 #if !defined(_WIN32)
-	auto response =
-		DockerApiProcess::requestDockerAgent(web::http::methods::GET, "/image/list", {}, nullptr, 30);
+	auto response = DockerApiProcess::requestDockerAgent(web::http::methods::GET, "/image/list", {}, nullptr, 30);
 	replyAgentResult(message, response);
 #endif
 }
@@ -116,8 +115,8 @@ void DockerHandler::apiImageInspect(const std::shared_ptr<HttpRequest> &message,
 		return;
 #if !defined(_WIN32)
 	const auto ref = requireImageRef(RestParams(*message).string("ref"));
-	auto response = DockerApiProcess::requestDockerAgent(web::http::methods::GET, "/image/inspect", {{"ref", ref}},
-														 nullptr, 30);
+	auto response =
+		DockerApiProcess::requestDockerAgent(web::http::methods::GET, "/image/inspect", {{"ref", ref}}, nullptr, 30);
 	replyAgentResult(message, response);
 #endif
 }
@@ -175,8 +174,8 @@ void DockerHandler::apiImagePull(const std::shared_ptr<HttpRequest> &message, co
 		}
 	}
 
-	auto response = DockerApiProcess::requestDockerAgent(web::http::methods::POST, "/image/ensure", {}, &payload,
-														 timeoutSeconds + 15);
+	auto response =
+		DockerApiProcess::requestDockerAgent(web::http::methods::POST, "/image/ensure", {}, &payload, timeoutSeconds + 15);
 	replyAgentResult(message, response);
 #endif
 }

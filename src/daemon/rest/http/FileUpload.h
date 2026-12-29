@@ -23,17 +23,15 @@ public:
 	void attach(int fd);
 	bool is_open() const { return m_fd >= 0; }
 	bool good() const { return m_good; }
-	// True once a read hit end-of-file; a zero gcount with eof() set is a clean
-	// stream end, not a failure.
+	/// True once a read hit EOF; a zero gcount with eof() set is a clean end.
 	bool eof() const { return m_eof; }
 	int fd() const { return m_fd; }
 
-	// ifstream-style chunk read: loops over partial reads, only a zero gcount
-	// (or a negative one on error) ends the transfer.
+	/// Chunk read: loops over partial reads; zero or negative gcount ends the transfer.
 	std::streamsize read(char *buf, std::size_t size);
 	std::streamsize gcount() const { return m_gcount; }
 
-	// ofstream-style write of the full buffer; good() turns false on a short write.
+	/// Write the full buffer; good() turns false on a short write.
 	void write(const char *buf, std::size_t size);
 	void flush() {}
 	void close();
@@ -57,9 +55,8 @@ struct FileUploadInfo
 	static bool isPathLengthValid(const std::string &filePath);
 	static std::string makeTempPath(const std::string &uploadFilePath);
 
-	FileUploadInfo(const std::string &uploadFilePath, const std::string &tempFilePath,
-				   const HttpHeaderMap &requestHeaders, bool overwrite = false,
-				   const std::string &allowedBaseDir = "");
+	FileUploadInfo(const std::string &uploadFilePath, const std::string &tempFilePath, const HttpHeaderMap &requestHeaders,
+				   bool overwrite = false, const std::string &allowedBaseDir = "");
 
 	~FileUploadInfo();
 
@@ -78,9 +75,7 @@ struct FileUploadInfo
 	bool m_rejected = false;
 	bool m_sharedArea = false;
 #if !defined(_WIN32)
-	struct stat m_preservedSt
-	{
-	};
+	struct stat m_preservedSt{};
 	bool m_hasPreserved = false;
 
 	void restorePreservedAttributes();

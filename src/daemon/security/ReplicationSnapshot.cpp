@@ -2,8 +2,8 @@
 
 #include "../../common/Utility.h"
 #include "../../common/json.h"
-#include "AuthorizationStore.h"
 #include "../Configuration.h"
+#include "AuthorizationStore.h"
 #include "TenancyStore.h"
 
 #include <algorithm>
@@ -14,10 +14,7 @@ namespace
 {
 	const char *TRANSACTION_FILE = "replica-policy-transaction.yaml";
 
-	std::string transactionPath()
-	{
-		return Utility::getWorkConfigFilePath(TRANSACTION_FILE);
-	}
+	std::string transactionPath() { return Utility::getWorkConfigFilePath(TRANSACTION_FILE); }
 
 	void writeTransaction(const Json::Value &snapshot)
 	{

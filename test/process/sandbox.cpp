@@ -1,10 +1,10 @@
 #include "../../src/common/Utility.h"
+#include "../../src/common/os/user.h"
 #include "../../src/daemon/Configuration.h"
 #include "../../src/daemon/application/Application.h"
 #include "../../src/daemon/process/AppProcess.h"
 #include "../../src/daemon/process/ForkExec.h"
 #include "../../src/daemon/process/LandlockPolicy.h"
-#include "../../src/common/os/user.h"
 #include <catch.hpp>
 
 #include <chrono>
@@ -92,8 +92,7 @@ namespace
 	}
 }
 
-// A bit the kernel does not know fails the whole ruleset: every handled access
-// must stay within the probed ABI.
+// A bit the kernel does not know fails the whole ruleset: every handled access must stay within the probed ABI.
 TEST_CASE("Landlock handled access follows the kernel ABI", "[process][sandbox]")
 {
 	constexpr std::uint64_t EXECUTE = 1ull << 0, READ_FILE = 1ull << 2, READ_DIR = 1ull << 3;
@@ -110,13 +109,13 @@ TEST_CASE("Landlock handled access follows the kernel ABI", "[process][sandbox]"
 	REQUIRE((LandlockPolicy::handledAccess(SandboxMode::Strict, 8) & EXECUTE) == 0);
 
 	std::string error;
-	REQUIRE(LandlockPolicy::buildRuleset(SandboxMode::Write, "/nonexistent/workspace", "/nonexistent/share", {}, 0,
-										  error) == -1);
+	REQUIRE(LandlockPolicy::buildRuleset(SandboxMode::Write, "/nonexistent/workspace", "/nonexistent/share", {}, 0, error) ==
+			-1);
 	REQUIRE_FALSE(error.empty());
 	if (const auto abi = LandlockPolicy::detectAbi(); abi > 0)
 	{
 		REQUIRE(LandlockPolicy::buildRuleset(SandboxMode::Write, "/nonexistent/workspace", "/nonexistent/share", {}, abi,
-											  error) == -1);
+											 error) == -1);
 		REQUIRE(error.find("/nonexistent/workspace") != std::string::npos);
 	}
 }
@@ -227,7 +226,9 @@ TEST_CASE("Registration refuses a working_dir that is not a directory", "[proces
 	REQUIRE_THROWS_AS(define(missing), std::invalid_argument);
 
 	const auto existingFile = (fs::path(dir.path) / "working_dir_file").string();
-	{ std::ofstream(existingFile) << "not a directory"; }
+	{
+		std::ofstream(existingFile) << "not a directory";
+	}
 	REQUIRE_THROWS_AS(define(object({"working_dir", existingFile})), std::invalid_argument);
 	fs::remove(existingFile);
 

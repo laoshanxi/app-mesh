@@ -15,7 +15,7 @@ class StdoutStrategy
 public:
 	virtual ~StdoutStrategy() = default;
 
-	// Start dispatch only after the PROCESS_START event has been published.
+	/// Start dispatch only after the PROCESS_START event has been published.
 	virtual void activate(TimerHandler &owner, const std::string &runId) = 0;
 	virtual long dispatchedBytes() const = 0;
 	virtual bool isActive() const = 0;

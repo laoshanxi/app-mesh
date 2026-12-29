@@ -17,8 +17,7 @@ namespace
 {
 	std::string unknownPrincipalFields(const Json::Value &definition)
 	{
-		static const std::set<std::string> keys{"status", "execution_user", "roles", "sandbox",
-												"kind", "issuer", "subject"};
+		static const std::set<std::string> keys{"status", "execution_user", "roles", "sandbox", "kind", "issuer", "subject"};
 		std::string unknown;
 		for (const auto &key : definition.getMemberNames())
 		{
@@ -116,6 +115,18 @@ void SecurityHandler::apiPrincipalSelf(const std::shared_ptr<HttpRequest> &messa
 	message->reply(web::http::status_codes::OK, response);
 }
 
+void SecurityHandler::apiPrincipalPermissionsView(const std::shared_ptr<HttpRequest> &message, const RestPathParams &)
+{
+	const auto principalId = permissionCheck(message, "");
+	const auto permissions = m_context.security()->permissions(principalId);
+	auto json = Json::Value(Json::arrayValue);
+	for (auto &perm : permissions)
+	{
+		json.append(std::string(perm));
+	}
+	message->reply(web::http::status_codes::OK, json);
+}
+
 void SecurityHandler::apiPrincipalsView(const std::shared_ptr<HttpRequest> &message, const RestPathParams &)
 {
 	message->reply(web::http::status_codes::OK, m_context.security()->principalsJson());
@@ -178,18 +189,6 @@ void SecurityHandler::apiPermissionsView(const std::shared_ptr<HttpRequest> &mes
 	message->reply(web::http::status_codes::OK, json);
 }
 
-void SecurityHandler::apiPrincipalPermissionsView(const std::shared_ptr<HttpRequest> &message, const RestPathParams &)
-{
-	const auto principalId = permissionCheck(message, "");
-	const auto permissions = m_context.security()->permissions(principalId);
-	auto json = Json::Value(Json::arrayValue);
-	for (auto &perm : permissions)
-	{
-		json.append(std::string(perm));
-	}
-	message->reply(web::http::status_codes::OK, json);
-}
-
 void SecurityHandler::apiApiKeysView(const std::shared_ptr<HttpRequest> &message, const RestPathParams &)
 {
 	const auto principalId = permissionCheck(message, "");
@@ -236,16 +235,6 @@ void SecurityHandler::apiApiKeyDelete(const std::shared_ptr<HttpRequest> &messag
 	message->reply(web::http::status_codes::NoContent);
 }
 
-void SecurityHandler::apiAuthReplicationStatus(const std::shared_ptr<HttpRequest> &message, const RestPathParams &)
-{
-	message->reply(web::http::status_codes::OK, TenancyStore::instance().replicationStatusJson());
-}
-
-void SecurityHandler::apiClusterNodes(const std::shared_ptr<HttpRequest> &message, const RestPathParams &)
-{
-	message->reply(web::http::status_codes::OK, ClusterNodes::instance().nodesJson());
-}
-
 void SecurityHandler::apiAuthReplicationPolicy(const std::shared_ptr<HttpRequest> &message, const RestPathParams &)
 {
 	const static char fname[] = "SecurityHandler::apiAuthReplicationPolicy() ";
@@ -279,7 +268,7 @@ void SecurityHandler::apiAuthReplicationPolicy(const std::shared_ptr<HttpRequest
 		if (!requestedLabel.empty() && AuthReplication::isValidLabel(requestedLabel))
 		{
 			const auto cached = sameSource ? m_replicationLabelCache.lookup(requestedLabel, now)
-											: AuthReplication::ReplicationLabelCache::Entry{};
+										   : AuthReplication::ReplicationLabelCache::Entry{};
 			if (!cached.token.empty())
 				matchedLabel = AuthReplication::matchToken({{cached.token, requestedLabel}}, presented);
 			if ((matchedLabel.empty() || !cached.verifiedRecently) && cached.mayReadVault)
@@ -372,4 +361,14 @@ void SecurityHandler::apiAuthReplicationPolicy(const std::shared_ptr<HttpRequest
 	auto snapshot = m_context.security()->replicationPolicySnapshot();
 	snapshot["ClusterNodes"] = ClusterNodes::instance().ownerNodesJson();
 	message->reply(web::http::status_codes::OK, snapshot);
+}
+
+void SecurityHandler::apiAuthReplicationStatus(const std::shared_ptr<HttpRequest> &message, const RestPathParams &)
+{
+	message->reply(web::http::status_codes::OK, TenancyStore::instance().replicationStatusJson());
+}
+
+void SecurityHandler::apiClusterNodes(const std::shared_ptr<HttpRequest> &message, const RestPathParams &)
+{
+	message->reply(web::http::status_codes::OK, ClusterNodes::instance().nodesJson());
 }

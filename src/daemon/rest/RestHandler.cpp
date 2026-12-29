@@ -7,22 +7,13 @@
 #include "http/HttpRequest.h"
 
 RestHandler::RestHandler(DaemonContext &context)
-	: RestBase(context),
-	  m_metrics(std::make_shared<PrometheusRest>()),
-	  m_staticContentHandler(context),
-	  m_appHandler(context),
-	  m_taskHandler(context),
-	  m_fileHandler(context),
-	  m_securityHandler(context),
-	  m_workflowHandler(context),
-	  m_configHandler(context),
-	  m_dockerHandler(context),
-	  m_metricsHandler(context, m_metrics),
+	: RestBase(context), m_metrics(std::make_shared<PrometheusRest>()), m_staticContentHandler(context),
+	  m_appHandler(context), m_taskHandler(context), m_fileHandler(context), m_securityHandler(context),
+	  m_workflowHandler(context), m_configHandler(context), m_dockerHandler(context), m_metricsHandler(context, m_metrics),
 	  m_tenancyHandler(context, m_appHandler, m_taskHandler)
 {
-	m_router.setPermissionChecker(
-		[this](const std::shared_ptr<HttpRequest> &message, const std::string &permission)
-		{ return permissionCheck(message, permission); });
+	m_router.setPermissionChecker([this](const std::shared_ptr<HttpRequest> &message, const std::string &permission)
+								  { return permissionCheck(message, permission); });
 
 	m_staticContentHandler.registerRoutes(m_router);
 	m_appHandler.registerRoutes(m_router);

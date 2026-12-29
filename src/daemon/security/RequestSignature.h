@@ -6,27 +6,19 @@
 #include <map>
 #include <string>
 
-/// Canonical string (both sides must build this byte-for-byte):
-///   METHOD + "\n" + path + "\n" + sortedQuery + "\n" + sha256hex(body) + "\n"
-///   + timestamp + "\n" + nonce
-/// - path: the request URI path as carried (before '?', not percent-decoded)
-/// - sortedQuery: query map entries "k=v" joined with '&', sorted by key then
-///   value; empty string when there is no query
-/// - body: raw request bytes; streamed file uploads sign the empty string
-///   (documented exemption)
+/// Canonical signing string: METHOD, raw path, sorted query, body sha256 hex, timestamp, and nonce joined by "\n".
 class RequestSignature
 {
 public:
 	struct Verification
 	{
-		bool signedRequest = false; // the four signature headers were present
+		bool signedRequest = false; ///< the four signature headers were present
 		bool valid = false;
-		std::string principalId; // API key owner, set when valid
+		std::string principalId; ///< API key owner, set when valid
 		std::string reason;
 	};
 
-	/// Verifies one request. `window` bounds the accepted |now - X-Timestamp|
-	/// distance; it is clamped to [1, 3600] seconds by the caller configuration.
+	/// Verify one request; `window` bounds |now - X-Timestamp| (clamped to [1, 3600] by configuration).
 	static Verification verify(const std::string &method, const std::string &path, const std::string &query,
 							   const std::uint8_t *body, std::size_t bodySize, const std::string &keyId,
 							   const std::string &timestamp, const std::string &nonce, const std::string &signature,

@@ -35,10 +35,27 @@ namespace
 	constexpr std::uint64_t FS_EXECUTE = 1ull << 0;
 	constexpr std::uint64_t FILE_ACCESS = FS_EXECUTE | FS_WRITE_FILE | FS_READ_FILE | FS_TRUNCATE;
 
-	const char *const STRICT_BASELINE[] = {"/usr", "/lib", "/lib64", "/bin", "/sbin", "/etc/ld.so.cache",
-										   "/etc/ld.so.conf", "/etc/ld.so.conf.d", "/etc/ssl/certs", "/etc/ssl/openssl.cnf",
-										   "/etc/resolv.conf", "/etc/hosts", "/etc/nsswitch.conf", "/etc/passwd", "/etc/group",
-										   "/etc/localtime", "/dev/null", "/dev/zero", "/dev/random", "/dev/urandom", "/proc"};
+	const char *const STRICT_BASELINE[] = {"/usr",
+										   "/lib",
+										   "/lib64",
+										   "/bin",
+										   "/sbin",
+										   "/etc/ld.so.cache",
+										   "/etc/ld.so.conf",
+										   "/etc/ld.so.conf.d",
+										   "/etc/ssl/certs",
+										   "/etc/ssl/openssl.cnf",
+										   "/etc/resolv.conf",
+										   "/etc/hosts",
+										   "/etc/nsswitch.conf",
+										   "/etc/passwd",
+										   "/etc/group",
+										   "/etc/localtime",
+										   "/dev/null",
+										   "/dev/zero",
+										   "/dev/random",
+										   "/dev/urandom",
+										   "/proc"};
 
 	struct LandlockRulesetAttr
 	{
@@ -95,8 +112,8 @@ SandboxMode stricterSandboxMode(SandboxMode left, SandboxMode right)
 
 std::uint64_t LandlockPolicy::handledAccess(SandboxMode mode, int abi)
 {
-	auto handled = FS_WRITE_FILE | FS_REMOVE_FILE | FS_REMOVE_DIR | FS_MAKE_REG | FS_MAKE_DIR | FS_MAKE_SOCK |
-				   FS_MAKE_FIFO | FS_MAKE_SYM | FS_MAKE_BLOCK | FS_MAKE_CHAR;
+	auto handled = FS_WRITE_FILE | FS_REMOVE_FILE | FS_REMOVE_DIR | FS_MAKE_REG | FS_MAKE_DIR | FS_MAKE_SOCK | FS_MAKE_FIFO |
+				   FS_MAKE_SYM | FS_MAKE_BLOCK | FS_MAKE_CHAR;
 	if (abi >= 2)
 		handled |= FS_REFER;
 	if (abi >= 3)
@@ -154,8 +171,8 @@ int LandlockPolicy::buildRuleset(SandboxMode mode, const std::string &workdir, c
 		if (::fstat(fd, &st) == 0 && !S_ISDIR(st.st_mode))
 			access &= FILE_ACCESS;
 		const LandlockPathBeneathAttr rule{access & handled, fd, 0};
-		const int result = static_cast<int>(::syscall(SYS_landlock_add_rule, ruleset, RULE_PATH_BENEATH, &rule,
-													  static_cast<std::uint64_t>(0)));
+		const int result = static_cast<int>(
+			::syscall(SYS_landlock_add_rule, ruleset, RULE_PATH_BENEATH, &rule, static_cast<std::uint64_t>(0)));
 		const int savedErrno = errno;
 		::close(fd);
 		if (result != 0)

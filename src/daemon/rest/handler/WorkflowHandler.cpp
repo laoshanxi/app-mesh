@@ -25,8 +25,7 @@ namespace
 			return false;
 		if (!(std::isalpha(static_cast<unsigned char>(value[0])) || value[0] == '_'))
 			return false;
-		return std::all_of(value.begin(), value.end(),
-						   [](unsigned char c) { return std::isalnum(c) || c == '_'; });
+		return std::all_of(value.begin(), value.end(), [](unsigned char c) { return std::isalnum(c) || c == '_'; });
 	}
 
 	constexpr std::size_t MAX_WORKFLOW_SECRET_ENTRIES = 128;
@@ -97,7 +96,7 @@ void WorkflowHandler::apiWorkflowCapability(const std::shared_ptr<HttpRequest> &
 		workflowId = "__control__";
 		runId = processUuid;
 		ownerPrincipalId = WORKFLOW_CONTROLLER_PRINCIPAL_PREFIX + processUuid;
-		allowedOperations = {PERMISSION_KEY_view_app,    PERMISSION_KEY_view_all_app, PERMISSION_KEY_app_subscribe,
+		allowedOperations = {PERMISSION_KEY_view_app, PERMISSION_KEY_view_all_app, PERMISSION_KEY_app_subscribe,
 							 PERMISSION_KEY_workflow_secret};
 	}
 	else if (audience == InternalCapability::audienceName(InternalCapability::Audience::WorkflowRun))
@@ -186,7 +185,8 @@ void WorkflowHandler::apiWorkflowCleanupOrphans(const std::shared_ptr<HttpReques
 		const auto &metadata = definition[JSON_KEY_APP_metadata];
 		if (!metadata.isMember("type") || !metadata["type"].isString() || metadata["type"].asString() != "workflow-step" ||
 			!metadata.isMember("workflow_id") || !metadata["workflow_id"].isString() || !metadata.isMember("run_id") ||
-			!metadata["run_id"].isString() || !metadata.isMember(JSON_KEY_process_uuid) || !metadata[JSON_KEY_process_uuid].isString())
+			!metadata["run_id"].isString() || !metadata.isMember(JSON_KEY_process_uuid) ||
+			!metadata[JSON_KEY_process_uuid].isString())
 			continue;
 		const auto workflowId = metadata["workflow_id"].asString();
 		const auto runId = metadata["run_id"].asString();
@@ -279,9 +279,9 @@ void WorkflowHandler::apiWorkflowSecret(const std::shared_ptr<HttpRequest> &mess
 			}
 			catch (const std::invalid_argument &)
 			{
-				throw std::invalid_argument(Utility::stringFormat(
-					"workflow secret <%s> is not valid protected ciphertext for workflow <%s>", key.c_str(),
-					workflow.c_str()));
+				throw std::invalid_argument(
+					Utility::stringFormat("workflow secret <%s> is not valid protected ciphertext for workflow <%s>",
+										  key.c_str(), workflow.c_str()));
 			}
 			catch (const std::domain_error &)
 			{

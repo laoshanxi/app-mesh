@@ -57,6 +57,23 @@ Json::Value AppBehavior::behaviorAsJson()
 	return result;
 }
 
+std::string AppBehavior::action2str(AppBehavior::Action action)
+{
+	switch (action)
+	{
+	case Action::STANDBY:
+		return JSON_KEY_APP_behavior_standby;
+	case Action::RESTART:
+		return JSON_KEY_APP_behavior_restart;
+	case Action::KEEPALIVE:
+		return JSON_KEY_APP_behavior_keepalive;
+	case Action::REMOVE:
+		return JSON_KEY_APP_behavior_remove;
+	default:
+		return JSON_KEY_APP_behavior_standby;
+	}
+}
+
 AppBehavior::Action AppBehavior::str2action(const std::string &actionStr)
 {
 	const static char fname[] = "AppBehavior::str2action() ";
@@ -78,24 +95,8 @@ AppBehavior::Action AppBehavior::str2action(const std::string &actionStr)
 		return AppBehavior::Action::REMOVE;
 	}
 	LOG_WAR << fname << "Invalid behavior action <" << actionStr << ">";
-	throw std::invalid_argument("invalid behavior action <" + actionStr + ">: expected standby, restart, keepalive, or remove");
-}
-
-std::string AppBehavior::action2str(AppBehavior::Action action)
-{
-	switch (action)
-	{
-	case Action::STANDBY:
-		return JSON_KEY_APP_behavior_standby;
-	case Action::RESTART:
-		return JSON_KEY_APP_behavior_restart;
-	case Action::KEEPALIVE:
-		return JSON_KEY_APP_behavior_keepalive;
-	case Action::REMOVE:
-		return JSON_KEY_APP_behavior_remove;
-	default:
-		return JSON_KEY_APP_behavior_standby;
-	}
+	throw std::invalid_argument("invalid behavior action <" + actionStr +
+								">: expected standby, restart, keepalive, or remove");
 }
 
 AppBehavior::Action AppBehavior::exitAction(int code)

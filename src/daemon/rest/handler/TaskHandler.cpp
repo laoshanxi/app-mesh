@@ -7,8 +7,8 @@
 #include "../../application/Application.h"
 #include "../../security/Security.h"
 #include "../HandlerUtils.h"
-#include "../http/HttpRequest.h"
 #include "../RestParams.h"
+#include "../http/HttpRequest.h"
 #include "../http/SseSink.h"
 
 namespace
@@ -73,9 +73,8 @@ void TaskHandler::apiSendTask(const std::shared_ptr<HttpRequest> &message, const
 	const auto principalId = permissionCheck(message, "");
 	const auto namespaceName = resolveNamespace(message);
 	requireSystemNamespaceAdmin(principalId, namespaceName, "application task");
-	int timeout = static_cast<int>(RestParams(*message).duration(HTTP_QUERY_KEY_timeout,
-																DEFAULT_RUN_TASK_TIMEOUT_SECONDS, 0,
-																MAX_RUN_APP_TIMEOUT_SECONDS));
+	int timeout = static_cast<int>(RestParams(*message).duration(HTTP_QUERY_KEY_timeout, DEFAULT_RUN_TASK_TIMEOUT_SECONDS, 0,
+																 MAX_RUN_APP_TIMEOUT_SECONDS));
 	const auto &appName = params.at("app");
 
 	auto app = findTaskTargetApp(m_context.configuration(), appName, namespaceName);
@@ -164,8 +163,7 @@ void TaskHandler::apiSendTaskStream(const std::shared_ptr<HttpRequest> &message,
 		return;
 	}
 
-	int timeout = static_cast<int>(RestParams(*message).duration(HTTP_QUERY_KEY_timeout,
-																 DEFAULT_RUN_TASK_TIMEOUT_SECONDS, 0,
+	int timeout = static_cast<int>(RestParams(*message).duration(HTTP_QUERY_KEY_timeout, DEFAULT_RUN_TASK_TIMEOUT_SECONDS, 0,
 																 MAX_RUN_APP_TIMEOUT_SECONDS));
 	if (timeout <= 0)
 		timeout = DEFAULT_RUN_TASK_TIMEOUT_SECONDS;

@@ -14,9 +14,8 @@ namespace
 	bool isHex(const std::string &value)
 	{
 		return !value.empty() && value.size() <= 128 &&
-			   std::all_of(value.begin(), value.end(), [](unsigned char c) {
-				   return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
-			   });
+			   std::all_of(value.begin(), value.end(), [](unsigned char c)
+						   { return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F'); });
 	}
 }
 
@@ -49,10 +48,8 @@ RequestSignature::Verification RequestSignature::verify(const std::string &metho
 RequestSignature::Verification RequestSignature::verifyWithSecret(const std::string &secret, const std::string &method,
 																  const std::string &path, const std::string &query,
 																  const std::uint8_t *body, std::size_t bodySize,
-																  const std::string &timestamp,
-																  const std::string &nonce,
-																  const std::string &signature,
-																  std::chrono::seconds window)
+																  const std::string &timestamp, const std::string &nonce,
+																  const std::string &signature, std::chrono::seconds window)
 {
 	Verification result;
 	result.signedRequest = !timestamp.empty() || !nonce.empty() || !signature.empty();
@@ -100,13 +97,13 @@ std::string RequestSignature::canonicalQuery(const std::map<std::string, std::st
 	return canonical;
 }
 
-std::string RequestSignature::canonicalString(const std::string &method, const std::string &path,
-											  const std::string &query, const std::string &bodySha256Hex,
-											  const std::string &timestamp, const std::string &nonce)
+std::string RequestSignature::canonicalString(const std::string &method, const std::string &path, const std::string &query,
+											  const std::string &bodySha256Hex, const std::string &timestamp,
+											  const std::string &nonce)
 {
 	std::string canonical;
-	canonical.reserve(method.size() + path.size() + query.size() + bodySha256Hex.size() + timestamp.size() +
-					  nonce.size() + 6);
+	canonical.reserve(method.size() + path.size() + query.size() + bodySha256Hex.size() + timestamp.size() + nonce.size() +
+					  6);
 	canonical.append(method).push_back('\n');
 	canonical.append(path).push_back('\n');
 	canonical.append(query).push_back('\n');

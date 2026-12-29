@@ -4,9 +4,7 @@
 #include <set>
 #include <string>
 
-/// This is deliberately not a JWT or OAuth access token.  It is accepted only on
-/// a loopback TCP connection and is additionally bound to the current Workflow
-/// process UUID.  The signing key never leaves the daemon.
+/// Not a JWT or OAuth token: loopback only and bound to the Workflow process UUID; the signing key never leaves the daemon.
 class InternalCapability
 {
 public:
@@ -30,8 +28,7 @@ public:
 
 	static InternalCapability &instance();
 
-	/// Wire prefix of every issued capability; shared with the request
-	/// dispatch path that recognizes capability bearers.
+	/// Wire prefix of every issued capability; shared with the dispatch path that recognizes capability bearers.
 	static constexpr const char *PREFIX = "amcap1.";
 
 	std::string issue(Audience audience, const std::string &workflowId, const std::string &runId,
@@ -44,13 +41,12 @@ public:
 
 private:
 	InternalCapability();
+	InternalCapability(const InternalCapability &) = delete;
+	InternalCapability &operator=(const InternalCapability &) = delete;
 
 	std::string sign(const std::string &message) const;
 	static std::string base64UrlEncode(const std::string &value);
 	static std::string base64UrlDecode(const std::string &value);
 
 	const std::string m_signingKey;
-
-	InternalCapability(const InternalCapability &) = delete;
-	InternalCapability &operator=(const InternalCapability &) = delete;
 };

@@ -126,20 +126,9 @@ std::size_t UploadTicket::pendingCount() const
 	return m_pending.size();
 }
 
-void UploadTicket::sweepLocked(std::int64_t now)
-{
-	for (auto it = m_pending.begin(); it != m_pending.end();)
-	{
-		if (it->second <= now)
-			it = m_pending.erase(it);
-		else
-			++it;
-	}
-}
-
 std::string UploadTicket::base64UrlEncode(const std::string &value)
 {
-	return drogon::utils::base64EncodeUnpadded(value,true);
+	return drogon::utils::base64EncodeUnpadded(value, true);
 }
 
 std::string UploadTicket::base64UrlDecode(const std::string &value)
@@ -152,4 +141,15 @@ std::string UploadTicket::base64UrlDecode(const std::string &value)
 	std::replace(encoded.begin(), encoded.end(), '_', '/');
 	encoded.append((4 - encoded.size() % 4) % 4, '=');
 	return Utility::decode64(encoded);
+}
+
+void UploadTicket::sweepLocked(std::int64_t now)
+{
+	for (auto it = m_pending.begin(); it != m_pending.end();)
+	{
+		if (it->second <= now)
+			it = m_pending.erase(it);
+		else
+			++it;
+	}
 }

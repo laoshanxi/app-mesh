@@ -1,15 +1,15 @@
 #include "LinuxCgroup.h"
 
 #include <algorithm>
-#include <cmath>
 #include <cerrno>
+#include <cmath>
 #include <cstdlib>
 #include <cstring>
 #include <fstream>
 #include <iterator>
-#include <optional>
 #include <limits>
 #include <mutex>
+#include <optional>
 #include <sstream>
 #include <stdexcept>
 #include <vector>
@@ -241,8 +241,7 @@ namespace
 	}
 
 #if defined(__linux__)
-	template <typename Visitor>
-	bool forEachMountEntry(const Visitor &visitor)
+	template <typename Visitor> bool forEachMountEntry(const Visitor &visitor)
 	{
 		std::unique_ptr<FILE, int (*)(FILE *)> file(fopen("/proc/mounts", "r"), fclose);
 		if (!file)
@@ -260,7 +259,6 @@ namespace
 	}
 #endif
 }
-
 
 CgroupVersion LinuxCgroup::detectCgroupVersion()
 {
@@ -426,7 +424,6 @@ bool LinuxCgroup::addProcessToCgroup(const std::string &cgroupPath, int pid, con
 	std::string procsFile = cgroupPath + "/" + procsFileName;
 	return writeValueToFile(procsFile, pid);
 }
-
 
 std::string LinuxCgroupV1::s_memoryRootDir;
 std::string LinuxCgroupV1::s_cpuRootDir;
@@ -754,7 +751,6 @@ bool LinuxCgroupV1::isSwapLimitSupported() const { return m_swapLimitSupported; 
 
 bool LinuxCgroupV1::isEnabled() const { return m_enabled; }
 
-
 std::string LinuxCgroupV2::s_cgroupRootDir;
 std::string LinuxCgroupV2::s_cgroupMountRootDir;
 std::string LinuxCgroupV2::s_cgroupManagementRootDir;
@@ -859,7 +855,6 @@ void LinuxCgroupV2::discoverMountPoint()
 
 long long LinuxCgroupV2::sharesToWeight(long long shares)
 {
-
 	if (shares <= 0)
 		return DEFAULT_CPU_WEIGHT;
 
@@ -1158,7 +1153,6 @@ std::optional<double> LinuxCgroupV2::readHostCpuQuotaCores()
 bool LinuxCgroupV2::isSwapLimitSupported() const { return m_swapLimitSupported; }
 
 bool LinuxCgroupV2::isEnabled() const { return m_enabled; }
-
 
 void LinuxCgroupNull::prepareGroup(const std::string &appName, int index)
 {

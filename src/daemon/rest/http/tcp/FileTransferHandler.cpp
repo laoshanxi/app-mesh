@@ -30,213 +30,6 @@ bool FileTransferHandler::onFrameReceived(const std::string &data, int clientId)
 	return false;
 }
 
-void FileTransferHandler::prepareTransfer(Response &resp, int clientId, const std::string &requestMethod,
-										  FrameSender ackSender)
-{
-	const static char fname[] = "FileTransferHandler::prepareTransfer() ";
-
-	if (m_pendingUpload || m_uploadDraining || m_pendingDownload)
-	{
-		auto msg = JSON::dump(Utility::text2json("A file transfer is already active on this connection"));
-		resp.http_status = web::http::status_codes::Conflict;
-		resp.body = std::vector<std::uint8_t>(msg.begin(), msg.end());
-		resp.headers.erase(HTTP_HEADER_KEY_X_Send_File_Socket);
-		resp.headers.erase(HTTP_HEADER_KEY_X_Recv_File_Socket);
-		LOG_ERR << fname << "Refused a second concurrent transfer | ClientID=" << clientId;
-		return;
-	}
-
-	if (resp.http_status == web::http::status_codes::OK && resp.request_uri == REST_PATH_FILES &&
-		requestMethod == web::http::methods::POST && !resp.body.empty() &&
-		resp.headers.count(HTTP_HEADER_KEY_X_Send_File_Socket))
-	{
-		const auto fileName = Utility::decode64(resp.headers.find(HTTP_HEADER_KEY_X_Send_File_Socket)->second);
-		if (!FileUploadInfo::isPathLengthValid(fileName))
-		{
-			auto msg = JSON::dump(Utility::text2json("File path or filename is too long"));
-			resp.http_status = web::http::status_codes::BadRequest;
-			resp.body = std::vector<std::uint8_t>(msg.begin(), msg.end());
-			resp.headers.erase(HTTP_HEADER_KEY_X_Send_File_Socket);
-			LOG_ERR << fname << "File path too long in upload | ClientID=" << clientId << " | FilePath=" << fileName;
-			return;
-		}
-		if (!Utility::validateFilePath(fileName, Configuration::instance()->getFileAllowedBaseDir()))
-		{
-			auto msg = JSON::dump(Utility::text2json(Utility::filePathNotAllowedMessage(Configuration::instance()->getFileAllowedBaseDir())));
-			resp.http_status = web::http::status_codes::Forbidden;
-			resp.body = std::vector<std::uint8_t>(msg.begin(), msg.end());
-			LOG_ERR << fname << "Path traversal detected in upload | ClientID=" << clientId << " | FilePath=" << fileName;
-			return;
-		}
-
-		std::error_code linkEc;
-		if (fs::is_symlink(fs::path(fileName), linkEc))
-		{
-			auto msg = JSON::dump(Utility::text2json("Symlinks not allowed"));
-			resp.http_status = web::http::status_codes::BadRequest;
-			resp.body = std::vector<std::uint8_t>(msg.begin(), msg.end());
-			LOG_ERR << fname << "Upload target is a symlink | ClientID=" << clientId << " | FilePath=" << fileName;
-			return;
-		}
-
-		const auto tempName = FileUploadInfo::makeTempPath(fileName);
-		if (!FileUploadInfo::isPathLengthValid(tempName))
-		{
-			auto msg = JSON::dump(Utility::text2json("File path or filename is too long"));
-			resp.http_status = web::http::status_codes::BadRequest;
-			resp.body = std::vector<std::uint8_t>(msg.begin(), msg.end());
-			resp.headers.erase(HTTP_HEADER_KEY_X_Send_File_Socket);
-			LOG_ERR << fname << "Temp upload path too long | ClientID=" << clientId << " | FilePath=" << fileName;
-			return;
-		}
-		const auto fileMode = resp.file_upload_request_headers.get(HTTP_HEADER_KEY_file_mode);
-		if (!fileMode.empty() && !Utility::parseFilePermission(fileMode))
-		{
-			auto msg = JSON::dump(Utility::text2json("Invalid X-File-Mode: use decimal permission bits 0-511 "
-													 "(493 for 0755); octal text such as 755 is rejected"));
-			resp.http_status = web::http::status_codes::BadRequest;
-			resp.body = std::vector<std::uint8_t>(msg.begin(), msg.end());
-			resp.headers.erase(HTTP_HEADER_KEY_X_Send_File_Socket);
-			LOG_ERR << fname << "Invalid X-File-Mode in upload | ClientID=" << clientId;
-			return;
-		}
-
-		const auto overwrite = resp.file_upload_request_headers.count(HTTP_HEADER_KEY_file_overwrite) != 0 &&
-							   resp.file_upload_request_headers.find(HTTP_HEADER_KEY_file_overwrite)->second == "true";
-		auto uploadInfo = std::make_unique<FileUploadInfo>(fileName, tempName, resp.file_upload_request_headers, overwrite,
-														   Configuration::instance()->getFileAllowedBaseDir());
-		if (uploadInfo->m_rejected)
-		{
-			auto msg = JSON::dump(Utility::text2json(Utility::filePathNotAllowedMessage(Configuration::instance()->getFileAllowedBaseDir())));
-			resp.http_status = web::http::status_codes::Forbidden;
-			resp.body = std::vector<std::uint8_t>(msg.begin(), msg.end());
-			LOG_ERR << fname << "Path traversal detected in upload | ClientID=" << clientId << " | FilePath=" << fileName;
-			return;
-		}
-		if (!uploadInfo->m_file.is_open())
-		{
-			auto msg = JSON::dump(Utility::text2json("Failed open file"));
-			resp.http_status = web::http::status_codes::InternalError;
-			resp.body = std::vector<std::uint8_t>(msg.begin(), msg.end());
-			LOG_ERR << fname << "Upload file creation failed | ClientID=" << clientId << " | FilePath=" << fileName;
-			return;
-		}
-		m_pendingUpload = std::move(uploadInfo);
-		m_uploadDraining = false;
-		m_uploadAck = resp.file_upload_request_headers.get(HTTP_HEADER_KEY_X_File_Upload_Ack) == "true";
-		m_uploadUuid = m_uploadAck ? resp.uuid : std::string();
-		m_uploadAckSender = m_uploadAck ? std::move(ackSender) : nullptr;
-		LOG_INF << fname << "Upload file transfer initiated | ClientID=" << clientId << " | FilePath=" << fileName;
-	}
-
-	else if (resp.http_status == web::http::status_codes::OK && resp.request_uri == REST_PATH_FILES &&
-			 requestMethod == web::http::methods::GET && !resp.body.empty() &&
-			 resp.headers.count(HTTP_HEADER_KEY_X_Recv_File_Socket))
-	{
-		const auto fileName = Utility::decode64(resp.headers.find(HTTP_HEADER_KEY_X_Recv_File_Socket)->second);
-		if (!FileUploadInfo::isPathLengthValid(fileName))
-		{
-			auto msg = JSON::dump(Utility::text2json("File path or filename is too long"));
-			resp.http_status = web::http::status_codes::BadRequest;
-			resp.body = std::vector<std::uint8_t>(msg.begin(), msg.end());
-			resp.headers.erase(HTTP_HEADER_KEY_X_Recv_File_Socket);
-			LOG_ERR << fname << "File path too long in download | ClientID=" << clientId << " | FilePath=" << fileName;
-			return;
-		}
-		if (!Utility::validateFilePath(fileName, Configuration::instance()->getFileAllowedBaseDir()))
-		{
-			auto msg = JSON::dump(Utility::text2json(Utility::filePathNotAllowedMessage(Configuration::instance()->getFileAllowedBaseDir())));
-			resp.http_status = web::http::status_codes::Forbidden;
-			resp.body = std::vector<std::uint8_t>(msg.begin(), msg.end());
-			LOG_ERR << fname << "Path traversal detected in download | ClientID=" << clientId << " | FilePath=" << fileName;
-			return;
-		}
-
-		std::string resolvedPath;
-		bool jailRejected = false;
-		const int fd = Utility::openFileWithinJail(fileName, false, Configuration::instance()->getFileAllowedBaseDir(),
-												   resolvedPath, &jailRejected);
-		if (fd < 0)
-		{
-			if (jailRejected)
-			{
-				auto msg = JSON::dump(Utility::text2json(Utility::filePathNotAllowedMessage(Configuration::instance()->getFileAllowedBaseDir())));
-				resp.http_status = web::http::status_codes::Forbidden;
-				resp.body = std::vector<std::uint8_t>(msg.begin(), msg.end());
-				LOG_ERR << fname << "Path traversal detected in download | ClientID=" << clientId
-						<< " | FilePath=" << fileName;
-				return;
-			}
-			auto msg = JSON::dump(Utility::text2json("Failed to open file for reading"));
-			resp.http_status = web::http::status_codes::InternalError;
-			resp.body = std::vector<std::uint8_t>(msg.begin(), msg.end());
-			LOG_ERR << fname << "Download file access failed | ClientID=" << clientId << " | FilePath=" << fileName;
-			return;
-		}
-		m_pendingDownload = std::make_unique<FdFileStream>(fd);
-		LOG_INF << fname << "Download file transfer initiated | ClientID=" << clientId << " | FilePath=" << fileName;
-	}
-}
-
-void FileTransferHandler::startDownload(const trantor::TcpConnectionPtr &conn, int clientId)
-{
-	const static char fname[] = "FileTransferHandler::startDownload() ";
-
-	if (!m_pendingDownload)
-		return;
-
-	std::shared_ptr<FdFileStream> stream = std::move(m_pendingDownload);
-	auto terminatorSent = std::make_shared<bool>(false);
-	conn->sendStream(
-		[stream = std::move(stream), terminatorSent = std::move(terminatorSent)](char *buf, std::size_t size) -> std::size_t
-		{
-			if (buf == nullptr || !stream)
-				return 0;
-			if (*terminatorSent)
-				return 0;
-			if (size <= TCP_MESSAGE_HEADER_LENGTH)
-			{
-				LOG_ERR << "FileTransferHandler::startDownload() stream buffer too small: " << size;
-				return 0;
-			}
-
-			const auto payloadCapacity = size - TCP_MESSAGE_HEADER_LENGTH;
-			stream->read(buf + TCP_MESSAGE_HEADER_LENGTH, static_cast<std::streamsize>(payloadCapacity));
-			const auto readSize = static_cast<std::size_t>(stream->gcount());
-
-			tcpframe::writeHeader(buf, readSize);
-			if (readSize == 0)
-			{
-				if (!stream->good() && !stream->eof())
-					LOG_ERR << "FileTransferHandler::startDownload() read error (errno="
-							<< errno << ") ended the download stream early";
-				*terminatorSent = true;
-			}
-			return TCP_MESSAGE_HEADER_LENGTH + readSize;
-		});
-
-	LOG_INF << fname << "Download stream armed | ClientID=" << clientId;
-}
-
-void FileTransferHandler::sendUploadAck(web::http::status_code status, const std::string &reason)
-{
-	if (!m_uploadAck || !m_uploadAckSender)
-		return;
-	m_uploadAck = false;
-	auto sender = std::exchange(m_uploadAckSender, nullptr);
-	const auto uuid = std::exchange(m_uploadUuid, {});
-
-	Response ack;
-	ack.uuid = uuid;
-	ack.request_uri = REST_PATH_FILES;
-	ack.http_status = status;
-	ack.body_msg_type = web::http::mime_types::application_json;
-	ack.headers[web::http::header_names::content_type] = web::http::mime_types::application_json;
-	const auto msg = JSON::dump(Utility::text2json(reason));
-	ack.body.assign(msg.begin(), msg.end());
-	sender(ack.serialize());
-}
-
 void FileTransferHandler::recvNextUploadChunk(const std::string &data, int clientId)
 {
 	const static char fname[] = "FileTransferHandler::recvNextUploadChunk() ";
@@ -291,4 +84,215 @@ void FileTransferHandler::recvNextUploadChunk(const std::string &data, int clien
 			sendUploadAck(web::http::status_codes::InternalError, "Failed to commit uploaded file");
 		}
 	}
+}
+
+void FileTransferHandler::prepareTransfer(Response &resp, int clientId, const std::string &requestMethod,
+										  FrameSender ackSender)
+{
+	const static char fname[] = "FileTransferHandler::prepareTransfer() ";
+
+	if (m_pendingUpload || m_uploadDraining || m_pendingDownload)
+	{
+		auto msg = JSON::dump(Utility::text2json("A file transfer is already active on this connection"));
+		resp.http_status = web::http::status_codes::Conflict;
+		resp.body = std::vector<std::uint8_t>(msg.begin(), msg.end());
+		resp.headers.erase(HTTP_HEADER_KEY_X_Send_File_Socket);
+		resp.headers.erase(HTTP_HEADER_KEY_X_Recv_File_Socket);
+		LOG_ERR << fname << "Refused a second concurrent transfer | ClientID=" << clientId;
+		return;
+	}
+
+	if (resp.http_status == web::http::status_codes::OK && resp.request_uri == REST_PATH_FILES &&
+		requestMethod == web::http::methods::POST && !resp.body.empty() &&
+		resp.headers.count(HTTP_HEADER_KEY_X_Send_File_Socket))
+	{
+		const auto fileName = Utility::decode64(resp.headers.find(HTTP_HEADER_KEY_X_Send_File_Socket)->second);
+		if (!FileUploadInfo::isPathLengthValid(fileName))
+		{
+			auto msg = JSON::dump(Utility::text2json("File path or filename is too long"));
+			resp.http_status = web::http::status_codes::BadRequest;
+			resp.body = std::vector<std::uint8_t>(msg.begin(), msg.end());
+			resp.headers.erase(HTTP_HEADER_KEY_X_Send_File_Socket);
+			LOG_ERR << fname << "File path too long in upload | ClientID=" << clientId << " | FilePath=" << fileName;
+			return;
+		}
+		if (!Utility::validateFilePath(fileName, Configuration::instance()->getFileAllowedBaseDir()))
+		{
+			auto msg = JSON::dump(
+				Utility::text2json(Utility::filePathNotAllowedMessage(Configuration::instance()->getFileAllowedBaseDir())));
+			resp.http_status = web::http::status_codes::Forbidden;
+			resp.body = std::vector<std::uint8_t>(msg.begin(), msg.end());
+			LOG_ERR << fname << "Path traversal detected in upload | ClientID=" << clientId << " | FilePath=" << fileName;
+			return;
+		}
+
+		std::error_code linkEc;
+		if (fs::is_symlink(fs::path(fileName), linkEc))
+		{
+			auto msg = JSON::dump(Utility::text2json("Symlinks not allowed"));
+			resp.http_status = web::http::status_codes::BadRequest;
+			resp.body = std::vector<std::uint8_t>(msg.begin(), msg.end());
+			LOG_ERR << fname << "Upload target is a symlink | ClientID=" << clientId << " | FilePath=" << fileName;
+			return;
+		}
+
+		const auto tempName = FileUploadInfo::makeTempPath(fileName);
+		if (!FileUploadInfo::isPathLengthValid(tempName))
+		{
+			auto msg = JSON::dump(Utility::text2json("File path or filename is too long"));
+			resp.http_status = web::http::status_codes::BadRequest;
+			resp.body = std::vector<std::uint8_t>(msg.begin(), msg.end());
+			resp.headers.erase(HTTP_HEADER_KEY_X_Send_File_Socket);
+			LOG_ERR << fname << "Temp upload path too long | ClientID=" << clientId << " | FilePath=" << fileName;
+			return;
+		}
+		const auto fileMode = resp.file_upload_request_headers.get(HTTP_HEADER_KEY_file_mode);
+		if (!fileMode.empty() && !Utility::parseFilePermission(fileMode))
+		{
+			auto msg = JSON::dump(Utility::text2json("Invalid X-File-Mode: use decimal permission bits 0-511 "
+													 "(493 for 0755); octal text such as 755 is rejected"));
+			resp.http_status = web::http::status_codes::BadRequest;
+			resp.body = std::vector<std::uint8_t>(msg.begin(), msg.end());
+			resp.headers.erase(HTTP_HEADER_KEY_X_Send_File_Socket);
+			LOG_ERR << fname << "Invalid X-File-Mode in upload | ClientID=" << clientId;
+			return;
+		}
+
+		const auto overwrite = resp.file_upload_request_headers.count(HTTP_HEADER_KEY_file_overwrite) != 0 &&
+							   resp.file_upload_request_headers.find(HTTP_HEADER_KEY_file_overwrite)->second == "true";
+		auto uploadInfo = std::make_unique<FileUploadInfo>(fileName, tempName, resp.file_upload_request_headers, overwrite,
+														   Configuration::instance()->getFileAllowedBaseDir());
+		if (uploadInfo->m_rejected)
+		{
+			auto msg = JSON::dump(
+				Utility::text2json(Utility::filePathNotAllowedMessage(Configuration::instance()->getFileAllowedBaseDir())));
+			resp.http_status = web::http::status_codes::Forbidden;
+			resp.body = std::vector<std::uint8_t>(msg.begin(), msg.end());
+			LOG_ERR << fname << "Path traversal detected in upload | ClientID=" << clientId << " | FilePath=" << fileName;
+			return;
+		}
+		if (!uploadInfo->m_file.is_open())
+		{
+			auto msg = JSON::dump(Utility::text2json("Failed open file"));
+			resp.http_status = web::http::status_codes::InternalError;
+			resp.body = std::vector<std::uint8_t>(msg.begin(), msg.end());
+			LOG_ERR << fname << "Upload file creation failed | ClientID=" << clientId << " | FilePath=" << fileName;
+			return;
+		}
+		m_pendingUpload = std::move(uploadInfo);
+		m_uploadDraining = false;
+		m_uploadAck = resp.file_upload_request_headers.get(HTTP_HEADER_KEY_X_File_Upload_Ack) == "true";
+		m_uploadUuid = m_uploadAck ? resp.uuid : std::string();
+		m_uploadAckSender = m_uploadAck ? std::move(ackSender) : nullptr;
+		LOG_INF << fname << "Upload file transfer initiated | ClientID=" << clientId << " | FilePath=" << fileName;
+	}
+
+	else if (resp.http_status == web::http::status_codes::OK && resp.request_uri == REST_PATH_FILES &&
+			 requestMethod == web::http::methods::GET && !resp.body.empty() &&
+			 resp.headers.count(HTTP_HEADER_KEY_X_Recv_File_Socket))
+	{
+		const auto fileName = Utility::decode64(resp.headers.find(HTTP_HEADER_KEY_X_Recv_File_Socket)->second);
+		if (!FileUploadInfo::isPathLengthValid(fileName))
+		{
+			auto msg = JSON::dump(Utility::text2json("File path or filename is too long"));
+			resp.http_status = web::http::status_codes::BadRequest;
+			resp.body = std::vector<std::uint8_t>(msg.begin(), msg.end());
+			resp.headers.erase(HTTP_HEADER_KEY_X_Recv_File_Socket);
+			LOG_ERR << fname << "File path too long in download | ClientID=" << clientId << " | FilePath=" << fileName;
+			return;
+		}
+		if (!Utility::validateFilePath(fileName, Configuration::instance()->getFileAllowedBaseDir()))
+		{
+			auto msg = JSON::dump(
+				Utility::text2json(Utility::filePathNotAllowedMessage(Configuration::instance()->getFileAllowedBaseDir())));
+			resp.http_status = web::http::status_codes::Forbidden;
+			resp.body = std::vector<std::uint8_t>(msg.begin(), msg.end());
+			LOG_ERR << fname << "Path traversal detected in download | ClientID=" << clientId << " | FilePath=" << fileName;
+			return;
+		}
+
+		std::string resolvedPath;
+		bool jailRejected = false;
+		const int fd = Utility::openFileWithinJail(fileName, false, Configuration::instance()->getFileAllowedBaseDir(),
+												   resolvedPath, &jailRejected);
+		if (fd < 0)
+		{
+			if (jailRejected)
+			{
+				auto msg = JSON::dump(Utility::text2json(
+					Utility::filePathNotAllowedMessage(Configuration::instance()->getFileAllowedBaseDir())));
+				resp.http_status = web::http::status_codes::Forbidden;
+				resp.body = std::vector<std::uint8_t>(msg.begin(), msg.end());
+				LOG_ERR << fname << "Path traversal detected in download | ClientID=" << clientId
+						<< " | FilePath=" << fileName;
+				return;
+			}
+			auto msg = JSON::dump(Utility::text2json("Failed to open file for reading"));
+			resp.http_status = web::http::status_codes::InternalError;
+			resp.body = std::vector<std::uint8_t>(msg.begin(), msg.end());
+			LOG_ERR << fname << "Download file access failed | ClientID=" << clientId << " | FilePath=" << fileName;
+			return;
+		}
+		m_pendingDownload = std::make_unique<FdFileStream>(fd);
+		LOG_INF << fname << "Download file transfer initiated | ClientID=" << clientId << " | FilePath=" << fileName;
+	}
+}
+
+void FileTransferHandler::startDownload(const trantor::TcpConnectionPtr &conn, int clientId)
+{
+	const static char fname[] = "FileTransferHandler::startDownload() ";
+
+	if (!m_pendingDownload)
+		return;
+
+	std::shared_ptr<FdFileStream> stream = std::move(m_pendingDownload);
+	auto terminatorSent = std::make_shared<bool>(false);
+	conn->sendStream(
+		[stream = std::move(stream), terminatorSent = std::move(terminatorSent)](char *buf, std::size_t size) -> std::size_t
+		{
+			if (buf == nullptr || !stream)
+				return 0;
+			if (*terminatorSent)
+				return 0;
+			if (size <= TCP_MESSAGE_HEADER_LENGTH)
+			{
+				LOG_ERR << "FileTransferHandler::startDownload() stream buffer too small: " << size;
+				return 0;
+			}
+
+			const auto payloadCapacity = size - TCP_MESSAGE_HEADER_LENGTH;
+			stream->read(buf + TCP_MESSAGE_HEADER_LENGTH, static_cast<std::streamsize>(payloadCapacity));
+			const auto readSize = static_cast<std::size_t>(stream->gcount());
+
+			tcpframe::writeHeader(buf, readSize);
+			if (readSize == 0)
+			{
+				if (!stream->good() && !stream->eof())
+					LOG_ERR << "FileTransferHandler::startDownload() read error (errno=" << errno
+							<< ") ended the download stream early";
+				*terminatorSent = true;
+			}
+			return TCP_MESSAGE_HEADER_LENGTH + readSize;
+		});
+
+	LOG_INF << fname << "Download stream armed | ClientID=" << clientId;
+}
+
+void FileTransferHandler::sendUploadAck(web::http::status_code status, const std::string &reason)
+{
+	if (!m_uploadAck || !m_uploadAckSender)
+		return;
+	m_uploadAck = false;
+	auto sender = std::exchange(m_uploadAckSender, nullptr);
+	const auto uuid = std::exchange(m_uploadUuid, {});
+
+	Response ack;
+	ack.uuid = uuid;
+	ack.request_uri = REST_PATH_FILES;
+	ack.http_status = status;
+	ack.body_msg_type = web::http::mime_types::application_json;
+	ack.headers[web::http::header_names::content_type] = web::http::mime_types::application_json;
+	const auto msg = JSON::dump(Utility::text2json(reason));
+	ack.body.assign(msg.begin(), msg.end());
+	sender(ack.serialize());
 }

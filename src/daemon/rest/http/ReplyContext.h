@@ -20,7 +20,7 @@ namespace WSS
 		using ReplyCallback = std::function<void(std::string &&data, const std::string &status, const Headers &headers,
 												 const std::string &contentType, bool isLast, bool isBinary)>;
 		using FramedReplyCallback = std::function<void(const Response &response, bool isLast, bool isBinary)>;
-		// Framed covers every binary message-session transport: WSS and the TCP API.
+		/// Framed covers every binary message-session transport: WSS and the TCP API.
 		enum class ProtocolType
 		{
 			Http,
@@ -62,7 +62,7 @@ namespace WSS
 			return m_completed;
 		}
 
-		// Prevents further callbacks and releases captured resources.
+		/// Prevent further callbacks and release captured resources.
 		void markAborted()
 		{
 			std::function<void()> hook;
@@ -86,20 +86,16 @@ namespace WSS
 		const std::string &getPeerAddress() const { return m_peerAddress; }
 		const std::string &getPrincipalId() const { return m_principalId; }
 
-		// Optional hook invoked with the Response just before it is serialized
-		// for a framed reply. A transport that must inspect or amend the
-		// response headers (e.g. to arm a socket file transfer) sets this when
-		// the context is created; it runs on the replying worker thread.
+		/// Optional hook run on the replying worker thread with the Response just before a framed reply is serialized.
 		void setResponseObserver(std::function<void(Response &)> observer) { m_responseObserver = std::move(observer); }
-
-		// Optional hook invoked when a request is abandoned without a reply
-		// (e.g. an undecodable payload): the TCP transport closes the connection.
-		void setAbortHook(std::function<void()> hook) { m_abortHook = std::move(hook); }
 		void notifyResponse(Response &resp)
 		{
 			if (m_responseObserver)
 				m_responseObserver(resp);
 		}
+
+		/// Optional hook invoked when a request is abandoned without a reply; TCP closes the connection.
+		void setAbortHook(std::function<void()> hook) { m_abortHook = std::move(hook); }
 
 	private:
 		void invokeCallback(std::string &&data, const std::string &status, const Headers &headers,

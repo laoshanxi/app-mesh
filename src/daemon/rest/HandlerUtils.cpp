@@ -10,8 +10,7 @@ bool hasUnsafeRouteChars(const std::string &value)
 {
 	if (value.empty() || value == "." || value == ".." || value.find('/') != std::string::npos ||
 		value.find('\\') != std::string::npos || value.find('?') != std::string::npos ||
-		value.find('#') != std::string::npos || value.find('%') != std::string::npos ||
-		value.find('*') != std::string::npos)
+		value.find('#') != std::string::npos || value.find('%') != std::string::npos || value.find('*') != std::string::npos)
 		return true;
 	for (const unsigned char c : value)
 		if (c < 0x20 || c == 0x7f)
@@ -60,6 +59,14 @@ void addOwnerDisplayNames(Json::Value &applications)
 
 bool isBuiltinNamespace(const std::string &name) { return name == "default" || name == "system"; }
 
+void requireNamespaceExists(const std::string &namespaceName)
+{
+	if (!isValidNamespaceName(namespaceName))
+		throw std::invalid_argument("invalid namespace name: " + namespaceName);
+	if (!isBuiltinNamespace(namespaceName) && !TenancyStore::instance().namespaceExists(namespaceName))
+		throw NotFoundException("namespace not found");
+}
+
 std::string resolveNamespaceValue(const std::string &headerValue, const std::string &queryValue)
 {
 	const auto header = Utility::stdStringTrim(headerValue);
@@ -78,16 +85,8 @@ std::string resolveNamespace(const std::shared_ptr<HttpRequest> &message)
 {
 	const auto header = message->m_headers.get(HTTP_HEADER_KEY_X_AppMesh_Namespace);
 	const auto query = message->m_query.count(HTTP_QUERY_KEY_namespace) != 0 ? message->m_query.at(HTTP_QUERY_KEY_namespace)
-																			  : std::string();
+																			 : std::string();
 	return resolveNamespaceValue(header, query);
-}
-
-void requireNamespaceExists(const std::string &namespaceName)
-{
-	if (!isValidNamespaceName(namespaceName))
-		throw std::invalid_argument("invalid namespace name: " + namespaceName);
-	if (!isBuiltinNamespace(namespaceName) && !TenancyStore::instance().namespaceExists(namespaceName))
-		throw NotFoundException("namespace not found");
 }
 
 bool principalHasPermission(const std::string &principalId, const std::string &permission)
@@ -111,8 +110,7 @@ bool isDockerScopedPrincipal(const std::set<std::string> &permissions)
 		   permissions.count(PERMISSION_KEY_docker_image_delete) != 0;
 }
 
-void requireContainerAppForDockerScope(const std::set<std::string> &permissions, bool containerized,
-									   const char *operation)
+void requireContainerAppForDockerScope(const std::set<std::string> &permissions, bool containerized, const char *operation)
 {
 	if (!isDockerScopedPrincipal(permissions) || containerized)
 		return;

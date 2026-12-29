@@ -18,22 +18,18 @@ namespace prometheus
 	class Registry;
 };
 
-
 class CounterMetric
 {
 public:
 	explicit CounterMetric(std::shared_ptr<prometheus::Registry> registry, prometheus::Family<prometheus::Counter> &family,
 						   const std::string &name, std::map<std::string, std::string> label);
-
 	~CounterMetric();
-
 	prometheus::Counter &metric();
 
 private:
 	prometheus::Counter *m_metric;
 	prometheus::Family<prometheus::Counter> *m_family;
 	std::shared_ptr<prometheus::Registry> m_promRegistry;
-
 	const std::string m_name;
 };
 
@@ -42,9 +38,7 @@ class GaugeMetric
 public:
 	explicit GaugeMetric(std::shared_ptr<prometheus::Registry> registry, prometheus::Family<prometheus::Gauge> &family,
 						 const std::string &name, std::map<std::string, std::string> label);
-
 	~GaugeMetric();
-
 	prometheus::Gauge &metric();
 
 private:
@@ -76,10 +70,10 @@ public:
 	explicit PrometheusRest();
 	~PrometheusRest();
 
-	/// Create a Counter Metric, the metric unregisters itself from the registry on destruction
+	/// Create a Counter Metric; the metric unregisters itself from the registry on destruction.
 	std::shared_ptr<CounterMetric> createPromCounter(const std::string &metricName, const std::string &metricHelp,
 													 const std::map<std::string, std::string> &labels);
-	/// Create a Gauge Metric, the metric unregisters itself from the registry on destruction
+	/// Create a Gauge Metric; the metric unregisters itself from the registry on destruction.
 	std::shared_ptr<GaugeMetric> createPromGauge(const std::string &metricName, const std::string &metricHelp,
 												 const std::map<std::string, std::string> &labels);
 	std::shared_ptr<HistogramMetric> createPromHistogram(const std::string &metricName, const std::string &metricHelp,
@@ -87,17 +81,14 @@ public:
 														 const std::vector<double> &buckets);
 	std::string collectData();
 	void refreshProcessMetrics(void *processSnapshot);
-
 	uint64_t scrapeGeneration() const;
-
-	// HTTP RED lifecycle. route must already be normalized and bounded.
+	/// HTTP RED lifecycle; route must already be normalized and bounded.
 	void httpRequestStarted(const std::string &method, const std::string &route);
 	void httpRequestFinished(const std::string &method, const std::string &route, int statusCode, double durationSeconds);
 
 private:
 	void initMetrics();
 
-private:
 	std::atomic<uint64_t> m_scrapeGeneration{0};
 
 	std::shared_ptr<prometheus::Registry> m_promRegistry;
@@ -113,7 +104,6 @@ private:
 	std::shared_ptr<CounterMetric> m_scrapeCounter;
 	std::shared_ptr<CounterMetric> m_collectionErrorCounter;
 	std::shared_ptr<GaugeMetric> m_appmeshPid;
-
 	std::shared_ptr<GaugeMetric> m_appmeshFileDesc;
 };
 

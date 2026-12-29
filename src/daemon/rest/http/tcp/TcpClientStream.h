@@ -16,20 +16,19 @@ public:
 	TcpClientStream(const TcpClientStream &) = delete;
 	TcpClientStream &operator=(const TcpClientStream &) = delete;
 
-	// Both callbacks must be set before connect(); they fire on the shared
-	// event loop thread.
+	/// Set data/close callbacks before connect(); they fire on the shared event loop thread.
 	void onData(DataCallback cb) override { m_dataCb = std::move(cb); }
 	void onClose(CloseCallback cb) override { m_closeCb = std::move(cb); }
 
-	// Blocking connect (TLS handshake included). The peer does not authenticate
-	// the connection itself, so options.bearer is unused here.
+	bool connected() const override { return m_connected.load(std::memory_order_acquire); }
+
+	/// Blocking connect with TLS handshake; the peer does not authenticate the connection, so options.bearer is unused.
 	bool connect(const ForwardingConnectOptions &options) override;
 
 	bool send(const char *data, std::size_t len) override;
 
-	// Graceful close; the close callback fires when the teardown completes.
+	/// Graceful close; the close callback fires when the teardown completes.
 	void shutdown() override;
-	bool connected() const override { return m_connected.load(std::memory_order_acquire); }
 
 private:
 	void onClosed(const std::shared_ptr<TcpClientStream> &self);

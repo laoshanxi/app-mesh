@@ -11,6 +11,23 @@
 #include "../../ResourceCollection.h"
 #include "PrometheusRest.h"
 
+namespace
+{
+	const std::vector<double> HTTP_DURATION_BUCKETS = {0.01, 0.05, 0.1, 0.25, 0.5, 1.0, 5.0, 30.0};
+
+	std::string httpMetricKey(const std::string &method, const std::string &route, const std::string &suffix = {})
+	{
+		return method + "\n" + route + "\n" + suffix;
+	}
+
+	std::string httpStatusClass(int statusCode)
+	{
+		if (statusCode >= 100 && statusCode <= 599)
+			return std::to_string(statusCode / 100) + "xx";
+		return "unreplied";
+	}
+}
+
 PrometheusRest::PrometheusRest()
 {
 	m_promRegistry = std::make_shared<prometheus::Registry>();
@@ -75,23 +92,6 @@ std::shared_ptr<HistogramMetric> PrometheusRest::createPromHistogram(const std::
 		familyIt = m_histogramFamilies.emplace(metricName, &family).first;
 	}
 	return std::make_shared<HistogramMetric>(m_promRegistry, *familyIt->second, metricName, labels, buckets);
-}
-
-namespace
-{
-	const std::vector<double> HTTP_DURATION_BUCKETS = {0.01, 0.05, 0.1, 0.25, 0.5, 1.0, 5.0, 30.0};
-
-	std::string httpMetricKey(const std::string &method, const std::string &route, const std::string &suffix = {})
-	{
-		return method + "\n" + route + "\n" + suffix;
-	}
-
-	std::string httpStatusClass(int statusCode)
-	{
-		if (statusCode >= 100 && statusCode <= 599)
-			return std::to_string(statusCode / 100) + "xx";
-		return "unreplied";
-	}
 }
 
 void PrometheusRest::httpRequestStarted(const std::string &method, const std::string &route)

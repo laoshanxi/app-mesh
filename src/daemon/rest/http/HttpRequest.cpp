@@ -17,11 +17,11 @@
 #include "../../Configuration.h"
 #include "../../application/Application.h"
 #include "../../security/HMACVerifier.h"
-#include "../event/Data.h"
-#include "ReplyContext.h"
 #include "../RestParams.h"
-#include "SseSink.h"
+#include "../event/Data.h"
 #include "../event/Worker.h"
+#include "ReplyContext.h"
+#include "SseSink.h"
 
 #include "HttpRequest.h"
 
@@ -52,24 +52,12 @@ HttpRequest::HttpRequest(Request &&request)
 	: m_uuid(std::move(request.uuid)), m_method(std::move(request.http_method)),
 	  m_relative_uri(std::move(request.request_uri)), m_remote_address(std::move(request.client_addr)),
 	  m_connection_id(std::move(request.connection_id)),
-	  m_body(std::make_shared<std::vector<std::uint8_t>>(
-		  std::move(request.body))),
-	  m_query(std::move(request.query)), m_headers(std::move(request.headers)), m_wsReplyContext(nullptr)
+	  m_body(std::make_shared<std::vector<std::uint8_t>>(std::move(request.body))), m_query(std::move(request.query)),
+	  m_headers(std::move(request.headers)), m_wsReplyContext(nullptr)
 {
 }
 
 HttpRequest::~HttpRequest() {}
-
-void HttpRequest::setReplyMetricCallback(std::function<void(int)> callback)
-{
-	m_replyMetric = std::make_shared<HttpReplyMetricState>(std::move(callback));
-}
-
-void HttpRequest::notifyReply(int status) const
-{
-	if (m_replyMetric)
-		m_replyMetric->notify(status);
-}
 
 Json::Value HttpRequest::extractJson() const
 {
@@ -154,35 +142,6 @@ std::shared_ptr<HttpRequest> HttpRequest::deserialize(const std::string &input, 
 	return nullptr;
 }
 
-void HttpRequest::bindTransportPrincipal(std::string principalId) { m_transportPrincipalId = std::move(principalId); }
-
-bool HttpRequest::isPersistentClientTransport() const
-{
-	return m_wsReplyContext && m_wsReplyContext->getProtocolType() == WSS::ReplyContext::ProtocolType::Framed;
-}
-
-bool HttpRequest::isLoopbackPeer(const std::string &addr)
-{
-	unsigned char bytes[16] = {};
-	if (addr.find(':') != std::string::npos)
-	{
-		if (::inet_pton(AF_INET6, addr.c_str(), bytes) != 1)
-			return false;
-		static const unsigned char ipv6Loopback[16] = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1};
-		static const unsigned char v4Mapped[12] = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0xff};
-		if (std::memcmp(bytes, ipv6Loopback, sizeof(ipv6Loopback)) == 0)
-			return true;
-		return std::memcmp(bytes, v4Mapped, sizeof(v4Mapped)) == 0 && bytes[12] == 127;
-	}
-
-	in_addr v4 = {};
-	if (::inet_pton(AF_INET, addr.c_str(), &v4) != 1)
-		return false;
-	return (ntohl(v4.s_addr) & 0xff000000U) == 0x7f000000U;
-}
-
-bool HttpRequest::isManagedPrivateTransport() const { return isLoopbackPeer(m_remote_address); }
-
 std::string HttpRequest::serialize() const
 {
 	Request req;
@@ -215,6 +174,43 @@ void HttpRequest::dump() const
 	for (const auto &[key, value] : m_query)
 		LOG_DBG << fname << "m_query:" << key << "=" << (key == "process_key" ? "<redacted>" : value);
 }
+
+void HttpRequest::verifyHMAC() const
+{
+	const auto agent = Configuration::instance()->getApp(SEPARATE_AGENT_APP_NAME, false);
+	const auto hmacHeader = this->m_headers.find(HMAC_HTTP_HEADER);
+	if (!agent || hmacHeader == this->m_headers.end() || !agent->verifyProcessProof(this->m_uuid, hmacHeader->second))
+	{
+		throw std::invalid_argument("Verify HMAC failed");
+	}
+}
+
+bool HttpRequest::isPersistentClientTransport() const
+{
+	return m_wsReplyContext && m_wsReplyContext->getProtocolType() == WSS::ReplyContext::ProtocolType::Framed;
+}
+
+bool HttpRequest::isLoopbackPeer(const std::string &addr)
+{
+	unsigned char bytes[16] = {};
+	if (addr.find(':') != std::string::npos)
+	{
+		if (::inet_pton(AF_INET6, addr.c_str(), bytes) != 1)
+			return false;
+		static const unsigned char ipv6Loopback[16] = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1};
+		static const unsigned char v4Mapped[12] = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0xff};
+		if (std::memcmp(bytes, ipv6Loopback, sizeof(ipv6Loopback)) == 0)
+			return true;
+		return std::memcmp(bytes, v4Mapped, sizeof(v4Mapped)) == 0 && bytes[12] == 127;
+	}
+
+	in_addr v4 = {};
+	if (::inet_pton(AF_INET, addr.c_str(), &v4) != 1)
+		return false;
+	return (ntohl(v4.s_addr) & 0xff000000U) == 0x7f000000U;
+}
+
+bool HttpRequest::isManagedPrivateTransport() const { return isLoopbackPeer(m_remote_address); }
 
 bool HttpRequest::reply(const std::string &requestUri, const std::string &uuid, const std::vector<std::uint8_t> &body,
 						const std::map<std::string, std::string> &headers, const web::http::status_code &status,
@@ -261,14 +257,17 @@ bool HttpRequest::reply(const std::string &requestUri, const std::string &uuid, 
 	return false;
 }
 
-void HttpRequest::verifyHMAC() const
+void HttpRequest::bindTransportPrincipal(std::string principalId) { m_transportPrincipalId = std::move(principalId); }
+
+void HttpRequest::setReplyMetricCallback(std::function<void(int)> callback)
 {
-	const auto agent = Configuration::instance()->getApp(SEPARATE_AGENT_APP_NAME, false);
-	const auto hmacHeader = this->m_headers.find(HMAC_HTTP_HEADER);
-	if (!agent || hmacHeader == this->m_headers.end() || !agent->verifyProcessProof(this->m_uuid, hmacHeader->second))
-	{
-		throw std::invalid_argument("Verify HMAC failed");
-	}
+	m_replyMetric = std::make_shared<HttpReplyMetricState>(std::move(callback));
+}
+
+void HttpRequest::notifyReply(int status) const
+{
+	if (m_replyMetric)
+		m_replyMetric->notify(status);
 }
 
 namespace
@@ -331,17 +330,6 @@ HttpRequestAutoCleanup::HttpRequestAutoCleanup(const std::shared_ptr<HttpRequest
 {
 }
 
-void HttpRequestAutoCleanup::holdForDisconnect(const std::shared_ptr<HttpRequestAutoCleanup> &request)
-{
-	if (request && !request->m_connection_id.empty())
-		ConnectionRunRequests::instance().add(request->m_connection_id, request);
-}
-
-void HttpRequestAutoCleanup::setRunRetention(int seconds)
-{
-	m_runRetentionSeconds.store(seconds);
-}
-
 HttpRequestAutoCleanup::~HttpRequestAutoCleanup()
 {
 	if (!m_connection_id.empty())
@@ -364,6 +352,14 @@ void HttpRequestAutoCleanup::onConnectionClosed(const std::string &connectionId)
 		request->abortDisconnectedRun();
 }
 
+void HttpRequestAutoCleanup::holdForDisconnect(const std::shared_ptr<HttpRequestAutoCleanup> &request)
+{
+	if (request && !request->m_connection_id.empty())
+		ConnectionRunRequests::instance().add(request->m_connection_id, request);
+}
+
+void HttpRequestAutoCleanup::setRunRetention(int seconds) { m_runRetentionSeconds.store(seconds); }
+
 void HttpRequestAutoCleanup::abortDisconnectedRun() const
 {
 	const auto app = m_app.lock();
@@ -385,10 +381,7 @@ HttpRequestWithTimeout::HttpRequestWithTimeout(const std::shared_ptr<HttpRequest
 {
 }
 
-HttpRequestWithTimeout::~HttpRequestWithTimeout()
-{
-	HttpRequest::reply(web::http::status_codes::ServiceUnavailable);
-}
+HttpRequestWithTimeout::~HttpRequestWithTimeout() { HttpRequest::reply(web::http::status_codes::ServiceUnavailable); }
 
 bool HttpRequestWithTimeout::initTimer(int timeoutSeconds)
 {
@@ -459,17 +452,6 @@ HttpRequestOutputView::~HttpRequestOutputView()
 	unsubscribeRunCompletion();
 }
 
-void HttpRequestOutputView::onConnectionClosed(const std::string &connectionId)
-{
-	const static char fname[] = "HttpRequestOutputView::onConnectionClosed() ";
-	const auto views = ConnectionOutputViews::instance().take(connectionId);
-	if (views.empty())
-		return;
-	LOG_DBG << fname << "connection <" << connectionId << "> closed, answering " << views.size() << " held output views";
-	for (const auto &view : views)
-		view->response();
-}
-
 void HttpRequestOutputView::init()
 {
 	const static char fname[] = "HttpRequestOutputView::init() ";
@@ -529,7 +511,7 @@ void HttpRequestOutputView::init()
 		}
 		if (!m_connection_id.empty())
 			ConnectionOutputViews::instance().add(m_connection_id,
-											std::static_pointer_cast<HttpRequestOutputView>(shared_from_this()));
+												  std::static_pointer_cast<HttpRequestOutputView>(shared_from_this()));
 		if (m_responseStarted.load(std::memory_order_acquire))
 			this->cancelTimer(m_timerResponseId);
 
@@ -567,8 +549,8 @@ bool HttpRequestOutputView::onTimerResponse()
 
 			long pos = RestParams(*this).integer(HTTP_QUERY_KEY_stdout_position, 0, 0, 0);
 			int index = static_cast<int>(RestParams(*this).integer(HTTP_QUERY_KEY_stdout_index, 0, 0, 0));
-			long maxSize = RestParams(*this).duration(
-					HTTP_QUERY_KEY_stdout_maxsize, APP_STD_OUT_VIEW_DEFAULT_SIZE, 1024, APP_STD_OUT_VIEW_DEFAULT_SIZE);
+			long maxSize = RestParams(*this).duration(HTTP_QUERY_KEY_stdout_maxsize, APP_STD_OUT_VIEW_DEFAULT_SIZE, 1024,
+													  APP_STD_OUT_VIEW_DEFAULT_SIZE);
 			size_t timeout = 0;
 			std::string processUuid = RestParams(*this).string(HTTP_QUERY_KEY_process_uuid);
 			bool outputHtml = RestParams(*this).string(HTTP_QUERY_KEY_html).length();
@@ -589,9 +571,7 @@ bool HttpRequestOutputView::onTimerResponse()
 				headers[HTTP_HEADER_KEY_exit_code] = std::to_string(exitCode);
 			if (outputHtml)
 			{
-				// Format output as HTML for Grafana Infinity datasource
-				// Reference: https://github.com/yesoreyeram/grafana-infinity-datasource/blob/main/testdata/users.html
-				// https://sriramajeyam.com/grafana-infinity-datasource/wiki/html
+				// Format output as HTML for Grafana Infinity datasource (see testdata users.html).
 				static const auto html =
 					Utility::readFileCpp((fs::path(Utility::getHomeDir()) / "script" / "grafana_infinity.html").string());
 				auto lines = Utility::splitString(output, "\n");
@@ -629,6 +609,17 @@ bool HttpRequestOutputView::onTimerResponse()
 	return false;
 }
 
+void HttpRequestOutputView::onConnectionClosed(const std::string &connectionId)
+{
+	const static char fname[] = "HttpRequestOutputView::onConnectionClosed() ";
+	const auto views = ConnectionOutputViews::instance().take(connectionId);
+	if (views.empty())
+		return;
+	LOG_DBG << fname << "connection <" << connectionId << "> closed, answering " << views.size() << " held output views";
+	for (const auto &view : views)
+		view->response();
+}
+
 void HttpRequestOutputView::unsubscribeRunCompletion()
 {
 	const auto subscription =
@@ -637,9 +628,8 @@ void HttpRequestOutputView::unsubscribeRunCompletion()
 		app->unsubscribeRunCompletion(subscription);
 }
 
-
 HttpRequestTaskStream::HttpRequestTaskStream(const std::shared_ptr<HttpRequest> &message, std::shared_ptr<SseSink> sink,
-											   std::string sseStreamId)
+											 std::string sseStreamId)
 	: HttpRequestWithTimeout(message), m_sink(std::move(sink)), m_sseStreamId(std::move(sseStreamId))
 {
 }
@@ -729,34 +719,6 @@ void TaskRequest::sendTask(std::shared_ptr<HttpRequestWithTimeout> &taskRequest)
 		LOG_WAR << fname << "task queue full (512), rejecting";
 		taskRequest->reply(web::http::status_codes::ServiceUnavailable,
 						   Utility::text2json("task queue full, try again later"));
-	}
-}
-
-void TaskRequest::verifyProcessKeyLocked(const std::string &processKey) const
-{
-	if (processKey.empty() || !Utility::secureCompare(processKey, m_processKey))
-		throw std::runtime_error("Process key mismatch");
-}
-
-void TaskRequest::partialReply(const std::string &processKey, std::string_view payload, bool &delivered)
-{
-	const static char fname[] = "TaskRequest::partialReply() ";
-	std::shared_ptr<HttpRequestWithTimeout> active;
-	{
-		std::lock_guard guard(m_mutex);
-		verifyProcessKeyLocked(processKey);
-		active = m_activeTask;
-	}
-	if (auto stream = std::dynamic_pointer_cast<HttpRequestTaskStream>(active))
-	{
-		delivered = stream->sendPartial(payload);
-		if (!delivered)
-			LOG_DBG << fname << "stream caller gone; partial dropped";
-	}
-	else
-	{
-		delivered = false;
-		LOG_DBG << fname << "caller is not streaming; partial ignored";
 	}
 }
 
@@ -854,18 +816,26 @@ void TaskRequest::replyTask(const std::string &processKey, std::shared_ptr<void>
 	replyTask->reply(web::http::status_codes::OK);
 }
 
-std::shared_ptr<HttpRequestWithTimeout>
-TaskRequest::releaseRepliedRequestLocked(std::shared_ptr<HttpRequestWithTimeout> &request)
+void TaskRequest::partialReply(const std::string &processKey, std::string_view payload, bool &delivered)
 {
-	const static char fname[] = "TaskRequest::releaseRepliedRequestLocked() ";
-
-	if (request && request->replied())
+	const static char fname[] = "TaskRequest::partialReply() ";
+	std::shared_ptr<HttpRequestWithTimeout> active;
 	{
-		LOG_WAR << fname << "clean replied request: " << request->m_uuid << " " << request->m_method << " "
-				<< request->m_relative_uri;
-		return std::move(request);
+		std::lock_guard guard(m_mutex);
+		verifyProcessKeyLocked(processKey);
+		active = m_activeTask;
 	}
-	return {};
+	if (auto stream = std::dynamic_pointer_cast<HttpRequestTaskStream>(active))
+	{
+		delivered = stream->sendPartial(payload);
+		if (!delivered)
+			LOG_DBG << fname << "stream caller gone; partial dropped";
+	}
+	else
+	{
+		delivered = false;
+		LOG_DBG << fname << "caller is not streaming; partial ignored";
+	}
 }
 
 std::tuple<int, std::string> TaskRequest::taskStatus()
@@ -884,4 +854,24 @@ std::tuple<int, std::string> TaskRequest::taskStatus()
 			result = std::make_tuple(m_taskId, "");
 	}
 	return result;
+}
+
+void TaskRequest::verifyProcessKeyLocked(const std::string &processKey) const
+{
+	if (processKey.empty() || !Utility::secureCompare(processKey, m_processKey))
+		throw std::runtime_error("Process key mismatch");
+}
+
+std::shared_ptr<HttpRequestWithTimeout>
+TaskRequest::releaseRepliedRequestLocked(std::shared_ptr<HttpRequestWithTimeout> &request)
+{
+	const static char fname[] = "TaskRequest::releaseRepliedRequestLocked() ";
+
+	if (request && request->replied())
+	{
+		LOG_WAR << fname << "clean replied request: " << request->m_uuid << " " << request->m_method << " "
+				<< request->m_relative_uri;
+		return std::move(request);
+	}
+	return {};
 }

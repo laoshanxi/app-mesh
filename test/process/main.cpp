@@ -7,8 +7,8 @@
 #include "../../src/daemon/process/ShellScriptLaunch.h"
 #include "../../src/daemon/process/StdoutPump.h"
 #include "../../src/daemon/rest/event/EventDispatcher.h"
-#include "../../src/daemon/rest/http/HttpRequest.h"
 #include "../../src/daemon/rest/http/FileUpload.h"
+#include "../../src/daemon/rest/http/HttpRequest.h"
 #include <catch.hpp>
 
 #include <algorithm>
@@ -42,8 +42,7 @@ namespace
 	std::atomic<int> g_alarmDeliveries{0};
 	int g_signalWriteFd = -1;
 
-	// No SA_RESTART: the read fails with EINTR. First delivery releases the
-	// drain (write + close are async-signal-safe).
+	// No SA_RESTART: the read fails with EINTR; first delivery releases the drain (write and close are async-signal-safe).
 	extern "C" void alarmSignalHandler(int)
 	{
 		if (g_alarmDeliveries.fetch_add(1) == 0 && g_signalWriteFd >= 0)
@@ -233,8 +232,7 @@ TEST_CASE("forkExec hands the child nothing beyond stdin, stdout and stderr", "[
 	::unlink(outTemplate);
 	REQUIRE(n > 0);
 	output.resize(static_cast<std::size_t>(n));
-	// Every token is /dev/fd/N; the shell's own glob scan holds /dev/fd open as
-	// descriptor 3, so nothing above 3 may appear.
+	// Every token is /dev/fd/N; the shell's own glob scan holds /dev/fd as descriptor 3, so nothing above 3 may appear.
 	REQUIRE(output.rfind("/dev/fd/0 /dev/fd/1 /dev/fd/2", 0) == 0);
 	int highest = -1;
 	for (std::size_t pos = output.find("/dev/fd/"); pos != std::string::npos; pos = output.find("/dev/fd/", pos + 8))
@@ -302,9 +300,7 @@ TEST_CASE("FileUploadInfo overwrite commit", "[rest][security]")
 			f << "OLD";
 		}
 		REQUIRE(::chmod(dest.c_str(), 0640) == 0);
-		struct stat before
-		{
-		};
+		struct stat before{};
 		statMode(before);
 
 		HttpHeaderMap headers;
@@ -314,9 +310,7 @@ TEST_CASE("FileUploadInfo overwrite commit", "[rest][security]")
 		REQUIRE(upload.m_file.good());
 		REQUIRE(upload.commit() == FileUploadInfo::CommitResult::Committed);
 
-		struct stat after
-		{
-		};
+		struct stat after{};
 		statMode(after);
 		REQUIRE((after.st_mode & 07777) == 0640);
 		REQUIRE(after.st_uid == before.st_uid);
@@ -341,77 +335,71 @@ TEST_CASE("FileUploadInfo overwrite commit", "[rest][security]")
 		REQUIRE(upload.commit() == FileUploadInfo::CommitResult::Committed);
 		Utility::applyFilePermission(dest, headers, upload.fd());
 
-		struct stat after
-		{
-		};
+		struct stat after{};
 		statMode(after);
 		REQUIRE((after.st_mode & 07777) == 0640);
 	}
 
-		SECTION("a fresh (non-overwrite) commit keeps the temp default mode")
+	SECTION("a fresh (non-overwrite) commit keeps the temp default mode")
+	{
+		HttpHeaderMap headers;
+		FileUploadInfo upload(dest, dest + ".part", headers, false, jail);
+		upload.m_file.write("FRESH", 5);
+		REQUIRE(upload.commit() == FileUploadInfo::CommitResult::Committed);
+		struct stat after{};
+		statMode(after);
+		REQUIRE((after.st_mode & 07777) == 0644);
+	}
+
+	SECTION("invalid X-File-Mode keeps the 0644 share default and preserved overwrite mode")
+	{
+		REQUIRE(Utility::createDirectory(jail + "/share"));
+		const std::string shareDest = jail + "/share/invalid_mode.txt";
+		HttpHeaderMap headers;
+		headers.emplace(HTTP_HEADER_KEY_file_mode, "755");
+		const mode_t prevUmask = ::umask(0077);
+		FileUploadInfo upload(shareDest, FileUploadInfo::makeTempPath(shareDest), headers, false, jail);
+		::umask(prevUmask);
+		REQUIRE(upload.m_file.is_open());
+		upload.m_file.write("SHARE", 5);
+		REQUIRE(upload.commit() == FileUploadInfo::CommitResult::Committed);
+		Utility::applyFilePermission(shareDest, headers, upload.fd());
+		struct stat after{};
+		REQUIRE(::stat(shareDest.c_str(), &after) == 0);
+		REQUIRE((after.st_mode & 07777) == 0644);
+
 		{
-			HttpHeaderMap headers;
-			FileUploadInfo upload(dest, dest + ".part", headers, false, jail);
-			upload.m_file.write("FRESH", 5);
-			REQUIRE(upload.commit() == FileUploadInfo::CommitResult::Committed);
-			struct stat after
-			{
-			};
-			statMode(after);
-			REQUIRE((after.st_mode & 07777) == 0644);
+			std::ofstream f(dest, std::ios::binary | std::ios::trunc);
+			f << "OLD";
 		}
+		REQUIRE(::chmod(dest.c_str(), 0640) == 0);
+		FileUploadInfo overwriteUpload(dest, FileUploadInfo::makeTempPath(dest), headers, true, jail);
+		REQUIRE(overwriteUpload.m_file.is_open());
+		overwriteUpload.m_file.write("NEW", 3);
+		REQUIRE(overwriteUpload.commit() == FileUploadInfo::CommitResult::Committed);
+		Utility::applyFilePermission(dest, headers, overwriteUpload.fd());
+		statMode(after);
+		REQUIRE((after.st_mode & 07777) == 0640);
+	}
 
-		SECTION("invalid X-File-Mode keeps the 0644 share default and preserved overwrite mode")
-		{
-			REQUIRE(Utility::createDirectory(jail + "/share"));
-			const std::string shareDest = jail + "/share/invalid_mode.txt";
-			HttpHeaderMap headers;
-			headers.emplace(HTTP_HEADER_KEY_file_mode, "755");
-			const mode_t prevUmask = ::umask(0077);
-			FileUploadInfo upload(shareDest, FileUploadInfo::makeTempPath(shareDest), headers, false, jail);
-			::umask(prevUmask);
-			REQUIRE(upload.m_file.is_open());
-			upload.m_file.write("SHARE", 5);
-			REQUIRE(upload.commit() == FileUploadInfo::CommitResult::Committed);
-			Utility::applyFilePermission(shareDest, headers, upload.fd());
-			struct stat after
-			{
-			};
-			REQUIRE(::stat(shareDest.c_str(), &after) == 0);
-			REQUIRE((after.st_mode & 07777) == 0644);
+	SECTION("255-byte filename commits using sibling temp path")
+	{
+		const std::string longDest = jail + "/tmp/" + std::string(255, 'a');
+		REQUIRE(FileUploadInfo::isPathLengthValid(longDest));
+		REQUIRE_FALSE(FileUploadInfo::isPathLengthValid(jail + "/tmp/" + std::string(256, 'a')));
+		const std::string tempPath = FileUploadInfo::makeTempPath(longDest);
+		REQUIRE(fs::path(tempPath).parent_path() == fs::path(longDest).parent_path());
+		REQUIRE(fs::path(tempPath).filename().string().size() <= 255);
+		HttpHeaderMap headers;
+		FileUploadInfo upload(longDest, tempPath, headers, false, jail);
+		REQUIRE(upload.m_file.is_open());
+		upload.m_file.write("OK", 2);
+		REQUIRE(upload.commit() == FileUploadInfo::CommitResult::Committed);
+		REQUIRE(fs::exists(longDest, ec));
+		REQUIRE_FALSE(fs::exists(tempPath, ec));
+	}
 
-			{
-				std::ofstream f(dest, std::ios::binary | std::ios::trunc);
-				f << "OLD";
-			}
-			REQUIRE(::chmod(dest.c_str(), 0640) == 0);
-			FileUploadInfo overwriteUpload(dest, FileUploadInfo::makeTempPath(dest), headers, true, jail);
-			REQUIRE(overwriteUpload.m_file.is_open());
-			overwriteUpload.m_file.write("NEW", 3);
-			REQUIRE(overwriteUpload.commit() == FileUploadInfo::CommitResult::Committed);
-			Utility::applyFilePermission(dest, headers, overwriteUpload.fd());
-			statMode(after);
-			REQUIRE((after.st_mode & 07777) == 0640);
-		}
-
-		SECTION("255-byte filename commits using sibling temp path")
-		{
-			const std::string longDest = jail + "/tmp/" + std::string(255, 'a');
-			REQUIRE(FileUploadInfo::isPathLengthValid(longDest));
-			REQUIRE_FALSE(FileUploadInfo::isPathLengthValid(jail + "/tmp/" + std::string(256, 'a')));
-			const std::string tempPath = FileUploadInfo::makeTempPath(longDest);
-			REQUIRE(fs::path(tempPath).parent_path() == fs::path(longDest).parent_path());
-			REQUIRE(fs::path(tempPath).filename().string().size() <= 255);
-			HttpHeaderMap headers;
-			FileUploadInfo upload(longDest, tempPath, headers, false, jail);
-			REQUIRE(upload.m_file.is_open());
-			upload.m_file.write("OK", 2);
-			REQUIRE(upload.commit() == FileUploadInfo::CommitResult::Committed);
-			REQUIRE(fs::exists(longDest, ec));
-			REQUIRE_FALSE(fs::exists(tempPath, ec));
-		}
-
-		fs::remove_all(jail, ec);
+	fs::remove_all(jail, ec);
 }
 #endif
 
@@ -419,8 +407,7 @@ TEST_CASE("FileUploadInfo overwrite commit", "[rest][security]")
 TEST_CASE("Docker container naming carries the node identity", "[docker]")
 {
 	REQUIRE_FALSE(dockerNodeIdentity().empty());
-	REQUIRE(DockerApiProcess::namespacedContainerName("demo") ==
-			"appmesh-" + dockerNodeIdentity() + "-demo");
+	REQUIRE(DockerApiProcess::namespacedContainerName("demo") == "appmesh-" + dockerNodeIdentity() + "-demo");
 }
 
 TEST_CASE("Docker HostSecurityPolicy flags host-facing container settings", "[docker][security]")
@@ -480,14 +467,12 @@ TEST_CASE("Docker HostSecurityPolicy flags host-facing container settings", "[do
 		body["HostConfig"]["Binds"][0] = "./data:/data:rw";
 		body["HostConfig"]["Binds"][1] = "/opt/appmesh/work/workspaces/abc/app/data:/data2:rw";
 		body["HostConfig"]["Binds"][2] = "/etc:/hostetc:rw";
-		const auto findings = dockerHostSecurityFindings(
-			body, "/opt/appmesh/work/workspaces/abc/app", "/srv/appmesh/work/workspaces/abc/app");
+		const auto findings =
+			dockerHostSecurityFindings(body, "/opt/appmesh/work/workspaces/abc/app", "/srv/appmesh/work/workspaces/abc/app");
 		REQUIRE(findings.size() == 1);
 		REQUIRE(hasFinding(findings, "bind of host path </etc>"));
-		REQUIRE(body["HostConfig"]["Binds"][0].asString() ==
-				"/srv/appmesh/work/workspaces/abc/app/data:/data:rw");
-		REQUIRE(body["HostConfig"]["Binds"][1].asString() ==
-				"/srv/appmesh/work/workspaces/abc/app/data:/data2:rw");
+		REQUIRE(body["HostConfig"]["Binds"][0].asString() == "/srv/appmesh/work/workspaces/abc/app/data:/data:rw");
+		REQUIRE(body["HostConfig"]["Binds"][1].asString() == "/srv/appmesh/work/workspaces/abc/app/data:/data2:rw");
 	}
 
 	SECTION("mounts follow the same workspace rules")
@@ -565,9 +550,9 @@ TEST_CASE("Docker HostSecurityPolicy flags host-facing container settings", "[do
 		body["HostConfig"]["ContainerIDFile"] = "/tmp/id";
 		body["HostConfig"]["CgroupParent"] = "/system.slice";
 		const auto findings = dockerHostSecurityFindings(body);
-		for (const auto *needle : {"userns=host", "DeviceRequests", "MaskedPaths", "ReadonlyPaths", "Sysctls",
-								   "custom runtime <kata>", "custom volume driver <local>", "GroupAdd",
-								   "ContainerIDFile", "custom cgroup"})
+		for (const auto *needle :
+			 {"userns=host", "DeviceRequests", "MaskedPaths", "ReadonlyPaths", "Sysctls", "custom runtime <kata>",
+			  "custom volume driver <local>", "GroupAdd", "ContainerIDFile", "custom cgroup"})
 			REQUIRE(hasFinding(findings, needle));
 	}
 
@@ -630,8 +615,7 @@ TEST_CASE("Docker HostSecurityPolicy flags host-facing container settings", "[do
 	}
 }
 
-// Shell mode's generated script travels inside the command, never as a host
-// bind a sibling dockerd cannot resolve.
+// Shell mode's generated script travels inside the command, never as a host bind a sibling dockerd cannot resolve.
 TEST_CASE("inlineShellScriptCmd inlines the shell-mode script bind", "[docker]")
 {
 	namespace fs = std::filesystem;
@@ -773,9 +757,7 @@ namespace
 			REQUIRE(m_listenFd >= 0);
 			int reuse = 1;
 			::setsockopt(m_listenFd, SOL_SOCKET, SO_REUSEADDR, &reuse, sizeof(reuse));
-			struct sockaddr_in address
-			{
-			};
+			struct sockaddr_in address{};
 			address.sin_family = AF_INET;
 			address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
 			REQUIRE(::bind(m_listenFd, reinterpret_cast<struct sockaddr *>(&address), sizeof(address)) == 0);
@@ -855,8 +837,9 @@ namespace
 			else
 				status = "404 Not Found";
 
-			const auto response = "HTTP/1.1 " + status + "\r\nContent-Type: application/json\r\nContent-Length: " +
-								  std::to_string(body.size()) + "\r\nConnection: close\r\n\r\n" + body;
+			const auto response = "HTTP/1.1 " + status +
+								  "\r\nContent-Type: application/json\r\nContent-Length: " + std::to_string(body.size()) +
+								  "\r\nConnection: close\r\n\r\n" + body;
 			size_t sent = 0;
 			while (sent < response.size())
 			{
@@ -885,8 +868,7 @@ TEST_CASE("Docker run output survives container teardown through the stdout arch
 	Configuration::instance(Configuration::FromJson(root, false));
 	::setenv("DOCKER_HOST", "tcp://127.0.0.1:1", 1);
 
-	const auto stdoutFile =
-		(fs::temp_directory_path() / ("appmesh-docker-archive-" + Utility::shortID() + ".out")).string();
+	const auto stdoutFile = (fs::temp_directory_path() / ("appmesh-docker-archive-" + Utility::shortID() + ".out")).string();
 	{
 		auto process = std::make_shared<DockerApiProcess>(std::weak_ptr<Application>(), "archive-test", "alpine:3.19");
 		const auto started = process->start("echo hello", "", "", {}, nullptr, stdoutFile, Json::Value(Json::objectValue));
@@ -938,8 +920,7 @@ namespace
 		Configuration::instance(Configuration::FromJson(root));
 	}
 
-	std::shared_ptr<Application> defineRunInstance(const std::string &name, const std::string &baseName,
-												   bool oneShot = true)
+	std::shared_ptr<Application> defineRunInstance(const std::string &name, const std::string &baseName, bool oneShot = true)
 	{
 		Json::Value definition;
 		definition["name"] = name;
@@ -974,9 +955,7 @@ TEST_CASE("run instance exit fans out under the base app name", "[application][e
 		ConnectionKey::wss(1), "default", "subscribe",
 		[](const std::string &principalId, const std::string &, const std::string &, const std::string &,
 		   const std::string &ownerPrincipalId, int, bool concreteResource)
-		{
-			return concreteResource && !ownerPrincipalId.empty() && principalId == ownerPrincipalId;
-		});
+		{ return concreteResource && !ownerPrincipalId.empty() && principalId == ownerPrincipalId; });
 
 	REQUIRE_FALSE(app->runAsync(0).empty());
 	auto future = exitSeen.get_future();

@@ -2,12 +2,8 @@
 
 namespace os
 {
-
 	template <typename T> class MallocRAII
 	{
-	private:
-		T *m_ptr;
-
 	public:
 		explicit MallocRAII(T *ptr = nullptr) : m_ptr(ptr) {}
 
@@ -35,14 +31,6 @@ namespace os
 			return *this;
 		}
 
-		T *get() const { return m_ptr; }
-		T *release()
-		{
-			T *temp = m_ptr;
-			m_ptr = nullptr;
-			return temp;
-		}
-
 		void reset(T *newPtr = nullptr)
 		{
 			if (m_ptr)
@@ -52,10 +40,22 @@ namespace os
 			m_ptr = newPtr;
 		}
 
+		T *release()
+		{
+			T *temp = m_ptr;
+			m_ptr = nullptr;
+			return temp;
+		}
+
+		T *get() const { return m_ptr; }
+
 		bool valid() const { return m_ptr != nullptr; }
 
 		T &operator*() const { return *m_ptr; }
 		T *operator->() const { return m_ptr; }
 		operator T *() const { return m_ptr; }
+
+	private:
+		T *m_ptr;
 	};
 }

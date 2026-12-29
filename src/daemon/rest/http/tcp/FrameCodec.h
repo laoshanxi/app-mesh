@@ -15,9 +15,7 @@
 
 #include "../../../../common/Utility.h"
 
-// Length-prefixed msgpack/raw framing shared by the inbound (TcpAdaptor) and
-// outbound (TcpClientStream) TCP transports: 8-byte header (4-byte magic +
-// 4-byte body length, network byte order) followed by the payload.
+// Length-prefixed framing for TcpAdaptor/TcpClientStream: 8-byte header (magic + length, network order) then payload.
 namespace tcpframe
 {
 	constexpr std::size_t MAX_FRAME_BODY_SIZE = 256UL * 1024 * 1024;
@@ -60,7 +58,7 @@ namespace tcpframe
 			buf.append(static_cast<const char *>(data), len);
 	}
 
-	// Writes one frame header into dst (>= TCP_MESSAGE_HEADER_LENGTH bytes).
+	/// Write one frame header into dst (>= TCP_MESSAGE_HEADER_LENGTH bytes).
 	inline void writeHeader(char *dst, std::size_t len)
 	{
 		trantor::MsgBuffer header;
@@ -69,7 +67,7 @@ namespace tcpframe
 		std::memcpy(dst, header.peek(), TCP_MESSAGE_HEADER_LENGTH);
 	}
 
-	// Reserves the header for a body appended directly to buf; finishFrame backfills its length.
+	/// Reserve the header for a body appended directly to buf; finishFrame backfills its length.
 	inline void beginFrame(trantor::MsgBuffer &buf)
 	{
 		buf.appendInt32(TCP_MESSAGE_MAGIC);
@@ -81,9 +79,7 @@ namespace tcpframe
 		writeHeader(&buf[0], buf.readableBytes() - TCP_MESSAGE_HEADER_LENGTH);
 	}
 
-	// Drains every complete frame from buf, invoking cb(payload, len) per
-	// frame. Returns false on a protocol violation (bad magic or oversize
-	// declared length); the caller must close the connection.
+	/// Drain complete frames from buf via cb(payload, len); false on bad magic or oversize length.
 	template <typename F> inline bool drainFrames(trantor::MsgBuffer &buf, F &&cb)
 	{
 		auto peekU32 = [](const char *p) -> uint32_t

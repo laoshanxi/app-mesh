@@ -14,14 +14,14 @@
 #include <json/json.h>
 
 #include "Configuration.h"
+#include "DaemonContext.h"
 #include "Label.h"
 #include "ResourceCollection.h"
 #include "application/Application.h"
 #include "process/LinuxCgroup.h"
-#include "DaemonContext.h"
+#include "rest/RestHandler.h"
 #include "rest/event/EventDispatcher.h"
 #include "rest/metrics/PrometheusRest.h"
-#include "rest/RestHandler.h"
 #include "security/AuthorizationEngine.h"
 #include "security/Security.h"
 #include "security/TenancyStore.h"
@@ -73,6 +73,7 @@ namespace
 }
 
 std::shared_ptr<Configuration> Configuration::m_instance = nullptr;
+
 Configuration::Configuration()
 {
 	m_baseConfig = std::make_shared<BaseConfig>();
@@ -96,8 +97,7 @@ void Configuration::instance(std::shared_ptr<Configuration> config)
 	m_instance = std::move(config);
 }
 
-std::shared_ptr<Configuration> Configuration::FromJson(Json::Value &jsonValue, bool applyEnv,
-													   const Configuration *previous)
+std::shared_ptr<Configuration> Configuration::FromJson(Json::Value &jsonValue, bool applyEnv, const Configuration *previous)
 {
 	try
 	{
@@ -174,25 +174,16 @@ std::string Configuration::readConfiguration(const std::string &explicitConfigPa
 	return Utility::readFileCpp(Utility::getConfigFilePath(APPMESH_CONFIG_YAML_FILE));
 }
 
-const std::string &Configuration::getExplicitConfigPath()
-{
-	return explicitConfigPathStorage();
-}
+const std::string &Configuration::getExplicitConfigPath() { return explicitConfigPathStorage(); }
 
-void Configuration::setExplicitConfigPath(const std::string &path)
-{
-	explicitConfigPathStorage() = path;
-}
+void Configuration::setExplicitConfigPath(const std::string &path) { explicitConfigPathStorage() = path; }
 
 namespace
 {
 	volatile sig_atomic_t g_reloadRequested = 0;
 }
 
-void SigHupHandler(int)
-{
-	g_reloadRequested = 1;
-}
+void SigHupHandler(int) { g_reloadRequested = 1; }
 
 void Configuration::reloadOnSignal()
 {
@@ -364,6 +355,212 @@ Json::Value JsonSandbox::AsJson() const
 	return result;
 }
 
+Configuration::BaseConfig::BaseConfig()
+	: m_defaultWorkDir(Utility::getWorkDir()), m_scheduleInterval(DEFAULT_SCHEDULE_INTERVAL), m_disableExecUser(false)
+{
+}
+
+std::shared_ptr<Configuration::BaseConfig> Configuration::BaseConfig::FromJson(const Json::Value &jsonValue)
+{
+	auto config = std::make_shared<BaseConfig>();
+	config->m_defaultExecUser = GET_JSON_STR_VALUE(jsonValue, JSON_KEY_DefaultExecUser);
+	config->m_disableExecUser = GET_JSON_BOOL_VALUE(jsonValue, JSON_KEY_DisableExecUser);
+	config->m_defaultWorkDir = Utility::getWorkDir();
+	config->m_scheduleInterval = GET_JSON_INT_VALUE(jsonValue, JSON_KEY_ScheduleIntervalSeconds);
+	config->m_logLevel = GET_JSON_STR_VALUE(jsonValue, JSON_KEY_LogLevel);
+	config->m_posixTimezone = GET_JSON_STR_INT_TEXT(jsonValue, JSON_KEY_PosixTimezone);
+
+#if !defined(_WIN32)
+	if (!config->m_disableExecUser && os::getUid() == 0 && !config->m_defaultExecUser.empty())
+	{
+		if (!os::getUidByName(config->m_defaultExecUser))
+		{
+			LOG_ERR << "No such OS user <" << config->m_defaultExecUser << ">";
+			throw std::invalid_argument("No such OS user for default execution");
+		}
+	}
+	if (!config->m_disableExecUser && os::getUid() != 0)
+	{
+		LOG_WAR << "Daemon is not running as root, user switching (exec_user/DefaultExecUser) is disabled at runtime";
+	}
+#endif
+	if (config->m_scheduleInterval < 1 || config->m_scheduleInterval > 100)
+	{
+		config->m_scheduleInterval = DEFAULT_SCHEDULE_INTERVAL;
+		LOG_INF << "Default value <" << config->m_scheduleInterval << "> will be used for ScheduleIntervalSeconds";
+	}
+	return config;
+}
+
+Json::Value Configuration::BaseConfig::AsJson() const
+{
+	auto result = Json::Value(Json::objectValue);
+	result[JSON_KEY_DefaultExecUser] = std::string(m_defaultExecUser);
+	result[JSON_KEY_DisableExecUser] = (m_disableExecUser);
+	result[JSON_KEY_WorkingDirectory] = std::string(m_defaultWorkDir);
+	result[JSON_KEY_ScheduleIntervalSeconds] = (m_scheduleInterval);
+	result[JSON_KEY_LogLevel] = std::string(m_logLevel);
+	result[JSON_KEY_PosixTimezone] = std::string(m_posixTimezone);
+	return result;
+}
+
+Configuration::JsonSsl::JsonSsl() : m_sslEnabled(true), m_sslVerifyServer(true), m_sslVerifyClient(false) {}
+
+std::shared_ptr<Configuration::JsonSsl> Configuration::JsonSsl::FromJson(const Json::Value &jsonValue)
+{
+	auto ssl = std::make_shared<JsonSsl>();
+	ssl->m_sslEnabled =
+		HAS_JSON_FIELD(jsonValue, JSON_KEY_SSLEnabled) ? Utility::jsonBoolField(jsonValue, JSON_KEY_SSLEnabled) : true;
+
+	SET_JSON_BOOL_VALUE(jsonValue, JSON_KEY_SSLVerifyServer, ssl->m_sslVerifyServer);
+	SET_JSON_BOOL_VALUE(jsonValue, JSON_KEY_SSLVerifyClient, ssl->m_sslVerifyClient);
+	ssl->m_certFile = GET_JSON_STR_VALUE(jsonValue, JSON_KEY_SSLCertificateFile);
+	ssl->m_certKeyFile = GET_JSON_STR_VALUE(jsonValue, JSON_KEY_SSLCertificateKeyFile);
+	ssl->m_clientCertFile = GET_JSON_STR_VALUE(jsonValue, JSON_KEY_SSLClientCertificateFile);
+	ssl->m_clientCertKeyFile = GET_JSON_STR_VALUE(jsonValue, JSON_KEY_SSLClientCertificateKeyFile);
+	ssl->m_sslCaPath = GET_JSON_STR_VALUE(jsonValue, JSON_KEY_SSLCaPath);
+	return ssl;
+}
+
+Json::Value Configuration::JsonSsl::AsJson() const
+{
+	auto result = Json::Value(Json::objectValue);
+	result[JSON_KEY_SSLEnabled] = (m_sslEnabled);
+	result[JSON_KEY_SSLVerifyServer] = (m_sslVerifyServer);
+	result[JSON_KEY_SSLVerifyClient] = (m_sslVerifyClient);
+	result[JSON_KEY_SSLCertificateFile] = std::string(m_certFile);
+	result[JSON_KEY_SSLCertificateKeyFile] = std::string(m_certKeyFile);
+	result[JSON_KEY_SSLClientCertificateFile] = std::string(m_clientCertFile);
+	result[JSON_KEY_SSLClientCertificateKeyFile] = std::string(m_clientCertKeyFile);
+	result[JSON_KEY_SSLCaPath] = std::string(m_sslCaPath);
+	return result;
+}
+
+Configuration::JsonRest::JsonRest()
+	: m_restEnabled(true), m_corsDisabled(false), m_metricsRequireAuth(true), m_requestReplayProtection("enforce"),
+	  m_requestSignature("off"), m_requestReplayWindowSeconds(DEFAULT_REQUEST_REPLAY_WINDOW_SECONDS),
+	  m_workerThreads(DEFAULT_WORKER_THREADS), m_transportIoThreads(DEFAULT_TRANSPORT_IO_THREADS),
+	  m_restListenPort(DEFAULT_REST_LISTEN_PORT), m_promListenPort(DEFAULT_PROM_LISTEN_PORT),
+	  m_restListenAddress("127.0.0.1"), m_tcpApiPort(DEFAULT_TCP_REST_LISTEN_PORT), m_webSocketPort(DEFAULT_WEB_SOCKET_PORT)
+{
+	m_ssl = std::make_shared<JsonSsl>();
+}
+
+std::shared_ptr<Configuration::JsonRest> Configuration::JsonRest::FromJson(const Json::Value &jsonValue,
+																		   const JsonRest *previous)
+{
+	const static char fname[] = "Configuration::JsonRest::FromJson() ";
+
+	auto rest = std::make_shared<JsonRest>();
+	if (previous)
+	{
+		rest->m_requestReplayProtection = previous->m_requestReplayProtection;
+		rest->m_requestSignature = previous->m_requestSignature;
+	}
+	rest->m_restListenPort = GET_JSON_INT_VALUE(jsonValue, JSON_KEY_RestListenPort);
+	if (HAS_JSON_FIELD(jsonValue, JSON_KEY_RestListenAddress))
+		rest->m_restListenAddress = GET_JSON_STR_VALUE(jsonValue, JSON_KEY_RestListenAddress);
+	rest->m_tcpApiPort = GET_JSON_INT_VALUE(jsonValue, JSON_KEY_TcpApiPort);
+	rest->m_webSocketPort = GET_JSON_INT_VALUE(jsonValue, JSON_KEY_WebSocketPort);
+	SET_JSON_BOOL_VALUE(jsonValue, JSON_KEY_RestEnabled, rest->m_restEnabled);
+	SET_JSON_BOOL_VALUE(jsonValue, JSON_KEY_CorsDisabled, rest->m_corsDisabled);
+	SET_JSON_BOOL_VALUE(jsonValue, JSON_KEY_MetricsRequireAuth, rest->m_metricsRequireAuth);
+	if (HAS_JSON_FIELD(jsonValue, JSON_KEY_CorsAllowOrigins) && jsonValue[JSON_KEY_CorsAllowOrigins].isArray())
+	{
+		for (const auto &origin : jsonValue[JSON_KEY_CorsAllowOrigins])
+		{
+			if (origin.isString() && !origin.asString().empty())
+				rest->m_corsAllowOrigins.insert(origin.asString());
+		}
+	}
+	if (HAS_JSON_FIELD(jsonValue, JSON_KEY_CsrfAllowedOrigins) && jsonValue[JSON_KEY_CsrfAllowedOrigins].isArray())
+	{
+		for (const auto &origin : jsonValue[JSON_KEY_CsrfAllowedOrigins])
+		{
+			if (origin.isString() && !origin.asString().empty())
+				rest->m_csrfAllowedOrigins.insert(origin.asString());
+		}
+	}
+	rest->m_fileAllowedBaseDir = GET_JSON_STR_VALUE(jsonValue, JSON_KEY_FileAllowedBaseDir);
+	const auto normalizeMode = [&jsonValue](const char *key, std::string &field)
+	{
+		auto mode = Utility::strTolower(GET_JSON_STR_VALUE(jsonValue, key));
+		if (mode == "off" || mode == "audit" || mode == "enforce")
+			field = mode;
+		else if (!mode.empty())
+			LOG_WAR << "Configuration::JsonRest::FromJson() ignored invalid <" << key << "> value <" << mode
+					<< ">, expected off | audit | enforce";
+	};
+	normalizeMode(JSON_KEY_RequestReplayProtection, rest->m_requestReplayProtection);
+	normalizeMode(JSON_KEY_RequestSignature, rest->m_requestSignature);
+	rest->m_requestReplayWindowSeconds = GET_JSON_INT_VALUE(jsonValue, JSON_KEY_RequestReplayWindowSeconds);
+	if (!HAS_JSON_FIELD(jsonValue, JSON_KEY_RequestReplayWindowSeconds))
+		rest->m_requestReplayWindowSeconds = DEFAULT_REQUEST_REPLAY_WINDOW_SECONDS;
+	else if (rest->m_requestReplayWindowSeconds < 10 || rest->m_requestReplayWindowSeconds > 3600)
+	{
+		const auto clamped = std::clamp(rest->m_requestReplayWindowSeconds, 10, 3600);
+		LOG_WAR << fname << JSON_KEY_RequestReplayWindowSeconds << " value <" << rest->m_requestReplayWindowSeconds
+				<< "> is outside [10, 3600]; clamped to <" << clamped << ">";
+		rest->m_requestReplayWindowSeconds = clamped;
+	}
+	SET_JSON_INT_VALUE(jsonValue, JSON_KEY_PrometheusExporterListenPort, rest->m_promListenPort);
+	auto workerThreads = GET_JSON_INT_VALUE(jsonValue, JSON_KEY_WorkerThreads);
+	if (workerThreads >= 0 && workerThreads < 100)
+	{
+		rest->m_workerThreads = workerThreads;
+	}
+	auto transportIoThreads = GET_JSON_INT_VALUE(jsonValue, JSON_KEY_TransportIoThreads);
+	if (transportIoThreads >= 0 && transportIoThreads < 100)
+	{
+		rest->m_transportIoThreads = transportIoThreads;
+	}
+	if (HAS_JSON_FIELD(jsonValue, JSON_KEY_LEGACY_WorkerThreadPoolSize) ||
+		HAS_JSON_FIELD(jsonValue, JSON_KEY_LEGACY_IOThreadPoolSize))
+	{
+		LOG_WAR << fname << "REST." << JSON_KEY_LEGACY_WorkerThreadPoolSize << " and REST."
+				<< JSON_KEY_LEGACY_IOThreadPoolSize << " were renamed to REST." << JSON_KEY_WorkerThreads << " and REST."
+				<< JSON_KEY_TransportIoThreads << "; the old keys are ignored";
+	}
+	if (rest->m_restListenPort < 1000 || rest->m_restListenPort > 65534)
+	{
+		rest->m_restListenPort = DEFAULT_REST_LISTEN_PORT;
+		LOG_DBG << fname << "Default value <" << rest->m_restListenPort << "> will be used for RestListenPort";
+	}
+	if (!Utility::isFileExist("/var/run/docker.sock"))
+	{
+		LOG_INF << fname << "Docker not installed or not running, will not start docker agent";
+	}
+	if (HAS_JSON_FIELD(jsonValue, JSON_KEY_SSL))
+	{
+		rest->m_ssl = JsonSsl::FromJson(jsonValue[JSON_KEY_SSL]);
+	}
+	return rest;
+}
+
+Json::Value Configuration::JsonRest::AsJson() const
+{
+	auto result = Json::Value(Json::objectValue);
+	result[JSON_KEY_RestEnabled] = (m_restEnabled);
+	result[JSON_KEY_WorkerThreads] = ((uint32_t)m_workerThreads);
+	result[JSON_KEY_TransportIoThreads] = ((uint32_t)m_transportIoThreads);
+	result[JSON_KEY_RestListenPort] = (m_restListenPort);
+	result[JSON_KEY_PrometheusExporterListenPort] = (m_promListenPort);
+	result[JSON_KEY_RestListenAddress] = std::string(m_restListenAddress);
+	result[JSON_KEY_TcpApiPort] = (m_tcpApiPort);
+	result[JSON_KEY_WebSocketPort] = (m_webSocketPort);
+	result[JSON_KEY_CorsDisabled] = (m_corsDisabled);
+	result[JSON_KEY_MetricsRequireAuth] = (m_metricsRequireAuth);
+	result[JSON_KEY_CorsAllowOrigins] = JSON::toJsonArray(m_corsAllowOrigins);
+	result[JSON_KEY_CsrfAllowedOrigins] = JSON::toJsonArray(m_csrfAllowedOrigins);
+	result[JSON_KEY_FileAllowedBaseDir] = std::string(m_fileAllowedBaseDir);
+	result[JSON_KEY_RequestReplayProtection] = std::string(m_requestReplayProtection);
+	result[JSON_KEY_RequestSignature] = std::string(m_requestSignature);
+	result[JSON_KEY_RequestReplayWindowSeconds] = m_requestReplayWindowSeconds;
+	result[JSON_KEY_SSL] = m_ssl->AsJson();
+
+	return result;
+}
+
 bool Configuration::sandboxEnabled() const
 {
 	std::lock_guard guard(m_hotupdateMutex);
@@ -400,8 +597,8 @@ int Configuration::getWebSocketPort()
 	return m_rest->m_webSocketPort;
 }
 
-Json::Value Configuration::serializeApplication(bool returnRuntimeInfo, const std::string &user,
-												bool returnUnPersistApp, const std::string &namespaceName) const
+Json::Value Configuration::serializeApplication(bool returnRuntimeInfo, const std::string &user, bool returnUnPersistApp,
+												const std::string &namespaceName) const
 {
 	auto allApp = getApps();
 	std::vector<std::shared_ptr<Application>> apps;
@@ -570,6 +767,7 @@ bool Configuration::disableApp(const std::string &appName, const Application *ex
 	app->stopAllProcesses();
 	return true;
 }
+
 void Configuration::enableApp(const std::string &appName)
 {
 	std::lock_guard mutationGuard(m_appMutationMutex);
@@ -612,20 +810,14 @@ bool Configuration::getDisableExecUser() const
 #endif
 }
 
-const std::string Configuration::getWorkDir() const
-{
-	return Utility::getWorkDir();
-}
+const std::string Configuration::getWorkDir() const { return Utility::getWorkDir(); }
 
 const std::string Configuration::getWorkShareDir() const
 {
 	return (fs::path(getWorkDir()) / APPMESH_WORK_SHARE_DIR).string();
 }
 
-const std::string Configuration::getRuntimeDir() const
-{
-	return (fs::path(getWorkDir()) / APPMESH_RUNTIME_DIR).string();
-}
+const std::string Configuration::getRuntimeDir() const { return (fs::path(getWorkDir()) / APPMESH_RUNTIME_DIR).string(); }
 
 bool Configuration::corsAllowsOrigin(const std::string &origin) const
 {
@@ -816,7 +1008,7 @@ void Configuration::validateDependencies(const std::shared_ptr<Application> &app
 }
 
 bool Configuration::dependencyCycleExists(const std::vector<std::string> &seedDeps, const std::string &targetName,
-										   const std::string &namespaceName) const
+										  const std::string &namespaceName) const
 {
 	std::set<std::string> visited(seedDeps.begin(), seedDeps.end());
 	std::vector<std::string> pending(seedDeps.begin(), seedDeps.end());
@@ -947,10 +1139,9 @@ bool Configuration::removeApp(const std::string &appName, const Application *exp
 			app->remove();
 	}
 	if (auto *context = DaemonContext::instance())
-		context->eventDispatcher().dispatch(appName, AppEventType::APP_REMOVED, {},
-											app ? app->getNamespace() : std::string(),
-											app ? app->getOwnerPrincipalId() : std::string(),
-											app ? app->getOwnerPermission() : 11, app != nullptr);
+		context->eventDispatcher().dispatch(
+			appName, AppEventType::APP_REMOVED, {}, app ? app->getNamespace() : std::string(),
+			app ? app->getOwnerPrincipalId() : std::string(), app ? app->getOwnerPermission() : 11, app != nullptr);
 	if (app)
 	{
 		app->destroy();
@@ -970,9 +1161,8 @@ void Configuration::saveConfigToDisk()
 	std::lock_guard guard(m_hotupdateMutex);
 	auto content = this->AsJson();
 	const auto yamlContent = Utility::jsonToYaml(content);
-	const auto configFilePath = getExplicitConfigPath().empty()
-									? Utility::getConfigFilePath(APPMESH_CONFIG_YAML_FILE, true)
-									: getExplicitConfigPath();
+	const auto configFilePath = getExplicitConfigPath().empty() ? Utility::getConfigFilePath(APPMESH_CONFIG_YAML_FILE, true)
+																: getExplicitConfigPath();
 	uint16_t mode = 0600;
 #if !defined(_WIN32)
 	if (Utility::isFileExist(configFilePath))
@@ -1076,9 +1266,10 @@ void Configuration::hotUpdate(Json::Value &jsonValue)
 			{
 				const auto requested = GET_JSON_STR_VALUE(baseConfig, JSON_KEY_WorkingDirectory);
 				std::error_code normalizeEc;
-				const auto requestedNormalized = fs::path(requested).is_absolute()
-													 ? fs::path(requested).lexically_normal().string()
-													 : (fs::path(Utility::getHomeDir()) / requested).lexically_normal().string();
+				const auto requestedNormalized =
+					fs::path(requested).is_absolute()
+						? fs::path(requested).lexically_normal().string()
+						: (fs::path(Utility::getHomeDir()) / requested).lexically_normal().string();
 				if (!requested.empty() && requestedNormalized != fs::path(Utility::getWorkDir()).lexically_normal())
 				{
 					LOG_WAR << fname << "BaseConfig.WorkingDirectory change to <" << requested
@@ -1178,11 +1369,13 @@ bool Configuration::overrideConfigWithEnv(Json::Value &jsonConfig, bool reportIg
 			auto envKey = env.substr(0, pos);
 			auto envVal = env.substr(pos + 1);
 			auto keys = Utility::splitString(envKey, "_");
-			static const std::set<std::string> nonConfigNamespaces = {
-				"AUTH", "VAULT", "REPLICATION", "CLUSTER", "SECRET", "POSIX", "SSL", "DAEMON", "CORE", "HOME", "WORK", "CA", "CLI"};
+			static const std::set<std::string> nonConfigNamespaces = {"AUTH",  "VAULT", "REPLICATION", "CLUSTER", "SECRET",
+																	  "POSIX", "SSL",   "DAEMON",      "CORE",    "HOME",
+																	  "WORK",  "CA",    "CLI"};
 			if (keys.size() > 1 && nonConfigNamespaces.count(keys[1]))
 				continue;
-			const auto envLeafValue = [&envVal]() {
+			const auto envLeafValue = [&envVal]()
+			{
 				if (!envVal.empty() && envVal.find_first_not_of("0123456789") == std::string::npos)
 				{
 					try
@@ -1197,7 +1390,8 @@ bool Configuration::overrideConfigWithEnv(Json::Value &jsonConfig, bool reportIg
 					return Json::Value(envVal == "true");
 				return Json::Value(envVal);
 			};
-			const auto dottedPath = [&keys](size_t upto) {
+			const auto dottedPath = [&keys](size_t upto)
+			{
 				std::string path;
 				for (size_t i = 1; i <= upto; i++)
 					path += (path.empty() ? "" : ".") + keys[i];
@@ -1245,6 +1439,7 @@ bool Configuration::overrideConfigWithEnv(Json::Value &jsonConfig, bool reportIg
 	}
 	return applyConfig;
 }
+
 bool Configuration::applyEnvConfig(Json::Value &jsonValue, std::string envValue)
 {
 	const static char fname[] = "Configuration::applyEnvConfig() ";
@@ -1320,7 +1515,8 @@ std::shared_ptr<Application> Configuration::parseApp(const Json::Value &jsonApp)
 		}
 		const auto namespaceDef = TenancyStore::instance().namespaceJson(namespaceName);
 		const auto currentUid = namespaceDef.get("uid", "").asString();
-		const auto legacyUid = Utility::sha256Hex(namespaceName + '\0' + namespaceDef.get("created_at", "").asString()).substr(0, 16);
+		const auto legacyUid =
+			Utility::sha256Hex(namespaceName + '\0' + namespaceDef.get("created_at", "").asString()).substr(0, 16);
 		if (recovering && app->getNamespaceUid().empty() && currentUid != legacyUid)
 		{
 			LOG_ERR << "Configuration::parseApp() quarantining legacy application <" << app->getName()
@@ -1392,8 +1588,7 @@ std::shared_ptr<Application> Configuration::getApp(const std::string &appName, b
 	return nullptr;
 }
 
-std::shared_ptr<Application> Configuration::getAppInNamespace(const std::string &appName,
-															  const std::string &namespaceName,
+std::shared_ptr<Application> Configuration::getAppInNamespace(const std::string &appName, const std::string &namespaceName,
 															  bool throwOnNotFound) const
 {
 	const auto requestedNamespace = namespaceName.empty() ? std::string("default") : namespaceName;
@@ -1470,8 +1665,8 @@ int Configuration::removeRunInstances(const std::string &baseName)
 		}
 		if (sweep >= MAX_RESWEEPS)
 		{
-			LOG_WAR << fname << "Run instances of <" << baseName << "> keep re-registering; giving up after "
-					<< MAX_RESWEEPS << " resweeps";
+			LOG_WAR << fname << "Run instances of <" << baseName << "> keep re-registering; giving up after " << MAX_RESWEEPS
+					<< " resweeps";
 			gaveUp = true;
 			break;
 		}
@@ -1513,8 +1708,7 @@ void Configuration::sweepOrphanStdoutFiles()
 			{
 				const auto pos = stem.rfind('.');
 				if (pos != std::string::npos && pos + 1 < stem.size() &&
-					std::all_of(stem.begin() + pos + 1, stem.end(),
-								[](unsigned char c) { return std::isdigit(c); }))
+					std::all_of(stem.begin() + pos + 1, stem.end(), [](unsigned char c) { return std::isdigit(c); }))
 				{
 					stem.resize(pos);
 					stripped = true;
@@ -1565,217 +1759,9 @@ const Json::Value Configuration::getAgentAppJson() const
 	return restApp;
 }
 
-std::shared_ptr<Configuration::JsonRest> Configuration::JsonRest::FromJson(const Json::Value &jsonValue,
-																		   const JsonRest *previous)
-{
-	const static char fname[] = "Configuration::JsonRest::FromJson() ";
-
-	auto rest = std::make_shared<JsonRest>();
-	if (previous)
-	{
-		rest->m_requestReplayProtection = previous->m_requestReplayProtection;
-		rest->m_requestSignature = previous->m_requestSignature;
-	}
-	rest->m_restListenPort = GET_JSON_INT_VALUE(jsonValue, JSON_KEY_RestListenPort);
-	if (HAS_JSON_FIELD(jsonValue, JSON_KEY_RestListenAddress))
-		rest->m_restListenAddress = GET_JSON_STR_VALUE(jsonValue, JSON_KEY_RestListenAddress);
-	rest->m_tcpApiPort = GET_JSON_INT_VALUE(jsonValue, JSON_KEY_TcpApiPort);
-	rest->m_webSocketPort = GET_JSON_INT_VALUE(jsonValue, JSON_KEY_WebSocketPort);
-	SET_JSON_BOOL_VALUE(jsonValue, JSON_KEY_RestEnabled, rest->m_restEnabled);
-	SET_JSON_BOOL_VALUE(jsonValue, JSON_KEY_CorsDisabled, rest->m_corsDisabled);
-	SET_JSON_BOOL_VALUE(jsonValue, JSON_KEY_MetricsRequireAuth, rest->m_metricsRequireAuth);
-	if (HAS_JSON_FIELD(jsonValue, JSON_KEY_CorsAllowOrigins) && jsonValue[JSON_KEY_CorsAllowOrigins].isArray())
-	{
-		for (const auto &origin : jsonValue[JSON_KEY_CorsAllowOrigins])
-		{
-			if (origin.isString() && !origin.asString().empty())
-				rest->m_corsAllowOrigins.insert(origin.asString());
-		}
-	}
-	if (HAS_JSON_FIELD(jsonValue, JSON_KEY_CsrfAllowedOrigins) && jsonValue[JSON_KEY_CsrfAllowedOrigins].isArray())
-	{
-		for (const auto &origin : jsonValue[JSON_KEY_CsrfAllowedOrigins])
-		{
-			if (origin.isString() && !origin.asString().empty())
-				rest->m_csrfAllowedOrigins.insert(origin.asString());
-		}
-	}
-	rest->m_fileAllowedBaseDir = GET_JSON_STR_VALUE(jsonValue, JSON_KEY_FileAllowedBaseDir);
-	const auto normalizeMode = [&jsonValue](const char *key, std::string &field) {
-		auto mode = Utility::strTolower(GET_JSON_STR_VALUE(jsonValue, key));
-		if (mode == "off" || mode == "audit" || mode == "enforce")
-			field = mode;
-		else if (!mode.empty())
-			LOG_WAR << "Configuration::JsonRest::FromJson() ignored invalid <" << key << "> value <" << mode
-					 << ">, expected off | audit | enforce";
-	};
-	normalizeMode(JSON_KEY_RequestReplayProtection, rest->m_requestReplayProtection);
-	normalizeMode(JSON_KEY_RequestSignature, rest->m_requestSignature);
-	rest->m_requestReplayWindowSeconds = GET_JSON_INT_VALUE(jsonValue, JSON_KEY_RequestReplayWindowSeconds);
-	if (!HAS_JSON_FIELD(jsonValue, JSON_KEY_RequestReplayWindowSeconds))
-		rest->m_requestReplayWindowSeconds = DEFAULT_REQUEST_REPLAY_WINDOW_SECONDS;
-	else if (rest->m_requestReplayWindowSeconds < 10 || rest->m_requestReplayWindowSeconds > 3600)
-	{
-		const auto clamped = std::clamp(rest->m_requestReplayWindowSeconds, 10, 3600);
-		LOG_WAR << fname << JSON_KEY_RequestReplayWindowSeconds << " value <" << rest->m_requestReplayWindowSeconds
-				<< "> is outside [10, 3600]; clamped to <" << clamped << ">";
-		rest->m_requestReplayWindowSeconds = clamped;
-	}
-	SET_JSON_INT_VALUE(jsonValue, JSON_KEY_PrometheusExporterListenPort, rest->m_promListenPort);
-	auto workerThreads = GET_JSON_INT_VALUE(jsonValue, JSON_KEY_WorkerThreads);
-	if (workerThreads >= 0 && workerThreads < 100)
-	{
-		rest->m_workerThreads = workerThreads;
-	}
-	auto transportIoThreads = GET_JSON_INT_VALUE(jsonValue, JSON_KEY_TransportIoThreads);
-	if (transportIoThreads >= 0 && transportIoThreads < 100)
-	{
-		rest->m_transportIoThreads = transportIoThreads;
-	}
-	if (HAS_JSON_FIELD(jsonValue, JSON_KEY_LEGACY_WorkerThreadPoolSize) ||
-		HAS_JSON_FIELD(jsonValue, JSON_KEY_LEGACY_IOThreadPoolSize))
-	{
-		LOG_WAR << fname << "REST." << JSON_KEY_LEGACY_WorkerThreadPoolSize << " and REST."
-				<< JSON_KEY_LEGACY_IOThreadPoolSize << " were renamed to REST." << JSON_KEY_WorkerThreads << " and REST."
-				<< JSON_KEY_TransportIoThreads << "; the old keys are ignored";
-	}
-	if (rest->m_restListenPort < 1000 || rest->m_restListenPort > 65534)
-	{
-		rest->m_restListenPort = DEFAULT_REST_LISTEN_PORT;
-		LOG_DBG << fname << "Default value <" << rest->m_restListenPort << "> will be used for RestListenPort";
-	}
-	if (!Utility::isFileExist("/var/run/docker.sock"))
-	{
-		LOG_INF << fname << "Docker not installed or not running, will not start docker agent";
-	}
-	if (HAS_JSON_FIELD(jsonValue, JSON_KEY_SSL))
-	{
-		rest->m_ssl = JsonSsl::FromJson(jsonValue[JSON_KEY_SSL]);
-	}
-	return rest;
-}
-
-Configuration::BaseConfig::BaseConfig()
-	: m_defaultWorkDir(Utility::getWorkDir()), m_scheduleInterval(DEFAULT_SCHEDULE_INTERVAL), m_disableExecUser(false)
-{
-}
-
-std::shared_ptr<Configuration::BaseConfig> Configuration::BaseConfig::FromJson(const Json::Value &jsonValue)
-{
-	auto config = std::make_shared<BaseConfig>();
-	config->m_defaultExecUser = GET_JSON_STR_VALUE(jsonValue, JSON_KEY_DefaultExecUser);
-	config->m_disableExecUser = GET_JSON_BOOL_VALUE(jsonValue, JSON_KEY_DisableExecUser);
-	config->m_defaultWorkDir = Utility::getWorkDir();
-	config->m_scheduleInterval = GET_JSON_INT_VALUE(jsonValue, JSON_KEY_ScheduleIntervalSeconds);
-	config->m_logLevel = GET_JSON_STR_VALUE(jsonValue, JSON_KEY_LogLevel);
-	config->m_posixTimezone = GET_JSON_STR_INT_TEXT(jsonValue, JSON_KEY_PosixTimezone);
-
-#if !defined(_WIN32)
-	if (!config->m_disableExecUser && os::getUid() == 0 && !config->m_defaultExecUser.empty())
-	{
-		if (!os::getUidByName(config->m_defaultExecUser))
-		{
-			LOG_ERR << "No such OS user <" << config->m_defaultExecUser << ">";
-			throw std::invalid_argument("No such OS user for default execution");
-		}
-	}
-	if (!config->m_disableExecUser && os::getUid() != 0)
-	{
-		LOG_WAR << "Daemon is not running as root, user switching (exec_user/DefaultExecUser) is disabled at runtime";
-	}
-#endif
-	if (config->m_scheduleInterval < 1 || config->m_scheduleInterval > 100)
-	{
-		config->m_scheduleInterval = DEFAULT_SCHEDULE_INTERVAL;
-		LOG_INF << "Default value <" << config->m_scheduleInterval << "> will be used for ScheduleIntervalSeconds";
-	}
-	return config;
-}
-
-Json::Value Configuration::BaseConfig::AsJson() const
-{
-	auto result = Json::Value(Json::objectValue);
-	result[JSON_KEY_DefaultExecUser] = std::string(m_defaultExecUser);
-	result[JSON_KEY_DisableExecUser] = (m_disableExecUser);
-	result[JSON_KEY_WorkingDirectory] = std::string(m_defaultWorkDir);
-	result[JSON_KEY_ScheduleIntervalSeconds] = (m_scheduleInterval);
-	result[JSON_KEY_LogLevel] = std::string(m_logLevel);
-	result[JSON_KEY_PosixTimezone] = std::string(m_posixTimezone);
-	return result;
-}
-
-Json::Value Configuration::JsonRest::AsJson() const
-{
-	auto result = Json::Value(Json::objectValue);
-	result[JSON_KEY_RestEnabled] = (m_restEnabled);
-	result[JSON_KEY_WorkerThreads] = ((uint32_t)m_workerThreads);
-	result[JSON_KEY_TransportIoThreads] = ((uint32_t)m_transportIoThreads);
-	result[JSON_KEY_RestListenPort] = (m_restListenPort);
-	result[JSON_KEY_PrometheusExporterListenPort] = (m_promListenPort);
-	result[JSON_KEY_RestListenAddress] = std::string(m_restListenAddress);
-	result[JSON_KEY_TcpApiPort] = (m_tcpApiPort);
-	result[JSON_KEY_WebSocketPort] = (m_webSocketPort);
-	result[JSON_KEY_CorsDisabled] = (m_corsDisabled);
-	result[JSON_KEY_MetricsRequireAuth] = (m_metricsRequireAuth);
-	result[JSON_KEY_CorsAllowOrigins] = JSON::toJsonArray(m_corsAllowOrigins);
-	result[JSON_KEY_CsrfAllowedOrigins] = JSON::toJsonArray(m_csrfAllowedOrigins);
-	result[JSON_KEY_FileAllowedBaseDir] = std::string(m_fileAllowedBaseDir);
-	result[JSON_KEY_RequestReplayProtection] = std::string(m_requestReplayProtection);
-	result[JSON_KEY_RequestSignature] = std::string(m_requestSignature);
-	result[JSON_KEY_RequestReplayWindowSeconds] = m_requestReplayWindowSeconds;
-	result[JSON_KEY_SSL] = m_ssl->AsJson();
-
-	return result;
-}
-
-Configuration::JsonRest::JsonRest()
-	: m_restEnabled(true), m_corsDisabled(false), m_metricsRequireAuth(true),
-	  m_requestReplayProtection("enforce"), m_requestSignature("off"),
-	  m_requestReplayWindowSeconds(DEFAULT_REQUEST_REPLAY_WINDOW_SECONDS),
-	  m_workerThreads(DEFAULT_WORKER_THREADS), m_transportIoThreads(DEFAULT_TRANSPORT_IO_THREADS),
-	  m_restListenPort(DEFAULT_REST_LISTEN_PORT), m_promListenPort(DEFAULT_PROM_LISTEN_PORT),
-	  m_restListenAddress("127.0.0.1"),
-	  m_tcpApiPort(DEFAULT_TCP_REST_LISTEN_PORT),
-	  m_webSocketPort(DEFAULT_WEB_SOCKET_PORT)
-{
-	m_ssl = std::make_shared<JsonSsl>();
-}
-
-std::shared_ptr<Configuration::JsonSsl> Configuration::JsonSsl::FromJson(const Json::Value &jsonValue)
-{
-	auto ssl = std::make_shared<JsonSsl>();
-	ssl->m_sslEnabled = HAS_JSON_FIELD(jsonValue, JSON_KEY_SSLEnabled) ? Utility::jsonBoolField(jsonValue, JSON_KEY_SSLEnabled) : true;
-
-	SET_JSON_BOOL_VALUE(jsonValue, JSON_KEY_SSLVerifyServer, ssl->m_sslVerifyServer);
-	SET_JSON_BOOL_VALUE(jsonValue, JSON_KEY_SSLVerifyClient, ssl->m_sslVerifyClient);
-	ssl->m_certFile = GET_JSON_STR_VALUE(jsonValue, JSON_KEY_SSLCertificateFile);
-	ssl->m_certKeyFile = GET_JSON_STR_VALUE(jsonValue, JSON_KEY_SSLCertificateKeyFile);
-	ssl->m_clientCertFile = GET_JSON_STR_VALUE(jsonValue, JSON_KEY_SSLClientCertificateFile);
-	ssl->m_clientCertKeyFile = GET_JSON_STR_VALUE(jsonValue, JSON_KEY_SSLClientCertificateKeyFile);
-	ssl->m_sslCaPath = GET_JSON_STR_VALUE(jsonValue, JSON_KEY_SSLCaPath);
-	return ssl;
-}
-
-Json::Value Configuration::JsonSsl::AsJson() const
-{
-	auto result = Json::Value(Json::objectValue);
-	result[JSON_KEY_SSLEnabled] = (m_sslEnabled);
-	result[JSON_KEY_SSLVerifyServer] = (m_sslVerifyServer);
-	result[JSON_KEY_SSLVerifyClient] = (m_sslVerifyClient);
-	result[JSON_KEY_SSLCertificateFile] = std::string(m_certFile);
-	result[JSON_KEY_SSLCertificateKeyFile] = std::string(m_certKeyFile);
-	result[JSON_KEY_SSLClientCertificateFile] = std::string(m_clientCertFile);
-	result[JSON_KEY_SSLClientCertificateKeyFile] = std::string(m_clientCertKeyFile);
-	result[JSON_KEY_SSLCaPath] = std::string(m_sslCaPath);
-	return result;
-}
-
-Configuration::JsonSsl::JsonSsl() : m_sslEnabled(true), m_sslVerifyServer(true), m_sslVerifyClient(false) {}
-
 const std::vector<std::string> &Configuration::startupOnlySslKeys()
 {
-	static const std::vector<std::string> keys{
-		JSON_KEY_SSLEnabled,       JSON_KEY_SSLCertificateFile, JSON_KEY_SSLCertificateKeyFile,
-		JSON_KEY_SSLCaPath,        JSON_KEY_SSLVerifyClient};
+	static const std::vector<std::string> keys{JSON_KEY_SSLEnabled, JSON_KEY_SSLCertificateFile,
+											   JSON_KEY_SSLCertificateKeyFile, JSON_KEY_SSLCaPath, JSON_KEY_SSLVerifyClient};
 	return keys;
 }

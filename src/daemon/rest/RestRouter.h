@@ -24,8 +24,7 @@ public:
 
 	void setPermissionChecker(PermissionChecker checker);
 
-	/// Bind a handler to method + path template. clientError is the neutral
-	/// message a rejected path parameter produces (400).
+	/// Bind a handler to method + path template; clientError is the 400 message for a rejected path parameter.
 	void addRoute(const web::http::method &method, const std::string &pathTemplate, const std::string &permission,
 				  RestHandlerFunction handler, const char *clientError = "Invalid request path");
 
@@ -39,8 +38,7 @@ private:
 	{
 		std::string literal;
 		std::string paramName;
-		// The parameter must not equal this literal (the "{id:!effective}"
-		// exclusion a more specific sibling route owns).
+		// Parameter must not equal this literal (the "{id:!effective}" exclusion owned by a more specific route).
 		std::string excludedValue;
 		bool isParam = false;
 	};
@@ -59,14 +57,13 @@ private:
 	static std::vector<std::string> splitPath(const std::string &path);
 	static std::string decodeParam(const Segment &segment, const std::string &raw, const std::string &clientError);
 
-	/// Match raw path segments against the template; returns the literal-segment
-	/// score, or -1 when the path does not match.
+	/// Match raw path segments against the template; returns the literal-segment score, or -1 on no match.
 	static int matchSegments(const std::vector<Segment> &segments, const std::vector<std::string> &pathSegments);
 	static bool paramsMatch(const Route &route, const std::vector<std::string> &pathSegments, RestPathParams &params);
 
+	const std::vector<Route> *tableFor(const web::http::method &method) const;
 	const Route *findRoute(const web::http::method &method, const std::string &path,
 						   const std::vector<std::string> &pathSegments) const;
-	const std::vector<Route> *tableFor(const web::http::method &method) const;
 
 	PermissionChecker m_permissionChecker;
 	std::vector<Route> m_getRoutes;

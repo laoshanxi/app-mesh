@@ -50,6 +50,51 @@ void ConfigHandler::registerRoutes(RestRouter &router)
 					std::bind(&ConfigHandler::apiLabelDelete, this, _1, _2), "Invalid label key");
 }
 
+void ConfigHandler::apiBasicConfigView(const std::shared_ptr<HttpRequest> &message, const RestPathParams &)
+{
+	const static char fname[] = "ConfigHandler::apiBasicConfigView() ";
+	LOG_DBG << fname << "Viewing configuration";
+
+	auto config = m_context.configuration()->AsJson();
+	message->reply(web::http::status_codes::OK, config);
+}
+
+void ConfigHandler::apiBasicConfigSet(const std::shared_ptr<HttpRequest> &message, const RestPathParams &)
+{
+	const static char fname[] = "ConfigHandler::apiBasicConfigSet() ";
+
+	auto json = message->extractJsonObject();
+	{
+		const auto current = m_context.configuration()->AsJson();
+		std::string unknown;
+		collectUnknownConfigKeys(json, current, "", unknown);
+		if (!unknown.empty())
+			throw std::invalid_argument("unknown configuration field(s): " + unknown);
+		const Json::Value ssl = json.get(JSON_KEY_REST, Json::Value()).get(JSON_KEY_SSL, Json::Value());
+		if (ssl.isObject())
+		{
+			for (const auto &key : Configuration::startupOnlySslKeys())
+			{
+				if (!ssl.isMember(key))
+					continue;
+				const auto &requested = ssl[key];
+				const auto &existing = current[JSON_KEY_REST][JSON_KEY_SSL][key];
+				const bool same =
+					key == JSON_KEY_SSLEnabled
+						? (requested.isBool() && requested.asBool() == m_context.configuration()->getSslEnabled())
+						: requested == existing;
+				if (!same)
+					throw std::invalid_argument("REST.SSL." + key +
+												" is startup-only: set it in config.yaml and restart the daemon");
+			}
+		}
+	}
+	m_context.configuration()->hotUpdateAndSave(json);
+
+	LOG_INF << fname << "Configuration updated";
+	message->reply(web::http::status_codes::OK, m_context.configuration()->AsJson());
+}
+
 void ConfigHandler::apiLabelsView(const std::shared_ptr<HttpRequest> &message, const RestPathParams &)
 {
 	message->reply(web::http::status_codes::OK, m_context.configuration()->getLabel()->AsJson());
@@ -87,48 +132,4 @@ void ConfigHandler::apiLabelDelete(const std::shared_ptr<HttpRequest> &message, 
 
 	LOG_INF << fname << "Deleted label <" << labelKey << ">";
 	message->reply(web::http::status_codes::OK, Utility::text2json("Label delete success"));
-}
-
-void ConfigHandler::apiBasicConfigView(const std::shared_ptr<HttpRequest> &message, const RestPathParams &)
-{
-	const static char fname[] = "ConfigHandler::apiBasicConfigView() ";
-	LOG_DBG << fname << "Viewing configuration";
-
-	auto config = m_context.configuration()->AsJson();
-	message->reply(web::http::status_codes::OK, config);
-}
-
-void ConfigHandler::apiBasicConfigSet(const std::shared_ptr<HttpRequest> &message, const RestPathParams &)
-{
-	const static char fname[] = "ConfigHandler::apiBasicConfigSet() ";
-
-	auto json = message->extractJsonObject();
-	{
-		const auto current = m_context.configuration()->AsJson();
-		std::string unknown;
-		collectUnknownConfigKeys(json, current, "", unknown);
-		if (!unknown.empty())
-			throw std::invalid_argument("unknown configuration field(s): " + unknown);
-		const Json::Value ssl = json.get(JSON_KEY_REST, Json::Value()).get(JSON_KEY_SSL, Json::Value());
-		if (ssl.isObject())
-		{
-			for (const auto &key : Configuration::startupOnlySslKeys())
-			{
-				if (!ssl.isMember(key))
-					continue;
-				const auto &requested = ssl[key];
-				const auto &existing = current[JSON_KEY_REST][JSON_KEY_SSL][key];
-				const bool same = key == JSON_KEY_SSLEnabled
-									  ? (requested.isBool() && requested.asBool() == m_context.configuration()->getSslEnabled())
-									  : requested == existing;
-				if (!same)
-					throw std::invalid_argument("REST.SSL." + key +
-												" is startup-only: set it in config.yaml and restart the daemon");
-			}
-		}
-	}
-	m_context.configuration()->hotUpdateAndSave(json);
-
-	LOG_INF << fname << "Configuration updated";
-	message->reply(web::http::status_codes::OK, m_context.configuration()->AsJson());
 }

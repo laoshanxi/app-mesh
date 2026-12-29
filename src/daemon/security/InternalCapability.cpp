@@ -152,7 +152,7 @@ std::string InternalCapability::sign(const std::string &message) const
 
 std::string InternalCapability::base64UrlEncode(const std::string &value)
 {
-	return drogon::utils::base64EncodeUnpadded(value,true);
+	return drogon::utils::base64EncodeUnpadded(value, true);
 }
 
 std::string InternalCapability::base64UrlDecode(const std::string &value)

@@ -26,6 +26,15 @@ void FdFileStream::attach(int fd)
 	m_good = fd >= 0;
 }
 
+void FdFileStream::close()
+{
+	if (m_fd >= 0)
+	{
+		::close(m_fd);
+		m_fd = -1;
+	}
+}
+
 std::streamsize FdFileStream::read(char *buf, std::size_t size)
 {
 	std::streamsize total = 0;
@@ -72,15 +81,6 @@ void FdFileStream::write(const char *buf, std::size_t size)
 	}
 }
 
-void FdFileStream::close()
-{
-	if (m_fd >= 0)
-	{
-		::close(m_fd);
-		m_fd = -1;
-	}
-}
-
 bool FileUploadInfo::isPathLengthValid(const std::string &filePath)
 {
 #if defined(PATH_MAX)
@@ -111,20 +111,17 @@ bool FileUploadInfo::isPathLengthValid(const std::string &filePath)
 
 std::string FileUploadInfo::makeTempPath(const std::string &uploadFilePath)
 {
-	return (std::filesystem::path(uploadFilePath).parent_path() / (".appmesh-upload-" + Utility::uuid() + ".part"))
-		.string();
+	return (std::filesystem::path(uploadFilePath).parent_path() / (".appmesh-upload-" + Utility::uuid() + ".part")).string();
 }
 
 FileUploadInfo::FileUploadInfo(const std::string &uploadFilePath, const std::string &tempFilePath,
-							   const HttpHeaderMap &requestHeaders, bool overwrite,
-							   const std::string &allowedBaseDir)
+							   const HttpHeaderMap &requestHeaders, bool overwrite, const std::string &allowedBaseDir)
 	: m_filePath(uploadFilePath), m_tempPath(tempFilePath), m_requestHeaders(requestHeaders), m_overwrite(overwrite)
 {
 	const auto parentDir = std::filesystem::path(uploadFilePath).parent_path().string();
 	const auto shareRoot = (std::filesystem::path(allowedBaseDir) / APPMESH_WORK_SHARE_DIR).string();
 	m_sharedArea = !allowedBaseDir.empty() && Utility::isPathTraversalSafe(shareRoot, uploadFilePath);
-	if (!parentDir.empty() &&
-		!Utility::createDirectoriesWithinJail(parentDir, allowedBaseDir, m_sharedArea ? 0755 : 0))
+	if (!parentDir.empty() && !Utility::createDirectoriesWithinJail(parentDir, allowedBaseDir, m_sharedArea ? 0755 : 0))
 	{
 		m_rejected = true;
 		return;
@@ -135,11 +132,9 @@ FileUploadInfo::FileUploadInfo(const std::string &uploadFilePath, const std::str
 		const int statDirFd = ::open(parentDir.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
 		if (statDirFd >= 0)
 		{
-			struct stat st
-			{
-			};
-			if (::fstatat(statDirFd, std::filesystem::path(uploadFilePath).filename().c_str(), &st,
-						  AT_SYMLINK_NOFOLLOW) == 0 &&
+			struct stat st{};
+			if (::fstatat(statDirFd, std::filesystem::path(uploadFilePath).filename().c_str(), &st, AT_SYMLINK_NOFOLLOW) ==
+					0 &&
 				S_ISREG(st.st_mode))
 			{
 				m_preservedSt = st;
@@ -173,7 +168,8 @@ FileUploadInfo::~FileUploadInfo()
 		{
 			const std::string tempLeaf = std::filesystem::path(m_tempPath).filename().string();
 			if (::unlinkat(m_dirFd, tempLeaf.c_str(), 0) != 0)
-				LOG_WAR << "FileUploadInfo::~FileUploadInfo() unlinkat failed for <" << m_tempPath << ">: " << last_error_msg();
+				LOG_WAR << "FileUploadInfo::~FileUploadInfo() unlinkat failed for <" << m_tempPath
+						<< ">: " << last_error_msg();
 		}
 		else if (std::remove(m_tempPath.c_str()) != 0)
 			LOG_WAR << "FileUploadInfo::~FileUploadInfo() remove failed for <" << m_tempPath << ">: " << last_error_msg();
@@ -190,13 +186,11 @@ FileUploadInfo::CommitResult FileUploadInfo::commit()
 	m_file.flush();
 #if defined(_WIN32)
 	m_file.close(); // Windows rename refuses an open file
-	// Windows has no renameat/linkat/fstatat: the temp and destination names stay
-	// lexical (same platform limitation as the fd reflection in the jail helper).
+	// Windows has no renameat/linkat/fstatat: temp and destination names stay lexical.
 	std::error_code ec;
 	if (m_overwrite)
 	{
-		// Windows rename refuses an existing destination, so clear it and retry
-		// (no concurrent winner to lose).
+		// Windows rename refuses an existing destination, so clear it and retry (no concurrent winner to lose).
 		std::filesystem::rename(m_tempPath, m_filePath, ec);
 		if (ec == std::errc::file_exists || ec == std::errc::permission_denied)
 		{
@@ -214,8 +208,7 @@ FileUploadInfo::CommitResult FileUploadInfo::commit()
 		return CommitResult::AlreadyExists;
 	if (ec)
 	{
-		// Filesystems without hard links (FAT, some CIFS/FUSE mounts): a checked rename keeps
-		// uploads working there, at the cost of a tiny window where a concurrent winner is replaced.
+		// No-hard-link filesystems (FAT, CIFS/FUSE): a checked rename keeps uploads working, at the cost of a tiny race.
 		if (std::filesystem::exists(m_filePath, ec))
 			return CommitResult::AlreadyExists;
 		std::filesystem::rename(m_tempPath, m_filePath, ec);
@@ -255,11 +248,8 @@ FileUploadInfo::CommitResult FileUploadInfo::commit()
 	}
 	else
 	{
-		// Filesystems without hard links (FAT, some CIFS/FUSE mounts): a checked rename keeps
-		// uploads working there, at the cost of a tiny window where a concurrent winner is replaced.
-		struct stat st
-		{
-		};
+		// No-hard-link filesystems (FAT, CIFS/FUSE): a checked rename keeps uploads working, at the cost of a tiny race.
+		struct stat st{};
 		if (::fstatat(m_dirFd, destLeaf.c_str(), &st, AT_SYMLINK_NOFOLLOW) == 0)
 			return CommitResult::AlreadyExists;
 		if (::renameat(m_dirFd, tempLeaf.c_str(), m_dirFd, destLeaf.c_str()) != 0)

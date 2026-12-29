@@ -23,8 +23,7 @@ namespace os
 	std::list<Process> processes();
 	std::list<Process> processes(const std::vector<pid_t> &rootPids);
 
-	/// Single bulk-query snapshot of rootPid and its descendants. Passing zero
-	/// returns every process visible to the current process.
+	/// Bulk snapshot of rootPid and its descendants; zero returns all visible processes.
 	std::list<Process> processSnapshot(pid_t rootPid);
 #if defined(__APPLE__)
 	std::list<Process> processSnapshot(const std::vector<pid_t> &rootPids);
@@ -36,5 +35,4 @@ namespace os
 	/// BFS a parent->children map; returns every descendant of rootPid (rootPid excluded).
 	std::unordered_set<pid_t> collectDescendants(pid_t rootPid,
 												 const std::unordered_map<pid_t, std::vector<pid_t>> &children);
-
 }

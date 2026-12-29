@@ -23,9 +23,7 @@ public:
 
 namespace os
 {
-
-	// `name_job` maps a `pid` to a `wstring` name for a job object.
-	// Only named job objects are accessible via `OpenJobObject`.
+	/// Map a pid to a job object name.
 	inline std::string name_job(pid_t pid) { return Utility::stringFormat("APPMESH_JOB_%d", pid); }
 
 	inline SharedHandle open_job(const DWORD desired_access, const BOOL inherit_handles, const std::string &name)
@@ -51,10 +49,7 @@ namespace os
 	{
 		const static char fname[] = "os::create_job() ";
 
-		SharedHandle job_handle(
-			::CreateJobObjectA(nullptr,
-							   name.data()),
-			::CloseHandle);
+		SharedHandle job_handle(::CreateJobObjectA(nullptr, name.data()), ::CloseHandle);
 
 		if (job_handle.get_handle() == nullptr)
 		{
@@ -66,9 +61,7 @@ namespace os
 		return job_handle;
 	}
 
-	// `assign_job` assigns a process with `pid` to the job object `job_handle`.
-	// Every process started by the `pid` process using `CreateProcess`
-	// will also be owned by the job object.
+	/// Assign a process to a job object; children started by it belong to the same job.
 	inline bool assign_job(SharedHandle job_handle, pid_t pid)
 	{
 		const static char fname[] = "os::assign_job() ";
@@ -81,9 +74,7 @@ namespace os
 
 		SharedHandle process_handle(::OpenProcess(
 										// Required access rights to assign to a Job Object.
-										PROCESS_SET_QUOTA | PROCESS_TERMINATE,
-										false,
-										pid),
+										PROCESS_SET_QUOTA | PROCESS_TERMINATE, false, pid),
 									::CloseHandle);
 
 		if (process_handle.get_handle() == nullptr)
@@ -103,9 +94,7 @@ namespace os
 		return result == TRUE;
 	}
 
-	// The `kill_job` function wraps the Windows sytem call `TerminateJobObject`
-	// for the job object `job_handle`. This will call `TerminateProcess`
-	// for every associated child process.
+	/// Terminate every process in a job object.
 	inline bool kill_job(SharedHandle job_handle)
 	{
 		const static char fname[] = "os::kill_job() ";
@@ -116,8 +105,7 @@ namespace os
 			return false;
 		}
 
-		const BOOL result = ::TerminateJobObject(job_handle.get_handle(),
-												 1);
+		const BOOL result = ::TerminateJobObject(job_handle.get_handle(), 1);
 
 		if (result == FALSE)
 		{

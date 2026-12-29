@@ -54,14 +54,12 @@ namespace AuthReplication
 
 	bool isValidLabel(const std::string &label)
 	{
-		return !label.empty() &&
-			   std::all_of(label.begin(), label.end(), [](unsigned char c) {
-				   return std::isalnum(c) || c == '.' || c == '_' || c == '-';
-			   });
+		return !label.empty() && std::all_of(label.begin(), label.end(), [](unsigned char c)
+											 { return std::isalnum(c) || c == '.' || c == '_' || c == '-'; });
 	}
 
 	ReplicationLabelCache::Entry ReplicationLabelCache::lookup(const std::string &label,
-															  std::chrono::steady_clock::time_point now) const
+															   std::chrono::steady_clock::time_point now) const
 	{
 		std::lock_guard<std::mutex> lock(m_mutex);
 		const auto it = m_labels.find(label);

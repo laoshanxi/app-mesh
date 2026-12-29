@@ -15,8 +15,7 @@ namespace SecurityCrypto
 {
 	inline std::int64_t nowSeconds()
 	{
-		return std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch())
-			.count();
+		return std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count();
 	}
 
 	inline bool isDigits(const std::string &value)
@@ -25,7 +24,7 @@ namespace SecurityCrypto
 			   std::all_of(value.begin(), value.end(), [](unsigned char c) { return c >= '0' && c <= '9'; });
 	}
 
-	// Lowercase hex SHA-256 over a byte range; false when OpenSSL fails.
+	/// Lowercase hex SHA-256 over a byte range; false when OpenSSL fails.
 	inline bool sha256Hex(const void *data, std::size_t size, std::string &hexOutput)
 	{
 		unsigned char digest[EVP_MAX_MD_SIZE] = {0};
@@ -36,13 +35,13 @@ namespace SecurityCrypto
 		return true;
 	}
 
-	// Lowercase hex HMAC-SHA256 over a byte range; false when OpenSSL fails.
+	/// Lowercase hex HMAC-SHA256 over a byte range; false when OpenSSL fails.
 	inline bool hmacSha256Hex(const std::string &key, const void *data, std::size_t size, std::string &hexOutput)
 	{
 		unsigned char mac[EVP_MAX_MD_SIZE] = {0};
 		unsigned int macLength = 0;
-		if (HMAC(EVP_sha256(), key.data(), static_cast<int>(key.size()), static_cast<const unsigned char *>(data), size,
-				 mac, &macLength) == nullptr)
+		if (HMAC(EVP_sha256(), key.data(), static_cast<int>(key.size()), static_cast<const unsigned char *>(data), size, mac,
+				 &macLength) == nullptr)
 			return false;
 		hexOutput = Utility::toHex(mac, macLength);
 		return true;

@@ -2,10 +2,26 @@
 #include "../../common/QuitHandler.h"
 #include "../../common/Utility.h"
 #include "../Configuration.h"
-#include "Application.h"
 #include "../process/AppProcess.h"
+#include "Application.h"
 
 #include <thread>
+
+HealthCheckTask::HealthCheckTask() {}
+
+HealthCheckTask::~HealthCheckTask()
+{
+	QuitHandler::instance()->markExit();
+	if (m_worker.joinable())
+		m_worker.join();
+}
+
+void HealthCheckTask::start()
+{
+	if (m_worker.joinable())
+		return;
+	m_worker = std::thread(&HealthCheckTask::run, this);
+}
 
 void HealthCheckTask::doHealthCheck()
 {
@@ -76,22 +92,6 @@ void HealthCheckTask::doHealthCheck()
 	}
 }
 
-HealthCheckTask::HealthCheckTask() {}
-
-HealthCheckTask::~HealthCheckTask()
-{
-	QuitHandler::instance()->markExit();
-	if (m_worker.joinable())
-		m_worker.join();
-}
-
-void HealthCheckTask::start()
-{
-	if (m_worker.joinable())
-		return;
-	m_worker = std::thread(&HealthCheckTask::run, this);
-}
-
 void HealthCheckTask::run()
 {
 	const static char fname[] = "HealthCheckTask::run() ";
@@ -110,8 +110,7 @@ void HealthCheckTask::run()
 		{
 			LOG_WAR << fname << "health check round failed with unknown exception";
 		}
-		QuitHandler::instance()->waitForExit(
-			std::chrono::seconds(Configuration::instance()->getScheduleInterval() * 30));
+		QuitHandler::instance()->waitForExit(std::chrono::seconds(Configuration::instance()->getScheduleInterval() * 30));
 	}
 	LOG_INF << fname << "health check worker exited";
 }

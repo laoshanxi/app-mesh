@@ -76,8 +76,7 @@ namespace
 
 	const std::set<std::string> &rootFields()
 	{
-		static const std::set<std::string> fields{"apiVersion", "revision", "namespaces", "roles", "bindings",
-												  "groups"};
+		static const std::set<std::string> fields{"apiVersion", "revision", "namespaces", "roles", "bindings", "groups"};
 		return fields;
 	}
 
@@ -107,8 +106,8 @@ namespace
 
 	const std::set<std::string> &bindingFields()
 	{
-		static const std::set<std::string> fields{"id", "namespace", "effect", "role", "actions", "resources",
-												  "resourceNames", "subjects"};
+		static const std::set<std::string> fields{"id",      "namespace", "effect",        "role",
+												  "actions", "resources", "resourceNames", "subjects"};
 		return fields;
 	}
 
@@ -207,16 +206,14 @@ namespace
 		static const std::map<std::string, Json::Value> roles = []()
 		{
 			std::map<std::string, Json::Value> result;
-			const auto allApps = []()
-			{
-				return makeRule({"apps"}, AuthorizationEngine::actionsForResource("apps"));
-			};
+			const auto allApps = []() { return makeRule({"apps"}, AuthorizationEngine::actionsForResource("apps")); };
 			result["namespace-admin"] = makeRoleDef({allApps()});
 			result["app-editor"] = makeRoleDef({allApps()});
-			result["app-operator"] = makeRoleDef({makeRule({"apps"}, {"view", "output", "subscribe", "run", "task", "control"})});
+			result["app-operator"] =
+				makeRoleDef({makeRule({"apps"}, {"view", "output", "subscribe", "run", "task", "control"})});
 			result["app-viewer"] = makeRoleDef({makeRule({"apps"}, {"view", "output", "subscribe"})});
-			result["task-runner"] = makeRoleDef(
-				{makeRule({"apps"}, {"view", "output", "subscribe", "run", "task"}, {"py-exec", "py-task"})});
+			result["task-runner"] =
+				makeRoleDef({makeRule({"apps"}, {"view", "output", "subscribe", "run", "task"}, {"py-exec", "py-task"})});
 			return result;
 		}();
 		return roles;
@@ -375,9 +372,8 @@ Json::Value TenancyStore::normalizeNamespaceDef(const std::string &name, const J
 	if ((name == "default" || name == "system") && normalized["created_at"].asString().empty())
 		normalized["created_at"] = BUILTIN_NAMESPACE_EPOCH;
 	const auto uid = JSON::optionalString(def, "uid");
-	normalized["uid"] = uid.empty()
-							? Utility::sha256Hex(name + '\0' + normalized["created_at"].asString()).substr(0, 16)
-							: uid;
+	normalized["uid"] =
+		uid.empty() ? Utility::sha256Hex(name + '\0' + normalized["created_at"].asString()).substr(0, 16) : uid;
 	return normalized;
 }
 
@@ -625,8 +621,7 @@ bool TenancyStore::commitLocked(const Data &next)
 void TenancyStore::saveLocked() const
 {
 	const auto root = snapshotJson(m_data);
-	const auto path =
-		m_replicaMode ? m_replicaCacheFile : Utility::getConfigFilePath(TENANCY_CONFIG_FILE, true);
+	const auto path = m_replicaMode ? m_replicaCacheFile : Utility::getConfigFilePath(TENANCY_CONFIG_FILE, true);
 	if (m_replicaMode)
 		Utility::createDirectory(fs::path(path).parent_path().string());
 	Utility::writeFileAtomic(path, Utility::jsonToYaml(root), 0600, "tenancy configuration");
@@ -672,10 +667,7 @@ Json::Value TenancyStore::replicationStatusJson() const
 	return status;
 }
 
-void TenancyStore::validateReplicatedSnapshot(const Json::Value &root) const
-{
-	parseSnapshot(root);
-}
+void TenancyStore::validateReplicatedSnapshot(const Json::Value &root) const { parseSnapshot(root); }
 
 bool TenancyStore::applyReplicatedSnapshot(const Json::Value &root)
 {
@@ -784,8 +776,8 @@ void TenancyStore::createNamespace(const Json::Value &def)
 	if (m_data.namespaces.count(name) != 0)
 		throw std::invalid_argument("namespace already exists: " + name);
 	Json::Value stored = normalizeNamespaceDef(name, def);
-	stored["created_at"] = DateTime::formatRFC3339Time(
-		std::chrono::time_point_cast<std::chrono::seconds>(std::chrono::system_clock::now()));
+	stored["created_at"] =
+		DateTime::formatRFC3339Time(std::chrono::time_point_cast<std::chrono::seconds>(std::chrono::system_clock::now()));
 	stored["uid"] = Utility::shortID();
 	Data next = m_data;
 	next.namespaces[name] = std::move(stored);
@@ -957,8 +949,7 @@ void TenancyStore::putBinding(const std::string &id, const Json::Value &def)
 	requireWritableLocked();
 	auto normalized = normalizeBindingDef(id, def, m_data);
 	const auto existing = m_data.bindings.find(id);
-	if (existing != m_data.bindings.end() &&
-		existing->second["namespace"].asString() != normalized["namespace"].asString())
+	if (existing != m_data.bindings.end() && existing->second["namespace"].asString() != normalized["namespace"].asString())
 		throw std::invalid_argument("binding id is already used in another namespace: " + id);
 	Data next = m_data;
 	next.bindings[id] = std::move(normalized);

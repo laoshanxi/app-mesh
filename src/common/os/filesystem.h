@@ -10,8 +10,6 @@
 
 namespace os
 {
-	std::vector<std::string> ls(const std::string &directory);
-
 	struct FilesystemUsage
 	{
 		uint64_t totalSize = 0;
@@ -19,6 +17,8 @@ namespace os
 		uint64_t availableSize = 0;
 		double usagePercentage = 0.0;
 	};
+
+	std::vector<std::string> ls(const std::string &directory);
 
 	std::shared_ptr<FilesystemUsage> df(const std::string &path =
 #if defined(_WIN32)
@@ -43,5 +43,4 @@ namespace os
 	bool chmod(const std::string &path, uint16_t mode);
 
 	std::string createTmpFile(const std::string &fileName, const std::string &content, uint16_t mode = 0644);
-
 }

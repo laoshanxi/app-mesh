@@ -48,8 +48,7 @@ namespace
 		const auto skip = Utility::getenvTrimmed(ENV_VAULT_TLS_SKIP_VERIFY);
 		if (skip == "1" || skip == "true")
 			ssl.m_verify_server = false;
-		ssl.m_ca_location = !config.caPath.empty() ? config.caPath
-												   : Utility::getenvTrimmed(ENV_VAULT_CACERT);
+		ssl.m_ca_location = !config.caPath.empty() ? config.caPath : Utility::getenvTrimmed(ENV_VAULT_CACERT);
 		return ssl;
 	}
 
@@ -62,8 +61,7 @@ namespace
 		const auto ssl = vaultTlsConfig(config);
 		const auto response = RestClient::request(config.address, web::http::methods::POST, "/v1/auth/approle/login",
 												  JSON::dump(body), {}, {}, REQUEST_TIMEOUT_SECONDS, &ssl);
-		std::string lastError =
-			response ? "HTTP " + std::to_string(response->statusCode) : std::string("transport failure");
+		std::string lastError = response ? "HTTP " + std::to_string(response->statusCode) : std::string("transport failure");
 		if (response && response->statusCode == 200)
 		{
 			const auto auth = JSON::parse(response->text)["auth"];
@@ -150,8 +148,7 @@ namespace
 				if (response && response->statusCode >= 200 && response->statusCode < 300)
 					return response;
 				lastStatus = response ? response->statusCode : 0;
-				lastError = response ? "HTTP " + std::to_string(response->statusCode)
-									 : std::string("transport failure");
+				lastError = response ? "HTTP " + std::to_string(response->statusCode) : std::string("transport failure");
 				if (response && response->statusCode == 403)
 					break;
 				std::this_thread::sleep_for(std::chrono::milliseconds(100));
@@ -198,8 +195,8 @@ std::vector<AuthReplication::AcceptedToken> VaultClient::listReplicationTokens(c
 	std::shared_ptr<HttpResponse> response;
 	try
 	{
-		response =
-			vaultRequestWithCredential(config, cred, std::string("/v1/") + KV_MOUNT + "/metadata/" + kvPath() + "?list=true");
+		response = vaultRequestWithCredential(config, cred,
+											  std::string("/v1/") + KV_MOUNT + "/metadata/" + kvPath() + "?list=true");
 	}
 	catch (const VaultRequestError &e)
 	{

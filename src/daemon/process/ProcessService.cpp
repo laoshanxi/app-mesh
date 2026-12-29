@@ -33,7 +33,8 @@ ProcessService *ProcessService::instance()
 
 ProcessService::ProcessService()
 	: m_workGuard(boost::asio::make_work_guard(m_ioContext)),
-	  m_callbackGuard(boost::asio::make_work_guard(m_callbackContext)), m_pollGuard(boost::asio::make_work_guard(m_pollContext))
+	  m_callbackGuard(boost::asio::make_work_guard(m_callbackContext)),
+	  m_pollGuard(boost::asio::make_work_guard(m_pollContext))
 {
 	const static char fname[] = "ProcessService::ProcessService() ";
 	LOG_DBG << fname;
@@ -57,6 +58,51 @@ ProcessService::ProcessService()
 }
 
 ProcessService::~ProcessService() { shutdown(); }
+
+void ProcessService::shutdown()
+{
+	const static char fname[] = "ProcessService::shutdown() ";
+	if (m_stopped.exchange(true))
+		return;
+	if (onIoThread() || onCallbackThread() || onPollThread())
+	{
+		LOG_CRT << fname << "called on a service thread, skipping join";
+		return;
+	}
+	m_workGuard.reset();
+	m_ioContext.stop();
+	if (m_ioThread.joinable())
+		m_ioThread.join();
+	std::vector<std::shared_ptr<SyncWaiter>> waiters;
+	{
+		std::lock_guard lock(m_syncMutex);
+		waiters = std::move(m_syncWaiters);
+	}
+	for (const auto &waiter : waiters)
+	{
+		std::lock_guard lock(waiter->mutex);
+		waiter->interrupted = true;
+		waiter->cv.notify_all();
+	}
+#if !defined(_WIN32)
+	StopStdoutPumpPoller();
+#endif
+	{
+		std::lock_guard lock(m_callbackMutex);
+		m_callbackGuard.reset();
+		m_callbackContext.stop();
+		if (m_callbackThread.joinable())
+			m_callbackThread.join();
+	}
+	{
+		std::lock_guard lock(m_pollMutex);
+		m_pollGuard.reset();
+		m_pollContext.stop();
+		if (m_pollThread.joinable())
+			m_pollThread.join();
+	}
+	LOG_INF << fname << "process service threads stopped";
+}
 
 boost::asio::io_context &ProcessService::io() { return m_ioContext; }
 
@@ -186,49 +232,4 @@ bool ProcessService::dispatchSync(const std::function<void()> &task)
 	if (error)
 		std::rethrow_exception(error);
 	return ran;
-}
-
-void ProcessService::shutdown()
-{
-	const static char fname[] = "ProcessService::shutdown() ";
-	if (m_stopped.exchange(true))
-		return;
-	if (onIoThread() || onCallbackThread() || onPollThread())
-	{
-		LOG_CRT << fname << "called on a service thread, skipping join";
-		return;
-	}
-	m_workGuard.reset();
-	m_ioContext.stop();
-	if (m_ioThread.joinable())
-		m_ioThread.join();
-	std::vector<std::shared_ptr<SyncWaiter>> waiters;
-	{
-		std::lock_guard lock(m_syncMutex);
-		waiters = std::move(m_syncWaiters);
-	}
-	for (const auto &waiter : waiters)
-	{
-		std::lock_guard lock(waiter->mutex);
-		waiter->interrupted = true;
-		waiter->cv.notify_all();
-	}
-#if !defined(_WIN32)
-	StopStdoutPumpPoller();
-#endif
-	{
-		std::lock_guard lock(m_callbackMutex);
-		m_callbackGuard.reset();
-		m_callbackContext.stop();
-		if (m_callbackThread.joinable())
-			m_callbackThread.join();
-	}
-	{
-		std::lock_guard lock(m_pollMutex);
-		m_pollGuard.reset();
-		m_pollContext.stop();
-		if (m_pollThread.joinable())
-			m_pollThread.join();
-	}
-	LOG_INF << fname << "process service threads stopped";
 }

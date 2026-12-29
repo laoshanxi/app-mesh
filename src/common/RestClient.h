@@ -12,6 +12,7 @@ struct HttpResponse
 	long statusCode = 0;
 	std::string text;
 	HttpHeaderMap header;
+
 	void raiseForStatus();
 };
 
@@ -27,15 +28,7 @@ struct ClientSSLConfig
 class RestClient
 {
 public:
-	/**
-	 * @details Response header names are stored lower-cased and matched case-insensitively (see HttpHeaderMap).
-	 *          The request body is sent for POST/PUT requests only (Content-Type defaults to
-	 *          application/json when the caller did not set one).
-	 *
-	 * @param host The server host address (scheme://host[:port])
-	 * @param timeoutSeconds Request timeout override; zero uses the client default
-	 * @param sslConfig Per-request TLS configuration; nullptr applies no TLS options
-	 */
+	/// Send an HTTP request; response headers are lower-cased and matched case-insensitively.
 	static std::shared_ptr<HttpResponse> request(const std::string &host, const web::http::method &mtd,
 												 const std::string &path, const std::string &body,
 												 std::map<std::string, std::string> header,

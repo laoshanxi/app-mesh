@@ -148,7 +148,8 @@ TEST_CASE("ReplicationLabelCache gates each label by its own last Vault read", "
 		AuthReplication::ReplicationLabelCache cache;
 		cache.store("appmesh_llm", TOKEN_A, t0);
 		cache.store("appmesh_llm", TOKEN_B, t0 + std::chrono::seconds(4));
-		const auto refreshed = cache.lookup("appmesh_llm", t0 + std::chrono::seconds(4) + AuthReplication::LABEL_READ_SPACING);
+		const auto refreshed =
+			cache.lookup("appmesh_llm", t0 + std::chrono::seconds(4) + AuthReplication::LABEL_READ_SPACING);
 		REQUIRE(refreshed.token == TOKEN_B);
 		REQUIRE(refreshed.mayReadVault);
 		REQUIRE(refreshed.verifiedRecently);

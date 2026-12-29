@@ -19,6 +19,11 @@ namespace
 {
 	constexpr auto EVENT_URI = "/appmesh/event";
 	constexpr auto SUBSCRIPTION_HEADER = HTTP_HEADER_KEY_X_Subscription_Id;
+	constexpr int FORWARD_CONNECT_TIMEOUT_SECONDS = 3;
+	constexpr int64_t FORWARD_STALE_RESPONSE_MS = 30 * 1000;
+	constexpr int64_t FORWARD_IDLE_REAP_MS = 600 * 1000;
+	constexpr std::size_t FORWARD_SWEEP_INTERVAL_MS = 5000;
+	constexpr int64_t FORWARD_TIMEOUT_GRACE_SECONDS = 15;
 
 	bool isPersistentClient(const std::shared_ptr<HttpRequest> &request)
 	{
@@ -67,19 +72,7 @@ namespace
 		return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch())
 			.count();
 	}
-}
 
-constexpr int FORWARD_CONNECT_TIMEOUT_SECONDS = 3;
-
-constexpr int64_t FORWARD_STALE_RESPONSE_MS = 30 * 1000;
-
-constexpr int64_t FORWARD_IDLE_REAP_MS = 600 * 1000;
-
-constexpr std::size_t FORWARD_SWEEP_INTERVAL_MS = 5000;
-constexpr int64_t FORWARD_TIMEOUT_GRACE_SECONDS = 15;
-
-namespace
-{
 	int64_t computeForwardTimeoutMs(const std::shared_ptr<HttpRequest> &request)
 	{
 		if (!request)

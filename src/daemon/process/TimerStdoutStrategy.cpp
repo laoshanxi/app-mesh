@@ -3,8 +3,8 @@
 #include <json/json.h>
 
 #include "../../common/StreamLogger.h"
-#include "../application/Application.h"
 #include "../DaemonContext.h"
+#include "../application/Application.h"
 #include "../rest/event/EventDispatcher.h"
 
 TimerStdoutStrategy::TimerStdoutStrategy(std::string appName, std::weak_ptr<Application> owner)

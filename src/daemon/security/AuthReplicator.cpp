@@ -60,8 +60,7 @@ void AuthReplicator::start()
 	if (m_worker.joinable())
 		return;
 	const auto vaultAddress = Utility::getenvTrimmed(AuthReplication::ENV_VAULT_ADDR);
-	const bool vaultSource =
-		Utility::getenvTrimmed(AuthReplication::ENV_TOKEN_SOURCE) == "vault" && !vaultAddress.empty();
+	const bool vaultSource = Utility::getenvTrimmed(AuthReplication::ENV_TOKEN_SOURCE) == "vault" && !vaultAddress.empty();
 	m_tokenFile = Utility::getenvTrimmed(AuthReplication::ENV_TOKEN_FILE);
 	if (m_tokenFile.empty() && !vaultSource)
 		return;
@@ -233,8 +232,8 @@ void AuthReplicator::pullOnce()
 			if (auto config = Configuration::instance())
 			{
 				TlsConfig::resolveClientCertificate(config->getSSLClientCertificateFile(),
-													config->getSSLClientCertificateKeyFile(),
-													ssl.m_client_cert_location, ssl.m_client_key_location);
+													config->getSSLClientCertificateKeyFile(), ssl.m_client_cert_location,
+													ssl.m_client_key_location);
 			}
 			sslConfig = &ssl;
 		}

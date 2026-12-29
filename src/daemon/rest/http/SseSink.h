@@ -10,11 +10,11 @@ class SseSink
 {
 public:
 	virtual ~SseSink() = default;
-	// Sends one "event: <name>\ndata: <dataJson>\n\n" frame; false means closed.
+	/// Send one "event: <name>\ndata: <dataJson>\n\n" frame; false means closed.
 	virtual bool sendEvent(const std::string &eventName, const std::string &dataJson) = 0;
-	// Sends a keep-alive comment line. Same false-when-closed contract.
+	/// Send a keep-alive comment; false when closed.
 	virtual bool sendComment(const std::string &text) = 0;
-	// Closes the chunked transfer. Idempotent.
+	/// Close the chunked transfer; idempotent.
 	virtual void close() = 0;
 	virtual bool isOpen() const = 0;
 };
