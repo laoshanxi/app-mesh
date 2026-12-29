@@ -41,7 +41,6 @@ import java.util.logging.Logger;
 import javax.net.ssl.KeyManager;
 import javax.net.ssl.KeyManagerFactory;
 import javax.net.ssl.SSLContext;
-import javax.net.ssl.SSLSocketFactory;
 import javax.net.ssl.TrustManager;
 import javax.net.ssl.TrustManagerFactory;
 import javax.net.ssl.X509TrustManager;
@@ -112,7 +111,6 @@ public class Utils {
                 public void checkServerTrusted(X509Certificate[] certs, String authType) {
                 }
             } };
-            // Keep mTLS client cert working even when server verification is disabled
             KeyStore ks = KeyStore.getInstance(KeyStore.getDefaultType());
             ks.load(null, null);
             KeyManager[] kms = createKeyManagers(ks, clientCertFilePath, clientCertKeyFilePath, keyPassword);
@@ -241,7 +239,6 @@ public class Utils {
         }
     }
 
-    // ---- File Attribute Utilities ----
 
     private static String toPermissionString(int mode) {
         StringBuilder result = new StringBuilder(9);
@@ -353,7 +350,6 @@ public class Utils {
         }
     }
 
-    // ---- HTTP Utilities ----
 
     /** Generate a multipart form boundary string. */
     static String generateBoundary() {

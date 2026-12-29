@@ -1,17 +1,14 @@
-// src/daemon/application/AppStdoutLog.cpp
 #include "AppStdoutLog.h"
 
 #include "../../common/Utility.h"
 
 namespace
 {
-	// Shared by AppLogFile::getFileName() and the queue's disk scan; the scan must not
-	// probe through an AppLogFile instance because its destructor deletes the file.
 	std::string logFileName(const std::string &baseFileName, int index)
 	{
 		return index ? Utility::stringFormat("%s.%d", baseFileName.c_str(), index) : baseFileName;
 	}
-} // namespace
+}
 
 AppLogFile::AppLogFile(const std::string &appName, int index) : m_fileName(appName), m_index(index) {}
 
@@ -52,8 +49,6 @@ const std::string AppLogFile::getFileName() const
 LogFileQueue::LogFileQueue(const std::string &baseFileName, int queueSize)
 	: m_baseFileName(baseFileName), m_queueSize(queueSize + 1)
 {
-	// Adopt files left by a previous daemon run so the first enqueue() rolls them;
-	// otherwise the next spawn's truncating open would erase the previous output.
 	for (int i = 0; i < m_queueSize; i++)
 	{
 		if (Utility::isFileExist(logFileName(m_baseFileName, i)))
@@ -65,7 +60,6 @@ LogFileQueue::~LogFileQueue()
 {
 	if (!m_sweepFiles)
 		return;
-	// double check and remove file
 	for (int i = 0; i < m_queueSize; i++)
 	{
 		AppLogFile autoDeleteFile(m_baseFileName, i);
@@ -83,17 +77,14 @@ void LogFileQueue::detachFiles()
 void LogFileQueue::enqueue()
 {
 	std::lock_guard guard(m_mutex);
-	// pop last
 	if (static_cast<int>(m_fileQueue.size()) >= m_queueSize)
 	{
 		m_fileQueue.pop_back();
 	}
-	// rename all with reverse order
 	for (auto it = m_fileQueue.rbegin(); it != m_fileQueue.rend(); it++)
 	{
 		(*it)->increaseIndex();
 	}
-	// insert top
 	auto file = std::make_shared<AppLogFile>(m_baseFileName);
 	m_fileQueue.insert(m_fileQueue.begin(), file);
 }
@@ -101,7 +92,6 @@ void LogFileQueue::enqueue()
 void LogFileQueue::ensureHead()
 {
 	std::lock_guard guard(m_mutex);
-	// Attach paths never rotate: the surviving process keeps writing the adopted head file.
 	if (m_fileQueue.empty())
 		m_fileQueue.insert(m_fileQueue.begin(), std::make_shared<AppLogFile>(m_baseFileName));
 }

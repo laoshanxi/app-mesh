@@ -12,7 +12,6 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.RejectedExecutionException;
-import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.logging.Level;
 import java.util.logging.Logger;
@@ -150,12 +149,8 @@ public class MessageDemuxer {
             return;
         }
 
-        // Broadcast a synthetic disconnect event to all registered event callbacks
-        // so long-running waits can unblock cleanly.
         broadcastDisconnect();
 
-        // Drop events buffered for subs whose callback never registered, and let
-        // per-subscription executors drain their queued events then terminate.
         synchronized (eventLock) {
             eventBuffers.clear();
             for (ExecutorService exec : eventExecutors.values()) {
@@ -170,7 +165,6 @@ public class MessageDemuxer {
         }
         readerThread = null;
 
-        // Wake all pending waiters with null responses
         for (PendingRequest pr : pending.values()) {
             pr.latch.countDown();
         }
@@ -181,7 +175,6 @@ public class MessageDemuxer {
      * Push a synthetic disconnect event to every registered event callback.
      */
     private void broadcastDisconnect() {
-        // Snapshot to avoid re-entrant modification during callback
         List<Map.Entry<String, EventCallback>> snapshot = new ArrayList<>(eventCallbacks.entrySet());
         for (Map.Entry<String, EventCallback> entry : snapshot) {
             final AppEvent event = new AppEvent();
@@ -191,8 +184,6 @@ public class MessageDemuxer {
             event.timestamp = 0;
             event.sequence = 0;
             event.data = null;
-            // Route through deliver() so the disconnect event is ordered after
-            // any events already queued for the same subscription.
             deliver(entry.getKey(), entry.getValue(), event);
         }
     }
@@ -267,9 +258,6 @@ public class MessageDemuxer {
     public void registerEventCallback(String subscriptionId, EventCallback callback) {
         synchronized (eventLock) {
             eventCallbacks.put(subscriptionId, callback);
-            // Flush events that arrived before registration (atomic-subscribe race).
-            // Dispatched under the lock so the buffered callback threads are started
-            // before any concurrent live event for this sub_id can pass the lock.
             Deque<AppEvent> buf = eventBuffers.remove(subscriptionId);
             if (buf != null) {
                 for (AppEvent event : buf) {
@@ -287,10 +275,10 @@ public class MessageDemuxer {
     public void unregisterEventCallback(String subscriptionId) {
         synchronized (eventLock) {
             eventCallbacks.remove(subscriptionId);
-            eventBuffers.remove(subscriptionId); // discard any buffered events
+            eventBuffers.remove(subscriptionId);
             ExecutorService exec = eventExecutors.remove(subscriptionId);
             if (exec != null) {
-                exec.shutdown(); // drain already-queued events, then terminate
+                exec.shutdown();
             }
         }
     }
@@ -308,7 +296,6 @@ public class MessageDemuxer {
                     break;
                 }
                 if (data.length == 0) {
-                    // Zero-length frame: not a message, keep reading (Python parity).
                     continue;
                 }
 
@@ -327,7 +314,6 @@ public class MessageDemuxer {
             }
         }
 
-        // Connection lost — stop() handles broadcast + pending cleanup
         stop();
     }
 
@@ -347,7 +333,6 @@ public class MessageDemuxer {
             event.sequence = json.optLong("sequence", 0);
             event.data = json.has("data") ? json.getJSONObject("data") : null;
 
-            // Fall back to header if body doesn't have subscription_id
             String resolvedSubId = event.subscriptionId;
             if (resolvedSubId.isEmpty() && resp.headers != null) {
                 String headerSubId = resp.headers.get("X-Subscription-Id");
@@ -362,8 +347,6 @@ public class MessageDemuxer {
             synchronized (eventLock) {
                 cb = eventCallbacks.get(subId);
                 if (cb == null && !subId.isEmpty()) {
-                    // Callback not registered yet (atomic-subscribe race): buffer
-                    // instead of dropping. Flushed on registerEventCallback.
                     bufferEventLocked(subId, event);
                 }
             }
@@ -382,13 +365,13 @@ public class MessageDemuxer {
         Deque<AppEvent> buf = eventBuffers.get(subId);
         if (buf == null) {
             if (eventBuffers.size() >= MAX_BUFFERED_SUBS) {
-                return; // cap distinct unregistered subs to bound memory
+                return;
             }
             buf = new ArrayDeque<>();
             eventBuffers.put(subId, buf);
         }
         if (buf.size() >= MAX_BUFFERED_EVENTS_PER_SUB) {
-            buf.pollFirst(); // drop-oldest
+            buf.pollFirst();
         }
         buf.addLast(event);
     }
@@ -403,7 +386,7 @@ public class MessageDemuxer {
             exec = eventExecutors.get(subId);
             if (exec == null) {
                 if (!eventCallbacks.containsKey(subId)) {
-                    return; // unregistered concurrently — drop the event
+                    return;
                 }
                 exec = Executors.newSingleThreadExecutor(r -> {
                     Thread t = new Thread(r, "appmesh-event-" + subId);
@@ -422,7 +405,6 @@ public class MessageDemuxer {
                 }
             });
         } catch (RejectedExecutionException ignored) {
-            // Executor shut down concurrently (unsubscribe/stop)
         }
     }
 

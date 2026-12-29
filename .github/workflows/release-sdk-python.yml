@@ -27,8 +27,6 @@ jobs:
 
       - name: Fail when the SDK source changes without a version bump
         run: |
-          # The paths trigger means the SDK source changed; the version-exists
-          # probe would silently skip publishing, so require the version to move.
           BEFORE='${{ github.event.before }}'
           git cat-file -e "$BEFORE^{commit}" 2>/dev/null || BEFORE=HEAD~1
           if ! git diff --quiet "$BEFORE" HEAD -- src/sdk/python ':(exclude)src/sdk/python/test'; then
@@ -78,4 +76,3 @@ jobs:
           user: __token__
           password: ${{ secrets.PYPI_API_TOKEN }}
           packages-dir: src/sdk/python/dist
-# https://github.com/actions/starter-workflows/blob/main/ci/python-publish.yml

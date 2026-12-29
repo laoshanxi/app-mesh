@@ -1,4 +1,3 @@
-// src/daemon/process/PipeStdoutStrategy.h
 #pragma once
 
 #include <atomic>

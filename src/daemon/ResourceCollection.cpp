@@ -1,4 +1,3 @@
-// src/daemon/ResourceCollection.cpp
 #include "../common/os/net.h"
 #include <algorithm>
 #include <set>
@@ -33,7 +32,6 @@ HostResource ResourceCollection::getHostResource()
 	resources.m_inContainer = isContainer;
 
 	auto nets = net::getNetworkLinks();
-	// Net
 	for (auto &net : nets)
 	{
 		HostNetInterface inet;
@@ -44,7 +42,6 @@ HostResource ResourceCollection::getHostResource()
 	}
 	if (resources.m_ipaddress.empty())
 		resources.m_collectorErrors.push_back("network_interfaces_unavailable");
-	// Report host topology and effective cgroup capacity separately.
 	static auto cpus = os::cpus();
 	std::set<unsigned int> uniqueSockets;
 	std::set<std::pair<unsigned int, unsigned int>> uniqueCores;
@@ -63,7 +60,6 @@ HostResource ResourceCollection::getHostResource()
 		resources.m_collectorErrors.push_back("host_cpu_topology_unavailable");
 
 #if defined(__linux__)
-	// Cgroup limits also apply outside containers, such as systemd services.
 	static auto cgroup = LinuxCgroup::create(0, 0, 100);
 	LinuxCgroup *hostCgroup = cgroup.get();
 	const auto cgroupVersion = LinuxCgroup::detectCgroupVersion();
@@ -89,13 +85,11 @@ HostResource ResourceCollection::getHostResource()
 	else if (cgroupVersion != CgroupVersion::None)
 		resources.m_collectorErrors.push_back("cgroup_cpu_quota_unavailable");
 #endif
-	// Memory
 	const auto hostMemory = os::memory();
 	bool swapCollected = false;
 #if defined(__linux__)
 	if (cgroupVersion != CgroupVersion::None)
 	{
-		// Cgroup v1 encodes unlimited memory near LONG_MAX.
 		constexpr long long CGROUP_V1_UNLIMITED_THRESHOLD = 9223372036854771712LL;
 		const auto isFiniteLimit = [](long long value) { return value > 0 && value < CGROUP_V1_UNLIMITED_THRESHOLD; };
 		const auto memoryLimitValue = hostCgroup->readHostMemoryValue("memory.limit_in_bytes");
@@ -262,7 +256,6 @@ Json::Value ResourceCollection::AsJson()
 	result["memory_source"] = res.m_memorySource;
 	result["swap_source"] = res.m_swapSource;
 	result["cgroup_version"] = res.m_cgroupVersion;
-	// Sandbox capability of this host; a non-zero abi is what sandboxed apps need.
 	const auto landlockAbi = LandlockPolicy::detectAbi();
 	Json::Value sandbox(Json::objectValue);
 	sandbox["enabled"] = Configuration::instance()->sandboxEnabled();
@@ -287,7 +280,6 @@ Json::Value ResourceCollection::AsJson()
 		if (pid > 1)
 			processRoots.push_back(pid);
 	}
-	// One selected-root snapshot is reused for daemon, managed and recovered trees.
 	const auto processes = os::processes(processRoots);
 	auto daemonTree = os::pstree(getPid(), processes);
 	if (daemonTree)
@@ -301,8 +293,6 @@ Json::Value ResourceCollection::AsJson()
 		result[("fd")] = 0;
 		collectorErrors.append("daemon_process_tree_unavailable");
 	}
-	// Daemon process only. "fd" above sums the whole daemon tree (dex, agent,
-	// app children) whose churn is unrelated to daemon-side fd leaks.
 	result["fd_daemon"] = (Json::UInt64)os::getOpenFileDescriptorCount(getPid());
 
 	std::unordered_map<pid_t, std::vector<pid_t>> children;
@@ -325,7 +315,6 @@ Json::Value ResourceCollection::AsJson()
 			applicationMemory += process.rss_bytes;
 	}
 	result["mem_applications"] = applicationMemory;
-	// Load
 	auto load = os::loadavg();
 	if (load != nullptr)
 	{
@@ -341,10 +330,7 @@ Json::Value ResourceCollection::AsJson()
 		collectorErrors.append("load_average_unavailable");
 #endif
 	}
-	// FS
 	auto mountPoints = os::getMountPoints();
-	// Containers overlay the root and hide the host block devices, so a healthy
-	// node can end with an empty mount table: report the daemon's own filesystem.
 	if (mountPoints.empty() && Utility::runningInContainer())
 	{
 		const auto workDir = Configuration::instance()->getWorkDir();

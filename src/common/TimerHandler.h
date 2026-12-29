@@ -1,4 +1,3 @@
-// src/common/TimerHandler.h
 #pragma once
 
 #include <atomic>
@@ -77,7 +76,6 @@ protected:
 	TimerHandler() = default;
 
 private:
-	// Prevent copying and assignment
 	TimerHandler(const TimerHandler &) = delete;
 	TimerHandler &operator=(const TimerHandler &) = delete;
 };
@@ -127,7 +125,6 @@ public:
 private:
 	friend class TimerState;
 
-	// Prevent copying and assignment
 	TimerManager(const TimerManager &) = delete;
 	TimerManager &operator=(const TimerManager &) = delete;
 
@@ -136,13 +133,13 @@ private:
 	long allocateTimerToken() noexcept;
 	void releaseTimerToken(long timerToken) noexcept;
 
-	boost::asio::io_context m_ioContext; ///< Timer event loop. All steady_timer member calls happen on m_ioThread.
+	boost::asio::io_context m_ioContext;
 	boost::asio::executor_work_guard<boost::asio::io_context::executor_type>
-		m_workGuard;                 ///< Keeps the event loop alive until shutdown.
-	std::thread m_ioThread;          ///< Dedicated timer-dispatch thread.
-	std::mutex m_timerIdMutex;       ///< Serializes retained-token publication and cancellation.
-	std::mutex m_timerRegistryMutex; ///< Protects only token ownership; released before posting to the event loop.
-	std::map<long, std::shared_ptr<TimerState>> m_timerRegistry; ///< Stable token to exact timer identity.
+		m_workGuard;
+	std::thread m_ioThread;
+	std::mutex m_timerIdMutex;
+	std::mutex m_timerRegistryMutex;
+	std::map<long, std::shared_ptr<TimerState>> m_timerRegistry;
 	long m_nextTimerToken{1};
 };
 

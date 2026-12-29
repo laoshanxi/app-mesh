@@ -1,8 +1,4 @@
-# src/apps/workflow/CMakeLists.txt
 
-##########################################################################
-# Go workflow engine build
-##########################################################################
 
 set(WORKFLOW_SRC_DIR "${CMAKE_CURRENT_SOURCE_DIR}/cmd/engine")
 
@@ -40,7 +36,6 @@ install(PROGRAMS "${WORKFLOW_BIN}"
     COMPONENT Runtime
 )
 
-# Platform installers materialize the runtime definition once.
 install(FILES "${CMAKE_CURRENT_SOURCE_DIR}/config/workflow.yaml"
     DESTINATION "config/templates"
     COMPONENT Runtime

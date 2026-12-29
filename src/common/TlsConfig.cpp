@@ -1,4 +1,3 @@
-// src/common/TlsConfig.cpp
 #include "TlsConfig.h"
 
 #include <algorithm>

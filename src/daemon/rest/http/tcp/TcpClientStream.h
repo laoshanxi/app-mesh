@@ -1,4 +1,3 @@
-// src/daemon/rest/http/tcp/TcpClientStream.h
 #pragma once
 
 #include <atomic>

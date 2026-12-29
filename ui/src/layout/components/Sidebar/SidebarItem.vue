@@ -60,18 +60,15 @@ export default {
         if (item.hidden) {
           return false
         } else {
-          // remember for the single-child case
           this.onlyOneChild = item
           return true
         }
       })
 
-      // single child: show it directly
       if (showingChildren.length === 1) {
         return true
       }
 
-      // no children: show the parent itself
       if (showingChildren.length === 0) {
         this.onlyOneChild = { ...parent, path: '', noShowingChildren: true }
         return true

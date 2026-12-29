@@ -1,5 +1,6 @@
 """Unit tests for client_http error handling, delete_app, cancel_task, and run_app ceiling."""
 
+import json
 import os
 import tempfile
 import unittest
@@ -93,13 +94,26 @@ class TestDeleteAppAndCancelTask(unittest.TestCase):
         self.assertIn("bad gateway", str(ctx.exception))
 
 
+class TestCreateUploadTicket(unittest.TestCase):
+    def test_posts_ticket_request_and_returns_reply(self):
+        client = AppMeshClient("https://127.0.0.1:6060", ssl_verify=False, bearer_token="tok")
+        reply = {"upload_url": "/appmesh/files/redeem", "method": "POST", "headers": {}, "expires_at": 1}
+        resp = _make_response(200, json.dumps(reply).encode(), "OK")
+        with mock.patch.object(client, "_request_http", return_value=resp) as request:
+            self.assertEqual(client.create_upload_ticket("/tmp/a", overwrite=True), reply)
+        request.assert_called_once_with(
+            AppMeshClient._Method.POST,
+            path="/appmesh/files/upload-url",
+            body={"file_path": "/tmp/a", "overwrite": True},
+        )
+
+
 class TestRunAppSinglePageCeiling(unittest.TestCase):
     def _client(self) -> AppMeshClient:
         return AppMeshClient("https://127.0.0.1:6060", ssl_verify=False, bearer_token="tok")
 
     def test_single_page_over_limit_raises_on_raw_bytes(self):
         client = self._client()
-        # 4 chars, 12 UTF-8 bytes: char count <= 10, raw byte count > 10.
         payload = "中中中中".encode("utf-8")
         resp = _make_response(200, payload, "OK", headers={"X-Exit-Code": "0", "Content-Type": "text/plain; charset=utf-8"})
         with mock.patch.object(client.session, "post", return_value=resp):
@@ -141,7 +155,6 @@ class TestDefaultCADiscovery(unittest.TestCase):
             }, clear=True):
                 self.assertEqual(AppMeshClient._resolve_ssl_verify(None), str(env_ca))
 
-            # Whitespace-only APPMESH_CA falls through to APPMESH_WORK_DIR
             with mock.patch.dict(os.environ, {
                 "APPMESH_CA": "   ",
                 "APPMESH_WORK_DIR": f" {root / 'work'} ",
@@ -149,7 +162,6 @@ class TestDefaultCADiscovery(unittest.TestCase):
             }, clear=True):
                 self.assertEqual(AppMeshClient._resolve_ssl_verify(None), str(work_ca))
 
-            # APPMESH_HOME work/ssl/ca.pem precedes ssl/ca.pem
             with mock.patch.dict(os.environ, {"APPMESH_HOME": f" {root / 'home'} "}, clear=True):
                 self.assertEqual(AppMeshClient._resolve_ssl_verify(None), str(home_work_ca))
                 home_work_ca.unlink()
@@ -163,10 +175,7 @@ class TestDefaultCADiscovery(unittest.TestCase):
                     AppMeshClient._resolve_ssl_verify(None)
 
     def test_platform_candidates_and_system_fallback(self):
-        # String probes via os.path keep this test POSIX-safe even when os.name
-        # is mocked to "nt" (a foreign-flavour Path() would raise).
         with mock.patch.dict(os.environ, {}, clear=True):
-            # Unix ordering
             with mock.patch("appmesh.client_http.os.name", "posix"):
                 with mock.patch("appmesh.client_http.os.path.exists",
                                 side_effect=lambda p: p == "/opt/appmesh/work/ssl/ca.pem"):
@@ -177,7 +186,6 @@ class TestDefaultCADiscovery(unittest.TestCase):
                 with mock.patch("appmesh.client_http.os.path.exists", return_value=False):
                     self.assertIs(AppMeshClient._resolve_ssl_verify(None), True)
 
-            # Windows ordering
             with mock.patch("appmesh.client_http.os.name", "nt"):
                 with mock.patch("appmesh.client_http.os.path.exists",
                                 side_effect=lambda p: p == "c:/local/appmesh/work/ssl/ca.pem"):
@@ -195,7 +203,6 @@ class TestDefaultCADiscovery(unittest.TestCase):
                 self.assertEqual(AppMeshClient._resolve_ssl_verify(None), str(ca1))
                 os.environ["APPMESH_CA"] = str(ca2)
                 self.assertEqual(AppMeshClient._resolve_ssl_verify(None), str(ca2))
-                # Explicit overrides take precedence over APPMESH_CA
                 self.assertIs(AppMeshClient._resolve_ssl_verify(False), False)
                 self.assertIs(AppMeshClient._resolve_ssl_verify(True), True)
                 self.assertEqual(AppMeshClient._resolve_ssl_verify(str(ca1)), str(ca1))
@@ -203,8 +210,6 @@ class TestDefaultCADiscovery(unittest.TestCase):
 
 class TestEmptySSLVerifyUsesAutoDiscovery(unittest.TestCase):
     def test_empty_or_whitespace_path_matches_auto_and_never_disables(self):
-        # An empty CA path means "not configured": it must use the default CA
-        # discovery and never silently disable TLS verification.
         with tempfile.TemporaryDirectory() as tmp:
             env_ca = Path(tmp) / "ca.pem"
             env_ca.write_text("dummy-ca", encoding="utf-8")

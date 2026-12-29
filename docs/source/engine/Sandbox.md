@@ -2,7 +2,7 @@
 
 This document is the single specification of the App Mesh application sandbox. The daemon, the REST API, the SDKs and the other documentation must agree with it.
 
-The sandbox limits the file access of a native application process with Linux Landlock. The sandbox is enabled by default in mode `write`. A container application (`docker_image`) is isolated by Docker and does not use the sandbox.
+The sandbox limits the file access of a native application process with Linux Landlock. The sandbox is enabled by default in mode `write`. A container application (`docker_image`) is isolated by Docker, not Landlock, and gets a workspace for bind confinement (see [Docker.md](Docker.md#container-workspace)).
 
 ## 1. Modes
 
@@ -55,13 +55,13 @@ Environment variables `APPMESH_Sandbox_Enable` and `APPMESH_Sandbox_Mode` overri
 
 ## 3. Workspace
 
-Each sandboxed application gets one private workspace. [WorkDir.md](../deploy/WorkDir.md) specifies the layout.
+Each sandboxed application and each container application gets one private workspace. [WorkDir.md](../deploy/WorkDir.md) specifies the layout.
 
 | Path | Mode | Owner | Content |
 |---|---|---|---|
 | `work/workspaces/` | 0711 | daemon | Root of all workspaces |
 | `work/workspaces/<principal>/` | 0711 | daemon | Workspaces of one Principal |
-| `work/workspaces/<principal>/<application>/` | 0700 | execution user | Working directory of the application, with `tmp/` inside |
+| `work/workspaces/<principal>/<application>/` | 0700 | execution user | Working directory of a native application, or the container bind workspace, with `tmp/` inside |
 
 `<principal>` is the first 16 hexadecimal characters of the SHA-256 digest of the Principal ID.
 
@@ -71,13 +71,13 @@ Which workspace a run uses:
 - An on-demand run of an existing application uses `workspaces/<caller>/<base application>`. Runs of one base application by one Principal share that workspace.
 - An anonymous run uses a temporary workspace `workspaces/<caller>/<generated name>`.
 
-The Engine sets `TMPDIR=<workspace>/tmp` and `HOME=<workspace>`. An `env` entry of the application overrides both variables.
+For a native sandboxed application the Engine sets `TMPDIR=<workspace>/tmp` and `HOME=<workspace>`. An `env` entry of the application overrides both variables. A container application gets the workspace for host bind mounts only: bind sources must resolve inside it, and `sandbox_workdir` is reported in the application view without a `sandbox_mode`.
 
-The workspace is the only private area an application can write. An application that must exchange files with other applications uses `work/share`. `work/share` is a node-wide exchange area: every sandboxed application can read and write it. Do not store secrets in it.
+The workspace is the only private area a native application can write. An application that must exchange files with other applications uses `work/share`. `work/share` is a node-wide exchange area: every sandboxed application can read and write it. Do not store secrets in it.
 
 ### Ownership
 
-The Engine gives the workspace to the execution user. When the execution user of an application changes, the Engine changes the owner of the workspace and of every file in it. The parent directories stay owned by the daemon and are traverse-only.
+The Engine gives the workspace to the execution user. When the execution user of an application changes, the Engine changes the owner of the workspace and of every file in it. A container application without an execution user keeps the workspace owned by the daemon user. The parent directories stay owned by the daemon and are traverse-only.
 
 ### Lifecycle
 
@@ -147,11 +147,11 @@ On Landlock ABI 1 and 2, `truncate` is controlled by file permissions only. On a
 The application view returns two read-only fields for native applications:
 
 - `sandbox_mode`: `off`, `write`, or `strict`. A running application reports the mode of its current process. An idle application reports the mode of its next start.
-- `sandbox_workdir`: present when `sandbox_mode` is not `off`.
+- `sandbox_workdir`: present when `sandbox_mode` is not `off`; for a container application it is present without `sandbox_mode`.
 
 ## 8. Limits
 
-- A container application is not confined by the sandbox mode of its Principal. Set `Docker.HostSecurityPolicy` to `enforce` to reject host-facing container settings.
+- A container application is not confined by the sandbox mode of its Principal; `Docker.HostSecurityPolicy: enforce` confines its host bind mounts to its workspace and rejects other host-facing settings.
 - The file API runs in the daemon and is not sandboxed. A Principal with file permissions can read, overwrite, and delete files in any workspace.
 - `strict` permits reads of `/proc`. Process metadata of the host stays visible.
 - `strict` does not permit reads of application files outside the read baseline, for example files under `/opt` or the home directory of the execution user. Copy them into the workspace or into `work/share`.

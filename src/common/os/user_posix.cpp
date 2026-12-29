@@ -1,5 +1,3 @@
-// src/common/os/user_posix.cpp
-// POSIX user utilities shared by Linux and macOS.
 
 #include "user.h"
 
@@ -36,26 +34,13 @@ namespace os
 			return std::make_pair(static_cast<unsigned int>(pwd.pw_uid), static_cast<unsigned int>(pwd.pw_gid));
 		}
 
-		// Fallback: treat all-digits userName as a numeric UID. The Python SDK's
-		// upload path falls back to str(st.st_uid) when pwd.getpwuid() fails on
-		// the SDK side (typical in containers where the host UID isn't in the
-		// container's passwd db). chown(2) accepts arbitrary numeric UIDs, so
-		// honoring the digit-form lets the upload succeed even when no user
-		// with that UID is registered locally.
 		if (const auto numeric = parseNumericId(userName))
 		{
-			// Range-check before static_cast<uid_t> so that an oversized
-			// value (e.g. "4294967296" on a 32-bit uid_t platform) does
-			// not silently truncate to 0 / root.
 			if (*numeric > std::numeric_limits<uid_t>::max())
 			{
 				LOG_ERR << fname << "Numeric UID out of range: " << userName;
 				return std::nullopt;
 			}
-			// Try getpwuid first to also resolve the matching primary group;
-			// if that fails too, accept the UID and reuse it as the GID
-			// (Linux UPG convention — caller can still override gid via a
-			// separate group lookup).
 			::getpwuid_r(static_cast<uid_t>(*numeric), &pwd, buff.get(), bufsize, &result);
 			if (result)
 			{
@@ -72,7 +57,7 @@ namespace os
 
 	uid_t getUid() { return ::getuid(); }
 
-	std::string getUsernameByUid(uid_t uid /* = getUid() */)
+	std::string getUsernameByUid(uid_t uid)
 	{
 		const static char fname[] = "os::getUsernameByUid() ";
 
@@ -102,4 +87,4 @@ namespace os
 		return "";
 	}
 
-} // namespace os
+}

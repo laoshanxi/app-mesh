@@ -10,7 +10,7 @@ import unittest
 from unittest import TestCase
 from unittest.mock import patch
 
-sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..")))  # -> src/sdk/python
+sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..")))
 
 
 class TestSubscribeConformance(TestCase):
@@ -49,9 +49,6 @@ class TestSubscribeConformance(TestCase):
         def get_app_output(self, app_name, stdout_position=0, stdout_index=0, process_uuid="", timeout=0, **kwargs):
             from appmesh.app_output import AppOutput
 
-            # Fire the injected events once (the backfill call); later calls are
-            # probes and must not re-trigger events, mirroring the daemon's output
-            # endpoint.
             if self.callback and self.inject_events and not getattr(self, "_fired", False):
                 self._fired = True
                 for event in self.inject_events:
@@ -155,7 +152,7 @@ class TestSubscribeConformance(TestCase):
             def receive_message(self):
                 self._sent.wait(5)
                 if delivered.is_set():
-                    time.sleep(0.05)  # drained; avoid a busy loop until stop()
+                    time.sleep(0.05)
                     return None
                 delivered.set()
                 return response_buf
@@ -316,7 +313,6 @@ class TestSubscribeConformance(TestCase):
                             "headers": {},
                         }
                         send_frame(conn, msgpack.packb(resp))
-                        # Keep primary socket open until client closes or test finishes.
                         stop_server.wait(5)
                         return
                     if uri == "/appmesh/files" and req["http_method"] == "POST":

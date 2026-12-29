@@ -42,7 +42,6 @@ func newHTTPContextWithRequester(options Option, r Requester) (*WorkerHTTPContex
 	return &WorkerHTTPContext{client: httpClient}, nil
 }
 
-// getRuntimeEnv reads and validates required runtime environment variables.
 func (r *WorkerHTTPContext) getRuntimeEnv() (key, appName string, err error) {
 	key = os.Getenv("APP_MESH_PROCESS_KEY")
 	appName = os.Getenv("APP_MESH_APPLICATION_NAME")

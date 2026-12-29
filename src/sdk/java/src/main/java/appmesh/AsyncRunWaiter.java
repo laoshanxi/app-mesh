@@ -121,9 +121,6 @@ final class AsyncRunWaiter {
         final CountDownLatch done = new CountDownLatch(1);
         final Object deliverLock = new Object();
 
-        // Settle an unattributable EXIT against our process-pinned output. Runs on a
-        // worker thread (one per suspicious EXIT) so the demuxer keeps dispatching;
-        // the pinned process uuid makes the answer ours-only.
         Runnable probeOutput = () -> {
             try {
                 AppMeshClient.AppOutput probe = client.getAppOutput(run.getAppName(), 0, 0, 0,
@@ -140,7 +137,6 @@ final class AsyncRunWaiter {
             }
         };
 
-        // Event callback: routes STDOUT / START / EXIT / REMOVED / __disconnected__
         MessageDemuxer.EventCallback callback = (event) -> {
             switch (event.eventType) {
                 case "STDOUT":
@@ -151,7 +147,6 @@ final class AsyncRunWaiter {
                     }
                     break;
                 case "START":
-                    // START payload: pid + process_uuid — bind our pid for EXIT attribution.
                     if (!run.getProcessUuid().isEmpty() && event.data != null
                             && run.getProcessUuid().equals(event.data.optString("process_uuid", ""))) {
                         long pid = event.data.optLong("pid", -1);
@@ -174,7 +169,6 @@ final class AsyncRunWaiter {
                         if (code != null) {
                             outcome.compareAndSet(null, new Outcome(code, null));
                         } else {
-                            // Malformed EXIT must not masquerade as app removal or a real exit code
                             outcome.compareAndSet(null, new Outcome(null, new IOException(
                                     "EXIT event for '" + run.getAppName() + "' carried an unparseable exit_code")));
                         }
@@ -224,7 +218,6 @@ final class AsyncRunWaiter {
         }
 
         try {
-            // Backfill bytes emitted before subscribe took effect
             try {
                 AppMeshClient.AppOutput backfill = client.getAppOutput(run.getAppName(), 0, 0, 0,
                         run.getProcessUuid(), 0, forwardHeaders);
@@ -239,7 +232,6 @@ final class AsyncRunWaiter {
                 LOGGER.log(Level.WARNING, "Backfill failed for " + run.getAppName(), e);
             }
 
-            // Wait for done signal
             if (timeoutSeconds > 0) {
                 done.await(timeoutSeconds, TimeUnit.SECONDS);
             } else {
@@ -274,7 +266,7 @@ final class AsyncRunWaiter {
 
         Outcome result = outcome.get();
         if (result == null) {
-            return null; // caller-side timeout
+            return null;
         }
         if (result.failure != null) {
             throw result.failure;
@@ -282,9 +274,6 @@ final class AsyncRunWaiter {
         return result.exitCode;
     }
 
-    /**
-     * Deliver stdout output with deduplication by byte offset.
-     */
     private static void deliverOutput(String chunk, long pos, AtomicLong deliveredUntil,
             Object lock, AppMeshClient.OutputHandler stdoutHandler) {
         if (chunk == null || chunk.isEmpty()) {
@@ -295,12 +284,11 @@ final class AsyncRunWaiter {
             long current = deliveredUntil.get();
             long end = pos + chunkBytes.length;
             if (end <= current) {
-                return; // already delivered
+                return;
             }
             long startPos;
             String toDeliver;
             if (pos < current) {
-                // Partial overlap: trim the already-delivered prefix
                 int skip = (int) (current - pos);
                 startPos = current;
                 toDeliver = new String(chunkBytes, skip, chunkBytes.length - skip, StandardCharsets.UTF_8);

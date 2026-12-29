@@ -1,4 +1,3 @@
-// src/daemon/rest/http/SseSink.h
 #pragma once
 
 #include <cstddef>
@@ -41,7 +40,6 @@ public:
 		std::lock_guard lock(m_mutex);
 		if (id.empty())
 			id = std::to_string(++m_nextId);
-		// insert_or_assign: a duplicate id must never shadow a fresh sink.
 		m_streams.insert_or_assign(id, sink);
 		return id;
 	}
@@ -52,7 +50,7 @@ public:
 		if (auto it = m_streams.find(id); it != m_streams.end())
 		{
 			auto sink = it->second.lock();
-			m_streams.erase(it); // expired entries prune here too
+			m_streams.erase(it);
 			return sink;
 		}
 		return nullptr;

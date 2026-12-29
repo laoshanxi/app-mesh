@@ -1,4 +1,3 @@
-// src/daemon/application/AppUtils.h
 #pragma once
 
 #include <algorithm>
@@ -17,7 +16,7 @@ enum class STATUS : int
 {
 	DISABLED = 0,
 	ENABLED,
-	NOTAVAILABLE // used for temp app from AppHandler::parseAndRegRunApp and destroyed app
+	NOTAVAILABLE
 };
 
 /// <summary>
@@ -45,14 +44,14 @@ public:
 	// Record a finished run by how long it lasted; returns the delay before the next start.
 	std::chrono::seconds onExit(std::chrono::seconds ranFor)
 	{
-		constexpr long BASE_SECONDS = 1;    // first backoff step
-		constexpr long MAX_SECONDS = 300;   // cap (5 min), as in k8s CrashLoopBackOff
-		constexpr long STABLE_SECONDS = 60; // a run lasting this long is healthy -> reset
-		constexpr int MAX_SHIFT = 9;        // 1<<9 already exceeds the cap; avoids overflow
+		constexpr long BASE_SECONDS = 1;
+		constexpr long MAX_SECONDS = 300;
+		constexpr long STABLE_SECONDS = 60;
+		constexpr int MAX_SHIFT = 9;
 
 		if (ranFor.count() >= STABLE_SECONDS)
 		{
-			m_failures = 0; // healthy run: next restart is immediate
+			m_failures = 0;
 			return std::chrono::seconds(0);
 		}
 
@@ -62,5 +61,5 @@ public:
 	}
 
 private:
-	int m_failures = 0; // consecutive short-lived runs
+	int m_failures = 0;
 };

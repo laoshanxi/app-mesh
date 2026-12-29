@@ -21,7 +21,6 @@ func (AppmeshGrafanaJSON) GrafanaQuery(ctx context.Context, target string, args 
 func (AppmeshGrafanaJSON) GrafanaQueryTable(ctx context.Context, target string,
 	args TableQueryArguments) ([]TableColumn, error) {
 	var authKey string
-	// Access headers from context
 	if header, ok := ctx.Value(requestHeadersKey).(http.Header); ok {
 		authKey = header.Get("Authorization")
 	}
@@ -78,7 +77,6 @@ func (AppmeshGrafanaJSON) GrafanaQueryTable(ctx context.Context, target string,
 	}, err
 }
 
-// optTime dereferences an optional epoch-seconds field, defaulting to the zero time.
 func optTime(v *int64) time.Time {
 	if v != nil {
 		return time.Unix(*v, 0)
@@ -86,7 +84,6 @@ func optTime(v *int64) time.Time {
 	return time.Time{}
 }
 
-// optString dereferences an optional string field, defaulting to "".
 func optString(v *string) string {
 	if v != nil {
 		return *v
@@ -94,7 +91,6 @@ func optString(v *string) string {
 	return ""
 }
 
-// optNumber dereferences an optional numeric field, defaulting to 0.
 func optNumber[T int | int64 | float64](v *T) float64 {
 	if v != nil {
 		return float64(*v)
@@ -102,7 +98,6 @@ func optNumber[T int | int64 | float64](v *T) float64 {
 	return 0
 }
 
-// optNumberFlag maps a bool onto the numeric 0/1 column encoding.
 func optNumberFlag(v bool) float64 {
 	if v {
 		return 1
@@ -113,13 +108,11 @@ func optNumberFlag(v bool) float64 {
 func (AppmeshGrafanaJSON) GrafanaAnnotations(ctx context.Context, query string,
 	args AnnotationsArguments) ([]Annotation, error) {
 	return []Annotation{
-		// A single point in time annotation
 		{
 			Time:  time.Unix(1234, 0),
 			Title: "First Title",
 			Text:  "First annotation",
 		},
-		// An annotation over a time range
 		{
 			Time:    time.Unix(1235, 0),
 			TimeEnd: time.Unix(1237, 0),
@@ -148,7 +141,6 @@ func (AppmeshGrafanaJSON) GrafanaAdhocFilterTagValues(ctx context.Context, key s
 }
 
 func RegisterGrafanaRESTHandler(router *http.ServeMux) {
-	// TODO: WithQuerier(AppmeshGrafanaJSON{}) WithSearcher(AppmeshGrafanaJSON{}) WithAnnotator(AppmeshGrafanaJSON{})
 	simJSON := New(WithTableQuerier(AppmeshGrafanaJSON{}))
 	simJSON.handleRestRouter(router)
 }

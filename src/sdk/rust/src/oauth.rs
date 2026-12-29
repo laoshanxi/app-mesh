@@ -145,8 +145,6 @@ impl OAuthConfig {
         self.issuer = normalize_base_url(&self.issuer, "issuer", self.allow_plain_http)?;
         self.access_url = normalize_base_url(&self.access_url, "access_url", self.allow_plain_http)?;
         if let Some(entry) = self.browser_entry.as_mut() {
-            // The entry is browser-facing; plain HTTP is the operator's choice,
-            // same as an explicit plain-HTTP access URL.
             *entry = normalize_base_url(entry, "browser_entry", true)?;
         }
         if self.client_id.trim().is_empty() {
@@ -683,9 +681,6 @@ impl OAuthClient {
             AppMeshError::AuthenticationFailed("The device response did not include a verification_uri".into())
         })?;
         validate_published_endpoint(&self.config, verification_uri)?;
-        // Front-channel URL: the browser must reach the entry from this machine.
-        // The entry (when advertised) serves the login assets and the relay;
-        // otherwise the browser follows the access URL.
         device.verification_uri = Some(self.front_channel_endpoint(verification_uri)?);
         if let Some(uri) = device.verification_uri_complete.as_deref() {
             validate_published_endpoint(&self.config, uri)?;
@@ -910,10 +905,6 @@ impl OAuthClient {
         Ok(access.to_string())
     }
 
-    // Front-channel (browser) URLs go through the advertised entry when one is
-    // set: the entry fronts the whole issuer path and serves the login assets
-    // (logo) and the callback relay. Only the origin of the entry is used; the
-    // issuer path is kept. Without an entry, the browser follows the access URL.
     fn front_channel_endpoint(&self, published: &str) -> Result<String> {
         let Some(entry) = self.config.browser_entry.as_deref().filter(|entry| !entry.trim().is_empty()) else {
             return self.access_endpoint(published);
@@ -1276,11 +1267,9 @@ mod tests {
 
     #[test]
     fn can_refresh_reflects_refresh_grant() {
-        // A provider can absorb a 401 only while it holds a refresh grant.
         assert!(!test_client(None).can_refresh());
         assert!(!test_client(Some(token_set(None))).can_refresh());
         assert!(test_client(Some(token_set(Some("refresh")))).can_refresh());
-        // Static tokens carry no grant and keep the trait default.
         assert!(!StaticAccessTokenProvider::new("token").unwrap().can_refresh());
     }
 
@@ -1295,8 +1284,6 @@ mod tests {
 
     #[test]
     fn pkce_pair_is_rfc7636_s256() {
-        // The device and browser flows share this pair: the challenge must be the
-        // S256 transformation of the verifier in base64url without padding.
         let (code_verifier, code_challenge) = new_pkce_pair();
         assert_eq!(code_verifier.len(), 128);
         assert!(code_verifier.chars().all(|character| character.is_ascii_hexdigit()));
@@ -1309,8 +1296,6 @@ mod tests {
 
     #[test]
     fn user_scope_honors_advertised_refresh_support() {
-        // The finalized grant scope string drops offline_access when the daemon
-        // advertises no refresh-token support; otherwise it stays.
         let mut client = test_client(None);
         assert!(client.user_scope().split(' ').any(|scope| scope == OFFLINE_ACCESS_SCOPE));
         client.config.refresh_token = false;
@@ -1319,8 +1304,6 @@ mod tests {
 
     #[test]
     fn refresh_token_support_defaults_true_when_unadvertised() {
-        // Daemons predating the field omit `refresh_token` in /appmesh/auth/config;
-        // absence must keep the historical default (refresh tokens supported).
         let config: OAuthConfig = serde_json::from_str(
             r#"{"issuer":"https://auth.example","access_url":"https://auth.example","client_id":"appmesh-cli"}"#,
         )
@@ -1337,9 +1320,6 @@ mod tests {
 
     #[tokio::test]
     async fn refresh_access_token_coalesces_racing_refresh() {
-        // The rejected token is no longer the stored one (a racing request
-        // already refreshed): the current token comes back without a grant,
-        // so no HTTP call is needed to prove it.
         let client = test_client(Some(token_set(Some("refresh"))));
         let tokens = <OAuthClient as TokenProvider>::refresh_access_token(&client, "stale-token").await.unwrap();
         assert_eq!(tokens.access_token, "access");
@@ -1348,8 +1328,6 @@ mod tests {
 
     #[tokio::test]
     async fn from_token_set_constructs_offline() {
-        // No discovery, no network: the provider is built purely from the
-        // caller-held pair and defaults to the appmesh-cli client_id.
         let client = OAuthClient::from_token_set(
             "https://auth.example:6060/auth/token",
             "access",
@@ -1365,10 +1343,8 @@ mod tests {
         assert_eq!(snapshot.refresh_token.as_deref(), Some("refresh"));
         assert_eq!(snapshot.expires_at, None);
         assert_eq!(snapshot.refresh_at, None);
-        // Unknown expiry: the stored token is used as-is until a 401.
         assert_eq!(client.access_token().await.unwrap(), "access");
 
-        // `Some(0)` is unknown expiry too, not "already expired".
         let client = OAuthClient::from_token_set(
             "https://auth.example:6060/auth/token",
             "access",
@@ -1395,10 +1371,8 @@ mod tests {
         let snapshot = client.snapshot().unwrap();
         let expires_at = snapshot.expires_at.unwrap();
         assert!(expires_at > now_epoch_seconds() + 3500);
-        // max(30s, 10% of 3600s) margin: refresh at T-360s.
         assert_eq!(snapshot.refresh_at, Some(expires_at - 360));
 
-        // Empty tokens and empty client_id are rejected.
         assert!(OAuthClient::from_token_set(
             "https://auth.example/auth/token",
             " ",
@@ -1424,8 +1398,6 @@ mod tests {
 
     #[test]
     fn from_token_set_enforces_https_policy() {
-        // Same fail-closed policy as discovery: plain HTTP off-loopback needs
-        // an explicit opt-in; loopback HTTP is accepted without one.
         let error = OAuthClient::from_token_set(
             "http://auth.example/auth/token",
             "access",
@@ -1454,8 +1426,6 @@ mod tests {
 
     #[test]
     fn token_response_replaces_or_keeps_refresh_token() {
-        // Dex reuseInterval semantics: a rotated refresh token replaces the old
-        // one; a response without one keeps the previous grant.
         let rotated = TokenSet::from_response(
             &serde_json::json!({
                 "access_token": "new-access",
@@ -1469,7 +1439,6 @@ mod tests {
         assert_eq!(rotated.access_token, "new-access");
         assert_eq!(rotated.refresh_token.as_deref(), Some("new-refresh"));
         assert!(rotated.expires_at.is_some());
-        // The proactive-refresh instant rides along with the lifetime.
         assert_eq!(rotated.refresh_at, Some(rotated.expires_at.unwrap() - 360));
 
         let kept = TokenSet::from_response(
@@ -1495,22 +1464,17 @@ mod tests {
 
     #[test]
     fn refresh_margin_is_thirty_seconds_or_ten_percent() {
-        // Contract: proactive refresh within max(30s, 10% of lifetime) of expiry.
-        // 900s lifetime: 10% wins, refresh at T-90s, not the legacy 60s leeway.
         let tokens = TokenSet::from_response(&serde_json::json!({"access_token": "a", "expires_in": 900}), None).unwrap();
         assert_eq!(tokens.refresh_at, Some(tokens.expires_at.unwrap() - 90));
         assert!(!tokens.refresh_due());
 
-        // 60s lifetime: the 30s floor wins, refresh at T-30s, not immediately.
         let tokens = TokenSet::from_response(&serde_json::json!({"access_token": "a", "expires_in": 60}), None).unwrap();
         assert_eq!(tokens.refresh_at, Some(tokens.expires_at.unwrap() - 30));
         assert!(!tokens.refresh_due());
 
-        // expires_in 0: lifetime unknown, no proactive refresh is scheduled.
         let tokens = TokenSet::from_response(&serde_json::json!({"access_token": "a", "expires_in": 0}), None).unwrap();
         assert_eq!(tokens.refresh_at, None);
 
-        // A token at or past its refresh instant is due.
         let mut tokens = token_set(Some("refresh"));
         tokens.refresh_at = Some(now_epoch_seconds());
         assert!(tokens.refresh_due());
@@ -1518,8 +1482,6 @@ mod tests {
 
     #[test]
     fn missing_refresh_at_falls_back_to_fixed_leeway() {
-        // Sessions persisted before refresh_at existed deserialize without it
-        // and keep the 60s leeway off expires_at.
         let mut tokens: TokenSet =
             serde_json::from_str(r#"{"access_token":"access","refresh_token":"refresh","token_type":"Bearer"}"#).unwrap();
         assert_eq!(tokens.refresh_at, None);
@@ -1539,7 +1501,6 @@ mod tests {
         assert!(failure.grant_invalid);
         assert!(failure.error.to_string().contains("invalid_grant"));
 
-        // Transient and unrelated failures must keep the stored grant.
         for body in [
             br#"{"error":"temporarily_unavailable"}"#.as_slice(),
             br#"{"error":"invalid_client"}"#.as_slice(),

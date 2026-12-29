@@ -30,7 +30,6 @@ import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
-/** Live HTTP integration coverage for the bearer-only 3.0 client. */
 public class AppMeshClientTest {
     private AppMeshClient client;
     private HttpServer server;
@@ -92,9 +91,7 @@ public class AppMeshClientTest {
         assertNotNull(client.getMetrics());
     }
 
-    // -------- TokenProvider contract & 401 refresh (local mock server) --------
 
-    /** Refresh-capable fake provider that records how the client drove it. */
     private static class FakeRefreshProvider implements TokenProvider {
         final AtomicInteger refreshCalls = new AtomicInteger();
         final AtomicReference<String> rejectedSeen = new AtomicReference<>();
@@ -150,8 +147,6 @@ public class AppMeshClientTest {
         AtomicInteger requestCount = new AtomicInteger();
         List<String> authSeen = Collections.synchronizedList(new ArrayList<>());
         server = startTokenServer("fresh-token", requestCount, authSeen);
-        // Each read returns a new token, emulating a provider whose stored token
-        // rotates between the client's reads (e.g. a racing refresh).
         AtomicInteger reads = new AtomicInteger();
         AtomicReference<String> rejectedSeen = new AtomicReference<>();
         TokenProvider provider = new TokenProvider() {
@@ -259,9 +254,7 @@ public class AppMeshClientTest {
         assertNull(provider.getAccessToken());
     }
 
-    // -------- RefreshTokenProvider (local mock token endpoint) --------
 
-    /** Mock OAuth token endpoint that records grant requests and replays queued responses. */
     private static class MockTokenEndpoint {
         final HttpServer server;
         final AtomicInteger hits = new AtomicInteger();
@@ -307,7 +300,6 @@ public class AppMeshClientTest {
         assertThrows(IllegalArgumentException.class,
                 () -> new RefreshTokenProvider("  ", "a", "r", 0));
 
-        // https and loopback http are accepted without dialing the endpoint
         RefreshTokenProvider https = new RefreshTokenProvider("https://127.0.0.1:1/auth/token", "a", "r", 0);
         assertTrue(https.canRefresh());
         assertEquals("a", https.getAccessToken(), "expiresIn=0 must not trigger a proactive refresh");
@@ -321,11 +313,9 @@ public class AppMeshClientTest {
         MockTokenEndpoint endpoint = new MockTokenEndpoint(
                 "{\"access_token\":\"fresh-token\",\"expires_in\":3600}");
         try {
-            // 1s lifetime: margin (30s) exceeds it, so the first read is already due
             RefreshTokenProvider provider = new RefreshTokenProvider(endpoint.url(), "stale-token", "r1", 1);
             assertEquals("fresh-token", provider.getAccessToken(), "near-expiry token must refresh proactively");
             assertEquals(1, endpoint.hits.get());
-            // New token carries a 3600s lifetime, well outside its refresh margin
             assertEquals("fresh-token", provider.getAccessToken());
             assertEquals(1, endpoint.hits.get(), "a fresh token must not be refreshed again");
         } finally {
@@ -339,10 +329,8 @@ public class AppMeshClientTest {
                 "{\"access_token\":\"new-token\",\"expires_in\":3600}");
         try {
             RefreshTokenProvider provider = new RefreshTokenProvider(endpoint.url(), "current-token", "r1", 0);
-            // A stale rejected token means a racing caller already refreshed: no HTTP call
             assertEquals("current-token", provider.refreshAccessToken("older-token"));
             assertEquals(0, endpoint.hits.get(), "stale rejectedToken must not trigger a grant");
-            // The actual current token is refreshed for real
             assertEquals("new-token", provider.refreshAccessToken("current-token"));
             assertEquals(1, endpoint.hits.get());
         } finally {
@@ -363,7 +351,6 @@ public class AppMeshClientTest {
             assertTrue(first.contains("client_id=" + RefreshTokenProvider.DEFAULT_CLIENT_ID), first);
             assertTrue(first.contains("refresh_token=r1"), first);
 
-            // The rotated refresh token r2 must be used for the next grant
             assertEquals("a3", provider.refreshAccessToken(null));
             assertTrue(endpoint.bodies.get(1).contains("refresh_token=r2"), endpoint.bodies.get(1));
         } finally {
@@ -380,7 +367,6 @@ public class AppMeshClientTest {
             RefreshTokenProvider provider = new RefreshTokenProvider(endpoint.url(), "custom-client", "a1", "r1", 0);
             assertEquals("a2", provider.refreshAccessToken(null));
             assertTrue(endpoint.bodies.get(0).contains("client_id=custom-client"), endpoint.bodies.get(0));
-            // No rotation in the response: the original refresh token is reused
             assertEquals("a3", provider.refreshAccessToken(null));
             assertTrue(endpoint.bodies.get(1).contains("refresh_token=r1"), endpoint.bodies.get(1));
         } finally {
@@ -400,7 +386,6 @@ public class AppMeshClientTest {
             assertFalse(provider.canRefresh(), "invalid_grant must drop the refresh token");
             assertThrows(IllegalStateException.class, provider::getAccessToken);
 
-            // Other errors keep the state so a later retry is still possible
             endpoint.status = 500;
             RefreshTokenProvider retryable = new RefreshTokenProvider(endpoint.url(), "a1", "r1", 0);
             assertThrows(IOException.class, () -> retryable.refreshAccessToken(null));
@@ -445,30 +430,25 @@ public class AppMeshClientTest {
             Files.write(p, "dummy-ca".getBytes(StandardCharsets.UTF_8));
         }
 
-        // 1. APPMESH_CA wins and trims whitespace
         Map<String, String> env = new HashMap<>();
         env.put("APPMESH_CA", "  " + envCA + " \t");
         env.put("APPMESH_WORK_DIR", tempDir.resolve("work").toString());
         env.put("APPMESH_HOME", tempDir.resolve("home").toString());
         assertEquals(envCA.toString(), AppMeshClient.resolveDefaultCA(env::get, false));
 
-        // 2. Fail-closed when APPMESH_CA is unreadable/missing
         env.put("APPMESH_CA", " " + tempDir.resolve("missing.pem") + " ");
         assertThrows(IllegalArgumentException.class, () -> AppMeshClient.resolveDefaultCA(env::get, false));
 
-        // 3. Whitespace-only APPMESH_CA falls through to APPMESH_WORK_DIR
         env.put("APPMESH_CA", "   ");
         env.put("APPMESH_WORK_DIR", " " + tempDir.resolve("work") + " ");
         assertEquals(workCA.toString(), AppMeshClient.resolveDefaultCA(env::get, false));
 
-        // 4. APPMESH_HOME work/ssl/ca.pem precedes ssl/ca.pem
         env.remove("APPMESH_WORK_DIR");
         env.put("APPMESH_HOME", " " + tempDir.resolve("home") + " ");
         assertEquals(homeWorkCA.toString(), AppMeshClient.resolveDefaultCA(env::get, false));
         Files.delete(homeWorkCA);
         assertEquals(homeCA.toString(), AppMeshClient.resolveDefaultCA(env::get, false));
 
-        // 5. Dynamic env change + fallback to null when none exist (unless host has /opt/appmesh)
         env.clear();
         String fallback = AppMeshClient.resolveDefaultCA(env::get, true);
         assertNull(fallback);

@@ -1,13 +1,10 @@
 import { AppMeshClient } from "appmesh";
 import axios from "axios";
 
-// OIDC/OAuth layer for the Dex-only backend: tokens come from Dex (re-exposed
-// same-origin under `/auth/*`), live in sessionStorage, and are fed to the SDK via set_bearer_token().
 
 const TOKEN_STORE_KEY = "appmesh_oidc";
 const PKCE_STORE_KEY = "appmesh_pkce";
 const EXPIRY_SKEW_MS = 30 * 1000;
-// Upper bound for one round trip to the engine; an unanswered call would keep the sign-in spinner up.
 export const REQUEST_TIMEOUT_MS = 15 * 1000;
 
 // Pre-registered Dex browser client. Dex keeps one refresh-token chain per account and
@@ -20,8 +17,6 @@ let authConfigPromise = null;
 let tokens = restoreTokens();
 let refreshPromise = null;
 
-// Pre-login engine access: no session exists yet, so VueAppMeshClient's
-// refresh/retry interception has nothing to intercept — a bare SDK client is the whole need.
 const bootstrapClient = new AppMeshClient();
 
 function restoreTokens() {
@@ -59,9 +54,6 @@ export function getAuthConfig() {
       try {
         return await request();
       } catch (error) {
-        // Retry only transport failures and gateway statuses (the stale
-        // first-request-after-idle 502); the engine itself answering —
-        // e.g. a 4xx — is a real answer and must surface as-is.
         const status = error?.statusCode;
         if (status && status !== 502 && status !== 503 && status !== 504) throw error;
         await sleep(800);
@@ -102,7 +94,6 @@ async function tokenRequest(form) {
       { headers: { "Content-Type": "application/x-www-form-urlencoded" }, timeout: REQUEST_TIMEOUT_MS }
     ));
   } catch (error) {
-    // No response: unreachable or timed out; a reply carries the service's own error.
     if (!error.response) throw new Error("Cannot reach the authentication service: connection failed or timed out", { cause: error });
     throw new Error(oauthErrorMessage(error), { cause: error });
   }
@@ -149,11 +140,9 @@ export function clearSession() {
 }
 
 function scopeString(cfg) {
-  // auth/config scopes already include the required audience:server:client_id:<audience> scope.
   return (cfg.scopes || ["openid", "profile", "email"]).join(" ");
 }
 
-// ---- Authorization-code + PKCE (client `appmesh-web`) ----
 
 function randomUrlSafe(length) {
   const bytes = new Uint8Array(length);
@@ -190,7 +179,6 @@ export function webRedirectUri(cfg) {
   return `${window.location.origin}/oauth/callback`;
 }
 
-/** Front-channel authorize base: `browser_entry` origin + issuer path (same-origin fallback). */
 function authorizeBaseUrl(cfg) {
   const issuerPath = new URL(cfg.issuer).pathname.replace(/\/+$/, "");
   if (cfg?.browser_entry) {
@@ -206,7 +194,6 @@ function authorizeBaseUrl(cfg) {
   return `${window.location.origin}${issuerPath}`;
 }
 
-// `state` = base64url(JSON{ o: UI origin, s: CSRF nonce }); the entry relay sends the code to `<o>/oauth/callback`.
 function encodeStateParam(origin, nonce) {
   return btoa(JSON.stringify({ o: origin, s: nonce }))
     .replace(/\+/g, "-")
@@ -223,7 +210,6 @@ function decodeStateParam(state) {
   }
 }
 
-// PKCE flow state; corrupted storage counts as no stored flow (state-mismatch error path).
 function readPkceStore() {
   try {
     return JSON.parse(sessionStorage.getItem(PKCE_STORE_KEY) || "null");
@@ -249,6 +235,7 @@ export async function startAuthorizationLogin({ popup = false } = {}) {
   });
   const base = authorizeBaseUrl(cfg);
   const url = `${base}/auth?${params.toString()}`;
+  const entryOrigin = new URL(webRedirectUri(cfg)).origin;
   if (popup) {
     const width = 520;
     // The Dex login form is ~400px tall; 540 leaves balanced whitespace without the dead area of a taller window.
@@ -260,11 +247,13 @@ export async function startAuthorizationLogin({ popup = false } = {}) {
     );
     if (win) return "popup";
   }
+  if (window.location.origin !== entryOrigin) {
+    throw new Error("Sign-in from a different UI address requires an enabled pop-up window");
+  }
   window.location.assign(url);
   return "redirect";
 }
 
-// http(s)-only relay targets decoded from the OAuth state, normalized to a bare origin.
 function parseHttpOrigin(value) {
   try {
     const url = new URL(value);
@@ -274,26 +263,21 @@ function parseHttpOrigin(value) {
   }
 }
 
-/** Finish the flow on /oauth/callback?code&state (direct or entry-relayed); a popup hands the code to the opener. */
+/** Finish the flow on /oauth/callback?code&state; a popup hands the code to the opener. */
 export async function completeAuthorizationLogin() {
   const query = new URLSearchParams(window.location.search);
   const code = query.get("code");
   if (!code) return false;
   const state = query.get("state");
-  const origin = decodeStateParam(state)?.o;
-
-  // Security: `o` in state is attacker-controllable — only the registered browser entry
-  // may relay a code to a foreign origin; any other foreign `o` is an open redirect (DOM-XSS).
-  // parseHttpOrigin normalizes to a bare http(s) origin (no userinfo/path/scheme tricks).
-  const cfg = await getAuthConfig();
-  const entryOrigin = new URL(webRedirectUri(cfg)).origin;
-  const foreignOrigin =
-    origin && origin !== window.location.origin ? parseHttpOrigin(origin) : null;
-  const relayTarget =
-    foreignOrigin && window.location.origin === entryOrigin ? foreignOrigin : null;
 
   if (window.opener) {
-    // Popup: hand the code to the opener (relayTarget when the entry is another origin).
+    const origin = parseHttpOrigin(decodeStateParam(state)?.o);
+    const cfg = await getAuthConfig();
+    const entryOrigin = new URL(webRedirectUri(cfg)).origin;
+    const relayTarget =
+      origin && origin !== window.location.origin && window.location.origin === entryOrigin
+        ? origin
+        : null;
     window.opener.postMessage(
       { type: "appmesh-oauth", code, state },
       relayTarget || window.location.origin
@@ -302,14 +286,6 @@ export async function completeAuthorizationLogin() {
     return "relayed";
   }
 
-  // Redirect entry differs from the UI origin: relay the code there (like the static relay pages).
-  if (relayTarget) {
-    // codeql[js/client-side-unvalidated-url-redirection] relayTarget is a parsed http/https origin honored only when this window is the registered browser entry; the relayed code is unusable without the PKCE verifier held in the originating session.
-    window.location.replace(`${relayTarget}/oauth/callback${window.location.search}`); // codeql[js/xss] relayTarget is pinned to an http(s) origin by parseHttpOrigin, so a javascript: URL is impossible.
-    return "relayed";
-  }
-
-  // Strip ?code=... before the router takes over.
   window.history.replaceState({}, "", "/" + window.location.hash);
   await completeAuthorizationWithCode(code, state);
   return true;
@@ -342,7 +318,6 @@ export function refreshSession() {
   if (!tokens?.refresh_token) return Promise.resolve(null);
   refreshPromise = (async () => {
     try {
-      // snapshot: a concurrent logout (clearSession) can null `tokens` while we await
       const saved = tokens;
       const cfg = await getAuthConfig();
       if (!saved?.refresh_token) return null;

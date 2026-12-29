@@ -1,8 +1,3 @@
-// test/security/request_hardening.cpp
-// Request replay protection and HMAC request signature unit tests. The
-// signature crypto runs against verifyWithSecret so no Security instance is
-// needed; RequestHardening::evaluate is exercised with an installed default
-// Configuration plus hot-update, the same mechanism the daemon uses.
 #include "../../src/daemon/Configuration.h"
 #include "../../src/daemon/security/AuthReplicationTokens.h"
 #include "../../src/daemon/security/ReplayGuard.h"
@@ -27,16 +22,12 @@ namespace
 		return std::to_string(nowSeconds());
 	}
 
-	// RequestHardening is a singleton whose nonce cache survives across test
-	// cases; fresh nonces per evaluation keep sections independent.
 	std::string freshNonce(const char *prefix)
 	{
 		static std::atomic<unsigned long> counter{0};
 		return std::string(prefix) + "-" + std::to_string(counter++);
 	}
 
-	/// Installs a fresh default Configuration and selects the hardening modes
-	/// through the public hot-update path, like SIGHUP reload in the daemon.
 	struct HardeningConfigGuard
 	{
 		HardeningConfigGuard(const std::string &replay, const std::string &signature, int windowSeconds = 300)
@@ -52,20 +43,17 @@ namespace
 		}
 		~HardeningConfigGuard()
 		{
-			// Leave a default configuration behind for any later test.
 			Configuration::instance(std::make_shared<Configuration>());
 		}
 	};
-} // namespace
+}
 
 TEST_CASE("ReplayGuard dedups within the window and forgets after it", "[security][hardening]")
 {
 	ReplayGuard guard;
 	REQUIRE(guard.check("user-a", "n1", std::chrono::seconds(60)) == ReplayGuard::Verdict::First);
 	REQUIRE(guard.check("user-a", "n1", std::chrono::seconds(60)) == ReplayGuard::Verdict::Duplicate);
-	// Namespaces are isolated: the same nonce from another identity is fresh.
 	REQUIRE(guard.check("user-b", "n1", std::chrono::seconds(60)) == ReplayGuard::Verdict::First);
-	// After the window passes the entry no longer reports duplicate.
 	REQUIRE(guard.check("user-a", "n1", std::chrono::seconds(0)) == ReplayGuard::Verdict::First);
 }
 
@@ -75,11 +63,8 @@ TEST_CASE("ReplayGuard flood eviction drops the oldest tenth, not nine tenths", 
 	const auto window = std::chrono::seconds(300);
 	for (std::size_t i = 0; i <= ReplayGuard::MAX_ENTRIES; ++i)
 		guard.check("flood", "nonce-" + std::to_string(i), window);
-	// Crossing the cap sweeps the oldest tenth away; nine tenths of the fresh
-	// flood must survive it.
 	REQUIRE(guard.size() >= ReplayGuard::MAX_ENTRIES * 9 / 10);
 	REQUIRE(guard.size() < ReplayGuard::MAX_ENTRIES);
-	// The evicted oldest nonce is deduped as new again; the newest one is not.
 	REQUIRE(guard.check("flood", "nonce-0", window) == ReplayGuard::Verdict::First);
 	REQUIRE(guard.check("flood", "nonce-" + std::to_string(ReplayGuard::MAX_ENTRIES), window) ==
 			ReplayGuard::Verdict::Duplicate);
@@ -116,7 +101,6 @@ TEST_CASE("RequestSignature canonical string is exact and stable", "[security][h
 		REQUIRE(RequestHardening::canonicalFileRoute("/appmesh/files", body, size) == "/appmesh/files");
 		REQUIRE(body == nullptr);
 		REQUIRE(size == 0);
-		// Non-file paths keep the body bound and the path untouched.
 		body = fakeBody;
 		size = sizeof(fakeBody);
 		REQUIRE(RequestHardening::canonicalFileRoute("/appmesh/apps/my app", body, size) == "/appmesh/apps/my app");
@@ -212,8 +196,6 @@ TEST_CASE("AuthReplication token file accepts per-follower tokens", "[security][
 {
 	SECTION("an unlabeled single-token line is accepted as the shared token")
 	{
-		// The writer side (appmesh-auth.sh issue_replication_token) emits a bare
-		// token per follower file; the parser must not drop those lines.
 		const std::string file = "abc123\n";
 		const auto tokens = AuthReplication::parseTokenFile(file);
 		REQUIRE(tokens.size() == 1);
@@ -239,7 +221,7 @@ TEST_CASE("AuthReplication token file accepts per-follower tokens", "[security][
 		REQUIRE(AuthReplication::matchToken(file, "tok-a") == "master");
 		file = "tok-a master\ntok-b slave1\n";
 		REQUIRE(AuthReplication::matchToken(file, "tok-b") == "slave1");
-		file = "tok-a master\n"; // slave1 revoked
+		file = "tok-a master\n";
 		REQUIRE(AuthReplication::matchToken(file, "tok-b").empty());
 		REQUIRE(AuthReplication::matchToken(file, "tok-a") == "master");
 	}
@@ -303,13 +285,11 @@ TEST_CASE("RequestHardening enforces replay protection per mode", "[security][ha
 	{
 		HardeningConfigGuard guard("enforce", "enforce");
 		auto input = makeInput();
-		// Every scheme casing and spacing the authenticators accept.
 		for (const auto *bearer : {"Bearer amcap1.abc.def", "bearer amcap1.abc.def", "  Bearer   amcap1.abc.def"})
 		{
 			input.bearer = bearer;
 			REQUIRE(RequestHardening::instance().evaluate(input).action == RequestHardening::Decision::Action::Allow);
 		}
-		// A client JWT and the bare prefix are not capabilities.
 		input.bearer = "Bearer eyJhbGciOiJSUzI1NiJ9.payload.sig";
 		const auto jwt = RequestHardening::instance().evaluate(input);
 		REQUIRE(jwt.action == RequestHardening::Decision::Action::Reject);
@@ -320,8 +300,6 @@ TEST_CASE("RequestHardening enforces replay protection per mode", "[security][ha
 
 	SECTION("the replay namespace ignores bearer scheme casing")
 	{
-		// Scheme variants of one credential are one principal: a nonce burned
-		// under one spelling is a duplicate under the other.
 		HardeningConfigGuard guard("enforce", "off");
 		auto input = makeInput();
 		input.nonce = "ns-nonce-1";
@@ -335,9 +313,6 @@ TEST_CASE("RequestHardening enforces replay protection per mode", "[security][ha
 
 	SECTION("unauthenticated signed-looking traffic never feeds the guard")
 	{
-		// Replay-only deployments have no verification result to trust, so
-		// dedup applies to authenticated traffic only: an anonymous flood of
-		// key ids and nonces must not allocate (or churn) guard entries.
 		HardeningConfigGuard guard("enforce", "off");
 		auto input = makeInput();
 		input.bearer.clear();
@@ -345,15 +320,12 @@ TEST_CASE("RequestHardening enforces replay protection per mode", "[security][ha
 		input.nonce = "anon-nonce";
 		const auto sizeBefore = RequestHardening::instance().guard().size();
 		REQUIRE(RequestHardening::instance().evaluate(input).action == RequestHardening::Decision::Action::Allow);
-		// The same nonce replays as new: nothing was recorded to reject it.
 		REQUIRE(RequestHardening::instance().evaluate(input).action == RequestHardening::Decision::Action::Allow);
 		REQUIRE(RequestHardening::instance().guard().size() == sizeBefore);
 	}
 
 	SECTION("authenticated requests with an oversized key id stay bounded")
 	{
-		// A hostile 256MB-frame X-Request-Key must not bloat guard state; the
-		// namespace hashes it, and Worker drops values over 256 bytes anyway.
 		HardeningConfigGuard guard("enforce", "off");
 		auto input = makeInput();
 		input.keyId = std::string(4096, 'k');
@@ -473,7 +445,7 @@ TEST_CASE("RequestHardening exempts the agent forwarding precheck from the signa
 		HardeningConfigGuard guard("off", "enforce");
 		const auto decision = RequestHardening::instance().evaluate(precheckInput());
 		REQUIRE(decision.action == RequestHardening::Decision::Action::Allow);
-		REQUIRE_FALSE(decision.audit); // exempt by design, not a tolerated violation
+		REQUIRE_FALSE(decision.audit);
 	}
 
 	SECTION("enforce: the exemption is exactly that one request shape")
@@ -487,13 +459,13 @@ TEST_CASE("RequestHardening exempts the agent forwarding precheck from the signa
 		};
 		auto input = precheckInput();
 		input.agentPrecheck = false;
-		rejected(input); // no marker header
+		rejected(input);
 		input = precheckInput();
 		input.method = "POST";
-		rejected(input); // wrong method
+		rejected(input);
 		input = precheckInput();
 		input.path = "/appmesh/apps";
-		rejected(input); // wrong path
+		rejected(input);
 	}
 }
 
@@ -531,9 +503,6 @@ TEST_CASE("RequestHardening replay memory matches the timestamp acceptance windo
 
 	SECTION("a nonce first seen `window` seconds ago is still a duplicate")
 	{
-		// The memory window runs to window+30 like the acceptance window;
-		// without that alignment this replay at window+epsilon would pass
-		// both layers. Slow on purpose: real time must cross the window.
 		HardeningConfigGuard guard("enforce", "off", 10);
 		const auto input = makeEdgeInput("edge-slow", nowSeconds());
 		REQUIRE(RequestHardening::instance().evaluate(input).action == RequestHardening::Decision::Action::Allow);
@@ -546,9 +515,6 @@ TEST_CASE("RequestHardening replay memory matches the timestamp acceptance windo
 
 TEST_CASE("RequestSignature golden vectors fix the cross-language wire format", "[security][hardening]")
 {
-	// The same constants five SDK test suites assert against; the fixed
-	// timestamp keeps this on the canonicalString+sign layer, under no time
-	// window. key_id "ak-golden", secret "golden-secret".
 	struct Vector
 	{
 		const char *method;

@@ -23,7 +23,6 @@ _DEFAULT_KB = Path(__file__).resolve().parent.parent / "data" / "kb"
 _KB_DIR = Path(os.getenv("KB_DIR", str(_DEFAULT_KB)))
 
 
-# ---- mock embedding（稀疏 TF-IDF） ----
 
 
 def _tokens(text):
@@ -53,7 +52,6 @@ def _cosine(a, b):
 	return dot / (na * nb) if na and nb else 0.0
 
 
-# ---- 语料缓存（按目录 mtime 失效） ----
 _CACHE = {"mtime": None, "docs": [], "df": {}}
 
 
@@ -72,7 +70,6 @@ def _load_docs():
 		first = text.splitlines()[0].strip() if text.strip() else ""
 		title = first.lstrip("#").strip() or path.name
 		raw.append((path, title, text))
-	# 文档频率（标题 token 记双份，强化标题）
 	df = {}
 	for _, title, text in raw:
 		for tok in set(_tokens(title)):
@@ -109,7 +106,6 @@ def handler(request):
 		return {"status": "error", "message": "'top_k' must be an integer"}
 	top_k = max(0, min(top_k, 50))
 	if os.getenv("KB_EMBEDDING"):
-		# 预留：真实 embedding 接入点（HTTP），当前未配置时使用本地 mock
 		pass
 	docs = _load_docs()
 	qvec = _vec(query, _CACHE["df"])

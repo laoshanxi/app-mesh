@@ -1,5 +1,3 @@
-// src/common/os/process.cpp
-// Platform-agnostic process utilities.
 
 #include "process.h"
 
@@ -42,7 +40,6 @@ namespace os
 
 	std::list<Process> processes()
 	{
-		// Recovered applications may not be daemon descendants.
 		return processSnapshot(0);
 	}
 
@@ -71,4 +68,4 @@ namespace os
 #endif
 	}
 
-} // namespace os
+}

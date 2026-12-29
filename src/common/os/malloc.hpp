@@ -1,4 +1,3 @@
-// src/common/os/malloc.hpp
 #pragma once
 
 namespace os
@@ -21,11 +20,9 @@ namespace os
 			}
 		}
 
-		// Non-copyable
 		MallocRAII(const MallocRAII &) = delete;
 		MallocRAII &operator=(const MallocRAII &) = delete;
 
-		// Movable
 		MallocRAII(MallocRAII &&other) noexcept : m_ptr(other.m_ptr) { other.m_ptr = nullptr; }
 
 		MallocRAII &operator=(MallocRAII &&other) noexcept
@@ -58,7 +55,6 @@ namespace os
 
 		bool valid() const { return m_ptr != nullptr; }
 
-		// Allow pointer-like operations
 		T &operator*() const { return *m_ptr; }
 		T *operator->() const { return m_ptr; }
 		operator T *() const { return m_ptr; }

@@ -19,7 +19,6 @@ _MOCK = Path(os.getenv("JIRA_MOCK_FILE", str(_DEFAULT_MOCK)))
 
 
 def _fetch_issues():
-	# TODO(Phase 1): 换成真实 Jira REST 调用（服务账号 token + requests）
 	return json.loads(_MOCK.read_text(encoding="utf-8"))["issues"]
 
 
@@ -29,7 +28,7 @@ def handler(request):
 	if action == "get":
 		key = str(request.get("key", ""))
 		for issue in issues:
-			if issue.get("key") == key:  # mock 数据缺字段时不整个报错
+			if issue.get("key") == key:
 				return {"status": "ok", "issue": issue}
 		return {"status": "error", "message": f"no such issue: {key}"}
 	if action == "search":

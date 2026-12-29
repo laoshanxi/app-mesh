@@ -1,4 +1,3 @@
-# wss_transport.py
 """WebSocket Secure (WSS) Transport layer handling WebSocket connections."""
 __all__ = ["WSSTransport"]
 
@@ -20,11 +19,8 @@ except ImportError as exc:
 class WSSTransport:
     """WebSocket Secure (WSS) Transport layer with TLS support using synchronous websocket-client library."""
 
-    # Maximum message size: 100 MB
     WSS_MAX_BLOCK_SIZE = 100 * 1024 * 1024
-    # Default connect timeout in seconds
     WSS_CONNECT_TIMEOUT = 30
-    # Default message timeout in seconds
     WSS_MESSAGE_TIMEOUT = 60
 
     def __init__(
@@ -116,11 +112,9 @@ class WSSTransport:
 
         sslopt: dict = {}
 
-        # Prepare SSL options for websocket-client library
         if self.ssl_verify is not False:
             sslopt["cert_reqs"] = ssl.CERT_REQUIRED
             if isinstance(self.ssl_verify, str):
-                # Use custom CA bundle or directory
                 path = Path(self.ssl_verify)
                 if path.is_file():
                     sslopt["ca_certs"] = str(path)
@@ -129,11 +123,9 @@ class WSSTransport:
                 else:
                     raise ValueError(f"ssl_verify path '{self.ssl_verify}' is invalid")
         else:
-            # Disable verification (insecure)
             sslopt["cert_reqs"] = ssl.CERT_NONE
             sslopt["check_hostname"] = False
 
-        # Add client certificate if provided
         if self.ssl_client_cert:
             if isinstance(self.ssl_client_cert, tuple):
                 sslopt["certfile"] = self.ssl_client_cert[0]
@@ -142,8 +134,6 @@ class WSSTransport:
                 sslopt["certfile"] = self.ssl_client_cert
 
         try:
-            # Create WebSocket connection using websocket-client library
-            # websocket-client crashes on header=None ('in None'); pass an empty list instead
             headers = [f"Authorization: Bearer {self._bearer_token}"] if self._bearer_token else []
             self._websocket = create_connection(
                 uri,
@@ -152,7 +142,6 @@ class WSSTransport:
                 sslopt=sslopt if sslopt else None,
                 header=headers,
             )
-            # Set receive timeout for blocking recv calls
             self._websocket.settimeout(self._message_timeout)
 
         except (socket.timeout, socket.error, ssl.SSLError) as e:
@@ -163,7 +152,6 @@ class WSSTransport:
         """Close WebSocket connection."""
         if self._websocket:
             try:
-                # Bound the closing handshake against a silent or stolen close frame.
                 self._websocket.settimeout(3)
                 self._websocket.close()
             except Exception:  # pylint: disable=broad-exception-caught
@@ -189,10 +177,8 @@ class WSSTransport:
         if self._websocket is None:
             return False
         try:
-            # For websocket-client library, check the connected property
             if hasattr(self._websocket, "connected"):
                 return self._websocket.connected
-            # Fallback: if property missing, assume disconnected to trigger reconnection
             return False
         except Exception:  # pylint: disable=broad-exception-caught
             return False
@@ -217,7 +203,6 @@ class WSSTransport:
             raise AppMeshConnectionError("Cannot send message: not connected")
 
         try:
-            # Convert empty list to empty bytes for EOF signal
             message_data = bytes(data) if data else b""
             self._websocket.send_binary(message_data)
 
@@ -256,7 +241,6 @@ class WSSTransport:
             raise TypeError(f"Unexpected data type from WebSocket: {type(data)}")
 
         except socket.timeout as e:
-            # Idle timeout — connection is still healthy; do NOT close, let caller retry
             raise AppMeshTimeoutError(f"Message receive timeout after {self._message_timeout}s") from e
         except WebSocketTimeoutException as e:
             raise AppMeshTimeoutError(f"WebSocket timeout: {e}") from e

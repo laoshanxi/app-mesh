@@ -1,11 +1,9 @@
 """TCP message classes for HTTP-like communication."""
 __all__ = ["RequestMessage", "ResponseMessage"]
 
-# Standard library imports
 from dataclasses import dataclass, field
 from typing import Any, Dict, Type, get_type_hints
 
-# Third-party imports
 import msgpack
 
 

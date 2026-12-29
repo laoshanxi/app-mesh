@@ -1,4 +1,3 @@
-// src/daemon/rest/http/tcp/FileTransferHandler.h
 #pragma once
 
 #include <functional>

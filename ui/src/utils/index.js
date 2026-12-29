@@ -33,7 +33,6 @@ export function parseTime(time, cFormat) {
   }
   const time_str = format.replace(/{([ymdhisa])+}/g, (result, key) => {
     const value = formatObj[key]
-    // Note: getDay() returns 0 on Sunday
     if (key === 'a') { return ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'][value] }
     return value.toString().padStart(2, '0')
   })
@@ -105,28 +104,24 @@ export function formatToLocal(isoString) {
   return date.isValid() ? date.format("YYYY-MM-DD HH:mm:ss") : "";
 }
 
-// epoch seconds -> local "YYYY-MM-DD HH:mm:ss" (daemon *_time fields)
 export function formatEpochSeconds(value) {
   if (!value) return "";
   const date = dayjs.unix(value);
   return date.isValid() ? date.format("YYYY-MM-DD HH:mm:ss") : "";
 }
 
-// seconds within a day -> "HH:mm:ss" (daemon daily_limitation units, tz-free)
 export function formatDaySeconds(value) {
   if (value == null || value === "") return "";
   const seconds = ((Number(value) % 86400) + 86400) % 86400;
   return dayjs.utc(seconds * 1000).format("HH:mm:ss");
 }
 
-// inverse of formatDaySeconds: "HH:mm:ss" -> seconds within a day
 export function dayTimeToSeconds(text) {
   const m = /^(\d{1,2}):(\d{2})(?::(\d{2}))?$/.exec((text || "").trim());
   if (!m) return null;
   return Number(m[1]) * 3600 + Number(m[2]) * 60 + (m[3] ? Number(m[3]) : 0);
 }
 
-// formatDate's display format, but for ISO/RFC3339 input (e.g. workflow timestamps).
 export function formatToLocalIso(isoString) {
   if (!isoString) return "";
   const date = dayjs(isoString);
@@ -141,16 +136,12 @@ export function formatToLocalDayTime(dayTime) {
   return date.isValid() ? date.format("HH:mm:ss") : "";
 }
 
-// local "YYYY-MM-DD HH:mm:ss" -> UTC epoch seconds (app schedule datetimes);
-// strict format parsing is deterministic, Date.parse is engine-defined
 export function localTimeToSeconds(text) {
   if (!text) return null;
   const date = dayjs(text, "YYYY-MM-DD HH:mm:ss", true);
   return date.isValid() ? Math.floor(date.valueOf() / 1000) : null;
 }
 
-// Rewrite bracketed `[YYYY-MM-DD HH:mm:ss]` flow-log tokens from UTC to local time;
-// only parseable timestamp tokens change, the log body passes through.
 export function convertUtcTimestampsToLocal(text) {
   if (!text) return text;
   return text.replace(/\[(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})\]/g, (whole, ts) => {

@@ -1,7 +1,5 @@
-# mqtt_subscriber.py
 # pylint: disable=line-too-long,broad-exception-caught
 import os
-import time
 
 import paho.mqtt.client as mqtt
 from appmesh import AppMeshClient
@@ -30,8 +28,6 @@ def _ssl_verify():
     return None
 
 
-# APPMESH_URL selects the Engine base URL (off-host deployments point at the
-# daemon's published address instead of the local default).
 appmesh_client = AppMeshClient(
     base_url=os.environ.get("APPMESH_URL", "https://127.0.0.1:6060"),
     bearer_token=os.environ["APPMESH_BEARER_TOKEN"],
@@ -55,7 +51,6 @@ def on_message(client, userdata, msg):
     """Handle incoming messages."""
     try:
         payload = msg.payload.decode('utf-8')
-        # data = json.loads(payload)
         print(f"[RECEIVED] {payload}")
         process_device_data(payload)
     except Exception as e:
@@ -73,9 +68,9 @@ def main():
     client.on_connect = on_connect
     client.on_message = on_message
     client.on_disconnect = on_disconnect
-    client.reconnect_delay_set(min_delay=1, max_delay=30)  # Auto-reconnect
+    client.reconnect_delay_set(min_delay=1, max_delay=30)
     client.connect(BROKER, PORT, keepalive=60)
-    client.loop_forever()  # Blocking call
+    client.loop_forever()
 
 
 if __name__ == "__main__":

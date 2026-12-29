@@ -1,6 +1,4 @@
-# src/daemon/security/CMakeLists.txt
 
-# --- Define library ---
 set(SRC_LIST
   AccessTokenStore.cpp
   AuthReplicator.cpp
@@ -26,7 +24,6 @@ set(SRC_LIST
 add_library(security STATIC ${SRC_LIST})
 add_library(${PROJECT_NAME}::security ALIAS security)
 
-# --- Linking ---
 # spdlog: keep the inline registry out of these objects (see rest/CMakeLists.txt).
 target_link_libraries(security PRIVATE spdlog::spdlog)
 if(NOT APPLE AND NOT WIN32)

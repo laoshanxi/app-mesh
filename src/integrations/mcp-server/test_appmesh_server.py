@@ -133,12 +133,10 @@ def _ensure_fastmcp_stub() -> None:
 
 _ensure_fastmcp_stub()
 
-# The in-test stub has no __version__; the wire-level test below only runs
-# against the real fastmcp/mcp SDK.
 HAS_REAL_FASTMCP = getattr(sys.modules["fastmcp"], "__version__", None) is not None
 
 import auth as auth_module  # noqa: E402
-from appmesh import AppMeshAuthError, AppMeshClient, AppMeshRequestError  # noqa: E402
+from appmesh import AppMeshAuthError, AppMeshRequestError  # noqa: E402
 from fastmcp.exceptions import ToolError  # noqa: E402
 
 with mock.patch.object(auth_module, "make_auth_provider", return_value=object()):
@@ -291,18 +289,16 @@ class TestTransferFile(unittest.TestCase):
         return content[0] if isinstance(content, list) else content
 
     @staticmethod
-    def _ticket_response(overwrite=False):
+    def _ticket(overwrite=False):
         headers = {"X-File-Path": "/tmp/up%20file.txt", "X-File-Upload-Ticket": "amupl1.payload.sig"}
         if overwrite:
             headers["X-File-Overwrite"] = "true"
-        resp = mock.Mock()
-        resp.json.return_value = {
+        return {
             "upload_url": "/appmesh/files/redeem",
             "method": "POST",
             "headers": headers,
             "expires_at": 1893456000,
         }
-        return resp
 
     def test_download_returns_resource_link(self):
         result = self.transfer_file("download", remote_file="/opt/appmesh/work/share/a file.txt")
@@ -322,7 +318,7 @@ class TestTransferFile(unittest.TestCase):
         self.assertIn("?target_host=appmesh_slave1", self._link(result).uri)
 
     def test_upload_url(self):
-        self.client._request_http.return_value = self._ticket_response(overwrite=True)
+        self.client.create_upload_ticket.return_value = self._ticket(overwrite=True)
         with mock.patch.dict(os.environ, {"APPMESH_DAEMON_PUBLIC_URL": "https://daemon.example:6060"}):
             result = self.transfer_file("upload_url", remote_file="/tmp/up file.txt", overwrite=True, token=self.token)
         self.assertEqual(result["upload_url"], "https://daemon.example:6060/appmesh/files/redeem")
@@ -333,43 +329,37 @@ class TestTransferFile(unittest.TestCase):
                           "X-File-Upload-Ticket": "amupl1.payload.sig"})
         self.assertEqual(result["expires_at"], 1893456000)
         self.assertIn("single-use", result["note"])
-        self.client._request_http.assert_called_once_with(
-            AppMeshClient._Method.POST,
-            path="/appmesh/files/upload-url",
-            body={"file_path": "/tmp/up file.txt", "overwrite": True},
-        )
+        self.client.create_upload_ticket.assert_called_once_with("/tmp/up file.txt", overwrite=True)
         self.client_factory.assert_called_once_with(self.token, "")
 
     def test_upload_url_target_host_threads_into_redeem_headers(self):
-        self.client._request_http.return_value = self._ticket_response()
+        self.client.create_upload_ticket.return_value = self._ticket()
         result = self.transfer_file("upload_url", remote_file="/tmp/up file.txt",
                                     target_host="appmesh_slave1", token=self.token)
         self.assertEqual(result["headers"]["X-Target-Host"], "appmesh_slave1")
         self.client_factory.assert_called_once_with(self.token, "appmesh_slave1")
 
     def test_upload_url_rejects_malformed_daemon_reply(self):
-        resp = self._ticket_response()
-        # A non-local upload_url would send the ticket to a host we did not issue it for.
-        resp.json.return_value["upload_url"] = "https://other.example:6060/appmesh/files/redeem"
-        self.client._request_http.return_value = resp
+        ticket = self._ticket()
+        ticket["upload_url"] = "https://other.example:6060/appmesh/files/redeem"
+        self.client.create_upload_ticket.return_value = ticket
         with self.assertRaises(ToolError):
             self.transfer_file("upload_url", remote_file="/tmp/up file.txt", token=self.token)
-        # The ticket header is what authenticates the redeem hop; without it the
-        # returned coordinates are useless.
-        resp.json.return_value = self._ticket_response().json.return_value
-        resp.json.return_value["headers"] = {"X-File-Path": "/tmp/up%20file.txt"}
+        ticket = self._ticket()
+        ticket["headers"] = {"X-File-Path": "/tmp/up%20file.txt"}
+        self.client.create_upload_ticket.return_value = ticket
         with self.assertRaises(ToolError):
             self.transfer_file("upload_url", remote_file="/tmp/up file.txt", token=self.token)
 
     def test_upload_url_daemon_error_surfaces_sanitized(self):
-        self.client._request_http.side_effect = AppMeshRequestError(
+        self.client.create_upload_ticket.side_effect = AppMeshRequestError(
             "403 Client Error: Forbidden for url: https://appmesh-master:6060/appmesh/files/upload-url")
         with self.assertRaises(ToolError) as ctx:
             self.transfer_file("upload_url", remote_file="/tmp/up file.txt", token=self.token)
         self.assertEqual(str(ctx.exception), "403 Client Error: Forbidden")
 
     def test_upload_url_rejects_invalid_daemon_public_url(self):
-        self.client._request_http.return_value = self._ticket_response()
+        self.client.create_upload_ticket.return_value = self._ticket()
         bad_urls = [
             "ftp://daemon.example:6060",
             "https://user:pass@daemon.example:6060",

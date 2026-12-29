@@ -1,52 +1,8 @@
-# TEST SAMPLE ONLY. docker-compose*.yaml files are excluded from release
-# packages (cmake/InstallConfig.cmake); this stack demonstrates a cluster and
-# is not a production profile. The administration UI is intentionally off and
-# must never be forwarded by a proxy or published port.
-#
-# App Mesh cluster with the bundled authentication service.
-#
-# appmesh_master owns the authentication service (Dex) and the SQLite identity
-# state. Slaves join as followers. A follower runs no Dex, creates no
-# credentials, and verifies tokens against the master's issuer. The issuer is
-# the compose-network route to the master's Dex listener. Keep it as one
-# identical string on every node and client.
-#
-# In-network usage (the issuer hostname resolves only inside the network):
-#   appm -H wss://appmesh_master:6063 -F appmesh_slave1 logon
-#   appm -H wss://appmesh_master:6063 -F appmesh_slave1 view
-# The CLI speaks WSS on 6063, not the REST port 6060 (the Go agent). The master's
-# TLS material lives in the appmesh_tls volume: the CA survives container
-# re-creation. Peers mount its ca.pem (read-only subpath) to verify the engine;
-# the private keys never leave the master.
-# The optional docker-compose.vault.yaml layer replaces the self-signed
-# generation with central issuance: every node's leaf certificates come from
-# the Vault PKI engine (APPMESH_SSL_SOURCE=vault).
-# Docker on a node is OFF by default (safely lazy). To enable it, mount the
-# host docker.sock into the node container AND grant the agent's user group
-# access to it (e.g. group_add: ["0"] on Docker Desktop, or the socket's own
-# group id), or point the agent at a remote daemon via DOCKER_HOST. A socket
-# mount without group access stays silently lazy — the node never reports a
-# Docker capability and nothing errors. The mounted socket is only for the
-# Go agent's Docker SDK container service; do not mount it into the UI, MCP,
-# or other containers. Native apps in the node container share its UID, so do
-# not run untrusted apps in the same container as the socket.
 # App-level cpu/mem limits (resource_limit) need cgroup v2 delegation, which
 # Docker cannot grant a container: the default /sys/fs/cgroup mount is
 # read-only, and a host bind exposes the whole VM cgroup tree. The daemon
 # rejects limited app registrations with a clear message instead of running
 # them unlimited; bare-metal/VM nodes (daemon owns the cgroup root) work.
-# Host ports use the daemon defaults:
-#   trust the CA once: docker cp appmesh_master:/opt/appmesh/work/ssl/ca.pem ./master-ca.pem
-#   REST/SDK clients: https://127.0.0.1:6060
-#   SDK TCP transport (events, workers): 127.0.0.1:6062
-#   CLI and SDK WSS transport: wss://127.0.0.1:6063, e.g.
-#     appm -H wss://127.0.0.1:6063 --ca-cert ./master-ca.pem logon \
-#       --auth-access-url https://127.0.0.1:6065/auth
-#   host device flow: https://127.0.0.1:6065/auth
-#   host MCP clients: http://127.0.0.1:6070/mcp with a device-flow token
-# Only the first sign-in (administrator enrollment) must run inside the master
-# container: enrollment accepts a loopback client only (see "First sign-in in
-# the compose cluster" in docs/source/engine/Cluster.md).
 name: appmesh_cluster
 services:
   appmesh_master:
@@ -57,12 +13,7 @@ services:
     mem_limit: 4G
     environment:
       - APPMESH_REST_PrometheusExporterListenPort=6061
-      # The base file source gives each node its own self-signed certificate,
-      # so peers cannot verify each other and forwarding needs this false.
-      # This sample has no Vault; docker-compose.vault.yaml issues one shared
-      # CA and sets VerifyServer=true.
       - APPMESH_REST_SSL_VerifyServer=false
-      # Cluster authentication owner: runs the bundled Dex.
       - APPMESH_AUTH_ROLE=owner
       # Canonical issuer for the whole cluster, reachable over the compose
       # network. Dex advertises exactly this string in discovery. The listener
@@ -70,56 +21,28 @@ services:
       - APPMESH_AUTH_ISSUER=https://appmesh_master:6065/auth
       - APPMESH_AUTH_ACCESS_URL=https://127.0.0.1:6065/auth
       - APPMESH_AUTH_CA_PATH=/opt/appmesh/work/ssl/ca.pem
-      # Browser entry that fronts the issuer path: the published web UI (443)
-      # proxies /auth and the login logo. Advertised in /appmesh/auth/config so
-      # WSS/TCP CLI logins hand the browser a reachable, branded address.
       - APPMESH_AUTH_BROWSER_ENTRY=https://127.0.0.1/auth
-      # Bind the Dex listener to the protected compose network for followers.
-      # A non-loopback listener is TLS-only; publish it on host loopback only.
       - APPMESH_AUTH_LISTEN=0.0.0.0:6065
-      # The administration UI stays off and is never proxied (Security.md).
-      #
-      # Cluster authorization replication (owner side): the accept list at
-      # APPMESH_AUTH_REPLICATION_TOKEN_FILE holds one bearer per follower
-      # ("<token> <label>").
-      # The declared follower set is provisioned at bootstrap with per-follower
-      # token files in the shared volume (projected-secret pattern): each
-      # follower mounts exactly its own file (subpath mount below), so
-      # revoking one follower never touches the others and no follower reads
-      # the accept list or a sibling's token. Deployments that prefer a
-      # secrets service layer docker-compose.vault.yaml on top.
       - APPMESH_AUTH_REPLICATION_TOKEN_FILE=/opt/appmesh/work/auth/replication/replication-token
       - APPMESH_AUTH_REPLICATION_FOLLOWERS=appmesh_slave1 appmesh_slave2 appmesh_llm
     volumes:
-      # Keep the generated TLS material in a named volume: the CA survives
-      # container re-creation. Peers mount ca.pem to verify the engine;
-      # the server private key stays with the master.
       - appmesh_tls:/opt/appmesh/work/ssl
-      # Replication credentials, written by this owner only. Each follower
-      # projects exactly its own token file out of the volume (see the
-      # follower services); no follower mounts the volume itself.
       - appmesh_replication:/opt/appmesh/work/auth/replication
-      # Host Docker socket: only the Go agent's Docker SDK uses it.
       - /var/run/docker.sock:/var/run/docker.sock
     group_add:
       - "0"
     healthcheck:
-      # Gates follower startup on authentication readiness. The bootstrap itself
-      # waits for Vault readiness, so restarts converge without crash loops.
       test: ["CMD", "/opt/appmesh/script/appmesh-auth.sh", "service-health"]
-      # Fast probe during start_period, slow in steady state.
       interval: 30s
       start_interval: 1s
       timeout: 5s
       retries: 12
       start_period: 30s
     ports:
-      - "443:443" # for appmesh_ui
-      - "6060:6060" # Go agent REST API for host REST clients and SDKs
-      - "6062:6062" # engine TCP API: SDK TCP transport, event subscriptions, workers
-      - "6063:6063" # engine WSS/HTTPS listener: CLI (appm speaks WSS) and SDK WSS clients
-      # TLS issuer route for host-side device flows only. It binds to
-      # host loopback. Remove it if unneeded.
+      - "443:443"
+      - "6060:6060"
+      - "6062:6062"
+      - "6063:6063"
       - "127.0.0.1:6065:6065"
     cap_drop:
       - ALL
@@ -136,7 +59,6 @@ services:
     restart: always
     image: laoshanxi/appmesh:ui
     environment:
-      # The master Dex listener is TLS on the shared namespace.
       - APP_MESH_AUTH_URL=https://127.0.0.1:6065
     logging:
       driver: "json-file"
@@ -151,19 +73,12 @@ services:
       appmesh_master:
         condition: service_healthy
         restart: true
-    # The image exits by itself after 60s of upstream unreachability and restart: always
-    # re-creates the container. The probe reports only and must not kill: probes run
-    # during start_period too, before the image has bound 443.
     healthcheck:
       test: ["CMD-SHELL", "curl -fsk https://localhost:443/health >/dev/null 2>&1"]
       interval: 10s
       timeout: 5s
       retries: 3
       start_period: 70s
-    # Shares the master's network namespace. The image itself waits for the
-    # loopback API upstream before nginx binds 443, and exits after 60s of
-    # unreachability so restart: always re-creates the container into the
-    # master's live namespace — no healthy-gating is needed here.
     network_mode: "service:appmesh_master"
 
   appmesh_slave1:
@@ -177,38 +92,17 @@ services:
         condition: service_healthy
     environment:
       - APPMESH_REST_PrometheusExporterListenPort=6061
-      # Base sample has no Vault: self-signed per-node certs require false.
-      # The Vault overlay sets VerifyServer=true.
       - APPMESH_REST_SSL_VerifyServer=false
-      # Follower: no local authentication service; same issuer as the master.
       - APPMESH_AUTH_ROLE=follower
       - APPMESH_AUTH_ISSUER=https://appmesh_master:6065/auth
-      # Explicit discovery/JWKS route. The packaged default points at loopback,
-      # and a follower has no local Dex.
       - APPMESH_AUTH_ACCESS_URL=https://appmesh_master:6065/auth
       - APPMESH_AUTH_CA_PATH=/mnt/appmesh-tls/ca.pem
-      # Browser entry from the master: the published web UI (443) fronts the
-      # issuer path. The issuer route resolves only inside the network, so a
-      # follower cannot derive the entry and carries the owner value.
       - APPMESH_AUTH_BROWSER_ENTRY=https://127.0.0.1/auth
-      # Cluster authorization replication (follower side): pull the owner's
-      # policy so a follower serves forwarded requests without a manual
-      # authorization.yaml copy. Each follower presents its OWN token file,
-      # projected read-only out of the shared volume; revoke or rotate one
-      # follower without touching the others.
       - APPMESH_AUTH_REPLICATION_FROM=https://appmesh_master:6063
       - APPMESH_AUTH_REPLICATION_TOKEN_FILE=/opt/appmesh/work/auth/replication/appmesh_slave1.token
       - APPMESH_AUTH_REPLICATION_CA=/mnt/appmesh-tls/ca.pem
-      # Same CSRF allow-list as appmesh_llm (see below).
       - APPMESH_REST_CsrfAllowedOrigins=https://localhost,https://127.0.0.1
     volumes:
-      # Only this follower's own replication token, projected read-only out
-      # of the shared volume (subpath mount; the owner bootstrap creates the
-      # file before the health gate lets followers start): a follower must
-      # not see the accept list, the owner's material, or a sibling's token.
-      # The policy is pulled from the owner's engine listener over TLS,
-      # verified with the owner CA below. Under the Vault layer the same
-      # projected path carries the follower's AppRole credential instead.
       - type: volume
         source: appmesh_replication
         target: /opt/appmesh/work/auth/replication/appmesh_slave1.token
@@ -216,9 +110,6 @@ services:
         volume:
           subpath: appmesh_slave1.token
       - /var/run/docker.sock:/var/run/docker.sock
-      # Only the owner CA, never its private keys: the follower verifies the
-      # owner's engine listener with it and serves TLS under its own
-      # self-signed (or, under the Vault layer, centrally issued) identity.
       - type: volume
         source: appmesh_tls
         target: /mnt/appmesh-tls/ca.pem
@@ -238,10 +129,6 @@ services:
         max-file: "1"
 
 
-  # LLM node: same daemon with the llm-agent app preinstalled and enabled
-  # (laoshanxi/appmesh:llm). Register an API key before first use, e.g. a
-  # gateway token: appm -F appmesh_llm add -D @/opt/appmesh/apps/llm-agent.yaml \
-  #   -z ANTHROPIC_AUTH_TOKEN=<key> -e ANTHROPIC_BASE_URL=<gateway-url> --force
   appmesh_llm:
     hostname: appmesh_llm
     container_name: appmesh_llm
@@ -253,7 +140,6 @@ services:
         condition: service_healthy
     environment:
       - APPMESH_REST_PrometheusExporterListenPort=6061
-      # Base sample has no Vault: self-signed per-node certs require false.
       - APPMESH_REST_SSL_VerifyServer=false
       - APPMESH_AUTH_ROLE=follower
       - APPMESH_AUTH_ISSUER=https://appmesh_master:6065/auth
@@ -263,10 +149,8 @@ services:
       - APPMESH_AUTH_REPLICATION_FROM=https://appmesh_master:6063
       - APPMESH_AUTH_REPLICATION_TOKEN_FILE=/opt/appmesh/work/auth/replication/appmesh_llm.token
       - APPMESH_AUTH_REPLICATION_CA=/mnt/appmesh-tls/ca.pem
-      # Forwarded writes lose X-Forwarded-Host on the TCP hop; allow-list the UI origin.
       - APPMESH_REST_CsrfAllowedOrigins=https://localhost,https://127.0.0.1
     volumes:
-      # Own token + owner CA only, like appmesh_slave1 above.
       - type: volume
         source: appmesh_replication
         target: /opt/appmesh/work/auth/replication/appmesh_llm.token
@@ -279,8 +163,6 @@ services:
         read_only: true
         volume:
           subpath: ca.pem
-    # Liveness only: a follower has no anonymous route, so any HTTP answer
-    # (401 included) proves the REST listener is serving.
     healthcheck:
       test: ["CMD-SHELL", "curl -sk -o /dev/null https://localhost:6060/appmesh/apps"]
       interval: 30s
@@ -313,15 +195,12 @@ services:
       - APPMESH_AUTH_ISSUER=https://appmesh_master:6065/auth
       - APPMESH_AUTH_ACCESS_URL=https://appmesh_master:6065/auth
       - APPMESH_AUTH_CA_PATH=/mnt/appmesh-tls/ca.pem
-      # Same browser entry as the master; it fronts the issuer path.
       - APPMESH_AUTH_BROWSER_ENTRY=https://127.0.0.1/auth
       - APPMESH_AUTH_REPLICATION_FROM=https://appmesh_master:6063
       - APPMESH_AUTH_REPLICATION_TOKEN_FILE=/opt/appmesh/work/auth/replication/appmesh_slave2.token
       - APPMESH_AUTH_REPLICATION_CA=/mnt/appmesh-tls/ca.pem
-      # Same CSRF allow-list as appmesh_llm (see below).
       - APPMESH_REST_CsrfAllowedOrigins=https://localhost,https://127.0.0.1
     volumes:
-      # Own token + owner CA only, like appmesh_slave1 above.
       - type: volume
         source: appmesh_replication
         target: /opt/appmesh/work/auth/replication/appmesh_slave2.token
@@ -347,13 +226,6 @@ services:
         max-size: "10m"
         max-file: "1"
 
-  # MCP server as its own process: the laoshanxi/appmesh:mcp image ships
-  # src/integrations/mcp-server with its Python dependencies baked in. It is
-  # an OAuth resource server: it validates caller tokens against the master's
-  # Dex and forwards the same token to the engine, which enforces RBAC.
-  # The OAuth metadata advertises the in-network issuer, which a host client
-  # cannot resolve; use the device flow or a service-client token
-  # (https://127.0.0.1:6065/auth, scope audience:server:client_id:appmesh-api).
   appmesh_mcp:
     hostname: appmesh_mcp
     container_name: appmesh_mcp
@@ -364,25 +236,16 @@ services:
       appmesh_master:
         condition: service_healthy
     environment:
-      # The engine through the Go agent front, verified with the shared CA.
       - APPMESH_URL=https://appmesh_master:6060
       - APPMESH_CA=/mnt/appmesh-tls/ca.pem
-      # Same TLS issuer as every node and client.
       - APPMESH_AUTH_ISSUER=https://appmesh_master:6065/auth
       - APPMESH_AUTH_ACCESS_URL=https://appmesh_master:6065/auth
       - APPMESH_AUTH_CA_PATH=/mnt/appmesh-tls/ca.pem
       - APPMESH_AUTH_AUDIENCE=appmesh-api
-      # Advertise the published loopback entry to host AI clients.
       - APPMESH_MCP_PUBLIC_URL=http://127.0.0.1:6070
-      # The file tools return curl commands that run on the host, where the
-      # in-network engine name does not resolve.
       - APPMESH_DAEMON_PUBLIC_URL=https://127.0.0.1:6060
-      # No outbound pypi version probe from the MCP container.
       - FASTMCP_CHECK_FOR_UPDATES=off
     volumes:
-      # Only the master CA (a read-only subpath mount of the shared
-      # appmesh_tls volume): the server verifies the engine with it; the
-      # master's private keys are shared with no other service.
       - type: volume
         source: appmesh_tls
         target: /mnt/appmesh-tls/ca.pem
@@ -390,8 +253,6 @@ services:
         volume:
           subpath: ca.pem
     ports:
-      # MCP endpoint for host AI clients. Plaintext on host loopback only,
-      # the same posture as the Dex port; the bearer token carries the auth.
       - "127.0.0.1:6070:6070"
     healthcheck:
       # RFC 9728 protected-resource metadata is always public.
@@ -411,9 +272,5 @@ services:
         max-file: "1"
 
 volumes:
-  # The master's TLS material; only its ca.pem is shared (read-only subpath
-  # mounts) with the followers and the MCP service.
   appmesh_tls:
-  # Cluster replication credentials; written by the owner. Each follower
-  # mounts exactly its own <label>.token as a read-only subpath mount.
   appmesh_replication:

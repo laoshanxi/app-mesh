@@ -1,14 +1,10 @@
-# cmake/InstallRuntime.cmake
 
-# Windows Implementation
 function(_install_runtime_win32 target)
     install(TARGETS ${target}
         RUNTIME_DEPENDENCIES
-            # Directories for search libraries (vcpkg already involve from toolchain file)
             DIRECTORIES
                 "C:/local/bin"
 
-            # Exclude Windows System DLLs (Kernel32, User32, etc.)
             PRE_EXCLUDE_REGEXES
                 "api-ms-.*"
                 "ext-ms-.*"
@@ -19,10 +15,7 @@ function(_install_runtime_win32 target)
     )
 endfunction()
 
-# macOS Implementation
 function(_install_runtime_apple target allowed_prefixes)
-    # TODO: macOS packed extra OS libraries
-    # Default whitelist: only collect from Homebrew, not system libraries
     if(NOT allowed_prefixes)
         set(allowed_prefixes
             "/opt/homebrew/"
@@ -31,20 +24,17 @@ function(_install_runtime_apple target allowed_prefixes)
         )
     endif()
 
-    # Set RPATH for the target
     set_target_properties(${target} PROPERTIES
         INSTALL_RPATH "@executable_path/../${CMAKE_INSTALL_LIBDIR}"
         BUILD_WITH_INSTALL_RPATH FALSE
         INSTALL_RPATH_USE_LINK_PATH FALSE
     )
 
-    # Install executable
     install(TARGETS ${target}
         RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR}
         COMPONENT Runtime
     )
 
-    # Values used by the install-time fixup script below.
     install(CODE "
         set(_target_name \"${target}\")
         set(_target_file \"$<TARGET_FILE:${target}>\")
@@ -55,7 +45,6 @@ function(_install_runtime_apple target allowed_prefixes)
         set(_cmake_binary_dir \"${CMAKE_BINARY_DIR}\")
     " COMPONENT Runtime)
 
-    # Collect dependencies, copy libraries, fix install names/RPATHs, and ad-hoc sign.
     install(CODE [=[
         set(_install_root "$ENV{DESTDIR}${CMAKE_INSTALL_PREFIX}")
         set(_executable_path "${_install_root}/${_install_bindir}/${_target_file_name}")
@@ -70,7 +59,6 @@ function(_install_runtime_apple target allowed_prefixes)
             RESOLVED_DEPENDENCIES_VAR _r_deps
             UNRESOLVED_DEPENDENCIES_VAR _u_deps
 
-            # Exclude system pseudo-libs
             PRE_EXCLUDE_REGEXES
                 "^/usr/lib/.*"
                 "^/System/.*"
@@ -85,12 +73,10 @@ function(_install_runtime_apple target allowed_prefixes)
                 "^/Library/.*"
         )
 
-        # Deduplicate copied libs; parallel lists map symlink or realpath basename -> copied name.
         set(_processed_libs "")
         set(_lookup_keys "")
         set(_lookup_vals "")
 
-        # Filter and copy only libraries matching the whitelist
         foreach(_file IN LISTS _r_deps)
             set(_should_copy FALSE)
 
@@ -157,7 +143,6 @@ function(_install_runtime_apple target allowed_prefixes)
             endif()
         endforeach()
 
-        # Strip host RPATHs, rewrite bundled deps to @rpath, and add relocatable RPATHs.
         foreach(_file_to_fix IN LISTS _files_to_fix)
             execute_process(
                 COMMAND otool -l "${_file_to_fix}"
@@ -275,7 +260,6 @@ function(_install_runtime_apple target allowed_prefixes)
             ERROR_QUIET
         )
 
-        # Re-sign every modified Mach-O binary and library with an ad-hoc signature.
         foreach(_file_to_sign IN LISTS _files_to_fix)
             execute_process(
                 COMMAND codesign --force --sign - "${_file_to_sign}"
@@ -295,9 +279,7 @@ function(_install_runtime_apple target allowed_prefixes)
     ]=] COMPONENT Runtime)
 endfunction()
 
-# Linux Implementation
 function(_install_runtime_linux target)
-    # Set RPATH for the target - $ORIGIN allows relocation.
     set_target_properties(${target} PROPERTIES
         INSTALL_RPATH "\$ORIGIN/../${CMAKE_INSTALL_LIBDIR}"
         BUILD_WITH_INSTALL_RPATH FALSE
@@ -314,7 +296,6 @@ function(_install_runtime_linux target)
             DIRECTORIES
                 "/usr/local/lib"
                 "/usr/local/ssl/lib"
-            # Exclude the loader and the glibc / C++ / zlib runtimes
             PRE_EXCLUDE_REGEXES
                 "ld-linux.*"
                 "linux-vdso.*"
@@ -325,7 +306,6 @@ function(_install_runtime_linux target)
         LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR} COMPONENT Runtime
     )
 
-    # Rewrite bundled shared libraries to $ORIGIN so direct cmake --install stays relocatable.
     install(CODE "set(_install_libdir \"${CMAKE_INSTALL_LIBDIR}\")" COMPONENT Runtime)
     install(CODE [=[
         set(_lib_dest "$ENV{DESTDIR}${CMAKE_INSTALL_PREFIX}/${_install_libdir}")
@@ -350,9 +330,6 @@ function(_install_runtime_linux target)
     ]=] COMPONENT Runtime)
 endfunction()
 
-# ==============================================================================
-# install_runtime Function
-# ==============================================================================
 function(install_runtime)
     set(options)
     set(oneValueArgs TARGET)

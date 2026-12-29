@@ -1,4 +1,3 @@
-// src/daemon/rest/http/tcp/TcpClientStream.cpp
 #include "TcpClientStream.h"
 
 #include <chrono>
@@ -15,8 +14,6 @@
 
 namespace
 {
-	// Connections are spread over an event-loop pool so one busy peer cannot
-	// serialize the rest. A connection binds to one loop for its lifetime.
 	trantor::EventLoop *forwardingLoop(const std::string &key)
 	{
 		static auto pool = []()
@@ -29,7 +26,7 @@ namespace
 
 		const auto index = std::hash<std::string>{}(key) % pool->size();
 		auto *loop = pool->getLoop(index);
-		while (loop == nullptr) // pool threads still starting up
+		while (loop == nullptr)
 			std::this_thread::sleep_for(std::chrono::milliseconds(1));
 		return loop;
 	}
@@ -113,7 +110,6 @@ bool TcpClientStream::connect(const ForwardingConnectOptions &options)
 	}
 	catch (const std::exception &ex)
 	{
-		// A failed outbound connect must never take the daemon down.
 		LOG_ERR << fname << "Cannot create a client for <" << host << ":" << port << ">: " << ex.what();
 		return false;
 	}
@@ -165,7 +161,6 @@ void TcpClientStream::onMessage(const trantor::TcpConnectionPtr &conn, trantor::
 		const bool ok = tcpframe::drainFrames(*buf,
 											  [this](const char *payload, uint32_t len)
 											  {
-												  // An empty frame carries no response payload.
 												  if (len > 0 && m_dataCb)
 													  m_dataCb(std::vector<std::uint8_t>(payload, payload + len));
 											  });
@@ -177,7 +172,6 @@ void TcpClientStream::onMessage(const trantor::TcpConnectionPtr &conn, trantor::
 	}
 	catch (const std::exception &ex)
 	{
-		// Do not let a reply-path exception terminate the event loop.
 		LOG_ERR << fname << "exception: " << ex.what();
 	}
 	catch (...)
@@ -195,7 +189,6 @@ bool TcpClientStream::send(const char *data, std::size_t len)
 	}
 	if (!conn || !conn->connected())
 	{
-		// Tear down: the close path fails pending requests, the next one reconnects.
 		shutdown();
 		return false;
 	}

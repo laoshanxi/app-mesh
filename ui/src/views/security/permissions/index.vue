@@ -41,8 +41,6 @@ export default {
       permissions: [],
       permissionsLoadFailed: false,
       permissionRules: {},
-      // Permissions the role had when the form was filled: the baseline for
-      // the save-time empty-list confirmation.
       initialPermissions: [],
     };
   },
@@ -124,17 +122,12 @@ export default {
       this.$emit("close");
     },
     reset() {
-      // Not $refs.permissionFormDom.resetFields(): the drawer content mounts
-      // once and is reused across roles, so form-item "initial" values would
-      // be the first-opened role's. Re-sync from the current prop instead.
       this.setFromWithProps();
     },
 
     async savePermissions() {
       if (this.permissionsLoadFailed) return;
       const target = this.permissionForm.permissions || [];
-      // Data-loss guard: clearing a role that had permissions is a one-click
-      // foot-gun in the transfer UI — require an explicit second confirmation.
       if (this.initialPermissions.length > 0 && target.length === 0) {
         try {
           await ElMessageBox.confirm(
@@ -148,7 +141,7 @@ export default {
             }
           );
         } catch {
-          return; // canceled: keep the drawer open with the current selection
+          return;
         }
       }
       getClient().updateRole(
@@ -193,7 +186,6 @@ export default {
 }
 
 .right-drawer .dialog-footer {
-  /* same action-bar metrics as the Configuration page footer */
   border-top: 1px solid #ebeef5;
   background-color: #ffffff;
   width: 100%;

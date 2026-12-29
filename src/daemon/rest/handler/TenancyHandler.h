@@ -1,4 +1,3 @@
-// src/daemon/rest/handler/TenancyHandler.h
 #pragma once
 
 #include <memory>
@@ -26,14 +25,12 @@ constexpr auto REST_PATH_NAMESPACE_APP_ENABLE = "/appmesh/namespaces/{namespace}
 constexpr auto REST_PATH_NAMESPACE_APP_DISABLE = "/appmesh/namespaces/{namespace}/apps/{app}/disable";
 constexpr auto REST_PATH_NAMESPACE_APP_TASK = "/appmesh/namespaces/{namespace}/apps/{app}/task";
 
-// 2. Namespace roles and bindings
 constexpr auto REST_PATH_NAMESPACE_ROLES = "/appmesh/namespaces/{namespace}/roles";
 constexpr auto REST_PATH_NAMESPACE_ROLE = "/appmesh/namespaces/{namespace}/roles/{role}";
 constexpr auto REST_PATH_NAMESPACE_BINDINGS = "/appmesh/namespaces/{namespace}/bindings";
 constexpr auto REST_PATH_NAMESPACE_BINDINGS_EFFECTIVE = "/appmesh/namespaces/{namespace}/bindings/effective";
 constexpr auto REST_PATH_NAMESPACE_BINDING = "/appmesh/namespaces/{namespace}/bindings/{binding:!effective}";
 
-// 3. Groups and policy documents
 constexpr auto REST_PATH_SEC_GROUPS = "/appmesh/security/groups";
 constexpr auto REST_PATH_SEC_GROUP = "/appmesh/security/groups/{group}";
 constexpr auto REST_PATH_SEC_POLICY = "/appmesh/security/policy";

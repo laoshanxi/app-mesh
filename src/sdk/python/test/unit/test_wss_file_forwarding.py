@@ -17,7 +17,7 @@ def _octet_stream_response(body: bytes = b"") -> requests.Response:
     resp.status_code = 200
     resp.headers = CaseInsensitiveDict({"Content-Type": "application/octet-stream"})
     resp._content = body
-    resp._content_consumed = True  # iter_content() then slices _content instead of reading raw
+    resp._content_consumed = True
     return resp
 
 
@@ -30,7 +30,7 @@ class TestWSSFileDataChannelForwarding(unittest.TestCase):
     def _client(self, forward_to) -> AppMeshClientWSS:
         client = AppMeshClientWSS(("gateway.local", 6063), ssl_verify=False, bearer_token="token")
         client.forward_to = forward_to
-        client._request_http = mock.Mock()  # the upload control-channel precheck answers 200 (download has none)
+        client._request_http = mock.Mock()
         return client
 
     def test_download_data_request_carries_forward_target(self):

@@ -1,13 +1,4 @@
 #!/usr/bin/env bash
-################################################################################
-# Unit tests for the local admin access-token commands in appmesh-auth.sh.
-#
-# Tokens are issued with an explicit lifetime, stored as hashes only, listed
-# without secrets, replaced (old revoked, new issued), and revoked immediately.
-# No daemon or network is needed.
-#
-# Run: bash test/identity/test_access_tokens.sh
-################################################################################
 set -euo pipefail
 
 SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
@@ -123,7 +114,6 @@ MONTH_FILE="${APPMESH_WORK_DIR}/auth/tokens/${MONTH_ID}.token"
 "${AUTH_SCRIPT}" access-token revoke "${MONTH_ID}" >/dev/null
 ok "1mo is accepted as a 30-day lifetime"
 
-# Non-default BaseConfig.WorkingDirectory in config.yaml must resolve like the daemon.
 CUSTOM_ROOT="${TMP}/custom-root"
 CUSTOM_WORK="${CUSTOM_ROOT}/custom-work"
 mkdir -p "${CUSTOM_ROOT}/config" "${CUSTOM_WORK}/config"

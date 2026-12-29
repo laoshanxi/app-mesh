@@ -30,8 +30,6 @@ pub async fn apply(cli: &Cli, args: &ApplyArgs) -> Result<i32> {
     Ok(0)
 }
 
-/// Parse multi-document YAML or JSON policy files, including the export wrapper
-/// `{"revision": N, "documents": [...]}` and document arrays, and validate each document locally.
 pub(crate) fn parse_policy_documents(content: &str) -> Result<Vec<Value>> {
     let mut documents = Vec::new();
     for (index, document) in serde_yaml::Deserializer::from_str(content).enumerate() {
@@ -214,7 +212,6 @@ mod tests {
             vec!["validated Namespace/team-a".to_string(), "unchanged RoleBinding/team-a/b-team-a".to_string()]
         );
 
-        // Older servers without change detail fall back to the input documents.
         let input = vec![json!({"kind": "Namespace", "metadata": {"name": "team-a"}})];
         assert_eq!(apply_status_lines(&json!({}), &input, false), vec!["applied Namespace/team-a".to_string()]);
     }

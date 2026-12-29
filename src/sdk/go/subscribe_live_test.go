@@ -1,11 +1,5 @@
 package appmesh
 
-// Live-daemon tests for the sub/pub fixes (guarded by APPMESH_BEARER_TOKEN, like
-// the other integration tests). They verify against a real daemon:
-//   - subscribe-based WaitForRun streams STDOUT and returns the exit code
-//   - the atomic RegisterApp(subscribe_events) + RegisterEventCallback flush
-//   - the F1 file-transfer guard: download is rejected while the demuxer owns
-//     the read side, and works again after Unsubscribe
 
 import (
 	"context"
@@ -20,7 +14,6 @@ import (
 
 func liveTCPClient(t *testing.T) *AppMeshClientTCP {
 	t.Helper()
-	// Skip before dialing so offline runs skip instead of failing on connect.
 	token := requireBearerToken(t)
 	client, err := NewTCPClient(Option{InsecureSkipVerify: true})
 	require.NoError(t, err)
@@ -28,7 +21,6 @@ func liveTCPClient(t *testing.T) *AppMeshClientTCP {
 	return client
 }
 
-// Conformance: S6 + STDOUT streaming over a live TCP transport.
 func TestLiveTCPWaitForRunStreams(t *testing.T) {
 	client := liveTCPClient(t)
 	defer client.CloseConnection()
@@ -53,9 +45,6 @@ func TestLiveTCPWaitForRunStreams(t *testing.T) {
 	assert.Contains(t, output.String(), "live-stdout-line-2")
 }
 
-// The daemon installs an atomic subscription before the add-app response, so the
-// START event can precede it; the demuxer must deliver it to the callback
-// registered afterwards (pre-registration buffer flush).
 func TestLiveTCPAtomicRegisterAppDeliversStartEvent(t *testing.T) {
 	client := liveTCPClient(t)
 	defer client.CloseConnection()
@@ -93,7 +82,6 @@ func TestLiveTCPAtomicRegisterAppDeliversStartEvent(t *testing.T) {
 	_, _ = client.DeleteApp(name)
 }
 
-// File transfers must succeed via an ephemeral connection while subscribed and after unsubscribe.
 func TestLiveTCPFileTransferGuard(t *testing.T) {
 	client := liveTCPClient(t)
 	defer client.CloseConnection()
@@ -108,9 +96,7 @@ func TestLiveTCPFileTransferGuard(t *testing.T) {
 	require.NoError(t, client.DownloadFile("/opt/appmesh/work/share/guarded-seed", t.TempDir()+"/after-unsub", false))
 }
 
-// WSS variant of the subscribe-based wait.
 func TestLiveWSSWaitForRun(t *testing.T) {
-	// Skip before dialing so offline runs skip instead of failing on connect.
 	bearer := requireBearerToken(t)
 	client, err := NewWSSClient(Option{InsecureSkipVerify: true})
 	require.NoError(t, err)
@@ -135,8 +121,6 @@ func TestLiveWSSWaitForRun(t *testing.T) {
 	assert.Contains(t, output.String(), "wss-stdout-line")
 }
 
-// 401 over TCP replays once with a refreshed bearer: a deliberately stale token
-// is rejected, the provider rotates it, and the replayed request succeeds.
 func TestLiveTCP401RefreshRetry(t *testing.T) {
 	valid := requireBearerToken(t)
 	client, err := NewTCPClient(Option{InsecureSkipVerify: true})

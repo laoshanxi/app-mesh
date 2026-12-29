@@ -15,7 +15,6 @@ import (
 )
 
 const (
-	// Liveness-marker cadence; the daemon's staleness window covers three misses.
 	containerEventSyncInterval = 30 * time.Second
 	containerEventPath         = "/appmesh/internal/container-event"
 )
@@ -28,7 +27,6 @@ func StartContainerEventsPush(ctx context.Context) {
 		return
 	}
 	go func() {
-		// Reconnect loop; each (re)subscribe sends a fresh liveness marker.
 		for {
 			if ctx.Err() != nil {
 				return
@@ -43,8 +41,6 @@ func StartContainerEventsPush(ctx context.Context) {
 	}()
 }
 
-// dockerEndpointConfigured mirrors RegisterContainerRoutes' gates: the
-// Docker.Enable switch, then a configured endpoint.
 func dockerEndpointConfigured() bool { return dockerGateError() == nil }
 
 func runEventsSubscription(ctx context.Context) {
@@ -89,15 +85,12 @@ func runEventsSubscription(ctx context.Context) {
 	}
 }
 
-// containerEvent is the push wire format; App carries the appmesh.app label.
 type containerEvent struct {
 	Type        string `json:"type"`
 	App         string `json:"app,omitempty"`
 	ContainerId string `json:"containerId,omitempty"`
 }
 
-// pushContainerEvent signs with the boot PSK like the daemon's internal
-// routes; failures are logged and dropped (the poll fallback covers a loss).
 func pushContainerEvent(event containerEvent) {
 	if cloud.AgentToCPPHMAC == nil {
 		return

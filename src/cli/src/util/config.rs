@@ -78,7 +78,6 @@ pub struct DaemonTlsConfig {
     pub client_cert: Option<PathBuf>,
     pub client_key: Option<PathBuf>,
     pub verify_server: bool,
-    // A ws:// or http:// endpoint: the daemon listener is plaintext.
     pub plain: bool,
 }
 
@@ -196,9 +195,6 @@ pub fn save_session(session: &StoredSession) -> Result<()> {
 
 fn save_session_in(dir: &Path, session: &StoredSession) -> Result<()> {
     ensure_private_directory(dir)?;
-    // Read the victims before the write below supersedes them: a logon that
-    // displaces a different principal for this endpoint was the silent
-    // identity-swap foot-gun, so name what it replaces.
     let displaced = displaced_principals(dir, session);
     if let Some(notice) = replacement_notice(&session.engine_endpoint, &displaced, session.principal.as_deref()) {
         eprintln!("{}", notice);
@@ -215,8 +211,6 @@ fn save_session_in(dir: &Path, session: &StoredSession) -> Result<()> {
     #[cfg(unix)]
     std::fs::File::open(dir).and_then(|directory| directory.sync_all()).context("sync OAuth session directory")?;
 
-    // Exactly one active OAuth identity is selected per Engine endpoint. Remove stale
-    // profiles only after the new session is durable.
     for entry in std::fs::read_dir(dir).context("list OAuth sessions")? {
         let entry = entry?;
         let candidate = entry.path();
@@ -348,10 +342,8 @@ impl SessionLock {
         let pid = std::process::id();
         let deadline = std::time::Instant::now() + SESSION_LOCK_WAIT_LIMIT;
         loop {
-            match std::fs::OpenOptions::new().write(true).create_new(true).open(&path) {
+            match std::fs::OpenOptions::new().write(true).create_new(true).open(path) {
                 Ok(mut file) => {
-                    // Name the holder so a waiter can tell a live process from a
-                    // crashed one; a failed write only costs the mtime fallback.
                     let _ = write!(file, "{}", pid);
                     return Ok(Self { path: path.to_path_buf(), pid });
                 }
@@ -380,15 +372,9 @@ fn lock_holder_dead(path: &Path) -> bool {
     let content = std::fs::read_to_string(path).unwrap_or_default();
     if let Ok(pid) = content.trim().parse::<u32>() {
         if pid == std::process::id() {
-            // Pid reuse: this process is a waiter, never the holder, so the
-            // file's age is the only signal left.
         } else if !process_alive(pid) {
             return true;
         } else {
-            // A live pid outranks the plain stale window: a holder refreshing
-            // tokens can outlast it. Only a holder that has held for many
-            // times the window is declared gone — that is the recycled-pid or
-            // zombie case, not a slow refresh.
             return lock_older_than(path, HOLDER_PID_STALE_AFTER);
         }
     }
@@ -424,8 +410,6 @@ fn process_alive(pid: u32) -> bool {
 
 impl Drop for SessionLock {
     fn drop(&mut self) {
-        // Remove the lock only while it still names this process: a waiter may
-        // already have stolen a lock we held past its holder's lifetime.
         let ours = std::fs::read_to_string(&self.path).is_ok_and(|content| content.trim().parse::<u32>() == Ok(self.pid));
         if ours {
             let _ = std::fs::remove_file(&self.path);
@@ -555,7 +539,6 @@ fn load_config_at(path: &Path) -> Option<CliConfig> {
 
 fn persist_config(cfg: &CliConfig) {
     let path = config_path();
-    // Never replace a newer CLI's file: this version would drop its fields.
     if let Some(existing) = load_config_at(&path) {
         if existing.version > CONFIG_VERSION {
             return;
@@ -568,7 +551,6 @@ fn persist_config_at(path: &Path, cfg: &CliConfig) {
     let Ok(content) = serde_json::to_string_pretty(cfg) else {
         return;
     };
-    // Replace atomically: a parallel CLI may read at any time.
     let Some(dir) = path.parent() else {
         return;
     };
@@ -692,7 +674,6 @@ fn default_install_home() -> PathBuf {
 
 /// Read daemon config.yaml for TLS config and WSS port.
 pub fn load_daemon_config(explicit_home: Option<&Path>) -> (Option<(String, u16)>, DaemonTlsConfig) {
-    // The env override applies even when no config file is found.
     let ssl_env = std::env::var(ENV_REST_SSL_ENABLED).ok();
     let home = detect_appmesh_home(explicit_home).unwrap_or_else(default_install_home);
     let initial_work_dir = detect_appmesh_work_dir(&home, None);
@@ -715,8 +696,6 @@ pub fn load_daemon_config(explicit_home: Option<&Path>) -> (Option<(String, u16)
         }
     }
 
-    // Mirror the daemon's APPMESH_REST_<Key> overrides so a shifted/custom
-    // listener stays reachable even without a config.yaml or RestListenAddress.
     let env_wss_port =
         std::env::var("APPMESH_REST_WebSocketPort").ok().and_then(|v| v.trim().parse::<u16>().ok()).filter(|p| *p > 0);
     let wss_port = env_wss_port.or(parsed.wss_port).unwrap_or(DEFAULT_WSS_PORT);
@@ -737,8 +716,6 @@ pub fn load_daemon_config(explicit_home: Option<&Path>) -> (Option<(String, u16)
             default_ca.exists().then_some(default_ca)
         }
     };
-    // Client cert/key are mTLS opt-in: a missing or unreadable file means no client
-    // certificate, never a connection failure (root-only daemon keys stay out of a user CLI).
     let client_cert =
         parsed.client_cert.map(|p| resolve_readable_path(&home, &work_dir, &p)).filter(|p| is_readable_file(p));
     let client_key = parsed.client_key.map(|p| resolve_readable_path(&home, &work_dir, &p)).filter(|p| is_readable_file(p));
@@ -949,17 +926,14 @@ mod tests {
 
     #[test]
     fn env_ssl_plain_mirrors_the_daemon_coercion() {
-        // Unset: the config.yaml value decides.
         assert!(!env_ssl_plain(None, false));
         assert!(env_ssl_plain(None, true));
-        // "false" and any non-"true" string switch to plain, like the daemon.
         assert!(env_ssl_plain(Some("false"), false));
         assert!(env_ssl_plain(Some("false"), true));
         assert!(env_ssl_plain(Some(""), true));
         assert!(env_ssl_plain(Some("TRUE"), false));
         assert!(!env_ssl_plain(Some("true"), true));
         assert!(!env_ssl_plain(Some("true"), false));
-        // Numeric coercion: > 0 keeps TLS, zero or negative goes plain.
         assert!(!env_ssl_plain(Some("1"), true));
         assert!(!env_ssl_plain(Some("+5"), true));
         assert!(env_ssl_plain(Some("0"), false));
@@ -1015,8 +989,6 @@ mod tests {
 
     #[test]
     fn stored_fields_load_as_written() {
-        // The loader never repairs or drops fields; an unusable CA path
-        // surfaces later as the CA loader's own error.
         let dir = tempfile::tempdir().expect("create config directory");
         let path = dir.path().join("config.json");
         let missing = dir.path().join("gone.pem");
@@ -1035,7 +1007,6 @@ mod tests {
 
     #[test]
     fn newer_config_is_never_rewritten() {
-        // A later CLI may add fields; reading must not drop or repair them.
         let dir = tempfile::tempdir().expect("create config directory");
         let path = dir.path().join("config.json");
         let missing = dir.path().join("gone.pem");
@@ -1065,7 +1036,6 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn remembered_ca_keeps_symlink_indirection() {
-        // Rotation swaps the certificate behind a stable symlink.
         let dir = tempfile::tempdir().expect("create config directory");
         let target = dir.path().join("ca-2026.pem");
         std::fs::write(&target, "-----BEGIN CERTIFICATE-----\n").expect("write CA");
@@ -1108,7 +1078,6 @@ mod tests {
         let wanted = test_session("wss://engine:6063");
         write_session(&dir.path().join("other.json"), &other);
         write_session(&dir.path().join("wanted.json"), &wanted);
-        // Corrupt JSON must not abort the scan for the remaining candidates.
         let broken = dir.path().join("broken.json");
         std::fs::write(&broken, "{ not valid json").expect("write broken session");
         #[cfg(unix)]
@@ -1137,7 +1106,6 @@ mod tests {
             std::fs::set_permissions(&leaky, std::fs::Permissions::from_mode(0o644)).expect("loosen leaky session");
         }
 
-        // The loose file is skipped, not fatal, and never returned.
         let loaded = load_session_from(dir.path(), "wss://engine:6063").expect("one safe candidate keeps the load usable");
         assert!(loaded.is_some(), "safe candidate must still be found");
 
@@ -1163,14 +1131,12 @@ mod tests {
 
     #[test]
     fn state_root_overrides_the_cli_state_dirs() {
-        // Without the override the OS locations keep the existing layout.
         if let Some(base) = dirs::config_dir() {
             assert_eq!(resolve_config_dir(None), base.join(app_dir_name()));
         }
         if let Some(base) = dirs::data_local_dir() {
             assert_eq!(resolve_session_dir(None), base.join(app_dir_name()).join("oauth"));
         }
-        // APPMESH_CLI_HOME becomes the state root with the same layout inside it.
         let cli_home = tempfile::tempdir().expect("create cli state root");
         assert_eq!(resolve_config_dir(Some(cli_home.path())), cli_home.path().join(app_dir_name()));
         assert_eq!(resolve_session_dir(Some(cli_home.path())), cli_home.path().join(app_dir_name()).join("oauth"));
@@ -1219,7 +1185,6 @@ mod tests {
         std::fs::write(&exe_cfg, "REST: {}\n").unwrap();
         let canonical_exe_root = std::fs::canonicalize(exe_root.path()).unwrap();
 
-        // 1. Explicit --home wins over everything (even when nonexistent).
         assert_eq!(
             detect_appmesh_home_with(
                 Some(&missing),
@@ -1230,13 +1195,11 @@ mod tests {
             Some(missing.clone())
         );
 
-        // 2. Existing APPMESH_HOME beats exe tree with config layout and OS default.
         assert_eq!(
             detect_appmesh_home_with(None, Some(env_dir.path().to_str().unwrap()), Some(&exe_bin), os_default.path()),
             Some(env_dir.path().to_path_buf())
         );
 
-        // 3. Exe tree with config/config.yaml beats existing OS default (and skips missing/empty env).
         assert_eq!(
             detect_appmesh_home_with(None, Some(missing.to_str().unwrap()), Some(&exe_bin), os_default.path()),
             Some(canonical_exe_root.clone())
@@ -1246,7 +1209,6 @@ mod tests {
             Some(canonical_exe_root.clone())
         );
 
-        // 3b. Exe tree with work/config/config.yaml also beats existing OS default.
         std::fs::remove_file(&exe_cfg).unwrap();
         let exe_work_cfg = exe_root.path().join("work").join("config").join("config.yaml");
         std::fs::create_dir_all(exe_work_cfg.parent().unwrap()).unwrap();
@@ -1256,16 +1218,13 @@ mod tests {
             Some(canonical_exe_root.clone())
         );
 
-        // 4. Without config layout in exe tree, existing OS default wins.
         std::fs::remove_file(&exe_work_cfg).unwrap();
         assert_eq!(
             detect_appmesh_home_with(None, None, Some(&exe_bin), os_default.path()),
             Some(os_default.path().to_path_buf())
         );
 
-        // 5. Final fallback: exe parent-parent when OS default is absent.
         assert_eq!(detect_appmesh_home_with(None, None, Some(&exe_bin), &missing), Some(canonical_exe_root));
-        // Raw exe path fallback when canonicalize fails.
         let synthetic_exe = missing.join("install").join("bin").join("appm");
         assert_eq!(detect_appmesh_home_with(None, None, Some(&synthetic_exe), &missing), Some(missing.join("install")));
     }
@@ -1407,7 +1366,6 @@ REST:
         assert!(!tls.verify_server);
         assert!(!tls.plain);
 
-        // When work_dir/config/config.yaml exists, it is re-parsed and overrides home/config/config.yaml.
         std::fs::create_dir_all(custom_work.join("config")).unwrap();
         std::fs::write(
             custom_work.join("config/config.yaml"),
@@ -1426,12 +1384,10 @@ REST:
         assert!(tls.verify_server);
         assert!(tls.plain);
 
-        // Env SSL override still takes precedence over config.yaml.
         env.set(ENV_REST_SSL_ENABLED, "true");
         let (_, tls) = load_daemon_config(Some(home));
         assert!(!tls.plain);
 
-        // Even with no config.yaml, local ssl/ca.pem and env SSL override are picked up.
         let bare = tempfile::tempdir().expect("create bare install");
         std::fs::create_dir_all(bare.path().join("ssl")).unwrap();
         std::fs::write(bare.path().join("ssl/ca.pem"), "bare-ca").unwrap();
@@ -1452,8 +1408,6 @@ REST:
         env.remove(ENV_BASE_WORK_DIR);
         env.remove(ENV_REST_SSL_ENABLED);
 
-        // A packaged daemon keeps client-key.pem root-only; a user CLI must not
-        // treat the unreadable file as a configured mTLS pair and fail to build.
         let dir = tempfile::tempdir().expect("create install");
         let home = dir.path();
         std::fs::create_dir_all(home.join("config")).unwrap();
@@ -1496,9 +1450,7 @@ REST:
         std::fs::write(&daemon_ca, "daemon-ca").unwrap();
         let cli_ca = home.join("explicit-ca.pem");
 
-        // The CA that verified the connection is the path the diagnostic names.
         assert_eq!(engine_ca_path(Some(home), Some(&cli_ca)), cli_ca.display().to_string());
-        // Without the flag, the daemon-resolved CA remains the reported default.
         assert_eq!(engine_ca_path(Some(home), None), daemon_ca.display().to_string());
     }
 
@@ -1513,14 +1465,12 @@ REST:
     fn save_supersedes_the_endpoint_and_secures_the_files() {
         let dir = tempfile::tempdir().expect("create session directory");
         let mut first = principal_session("wss://engine:6063", "admin@appmesh.local");
-        // A different issuer hashes to a different file at the same endpoint.
         first.oauth = OAuthConfig::new("https://other-auth", "https://other-auth", "appmesh-cli");
         save_session_in(dir.path(), &first).expect("save first profile");
 
         let second = principal_session("wss://engine:6063", "admin@appmesh.local");
         save_session_in(dir.path(), &second).expect("save second profile");
 
-        // Exactly one session remains for the endpoint, and the private modes hold.
         let loaded = load_session_from(dir.path(), "wss://engine:6063").expect("load surviving session");
         let loaded = loaded.expect("one session survives the supersede");
         assert_eq!(loaded.principal.as_deref(), Some("admin@appmesh.local"));
@@ -1547,17 +1497,13 @@ REST:
                 current,
             )
         };
-        // Displacing another principal is exactly the silent swap to surface.
         let notice = notice_for(&["admin@appmesh.local"], Some("guest@appmesh.local")).expect("must notice the swap");
         assert!(notice.contains("admin@appmesh.local"), "the replaced principal must be named: {}", notice);
         assert!(notice.contains("wss://engine:6063"));
-        // Re-logging on as the same principal replaces nothing worth reporting.
         assert!(notice_for(&["guest@appmesh.local"], Some("guest@appmesh.local")).is_none());
         assert!(notice_for(&[], Some("guest@appmesh.local")).is_none());
-        // An unnamed current principal must still warn about the one displaced.
         let notice = notice_for(&["admin@appmesh.local"], None).expect("unknown principal still displaces");
         assert!(notice.contains("admin@appmesh.local"));
-        // Several displaced profiles are named once, on one line.
         let notice =
             notice_for(&["admin@appmesh.local", "viewer@appmesh.local", "admin@appmesh.local"], Some("guest@appmesh.local"))
                 .expect("must notice the swap");
@@ -1571,14 +1517,11 @@ REST:
         let mut session = test_session("wss://engine:6063");
         session.tokens.refresh_token = Some("r1".into());
 
-        // The disk still holds the grant this refresh consumed: safe to write.
         assert_eq!(decide_session_update(Some("r1"), Some(&session), &session), SessionUpdate::Write);
-        // No refresh grant on either side (access-token-only session): still safe.
         let mut grantless = session.clone();
         grantless.tokens.refresh_token = None;
         assert_eq!(decide_session_update(None, Some(&grantless), &grantless), SessionUpdate::Write);
 
-        // A parallel CLI rotated the grant: adopt its token set, never clobber it.
         let mut rotated = session.clone();
         rotated.tokens.access_token = "parallel-access".into();
         rotated.tokens.refresh_token = Some("r2".into());
@@ -1587,10 +1530,8 @@ REST:
             SessionUpdate::Adopt(rotated.tokens.clone())
         );
 
-        // The session file is gone (logon replaced or removed it): touch nothing.
         assert_eq!(decide_session_update(Some("r1"), None, &session), SessionUpdate::Skip);
 
-        // Another identity owns the endpoint now: never clobber or adopt it.
         let mut rebound = session.clone();
         rebound.oauth = OAuthConfig::new("https://other-auth", "https://other-auth", "appmesh-cli");
         assert_eq!(decide_session_update(Some("r1"), Some(&rebound), &session), SessionUpdate::Skip);
@@ -1604,7 +1545,6 @@ REST:
             let _guard = SessionLock::acquire_at(&path).expect("acquire fresh lock");
             let content = std::fs::read_to_string(&path).expect("read lock file");
             assert_eq!(content.trim(), std::process::id().to_string());
-            // A live holder is never stale, however old the file may look.
             assert!(!lock_holder_dead(&path));
         }
         assert!(!path.exists(), "drop must remove a lock we still own");
@@ -1614,13 +1554,11 @@ REST:
     #[test]
     fn session_lock_steals_only_dead_holders() {
         let dir = tempfile::tempdir().expect("create session directory");
-        // A dead pid (an exited child) is recoverable immediately.
         let mut child = std::process::Command::new("true").spawn().expect("spawn short-lived child");
         let dead_pid = child.id();
         child.wait().expect("reap child");
         eventually(|| lock_holder_dead(&dead_lock_file(dir.path(), dead_pid)), "dead holder must be detected");
 
-        // A live holder blocks the steal.
         let mut child = std::process::Command::new("sleep").arg("10").spawn().expect("spawn live child");
         let live = dir.path().join("live.lock");
         std::fs::write(&live, child.id().to_string()).expect("write live-holder lock");
@@ -1628,12 +1566,10 @@ REST:
         let _ = child.kill();
         let _ = child.wait();
 
-        // A lock with no readable pid falls back to the age window: fresh is not stale.
         let empty = dir.path().join("empty.lock");
         std::fs::write(&empty, "").expect("write empty lock");
         assert!(!lock_holder_dead(&empty));
 
-        // acquire_at recovers the dead holder's lock without the stale wait.
         let stolen = SessionLock::acquire_at(&dead_lock_file(dir.path(), dead_pid)).expect("steal dead holder's lock");
         drop(stolen);
     }
@@ -1643,8 +1579,6 @@ REST:
         let dir = tempfile::tempdir().expect("create session directory");
         let path = dir.path().join("engine.lock");
         let guard = SessionLock::acquire_at(&path).expect("acquire fresh lock");
-        // A waiter stole the file while we held it: our drop must not remove
-        // theirs (pid 0 names no real process on any platform).
         std::fs::write(&path, "0").expect("overwrite with another holder");
         drop(guard);
         assert_eq!(std::fs::read_to_string(&path).expect("stolen lock survives").trim(), "0");

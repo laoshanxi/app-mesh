@@ -1,17 +1,4 @@
 #!/usr/bin/env bash
-# Local harness for the Python integration tests: runs a one-off daemon container
-# (same image CI tests against), binds the packaged automation client to the
-# admin role, mints its client_credentials bearer, and exports the
-# APPMESH_TEST_* variables the suites read.
-#
-# Usage:
-#   run_local_integration_tests.sh start <name> [port-base]   # start daemon, write /tmp/appmesh-it-<name>.env
-#   run_local_integration_tests.sh stop <name> | stop-all     # remove daemon container(s)
-#   run_local_integration_tests.sh run [--name <name>] <test-file> [more-test-files...]
-#
-# Defaults: image laoshanxi/appmesh:latest, port-base 7000 (REST +0, TCP +2, WSS +3).
-# `start` is idempotent: an existing container is reused and the token re-minted,
-# which also refreshes an expired token. All ports bind to 127.0.0.1.
 
 set -u
 
@@ -24,7 +11,7 @@ env_file() { printf '%s/appmesh-it-%s.env' "${ENV_DIR}" "$1"; }
 
 die() { echo "error: $*" >&2; exit 1; }
 
-wait_ready() { # name wss_port
+wait_ready() {
     local name="$1" port="$2" i=0
     while [ "${i}" -lt 120 ]; do
         if curl -sk --max-time 3 -o /dev/null "https://127.0.0.1:${port}/appmesh/auth/config"; then
@@ -37,10 +24,7 @@ wait_ready() { # name wss_port
     die "daemon in ${name} not ready after 120s"
 }
 
-seed_automation_admin() { # name
-    # The packaged automation Principal carries appmesh-maintenance; the
-    # integration suites need admin permissions. Rebind it after bootstrap and
-    # restart so the Engine loads the edited policy.
+seed_automation_admin() {
     local name="$1" i=0
     while [ "${i}" -lt 60 ]; do
         if docker exec "${name}" sh -c 'test -f /opt/appmesh/work/config/authorization.yaml && grep -q "roles: \[appmesh-maintenance\]" /opt/appmesh/work/config/authorization.yaml' 2>/dev/null; then
@@ -54,14 +38,14 @@ seed_automation_admin() { # name
     docker restart "${name}" >/dev/null || die "cannot restart ${name}"
 }
 
-mint_token() { # name
+mint_token() {
     local name="$1" token
     seed_automation_admin "${name}"
     token=$(docker exec "${name}" /opt/appmesh/script/appmesh-auth.sh automation-token 2>/dev/null) || return 1
     [ -n "${token}" ] && printf '%s' "${token}"
 }
 
-start_daemon() { # name [port-base]
+start_daemon() {
     local name="$1" base="${2:-7000}"
     local rest=$((base)) tcp=$((base + 2)) wss=$((base + 3)) ca token
     if ! docker inspect "${name}" >/dev/null 2>&1; then
@@ -76,7 +60,6 @@ start_daemon() { # name [port-base]
     fi
     wait_ready "${name}" "${wss}"
     ca="${ENV_DIR}/appmesh-it-${name}-ca.pem"
-    # Two-root layout keeps TLS under the work root (/opt/appmesh/ssl in older images).
     docker exec "${name}" sh -c 'cat /opt/appmesh/work/ssl/ca.pem 2>/dev/null || cat /opt/appmesh/ssl/ca.pem' > "${ca}" \
         || die "cannot copy CA from ${name}"
     token=$(mint_token "${name}") || die "cannot mint bearer token for ${name}"
@@ -104,7 +87,7 @@ stop_all() {
     done
 }
 
-run_tests() { # name file...
+run_tests() {
     local name="$1"
     shift
     local envf; envf="$(env_file "${name}")"

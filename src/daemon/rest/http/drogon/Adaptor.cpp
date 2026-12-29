@@ -1,17 +1,21 @@
-// src/daemon/rest/http/drogon/Adaptor.cpp
 #include "Adaptor.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cctype>
 #include <charconv>
 #include <chrono>
+#include <condition_variable>
 #include <cstring>
+#include <deque>
 #include <filesystem>
 #include <fstream>
+#include <functional>
+#include <mutex>
 #include <optional>
 #include <stdexcept>
-// <sys/stat.h> for the download content-length probe (S_ISREG on POSIX, _S_IFREG on UCRT).
 #include <sys/stat.h>
+#include <thread>
 
 #ifdef _WIN32
 #include <mstcpip.h>
@@ -40,22 +44,21 @@
 #include "../../event/EventDispatcher.h"
 #include "../HttpRequest.h"
 #include "../SseSink.h"
-#include "../FileUpload.h" // FileUploadInfo: temp file + atomic rename
+#include "../FileUpload.h"
 #include "../../event/Worker.h"
-#include "../tcp/FrameCodec.h" // tcpframe::enableKeepAlive
+#include "../tcp/FrameCodec.h"
 #include "../tcp/TcpAdaptor.h"
 #include "SseStream.h"
 #include "WsController.h"
 
 namespace
 {
-	constexpr std::size_t MAX_WS_MESSAGE_SIZE = 64 * 1024 * 1024; // 64MB, largest WS request
+	constexpr std::size_t MAX_WS_MESSAGE_SIZE = 64 * 1024 * 1024;
 	constexpr std::size_t MAX_WS_CONNECTIONS = 10000;
 	constexpr size_t WS_IDLE_TIMEOUT_SECONDS = 120;
 	constexpr int APP_LOOP_WAIT_MS = 5000;
 	constexpr int APP_LOOP_POLL_MS = 10;
 
-	// Only %XX decodes; '+' stays literal and a malformed escape keeps its raw value.
 	std::string decodeQueryComponent(const std::string &value)
 	{
 		const static char fname[] = "decodeQueryComponent() ";
@@ -72,7 +75,6 @@ namespace
 		}
 	}
 
-	// S_ISREG is POSIX-only; UCRT spells the same probe with its prefixed forms.
 	bool isRegularFile(const struct stat &st)
 	{
 #if defined(_WIN32)
@@ -82,9 +84,6 @@ namespace
 #endif
 	}
 
-	// Split a raw query string with the %XX-only decoder above; duplicate keys
-	// keep their first value. Every face parses the query this way so the
-	// canonical view cannot diverge between transports.
 	std::map<std::string, std::string> parseRawQuery(const std::string &rawQuery)
 	{
 		std::map<std::string, std::string> query;
@@ -112,15 +111,8 @@ namespace
 		return principal.id();
 	}
 
-	// Request hardening (replay protection + signature) for the exact-route
-	// file and native SSE endpoints, which bypass the shared worker pipeline.
-	// Streamed bodies are not bound into the signature (documented exemption):
-	// clients sign these endpoints with the empty-body hash. Returns false
-	// after replying.
 	bool enforceRouteHardening(const drogon::HttpRequestPtr &req, const drogon::AdviceCallback &callback, bool fileRoute);
 
-	// Same {"message": ...} error shape the worker face replies with
-	// (HttpRequest::reply + Utility::text2json), so clients parse one form.
 	drogon::HttpResponsePtr plainResponse(drogon::HttpStatusCode code, const std::string &body)
 	{
 		auto resp = drogon::HttpResponse::newHttpResponse();
@@ -130,7 +122,6 @@ namespace
 		return resp;
 	}
 
-	// The 401 face of a failed bearer authentication (WWW-Authenticate included).
 	void replyUnauthorized(const drogon::AdviceCallback &callback)
 	{
 		auto resp = plainResponse(drogon::k401Unauthorized, "Authentication failed");
@@ -138,8 +129,6 @@ namespace
 		callback(resp);
 	}
 
-	// Bearer gate for the exact-route file endpoints: replies and returns false
-	// on failure, so the caller just bails out.
 	bool authorizeFileRoute(const drogon::HttpRequestPtr &req, const drogon::AdviceCallback &callback,
 							const std::string &permission)
 	{
@@ -160,9 +149,6 @@ namespace
 		return true;
 	}
 
-	// Shared X-File-Path prologue of the native file endpoints: replies
-	// (400/403) and returns empty when the header is missing or the path
-	// fails the jail; the same gate the worker face applies.
 	std::optional<std::string> requiredFilePath(const drogon::HttpRequestPtr &req, const drogon::AdviceCallback &callback)
 	{
 		const auto &filePathHeader = req->getHeader(HTTP_HEADER_KEY_file_path);
@@ -195,7 +181,6 @@ namespace
 		resp->addHeader(web::http::header_names::vary, "Origin");
 	}
 
-	// Sanitize filename for Content-Disposition header
 	std::string sanitizeFilename(const std::string &filename)
 	{
 		std::string out;
@@ -215,18 +200,12 @@ namespace
 		return Utility::strToupper(req->methodString());
 	}
 
-	/// Request hardening shared by the file routes and the SSE stream routes;
-	/// `fileRoute` additionally views the path through the canonical file-route
-	/// normalization and names the route kind in the audit log.
 	bool enforceRouteHardening(const drogon::HttpRequestPtr &req, const drogon::AdviceCallback &callback, bool fileRoute)
 	{
 		const static char fname[] = "enforceRouteHardening() ";
 		RequestHardening::Input input;
 		input.method = upperMethod(req);
 		input.path = req->getOriginalPath();
-		// Parse the raw query with the same %XX-only decoder as the worker path
-		// (handleWorkerRequest): getParameters() would decode '+' as space and
-		// the two paths would disagree on the canonical query.
 		input.query = parseRawQuery(req->query());
 		input.bearer = req->getHeader(web::http::header_names::authorization);
 		input.keyId = req->getHeader(HTTP_HEADER_KEY_X_Request_Key);
@@ -235,8 +214,6 @@ namespace
 		input.signature = req->getHeader(HTTP_HEADER_KEY_X_Signature);
 		if (fileRoute)
 		{
-			// Same canonical file-route view as the worker path (strips the "/ws"
-			// channel suffix; streamed bodies hash empty per the exemption).
 			input.path = RequestHardening::canonicalFileRoute(input.path, input.body, input.bodySize);
 		}
 
@@ -251,18 +228,15 @@ namespace
 		return false;
 	}
 
-	// Per-request state shared by the stream reader callbacks of one HTTP request.
 	struct HttpBodyState
 	{
 		std::shared_ptr<Request> request;
 		std::shared_ptr<WSS::ReplyContext> replyCtx;
 		std::vector<std::uint8_t> body;
-		std::string declaredLength; // content-length header, empty when chunked
-		bool answered = false;      // an error reply was sent; drop the remaining body
+		std::string declaredLength;
+		bool answered = false;
 	};
 
-	// App-name segment between the fixed prefix and a known suffix ("/output/stream"
-	// or "/task/stream"); the route regexes guarantee one segment without '/'.
 	std::string appNameFromStreamPath(const std::string &path, const std::string &suffix)
 	{
 		const auto decoded = Utility::decodeURIComponent(path);
@@ -275,7 +249,6 @@ namespace
 		return name;
 	}
 
-	// Query parameters with the same %XX-only decoding as the worker path.
 	std::string streamQueryParam(const drogon::HttpRequestPtr &req, const std::string &key)
 	{
 		const auto query = parseRawQuery(req->query());
@@ -297,52 +270,80 @@ namespace
 		return resolved;
 	}
 
-	// Bearer gate shared by the native SSE routes: authenticate and enforce the
-	// resource-level app policy. Replies and returns empty on failure.
+	std::shared_ptr<Application> findStreamApp(const std::string &appName, const std::string &namespaceName)
+	{
+		auto app = Configuration::instance()->getAppInNamespace(appName, namespaceName, false);
+		if (!app && namespaceName == "default" && appName == WORKFLOW_APP_NAME)
+			app = Configuration::instance()->getApp(WORKFLOW_APP_NAME, false);
+		return app;
+	}
+
+	bool streamNamespaceAllowed(const std::string &principalId, const std::string &requestedNamespace)
+	{
+		if (requestedNamespace != "system")
+			return true;
+		try
+		{
+			return Security::instance()->permissions(principalId).count(PERMISSION_KEY_app_manage_all) != 0;
+		}
+		catch (const std::exception &)
+		{
+			return false;
+		}
+	}
+
+	bool streamAccessAllowed(const std::string &principalId, const std::shared_ptr<Application> &app,
+							 const std::string &action, const std::string &requestedNamespace)
+	{
+		if (!app || !streamNamespaceAllowed(principalId, requestedNamespace))
+			return false;
+		AuthorizationEngine::Request request;
+		request.principalId = principalId;
+		request.action = action;
+		request.resourceType = "apps";
+		request.namespaceName = app->getNamespace();
+		request.resourceName = app->getName();
+		request.ownerPrincipalId = app->getOwnerPrincipalId();
+		request.legacyPermission = app->getOwnerPermission();
+		if (!AuthorizationEngine::instance().decide(request).allow)
+			return false;
+		if (action == "output" && app->isSystemProtected())
+		{
+			request.action = "edit";
+			if (!AuthorizationEngine::instance().decide(request).allow)
+				return false;
+		}
+		return true;
+	}
+
 	std::shared_ptr<Application> authorizeStreamApp(const drogon::HttpRequestPtr &req, const drogon::AdviceCallback &callback,
-												   const std::string &appName, const std::string &action)
+												   const std::string &appName, const std::string &action,
+												   std::string *principalIdOut = nullptr, std::string *namespaceOut = nullptr)
 	{
 		const static char fname[] = "authorizeStreamApp() ";
 		try
 		{
 			const auto principalId = authorize(req->getHeader(web::http::header_names::authorization));
 			const auto namespaceName = streamRequestNamespace(req);
-			if (namespaceName == "system")
+			if (!streamNamespaceAllowed(principalId, namespaceName))
 			{
-				bool manageAll = false;
-				try
-				{
-					manageAll = Security::instance()->permissions(principalId).count(PERMISSION_KEY_app_manage_all) != 0;
-				}
-				catch (const std::exception &)
-				{
-				}
-				if (!manageAll)
-				{
-					callback(plainResponse(drogon::k403Forbidden, "Permission denied"));
-					return {};
-				}
+				callback(plainResponse(drogon::k403Forbidden, "Permission denied"));
+				return {};
 			}
-			auto app = Configuration::instance()->getAppInNamespace(appName, namespaceName, false);
-			if (!app && namespaceName == "default" && appName == WORKFLOW_APP_NAME)
-				app = Configuration::instance()->getApp(WORKFLOW_APP_NAME, false);
+			auto app = findStreamApp(appName, namespaceName);
 			if (!app)
 				throw NotFoundException("No such application");
-			AuthorizationEngine::Request request;
-			request.principalId = principalId;
-			request.action = action;
-			request.resourceType = "apps";
-			request.namespaceName = app->getNamespace();
-			request.resourceName = app->getName();
-			request.ownerPrincipalId = app->getOwnerPrincipalId();
-			request.legacyPermission = app->getOwnerPermission();
-			if (!AuthorizationEngine::instance().decide(request).allow)
+			if (!streamAccessAllowed(principalId, app, action, namespaceName))
 			{
 				LOG_WAR << fname << "Principal <" << principalId << "> is not allowed to <" << action << "> app <"
 						<< appName << ">";
 				callback(plainResponse(drogon::k403Forbidden, "Permission denied"));
 				return {};
 			}
+			if (principalIdOut)
+				*principalIdOut = principalId;
+			if (namespaceOut)
+				*namespaceOut = namespaceName;
 			return app;
 		}
 		catch (const AuthorizationException &)
@@ -364,14 +365,112 @@ namespace
 		return {};
 	}
 
-	// Starts an SSE response on the callback and returns the sink bound to it.
+	struct SseAuthQueue
+	{
+		std::mutex mutex;
+		std::condition_variable ready;
+		std::deque<std::function<void()>> jobs;
+	};
+
+	SseAuthQueue &sseAuthQueue()
+	{
+		static auto *queue = new SseAuthQueue();
+		return *queue;
+	}
+
+	void scheduleSseAuthCheck(std::function<void()> job)
+	{
+		auto &queue = sseAuthQueue();
+		static const bool started = []()
+		{
+			auto &workerQueue = sseAuthQueue();
+			std::thread(
+				[&workerQueue]()
+				{
+					for (;;)
+					{
+						std::function<void()> next;
+						{
+							std::unique_lock lock(workerQueue.mutex);
+							workerQueue.ready.wait(lock, [&workerQueue]() { return !workerQueue.jobs.empty(); });
+							next = std::move(workerQueue.jobs.front());
+							workerQueue.jobs.pop_front();
+						}
+						try
+						{
+							next();
+						}
+						catch (...)
+						{
+						}
+					}
+				})
+				.detach();
+			return true;
+		}();
+		(void)started;
+		{
+			std::lock_guard lock(queue.mutex);
+			queue.jobs.push_back(std::move(job));
+		}
+		queue.ready.notify_one();
+	}
+
+	void setSseHeartbeatCheck(const std::shared_ptr<SseStream> &sink, const std::string &authorization,
+							  const std::string &expectedPrincipal = {}, std::function<bool()> authorizeCheck = {})
+	{
+		if (!sink || authorization.empty())
+			return;
+		const auto inFlight = std::make_shared<std::atomic_bool>(false);
+		const std::weak_ptr<SseStream> weakSink = sink;
+		sink->setOnHeartbeat(
+			[weakSink, authorization, expectedPrincipal, authorizeCheck = std::move(authorizeCheck), inFlight]() -> bool
+			{
+				if (inFlight->exchange(true))
+					return true;
+				try
+				{
+					scheduleSseAuthCheck(
+						[weakSink, authorization, expectedPrincipal, authorizeCheck, inFlight]()
+						{
+							bool valid = false;
+							try
+							{
+								const auto principal = Security::authenticateBearerAuthorization(authorization);
+								valid = (expectedPrincipal.empty() || principal.id() == expectedPrincipal) &&
+										(!authorizeCheck || authorizeCheck());
+							}
+							catch (...)
+							{
+								valid = false;
+							}
+							try
+							{
+								if (auto stream = weakSink.lock(); stream && !valid)
+									stream->close();
+							}
+							catch (...)
+							{
+							}
+							inFlight->store(false);
+						});
+					return true;
+				}
+				catch (...)
+				{
+					inFlight->store(false);
+					return false;
+				}
+			});
+	}
+
 	std::shared_ptr<SseStream> startSseResponse(const drogon::HttpRequestPtr &req, drogon::AdviceCallback &callback)
 	{
 		auto sink = std::make_shared<SseStream>(Utility::shortID(), SSE_HEARTBEAT_MILLISECONDS);
 		SseStreamRegistry::instance()->emplace(sink, sink->id());
 		auto resp = drogon::HttpResponse::newAsyncStreamResponse(
 			[sink](drogon::ResponseStreamPtr stream) { sink->attachStream(std::move(stream)); },
-			true /* disableKickoffTimeout: LLM streams sit idle for minutes */);
+			true);
 		if (!resp)
 		{
 			SseStreamRegistry::instance()->erase(sink->id());
@@ -381,7 +480,6 @@ namespace
 		resp->setStatusCode(drogon::k200OK);
 		resp->setContentTypeString("text/event-stream");
 		resp->addHeader(web::http::header_names::cache_control, "no-cache");
-		// Reverse proxies must not buffer event frames.
 		resp->addHeader("X-Accel-Buffering", "no");
 		addCors(resp, req->getHeader(web::http::header_names::origin));
 		callback(resp);
@@ -389,21 +487,16 @@ namespace
 		return sink;
 	}
 
-	// Synthetic ConnectionKey space for SSE subscriptions: disjoint from the
-	// wss session ids so removeByConnection() cleanup stays exact.
 	uint64_t nextSseConnectionKey()
 	{
 		static std::atomic<uint64_t> next{1ULL << 63};
 		return next.fetch_add(1, std::memory_order_relaxed);
 	}
 
-	// Runs once the body is complete (or the request has none).
 	void enqueueHttpRequest(const std::shared_ptr<HttpBodyState> &state)
 	{
 		const static char fname[] = "DrogonAdaptor::enqueueHttpRequest() ";
 
-		// A declared length that does not match the delivered bytes means a
-		// truncated body; the parser enforces this, so treat a mismatch as fatal.
 		if (!state->declaredLength.empty())
 		{
 			std::uint64_t declaredBytes = 0;
@@ -429,7 +522,6 @@ namespace
 		}
 	}
 
-	// One identity for a plain HTTP connection, shared by the requests it carries and its close callback.
 	std::string connectionId(const trantor::InetAddress &local, const trantor::InetAddress &peer)
 	{
 		return local.toIpPort() + "->" + peer.toIpPort();
@@ -450,8 +542,6 @@ void DrogonAdaptor::initialize(const std::string &host, uint16_t port, const std
 	m_useTLS = useTLS;
 
 	trantor::Logger::setLogLevel(trantor::Logger::kWarn);
-	// trantor logs to stdout, which the service manager discards: forward them
-	// to spdlog so transport errors reach the daemon log.
 	trantor::Logger::setOutputFunction(
 		[](const char *msg, const uint64_t len)
 		{
@@ -459,7 +549,7 @@ void DrogonAdaptor::initialize(const std::string &host, uint16_t port, const std
 			while (!line.empty() && (line.back() == '\n' || line.back() == '\r'))
 				line.pop_back();
 			if (line.find("sockets::shutdownWrite") != std::string::npos)
-				LOG_DBG << "[trantor] " << line; // peer already closed: benign
+				LOG_DBG << "[trantor] " << line;
 			else if (line.find("ERROR") != std::string::npos || line.find("FATAL") != std::string::npos)
 				LOG_ERR << "[trantor] " << line;
 			else if (line.find("WARN") != std::string::npos)
@@ -488,11 +578,10 @@ void DrogonAdaptor::start()
 			drogon::app().run();
 		});
 
-	// quit() is a no-op before the loop runs; joining then would block forever.
 	if (!waitForLoopState(true, APP_LOOP_WAIT_MS))
 	{
 		LOG_ERR << fname << "drogon event loop did not start, service unavailable";
-		m_running.store(false); // let a later start() retry instead of no-op
+		m_running.store(false);
 		return;
 	}
 
@@ -534,7 +623,7 @@ void DrogonAdaptor::stop()
 	{
 		LOG_ERR << fname << "drogon event loop never started, skipping quit/join";
 		if (m_appThread.joinable())
-			m_appThread.detach(); // a joinable thread would terminate at destruction
+			m_appThread.detach();
 	}
 	else
 	{
@@ -550,15 +639,12 @@ void DrogonAdaptor::setupRoutes()
 {
 	auto &app = drogon::app();
 
-	// QuitHandler owns SIGTERM/SIGINT process-wide; drogon must not replace them.
 	app.disableSigtermHandling();
 	// drogon's run() pre-creates 256 upload cache directories under its upload path
 	// (default "uploads", relative to the working directory); pin it under work/runtime.
 	const auto uploadDir =
 		(fs::path(Configuration::instance()->getRuntimeDir()) / APPMESH_WORK_UPLOAD_DIR).string();
 	app.setUploadPath(uploadDir);
-	// No framework banner (version leak) and JSON, not drogon's HTML, for errors
-	// the daemon never sees (invalid methods, unmatched framework routes).
 	app.enableServerHeader(false);
 	app.setCustomErrorHandler(
 		[](drogon::HttpStatusCode code, const drogon::HttpRequestPtr &)
@@ -587,17 +673,11 @@ void DrogonAdaptor::setupRoutes()
 				conn->keepAlive();
 			}
 		});
-	app.setMaxConnectionNum(MAX_WS_CONNECTIONS + 4096); // WS cap + HTTP headroom
+	app.setMaxConnectionNum(MAX_WS_CONNECTIONS + 4096);
 	// drogon's 128KB default would drop WSS sessions carrying larger requests.
 	app.setClientMaxWebSocketMessageSize(MAX_WS_MESSAGE_SIZE);
-	// Stream mode: the upload endpoint reads the body in chunks instead of
-	// buffering it. Every other route still receives the complete body.
 	app.enableRequestStream();
-	// The parser rejects a body above this cap before the handler runs, so the
-	// cap must cover the largest endpoint (file upload). The generic REST route
-	// re-checks against MAX_HTTP_BODY_SIZE.
 	app.setClientMaxBodySize(MAX_UPLOAD_SIZE);
-	// Small WSS frames: no Nagle delay; keepalive reaps a peer that died without a FIN.
 	app.setAfterAcceptSockOptCallback(
 		[](int fd)
 		{
@@ -608,19 +688,9 @@ void DrogonAdaptor::setupRoutes()
 			tcpframe::enableKeepAlive(fd);
 		});
 
-	// TLS: PEM files, cipher hardening, and client-certificate verification
-	// when a CA is configured. "require" also rejects a client without a cert.
-	// useTLS=false serves plaintext HTTP and WebSocket for the TLS-at-gateway
-	// deployment shape; the certificate paths are then empty by contract.
 	app.addListener(m_host, static_cast<uint16_t>(m_port), m_useTLS, m_certFile, m_keyFile, false,
 					m_useTLS ? TlsConfig::serverConf(m_caFile) : std::vector<std::pair<std::string, std::string>>{});
 
-	// Streaming file endpoints (exact routes take precedence over the regex
-	// catch-all below). One canonical path addressed by the X-File-Path header;
-	// the method selects the operation (GET download, POST upload, DELETE
-	// delete). The /ws alias is the WSS client's data side channel, where only
-	// GET (download) and POST (upload) exist. TCP and WSS-control transports
-	// never reach this HTTP layer.
 	app.registerHandler("/appmesh/files",
 						[this](const drogon::HttpRequestPtr &req, drogon::AdviceCallback &&callback)
 						{ handleDownload(req, std::move(callback)); }, {drogon::Get});
@@ -637,14 +707,10 @@ void DrogonAdaptor::setupRoutes()
 		"/appmesh/files/ws",
 		[this](const drogon::HttpRequestPtr &req, drogon::RequestStreamPtr &&stream, drogon::AdviceCallback &&callback)
 		{ handleUpload(req, std::move(stream), std::move(callback)); }, {drogon::Post});
-	// Ticket redeem: same streaming upload surface as /appmesh/files, but the
-	// one-time X-File-Upload-Ticket replaces the bearer credential.
 	app.registerHandler(
 		"/appmesh/files/redeem",
 		[this](const drogon::HttpRequestPtr &req, drogon::RequestStreamPtr &&stream, drogon::AdviceCallback &&callback)
 		{ handleUpload(req, std::move(stream), std::move(callback), true); }, {drogon::Post});
-	// Browser preflight for the file routes: answered here (204) because the
-	// allowlist below is the daemon's only CORS source.
 	const auto corsPreflight = [](const drogon::HttpRequestPtr &req, drogon::AdviceCallback &&callback)
 	{
 		auto resp = drogon::HttpResponse::newHttpResponse();
@@ -670,9 +736,6 @@ void DrogonAdaptor::setupRoutes()
 	app.registerHandler("/appmesh/files/ws", routeNotFound, {drogon::Put, drogon::Delete, drogon::Patch});
 	app.registerHandler("/appmesh/files/redeem", routeNotFound, {drogon::Get, drogon::Put, drogon::Delete, drogon::Patch});
 
-	// Streaming (SSE) endpoints on the plain HTTP listener: token-level output
-	// follow (served here end to end) and the task stream, which opens the
-	// chunked response then rides the worker pipeline under the same path.
 	app.registerHandlerViaRegex(R"(/appmesh/apps/[^/]+/output/stream)",
 								[this](const drogon::HttpRequestPtr &req, drogon::AdviceCallback &&callback)
 								{ handleOutputStream(req, std::move(callback)); }, {drogon::Get});
@@ -680,17 +743,13 @@ void DrogonAdaptor::setupRoutes()
 		R"(/appmesh/apps/[^/]+/task/stream)",
 		[this](const drogon::HttpRequestPtr &req, drogon::RequestStreamPtr &&stream, drogon::AdviceCallback &&callback)
 		{ handleTaskStream(req, std::move(stream), std::move(callback)); }, {drogon::Post});
-	// Preflights for the regex stream routes fall through to the catch-all
-	// below, whose worker reply answers 204 with the allowlist CORS headers.
 
-	// Dispatched at header time: the body is unread, so an oversized declared length is refused here.
 	app.registerPreRoutingAdvice(
 		[](const drogon::HttpRequestPtr &req, drogon::AdviceCallback &&callback, drogon::AdviceChainCallback &&chainCallback)
 		{
 			const auto &declaredLength = req->getHeader(web::http::header_names::content_length);
 			std::uint64_t declaredBytes = 0;
 			std::from_chars(declaredLength.data(), declaredLength.data() + declaredLength.size(), declaredBytes);
-			// Only the upload POSTs stream to disk; every other route is capped.
 			const bool isUpload = req->method() == drogon::Post &&
 								  (req->path() == "/appmesh/files" || req->path() == "/appmesh/files/ws" ||
 								   req->path() == "/appmesh/files/redeem");
@@ -704,7 +763,6 @@ void DrogonAdaptor::setupRoutes()
 			resp->setContentTypeString("text/plain");
 			callback(resp);
 		});
-	// handleResponse() resets closeConnection from keep-alive; re-apply the close here.
 	app.registerPreSendingAdvice(
 		[](const drogon::HttpRequestPtr &req, const drogon::HttpResponsePtr &resp)
 		{
@@ -722,16 +780,10 @@ void DrogonAdaptor::setupRoutes()
 				req->attributes()->insert("drogon.customCORShandling", true);
 		});
 
-	// Generic HTTP catch-all: every request is serialized to a msgpack
-	// Request and queued to the shared worker pool. The stream form lets the
-	// body be capped while it arrives, so an undeclared (chunked) length
-	// cannot buffer past the REST limit.
 	app.registerHandlerViaRegex(
 		".*", [this](const drogon::HttpRequestPtr &req, drogon::RequestStreamPtr &&stream, drogon::AdviceCallback &&callback)
 		{ handleHttpRequest(req, std::move(stream), std::move(callback)); });
 
-	// WebSocket catch-all (msgpack-over-WS). The filter authenticates the
-	// upgrade request and pins the transport identity.
 	app.registerWebSocketControllerRegex(".*", dgn::WsController::registrationName(), {"dgn::WsAuthFilter"});
 
 	// drogon has no server-side sub-protocol API; clients fail the handshake
@@ -766,7 +818,7 @@ std::shared_ptr<WSS::ReplyContext> DrogonAdaptor::createHttpReplyContext(drogon:
 	return std::make_shared<WSS::ReplyContext>(
 		WSS::ReplyContext::ProtocolType::Http,
 		[cb = std::move(cb)](std::string &&data, const std::string &status, const WSS::ReplyContext::Headers &headers,
-							 const std::string &contentType, bool /*isLast*/, bool /*isBinary*/)
+							 const std::string &contentType, bool, bool)
 		{
 			// drogon response callbacks may be invoked from any thread; the
 			// framework queues the write back to the owning IO loop. If the
@@ -775,7 +827,6 @@ std::shared_ptr<WSS::ReplyContext> DrogonAdaptor::createHttpReplyContext(drogon:
 			int code = 0;
 			const auto parsed = std::from_chars(status.data(), status.data() + status.size(), code);
 			if (parsed.ec != std::errc() || code < 100)
-				// A reply status must never silently default to 200 with an error body.
 				code = drogon::k500InternalServerError;
 			resp->setStatusCode(static_cast<drogon::HttpStatusCode>(code));
 			for (const auto &[k, v] : headers)
@@ -791,7 +842,7 @@ std::shared_ptr<WSS::ReplyContext> DrogonAdaptor::createWebSocketReplyContext(co
 																			  const std::shared_ptr<dgn::WsSession> &session)
 {
 	auto ctx = std::make_shared<WSS::ReplyContext>(
-		[conn](const Response &response, bool /*isLast*/, bool isBinary)
+		[conn](const Response &response, bool, bool isBinary)
 		{
 			// WebSocketConnectionPtr is a shared_ptr and send() is safe from
 			// any thread; a dead connection is simply skipped.
@@ -803,8 +854,6 @@ std::shared_ptr<WSS::ReplyContext> DrogonAdaptor::createWebSocketReplyContext(co
 		},
 		session ? session->connId : std::string(), session ? session->numericId : 0,
 		session ? session->peerAddress : std::string(), session ? session->principalId : std::string());
-	// An undecodable frame has no uuid to answer with, so the worker aborts the
-	// context; close the connection instead of leaving the peer waiting.
 	ctx->setAbortHook(
 		[conn]()
 		{
@@ -844,15 +893,12 @@ void DrogonAdaptor::handleWorkerRequest(const drogon::HttpRequestPtr &req, drogo
 	const auto &requestState = state->request = std::make_shared<Request>();
 	requestState->uuid = Utility::uuid();
 	requestState->http_method = method;
-	// The path must stay raw, still-encoded; the daemon unescapes it once, so
-	// %-escapes are not decoded twice.
 	requestState->request_uri = std::move(requestPath);
 	for (auto &[k, v] : extraHeaders)
 		requestState->headers.emplace(std::move(k), std::move(v));
 
 	for (const auto &[k, v] : req->getHeaders())
 		requestState->headers.emplace(k, v);
-	// Query: only the raw query string, no form-body merge and no '+' decoding.
 	requestState->query = parseRawQuery(req->query());
 
 	requestState->client_addr = req->peerAddr().toIp();
@@ -860,14 +906,11 @@ void DrogonAdaptor::handleWorkerRequest(const drogon::HttpRequestPtr &req, drogo
 
 	if (stream)
 	{
-		// The body is counted while it arrives, so a chunked body (no declared
-		// length, not covered by the pre-routing advice) is refused at the
-		// limit instead of being buffered whole first.
 		stream->setStreamReader(drogon::RequestStreamReader::newReader(
 			[state](const char *data, size_t length)
 			{
 				if (state->answered)
-					return; // overflow already answered; drop the rest
+					return;
 				if (state->body.size() + length > MAX_HTTP_BODY_SIZE)
 				{
 					state->answered = true;
@@ -891,7 +934,6 @@ void DrogonAdaptor::handleWorkerRequest(const drogon::HttpRequestPtr &req, drogo
 		return;
 	}
 
-	// No body: the request never entered stream mode.
 	enqueueHttpRequest(state);
 }
 
@@ -899,9 +941,6 @@ void DrogonAdaptor::handleDownload(const drogon::HttpRequestPtr &req, drogon::Ad
 {
 	const static char fname[] = "DrogonAdaptor::handleDownload() ";
 
-	// A forwarded transfer belongs to the target node: hand it to the shared
-	// worker pipeline under the canonical path (the target REST layer knows no
-	// /ws route), so this node never serves the file itself.
 	if (!req->getHeader(HTTP_HEADER_KEY_Forwarding_Host).empty())
 	{
 		handleWorkerRequest(req, nullptr, std::move(callback), "/appmesh/files");
@@ -933,8 +972,6 @@ void DrogonAdaptor::handleDownload(const drogon::HttpRequestPtr &req, drogon::Ad
 
 	const std::string rawFileName = filePath.filename().string();
 	const std::string fileName = sanitizeFilename(rawFileName);
-	// RFC 5987: only filename* carries the real non-ASCII name; the sanitized
-	// ASCII filename= stays as fallback for clients that ignore filename*.
 	std::string disposition = "attachment; filename=\"" + fileName + "\"";
 	if (fileName != rawFileName)
 	{
@@ -949,9 +986,6 @@ void DrogonAdaptor::handleDownload(const drogon::HttpRequestPtr &req, drogon::Ad
 		disposition += "; filename*=UTF-8''" + extValue;
 	}
 
-	// Open-then-verify: the fd pins the inode whose resolved location passed the
-	// jail check; the stream callback below serves only that file, closing the
-	// validate-to-open race a swapped symlink component could otherwise win.
 	std::string resolvedPath;
 	bool jailRejected = false;
 	const int fd = Utility::openFileWithinJail(filePathStr, false, Configuration::instance()->getFileAllowedBaseDir(),
@@ -964,7 +998,6 @@ void DrogonAdaptor::handleDownload(const drogon::HttpRequestPtr &req, drogon::Ad
 		return;
 	}
 	auto stream = std::make_shared<FdFileStream>(fd);
-	// The pinned fd knows the exact length, so clients detect a truncated body.
 	struct stat downloadSt
 	{
 	};
@@ -975,10 +1008,9 @@ void DrogonAdaptor::handleDownload(const drogon::HttpRequestPtr &req, drogon::Ad
 			[stream = std::move(stream), filePathStr](char *buf, std::size_t size) -> std::size_t
 			{
 				if (buf == nullptr)
-					return 0; // drogon releasing the stream; the shared_ptr closes the fd
+					return 0;
 				const auto read = stream->read(buf, size);
 				if (read == 0 && !stream->good())
-					// A read error truncates the body; Content-Length lets the client detect it.
 					LOG_ERR << "DrogonAdaptor::handleDownload() read error mid-stream on <" << filePathStr << ">";
 				return static_cast<std::size_t>(read);
 			},
@@ -1003,10 +1035,6 @@ void DrogonAdaptor::handleUpload(const drogon::HttpRequestPtr &req, drogon::Requ
 {
 	const static char fname[] = "DrogonAdaptor::handleUpload() ";
 
-	// A forwarded transfer belongs to the target node: hand it to the shared
-	// worker pipeline under the canonical path (the target REST layer knows no
-	// /ws route), so this node never buffers the body to disk. The ticket is
-	// issued and redeemed on that same node, so node-local single-use holds.
 	if (!req->getHeader(HTTP_HEADER_KEY_Forwarding_Host).empty())
 	{
 		handleWorkerRequest(req, std::move(stream), std::move(callback),
@@ -1014,8 +1042,6 @@ void DrogonAdaptor::handleUpload(const drogon::HttpRequestPtr &req, drogon::Requ
 		return;
 	}
 
-	// Ticket redeem authenticates the ticket in lieu of the bearer below; the
-	// bearer gate stays on the plain upload route.
 	if (!ticketRedeem && !authorizeFileRoute(req, callback, PERMISSION_KEY_file_upload))
 		return;
 	if (!enforceRouteHardening(req, callback, true))
@@ -1029,8 +1055,6 @@ void DrogonAdaptor::handleUpload(const drogon::HttpRequestPtr &req, drogon::Requ
 
 	if (ticketRedeem)
 	{
-		// Verifies signature, lifetime, the (path, overwrite) binding and
-		// consumes the jti atomically; a rejection is an authentication failure.
 		try
 		{
 			UploadTicket::instance().redeem(req->getHeader(UPLOAD_TICKET_HTTP_HEADER), fullPath, overwrite);
@@ -1066,7 +1090,6 @@ void DrogonAdaptor::handleUpload(const drogon::HttpRequestPtr &req, drogon::Requ
 		}
 	}
 
-	// Raw body only; multipart belongs to the agent proxy surface.
 	{
 		const auto contentType = Utility::strToupper(req->getHeader(web::http::header_names::content_type));
 		if (contentType.rfind("MULTIPART/FORM-DATA", 0) == 0)
@@ -1088,8 +1111,6 @@ void DrogonAdaptor::handleUpload(const drogon::HttpRequestPtr &req, drogon::Requ
 	captureAttr("x-file-user", HTTP_HEADER_KEY_file_user);
 	captureAttr("x-file-group", HTTP_HEADER_KEY_file_group);
 
-	// Reject before any byte lands: an invalid mode must not yield a committed
-	// upload whose permissions were silently skipped.
 	const auto fileMode = req->getHeader(HTTP_HEADER_KEY_file_mode);
 	if (!fileMode.empty() && !Utility::parseFilePermission(fileMode))
 	{
@@ -1099,8 +1120,6 @@ void DrogonAdaptor::handleUpload(const drogon::HttpRequestPtr &req, drogon::Requ
 		return;
 	}
 
-	// Stream into a temp file beside the destination and publish it on success
-	// (atomically; an overwrite replaces, otherwise an existing destination stays).
 	const std::string tempPath = FileUploadInfo::makeTempPath(fullPath);
 	if (!FileUploadInfo::isPathLengthValid(tempPath))
 	{
@@ -1111,8 +1130,6 @@ void DrogonAdaptor::handleUpload(const drogon::HttpRequestPtr &req, drogon::Requ
 												   Configuration::instance()->getFileAllowedBaseDir());
 	if (upload->m_rejected)
 	{
-		// The fd check saw the resolved temp location leave the jail: a
-		// component was swapped between validation and open.
 		LOG_ERR << fname << "Resolved upload path escaped the jail: " << fullPath;
 		callback(plainResponse(drogon::k403Forbidden, Utility::filePathNotAllowedMessage(Configuration::instance()->getFileAllowedBaseDir())));
 		return;
@@ -1128,7 +1145,6 @@ void DrogonAdaptor::handleUpload(const drogon::HttpRequestPtr &req, drogon::Requ
 	const std::string requestOrigin = req->getHeader(web::http::header_names::origin);
 	auto writeFailed = std::make_shared<std::atomic<bool>>(false);
 	stream->setStreamReader(drogon::RequestStreamReader::newReader(
-		// IO loop thread, in order, for this connection only.
 		[upload, writeFailed](const char *data, size_t length)
 		{
 			if (writeFailed->load(std::memory_order_relaxed))
@@ -1141,10 +1157,6 @@ void DrogonAdaptor::handleUpload(const drogon::HttpRequestPtr &req, drogon::Requ
 		{
 			const static char fname[] = "DrogonAdaptor::handleUpload() ";
 
-			// An aborted transfer keeps no partial file: the destructor drops the
-			// temp file. A parse error (for example a body above the cap) still
-			// has a live connection and expects an answer; a disconnected client
-			// simply drops it.
 			if (err || writeFailed->load())
 			{
 				LOG_ERR << fname << "Upload of <" << upload->m_filePath << "> did not complete";
@@ -1170,8 +1182,6 @@ void DrogonAdaptor::handleUpload(const drogon::HttpRequestPtr &req, drogon::Requ
 			const auto size = std::filesystem::file_size(upload->m_filePath, ec);
 			LOG_INF << fname << "File uploaded successfully: " << upload->m_filePath << " (" << size << " bytes)";
 
-			// Apply caller-supplied POSIX attributes after the file commits,
-			// mirroring the REST upload path.
 			Utility::applyFilePermission(upload->m_filePath, upload->m_requestHeaders, upload->fd());
 
 			Json::Value respJson;
@@ -1182,7 +1192,6 @@ void DrogonAdaptor::handleUpload(const drogon::HttpRequestPtr &req, drogon::Requ
 			resp->setStatusCode(drogon::k201Created);
 			resp->setContentTypeString("application/json");
 			addCors(resp, requestOrigin);
-			// Invalid UTF-8 in the filename makes default dump() throw; 'replace' avoids it.
 			resp->setBody(JSON::dump(respJson));
 			callback(resp);
 		}));
@@ -1192,8 +1201,6 @@ void DrogonAdaptor::handleFileDelete(const drogon::HttpRequestPtr &req, drogon::
 {
 	const static char fname[] = "DrogonAdaptor::handleFileDelete() ";
 
-	// A forwarded delete belongs to the target node: hand it to the shared
-	// worker pipeline under the canonical path.
 	if (!req->getHeader(HTTP_HEADER_KEY_Forwarding_Host).empty())
 	{
 		handleWorkerRequest(req, nullptr, std::move(callback), "/appmesh/files");
@@ -1209,8 +1216,6 @@ void DrogonAdaptor::handleFileDelete(const drogon::HttpRequestPtr &req, drogon::
 	if (!requiredPath)
 		return;
 	const auto &fullPath = *requiredPath;
-	// Pin-then-verify: unlinkat targets the dirfd-pinned parent re-verified against
-	// the jail, so a symlink swap cannot steer the delete outside the jail.
 	std::string resolvedPath;
 	switch (Utility::unlinkFileWithinJail(fullPath, Configuration::instance()->getFileAllowedBaseDir(), resolvedPath))
 	{
@@ -1220,7 +1225,6 @@ void DrogonAdaptor::handleFileDelete(const drogon::HttpRequestPtr &req, drogon::
 		callback(plainResponse(drogon::k403Forbidden, Utility::filePathNotAllowedMessage(Configuration::instance()->getFileAllowedBaseDir())));
 		return;
 	case Utility::JailUnlinkStatus::NotFound:
-		// Missing leaf or a (never-deletable) directory; a symlink leaf lands in Rejected.
 		callback(plainResponse(drogon::k404NotFound, "File not found"));
 		return;
 	case Utility::JailUnlinkStatus::Failed:
@@ -1251,27 +1255,11 @@ void DrogonAdaptor::handleOutputStream(const drogon::HttpRequestPtr &req, drogon
 		callback(plainResponse(drogon::k404NotFound, "Application not found"));
 		return;
 	}
-	const auto app = authorizeStreamApp(req, callback, appName, "output");
+	std::string streamPrincipalId;
+	std::string streamNamespace;
+	const auto app = authorizeStreamApp(req, callback, appName, "output", &streamPrincipalId, &streamNamespace);
 	if (!app)
 		return;
-	// System app logs are an administrative surface; streaming them takes the
-	// manage grant viewer roles lack (same rule as the plain output view).
-	if (app->isSystemProtected())
-	{
-		AuthorizationEngine::Request request;
-		request.principalId = authorize(req->getHeader(web::http::header_names::authorization));
-		request.action = "edit";
-		request.resourceType = "apps";
-		request.namespaceName = app->getNamespace();
-		request.resourceName = app->getName();
-		request.ownerPrincipalId = app->getOwnerPrincipalId();
-		request.legacyPermission = app->getOwnerPermission();
-		if (!AuthorizationEngine::instance().decide(request).allow)
-		{
-			callback(plainResponse(drogon::k403Forbidden, "Permission denied"));
-			return;
-		}
-	}
 
 	const auto processUuid = streamQueryParam(req, HTTP_QUERY_KEY_process_uuid);
 	const bool follow = streamQueryParam(req, "follow") != "false";
@@ -1298,9 +1286,6 @@ void DrogonAdaptor::handleOutputStream(const drogon::HttpRequestPtr &req, drogon
 	if (!sink)
 		return;
 
-	// Shared by the delivery callback, the backfill below and the overall
-	// timeout. The position cursor de-duplicates pump events against the
-	// backfill read (the race the SDKs used to paper over with sleeps).
 	struct FollowState
 	{
 		std::mutex mutex;
@@ -1314,15 +1299,8 @@ void DrogonAdaptor::handleOutputStream(const drogon::HttpRequestPtr &req, drogon
 	state->sink = sink;
 	state->app = app;
 	state->cursor = position;
-	// Held weakly: the subscription callback and the sink's close hook keep the
-	// state alive, so the timeout timer cannot pin the Application.
 	const std::weak_ptr<FollowState> weakState = state;
 
-	// Emits the terminal "end" frame exactly once and tears the stream down.
-	// The frame is guarded by `ended`, but close and unsubscribe must run
-	// unconditionally: a client that vanished during the backfill already set
-	// `ended` from deliverStdout, and skipping the teardown here would leave
-	// the subscription and its state pinned forever.
 	const auto endFollow = [weakState](const std::string &reason, const Json::Value &extra)
 	{
 		const auto state = weakState.lock();
@@ -1341,17 +1319,11 @@ void DrogonAdaptor::handleOutputStream(const drogon::HttpRequestPtr &req, drogon
 				state->sink->sendEvent("end", JSON::dump(end));
 			}
 		}
-		// Outside the state lock: close() fires the sink's onClosed hook, which
-		// re-enters endFollow for a disconnect and would deadlock under the lock.
-		// Both calls are idempotent.
 		state->sink->close();
 		if (!subId.empty())
 			DaemonContext::instance()->eventDispatcher().unsubscribe(subId);
 	};
 
-	// Position-cursor delivery shared by live events and backfill chunks. The
-	// cursor counts raw stdout bytes; `output` is the sanitized view whose
-	// length can differ, so the raw advance is passed in.
 	const auto deliverStdout = [state](long start, const std::string &output, long rawAdvance) -> bool
 	{
 		std::lock_guard lock(state->mutex);
@@ -1360,16 +1332,10 @@ void DrogonAdaptor::handleOutputStream(const drogon::HttpRequestPtr &req, drogon
 		if (rawAdvance <= 0)
 			rawAdvance = static_cast<long>(output.size());
 		if (start + rawAdvance <= state->cursor)
-			return true; // fully covered by an earlier delivery
+			return true;
 		auto text = output;
 		if (start < state->cursor && rawAdvance == static_cast<long>(output.size()))
 		{
-			// Exact prefix trim is only sound when the view is byte-identical
-			// to the raw span; a re-encoded chunk is delivered untrimmed rather
-			// than slicing the text at a raw-byte boundary. The skipped prefix
-			// leaves the raw span too: advancing by the untrimmed span would
-			// cover output that was never sent, and later chunks in that span
-			// would be deduplicated away.
 			const long skipped = state->cursor - start;
 			text.erase(0, static_cast<std::size_t>(skipped));
 			start = state->cursor;
@@ -1387,13 +1353,15 @@ void DrogonAdaptor::handleOutputStream(const drogon::HttpRequestPtr &req, drogon
 		return true;
 	};
 
-	// A silent peer is caught by the heartbeat; its close hook ends the follow
-	// instead of idling the subscription to the timeout.
 	sink->setOnClosed([endFollow]() { endFollow("disconnected", {}); });
 
-	// Subscribe first so the pump starts dispatching, then replay; overlapping
-	// deliveries are reconciled by the cursor above.
-	const auto streamPrincipalId = authorize(req->getHeader(web::http::header_names::authorization));
+	setSseHeartbeatCheck(
+		sink, req->getHeader(web::http::header_names::authorization), streamPrincipalId,
+		[app, streamPrincipalId, streamNamespace]()
+		{
+			const auto current = findStreamApp(app->getName(), streamNamespace);
+			return current == app && streamAccessAllowed(streamPrincipalId, current, "output", streamNamespace);
+		});
 	const auto subId = DaemonContext::instance()->eventDispatcher().subscribe(
 		appName,
 		static_cast<uint32_t>(AppEventType::STDOUT_OUTPUT) | static_cast<uint32_t>(AppEventType::PROCESS_EXIT) |
@@ -1407,8 +1375,6 @@ void DrogonAdaptor::handleOutputStream(const drogon::HttpRequestPtr &req, drogon
 				{
 					const auto payload = JSON::parse(*envelope.basePayloadDump);
 					const auto &data = payload["data"];
-					// raw_size (pre-sanitization byte count) keeps the cursor on
-					// raw offsets when the UTF-8 view changed the length.
 					long rawAdvance = static_cast<long>(data["output"].asString().size());
 					if (data.isMember("raw_size"))
 						rawAdvance = data["raw_size"].asInt64();
@@ -1416,13 +1382,11 @@ void DrogonAdaptor::handleOutputStream(const drogon::HttpRequestPtr &req, drogon
 				}
 				catch (const std::exception &)
 				{
-					return true; // a malformed frame must not kill the stream
+					return true;
 				}
 			}
 			if (envelope.eventType == "EXIT")
 			{
-				// Drain [cursor, EOF] so the final position is exact even if the
-				// exit-time flush raced this delivery.
 				try
 				{
 					auto app = state->app;
@@ -1435,7 +1399,6 @@ void DrogonAdaptor::handleOutputStream(const drogon::HttpRequestPtr &req, drogon
 							if (state->ended)
 								return false;
 						}
-						// Same raw-delta rule as the replay path above.
 						const auto chunkStart = pos;
 						auto output = std::get<0>(app->getOutput(pos, 256 * 1024, "", 0, 0));
 						if (output.empty())
@@ -1476,7 +1439,6 @@ void DrogonAdaptor::handleOutputStream(const drogon::HttpRequestPtr &req, drogon
 		state->subId = subId;
 	}
 
-	// Overall lifetime bound; heartbeats inside the sink detect a gone peer.
 	if (timeoutSeconds > 0)
 	{
 		TIMER_MANAGER::instance()->registerTimer(static_cast<std::size_t>(timeoutSeconds) * 1000, 0, "sse-output-timeout",
@@ -1487,26 +1449,18 @@ void DrogonAdaptor::handleOutputStream(const drogon::HttpRequestPtr &req, drogon
 												 });
 	}
 
-	// Replay [position, EOF]; a finished run ends with its exit code, a live one
-	// keeps following (or stops at the tail when follow=false).
 	try
 	{
 		bool finished = false;
 		int exitCode = 0;
 		for (;;)
 		{
-			// getOutput advances position to the end of what it read, so the
-			// chunk start must be captured first.
 			const auto chunkStart = position;
 			std::string output;
 			std::tie(output, finished, exitCode) = app->getOutput(position, 256 * 1024, processUuid, 0, 0);
-			// getOutput returns the sanitized view but advances the cursor over
-			// raw bytes; the raw span is the position delta.
 			const auto rawAdvance = position - chunkStart;
 			if (!output.empty() && !deliverStdout(chunkStart, output, rawAdvance))
 			{
-				// The sink is gone mid-backfill: end the follow here, because
-				// the dispatch path will not strip an already-ended subscription.
 				endFollow("disconnected", {});
 				return;
 			}
@@ -1547,35 +1501,33 @@ void DrogonAdaptor::handleTaskStream(const drogon::HttpRequestPtr &req, drogon::
 		callback(plainResponse(drogon::k400BadRequest, "Streaming is not supported through node forwarding"));
 		return;
 	}
-	// No native hardening: the worker pipeline validates replay/signature
-	// exactly once against the real body (a pre-check would re-consume the
-	// nonce); rejections surface as the terminal "end{error}" frame.
 	const auto appName = appNameFromStreamPath(req->getOriginalPath(), "/task/stream");
 	if (appName.empty())
 	{
 		callback(plainResponse(drogon::k404NotFound, "Application not found"));
 		return;
 	}
-	const auto app = authorizeStreamApp(req, callback, appName, "task");
+	std::string taskPrincipalId;
+	std::string streamNamespace;
+	const auto app = authorizeStreamApp(req, callback, appName, "task", &taskPrincipalId, &streamNamespace);
 	if (!app)
 		return;
 	auto sink = startSseResponse(req, callback);
 	if (!sink)
 		return;
-	// A client that vanishes stops owning the answer: free the app's active
-	// task slot instead of letting the parked request (and its sink) sit until
-	// the target replies or the app stops. The stream id scopes the cancel to
-	// this request: a queued disconnect must not abort another client's
-	// in-flight task, and queued requests stay parked under the task timer.
 	sink->setOnClosed([app, streamId = sink->id()]() { app->deleteTask(streamId); });
+	setSseHeartbeatCheck(
+		sink, req->getHeader(web::http::header_names::authorization), taskPrincipalId,
+		[app, taskPrincipalId, streamNamespace]()
+		{
+			const auto current = findStreamApp(app->getName(), streamNamespace);
+			return current == app && streamAccessAllowed(taskPrincipalId, current, "task", streamNamespace);
+		});
 
-	// The single final reply of the parked request maps onto terminal SSE
-	// events: 200 becomes "final" + "end", anything else (auth races, task
-	// timeout, cancellation, queue overflow) becomes an "end" error frame.
 	auto replyCtx = std::make_shared<WSS::ReplyContext>(
 		WSS::ReplyContext::ProtocolType::Http,
 		[sink](std::string &&data, const std::string &status, const WSS::ReplyContext::Headers &, const std::string &,
-			   bool /*isLast*/, bool /*isBinary*/)
+			   bool, bool)
 		{
 			int code = 0;
 			const auto parsed = std::from_chars(status.data(), status.data() + status.size(), code);
@@ -1601,9 +1553,6 @@ void DrogonAdaptor::handleTaskStream(const drogon::HttpRequestPtr &req, drogon::
 			sink->close();
 		});
 
-	// The SSE 200 already owns the connection; the pipeline reply rides the
-	// sink-bound context above, and the marker header lets the worker-side
-	// handler resolve the same sink after the msgpack boundary.
 	handleWorkerRequest(req, std::move(stream), drogon::AdviceCallback([](drogon::HttpResponsePtr) {}),
 						req->getOriginalPath(), std::move(replyCtx), {{HTTP_HEADER_KEY_X_AppMesh_Sse_Stream, sink->id()}});
 }
@@ -1641,7 +1590,6 @@ void DrogonAdaptor::onWsMessage(const drogon::WebSocketConnectionPtr &conn, std:
 {
 	if (type != drogon::WebSocketMessageType::Text && type != drogon::WebSocketMessageType::Binary)
 		return;
-	// An empty WS frame carries no request payload. Never enqueue it.
 	if (message.empty())
 		return;
 

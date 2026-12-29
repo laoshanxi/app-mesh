@@ -12,9 +12,6 @@ import (
 	"github.com/laoshanxi/app-mesh/src/apps/workflow/internal/secrets"
 )
 
-// Recovery fixtures run with a nil daemon client: a command step that actually
-// executes dereferences it synchronously and panics (recovered per job → failure), so
-// "exit 0" proves every step was skipped and "failure" proves one was attempted.
 
 func recoveryWorkflow() *models.Workflow {
 	return &models.Workflow{
@@ -40,8 +37,6 @@ func recovered(steps ...string) map[string]map[string]map[string]any {
 	return out
 }
 
-// Every step of the unfinished job already completed before the crash: the job must
-// finish successfully with NO step executed and its saved results restored.
 func TestRecoverySkipsCompletedStepsWithoutExecuting(t *testing.T) {
 	var jobDone string
 	var snap map[string]map[string]any
@@ -67,9 +62,6 @@ func TestRecoverySkipsCompletedStepsWithoutExecuting(t *testing.T) {
 	}
 }
 
-// Only the first step completed before the crash: the engine must skip it and
-// attempt the second (which, with a nil client, panics → job failure). The failed
-// attempt must not be persisted as completed.
 func TestRecoveryExecutesOnlyRemainingSteps(t *testing.T) {
 	persisted := map[string]bool{}
 	code, _ := RunWithContext(context.Background(), recoveryWorkflow(), nil, nil, "run2", 0, Options{
@@ -88,9 +80,6 @@ func TestRecoveryExecutesOnlyRemainingSteps(t *testing.T) {
 	}
 }
 
-// A finally step that already completed before the crash is persisted like any other
-// step (runStep → OnStepPersist), so a resume must not re-run it — a cleanup or LLM
-// message step in `finally` would otherwise side-effect (and charge) twice.
 func TestRecoverySkipsCompletedFinallySteps(t *testing.T) {
 	wf := &models.Workflow{
 		Name: "cleanup",
@@ -125,8 +114,6 @@ func TestRecoverySkipsCompletedFinallySteps(t *testing.T) {
 	}
 }
 
-// Steps skipped by their own `if:` are terminal too and must be persisted, so a resume
-// never re-evaluates them against a changed context.
 func TestConditionSkippedStepIsPersisted(t *testing.T) {
 	wf := &models.Workflow{
 		Name: "gated",
@@ -156,7 +143,7 @@ func TestKillAllSparesFinallySteps(t *testing.T) {
 	a := NewActiveSteps(nil, "")
 	a.Set("j", "main", "app-main", "", false)
 	a.Set("j", "cleanup", "app-finally", "", true)
-	a.KillAll() // nil client: kill calls are skipped, partitioning still applies
+	a.KillAll()
 	a.mu.Lock()
 	_, mainKilled := a.apps["j.main"]
 	_, finallyKept := a.apps["j.cleanup"]
@@ -169,11 +156,6 @@ func TestKillAllSparesFinallySteps(t *testing.T) {
 	}
 }
 
-// A job-level secret_env decryption failure must still take the normal terminal
-// path: remaining steps are marked skipped, finally cleanup still runs, and the
-// job result reaches checkpoints and OnJobDone. Returning early would leave a
-// failed job without a recorded result and skip cleanup.
-// failingSecretBroker rejects every decrypt, proving the secret_env failure path.
 type failingSecretBroker struct{}
 
 func (failingSecretBroker) Protect(context.Context, string, []secrets.Entry) ([]secrets.Entry, error) {
@@ -195,8 +177,6 @@ func TestJobSecretEnvFailureRunsFinallyAndRecordsJobDone(t *testing.T) {
 					{Name: "upload", Type: models.StepCommand, Command: "true"},
 				},
 				Finally: []models.Step{
-					// A malformed condition fails before any client call, so a nil
-					// daemon client still proves the finally loop ran.
 					{Name: "cleanup", Type: models.StepCommand, Command: "true", Condition: "broken(("},
 				},
 			},
@@ -234,8 +214,6 @@ func TestJobSecretEnvFailureRunsFinallyAndRecordsJobDone(t *testing.T) {
 	}
 }
 
-// A strict workflow fails a step whose expression cannot resolve, before any
-// client call; the lenient default embeds the expression literally.
 func TestStrictExpressionsFailStep(t *testing.T) {
 	wf := &models.Workflow{
 		Name:              "strict-demo",
@@ -262,8 +240,6 @@ func TestStrictExpressionsFailStep(t *testing.T) {
 	}
 }
 
-// A plain-text message step's missing outputs must fail the referencing step
-// with the clear engine error, not reach the shell as a literal.
 func TestMessageOutputsPlainTextFailsStepClearly(t *testing.T) {
 	wf := &models.Workflow{
 		Name: "ask",
@@ -296,9 +272,6 @@ func TestMessageOutputsPlainTextFailsStepClearly(t *testing.T) {
 	}
 }
 
-// A message→message chain: the downstream message step's payload referencing the
-// upstream plain-text step's missing answer fails the downstream step clearly,
-// before any client call (recovered step state drives the upstream producer).
 func TestMessageChainDownstreamMessageMissFailsStep(t *testing.T) {
 	wf := &models.Workflow{
 		Name: "chain",
@@ -333,8 +306,6 @@ func TestMessageChainDownstreamMessageMissFailsStep(t *testing.T) {
 	}
 }
 
-// A failed message step produces no outputs either: a downstream step that
-// survives it via continue-on-error fails with the did-not-succeed miss.
 func TestFailedMessageStepOutputsMissFailsDownstream(t *testing.T) {
 	wf := &models.Workflow{
 		Name: "flaky-ask",
@@ -366,8 +337,6 @@ func TestFailedMessageStepOutputsMissFailsDownstream(t *testing.T) {
 	}
 }
 
-// if: ${{ steps.qa.outputs.answer }} with the answer missing evaluates false
-// (empty string), so the step is skipped — not gated open by a truthy literal.
 func TestConditionMissingAnswerSkipsStep(t *testing.T) {
 	wf := &models.Workflow{
 		Name: "gated-ask",
@@ -397,8 +366,6 @@ func TestConditionMissingAnswerSkipsStep(t *testing.T) {
 	}
 }
 
-// A workflow_call output referencing a message step that never produced outputs
-// fails the sub-workflow call with the miss named in the reason.
 func TestSubWorkflowCallOutputsMissFailsCall(t *testing.T) {
 	dir := t.TempDir()
 	subDir := filepath.Join(dir, "sub-plain")
@@ -439,9 +406,6 @@ jobs:
 	}
 }
 
-// A missing sub-workflow must report not-found, not the ownership denial: the
-// existence check precedes the owner comparison, and a workflow owned by
-// someone else still reports the cross-owner denial.
 func TestSubWorkflowNotFoundReportsMissingBeforeOwnership(t *testing.T) {
 	dir := t.TempDir()
 	otherDir := filepath.Join(dir, "child-of-other")
@@ -456,7 +420,7 @@ func TestSubWorkflowNotFoundReportsMissingBeforeOwnership(t *testing.T) {
 		if workflowName == "child-of-other" {
 			return "other-owner"
 		}
-		return "" // unknown workflows have no recorded owner
+		return ""
 	}
 
 	_, _, _, reason := runSubWorkflow(context.Background(), nil, "never-registered", nil, 1,
@@ -473,9 +437,6 @@ func TestSubWorkflowNotFoundReportsMissingBeforeOwnership(t *testing.T) {
 	}
 }
 
-// The P3 regression shape end to end: a parent step referencing an outputs key
-// the child's workflow_call never declares fails the parent step in the engine
-// with the missing key named — no literal ${{ }} reaches the shell.
 func TestSubWorkflowUndeclaredOutputKeyFailsReferencingStep(t *testing.T) {
 	dir := t.TempDir()
 	subDir := filepath.Join(dir, "sub-child")
@@ -527,7 +488,6 @@ jobs:
 		strings.Contains(stdout, "bad substitution") {
 		t.Fatalf("step stdout = %q, want the engine error naming the missing key", stdout)
 	}
-	// The producer step itself stays successful: only the referencing step fails.
 	if s := snap["call-child"]; s == nil || s["status"] != models.StatusSuccess {
 		t.Fatalf("producer step result = %v, want success", s)
 	}

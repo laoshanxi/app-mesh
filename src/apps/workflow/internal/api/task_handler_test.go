@@ -1,6 +1,3 @@
-// Package api tests: workflow_rm must report not-found instead of success when
-// the target workflow does not exist (the CLI turns {"status":"error"} into a
-// non-zero exit, so a false "workflow removed" hides typos from automation).
 package api
 
 import (
@@ -54,8 +51,6 @@ func TestWorkflowRmMissingWorkflowIsAnError(t *testing.T) {
 func TestWorkflowRmAuthorizePassesThroughForHandlerNotFound(t *testing.T) {
 	h := newTestHandler(t)
 
-	// A non-owner caller must reach the handler (which answers not-found) rather
-	// than a misleading ownership denial for a workflow that does not exist.
 	if msg := h.authorize("someone", false, Request{Action: "workflow_rm", Workflow: "does-not-exist"}); msg != "" {
 		t.Fatalf("authorize should defer to the handler's not-found answer, got %q", msg)
 	}
@@ -73,13 +68,6 @@ func TestWorkflowRmAuthorizeStillDeniesNonOwnerOfExistingWorkflow(t *testing.T) 
 	}
 }
 
-// The daemon run_task gate admits workflow-runner/workflow-admin callers to the
-// system workflow App, so this per-action authorization is the RBAC boundary.
-// Pin the full 12-action matrix: every workflow-targeting action is denied for
-// a non-owner without workflow-admin, allowed for the owner and for a
-// workflow-admin holder; workflow_list passes everyone (its handler filters by
-// owner) and registering a NEW workflow is allowed for a runner (ownership is
-// then set to the caller).
 func TestAuthorizeActionMatrix(t *testing.T) {
 	h := newTestHandler(t)
 	writeWorkflowYaml(t, h, "owned", "owner-a")
@@ -101,8 +89,6 @@ func TestAuthorizeActionMatrix(t *testing.T) {
 		}
 	}
 
-	// workflow_list delegates filtering to its handler, and cancel on an unknown
-	// run defers to the handler's not-found answer.
 	if msg := h.authorize("runner-b", false, Request{Action: "workflow_list"}); msg != "" {
 		t.Errorf("workflow_list must stay ungated here, got %q", msg)
 	}
@@ -110,15 +96,11 @@ func TestAuthorizeActionMatrix(t *testing.T) {
 		t.Errorf("cancel of an unknown run must defer to the handler, got %q", msg)
 	}
 
-	// Registering a workflow the caller does not own is fine while the name is
-	// free (the registrant becomes the owner).
 	if msg := h.authorize("runner-b", false, Request{Action: "workflow_add", Workflow: "fresh"}); msg != "" {
 		t.Errorf("a runner must be able to register a new workflow, got %q", msg)
 	}
 }
 
-// run_detail must redact input values (they may carry secret_env material) on both response
-// paths, while leaving the stored plaintext intact for rerun replay.
 func TestRunDetailMasksInputs(t *testing.T) {
 	h := newTestHandler(t)
 	secret := "s3cret-value"
@@ -144,7 +126,6 @@ func TestRunDetailMasksInputs(t *testing.T) {
 		}
 	}
 
-	// Storage keeps the plaintext that rerun replays.
 	if rec := h.svc.Checkpoint().GetRunRecord("wf", "running-1"); rec == nil || rec.Inputs["token"] != secret {
 		t.Error("checkpoint Inputs must stay plaintext in storage")
 	}
@@ -155,8 +136,6 @@ func TestRunDetailMasksInputs(t *testing.T) {
 	}
 }
 
-// Step archives that echo an input value must show the masked form in run_detail
-// steps and step_log reads, while the on-disk step log keeps the original bytes.
 func TestStepArchivesMaskSecretInputs(t *testing.T) {
 	h := newTestHandler(t)
 	secret := "s3cret-value"
@@ -189,15 +168,12 @@ func TestStepArchivesMaskSecretInputs(t *testing.T) {
 	if content, _ := stepLog.Data.(string); strings.Contains(content, secret) || !strings.Contains(content, "***") {
 		t.Errorf("step_log response leaked the input value: %q", content)
 	}
-	// The archive file itself keeps the original bytes (masking is display-only).
 	if onDisk, _, _, err := h.wdir.ReadStepLogRange("wf", "run-1", "build", "echo", 0, 0, 0); err != nil ||
 		!strings.Contains(onDisk, secret) {
 		t.Errorf("step log file must keep the plaintext, got %q (err %v)", onDisk, err)
 	}
 }
 
-// writeDaemonConfig writes a daemon config.yaml under a fresh config root and
-// returns that root.
 func writeDaemonConfig(t *testing.T, content string) string {
 	t.Helper()
 	root := t.TempDir()
@@ -211,16 +187,10 @@ func writeDaemonConfig(t *testing.T, content string) string {
 	return root
 }
 
-// TestNewPrincipalHTTPClientEndpointFollowsDaemonConfig pins the principal-lookup
-// endpoint: the daemon's native WebSocketPort listener serves principal/self by
-// default, WebSocketPort: 0 falls back to the agent's RestListenPort (the only
-// REST entry then), the scheme follows the resolved transport, and
-// APPMESH_ENGINE_URL wins outright.
 func TestNewPrincipalHTTPClientEndpointFollowsDaemonConfig(t *testing.T) {
 	t.Setenv("APPMESH_ENGINE_URL", "")
 	t.Setenv(tlsconf.EnvWebSocketPort, "")
 	t.Setenv(tlsconf.EnvRestListenPort, "")
-	// No config file: the shipped daemon defaults apply.
 	t.Setenv(tlsconf.EnvConfigRoot, t.TempDir())
 
 	client, engineURL, err := newPrincipalHTTPClient(appmesh.Option{})
@@ -241,8 +211,6 @@ func TestNewPrincipalHTTPClientEndpointFollowsDaemonConfig(t *testing.T) {
 		t.Fatalf("plain engine URL = %q, want http://127.0.0.1:6063", engineURL)
 	}
 
-	// The documented WebSocketPort: 0 configuration disables the native listener;
-	// the agent on RestListenPort is the only REST entry.
 	t.Setenv(tlsconf.EnvConfigRoot, writeDaemonConfig(t, "REST:\n  WebSocketPort: 0\n  RestListenPort: 6060\n"))
 	client, engineURL, err = newPrincipalHTTPClient(appmesh.Option{})
 	if err != nil {
@@ -273,9 +241,6 @@ func TestNewPrincipalHTTPClientEndpointFollowsDaemonConfig(t *testing.T) {
 	}
 }
 
-// The registration-time namespace guard must reject a colliding non-workflow
-// app (RegisterApp would silently overwrite it), pass a workflow-owned pseudo-App
-// through to the owner-checked overwrite path, and pass a free name.
 func TestAppNamespaceConflict(t *testing.T) {
 	meta := func(m map[string]string) *json.RawMessage {
 		raw, _ := json.Marshal(m)
@@ -305,8 +270,6 @@ func TestAppNamespaceConflict(t *testing.T) {
 	}
 }
 
-// A 401 from the control capability must trigger the immediate (rate-limited)
-// control refresh rather than waiting for the renewal ticker.
 func TestHandleWorkflowListRefreshesOnAuthError(t *testing.T) {
 	h := newTestHandler(t)
 
@@ -316,9 +279,6 @@ func TestHandleWorkflowListRefreshesOnAuthError(t *testing.T) {
 		return nil
 	})
 
-	// h.client is nil here, so the list call errors; the trigger.Path is the
-	// auth classification. Use an APIError-shaped 401 through the exported
-	// classifier and verify the service reacts to ControlCapabilityRejected.
 	if !trigger.IsAuthError(&appmesh.APIError{StatusCode: 401}) {
 		t.Fatal("401 must classify as an auth error")
 	}
@@ -333,9 +293,6 @@ func TestHandleWorkflowListRefreshesOnAuthError(t *testing.T) {
 	}
 }
 
-// TestNewPrincipalHTTPClientPlainIgnoresCAMissing pins that plain mode treats
-// CA pinning as a TLS-only concern: a leftover APPMESH_CA path that does not
-// exist must not fail engine startup.
 func TestNewPrincipalHTTPClientPlainIgnoresCAMissing(t *testing.T) {
 	t.Setenv("APPMESH_CA", filepath.Join(t.TempDir(), "absent-ca.pem"))
 
@@ -343,7 +300,6 @@ func TestNewPrincipalHTTPClientPlainIgnoresCAMissing(t *testing.T) {
 		t.Fatalf("plain mode must not require the CA file: %v", err)
 	}
 
-	// TLS mode keeps the hard failure for a configured but missing CA.
 	if _, _, err := newPrincipalHTTPClient(appmesh.Option{}); err == nil {
 		t.Fatal("TLS mode must fail on a configured CA that cannot be read")
 	}
@@ -358,9 +314,6 @@ func TestHandleWorkflowAdd_RejectsOversizedYAML(t *testing.T) {
 	}
 }
 
-// The Engine enforces X-Nonce on authenticated HTTP requests by default; the
-// principal lookup must carry a fresh nonce on every attempt or every
-// workflow action fails authentication.
 func TestAuthenticateSendsFreshNonce(t *testing.T) {
 	nonces := make(chan string, 2)
 	engine := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -387,9 +340,6 @@ func TestAuthenticateSendsFreshNonce(t *testing.T) {
 	}
 }
 
-// TestNewPrincipalHTTPClientLoadsClientCertificate proves the raw principal
-// lookup client presents the node client certificate too; the SDK path is
-// covered in tlsconf, and both must work when VerifyClient is enabled.
 func TestNewPrincipalHTTPClientLoadsClientCertificate(t *testing.T) {
 	dir := t.TempDir()
 	_, _, err := newPrincipalHTTPClient(appmesh.Option{

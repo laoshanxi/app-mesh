@@ -1,4 +1,3 @@
-// src/common/os/process.h
 #pragma once
 
 #include <list>
@@ -44,4 +43,4 @@ namespace os
 	std::unordered_set<pid_t> collectDescendants(pid_t rootPid,
 												 const std::unordered_map<pid_t, std::vector<pid_t>> &children);
 
-} // namespace os
+}

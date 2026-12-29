@@ -1,4 +1,3 @@
-// src/daemon/ResourceLimitation.cpp
 #include "ResourceLimitation.h"
 #include "../common/Utility.h"
 #include <stdexcept>
@@ -47,9 +46,6 @@ std::shared_ptr<ResourceLimitation> ResourceLimitation::FromJson(const Json::Val
 	std::shared_ptr<ResourceLimitation> result;
 	if (!jsonObj.isNull())
 	{
-		// The application-level unknown-field check does not descend into nested
-		// objects; reject unknown resource_limit keys here so a near-miss like
-		// "memory" (instead of memory_mb) fails loudly instead of being dropped.
 		for (const auto &key : jsonObj.getMemberNames())
 		{
 			if (key != JSON_KEY_RESOURCE_LIMITATION_memory_mb && key != JSON_KEY_RESOURCE_LIMITATION_memory_virt_mb &&

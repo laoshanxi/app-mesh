@@ -1,4 +1,3 @@
-// src/daemon/rest/handler/MetricsHandler.cpp
 #include "MetricsHandler.h"
 
 #include "../../Configuration.h"
@@ -29,9 +28,6 @@ void MetricsHandler::apiRestMetrics(const std::shared_ptr<HttpRequest> &message,
 {
 	const static char fname[] = "MetricsHandler::apiRestMetrics() ";
 	LOG_DBG << fname << "Entered";
-	// Metrics expose host/runtime internals (host name, PID, fd counts, per-route
-	// counters) like the config view, so require the same permission by default;
-	// REST.MetricsRequireAuth=false is the trusted-network scraper escape hatch.
 	if (m_context.configuration()->metricsRequireAuth())
 	{
 		const auto tokenUser = permissionCheck(message, PERMISSION_KEY_config_view);

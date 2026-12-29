@@ -1,4 +1,3 @@
-// src/common/os/filesystem.h
 #pragma once
 
 #include <cstdint>
@@ -49,4 +48,4 @@ namespace os
 	/// Creates a temporary file with the requested mode and writes the content.
 	std::string createTmpFile(const std::string &fileName, const std::string &content, uint16_t mode = 0644);
 
-} // namespace os
+}

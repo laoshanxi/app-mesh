@@ -13,7 +13,6 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// The token endpoint must be https, or http only on a loopback host.
 func TestNewRefreshTokenProviderURLPolicy(t *testing.T) {
 	for _, tokenURL := range []string{
 		"http://example.com/auth/token",
@@ -29,7 +28,7 @@ func TestNewRefreshTokenProviderURLPolicy(t *testing.T) {
 	}
 
 	for _, tokenURL := range []string{
-		"https://example.com/auth/token", // accepted without dialing
+		"https://example.com/auth/token",
 		"http://127.0.0.1:6060/auth/token",
 		"http://localhost:6060/auth/token",
 		"http://[::1]:6060/auth/token",
@@ -46,8 +45,6 @@ func TestNewRefreshTokenProviderURLPolicy(t *testing.T) {
 	assert.Nil(t, provider)
 }
 
-// A token far from expiry is returned as-is; a token inside the refresh
-// margin (margin 30s exceeds a 1s lifetime) is refreshed proactively.
 func TestRefreshTokenProviderProactiveRefresh(t *testing.T) {
 	var grants int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -76,8 +73,6 @@ func TestRefreshTokenProviderProactiveRefresh(t *testing.T) {
 	assert.Equal(t, int32(1), atomic.LoadInt32(&grants))
 }
 
-// A rejectedToken the provider no longer holds means a racing caller already
-// refreshed: return the current token without hitting the token endpoint.
 func TestRefreshTokenProviderCoalescesRacingRefresh(t *testing.T) {
 	var grants int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -96,9 +91,6 @@ func TestRefreshTokenProviderCoalescesRacingRefresh(t *testing.T) {
 	assert.Equal(t, int32(0), atomic.LoadInt32(&grants), "a stale rejection must not trigger a grant")
 }
 
-// The grant posts grant_type/refresh_token/client_id (defaulting to
-// appmesh-cli); a rotated refresh token replaces the stored one, while a
-// response without refresh_token keeps the old one.
 func TestRefreshTokenProviderGrantFormAndRotation(t *testing.T) {
 	var mu sync.Mutex
 	var forms []url.Values
@@ -144,8 +136,6 @@ func TestRefreshTokenProviderGrantFormAndRotation(t *testing.T) {
 	assert.Equal(t, "r2", forms[2].Get("refresh_token"), "a response without refresh_token keeps the old one")
 }
 
-// invalid_grant kills the refresh token: both tokens are cleared, CanRefresh
-// turns false and AccessToken fails afterwards.
 func TestRefreshTokenProviderInvalidGrantClearsState(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -168,7 +158,6 @@ func TestRefreshTokenProviderInvalidGrantClearsState(t *testing.T) {
 	require.Error(t, err, "a cleared provider must not yield a token")
 }
 
-// A transient failure (500, network) keeps the tokens so a retry can succeed.
 func TestRefreshTokenProviderTransientErrorKeepsState(t *testing.T) {
 	var calls int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -198,8 +187,6 @@ func TestRefreshTokenProviderTransientErrorKeepsState(t *testing.T) {
 	assert.Equal(t, "a2", token)
 }
 
-// Concurrent AccessToken calls around expiry must serialize on the provider
-// mutex and observe each other's refresh instead of corrupting state.
 func TestRefreshTokenProviderConcurrentAccess(t *testing.T) {
 	var grants int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -230,8 +217,6 @@ func TestRefreshTokenProviderConcurrentAccess(t *testing.T) {
 	assert.Equal(t, int32(1), atomic.LoadInt32(&grants), "the refreshed 3600s token must satisfy later goroutines")
 }
 
-// End to end: the client's 401 retry path drives RefreshAccessToken through a
-// real refresh grant, then replays the request with the fresh bearer.
 func TestRefreshTokenProviderEndToEnd401(t *testing.T) {
 	var mu sync.Mutex
 	var authHeaders []string

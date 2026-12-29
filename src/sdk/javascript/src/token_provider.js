@@ -1,4 +1,3 @@
-// token_provider.js
 //
 // Access-token provider contract and implementations for App Mesh SDK clients.
 // This module is the SDK's single token-management abstraction.
@@ -205,7 +204,6 @@ class RefreshTokenProvider {
         validateStatus: () => true
       });
     } catch (error) {
-      // Network-level failure: keep the stored tokens so a later call can retry.
       throw new Error(`token refresh request failed: ${error.message || 'unknown error'}`);
     }
 

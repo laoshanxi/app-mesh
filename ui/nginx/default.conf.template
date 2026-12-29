@@ -1,8 +1,5 @@
-# Limit password verification only: 1 request/s per client with a small burst.
-# Normal login and token refresh fit; password spraying slows.
 limit_req_zone $binary_remote_addr zone=auth_token:10m rate=1r/s;
 
-# These maps yield CORS headers only for a same-origin request; no Origin means none.
 map $cors_origin $cors_allow_methods {
     default 'GET,POST,PUT,DELETE,OPTIONS,HEAD';
     ''      '';
@@ -20,8 +17,6 @@ map $cors_origin $cors_max_age {
     ''      '';
 }
 
-# Static assets are immutable; the entry page always revalidates. Kept at server
-# level so the security headers above are inherited.
 map $uri $ui_cache_control {
     default                        '';
     ~^/static/                     'public, max-age=31536000, immutable';
@@ -36,17 +31,14 @@ gzip_min_length         1024;
 gzip_types              text/plain text/css text/javascript application/javascript
                         application/json application/manifest+json application/xml
                         application/x-yaml text/xml text/yaml image/svg+xml;
-# Also compress proxied responses (e.g. /openapi.yaml).
 gzip_proxied            any;
 
 server {
     listen                         443 ssl;
     server_name                    localhost;
 
-    # Hide the nginx version.
     server_tokens                  off;
 
-    # Relative redirects keep a non-default published port and never reflect Host.
     absolute_redirect              off;
 
     ssl_certificate                /etc/nginx/conf.d/server.crt;
@@ -57,15 +49,11 @@ server {
     ssl_ciphers                    HIGH:!aNULL:!eNULL:!kECDH:!aDH:!RC4:!3DES:!CAMELLIA:!MD5:!PSK:!SRP:!KRB5:@STRENGTH;
     underscores_in_headers         on;
 
-    # Security headers (same set as the daemon).
     add_header X-Content-Type-Options       "nosniff" always;
     add_header Strict-Transport-Security    "max-age=31536000; includeSubDomains" always;
     add_header X-Frame-Options              "SAMEORIGIN" always;
     add_header Referrer-Policy              "strict-origin-when-cross-origin" always;
-    # CSP: no inline scripts except the Dex login guard hash (update it if the login page
-    # changes); Element Plus styles and data:/blob: images.
     add_header Content-Security-Policy      "default-src 'self'; script-src 'self' 'sha256-8L66wXkInDnVEdLxlrsFPaRkqIpBKhVd5kdLxX6AvFk='; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'self'" always;
-    # Only the static UI gets a cache policy.
     add_header Cache-Control              $ui_cache_control always;
 
     client_max_body_size          100m;
@@ -77,13 +65,10 @@ server {
         rewrite ^ /appmesh/logo.svg last;
     }
 
-    # Same hand-off for the Dex favicon.
     location = /auth/theme/favicon.png {
         rewrite ^ /appmesh/favicon.png last;
     }
 
-    # Exact match wins over /auth/; only this path verifies passwords, so only it is rate
-    # limited; the rest of the OIDC flow is not.
     location = /auth/token {
         limit_req zone=auth_token burst=5 nodelay;
         limit_req_status 429;
@@ -99,8 +84,6 @@ server {
     # Proxy Dex same-origin: it sends no CORS headers and an https page cannot call http.
     # Dex redirects to its configured issuer (an in-network host); rewrite those URLs to this origin.
     location /auth/ {
-        # Keep the nginx CSP (it carries the Dex login hash) and hide the upstream copies
-        # so each header is sent once.
         proxy_hide_header X-Frame-Options;
         proxy_hide_header X-Content-Type-Options;
         proxy_hide_header Strict-Transport-Security;
@@ -109,13 +92,10 @@ server {
         proxy_redirect ~^(https?://[^/]+)(/auth/.*)$ $2;
     }
 
-    # App Mesh API proxy.
     location /appmesh/ {
-        # Hide upstream CORS headers.
         proxy_hide_header Access-Control-Allow-Origin;
         proxy_hide_header Access-Control-Allow-Methods;
         proxy_hide_header Access-Control-Allow-Headers;
-        # Hide upstream security headers.
         proxy_hide_header X-Content-Type-Options;
         proxy_hide_header Strict-Transport-Security;
         proxy_hide_header X-Frame-Options;
@@ -128,7 +108,6 @@ server {
         add_header Referrer-Policy              "strict-origin-when-cross-origin" always;
         add_header Content-Security-Policy      "default-src 'self'; script-src 'self' 'sha256-8L66wXkInDnVEdLxlrsFPaRkqIpBKhVd5kdLxX6AvFk='; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'self'" always;
 
-        # Same-origin only; no Origin means no CORS headers.
         set $cors_origin '';
         if ($http_origin = "https://$http_host") {
             set $cors_origin $http_origin;
@@ -137,11 +116,8 @@ server {
             set $cors_origin $http_origin;
         }
         add_header 'Access-Control-Allow-Origin' $cors_origin always;
-        # Values come from the same-origin maps above.
         add_header 'Access-Control-Allow-Methods' $cors_allow_methods always;
-        # X-* request headers used by SDK clients.
         add_header 'Access-Control-Allow-Headers' $cors_allow_headers always;
-        # X-* response headers returned by the server.
         add_header 'Access-Control-Expose-Headers' $cors_expose_headers always;
         add_header 'Access-Control-Max-Age' $cors_max_age always;
 
@@ -149,16 +125,13 @@ server {
             return 204;
         }
 
-        # Host must be the browser-facing one so the daemon's CSRF check accepts the UI.
         proxy_set_header Host $http_host;
         proxy_set_header X-Forwarded-Host $http_host;
         proxy_set_header X-Forwarded-Proto $scheme;
 
-        # Optional upstream TLS verification.
         proxy_ssl_verify ${PROXY_SSL_VERIFY};
         proxy_ssl_server_name on;
 
-        # Sync runs and LLM tasks can outlive the 60s default; a 504 would orphan the result.
         proxy_read_timeout 3600s;
 
         proxy_pass ${APP_MESH_API_URL};
@@ -189,7 +162,6 @@ server {
         }
     }
 
-    # Serve the spec from the API upstream; the SPA fallback would answer HTML with a 200.
     location = /openapi.yaml {
         # nginx sets these at server level; hide the upstream copy.
         proxy_hide_header X-Content-Type-Options;
@@ -204,30 +176,23 @@ server {
         proxy_pass ${APP_MESH_API_URL}/openapi.yaml;
     }
 
-    # appmesh-web redirect target: the SPA completes the code exchange from the query.
     location = /oauth/callback {
         root   /usr/share/nginx/html;
         try_files /index.html =404;
     }
 
-    # The entry page always revalidates; the server-level cache map sets it.
     location = / {
         root   /usr/share/nginx/html;
     }
 
-    # SPA
     location / {
         root   /usr/share/nginx/html;
         index  index.html index.htm;
-        # History fallback; the dedicated proxy locations above take precedence.
         try_files $uri $uri/ /index.html;
 
-        # Allow POST on static pages.
         error_page  405     =200 $uri;
     }
 
-    # Container liveness: the engine's unauthenticated index. Exact match so only /health
-    # is forwarded; headers are pinned so this path cannot forge the CSRF Origin check.
     location = /health {
         # nginx sets these at server level; hide the upstream copy.
         proxy_hide_header X-Frame-Options;
@@ -242,11 +207,8 @@ server {
         proxy_pass ${APP_MESH_API_URL}/;
     }
 
-    # Plain HTTP on this TLS port bounces to https; $bounce_host (00-bounce-host.conf)
-    # reflects only whitelisted hosts.
     error_page 497 =301 https://$bounce_host$request_uri;
 
-    # Error pages.
     error_page   500 502 503 504  /50x.html;
     location = /50x.html {
         root   /usr/share/nginx/html;

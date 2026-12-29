@@ -15,14 +15,12 @@ import (
 
 const sseTaskWire = "event: final\ndata: {\"result\":\"node-b\"}\n\nevent: end\ndata: {\"reason\":\"final\"}\n\n"
 
-// streamRecorder is a stub listener that records every stream request it serves
-// (one entry per listener, so the test can tell the agent port from the engine port).
 type streamRecorder struct {
 	mu      sync.Mutex
 	paths   []string
-	hosts   map[string]string // request path -> X-Target-Host ("" when absent)
-	auth    map[string]string // request path -> Authorization
-	signKey map[string]string // request path -> X-Request-Key
+	hosts   map[string]string
+	auth    map[string]string
+	signKey map[string]string
 	status  int
 }
 
@@ -68,10 +66,6 @@ func drainTaskStream(t *testing.T, stream *SseStream, err error) string {
 	return "result=" + stream.End().Result
 }
 
-// Option.ForwardTo must reach the streaming calls on every transport. Before
-// this coverage the HTTP requester cancelled the target for streams and the
-// TCP/WSS side channels never carried it, so RunTaskStream ran on the local
-// node while RunTask on the same client ran on the target.
 func TestRunTaskStreamCarriesForwardTargetOnHTTPTransport(t *testing.T) {
 	agent := newStreamRecorder(http.StatusOK)
 	srv := httptest.NewTLSServer(agent)
@@ -87,8 +81,6 @@ func TestRunTaskStreamCarriesForwardTargetOnHTTPTransport(t *testing.T) {
 	assert.Equal(t, "Bearer token", agent.auth["/appmesh/apps/worker/task/stream"])
 }
 
-// An explicit TCP port in the target lands a forwarded stream on a listener without
-// stream routes (404/405); the error must say which target form to use.
 func TestForwardedStreamToTCPPortNamesTheFix(t *testing.T) {
 	agent := newStreamRecorder(http.StatusMethodNotAllowed)
 	srv := httptest.NewTLSServer(agent)
@@ -104,8 +96,6 @@ func TestForwardedStreamToTCPPortNamesTheFix(t *testing.T) {
 	assert.Contains(t, err.Error(), "bare host")
 }
 
-// The agent REST listener answers 502 for a target it cannot reach: a forwarded
-// stream to a bad node must fail, never fall back to a local stream.
 func TestRunTaskStreamBadTargetFailsOnHTTPTransport(t *testing.T) {
 	agent := newStreamRecorder(http.StatusBadGateway)
 	srv := httptest.NewTLSServer(agent)
@@ -123,8 +113,6 @@ func TestRunTaskStreamBadTargetFailsOnHTTPTransport(t *testing.T) {
 	assert.Equal(t, http.StatusBadGateway, apiErr.StatusCode)
 }
 
-// An AppMeshURI on the engine's own listener refuses a forwarded stream with
-// 400; the error must name the limitation and the way out.
 func TestForwardedStreamOnEngineListenerNamesTheLimitation(t *testing.T) {
 	engine := newStreamRecorder(http.StatusBadRequest)
 	srv := httptest.NewTLSServer(engine)
@@ -142,9 +130,6 @@ func TestForwardedStreamOnEngineListenerNamesTheLimitation(t *testing.T) {
 	assert.Equal(t, "appmesh_slave1", engine.hosts["/appmesh/apps/worker/task/stream"])
 }
 
-// A framed transport streams over a direct HTTPS side channel. A forwarded
-// stream must dial the agent REST listener with X-Target-Host; a local one keeps
-// the engine listener and sends no target.
 func TestFramedSseSideChannelDialsAgentPortWhenForwarded(t *testing.T) {
 	engine := newStreamRecorder(http.StatusOK)
 	engineSrv := httptest.NewTLSServer(engine)
@@ -200,15 +185,12 @@ func TestFramedSseSideChannelDialsAgentPortWhenForwarded(t *testing.T) {
 	}
 }
 
-// openRaw performs a GET output stream through the side channel.
 func openRaw(req sseRequester) (int, io.ReadCloser, error) {
 	code, body, _, err := req.sseRequest(context.Background(), http.MethodGet, "/appmesh/apps/worker/output/stream",
 		url.Values{"follow": {"false"}}, nil, nil)
 	return code, body, err
 }
 
-// A per-request X-Target-Host override ("" disables) wins over the client-wide
-// target on the side channel too, like on framed requests.
 func TestFramedSseSideChannelHeaderOverride(t *testing.T) {
 	agent := newStreamRecorder(http.StatusOK)
 	srv := httptest.NewTLSServer(agent)
@@ -231,8 +213,6 @@ func TestFramedSseSideChannelHeaderOverride(t *testing.T) {
 	assert.Equal(t, "appmesh_slave2", agent.hosts["/appmesh/apps/worker/task/stream"], "override reaches the agent hop")
 }
 
-// Without an agent listener address a forwarded stream must fail loudly rather
-// than silently stream from the local node.
 func TestForwardedStreamWithoutAgentBaseFailsLoudly(t *testing.T) {
 	engine := newStreamRecorder(http.StatusOK)
 	srv := httptest.NewTLSServer(engine)
@@ -250,9 +230,6 @@ func TestForwardedStreamWithoutAgentBaseFailsLoudly(t *testing.T) {
 	assert.Equal(t, 0, engine.count(), "nothing is streamed locally")
 }
 
-// Stream endpoints sign the empty-body hash; the forwarded side-channel request
-// carries the signature headers as well as X-Target-Host (the signature does not
-// cover the target host, so the same signed headers are valid on the agent hop).
 func TestForwardedSseSideChannelIsSigned(t *testing.T) {
 	agent := newStreamRecorder(http.StatusOK)
 	srv := httptest.NewTLSServer(agent)

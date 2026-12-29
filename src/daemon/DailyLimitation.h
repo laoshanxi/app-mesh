@@ -1,4 +1,3 @@
-// src/daemon/DailyLimitation.h
 #pragma once
 
 #include <chrono>
@@ -8,9 +7,6 @@
 #include <boost/date_time/posix_time/posix_time.hpp>
 #include <json/json.h>
 
-//////////////////////////////////////////////////////////////////////////
-/// Define the valid time range in one day
-//////////////////////////////////////////////////////////////////////////
 class DailyLimitation
 {
 public:

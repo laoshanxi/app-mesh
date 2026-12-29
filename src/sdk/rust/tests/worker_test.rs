@@ -1,4 +1,3 @@
-// server_test.rs
 
 #[cfg(test)]
 mod tests {

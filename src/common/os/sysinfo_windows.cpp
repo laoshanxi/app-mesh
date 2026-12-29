@@ -1,5 +1,3 @@
-// src/common/os/sysinfo_windows.cpp
-// Windows-specific system information.
 
 #include "sysinfo.h"
 
@@ -150,4 +148,4 @@ namespace os
 		return nullptr;
 	}
 
-} // namespace os
+}

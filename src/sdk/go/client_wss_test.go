@@ -16,7 +16,6 @@ import (
 )
 
 func TestAppmeshWSSLogin(t *testing.T) {
-	// Skip before dialing so offline runs skip instead of failing on connect.
 	token := requireBearerToken(t)
 	client, err := NewWSSClient(Option{
 		AppMeshURI:         "https://127.0.0.1:6063",
@@ -46,7 +45,6 @@ func TestAppmeshWSSLogin(t *testing.T) {
 }
 
 func TestAppmeshWSSOperations(t *testing.T) {
-	// Skip before dialing so offline runs skip instead of failing on connect.
 	token := requireBearerToken(t)
 	client, err := NewWSSClient(Option{
 		AppMeshURI:         "https://127.0.0.1:6063",
@@ -56,7 +54,6 @@ func TestAppmeshWSSOperations(t *testing.T) {
 	require.NoError(t, err)
 	defer client.CloseConnection()
 
-	// 2. RunApp - echo command, verify exit code 0
 	cmd := "echo hello_wss"
 	shellMode := true
 	runApp := Application{
@@ -70,14 +67,12 @@ func TestAppmeshWSSOperations(t *testing.T) {
 	require.Contains(t, output, "hello_wss", "WSS RunApp output should contain echoed text")
 	t.Logf("WSS RunApp output: %q, exit: %d", output, exitCode)
 
-	// 3. RegisterApp + DisableApp + EnableApp + DeleteApp
 	const testAppName = "go-wss-lifecycle-test"
 	appCmd := fmt.Sprintf("echo wss-lifecycle-%s", testAppName)
 	newApp := Application{
 		Name:    testAppName,
 		Command: &appCmd,
 	}
-	// ensure clean state at the start and on any exit
 	_, _ = client.DeleteApp(testAppName)
 	defer func() {
 		_, _ = client.DeleteApp(testAppName)
@@ -87,7 +82,6 @@ func TestAppmeshWSSOperations(t *testing.T) {
 	require.NoError(t, err, "WSS RegisterApp should succeed")
 	require.NotNil(t, addedApp, "WSS RegisterApp should return the created app")
 	require.Equal(t, testAppName, addedApp.Name, "WSS RegisterApp returned app should have correct name")
-	// The daemon defaults an omitted enabled to true; the test app omits it.
 	require.NotNil(t, addedApp.Enabled, "WSS RegisterApp response should report the enabled state")
 	require.True(t, *addedApp.Enabled, "WSS RegisterApp without Enabled should register the app enabled")
 
@@ -103,16 +97,12 @@ func TestAppmeshWSSOperations(t *testing.T) {
 	require.NoError(t, err, "WSS DeleteApp should succeed")
 	require.True(t, removed, "WSS DeleteApp should return true")
 
-	// 4. GetConfig
 	cfg, err := client.GetConfig()
 	require.NoError(t, err, "WSS GetConfig should succeed")
 	require.NotEmpty(t, cfg, "WSS GetConfig should return non-empty data")
 	t.Logf("WSS GetConfig keys: %d", len(cfg))
 }
 
-// TestWSSUploadSendsFileAttributesOnDataChannel pins that the streaming upload
-// data channel carries the POSIX attribute headers: the daemon applies them
-// from the data-channel request, not from the control precheck.
 func TestWSSUploadSendsFileAttributesOnDataChannel(t *testing.T) {
 	acceptOpts := &websocket.AcceptOptions{Subprotocols: []string{"appmesh-ws"}}
 	headersSeen := make(chan http.Header, 1)

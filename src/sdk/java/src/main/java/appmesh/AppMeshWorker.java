@@ -122,11 +122,11 @@ public class AppMeshWorker {
                     Thread.sleep(remainingMs);
                 } catch (InterruptedException e) {
                     Thread.currentThread().interrupt();
-                    return null; // interruption doubles as cancellation
+                    return null;
                 }
             }
         }
-        return null; // cancelled via stop()
+        return null;
     }
 
     /**

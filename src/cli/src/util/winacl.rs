@@ -53,7 +53,6 @@ fn current_user_sid() -> Result<CurrentUserSid> {
         }
         let result = (|| {
             let mut length = 0_u32;
-            // The first call only sizes the buffer and is expected to fail.
             let _ = GetTokenInformation(token, TokenUser, std::ptr::null_mut(), 0, &mut length);
             if length == 0 {
                 bail!("size the process token user: Windows error {}", GetLastError());
@@ -77,7 +76,6 @@ fn current_user_sid() -> Result<CurrentUserSid> {
 pub fn restrict_to_current_user(path: &Path) -> Result<()> {
     let sid = current_user_sid()?;
     let mut trustee: TRUSTEE_W = unsafe { std::mem::zeroed() };
-    // The SID stays alive in `sid` for every call that uses the trustee.
     unsafe { BuildTrusteeWithSidW(&mut trustee, sid.as_psid()) };
     let entry = EXPLICIT_ACCESS_W {
         grfAccessPermissions: FILE_ALL_ACCESS,
@@ -151,8 +149,6 @@ unsafe fn dacl_has_no_broad_grants(dacl: *mut windows_sys::Win32::Security::ACL)
     }
     for index in 0..info.AceCount {
         let mut ace = std::ptr::null_mut();
-        // A successful GetAce writes a pointer into the DACL, but guard the
-        // dereference anyway: a null out-pointer must never be read.
         if GetAce(dacl, index, &mut ace) == 0 || ace.is_null() {
             return false;
         }

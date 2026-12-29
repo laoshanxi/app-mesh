@@ -38,8 +38,6 @@ func ScanWorkflows(client *appmesh.AppMeshClient, registry *Registry) error {
 		}
 
 		wfName := strings.TrimPrefix(app.Name, WorkflowAppPrefix)
-		// A disabled definition app parks the workflow: it stays out of the
-		// registry (triggers and manual runs stop) until enabled again.
 		if app.Enabled != nil && !*app.Enabled {
 			continue
 		}
@@ -55,7 +53,7 @@ func ScanWorkflows(client *appmesh.AppMeshClient, registry *Registry) error {
 			logger.Error("failed to load workflow '" + wfName + "': " + err.Error())
 			continue
 		}
-		registry.Update(wfName, wf, meta["owner"]) // engine-tracked owner from metadata
+		registry.Update(wfName, wf, meta["owner"])
 	}
 
 	for name := range registry.All() {

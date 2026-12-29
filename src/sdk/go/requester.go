@@ -33,29 +33,23 @@ type Requester interface {
 	setRequestSigner(signer *requestSigner)
 }
 
-// tokenState carries the per-requester static token and forwarding target
-// together with their accessors, shared by the HTTP, TCP and WSS requesters.
 type tokenState struct {
 	forwardingHost atomic.String
 	token          atomic.String
-	requestSigner  atomic.Pointer[requestSigner] // opt-in HMAC request signing (nil = off)
+	requestSigner  atomic.Pointer[requestSigner]
 	tokenProviderHolder
-	refreshMu sync.Mutex // serializes 401-triggered refreshes across concurrent requests
+	refreshMu sync.Mutex
 }
 
 func (s *tokenState) handleTokenUpdate(token string) {
 	s.token.Store(token)
 }
 
-// setToken stores a static token and detaches any provider (mirrors Python
-// set_bearer_token).
 func (s *tokenState) setToken(token string) {
 	s.token.Store(token)
 	s.setTokenProvider(nil)
 }
 
-// getAccessToken consults the attached provider first; it wins over the
-// static in-memory token. A provider error yields an empty token.
 func (s *tokenState) getAccessToken() string {
 	if provider := s.getTokenProvider(); provider != nil {
 		token, err := provider.AccessToken()
@@ -75,7 +69,6 @@ func (s *tokenState) refreshRejectedToken(provider TokenProvider, rejectedToken 
 	s.refreshMu.Lock()
 	newToken, err := provider.AccessToken()
 	if err == nil && newToken != "" && strings.TrimSpace(newToken) != rejectedToken {
-		// A concurrent request already refreshed; reuse its token.
 	} else {
 		newToken, err = provider.RefreshAccessToken(rejectedToken)
 	}
@@ -98,8 +91,6 @@ func (s *tokenState) getForwardTo() string {
 	return s.forwardingHost.Load()
 }
 
-// setRequestSigner attaches (nil detaches) the opt-in HMAC request signer.
-// A nil keyID clears signing; the secret stays private to the signer.
 func (s *tokenState) setRequestSigner(signer *requestSigner) {
 	if signer == nil || signer.keyID == "" {
 		s.requestSigner.Store(nil)
@@ -112,7 +103,6 @@ func (s *tokenState) getRequestSigner() *requestSigner {
 	return s.requestSigner.Load()
 }
 
-// HTTP Request executor
 type HTTPRequester struct {
 	httpClient *HTTPConnection
 	baseURL    url.URL
@@ -120,7 +110,6 @@ type HTTPRequester struct {
 	tokenState
 }
 
-// REST request
 func (h *HTTPRequester) Send(method string, apiPath string, queries url.Values, headers map[string]string,
 	body io.Reader) (int, []byte, http.Header, error) {
 	return h.SendContext(context.Background(), method, apiPath, queries, headers, body)
@@ -196,10 +185,8 @@ func (h *HTTPRequester) SendContext(ctx context.Context, method string, apiPath 
 		}
 	}
 
-	// Ensure response body is always closed
 	defer resp.Body.Close()
 
-	// Read response body
 	data, err := io.ReadAll(resp.Body)
 	if err != nil {
 		return resp.StatusCode, nil, resp.Header, fmt.Errorf("failed to read response body: %w", err)
@@ -208,8 +195,6 @@ func (h *HTTPRequester) SendContext(ctx context.Context, method string, apiPath 
 	return resp.StatusCode, data, resp.Header, nil
 }
 
-// retryWithRefreshedToken performs the single 401 refresh-retry: the provider
-// replaces the rejected token and the request is replayed exactly once with it.
 func (h *HTTPRequester) retryWithRefreshedToken(ctx context.Context, provider TokenProvider, rejectedToken string,
 	method string, apiPath string, queries url.Values, headers map[string]string, body io.Reader) (*http.Response,
 	error) {
@@ -220,8 +205,6 @@ func (h *HTTPRequester) retryWithRefreshedToken(ctx context.Context, provider To
 	return h.doContext(ctx, method, apiPath, queries, headers, body, newToken)
 }
 
-// resolveAccessToken returns the bearer for a request: an attached provider is
-// consulted first and wins over the static in-memory token.
 func (h *HTTPRequester) resolveAccessToken() (string, error) {
 	if provider := h.getTokenProvider(); provider != nil {
 		token, err := provider.AccessToken()
@@ -233,8 +216,6 @@ func (h *HTTPRequester) resolveAccessToken() (string, error) {
 	return h.token.Load(), nil
 }
 
-// getStream performs a GET request and returns the response body as a stream
-// without buffering it in memory. The caller must close the returned body.
 func (h *HTTPRequester) getStream(apiPath string, queries url.Values, headers map[string]string) (int, io.ReadCloser,
 	http.Header, error) {
 	token := ""
@@ -252,9 +233,6 @@ func (h *HTTPRequester) getStream(apiPath string, queries url.Values, headers ma
 	return resp.StatusCode, resp.Body, resp.Header, nil
 }
 
-// sseRequest opens an SSE stream and returns the response body unread; the
-// caller must close it. It drops the client's 2-minute timeout: the stream is
-// bounded server-side and kept alive by the 15s ping plus the caller's context.
 func (h *HTTPRequester) sseRequest(ctx context.Context, method string, apiPath string, queries url.Values,
 	headers map[string]string, body []byte) (int, io.ReadCloser, http.Header, error) {
 	if h.httpClient == nil {
@@ -268,8 +246,6 @@ func (h *HTTPRequester) sseRequest(ctx context.Context, method string, apiPath s
 			return 0, nil, nil, err
 		}
 	}
-	// buildRequest applies the client-wide forward target like any other request;
-	// only the engine's own listener refuses a stream (400), reported below.
 	forwarded := false
 	if _, set := headers[headerTargetHost]; !set {
 		forwarded = h.forwardingHost.Load() != ""
@@ -280,7 +256,6 @@ func (h *HTTPRequester) sseRequest(ctx context.Context, method string, apiPath s
 	if err != nil {
 		return 0, nil, nil, err
 	}
-	// Share the transport (connection pool) but drop the overall deadline.
 	streamClient := *h.httpClient.Client
 	streamClient.Timeout = 0
 	resp, err := streamClient.Do(req)
@@ -298,8 +273,6 @@ func (h *HTTPRequester) sseRequest(ctx context.Context, method string, apiPath s
 	return resp.StatusCode, resp.Body, resp.Header, nil
 }
 
-// opForPath names a streaming route in error messages the way the streaming
-// callers do ("run task stream", "follow output").
 func opForPath(apiPath string) string {
 	if strings.HasSuffix(apiPath, "/task/stream") {
 		return "run task stream"
@@ -307,11 +280,8 @@ func opForPath(apiPath string) string {
 	return "follow output"
 }
 
-// doContext builds and executes the HTTP request, returning the response with
-// its body unread. Callers own resp.Body and must close it.
 func (h *HTTPRequester) doContext(ctx context.Context, method string, apiPath string, queries url.Values,
 	headers map[string]string, body io.Reader, token string) (*http.Response, error) {
-	// Validate inputs
 	if h.httpClient == nil {
 		return nil, fmt.Errorf("http client is nil")
 	}
@@ -320,7 +290,6 @@ func (h *HTTPRequester) doContext(ctx context.Context, method string, apiPath st
 		return nil, err
 	}
 
-	// Execute request
 	resp, err := h.httpClient.Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("request failed: %w", err)
@@ -329,9 +298,6 @@ func (h *HTTPRequester) doContext(ctx context.Context, method string, apiPath st
 	return resp, nil
 }
 
-// buildRequest constructs the signed request as it goes on the wire (bearer,
-// forwarding, custom headers, opt-in signature); doContext executes it on the
-// shared client, sseRequest on a deadline-free copy (streams outlive it).
 func (h *HTTPRequester) buildRequest(ctx context.Context, method string, apiPath string, queries url.Values,
 	headers map[string]string, body io.Reader, token string) (*http.Request, error) {
 	// Snapshot the signer once: the query encoding below and the signing step
@@ -340,7 +306,6 @@ func (h *HTTPRequester) buildRequest(ctx context.Context, method string, apiPath
 	// absence) from another under a concurrent toggle.
 	signer := h.getRequestSigner()
 
-	// Build URL
 	u := h.baseURL
 	u.Path = path.Join(u.Path, apiPath)
 	if queries != nil {
@@ -359,7 +324,6 @@ func (h *HTTPRequester) buildRequest(ctx context.Context, method string, apiPath
 		return nil, err
 	}
 
-	// Apply implicit auth only when the caller did not provide an explicit Authorization header.
 	if _, hasAuth := headers[headerAuthorization]; !hasAuth {
 		if token != "" {
 			req.Header.Set(headerAuthorization, headerBearerSpace+token)
@@ -378,10 +342,8 @@ func (h *HTTPRequester) buildRequest(ctx context.Context, method string, apiPath
 		req.Header.Set(headerTargetHost, forwardingHost)
 	}
 
-	// Set default headers
 	req.Header.Set(userAgentHeaderName, userAgent)
 
-	// Set custom headers (X-Target-Host was already applied, normalized, above)
 	for k, v := range headers {
 		if k == headerTargetHost {
 			continue
@@ -394,9 +356,6 @@ func (h *HTTPRequester) buildRequest(ctx context.Context, method string, apiPath
 		req.Header.Set(headerNonce, newRequestNonce())
 	}
 
-	// Opt-in request signature (X-Request-Key/X-Timestamp/X-Nonce/X-Signature),
-	// applied last so it signs the request exactly as it goes on the wire.
-	// Uses the signer snapshot taken above, so encoding and signing stay paired.
 	if err := signHTTPRequest(req, queries, signer); err != nil {
 		return nil, err
 	}
@@ -404,16 +363,12 @@ func (h *HTTPRequester) buildRequest(ctx context.Context, method string, apiPath
 	return req, nil
 }
 
-// Close closes the HTTP client and its idle connections.
 func (h *HTTPRequester) Close() {
 	if h.httpClient != nil {
 		h.httpClient.CloseIdleConnections()
 	}
 }
 
-// waitDemuxResponse waits for a demuxer-routed response, unblocking on context
-// cancellation or demuxer shutdown (transport read error) instead of hanging on
-// a channel the dead readLoop can never deliver to.
 func waitDemuxResponse(ctx context.Context, ch chan *Response, demux *MessageDemuxer) (*Response, error) {
 	select {
 	case resp, ok := <-ch:
@@ -447,16 +402,12 @@ type TCPRequester struct {
 	demuxerMu sync.Mutex
 	demuxer   *MessageDemuxer
 
-	// Connection parameters retained so a later request can transparently
-	// re-establish a connection lost to a transport error (as the Python SDK does).
 	connectAddr      net.Addr
-	plainTransport   bool // reconnect without TLS (daemon SSL.SSLEnabled=false)
+	plainTransport   bool
 	sslClientCert    string
 	sslClientCertKey string
 	sslCAFile        string
 
-	// restBase is the REST listener the SSE side channel dials for local streams;
-	// from Option.RestPort.
 	restBase url.URL
 	// agentBase is the agent REST listener (Option.AgentPort) a forwarded SSE side
 	// channel dials: the engine listener does not relay X-Target-Host on streams.
@@ -502,7 +453,6 @@ func (t *TCPRequester) SendContext(ctx context.Context, method, apiPath string, 
 	resp, err := t.sendWithRetry(ctx, method, u, queries, headers, body, bodyBytes, refreshable, provider)
 	if err != nil {
 		if resp != nil {
-			// Refresh failed after a 401: surface the original response with the error.
 			return resp.HTTPStatus, resp.Body, toHTTPHeader(resp.Headers), err
 		}
 		return 0, nil, nil, err
@@ -511,8 +461,6 @@ func (t *TCPRequester) SendContext(ctx context.Context, method, apiPath string, 
 	return resp.HTTPStatus, resp.Body, toHTTPHeader(resp.Headers), nil
 }
 
-// toHTTPHeader adapts the framed response's plain string map to net/http's
-// http.Header, as the Requester contract returns it.
 func toHTTPHeader(headers map[string]string) http.Header {
 	out := make(http.Header)
 	for key, value := range headers {
@@ -521,17 +469,13 @@ func toHTTPHeader(headers map[string]string) http.Header {
 	return out
 }
 
-// hydrateFramedRequest copies an HTTP-shaped request into the framed wire
-// Request: path, method, first-value headers and query, and the body (except
-// on the TCP file-upload arm, whose body streams through the socket side
-// channel). clientAddress is the transport's local address.
 func hydrateFramedRequest(data *Request, req *http.Request, clientAddress string) error {
 	data.RequestURI = req.URL.Path
 	data.HTTPMethod = req.Method
 	data.ClientAddress = clientAddress
 	for key, values := range req.Header {
 		if len(values) > 0 {
-			data.Headers[key] = values[0] // only first value
+			data.Headers[key] = values[0]
 		}
 	}
 	for key, values := range req.URL.Query() {
@@ -555,10 +499,6 @@ func hydrateFramedRequest(data *Request, req *http.Request, clientAddress string
 	return nil
 }
 
-// sendFramedRequest sends the serialized frame and waits for its response:
-// through the demuxer when one is running (registered BEFORE the send so the
-// response cannot arrive and be dropped before the channel is in place), or
-// through a direct blocking read in legacy synchronous mode.
 func sendFramedRequest(ctx context.Context, demux *MessageDemuxer, uuid string, buf []byte,
 	send func(context.Context, []byte) error, readResponse func() ([]byte, error)) (*Response, error) {
 	if demux != nil && demux.isRunning() {
@@ -588,7 +528,6 @@ func sendFramedRequest(ctx context.Context, demux *MessageDemuxer, uuid string, 
 	return respMsg, nil
 }
 
-// framedHeaderGet reads a framed header case-insensitively (the daemon forwards its original casing).
 func framedHeaderGet(headers map[string]string, name string) string {
 	if v, ok := headers[name]; ok {
 		return v
@@ -601,8 +540,6 @@ func framedHeaderGet(headers map[string]string, name string) string {
 	return ""
 }
 
-// idempotentMethod reports whether replaying the request cannot apply its
-// effect twice on the server.
 func idempotentMethod(method string) bool {
 	switch method {
 	case http.MethodGet, http.MethodHead, http.MethodOptions:
@@ -612,9 +549,6 @@ func idempotentMethod(method string) bool {
 	}
 }
 
-// replayableRequest reports whether a request that failed on a broken
-// connection may be replayed: only an idempotent method with no unreplayable
-// body, and never after the caller's context was canceled.
 func replayableRequest(ctx context.Context, method string, body io.Reader, bodyBytes []byte) bool {
 	if ctx.Err() != nil {
 		return false
@@ -625,10 +559,6 @@ func replayableRequest(ctx context.Context, method string, body io.Reader, bodyB
 	return body == nil || bodyBytes != nil
 }
 
-// sendWithRetry issues the TCP request, replaying it exactly once with a
-// refreshed bearer when the first attempt returns 401 and a refresh-capable
-// provider is attached, and exactly once on a fresh connection when an
-// idempotent request found its connection closed by the server.
 func (t *TCPRequester) sendWithRetry(ctx context.Context, method string, u url.URL, queries url.Values,
 	headers map[string]string, body io.Reader, bodyBytes []byte, refreshable bool, provider TokenProvider) (*Response,
 	error) {
@@ -664,7 +594,7 @@ func (t *TCPRequester) sendWithRetry(ctx context.Context, method string, u url.U
 		req.Header.Set(userAgentHeaderName, userAgentTCP)
 		for k, v := range headers {
 			if k == headerTargetHost {
-				continue // already applied, normalized, above
+				continue
 			}
 			req.Header.Set(k, v)
 		}
@@ -685,11 +615,10 @@ func (t *TCPRequester) sendWithRetry(ctx context.Context, method string, u url.U
 		if resp.HTTPStatus == http.StatusUnauthorized && refreshable && !authRetried &&
 			shouldRefreshOnUnauthorized(signed, framedHeaderGet(resp.Headers, "WWW-Authenticate")) {
 			if newToken, rerr := t.refreshRejectedToken(provider, token); rerr != nil {
-				// Refresh failed: surface the original 401 response with the error.
 				return resp, rerr
 			} else if newToken != token {
 				authRetried = true
-				continue // replay once with the refreshed bearer
+				continue
 			}
 			return resp, nil
 		}
@@ -697,7 +626,6 @@ func (t *TCPRequester) sendWithRetry(ctx context.Context, method string, u url.U
 	}
 }
 
-// Close closes the TCP connection.
 func (t *TCPRequester) Close() {
 	t.demuxerMu.Lock()
 	if t.demuxer != nil {
@@ -710,7 +638,6 @@ func (t *TCPRequester) Close() {
 	}
 }
 
-// request sends a request over TCP.
 func (t *TCPRequester) request(req *http.Request) (*Response, error) {
 	if err := t.ensureConnected(); err != nil {
 		return nil, err
@@ -721,12 +648,9 @@ func (t *TCPRequester) request(req *http.Request) (*Response, error) {
 	}
 	data.Headers[userAgentHeaderName] = userAgentTCP
 
-	// Sign after the UUID and every header exist, and before the request is framed.
 	if err := applyProcessProof(data, t.psk); err != nil {
 		return nil, err
 	}
-	// Opt-in HMAC request signature: the four headers go into the frame header
-	// map; the framed uuid serves as the nonce.
 	applyRequestSignature(data, t.getRequestSigner())
 
 	buf, err := data.Serialize()
@@ -734,7 +658,6 @@ func (t *TCPRequester) request(req *http.Request) (*Response, error) {
 		return nil, err
 	}
 
-	// Receive the response directly (legacy synchronous mode), bounded by ctx.
 	return sendFramedRequest(req.Context(), t.getDemuxer(), data.UUID, buf, t.SendMessage,
 		func() ([]byte, error) { return t.ReadMessageContext(req.Context()) })
 }
@@ -757,9 +680,6 @@ func (t *TCPRequester) enableDemuxer() {
 	t.demuxer.start()
 }
 
-// ensureConnected re-establishes the connection when a previous transport error
-// closed it, mirroring the Python SDK's connect-on-next-request recovery: a
-// plain redial for a plaintext daemon, TLS otherwise.
 func (t *TCPRequester) ensureConnected() error {
 	if t.TCPConnection.Connected() {
 		return nil
@@ -815,8 +735,6 @@ type WSSRequester struct {
 	sslClientKey   string
 	sslCAFile      string
 
-	// agentBase is the agent REST listener (Option.AgentPort) a forwarded SSE side
-	// channel dials instead of the engine listener behind the WebSocket.
 	agentBase url.URL
 }
 
@@ -899,9 +817,6 @@ func (w *WSSRequester) SendContext(ctx context.Context, method string, apiPath s
 	return resp.HTTPStatus, resp.Body, toHTTPHeader(resp.Headers), nil
 }
 
-// sendWithRetry issues the WSS request, replaying it exactly once with a
-// refreshed bearer when the first attempt returns 401 and a refresh-capable
-// provider is attached.
 func (w *WSSRequester) sendWithRetry(ctx context.Context, method string, u url.URL, queries url.Values,
 	headers map[string]string, body io.Reader, bodyBytes []byte, refreshable bool, provider TokenProvider) (*Response,
 	error) {
@@ -936,7 +851,7 @@ func (w *WSSRequester) sendWithRetry(ctx context.Context, method string, u url.U
 		req.Header.Set(userAgentHeaderName, userAgentWSS)
 		for k, v := range headers {
 			if k == headerTargetHost {
-				continue // already applied, normalized, above
+				continue
 			}
 			req.Header.Set(k, v)
 		}
@@ -948,10 +863,9 @@ func (w *WSSRequester) sendWithRetry(ctx context.Context, method string, u url.U
 		if resp.HTTPStatus == http.StatusUnauthorized && refreshable && attempt == 0 &&
 			shouldRefreshOnUnauthorized(signed, framedHeaderGet(resp.Headers, "WWW-Authenticate")) {
 			if newToken, rerr := w.refreshRejectedToken(provider, token); rerr != nil {
-				// Refresh failed: surface the original 401 response with the error.
 				return resp, rerr
 			} else if newToken != token {
-				continue // replay once with the refreshed bearer
+				continue
 			}
 			return resp, nil
 		}
@@ -959,7 +873,6 @@ func (w *WSSRequester) sendWithRetry(ctx context.Context, method string, u url.U
 	}
 }
 
-// Close closes the underlying WSS connection.
 func (w *WSSRequester) Close() {
 	w.demuxerMu.Lock()
 	if w.demuxer != nil {
@@ -972,7 +885,6 @@ func (w *WSSRequester) Close() {
 	}
 }
 
-// request serializes an internal Request, sends it over WSSConnection and waits for Response.
 func (w *WSSRequester) request(req *http.Request) (*Response, error) {
 	if err := w.ensureConnected(); err != nil {
 		return nil, err
@@ -983,12 +895,9 @@ func (w *WSSRequester) request(req *http.Request) (*Response, error) {
 	}
 	data.Headers[userAgentHeaderName] = userAgentWSS
 
-	// Sign after the UUID and every header exist, and before the frame is sent.
 	if err := applyProcessProof(data, w.psk); err != nil {
 		return nil, err
 	}
-	// Opt-in HMAC request signature: the four headers go into the frame header
-	// map; the framed uuid serves as the nonce.
 	applyRequestSignature(data, w.getRequestSigner())
 
 	buf, err := data.Serialize()

@@ -1,6 +1,3 @@
-// src/common/RestClient.cpp
-// Backend-agnostic parts of the HTTP client facade. The request() transport
-// lives in RestClientDrogon.cpp.
 #include "RestClient.h"
 #include "UriParser.hpp"
 #include "Utility.h"
@@ -30,7 +27,6 @@ bool RestClient::parseRequestTarget(const std::string &host, const std::string &
 		out.host = out.host.substr(1, out.host.size() - 2);
 	out.port = uri.port >= 0 ? uri.port : (out.useSSL ? 443 : 80);
 
-	// Request target: path plus percent-encoded query string.
 	out.target = path.empty() ? std::string("/") : path;
 	if (out.target.front() != '/')
 		out.target.insert(out.target.begin(), '/');

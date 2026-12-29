@@ -1,16 +1,10 @@
 #!/usr/bin/env bash
-################################################################################
-## Script to install 3rd-party dependency libraries for macOS
-################################################################################
 
-# Fail on any error and undefined variables
 set -euo pipefail
 
-# Disable Homebrew auto-update
 export HOMEBREW_NO_AUTO_UPDATE=1
 
 
-# Define key directories
 REPO_DIR="$(pwd)"
 TMP_DIR="$(mktemp -d "$(pwd)/appmesh.tmp.XXXXXX")"
 
@@ -19,13 +13,10 @@ cleanup() {
 	rm -rf "${TMP_DIR}"
 }
 
-# Set up trap for temporary directory removal.
 trap cleanup EXIT
 
-# Change to temporary directory
 cd "${TMP_DIR}"
 
-# brew dependencies
 # spdlog is intentionally NOT in this list — see the build-from-source block
 # below. brew tracks the latest spdlog release, which drifts from the v1.17.0
 # that the Linux bootstrap scripts build; pinning all platforms to the same
@@ -44,14 +35,12 @@ BREW_PACKAGES=(
     boost
 )
 
-# Ensure brew is available
 if ! command -v brew &>/dev/null; then
     echo "Installing Homebrew"
     NONINTERACTIVE=1 /bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)"
     export PATH="/opt/homebrew/bin:/usr/local/bin:$PATH"
 fi
 
-# Install the packages, skipping if they are already installed
 for package in "${BREW_PACKAGES[@]}"; do
     # brew rust/openssl@3 expose no same-named binary; probe the real command,
     # else an already-present toolchain still pulls the brew formula (rust
@@ -69,7 +58,6 @@ for package in "${BREW_PACKAGES[@]}"; do
     fi
 done
 
-# Install Go tools
 echo "Installing Go tools..."
 export GO111MODULE=on
 export GOBIN=/usr/local/bin
@@ -97,8 +85,6 @@ DEX_VERSION="appmesh-$(git -C dex rev-parse --short=7 HEAD)-$(date -u +%Y%m%d)"
 echo "Building Dex ${DEX_VERSION} from ${DEX_REPO}@${DEX_REF}"
 DEX_LDFLAGS="-s -w -X ${DEX_VERSION_SYM}=${DEX_VERSION}"
 (cd dex && CGO_ENABLED=0 go build -trimpath -buildvcs=false -ldflags "${DEX_LDFLAGS}" -o /usr/local/bin/dex ./cmd/dex)
-# Dex administration web UI (the fork's examples/example-app, a separate Go
-# module): packaged as dexuser and run as the dexuser System App.
 (cd dex/examples && CGO_ENABLED=0 go build -trimpath -buildvcs=false -tags "netgo,osusergo" -ldflags "${DEX_LDFLAGS}" -o /usr/local/bin/dexuser ./example-app)
 
 echo "Installing spdlog from source (pinned to v1.17.0)..."
@@ -170,14 +156,11 @@ cd msgpack-c
 cmake .
 sudo cmake --build . --target install
 
-# Warm the dependency download caches only; nothing is compiled here.
 (cd "${REPO_DIR}/src/apps/workflow" && go mod download)
 for d in src/cli src/apps/identity/passhash src/sdk/rust; do
     (cd "${REPO_DIR}/$d" && cargo fetch)
 done
 
-# Keep the Go module download cache for offline builds; only the compiled
-# build cache is wiped (the go binaries themselves went to /usr/local/bin).
 go clean -cache -fuzzcache
 
 echo "Build completed successfully!"

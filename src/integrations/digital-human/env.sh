@@ -1,6 +1,4 @@
 # shellcheck shell=bash
-# 本机 App Mesh 系统服务连接（默认 /opt/appmesh，可用 APPMESH_HOME / APPMESH_WORK_DIR 覆盖）— 用法: source 本文件
-# 开发期曾用的 E2E 沙箱（/private/tmp/appmesh-e2e）已退役，见 DESIGN.md。
 export APPMESH_HOME="${APPMESH_HOME:-/opt/appmesh}"
 export APPMESH_WORK_DIR="${APPMESH_WORK_DIR:-${APPMESH_HOME}/work}"
 export APPMESH_URL="${APPMESH_URL:-https://127.0.0.1:6060}"

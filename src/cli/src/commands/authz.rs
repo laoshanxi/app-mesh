@@ -38,7 +38,6 @@ fn build_subjects(groups: &[String], principals: &[String], services: &[String])
     Ok(subjects)
 }
 
-/// Derive a stable binding ID from the namespace and binding content so repeated grants are idempotent.
 fn binding_id(
     namespace: &str,
     effect: &str,

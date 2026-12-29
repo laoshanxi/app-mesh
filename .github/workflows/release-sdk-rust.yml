@@ -29,8 +29,6 @@ jobs:
       - name: Fail when the SDK source changes without a version bump
         working-directory: ${{ github.workspace }}
         run: |
-          # The paths trigger means the SDK source changed; the crates.io probe
-          # would silently skip publishing, so require the version to move.
           BEFORE='${{ github.event.before }}'
           git cat-file -e "$BEFORE^{commit}" 2>/dev/null || BEFORE=HEAD~1
           if ! git diff --quiet "$BEFORE" HEAD -- src/sdk/rust; then
@@ -56,7 +54,6 @@ jobs:
       - name: Build (release)
         run: cargo build --release
         env:
-          # Prevent compiler warnings from being treated as errors
           RUSTFLAGS: ""
           CI: true
 
@@ -70,8 +67,6 @@ jobs:
         run: cargo publish --dry-run
 
       - name: Publish to crates.io
-        # Re-runs (e.g. after a history rewrite) must not fail on an
-        # already-published version; publishing is idempotent here.
         run: |
           VERSION=$(cargo metadata --no-deps --format-version 1 | python3 -c "import json,sys;print(json.load(sys.stdin)['packages'][0]['version'])")
           if curl -fsSI -A "appmesh-ci" "https://crates.io/api/v1/crates/appmesh/$VERSION" -o /dev/null; then

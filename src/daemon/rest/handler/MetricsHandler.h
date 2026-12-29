@@ -1,4 +1,3 @@
-// src/daemon/rest/handler/MetricsHandler.h
 #pragma once
 
 #include <memory>

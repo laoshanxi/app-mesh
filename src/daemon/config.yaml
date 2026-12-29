@@ -137,9 +137,10 @@ Docker:
   # image pulls). A node without a Docker endpoint is inert anyway; false
   # also excludes a node that has one. Absent keeps true.
   Enable: true
-  # Gate on high-risk host-facing container settings (privileged, pid=host,
-  # binds of / or the docker socket, CapAdd SYS_ADMIN/SYS_PTRACE) found in a
-  # container definition (metadata).
+  # Gate on high-risk host-facing container settings found in a container
+  # definition (metadata): privileged, host or shared namespaces, device
+  # rules, security options, CapAdd, publish-all-ports, and host bind mounts
+  # outside the application sandbox_workdir.
   # off     - no checks
   # audit   - log the findings, allow the start
   # enforce - reject the start with a clear error (default)

@@ -25,14 +25,11 @@ fn format_enabled(app: &Application) -> String {
 }
 
 fn format_health(app: &Application) -> String {
-    // A gated app that is not running: show why. A running app stays OK/-
-    // even when a dependency is down (the gate only holds the next start).
     if app.pid.is_none() && app.waiting_for.as_ref().is_some_and(|w| !w.is_empty()) {
         return "waiting".to_string();
     }
     match app.health {
         Some(0) => "OK".to_string(),
-        // Distinguish a failing health check on a live process from "no check".
         Some(_) if app.pid.is_some() => "FAIL".to_string(),
         _ => "-".to_string(),
     }
@@ -54,7 +51,6 @@ fn format_duration(app: &Application) -> String {
     let Some(start) = app.last_start_time else {
         return "-".to_string();
     };
-    // Only show duration if process is running (has pid)
     if app.pid.is_none() && app.last_exit_time.is_none() {
         return "-".to_string();
     }
@@ -109,16 +105,12 @@ pub fn print_apps(apps: &[Application], long_mode: bool) {
         return;
     }
 
-    // Build row data
     let rows: Vec<Vec<String>> = apps.iter().enumerate().map(|(i, app)| format_row(i, app)).collect();
 
-    // Calculate column widths (excluding COMMAND which is last)
     let col_count = TITLES.len();
     let mut columns: Vec<Column> = TITLES.iter().map(|t| Column { title: t, width: t.len() + COLUMN_PADDING }).collect();
-    // COMMAND column: no initial padding
     columns[col_count - 1].width = TITLES[col_count - 1].len();
 
-    // Widen columns based on actual data (excluding COMMAND)
     for row in &rows {
         for (col, cell) in columns.iter_mut().zip(row.iter()).take(col_count - 1) {
             let needed = display_width(cell) + COLUMN_PADDING;
@@ -128,10 +120,8 @@ pub fn print_apps(apps: &[Application], long_mode: bool) {
         }
     }
 
-    // Determine terminal width
     let term_width = if long_mode { usize::MAX } else { table_width(terminal_size::terminal_size().map(|(w, _)| w.0)) };
 
-    // Determine how many columns (excluding COMMAND) fit
     let mut total_width = 0usize;
     let mut visible_cols = 0usize;
     for col in columns.iter().take(col_count - 1) {
@@ -143,14 +133,12 @@ pub fn print_apps(apps: &[Application], long_mode: bool) {
         }
     }
 
-    // COMMAND column gets remaining space
     let cmd_width =
         if total_width + columns[col_count - 1].width < term_width { term_width.saturating_sub(total_width) } else { 0 };
 
     let stdout = std::io::stdout();
     let mut out = stdout.lock();
 
-    // Print header
     for col in columns.iter().take(visible_cols) {
         write!(out, "{:<width$}", col.title, width = col.width).ok();
     }
@@ -159,7 +147,6 @@ pub fn print_apps(apps: &[Application], long_mode: bool) {
     }
     writeln!(out).ok();
 
-    // Print rows
     for row in &rows {
         for (col, cell) in columns.iter().zip(row.iter()).take(visible_cols) {
             let max_len = col.width.saturating_sub(COLUMN_PADDING);
@@ -172,7 +159,6 @@ pub fn print_apps(apps: &[Application], long_mode: bool) {
         if cmd_width > 0 {
             let cmd = &row[col_count - 1];
             if display_width(cmd) > cmd_width && !long_mode {
-                // Truncate command with * suffix
                 let truncated = truncate_with_marker(cmd, cmd_width);
                 write!(out, "{}", truncated).ok();
             } else {

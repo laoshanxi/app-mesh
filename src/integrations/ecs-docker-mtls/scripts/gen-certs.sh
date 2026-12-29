@@ -1,19 +1,4 @@
 #!/usr/bin/env bash
-################################################################################
-# Generate one shared CA for two App Mesh nodes and the control client.
-#
-# Output:
-#   <out>/ca.pem, <out>/ca-key.pem
-#   <out>/nodes/<name>/{ca.pem,server.pem,server-key.pem,client.pem,client-key.pem}
-#   <out>/control/{ca.pem,client.pem,client-key.pem}
-#
-# Usage:
-#   gen-certs.sh --out DIR --node ecs1=10.0.0.11,ecs1.example.com \
-#                --node ecs2=10.0.0.12 --control control
-#
-# Keep ca-key.pem offline after signing. The TLS material is loaded at daemon
-# start; replace the files and restart the container to rotate certificates.
-################################################################################
 set -euo pipefail
 
 OUT=""
@@ -68,7 +53,7 @@ openssl req -new -x509 -sha256 -days "${DAYS_CA}" -key ca-key.pem -out ca.pem -c
 san_block() {
     local san_list=$1 dns_idx=1 ip_idx=1 item
     IFS=',' read -ra entries <<< "${san_list}"
-    for item in "${entries[@]}" "localhost" "127.0.0.1"; do
+    for item in "${entries[@]}"; do
         item=$(printf '%s' "${item}" | xargs)
         [[ -n "${item}" ]] || continue
         if [[ "${item}" =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}$ ]]; then
@@ -152,6 +137,7 @@ for spec in "${NODES[@]}"; do
     name=${spec%%=*}
     sans=${spec#*=}
     [[ "${spec}" == *=* ]] || { echo "node must use name=san1,san2: ${spec}" >&2; exit 2; }
+    [[ -n "${sans//[[:space:],]/}" ]] || { echo "node must specify at least one SAN: ${spec}" >&2; exit 2; }
     [[ "${name}" =~ ^[A-Za-z0-9._-]+$ ]] || { echo "invalid node name: ${name}" >&2; exit 2; }
     dir="${OUT}/nodes/${name}"
     make_leaf "${dir}" "${name}" server "$(san_block "${sans}")"

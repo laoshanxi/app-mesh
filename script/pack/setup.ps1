@@ -1,35 +1,19 @@
 #!/usr/bin/env powershell
-################################################################################
-## Post-install configuration for App Mesh on Windows.
-##
-## Windows packages use the bundled authentication service by default. This script switches an installed
-## service to an operator-managed external issuer by persisting the issuer/routing/
-## TLS override and setting APPMESH_AUTH_MODE=external on the NSSM service. It
-## accepts no user or client password and provisions no roles.
-################################################################################
 
 param(
-    # Canonical external issuer, identical across the deployment.
     [Parameter(Mandatory = $true)]
     [string]$Issuer,
 
-    # Per-node discovery/JWKS route; defaults to the issuer.
     [string]$AccessUrl = "",
 
-    # Browser entry that fronts the issuer path; defaults to the issuer.
     [string]$BrowserEntry = "",
 
-    # Verify the external route certificate: true or false (default: true).
     [string]$TlsVerify = "true",
 
-    # Optional CA file or directory for the external route. Omit to keep the
-    # value already stored in the override file.
     [string]$CaPath = "",
 
-    # Remove a previously configured CA path.
     [switch]$ClearCa,
 
-    # Do not restart the AppMeshService service after writing the override.
     [switch]$NoRestart
 )
 
@@ -54,7 +38,6 @@ function ConvertTo-YamlDoubleQuotedScalar {
     return '"' + $escaped + '"'
 }
 
-# Input validation happens before any file is modified.
 Test-OidcUrl "-Issuer" $Issuer
 if (-not $AccessUrl) { $AccessUrl = $Issuer }
 Test-OidcUrl "-AccessUrl" $AccessUrl
@@ -81,7 +64,6 @@ if ($CaPath) {
     }
 }
 
-# The script ships as <install>\script\setup.ps1.
 $AppMeshHome = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
 $WorkDir = if ($env:APPMESH_WORK_DIR) { $env:APPMESH_WORK_DIR } else { Join-Path $AppMeshHome "work" }
 $PackagedOidc = Join-Path $AppMeshHome "config\oidc.yaml"
@@ -95,8 +77,6 @@ if (-not (Test-Path $PackagedOidc)) {
     Write-Fatal "Packaged OIDC configuration not found: $PackagedOidc"
 }
 
-# Seed the operator override from the packaged default once, then patch fields.
-# Field lines are rewritten in place so the YAML structure stays untouched.
 if (-not (Test-Path $OverrideOidc)) {
     New-Item -ItemType Directory -Force -Path $OverrideDir | Out-Null
     Copy-Item $PackagedOidc $OverrideOidc
@@ -110,7 +90,6 @@ function Update-OidcField {
     $pattern = '^(\s*)' + [regex]::Escape($Field) + '\s*:.*$'
     for ($i = 0; $i -lt $lines.Count; $i++) {
         if ($lines[$i] -match $pattern) {
-            # Preserve the original indentation; quote an empty scalar.
             $rendered = if ($Value -eq "") { '""' } else { $Value }
             $lines[$i] = "{0}{1}: {2}" -f $Matches[1], $Field, $rendered
             [System.IO.File]::WriteAllLines($Path, $lines, [System.Text.UTF8Encoding]::new($false))
@@ -182,7 +161,6 @@ else {
 Set-AuthServiceStatus 0
 Write-Host "Authentication mode set to external. The bundled authentication service is disabled." -ForegroundColor Green
 
-# Restart the service so the running Engine picks up the override.
 $service = Get-Service -Name "AppMeshService" -ErrorAction SilentlyContinue
 if (-not $service) {
     Write-Warning "AppMeshService is not installed; start the daemon manually to apply the new issuer."

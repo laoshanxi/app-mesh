@@ -23,7 +23,6 @@
     z-index: 1001;
     overflow: hidden;
 
-    // reset element-ui css
     .horizontal-collapse-transition {
       transition: 0s width ease-in-out, 0s padding-left ease-in-out, 0s padding-right ease-in-out;
     }
@@ -66,19 +65,15 @@
       width: 100% !important;
       background-color: $menuBg;
       color: $menuText !important;
-      // Row heights live in Element Plus variables so top-level and submenu rows
-      // stay consistent; the per-element rules below used to pin only the submenu.
       --el-menu-item-height: 44px;
       --el-menu-sub-item-height: 40px;
 
-      // Menu labels sit on the chrome type tier, not the content tier.
       .el-menu-item,
       .el-submenu__title {
         font-size: 14px;
       }
     }
 
-    // menu hover
     .submenu-title-noDropdown,
     .el-submenu__title {
       &:hover {
@@ -116,14 +111,12 @@
         }
       }
 
-      // Fix submenu container background color
       .el-menu {
         background-color: $subMenuBg !important;
         padding: 0 !important;
         margin: 0 !important;
       }
 
-      // Fix submenu item styles
       .el-menu-item {
         margin: 0 !important;
         padding-left: 48px !important;
@@ -141,7 +134,6 @@
         }
       }
 
-      // Fix submenu title styles
       .el-submenu__title {
         margin: 0 !important;
         padding: 0 20px !important;
@@ -150,7 +142,6 @@
       }
     }
 
-    // Set default colors for all menu items
     .el-menu-item,
     .el-submenu__title {
       color: $menuText !important;
@@ -164,7 +155,6 @@
       }
     }
 
-    // Fix submenu colors
     .el-submenu {
       .el-menu-item {
         color: $menuText !important;
@@ -231,18 +221,15 @@
         height: 44px;
       }
 
-      // hide ALL text spans inside collapsed menu
       .el-menu-item span,
       .el-sub-menu__title span {
         display: none !important;
       }
 
-      // hide submenu arrow in collapsed mode
       .el-sub-menu__icon-arrow {
         display: none !important;
       }
 
-      // show only svg icons, centered
       .svg-icon {
         display: inline-block !important;
         visibility: visible !important;
@@ -259,7 +246,6 @@
     min-width: $sideBarWidth !important;
   }
 
-  // mobile responsive
   .mobile {
     .main-container {
       margin-left: 0px;
@@ -296,7 +282,6 @@
   }
 }
 
-// when menu collapsed
 .el-menu--vertical {
   &>.el-menu {
     .svg-icon {
@@ -307,12 +292,10 @@
   .nest-menu .el-submenu>.el-submenu__title,
   .el-menu-item {
     &:hover {
-      // you can use $subMenuHover
       background-color: $menuHover !important;
     }
   }
 
-  // the scroll bar appears when the subMenu is too long
   >.el-menu--popup {
     --scrollbar-thumb: #6b7c93;
     --scrollbar-track: #d3dce6;

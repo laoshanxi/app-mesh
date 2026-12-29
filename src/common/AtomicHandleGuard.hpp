@@ -1,4 +1,3 @@
-// src/common/AtomicHandleGuard.hpp
 #pragma once
 
 #include <atomic>
@@ -20,7 +19,6 @@ public:
 
 	~AtomicHandleGuard() noexcept { reset(); }
 
-	// Non-copyable, non-movable
 	AtomicHandleGuard(const AtomicHandleGuard &) = delete;
 	AtomicHandleGuard &operator=(const AtomicHandleGuard &) = delete;
 	AtomicHandleGuard(AtomicHandleGuard &&) = delete;

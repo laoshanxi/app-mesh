@@ -2,7 +2,6 @@
 
 set -euo pipefail
 
-# Configuration
 readonly SCAN_DIR="package_root/lib"
 readonly OUTPUT_DIR="package_root"
 readonly PACKAGE_LIST_FILE="dependency_list.txt"
@@ -15,18 +14,15 @@ cleanup() {
 }
 trap cleanup EXIT
 
-# Logging function
 log() {
     echo "[$(date '+%Y-%m-%d %H:%M:%S')] $*" >&2
 }
 
-# Error handling
 die() {
     log "ERROR: $1"
     exit 1
 }
 
-# Find executable files and shared libraries
 find_binaries() {
     local scan_dir="$1"
     local -a binaries=()
@@ -47,20 +43,16 @@ find_binaries() {
     printf '%s\n' "${binaries[@]}"
 }
 
-# Find package for a single binary using multiple methods
 find_package_for_binary() {
     local binary="$1"
     local package=""
 
-    # Try exact filename match
     package=$(dpkg -S "$binary" 2>/dev/null | head -1 | cut -d: -f1 || true)
 
-    # Try wildcard pattern if exact match failed
     if [[ -z "$package" ]]; then
         package=$(dpkg -S "*/$binary" 2>/dev/null | head -1 | cut -d: -f1 || true)
     fi
 
-    # Try finding full path then package lookup
     if [[ -z "$package" ]]; then
         local full_path
         full_path=$(which "$binary" 2>/dev/null || true)
@@ -72,7 +64,6 @@ find_package_for_binary() {
     echo "$package"
 }
 
-# Find packages for all binaries
 find_packages() {
     local -a binaries=("$@")
     local -a packages=()
@@ -96,7 +87,6 @@ find_packages() {
     printf '%s\n' "${packages[@]}"
 }
 
-# Create deduplicated package list
 create_package_list() {
     local -a packages=("$@")
     local -a dedup_packages
@@ -108,7 +98,6 @@ create_package_list() {
     log "Wrote ${#dedup_packages[@]} packages to $PACKAGE_LIST_FILE"
 }
 
-# Update dpkg database
 update_dpkg_database() {
     local script_dir
     script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -118,10 +107,8 @@ update_dpkg_database() {
         die "Failed to filter dpkg database"
     fi
 
-    # Prepare target directory structure
     mkdir -p "$OUTPUT_DIR/var/lib/dpkg"
 
-    # Copy dpkg structure and update status file
     cp -rf --parents /var/lib/dpkg "$OUTPUT_DIR/" || true
     if ! cp "$TEMP_STATUS_FILE" "$OUTPUT_DIR/var/lib/dpkg/status"; then
         die "Failed to update status file"
@@ -130,7 +117,6 @@ update_dpkg_database() {
     log "Updated dpkg status file"
 }
 
-# Copy package info files
 copy_package_info() {
     local target_info_dir="$OUTPUT_DIR/var/lib/dpkg/info"
 
@@ -151,27 +137,20 @@ copy_package_info() {
     log "Package info setup completed"
 }
 
-# Main execution
 main() {
     log "Starting dependency extraction process..."
 
-    # Find binaries in the scan directory
     readarray -t binaries < <(find_binaries "$SCAN_DIR")
 
-    # Find packages for the binaries
     readarray -t packages < <(find_packages "${binaries[@]}")
 
-    # Create deduplicated package list
     create_package_list "${packages[@]}"
 
-    # Update dpkg database
     update_dpkg_database
 
-    # Copy package info files
     copy_package_info
 
     log "Process completed successfully"
 }
 
-# Run main function
 main "$@"

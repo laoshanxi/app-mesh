@@ -1,4 +1,3 @@
-// client_wss.rs
 
 use crate::client_http::{
     build_sse_side_channel, encode_file_path, encode_path_segment, open_sse_side_channel, task_body_bytes, AppMeshClient,
@@ -43,7 +42,6 @@ impl MessageReader for WSSMessageReader {
                     return crate::wss_transport::read_one(stream).await;
                 }
             }
-            // Reader not yet available (connect() hasn't run); back off to avoid busy-spin
             tokio::time::sleep(std::time::Duration::from_millis(5)).await;
         }
     }
@@ -124,7 +122,6 @@ impl Requester for WSSRequester {
             req.uuid = req_uuid.clone();
             req.http_method = method.to_string();
             req.request_uri = path.to_string();
-            // Informational; "wss-client" on WSS vs hostname on TCP, per the Python reference SDK.
             req.client_addr = "wss-client".to_string();
             req.headers.insert(HTTP_HEADER_KEY_USER_AGENT.into(), HTTP_USER_AGENT_WSS.into());
 
@@ -167,12 +164,10 @@ impl Requester for WSSRequester {
             Ok(())
         }
         .await;
-        // Transport lock released here.
 
         match send_result {
             Ok(()) => {}
             Err(e) => {
-                // Nothing was sent; remove the pending entry so it cannot leak.
                 if let Some(ref demuxer) = active_demuxer {
                     demuxer.unregister_request(&req_uuid).await;
                 }
@@ -234,8 +229,6 @@ impl Requester for WSSRequester {
         if let Some(ref d) = *self.demuxer.lock().unwrap_or_else(|e| e.into_inner()) {
             d.stop();
         }
-        // Spawn the async transport close only when a tokio runtime is available
-        // (may run in Drop outside a runtime — never panic; dropping the writer closes the socket).
         if let Ok(handle) = tokio::runtime::Handle::try_current() {
             let transport = self.transport.clone();
             handle.spawn(async move {
@@ -275,7 +268,6 @@ impl Requester for WSSRequester {
 }
 
 impl WSSRequester {
-    /// Direct (legacy) read path: lock the transport and read one response.
     async fn read_response_direct(&self) -> Result<ResponseMessage, AppMeshError> {
         let mut transport = self.transport.lock().await;
 
@@ -469,7 +461,6 @@ impl AppMeshClientWSS {
         local_file: &str,
         preserve_permissions: bool,
     ) -> Result<(), AppMeshError> {
-        // Empty local_file: derive the local path from the remote file's basename.
         let local_file = if local_file.is_empty() {
             Path::new(remote_file).file_name().and_then(|n| n.to_str()).unwrap_or(remote_file)
         } else {
@@ -517,7 +508,6 @@ impl AppMeshClientWSS {
             });
         }
 
-        // Rename from a sibling temp file so a partial transfer never reaches the destination.
         let local_path = Path::new(local_file);
         let file_name = local_path.file_name().and_then(|n| n.to_str()).unwrap_or("download");
         let temp_path = local_path.with_file_name(format!(".{}.appm-part", file_name));
@@ -547,7 +537,6 @@ impl AppMeshClientWSS {
         Ok(())
     }
 
-    /// Delete a remote file. The same path validation as upload/download applies
     /// on the daemon; a missing file fails with 404.
     pub async fn delete_file(&self, remote_file: &str) -> Result<(), AppMeshError> {
         let mut headers = HashMap::new();
@@ -655,7 +644,6 @@ impl AppMeshClientWSS {
 
         if !response.status().is_success() {
             let status = response.status();
-            // Surface the daemon's own message instead of a generic failure string.
             let message = response.text().await.unwrap_or_default();
             return Err(AppMeshError::RequestFailed {
                 status,

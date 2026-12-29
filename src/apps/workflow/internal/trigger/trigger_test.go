@@ -21,7 +21,6 @@ func wf(name string, appEvent *models.TriggerAppEvent, schedules []models.Schedu
 	}
 }
 
-// --- Registry ---
 
 func TestRegistry_AddGet(t *testing.T) {
 	r := NewRegistry()
@@ -95,7 +94,6 @@ func TestRegistry_MultipleWorkflowsSameApp(t *testing.T) {
 	}
 }
 
-// --- RunManager ---
 
 func TestRunManager_TryStart_NoGroup(t *testing.T) {
 	rm := NewRunManager()
@@ -154,7 +152,6 @@ func TestRunManager_Complete_NoQueue(t *testing.T) {
 	}
 }
 
-// --- Event condition ---
 
 func TestEvalEventCondition_Equals(t *testing.T) {
 	data := []byte(`{"exit_code": 0}`)
@@ -177,7 +174,6 @@ func TestEvalEventCondition_Fails(t *testing.T) {
 	}
 }
 
-// --- Checkpoint ---
 
 func newTestCheckpoint(t *testing.T) (*Checkpoint, *workdir.Manager, string) {
 	t.Helper()
@@ -227,12 +223,10 @@ func TestCheckpoint_MarkCompletePreservesFile(t *testing.T) {
 	cp.UpdateJob("wf", "run-3", "a", "success", "", nil)
 	cp.MarkComplete("wf", "run-3", "success")
 
-	// Completed checkpoint is preserved but not recovered as stale.
 	stale := cp.RecoverStale(baseDir)
 	if len(stale) != 0 {
 		t.Errorf("want 0 stale after complete, got %d", len(stale))
 	}
-	// run_detail can still read job data.
 	rec := cp.GetRunRecord("wf", "run-3")
 	if rec == nil || rec.Status != "success" {
 		t.Errorf("want completed record, got %v", rec)
@@ -288,8 +282,6 @@ func TestCheckpoint_NonexistentRunID(t *testing.T) {
 	}
 }
 
-// A queued run must be individually cancellable: RemoveQueued takes it out of
-// its concurrency group's queue so it is never promoted after cancel.
 func TestRunManager_RemoveQueued(t *testing.T) {
 	rm := NewRunManager()
 	rm.TryStart("deploy", "run-1", false)
@@ -303,7 +295,6 @@ func TestRunManager_RemoveQueued(t *testing.T) {
 	if _, ok := rm.RemoveQueued("run-2"); ok {
 		t.Error("second removal must report not found")
 	}
-	// run-3 is still queued and must be promoted on completion.
 	next := rm.Complete("deploy", "run-1")
 	if next == nil || next.runID != "run-3" {
 		t.Errorf("next: %+v", next)
@@ -317,7 +308,6 @@ func TestRunManager_RemoveQueued_NotFound(t *testing.T) {
 	}
 }
 
-// return_code is accepted as an alias for exit_code in event conditions.
 func TestEvalEventCondition_ReturnCodeAlias(t *testing.T) {
 	data := []byte(`{"return_code": 0}`)
 	if !evalEventCondition("return_code == 0", data) {
@@ -328,9 +318,7 @@ func TestEvalEventCondition_ReturnCodeAlias(t *testing.T) {
 	}
 }
 
-// --- Capability rejection escalation ---
 
-// A zero-value Service suffices: the escalation logic touches only its own fields.
 func TestAuthRejectionEscalationFiresFatal(t *testing.T) {
 	s := &Service{}
 	var reasons []string
@@ -345,7 +333,6 @@ func TestAuthRejectionEscalationFiresFatal(t *testing.T) {
 	if len(reasons) != 1 || reasons[0] == "" {
 		t.Fatalf("fatal handler calls = %v, want exactly one with a reason", reasons)
 	}
-	// The counter re-arms instead of firing on every later rejection.
 	s.noteAuthRejectionAfterRefresh()
 	s.noteAuthRejectionAfterRefresh()
 	s.noteAuthRejectionAfterRefresh()
@@ -393,7 +380,6 @@ func TestCancelByWorkflow_WaitsForUnwindAndNoRunsJSONRecreation(t *testing.T) {
 	if err := os.RemoveAll(wfDir); err != nil {
 		t.Fatalf("RemoveAll: %v", err)
 	}
-	// Late UpdateRunInIndex after directory removal must not recreate wfDir or runs.json.
 	s.wdir.UpdateRunInIndex(wfName, runID, "cancelled", 0)
 	if _, err := os.Stat(wfDir); !os.IsNotExist(err) {
 		t.Fatalf("workflow dir recreated after removal: %v", err)

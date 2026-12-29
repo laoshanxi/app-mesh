@@ -1,18 +1,3 @@
-/**
- * Daemon-free tests for runApp output paging.
- *
- * A sync-run reply carries at most one page of output. When the reply fills a page the
- * daemon names the run instance (X-App-Name) and flags it (X-Output-Truncated); the
- * SDK pages the rest from the output endpoint in raw bytes, decodes once, then deletes
- * the run. These tests cover: the plain (untruncated) path, multi-page join with the
- * offset advancing by bytes, exactly one page, the maxOutputBytes ceiling and a failed
- * run deletion.
- *
- * No daemon required: the HTTP tests use a loopback mock server and the TCP tests a
- * scripted transport.
- *
- * Run: node test/run_sync_test.js
- */
 
 import http from 'http'
 import msgpack from 'msgpack-lite'
@@ -33,18 +18,12 @@ async function assert (name, fn) {
   }
 }
 
-// Taken from the client: the tests never assume a numeric page size.
 const PAGE = CONSTANTS.SYNC_RUN_OUTPUT_PAGE_BYTES
 
-// Page 1 ends with the first byte of U+4E2D (E4 B8 AD); page 2 completes it and
-// ends with the first byte of U+00E9 (C3 A9); page 3 completes that one. Each page
-// is exactly one full page, so the daemon would report all three as truncated.
 const SPLIT_PAGE_1 = Buffer.concat([Buffer.alloc(PAGE - 1, 0x61), Buffer.from([0xe4])])
 const SPLIT_PAGE_2 = Buffer.concat([Buffer.from([0xb8, 0xad]), Buffer.alloc(PAGE - 3, 0x62), Buffer.from([0xc3])])
 const SPLIT_PAGE_3 = Buffer.concat([Buffer.from([0xa9]), Buffer.from('end')])
 
-// A scripted daemon: POST run?sync=1 (the blocking variant) answers with the first
-// page, GET output serves the following pages in order, DELETE records the removal.
 function startMockServer (script) {
   const log = []
   const server = http.createServer((req, res) => {
@@ -101,14 +80,12 @@ function makeHttpScriptedClient (script) {
     })
     const response = responses.shift()
     if (!response) throw new Error(`unexpected request ${method} ${path}`)
-    // Like the real transport: a non-2xx reply rejects.
     if (response.status < 200 || response.status >= 300) throw new AppMeshError('failed', response.status, response.data)
     return response
   }
   return { client, log }
 }
 
-// Same scripted daemon over the TCP transport: every reply is one msgpack frame.
 function makeScriptedTcpClient (script) {
   const first = script.first
   const frames = [
@@ -171,9 +148,6 @@ for (const [label, make] of transports) {
     if (exitCode !== 3) throw new Error(`expected exit code 3, got ${exitCode}`)
   })
 
-  // The daemon treats any lifecycle query as a client-committed retention hold and
-  // never shortens it, so an omitted lifecycle must stay off the wire; sending a
-  // default hold made short one-shot runs linger for the whole window.
   await assert(`${label}: runApp without lifecycle leaves it off the wire`, async () => {
     const { client, log } = make(plain)
     await client.runApp({ command: 'who', shell: true }, null, 10)
@@ -186,7 +160,6 @@ for (const [label, make] of transports) {
     }
   })
 
-  // 4 UTF-8 chars, 12 raw bytes: ceiling must check raw byteLength, not string length.
   const utf8SinglePage = {
     runName: 'run-utf8-single',
     first: { body: Buffer.from('中中中中', 'utf8'), exitCode: 0, headers: {} },
@@ -241,7 +214,6 @@ for (const [label, make] of transports) {
     if (exitCode !== 0) throw new Error(`expected exit code 0, got ${exitCode}`)
     if (calls.length !== 1 || calls[0][1] !== 0) throw new Error(`expected a single handler call at position 0, got ${JSON.stringify(calls)}`)
     const out = calls[0][0]
-    // Every byte decodes to one character except the two split ones (5 bytes, 2 characters).
     const expectedLength = SPLIT_PAGE_1.length + SPLIT_PAGE_2.length + SPLIT_PAGE_3.length - 3
     if (out.length !== expectedLength) throw new Error(`expected ${expectedLength} characters, got ${out.length}`)
     if (!out.endsWith('éend')) throw new Error(`expected the split multi-byte characters to survive, got tail ${JSON.stringify(out.slice(-8))}`)
@@ -385,8 +357,6 @@ for (const [label, make] of transports) {
   })
 }
 
-// Async and streaming runs follow the same contract: the lifecycle query is sent
-// only when the caller pins a retention window.
 await assert('runAppNowait and runAppStream omit lifecycle unless the caller passes one', async () => {
   const seen = []
   let streamOptions = null
@@ -405,17 +375,15 @@ await assert('runAppNowait and runAppStream omit lifecycle unless the caller pas
   await client.runAppNowait({ command: 'who', shell: true }, 10, 25)
   if (seen[1].lifecycle !== 25) throw new Error(`expected explicit lifecycle 25, got ${JSON.stringify(seen[1])}`)
 
-  for await (const _ of client.runAppStream('who', 10)) { /* drain */ }
+  for await (const _ of client.runAppStream('who', 10)) {  }
   if ('lifecycle' in seen[2]) throw new Error(`expected no lifecycle in stream, got ${JSON.stringify(seen[2])}`)
   if (streamOptions.timeout !== 10) throw new Error(`expected stream timeout 10, got ${streamOptions.timeout}`)
 
-  for await (const _ of client.runAppStream('who', 10, 25)) { /* drain */ }
+  for await (const _ of client.runAppStream('who', 10, 25)) {  }
   if (seen[3].lifecycle !== 25) throw new Error(`expected explicit stream lifecycle 25, got ${JSON.stringify(seen[3])}`)
   if (streamOptions.timeout !== 25) throw new Error(`expected stream timeout 25, got ${streamOptions.timeout}`)
 })
 
-// The real HTTP transport against a loopback server: raw bytes on the wire and the
-// URL-encoded query.
 const wire = await startMockServer({
   runName: 'run-wire',
   first: {
@@ -438,6 +406,5 @@ await assert('HTTP wire: paged run is joined, offset passed on the query and the
 })
 wire.server.close()
 
-// ---- Summary ----
 console.log(`\n=== Results: ${passed} passed, ${failed} failed ===`)
 process.exit(failed > 0 ? 1 : 0)

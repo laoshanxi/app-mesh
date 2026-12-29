@@ -1,7 +1,4 @@
 #!/usr/bin/env bash
-################################################################################
-# Docker-only initialization; native services execute bin/appmesh directly.
-################################################################################
 
 set -eu
 umask 077
@@ -11,7 +8,6 @@ readonly PROGRAM="${PROG_HOME}/bin/appmesh"
 readonly WORK_DIR="${APPMESH_WORK_DIR:-${PROG_HOME}/work}"
 export APPMESH_HOME="${PROG_HOME}"
 export APPMESH_WORK_DIR="${WORK_DIR}"
-# Prefer WORK_DIR/ssl; fall back to PROG_HOME/ssl only when legacy certs exist there.
 if [ ! -f "${WORK_DIR}/ssl/server.pem" ] && [ -f "${PROG_HOME}/ssl/server.pem" ]; then
     readonly TLS_DIR="${PROG_HOME}/ssl"
 else
@@ -37,16 +33,10 @@ ensure_private_directory() {
     chmod 700 "$directory"
 }
 
-# True when the daemon listens in plaintext. Mirrors the daemon: the
-# APPMESH_REST_SSL_SSLEnabled override wins (numeric > 0 or exactly "true"
-# enables), else work/config/config.yaml shadows config/config.yaml and a bare
-# `SSLEnabled: false` decides; absent key = TLS. Quoted values the daemon
-# rejects at startup assume TLS with a warning.
 tls_disabled() {
     if [ -n "${APPMESH_REST_SSL_SSLEnabled+x}" ]; then
         local value="${APPMESH_REST_SSL_SSLEnabled}"
         if [[ "${value}" =~ ^[+-]?[0-9]+$ ]]; then
-            # std::stoi(envValue) > 0 enables: negative or all-zero digits disable.
             [[ "${value}" == -* || "${value}" != *[1-9]* ]]
             return
         fi
@@ -64,8 +54,6 @@ tls_disabled() {
 }
 
 prepare_tls() {
-    # Plaintext (TLS-at-gateway) deployments ignore certificate material
-    # entirely: nothing is required and nothing is generated.
     if tls_disabled; then
         log "SSL is disabled (SSLEnabled=false): skipping TLS material preparation"
         return 0
@@ -75,9 +63,6 @@ prepare_tls() {
     local path
 
     if [ "${APPMESH_SSL_SOURCE:-file}" = "vault" ]; then
-        # The Vault PKI bootstrap (already run) issued the five daemon-consumed
-        # files. The CA private key stays in Vault: there is no ca-key.pem and
-        # nothing to generate locally.
         for path in \
             "$TLS_DIR/ca.pem" "$TLS_DIR/server.pem" "$TLS_DIR/server-key.pem" \
             "$TLS_DIR/client.pem" "$TLS_DIR/client-key.pem"; do
@@ -86,7 +71,6 @@ prepare_tls() {
         done
         chmod 644 "$TLS_DIR/ca.pem" "$TLS_DIR/server.pem" "$TLS_DIR/client.pem"
         chmod 600 "$TLS_DIR/server-key.pem" "$TLS_DIR/client-key.pem"
-        # The CA private key stays in Vault; drop a legacy local copy.
         rm -f "$TLS_DIR/ca-key.pem"
         return
     fi
@@ -108,7 +92,6 @@ prepare_tls() {
         die "TLS state is incomplete; restore all five files or an empty ssl directory"
     fi
 
-    # The CA private key is not runtime material; drop a legacy copy.
     rm -f "$TLS_DIR/ca-key.pem"
     chmod 600 "$TLS_DIR/server-key.pem" "$TLS_DIR/client-key.pem"
     chmod 644 "$TLS_DIR/ca.pem" "$TLS_DIR/server.pem" "$TLS_DIR/client.pem"
@@ -146,9 +129,6 @@ initialize_runtime() {
     if [ -e "${WORK_DIR}/auth/secrets/initial-admin-credentials" ]; then
         credentials_existed=1
     fi
-    # The file source self-signs before authentication bootstrap renders the
-    # Dex configuration; the Vault source issues TLS during bootstrap, so it
-    # validates the material afterwards.
     if [ "${APPMESH_SSL_SOURCE:-file}" != "vault" ]; then
         prepare_tls
     fi
@@ -166,10 +146,6 @@ initialize_runtime() {
     fi
 }
 
-# The administration UI and its Dex gRPC listener are off by default; the auth
-# launcher owns the gate, so APPMESH_AUTH_ADMIN_UI=on enables both at start.
-# Validate an explicit value so a typo fails at start instead of silently
-# leaving the UI off.
 validate_admin_ui_setting() {
     local flag="${APPMESH_AUTH_ADMIN_UI:-off}"
     case "$flag" in
@@ -197,9 +173,6 @@ prepare_start_command() {
     {
         printf '%s\n' "name: start_app"
         printf '%s\n' "owner_principal_id: system:appmesh"
-        # OTHER_DENY (10): the container operator's startup command is a system
-        # definition; other principals must not view or mutate it. The system
-        # owner retains full control.
         printf '%s\n' "permission: 10"
         printf '%s\n' "command: |"
         printf '  %s\n' "$*"

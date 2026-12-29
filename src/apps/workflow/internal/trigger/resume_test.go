@@ -10,10 +10,6 @@ import (
 	"github.com/laoshanxi/app-mesh/src/apps/workflow/internal/workdir"
 )
 
-// resumeHarness wires a real Checkpoint and workdir into a real Service, so the
-// resume tests run the production recovery path — recoverState plus the engine
-// options from engineOptions — rather than a copy of it. Only the daemon-dependent
-// parts (capability issuance, TCP client) are absent.
 type resumeHarness struct {
 	svc *Service
 	cp  *Checkpoint
@@ -26,8 +22,6 @@ func newResumeHarness(t *testing.T) *resumeHarness {
 	return &resumeHarness{svc: s, cp: s.checkpoint}
 }
 
-// crashedRun persists the state a SIGKILL leaves behind: a run whose first main step
-// and whose finally step both completed (OnStepPersist), with the job still unfinished.
 func (h *resumeHarness) crashedRun(wf *models.Workflow, runID string) {
 	jobNames := make([]string, 0, len(wf.Jobs))
 	for name := range wf.Jobs {
@@ -50,8 +44,6 @@ func resumeWorkflow() *models.Workflow {
 				Name: "j",
 				Steps: []models.Step{
 					{Name: "work", Type: models.StepCommand, Command: "echo did-work"},
-					// Condition-skipped, so the resume reaches a terminal outcome for the
-					// remaining step without a daemon (a real execution needs a client).
 					{Name: "tail", Type: models.StepCommand, Command: "echo did-tail", Condition: "1 == 2"},
 				},
 				Finally: []models.Step{
@@ -62,18 +54,12 @@ func resumeWorkflow() *models.Workflow {
 	}
 }
 
-// resumeOptions rebuilds the run after a crash exactly as resumeRun does: one atomic
-// checkpoint with completed and pending jobs, then the production engine options.
 func (h *resumeHarness) resumeOptions(wf *models.Workflow, runID string) engine.Options {
 	completedJobs, completedSteps, savedSteps, recovered := h.svc.recoverState(wf.Name, runID)
 	h.cp.SaveRunningWithCompleted(wf.Name, runID, "manual", "actor", nil, wf.Jobs, completedJobs, savedSteps)
 	return h.svc.engineOptions(wf, runID, "", nil, nil, completedJobs, completedSteps, recovered)
 }
 
-// The full resume path a crash exercises: CompletedSteps come back out of the
-// checkpoint, the engine skips both the completed main step AND the completed finally
-// step (nil client: any execution panics → failure), and the final checkpoint carries
-// every step's saved data — including the finally step's.
 func TestResumePathSkipsCompletedMainAndFinallySteps(t *testing.T) {
 	h := newResumeHarness(t)
 	wf := resumeWorkflow()
@@ -81,7 +67,7 @@ func TestResumePathSkipsCompletedMainAndFinallySteps(t *testing.T) {
 	h.crashedRun(wf, runID)
 
 	opts := h.resumeOptions(wf, runID)
-	inner := opts.OnStepPersist // observe persists through the production callback
+	inner := opts.OnStepPersist
 	var persisted []string
 	opts.OnStepPersist = func(jobName, stepName string, data map[string]any) {
 		persisted = append(persisted, stepName)
@@ -96,7 +82,6 @@ func TestResumePathSkipsCompletedMainAndFinallySteps(t *testing.T) {
 		t.Fatalf("persisted steps = %v, want exactly the not-yet-completed 'tail'", persisted)
 	}
 
-	// The final checkpoint keeps every step's result, including the recovered ones.
 	rec := h.cp.GetRunRecord(wf.Name, runID)
 	job := rec.Jobs["j"]
 	if job.Status != "success" {
@@ -113,8 +98,6 @@ func TestResumePathSkipsCompletedMainAndFinallySteps(t *testing.T) {
 	}
 }
 
-// A job that was already terminal (success) in the crashed run resumes whole: its
-// steps are restored for downstream expressions and OnJobDone is not re-invoked.
 func TestResumePathSkipsTerminalJobAndKeepsItsSteps(t *testing.T) {
 	h := newResumeHarness(t)
 	wf := resumeWorkflow()
@@ -127,7 +110,7 @@ func TestResumePathSkipsTerminalJobAndKeepsItsSteps(t *testing.T) {
 	})
 
 	opts := h.resumeOptions(wf, runID)
-	jobDone := false // observe through the production callback
+	jobDone := false
 	inner := opts.OnJobDone
 	opts.OnJobDone = func(jobName, status, host string, steps map[string]map[string]any) {
 		jobDone = true
@@ -146,9 +129,6 @@ func TestResumePathSkipsTerminalJobAndKeepsItsSteps(t *testing.T) {
 	}
 }
 
-// A concurrency group referencing context that cannot exist at trigger time
-// (steps.*) fails the resume terminally instead of running without the group or
-// embedding literal ${{ }} text into the group name.
 func TestResumeRunBadConcurrencyGroupFailsTerminally(t *testing.T) {
 	h := newResumeHarness(t)
 	wf := resumeWorkflow()
@@ -166,13 +146,11 @@ func TestResumeRunBadConcurrencyGroupFailsTerminally(t *testing.T) {
 		!strings.Contains(rec.Error, "steps.build.outputs.tag") {
 		t.Fatalf("error = %q, want the concurrency-group unresolved-expression reason", rec.Error)
 	}
-	// The index entry matches, so the aborted run is not reported running.
 	for _, idx := range h.svc.wdir.ListRuns(wf.Name) {
 		if idx.RunID == runID && idx.Status != "failure" {
 			t.Fatalf("index status = %q, want failure", idx.Status)
 		}
 	}
-	// Not retried: the record no longer counts as stale for RecoverStale.
 	for _, stale := range h.cp.RecoverStale(h.svc.wdir.BaseDir()) {
 		if stale.RunID == runID {
 			t.Fatalf("aborted run %s must not be recoverable as stale", runID)

@@ -1,13 +1,12 @@
-// src/common/os/proc.h
 #pragma once
 
 #include <optional>
 
-#include <cstddef> // for size_t
+#include <cstddef>
 #if defined(_WIN32)
-#include <process.h> // for _getpid()
+#include <process.h>
 #else
-#include <unistd.h> // for getpid()
+#include <unistd.h>
 #endif
 
 #include "models.h"
@@ -30,4 +29,4 @@ namespace os
 	// Returns the UID of the specified process; no value on failure.
 	std::optional<uid_t> getProcessUid(pid_t pid);
 
-} // namespace os
+}

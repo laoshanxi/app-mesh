@@ -1,4 +1,3 @@
-// src/daemon/rest/RestRouter.cpp
 #include "RestRouter.h"
 
 #include <stdexcept>
@@ -56,7 +55,6 @@ std::vector<std::string> RestRouter::splitPath(const std::string &path)
 			break;
 		pos = slash + 1;
 	}
-	// A trailing '/' leaves no empty segment; it must not make "/a/" match "/a/{p}"
 	if (!path.empty() && path.back() == '/' && path.size() > 1)
 		segments.emplace_back();
 	return segments;
@@ -78,8 +76,6 @@ int RestRouter::matchSegments(const std::vector<Segment> &segments, const std::v
 			++score;
 			continue;
 		}
-		// Same shape as the former route regex ([^/\*]+) on the raw path: a
-		// parameter is one non-empty segment without '*'.
 		if (raw.empty() || raw.find('*') != std::string::npos)
 			return -1;
 		if (!segment.excludedValue.empty() && raw == segment.excludedValue)
@@ -135,8 +131,6 @@ const RestRouter::Route *RestRouter::findRoute(const web::http::method &method, 
 	int bestScore = -1;
 	for (const auto &route : *routes)
 	{
-		// Same precedence as the former dispatch: the exact literal key outranks
-		// parameter templates sharing its prefix.
 		if (route.allLiteral)
 		{
 			if (path == route.pathTemplate)
@@ -200,8 +194,6 @@ void RestRouter::dispatch(const std::shared_ptr<HttpRequest> &message) const
 			message->reply(web::http::status_codes::NoContent);
 			return;
 		}
-		// A path served by another method is "405 Method Not Allowed", not "404":
-		// the resource exists, only the method is unsupported.
 		std::vector<std::string> allow;
 		for (const auto &table :
 			 {std::pair{&m_getRoutes, "GET"}, {&m_putRoutes, "PUT"}, {&m_postRoutes, "POST"}, {&m_patchRoutes, "PATCH"}, {&m_deleteRoutes, "DELETE"}})
@@ -212,14 +204,12 @@ void RestRouter::dispatch(const std::shared_ptr<HttpRequest> &message) const
 			if (matches)
 			{
 				allow.push_back(table.second);
-				// HEAD is served from the GET table.
 				if (table.first == &m_getRoutes)
 					allow.push_back("HEAD");
 			}
 		}
 		if (!allow.empty())
 		{
-			// RFC 9110 §15.5.6: 405 MUST carry an Allow header.
 			LOG_WAR << fname << "405 MethodNotAllowed " << message->m_method << ":" << path;
 			std::string allowHeader;
 			for (const auto &method : allow)
@@ -239,11 +229,8 @@ void RestRouter::dispatch(const std::shared_ptr<HttpRequest> &message) const
 		return;
 	}
 
-	// TODO: those exception are well designed for different usage that reflect Client result
 	try
 	{
-		// The route's declared permission runs before parameter decoding and the
-		// handler; empty means the handler authenticates itself.
 		if (!route->permission.empty())
 			m_permissionChecker(message, route->permission);
 		RestPathParams params;
@@ -278,31 +265,26 @@ void RestRouter::dispatch(const std::shared_ptr<HttpRequest> &message) const
 	}
 	catch (const Json::Exception &e)
 	{
-		// Client JSON fault: unparseable body or wrong-typed/missing fields
 		LOG_WAR << fname << "400 JsonError " << message->m_method << ":" << path << " - " << e.what();
 		message->reply(web::http::status_codes::BadRequest, Utility::text2json(e.what()));
 	}
 	catch (const std::invalid_argument &e)
 	{
-		// Input issue: invalid_argument -> 400
 		LOG_WAR << fname << "400 BadRequest " << message->m_method << ":" << path << " - " << e.what();
 		message->reply(web::http::status_codes::BadRequest, Utility::text2json(e.what()));
 	}
 	catch (const std::runtime_error &e)
 	{
-		// Logic issue: runtime_error -> 412
 		LOG_WAR << fname << "412 RuntimeError " << message->m_method << ":" << path << " - " << e.what();
 		message->reply(web::http::status_codes::PreconditionFailed, Utility::text2json(e.what()));
 	}
 	catch (const std::exception &e)
 	{
-		// Others: Server issue
 		LOG_ERR << fname << "500 InternalServerError " << message->m_method << ":" << path << " - " << e.what();
 		message->reply(web::http::status_codes::InternalError, Utility::text2json("Internal server error"));
 	}
 	catch (...)
 	{
-		// Others: Server issue
 		LOG_ERR << fname << "500 InternalServerError " << message->m_method << ":" << path << " - Unknown exception";
 		message->reply(web::http::status_codes::InternalError, Utility::text2json("Unknown exception"));
 	}
@@ -314,8 +296,6 @@ std::string RestRouter::normalizedRoute(const web::http::method &method, const s
 
 	if (method == web::http::methods::OPTIONS)
 	{
-		// OPTIONS owns no table; scan every table in dispatch order like the
-		// former metric normalization did.
 		for (const auto *routes :
 			 {&m_getRoutes, &m_putRoutes, &m_postRoutes, &m_patchRoutes, &m_deleteRoutes})
 		{

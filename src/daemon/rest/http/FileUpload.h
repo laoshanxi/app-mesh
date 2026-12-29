@@ -1,4 +1,3 @@
-// src/daemon/rest/http/FileUpload.h
 #pragma once
 
 #include <cstdint>

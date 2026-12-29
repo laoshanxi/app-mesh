@@ -46,8 +46,7 @@ IM_TOKEN = os.getenv("DH_IM_TOKEN", "")
 MAX_BODY = int(os.getenv("DH_IM_MAX_BODY", str(1024 * 1024)))
 MAX_QUEUE = int(os.getenv("DH_IM_MAX_QUEUE", "200"))
 MAX_EVENTS = int(os.getenv("DH_IM_MAX_EVENTS", "10000"))
-MAX_INBOX = int(os.getenv("DH_IM_MAX_INBOX", "1000"))  # 未读回复总缓存条数，超出丢最旧用户
-# 每个用户一个稳定 session_id（uuid5），跨消息延续同一对话与个人工作目录
+MAX_INBOX = int(os.getenv("DH_IM_MAX_INBOX", "1000"))
 _SESSION_NS = uuid.uuid5(uuid.NAMESPACE_DNS, "digital-human:" + TEAM)
 
 _jobs = queue.Queue(maxsize=MAX_QUEUE)
@@ -111,7 +110,7 @@ def _worker():
 				_reply(user, answer)
 			else:
 				_reply(user, f"[数字人出错] {json.dumps(resp, ensure_ascii=False)[:300]}")
-		except Exception as exc:  # 队列线程不能挂
+		except Exception as exc:
 			_reply(user, f"[数字人出错] {exc}")
 
 
@@ -204,13 +203,12 @@ class Handler(BaseHTTPRequestHandler):
 
 
 def main():
-	_client()  # 缺凭据时启动即失败（daemon 可见），不带着隐患常驻
+	_client()
 	for _ in range(2):
 		threading.Thread(target=_worker, daemon=True).start()
 	try:
 		server = ThreadingHTTPServer((BIND, PORT), Handler)
 	except OSError as exc:
-		# 端口占用最常见于同节点第二个 team 未改 DH_IM_PORT：给出原因而不是空转 restart
 		print(f"[im] 无法监听 {BIND}:{PORT}: {exc} — 端口被占用时请为本 team 设置不同的 DH_IM_PORT", file=sys.stderr, flush=True)
 		raise
 	print(f"[im] adapter ready: team={TEAM} bind={BIND}:{PORT} auth={'on' if IM_TOKEN else 'off'} (mock inbox: GET /mock/inbox/<user>)", flush=True)

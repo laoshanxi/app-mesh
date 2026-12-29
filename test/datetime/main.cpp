@@ -1,4 +1,3 @@
-// test/datetime/main.cpp
 #define CATCH_CONFIG_MAIN // This tells Catch to provide a main() - only do this in one cpp file
 #include "../../src/common/DateTime.h"
 #include "../../src/common/DurationParse.h"
@@ -19,7 +18,6 @@ void init()
 	if (!initialized)
 	{
 		initialized = true;
-		// Log level
 		Utility::setLogLevel("DEBUG");
 
 		LOG_INF << "Logging process ID:" << os::getpid();
@@ -30,7 +28,6 @@ TEST_CASE("DateTime Class Test", "[DateTime]")
 {
 	init();
 
-	// covert now to seconds
 	auto now = std::chrono::system_clock::now();
 
 	std::string timeStr = "2020-10-08T14:14:00+08";
@@ -40,7 +37,6 @@ TEST_CASE("DateTime Class Test", "[DateTime]")
 	LOG_DBG << "now formatLocalTime: " << DateTime::formatLocalTime(localTime);
 	REQUIRE(localTime == DateTime::parseISO8601DateTime(DateTime::formatISO8601Time(localTime), ""));
 
-	// test different input parse
 	auto testStr1 = "2021-12-08T21:00:00+08";
 	auto testTimeP1 = DateTime::parseISO8601DateTime(testStr1, "");
 	LOG_DBG << testStr1 << " formatLocalTime: " << DateTime::formatLocalTime(testTimeP1);
@@ -54,7 +50,6 @@ TEST_CASE("DateTime Class Test", "[DateTime]")
 	REQUIRE(DateTime::parseISO8601DateTime("2021-12-08T09:05+01:00") ==
 			DateTime::parseISO8601DateTime("2021-12-08T16:05+08"));
 
-	// parseISO8601DateTime
 	try
 	{
 		DateTime::parseISO8601DateTime("123");
@@ -70,29 +65,22 @@ TEST_CASE("DateTime Class Test", "[DateTime]")
 	REQUIRE_FALSE(DateTime::parseISO8601DateTime("2020-10-07T21:19:00", "") ==
 				  DateTime::parseISO8601DateTime("2020-10-07T21:19:00+07", ""));
 
-	// formatRFC3339Time
 	auto rfc3339 = "2020-10-07T13:19:00Z";
 	LOG_DBG << DateTime::formatRFC3339Time(iso8601TimePoint);
 	REQUIRE(DateTime::formatRFC3339Time(iso8601TimePoint) == rfc3339);
 
-	// getLocalZoneUTCOffset
 	LOG_DBG << DateTime::getLocalZoneUtcOffset();
 	LOG_DBG << "parseDayTimeUtcDuration:" << DateTime::parseDayTimeUtcDuration("20:33:00+08");
 	REQUIRE(boost::posix_time::to_simple_string(DateTime::parseDayTimeUtcDuration("20:33:00+08")) == "12:33:00");
 
-	// time in different zone
 	REQUIRE(DateTime::parseISO8601DateTime("2020-10-07T21:19:00+07", "") ==
 			DateTime::parseISO8601DateTime("2020-10-07T22:19:00+08", ""));
 
-	// A trailing 'Z' is an explicit UTC designator: parse as UTC no matter the host timezone;
-	// the local offset must never be appended to an already zoned string.
 	REQUIRE(DateTime::parseISO8601DateTime("2026-11-15T09:46:40.123456789Z") ==
 			DateTime::parseISO8601DateTime("2026-11-15T09:46:40.123456789+00:00"));
 	REQUIRE(DateTime::parseISO8601DateTime("2026-11-15T09:46:40Z") ==
 			DateTime::parseISO8601DateTime("2026-11-15T17:46:40+08:00"));
 
-	// formatRFC3339Time keeps sub-second precision: the docker log cursor nudges one millisecond past
-	// the last delivered line and relies on the fraction surviving the round trip.
 	const auto stamped = DateTime::parseISO8601DateTime("2026-11-15T09:46:40.250Z");
 	const auto nudged = stamped + std::chrono::milliseconds(1);
 	REQUIRE(DateTime::formatRFC3339Time(nudged) == "2026-11-15T09:46:40.251000Z");
@@ -118,18 +106,17 @@ TEST_CASE("DurationParse ISO8601", "[Duration]")
 {
 	init();
 
-	REQUIRE(DurationParse::parse("90") == 90);             // plain seconds
-	REQUIRE(DurationParse::parse("P2W") == 2 * 7 * 86400); // week form
+	REQUIRE(DurationParse::parse("90") == 90);
+	REQUIRE(DurationParse::parse("P2W") == 2 * 7 * 86400);
 	REQUIRE(DurationParse::parse("P1DT2H3M4S") == 86400 + 2 * 3600 + 3 * 60 + 4);
 	REQUIRE(DurationParse::parse("PT1H") == 3600);
-	REQUIRE_THROWS_AS(DurationParse::parse("P1M"), std::invalid_argument); // months unsupported
+	REQUIRE_THROWS_AS(DurationParse::parse("P1M"), std::invalid_argument);
 	REQUIRE_THROWS_AS(DurationParse::parse("bogus"), std::invalid_argument);
 
-	// Negative numeric input returns negative seconds; callers own the sign check.
 	REQUIRE(DurationParse::parse("-1") == -1);
 	REQUIRE(DurationParse::parse("-90") == -90);
 	REQUIRE_NOTHROW(DurationParse::parse("-2147483648"));
-	REQUIRE_THROWS_AS(DurationParse::parse("2147483648"), std::invalid_argument); // beyond int
+	REQUIRE_THROWS_AS(DurationParse::parse("2147483648"), std::invalid_argument);
 	REQUIRE_THROWS_AS(DurationParse::parse("-2147483649"), std::invalid_argument);
 
 	REQUIRE(DurationParse::compose(90061) == "P1DT1H1M1S");

@@ -1,4 +1,3 @@
-// src/common/DateTime.cpp
 #include "DateTime.h"
 
 #include <algorithm>
@@ -9,22 +8,17 @@
 
 #include "Utility.h"
 
-// Static member definitions for MachineTimeZone
 std::once_flag MachineTimeZone::s_offsetInitFlag;
 std::once_flag MachineTimeZone::s_abbrevInitFlag;
 boost::posix_time::time_duration MachineTimeZone::s_utcOffset;
 std::string MachineTimeZone::s_zoneAbbrev;
 
-// Static member definitions for DateTime
 std::mutex DateTime::s_outputZoneMutex;
 DateTime::TimeZonePtr DateTime::s_outputPosixZone;
 std::once_flag DateTime::s_localZoneInitFlag;
 DateTime::TimeZonePtr DateTime::s_localPosixZone;
 std::string DateTime::s_localZoneOffset;
 
-// ============================================================================
-// MachineTimeZone Implementation
-// ============================================================================
 
 MachineTimeZone::MachineTimeZone()
 	: boost::local_time::custom_time_zone(
@@ -84,9 +78,6 @@ DateTime::TimeZonePtr DateTime::getOutputPosixZone()
 	return s_outputPosixZone;
 }
 
-// ============================================================================
-// DateTime Public Methods
-// ============================================================================
 
 std::string DateTime::getLocalZoneUtcOffset()
 {
@@ -147,25 +138,21 @@ std::string DateTime::getISO8601TimeZone(const std::string &strTime) noexcept
 		return {};
 	}
 
-	// A trailing 'Z'/'z' is an explicit UTC designator; report it so the caller does not append a local offset
 	if (const char last = strTime.back(); last == 'Z' || last == 'z')
 	{
 		return std::string(1, last);
 	}
 
-	// Scan backwards to find '+' or '-' indicating timezone
 	for (auto it = strTime.rbegin(); it != strTime.rend(); ++it)
 	{
 		const char ch = *it;
 		if (ch == '+' || ch == '-')
 		{
-			// Calculate the position from the beginning
 			const auto pos = static_cast<size_t>(std::distance(it, strTime.rend()) - 1);
 			return strTime.substr(pos);
 		}
 		if (ch == ' ' || ch == 'T')
 		{
-			// Hit date-time separator before finding timezone
 			return {};
 		}
 	}
@@ -183,10 +170,8 @@ std::chrono::system_clock::time_point DateTime::parseISO8601DateTime(const std::
 		return std::chrono::system_clock::from_time_t(0);
 	}
 
-	// Work with a copy for modification
 	std::string iso8601TimeStr = strTime;
 
-	// Extract timezone from input or use provided/local default
 	std::string zoneStr = getISO8601TimeZone(iso8601TimeStr);
 
 	if (zoneStr.empty())
@@ -195,10 +180,8 @@ std::chrono::system_clock::time_point DateTime::parseISO8601DateTime(const std::
 		iso8601TimeStr += zoneStr;
 	}
 
-	// Replace 'T' separator with space for boost parsing
 	iso8601TimeStr = Utility::stringReplace(iso8601TimeStr, "T", " ");
 
-	// Determine format based on colon count in the datetime portion
 	const char *format = ISO8601FORMAT_IN_MINUTES;
 	if (!zoneStr.empty() && iso8601TimeStr.length() > zoneStr.length())
 	{
@@ -224,7 +207,6 @@ std::chrono::system_clock::time_point DateTime::parseISO8601DateTime(const std::
 		LOG_DBG << fname << "Converted ISO8601 string <" << iso8601TimeStr << "> to local time <" << localDateTime << ">";
 
 		const auto ptime = localDateTime.utc_time();
-		// Build from the full duration: to_time_t truncates to seconds and the docker log cursor needs sub-second stamps (RFC3339Nano)
 		static const boost::posix_time::ptime epoch(boost::gregorian::date(1970, 1, 1));
 		return std::chrono::system_clock::time_point(
 			std::chrono::microseconds((ptime - epoch).total_microseconds()));
@@ -248,7 +230,6 @@ std::string DateTime::formatRFC3339Time(const TimePoint &time)
 		auto *facet = new boost::posix_time::time_facet(RFC3339FORMAT);
 		oss.imbue(std::locale(std::locale::classic(), facet));
 
-		// Build the ptime from the full duration: from_time_t truncates to seconds, dropping the sub-second part %F prints
 		const auto us = std::chrono::duration_cast<std::chrono::microseconds>(time.time_since_epoch());
 		const auto ptime = boost::posix_time::ptime(boost::gregorian::date(1970, 1, 1)) + boost::posix_time::microseconds(us.count());
 		oss << ptime;
@@ -266,7 +247,6 @@ std::string DateTime::formatLocalTime(const TimePoint &time, const char *fmt)
 {
 	constexpr const char *fname = "DateTime::formatLocalTime() ";
 
-	// Check for invalid time points
 	if (time == TimePoint::min() || time == TimePoint::max())
 	{
 		LOG_DBG << fname << "Invalid time point provided (min/max value)";
@@ -296,7 +276,6 @@ std::string DateTime::formatLocalTime(const TimePoint &time, const char *fmt)
 		boost::local_time::local_date_time localDateTime(target_date, target_duration, localZone,
 														 boost::local_time::local_date_time::NOT_DATE_TIME_ON_ERROR);
 
-		// Convert to output timezone if different
 		if (outputZone && outputZone != localZone && outputZone->base_utc_offset() != localZone->base_utc_offset())
 		{
 			localDateTime = localDateTime.local_time_in(outputZone);
@@ -339,13 +318,11 @@ boost::posix_time::time_duration DateTime::parseDayTimeUtcDuration(const std::st
 	std::string timeStr = strTime;
 	const std::string posixTimezone = getISO8601TimeZone(timeStr);
 
-	// Remove timezone suffix if present
 	if (!posixTimezone.empty())
 	{
 		timeStr = timeStr.substr(0, timeStr.length() - posixTimezone.length());
 	}
 
-	// Trim whitespace
 	const auto start = timeStr.find_first_not_of(" \t");
 	const auto end = timeStr.find_last_not_of(" \t");
 	if (start != std::string::npos)
@@ -353,7 +330,6 @@ boost::posix_time::time_duration DateTime::parseDayTimeUtcDuration(const std::st
 		timeStr = timeStr.substr(start, end - start + 1);
 	}
 
-	// Parse the duration and construct a fake date for timezone conversion
 	const auto duration = boost::posix_time::duration_from_string(timeStr);
 
 	std::ostringstream fakeDateStream;
@@ -371,18 +347,15 @@ boost::posix_time::time_duration DateTime::parseDayTimeUtcDuration(const std::st
 
 std::string DateTime::reducePosixZone(const std::string &strTime)
 {
-	// Find the last '+' or '-' to locate timezone
 	const auto tzPos = strTime.find_last_of("+-");
 	if (tzPos == std::string::npos)
 	{
 		return strTime;
 	}
 
-	// Recursively remove trailing ":00" from timezone portion
 	std::string result = strTime;
 	while (result.length() >= 3 && Utility::endWith(result, ":00"))
 	{
-		// Don't remove if it would leave just the sign
 		if (result.length() - 3 <= tzPos + 1)
 			break;
 		result.resize(result.length() - 3);

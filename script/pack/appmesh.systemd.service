@@ -1,12 +1,3 @@
-################################################################################
-# App Mesh systemd service definition
-# Target location: /etc/systemd/system/appmesh.service
-# systemd document:
-# https://wiki.archlinux.org/index.php/systemd_(%E7%AE%80%E4%BD%93%E4%B8%AD%E6%96%87) 
-#
-# To customize environment variables, use the Environment directive as follows:
-# Environment="VAR1=value1" "VAR2=value2"
-################################################################################
 
 [Unit]
 Description=App Mesh daemon service
@@ -25,10 +16,7 @@ Restart=always
 RestartSec=2
 StartLimitIntervalSec=0
 StartLimitBurst=0
-# App Mesh supervises the authentication service and other child Apps. Stop the entire unit
-# cgroup so mode switches/upgrades cannot leave old auth processes behind.
 KillMode=control-group
-# inherit/null/tty/journal/syslog/kmsg
 StandardOutput=null
 User=
 Group=

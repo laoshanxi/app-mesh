@@ -9,9 +9,7 @@ import java.io.OutputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
-import java.util.ArrayList;
 import java.util.HashMap;
-import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.UUID;
@@ -214,9 +212,6 @@ public class AppMeshClientWSS extends AppMeshClient {
     @Override
     public HttpURLConnection request(String method, String path, Object body, Map<String, String> headers,
             Map<String, String> params) throws IOException {
-        // Same 401 refresh-retry contract as the HTTP transport: when a refresh-capable
-        // provider is attached and the caller did not set an explicit Authorization
-        // header, one provider refresh and one replay (mirroring the Python SDK).
         TokenProvider provider = callerManagesAuth(headers) ? null : getTokenProvider();
         String sentToken = provider == null ? null : provider.getAccessToken();
         HttpURLConnection connection = doRequest(method, path, body, headers, params, sentToken);
@@ -257,18 +252,14 @@ public class AppMeshClientWSS extends AppMeshClient {
             req.clientAddr = "wss-client";
             req.headers = new HashMap<>();
 
-            // Add user agent
             req.headers.put("User-Agent", HTTP_USER_AGENT_WSS);
 
-            // Common headers, custom headers, and WSS auth semantics for forwarded hops.
             req.headers.putAll(assembleRequestHeaders(commonHeaders, headers, authorization));
 
-            // Add query parameters
             if (params != null) {
                 req.query = new HashMap<>(params);
             }
 
-            // Prepare body
             if (body != null) {
                 req.body = convertToBytes(body);
             }
@@ -277,12 +268,10 @@ public class AppMeshClientWSS extends AppMeshClient {
             // bearer handling cannot strip it; signs the frame exactly as serialized.
             applyRequestSignature(req.headers, req.httpMethod, req.requestUri, req.query, req.body);
 
-            // Send request
             byte[] data = req.serialize();
 
             ResponseMessage resp;
             if (demuxer != null && demuxer.isRunning()) {
-                // Demuxer is active: register before send to avoid race
                 demuxer.registerPending(req.uuid);
                 try {
                     // Re-check after register: racing stop()'s pending.clear() would leave the latch never counted down
@@ -290,7 +279,6 @@ public class AppMeshClientWSS extends AppMeshClient {
                         throw new TransportDisconnectedException("connection lost before request was sent");
                     }
                     wssTransport.sendMessage(data);
-                    // No wait cap: null means the demuxer stopped (disconnect), not a slow request
                     resp = demuxer.waitForResponse(req.uuid);
                     if (resp == null) {
                         throw new TransportDisconnectedException("connection lost while waiting for response");
@@ -299,8 +287,6 @@ public class AppMeshClientWSS extends AppMeshClient {
                     demuxer.unregisterPending(req.uuid);
                 }
             } else {
-                // Legacy synchronous mode: hold one lock across send+receive so
-                // concurrent callers cannot interleave and read each other's response.
                 synchronized (wssTransport) {
                     wssTransport.sendMessage(data);
                     while (true) {
@@ -310,7 +296,6 @@ public class AppMeshClientWSS extends AppMeshClient {
                             throw new IOException("WebSocket connection broken");
                         }
                         resp = ResponseMessage.deserialize(respBuf);
-                        // Skip server-push event frames (no demuxer to route them)
                         if (MessageDemuxer.EVENT_URI.equals(resp.requestUri)) {
                             continue;
                         }
@@ -322,7 +307,6 @@ public class AppMeshClientWSS extends AppMeshClient {
                 }
             }
 
-            // Create simulated HTTP connection
             URL fakeUrl = new java.net.URI(isPlainTransport() ? "http" : "https", null, wssTransport.getHost(),
                     wssTransport.getPort(), path, null, null).toURL();
             return new TransportHttpURLConnection(fakeUrl, resp);
@@ -368,7 +352,6 @@ public class AppMeshClientWSS extends AppMeshClient {
      */
     @Override
     public boolean downloadFile(String remoteFile, String localFile, boolean applyFileAttributes) throws IOException {
-        // Step 1: Request download via WSS to get Auth token
         Map<String, String> header = new HashMap<>();
         header.put(X_FILE_PATH_HEADER, encodeURIComponent(remoteFile));
         HttpURLConnection initResp = request("GET", "/appmesh/files", null, header, null);
@@ -383,7 +366,6 @@ public class AppMeshClientWSS extends AppMeshClient {
             throw new IOException("File transfer requires a bearer token");
         }
 
-        // Step 2: Perform the HTTP(S) GET for the file stream
         URL url = new URL(getBaseURL() + "/appmesh/files/ws");
         HttpURLConnection conn = createSecureConnection(url);
         conn.setRequestMethod("GET");
@@ -405,14 +387,11 @@ public class AppMeshClientWSS extends AppMeshClient {
         applyRequestSignature(conn, "GET", "/appmesh/files/ws");
 
         int responseCode = conn.getResponseCode();
-        // Any 2xx is success: the WebSocket file endpoint answers 201 Created on upload,
-        // while the REST path answers 200. The other SDKs accept the whole range.
         if (responseCode < HttpURLConnection.HTTP_OK || responseCode >= HttpURLConnection.HTTP_MULT_CHOICE) {
             String errorMsg = readErrorStream(conn);
             throw new IOException("File download failed: " + responseCode + " " + errorMsg);
         }
 
-        // Write file in chunks
         File localPath = new File(localFile);
         try (InputStream in = conn.getInputStream();
                 OutputStream out = new FileOutputStream(localPath)) {
@@ -423,7 +402,6 @@ public class AppMeshClientWSS extends AppMeshClient {
             }
         }
 
-        // Apply file attributes if requested
         if (applyFileAttributes) {
             Utils.applyFileAttributes(localFile, conn);
         }
@@ -461,7 +439,6 @@ public class AppMeshClientWSS extends AppMeshClient {
             throw new IOException("Local file not found: " + file.getAbsolutePath());
         }
 
-        // Step 1: Request upload via WSS to get Auth token
         Map<String, String> wssHeader = new HashMap<>();
         wssHeader.put(X_FILE_PATH_HEADER, encodeURIComponent(remoteFile));
         if (overwrite) {
@@ -479,7 +456,6 @@ public class AppMeshClientWSS extends AppMeshClient {
             throw new IOException("File transfer requires a bearer token");
         }
 
-        // Step 2: Perform the HTTP(S) POST for the file stream
         URL url = new URL(getBaseURL() + "/appmesh/files/ws");
         HttpURLConnection conn = createSecureConnection(url);
         conn.setDoOutput(true);
@@ -495,7 +471,6 @@ public class AppMeshClientWSS extends AppMeshClient {
         if (namespace != null) {
             conn.setRequestProperty(X_NAMESPACE_HEADER, namespace);
         }
-        // The data side channel is a separate hop: it carries the forwarding header too.
         String targetHost = commonHeaders.get(X_TARGET_HOST_HEADER);
         if (targetHost != null) {
             conn.setRequestProperty(X_TARGET_HOST_HEADER, targetHost);
@@ -504,12 +479,9 @@ public class AppMeshClientWSS extends AppMeshClient {
         conn.setConnectTimeout(FILE_TRANSFER_TIMEOUT);
         conn.setReadTimeout(FILE_TRANSFER_TIMEOUT);
 
-        // Disable chunked transfer for better compatibility
         conn.setFixedLengthStreamingMode(file.length());
-        // Streamed file upload: sign the empty-string body hash (documented exemption).
         applyRequestSignature(conn, "POST", "/appmesh/files/ws");
 
-        // Add file attributes if requested
         if (applyFileAttributes) {
             Map<String, String> headers = Utils.getFileAttributes(file);
             for (Map.Entry<String, String> entry : headers.entrySet()) {
@@ -517,7 +489,6 @@ public class AppMeshClientWSS extends AppMeshClient {
             }
         }
 
-        // Stream file content
         try (InputStream fis = new FileInputStream(file);
                 OutputStream os = conn.getOutputStream()) {
             byte[] buffer = new byte[WSS_BLOCK_SIZE];
@@ -529,8 +500,6 @@ public class AppMeshClientWSS extends AppMeshClient {
         }
 
         int responseCode = conn.getResponseCode();
-        // Any 2xx is success: the WebSocket file endpoint answers 201 Created on upload,
-        // while the REST path answers 200. The other SDKs accept the whole range.
         if (responseCode < HttpURLConnection.HTTP_OK || responseCode >= HttpURLConnection.HTTP_MULT_CHOICE) {
             String errorMsg = readErrorStream(conn);
             throw new IOException("File upload failed: " + responseCode + " " + errorMsg);
@@ -613,7 +582,6 @@ public class AppMeshClientWSS extends AppMeshClient {
         try {
             wssTransport.close();
         } catch (Exception ignored) {
-            // Suppress exceptions during close
         }
         super.close();
     }
@@ -640,7 +608,6 @@ public class AppMeshClientWSS extends AppMeshClient {
         if (body instanceof String) {
             return ((String) body).getBytes(StandardCharsets.UTF_8);
         }
-        // For maps, lists, etc., convert to JSON string
         return body.toString().getBytes(StandardCharsets.UTF_8);
     }
 

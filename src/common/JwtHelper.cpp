@@ -31,4 +31,4 @@ namespace JwtHelper
 		return decodedToken.get_subject();
 	}
 
-} // namespace JwtHelper
+}

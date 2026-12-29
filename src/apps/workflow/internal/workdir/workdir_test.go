@@ -79,11 +79,11 @@ func TestRunIndex_AddListUpdate(t *testing.T) {
 }
 
 func TestCleanOldRuns(t *testing.T) {
-	m := NewManager(t.TempDir(), 2) // keep only 2
+	m := NewManager(t.TempDir(), 2)
 
 	for i := 0; i < 5; i++ {
 		id := "run-" + string(rune('a'+i))
-		m.RunDir("wf", id) // create the dir
+		m.RunDir("wf", id)
 		m.AddRunToIndex("wf", RunIndex{
 			RunID: id, Workflow: "wf", Status: "success",
 			StartedAt: "2026-05-22T1" + string(rune('0'+i)) + ":00:00Z",
@@ -97,7 +97,6 @@ func TestCleanOldRuns(t *testing.T) {
 		t.Fatalf("want 2 after cleanup, got %d", len(runs))
 	}
 
-	// Oldest 3 dirs should be removed.
 	for _, id := range []string{"run-a", "run-b", "run-c"} {
 		dir := filepath.Join(m.BaseDir(), "wf", "runs", id)
 		if _, err := os.Stat(dir); !os.IsNotExist(err) {
@@ -109,7 +108,7 @@ func TestCleanOldRuns(t *testing.T) {
 func TestCleanOldRuns_UnderLimit(t *testing.T) {
 	m := NewManager(t.TempDir(), 10)
 	m.AddRunToIndex("wf", RunIndex{RunID: "r1", Status: "success", StartedAt: "2026-05-22T10:00:00Z"})
-	m.CleanOldRuns("wf") // should not crash or remove anything
+	m.CleanOldRuns("wf")
 	if len(m.ListRuns("wf")) != 1 {
 		t.Error("should keep the only run")
 	}
@@ -124,8 +123,6 @@ func TestEnsureWorkflowDir(t *testing.T) {
 	}
 }
 
-// The persisted schedule instant must survive write+read and overwrite in place;
-// workflows without state (or with corrupt state) are simply absent.
 func TestScheduleStateRoundTrip(t *testing.T) {
 	m := NewManager(t.TempDir(), 10)
 	first := time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)
@@ -141,7 +138,6 @@ func TestScheduleStateRoundTrip(t *testing.T) {
 		t.Fatalf("read: got %v (%v), want %v", got, ok, second)
 	}
 
-	// Corrupt and empty-value files must be skipped, not fail the whole scan.
 	if err := os.WriteFile(filepath.Join(m.BaseDir(), "wf", "schedule-state.json"),
 		[]byte("{truncated"), 0600); err != nil {
 		t.Fatal(err)

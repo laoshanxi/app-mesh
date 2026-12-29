@@ -31,7 +31,6 @@ func TestAppEventDeserialization(t *testing.T) {
 }
 
 func TestMessageDemuxerRouting(t *testing.T) {
-	// Create a channel-based mock reader
 	msgCh := make(chan []byte, 10)
 	readFn := func() ([]byte, error) {
 		data, ok := <-msgCh
@@ -45,19 +44,17 @@ func TestMessageDemuxerRouting(t *testing.T) {
 	demuxer.start()
 	defer demuxer.stop()
 
-	// Test: event callback routing
 	var receivedEvent AppEvent
 	var wg sync.WaitGroup
 	wg.Add(1)
 	demuxer.registerEventCallback("sub-test", func(event AppEvent) {
 		if event.EventType == EventTypeDisconnected {
-			return // stop() broadcasts Disconnected; only count the real event
+			return
 		}
 		receivedEvent = event
 		wg.Done()
 	})
 
-	// Simulate a server-push event message
 	eventBody := `{"subscription_id":"sub-test","event_type":"START","app_name":"test-app","timestamp":1714000000,` +
 		`"sequence":1,"data":{"pid":9999}}`
 	resp := &Response{
@@ -72,7 +69,6 @@ func TestMessageDemuxerRouting(t *testing.T) {
 	require.NoError(t, err)
 	msgCh <- buf
 
-	// Wait for event delivery
 	done := make(chan struct{})
 	go func() {
 		wg.Wait()
@@ -89,8 +85,6 @@ func TestMessageDemuxerRouting(t *testing.T) {
 	}
 }
 
-// Conformance: S7 (partial) — pending waiter registered before the response
-// arrives is routed by UUID; see docs/source/SDKContract.md.
 func TestMessageDemuxerRequestResponse(t *testing.T) {
 	msgCh := make(chan []byte, 10)
 	readFn := func() ([]byte, error) {
@@ -105,11 +99,9 @@ func TestMessageDemuxerRequestResponse(t *testing.T) {
 	demuxer.start()
 	defer demuxer.stop()
 
-	// Register a pending request
 	reqUUID := "req-uuid-123"
 	ch := demuxer.registerRequest(reqUUID)
 
-	// Simulate server response for this request
 	resp := &Response{
 		UUID:       reqUUID,
 		RequestURI: "/appmesh/apps/test",
@@ -121,7 +113,6 @@ func TestMessageDemuxerRequestResponse(t *testing.T) {
 	require.NoError(t, err)
 	msgCh <- buf
 
-	// Should receive on the channel
 	select {
 	case result := <-ch:
 		require.NotNil(t, result)
@@ -132,9 +123,6 @@ func TestMessageDemuxerRequestResponse(t *testing.T) {
 	}
 }
 
-// Conformance: S2 (demuxer) — transport EOF wakes pending request waiters
-// (closed channel) and broadcasts EventTypeDisconnected to every registered
-// event callback; see docs/source/SDKContract.md.
 func TestMessageDemuxerDisconnectBroadcast(t *testing.T) {
 	msgCh := make(chan []byte, 10)
 	readFn := func() ([]byte, error) {
@@ -154,7 +142,7 @@ func TestMessageDemuxerDisconnectBroadcast(t *testing.T) {
 	})
 	pending := demuxer.registerRequest("req-disc")
 
-	close(msgCh) // transport EOF
+	close(msgCh)
 
 	select {
 	case event := <-eventCh:
@@ -173,8 +161,6 @@ func TestMessageDemuxerDisconnectBroadcast(t *testing.T) {
 	}
 }
 
-// A dropped message must be logged, not silently discarded: a malformed event
-// frame otherwise makes WaitForRun hang until timeout with no diagnostics.
 func TestMessageDemuxerLogsDroppedMalformedMessages(t *testing.T) {
 	logs := make(chan string, 4)
 	SetLogger(func(format string, args ...any) { logs <- fmt.Sprintf(format, args...) })
@@ -202,11 +188,9 @@ func TestMessageDemuxerLogsDroppedMalformedMessages(t *testing.T) {
 		}
 	}
 
-	// Frame that does not decode as a Response at all.
 	msgCh <- []byte("not-a-msgpack-frame")
 	expectLog("readLoop:")
 
-	// Event frame whose JSON body cannot be parsed into an AppEvent.
 	resp := &Response{RequestURI: EventURI, HTTPStatus: 200, Body: []byte("{not-json")}
 	buf, err := resp.Serialize()
 	require.NoError(t, err)
@@ -214,8 +198,6 @@ func TestMessageDemuxerLogsDroppedMalformedMessages(t *testing.T) {
 	expectLog("dispatchEvent:")
 }
 
-// fakeWaitRequester scripts the request/response half of WaitForRun while
-// a real MessageDemuxer (fed through msgCh) delivers server-push events.
 type fakeWaitRequester struct {
 	demuxer *MessageDemuxer
 	actions []string
@@ -236,7 +218,6 @@ func (f *fakeWaitRequester) SendContext(ctx context.Context, method string, apiP
 		return http.StatusOK, []byte(`{"subscription_id":"sub-wait","app_name":"waitapp",` +
 			`"events":["STDOUT","EXIT","REMOVED"]}`), http.Header{}, nil
 	default:
-		// Backfill output (no data, process still running), unsubscribe, delete.
 		return http.StatusOK, []byte(""), http.Header{}, nil
 	}
 }
@@ -253,8 +234,6 @@ func (f *fakeWaitRequester) setRequestSigner(*requestSigner) {}
 func (f *fakeWaitRequester) enableDemuxer()                  { f.actions = append(f.actions, "demuxer") }
 func (f *fakeWaitRequester) getDemuxer() *MessageDemuxer     { return f.demuxer }
 
-// newWaitHarness wires an AppMeshClient to a scripted requester and a live
-// demuxer whose transport is the returned channel (close = EOF).
 func newWaitHarness() (*AppMeshClient, chan []byte) {
 	msgCh := make(chan []byte, 10)
 	readFn := func() ([]byte, error) {
@@ -269,7 +248,6 @@ func newWaitHarness() (*AppMeshClient, chan []byte) {
 	return &AppMeshClient{req: &fakeWaitRequester{demuxer: demuxer}}, msgCh
 }
 
-// pushEvent frames an event push for subID onto the mock transport.
 func pushEvent(t *testing.T, msgCh chan []byte, subID string, eventType string, data string) {
 	t.Helper()
 	body := fmt.Sprintf(`{"subscription_id":"%s","event_type":"%s","app_name":"waitapp","timestamp":0,`+
@@ -286,14 +264,9 @@ func pushEvent(t *testing.T, msgCh chan []byte, subID string, eventType string, 
 	msgCh <- buf
 }
 
-// Conformance: S6 — a negative exit code (signal kill, e.g. -2 = SIGINT) is
-// returned as the exit code, never conflated with an error sentinel; see
-// docs/source/SDKContract.md.
 func TestWaitForRunNegativeExitCode(t *testing.T) {
 	client, msgCh := newWaitHarness()
 
-	// The pre-registration buffer makes this safe even if the event is read
-	// before WaitForRun registers its callback.
 	pushEvent(t, msgCh, "sub-wait", "EXIT", `{"exit_code":-2}`)
 
 	code, err := client.WaitForRun(context.Background(), &AppRun{AppName: "waitapp", ProcUid: "proc-1"}, nil,
@@ -303,14 +276,10 @@ func TestWaitForRunNegativeExitCode(t *testing.T) {
 	assert.Equal(t, -2, *code)
 }
 
-// Conformance: S2 — transport disconnect mid-WaitForRun unblocks the wait
-// promptly with ErrTransportDisconnected instead of hanging; see
-// docs/source/SDKContract.md.
 func TestWaitForRunDisconnectUnblocks(t *testing.T) {
 	client, msgCh := newWaitHarness()
 
 	go func() {
-		// Let the wait subscribe and block first, then kill the transport.
 		time.Sleep(100 * time.Millisecond)
 		close(msgCh)
 	}()
@@ -324,16 +293,13 @@ func TestWaitForRunDisconnectUnblocks(t *testing.T) {
 }
 
 func TestSubscribeOptionPath(t *testing.T) {
-	// Test: specific app path
 	opt := SubscribeOption{AppName: "myapp", Events: []string{"START", "STDOUT"}}
 	assert.Equal(t, "myapp", opt.AppName)
 	assert.Len(t, opt.Events, 2)
 
-	// Test: wildcard path
 	opt2 := SubscribeOption{AppName: "*"}
 	assert.Equal(t, "*", opt2.AppName)
 
-	// Test: empty means wildcard
 	opt3 := SubscribeOption{}
 	assert.Empty(t, opt3.AppName)
 }
@@ -353,9 +319,6 @@ func TestEventRequestsEnableDemuxerBeforeSend(t *testing.T) {
 	assert.Equal(t, []string{"demuxer", "request"}, subscribeRequester.actions)
 }
 
-// Subscribe/Unsubscribe and add-app-with-subscribe-events require a transport
-// with an event demuxer (TCP/WSS). Over plain HTTP the subscription POST would
-// succeed but no callback could ever fire, so the calls fail fast instead.
 func TestSubscribeRequiresEventCapableTransport(t *testing.T) {
 	client, fake := newFakeClient(http.StatusOK, `{"subscription_id":"sub-1"}`)
 
@@ -373,7 +336,6 @@ func TestSubscribeRequiresEventCapableTransport(t *testing.T) {
 
 	assert.Empty(t, fake.sent, "no request may be sent when the transport cannot deliver events")
 
-	// RegisterApp without subscribe events stays transport-agnostic.
 	_, err = client.RegisterApp(Application{Name: "app1"})
 	require.NoError(t, err)
 	assert.Len(t, fake.sent, 1)
@@ -385,17 +347,10 @@ func TestRegisterEventCallbackValidatesArgs(t *testing.T) {
 	require.Error(t, client.RegisterEventCallback("sub-1", nil))
 }
 
-// Conformance: S4 — atomic RegisterApp(subscribe_events) on a fast app: events pushed
-// before the callback is attached via RegisterEventCallback are buffered per
-// subID and flushed in arrival order on registration, ahead of later live
-// events; none are lost. See docs/source/SDKContract.md.
 func TestRegisterAppCallbackFlushesBufferedEvents(t *testing.T) {
 	client, msgCh := newWaitHarness()
 	demux := client.req.(subscribableRequester).getDemuxer()
 
-	// A START pushed before the add-app response (fast app): dispatchEvent is
-	// synchronous, so the event is deterministically buffered under "sub-add"
-	// before any callback exists.
 	resp := &Response{
 		UUID:        "evt-buffered",
 		RequestURI:  EventURI,
@@ -415,7 +370,6 @@ func TestRegisterAppCallbackFlushesBufferedEvents(t *testing.T) {
 		received <- e
 	}))
 
-	// A live event after registration must be delivered after the buffered one.
 	pushEvent(t, msgCh, "sub-add", "EXIT", `{"exit_code":0}`)
 
 	select {

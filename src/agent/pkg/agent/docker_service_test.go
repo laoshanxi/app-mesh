@@ -18,13 +18,10 @@ import (
 	"github.com/laoshanxi/app-mesh/src/agent/pkg/config"
 )
 
-// fakeEngine answers the subset of the Docker Engine API the container
-// service uses, with enough state (images, containers, execs) for the
-// handlers' decisions to be observable.
 type fakeEngine struct {
 	mu         sync.Mutex
 	images     map[string]bool
-	containers map[string]*fakeContainer // by id and by name
+	containers map[string]*fakeContainer
 	nextID     int
 	logsByID   map[string][]byte
 	execExit   int
@@ -62,7 +59,6 @@ func (f *fakeEngine) containerByRef(ref string) *fakeContainer {
 }
 
 func (f *fakeEngine) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	// Strip the negotiated version prefix (/v1.xx/...).
 	path := r.URL.Path
 	if strings.HasPrefix(path, "/v1.") {
 		if cut := strings.IndexByte(path[1:], '/'); cut > 0 {
@@ -136,7 +132,7 @@ func (f *fakeEngine) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewDecoder(r.Body).Decode(&body)
 		f.nextID++
 		prefix := "cid"
-		if strings.Contains(name, "boom") { // sabotage hook for the cleanup test
+		if strings.Contains(name, "boom") {
 			prefix = "boom-cid"
 		}
 		c := &fakeContainer{
@@ -154,7 +150,7 @@ func (f *fakeEngine) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	case strings.Contains(path, "/containers/") && strings.HasSuffix(path, "/start"):
 		ref := strings.TrimSuffix(strings.TrimPrefix(path, "/containers/"), "/start")
-		if strings.Contains(ref, "boom") { // sabotage hook for the cleanup test
+		if strings.Contains(ref, "boom") {
 			w.WriteHeader(http.StatusNotFound)
 			return
 		}
@@ -192,7 +188,7 @@ func (f *fakeEngine) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		payload := f.logsByID[c.id]
 		if c.labels != nil && c.labels["tty"] == "true" {
-			_, _ = w.Write(payload) // TTY: plain stream
+			_, _ = w.Write(payload)
 			return
 		}
 		_, _ = w.Write(frame(payload))
@@ -213,15 +209,13 @@ func (f *fakeEngine) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewEncoder(w).Encode(map[string]any{"ID": "exec1", "Running": false, "ExitCode": f.execExit})
 
 	case path == "/containers/json":
-		// Evaluate the label filters the real engine would apply; the SDK encodes
-		// them as {"label": {"key=value": true}} ("key" alone = key must exist).
 		var parsed map[string]map[string]bool
 		if raw := r.URL.Query().Get("filters"); raw != "" {
 			_ = json.Unmarshal([]byte(raw), &parsed)
 		}
 		list := []map[string]any{}
 		for key, c := range f.containers {
-			if key != c.id { // skip name aliases pointing at the same container
+			if key != c.id {
 				continue
 			}
 			matches := true
@@ -282,7 +276,6 @@ func (f *fakeEngine) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// frame wraps a payload in one docker stdout stream frame.
 func frame(payload []byte) []byte {
 	f := make([]byte, 8+len(payload))
 	f[0] = 1
@@ -291,11 +284,8 @@ func frame(payload []byte) []byte {
 	return f
 }
 
-// newTestService mounts the container service against a fake engine and
-// returns a caller that signs requests with the boot PSK.
 func newTestService(t *testing.T, engine *fakeEngine) func(method, path, body string) (*http.Response, string) {
 	t.Helper()
-	// The endpoint gate must see a Docker endpoint before registration.
 	t.Setenv("DOCKER_HOST", "tcp://127.0.0.1:1")
 	engineSrv := httptest.NewServer(engine)
 	t.Cleanup(engineSrv.Close)
@@ -400,7 +390,7 @@ func TestEnsureImagePull(t *testing.T) {
 	engine.pullBody = strings.Join([]string{
 		`{"status":"Pulling from library/alpine"}`,
 		`{"id":"abc","status":"Downloading","progress":"[===>] 10kB/20kB"}`,
-		`{"id":"abc","status":"Downloading","progress":"[===>] 10kB/20kB"}`, // duplicate collapses
+		`{"id":"abc","status":"Downloading","progress":"[===>] 10kB/20kB"}`,
 		`{"status":"Status: Downloaded newer image"}`,
 	}, "\n")
 	call := newTestService(t, engine)
@@ -413,7 +403,6 @@ func TestEnsureImagePull(t *testing.T) {
 	if strings.Count(body, `Downloading`) != 1 {
 		t.Fatalf("duplicate progress lines did not collapse: %s", body)
 	}
-	// The SDK normalizes the reference (docker.io/library/alpine), so match loosely.
 	pulled := false
 	for ref := range engine.images {
 		if strings.HasSuffix(ref, "alpine:3.19") {
@@ -424,7 +413,6 @@ func TestEnsureImagePull(t *testing.T) {
 		t.Fatalf("fake engine did not record the pulled image: %v", engine.images)
 	}
 
-	// A failed pull reports the engine's error text.
 	engine.pullBody = `{"error":"manifest unknown"}`
 	resp, body = call(http.MethodPost, "/image/ensure", `{"ref":"bad:1","timeoutSeconds":5}`)
 	if resp.StatusCode != http.StatusOK || !strings.Contains(body, "manifest unknown") {
@@ -488,7 +476,6 @@ func TestContainerRun(t *testing.T) {
 	engine := newFakeEngine()
 	call := newTestService(t, engine)
 
-	// A leftover labeled for this app and this node is replaced and its logs are returned.
 	leftover := &fakeContainer{id: "old1", name: "appmesh-demo", running: false,
 		labels: map[string]string{labelManaged: "true", labelApp: "demo", labelNode: nodeIdentity()}}
 	engine.containers["old1"] = leftover
@@ -508,7 +495,6 @@ func TestContainerRun(t *testing.T) {
 		t.Fatalf("ownership labels not stamped: %+v", created)
 	}
 
-	// A foreign occupant of the name blocks the run with 409.
 	foreign := &fakeContainer{id: "fx1", name: "appmesh-other", running: true, labels: map[string]string{labelManaged: "true", labelApp: "other"}}
 	engine.containers["fx1"] = foreign
 	engine.containers["appmesh-other"] = foreign
@@ -518,7 +504,6 @@ func TestContainerRun(t *testing.T) {
 		t.Fatalf("foreign occupant: %d %s", resp.StatusCode, body)
 	}
 
-	// An occupant of another node on the shared engine is never deleted either.
 	sibling := &fakeContainer{id: "sb1", name: "appmesh-shared", running: true,
 		labels: map[string]string{labelManaged: "true", labelApp: "mine", labelNode: "appmesh_other_node"}}
 	engine.containers["sb1"] = sibling
@@ -532,7 +517,6 @@ func TestContainerRun(t *testing.T) {
 		t.Fatal("another node's container must survive")
 	}
 
-	// An unlabeled occupant is never deleted.
 	unlabeled := &fakeContainer{id: "un1", name: "appmesh-plain", running: true}
 	engine.containers["un1"] = unlabeled
 	engine.containers["appmesh-plain"] = unlabeled
@@ -546,8 +530,6 @@ func TestContainerRun(t *testing.T) {
 	}
 }
 
-// A still-running orphan of this very application is re-bound (adopted) instead
-// of being deleted and recreated.
 func TestRunAdoptsOwnedRunningOrphan(t *testing.T) {
 	engine := newFakeEngine()
 	call := newTestService(t, engine)
@@ -572,7 +554,6 @@ func TestRunAdoptsOwnedRunningOrphan(t *testing.T) {
 		}
 	}
 
-	// A stopped orphan does not qualify: it is replaced.
 	orphan.running = false
 	resp, body = call(http.MethodPost, "/run",
 		`{"name":"appmesh-demo","app":"demo","legacyName":"demo","adoptRunning":true,"createBody":{"Image":"alpine:3.19"}}`)
@@ -584,12 +565,10 @@ func TestRunAdoptsOwnedRunningOrphan(t *testing.T) {
 	}
 }
 
-// Adoption stays away from foreign owners and stale images.
 func TestRunAdoptGuards(t *testing.T) {
 	engine := newFakeEngine()
 	call := newTestService(t, engine)
 
-	// Another node's running container is never adopted.
 	sibling := &fakeContainer{id: "sb1", name: "appmesh-demo", image: "alpine:3.19", running: true,
 		labels: map[string]string{labelManaged: "true", labelApp: "demo", labelNode: "appmesh_other_node"}}
 	engine.containers["sb1"] = sibling
@@ -603,7 +582,6 @@ func TestRunAdoptGuards(t *testing.T) {
 		t.Fatal("another node's container must survive")
 	}
 
-	// A same-node running orphan on a different image is stale: replaced.
 	engine = newFakeEngine()
 	call = newTestService(t, engine)
 	stale := &fakeContainer{id: "st1", name: "appmesh-demo", image: "alpine:3.17", running: true,
@@ -619,7 +597,6 @@ func TestRunAdoptGuards(t *testing.T) {
 		t.Fatal("stale orphan was not replaced")
 	}
 
-	// On-demand (one-shot) runs never ask for adoption: fresh container every time.
 	engine = newFakeEngine()
 	call = newTestService(t, engine)
 	task := &fakeContainer{id: "ts1", name: "appmesh-task_1", image: "alpine:3.19", running: true,
@@ -636,7 +613,6 @@ func TestRunAdoptGuards(t *testing.T) {
 	}
 }
 
-// The sweep source list carries only this node's labeled containers.
 func TestContainerListNodeScoped(t *testing.T) {
 	engine := newFakeEngine()
 	mine := &fakeContainer{id: "ls1", name: "appmesh-listed", running: true,
@@ -664,8 +640,6 @@ func TestRunCleanupAfterFailedStart(t *testing.T) {
 	engine := newFakeEngine()
 	call := newTestService(t, engine)
 
-	// The fake engine fails start for names containing "boom"; the created
-	// container must not survive the failed run.
 	resp, _ := call(http.MethodPost, "/run", `{"name":"boom","app":"boom","createBody":{"Image":"alpine"}}`)
 	if resp.StatusCode != http.StatusNotFound {
 		t.Fatalf("sabotaged start expected 404, got %d", resp.StatusCode)
@@ -780,11 +754,11 @@ func TestLocalPeerGate(t *testing.T) {
 		want      bool
 	}{
 		{"127.0.0.1:5000", nil, true},
-		{"127.9.9.9:80", nil, true},                                      // the whole 127/8 block
-		{"[::1]:443", nil, true},                                         // ::1
-		{"[::ffff:127.0.0.1]:80", nil, true},                             // v4-mapped loopback spelling
-		{"192.168.1.5:5000", nil, false},                                 // foreign host
-		{"192.168.1.5:5000", []net.IP{net.ParseIP("192.168.1.5")}, true}, // the agent's own listen address
+		{"127.9.9.9:80", nil, true},
+		{"[::1]:443", nil, true},
+		{"[::ffff:127.0.0.1]:80", nil, true},
+		{"192.168.1.5:5000", nil, false},
+		{"192.168.1.5:5000", []net.IP{net.ParseIP("192.168.1.5")}, true},
 		{"192.168.1.6:5000", []net.IP{net.ParseIP("192.168.1.5")}, false},
 		{"no-address", nil, false},
 	}
@@ -795,7 +769,6 @@ func TestLocalPeerGate(t *testing.T) {
 	}
 }
 
-// A non-loopback peer is refused before the PSK check, even with a valid proof.
 func TestForeignPeerRejected(t *testing.T) {
 	t.Setenv("DOCKER_HOST", "tcp://127.0.0.1:1")
 	origPSK := cloud.AgentToCPPHMAC
@@ -817,8 +790,6 @@ func TestForeignPeerRejected(t *testing.T) {
 		t.Fatalf("foreign peer: expected 403, got %d (%s)", rec.Code, rec.Body.String())
 	}
 
-	// The same request from loopback passes the transport gate (and fails on
-	// the unreachable engine instead, proving the gate is the only blocker).
 	req = httptest.NewRequest(http.MethodGet, ContainerPathPrefix+"/ping", nil)
 	req.RemoteAddr = "127.0.0.1:55555"
 	req.Header.Set(requestIDHeader, "id")
@@ -830,7 +801,6 @@ func TestForeignPeerRejected(t *testing.T) {
 	}
 }
 
-// The Docker.Enable switch keeps the whole service off the router.
 func TestDockerEnableSwitchDisablesRoutes(t *testing.T) {
 	t.Setenv("DOCKER_HOST", "tcp://127.0.0.1:1")
 	orig := config.ConfigData.Docker.Enable

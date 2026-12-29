@@ -10,7 +10,6 @@
                 <el-icon><Setting /></el-icon> Configuration
               </span>
             </template>
-            <!-- config-set holders edit; viewers get the same page read-only -->
             <el-form
               ref="form" class="config-form" :model="form" :rules="rules" label-width="220px" size="small"
               :disabled="!$hasPermission('config-set')"
@@ -523,14 +522,12 @@ export default {
   vertical-align: middle;
 }
 
-/* keep edit controls compact; input-number keeps its natural width. */
 :deep(.config-form .el-input),
 :deep(.config-form .el-select),
 :deep(.config-form .auto-select) {
   max-width: 360px;
 }
 
-/* Pin the page to the viewport: the tab body scrolls, the action bar stays put. */
 .app-container {
   height: 100%;
   display: flex;
@@ -559,7 +556,6 @@ export default {
   overflow: auto;
 }
 
-/* a definite pane height lets the Labels table's height="100%" fill it */
 :deep(.el-tab-pane > .el-row) {
   height: 100%;
 }

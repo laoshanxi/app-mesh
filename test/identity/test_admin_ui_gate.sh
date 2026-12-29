@@ -1,14 +1,4 @@
 #!/usr/bin/env bash
-################################################################################
-# Unit tests for the administration UI gate in appmesh-auth.sh.
-#
-# The administration UI and its Dex gRPC listener are off by default. Only an
-# explicit APPMESH_AUTH_ADMIN_UI=on enables them, and the rendered Dex
-# configuration includes the gRPC listener only when the TLS material exists.
-# No daemon or network is needed.
-#
-# Run: bash test/identity/test_admin_ui_gate.sh
-################################################################################
 set -euo pipefail
 
 SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
@@ -46,7 +36,6 @@ cp "${REPO_ROOT}/src/apps/identity/dex.yaml" "${APPMESH_HOME}/config/dex.yaml"
 
 password_hash=$(printf "\$2y\$10\$%053s" '' | tr ' ' 'A')
 
-# Out-of-box Dex must bind loopback only; the agent/UI proxy is the public entry.
 grep -Eq '^  listen: 127\.0\.0\.1:6065$' "${REPO_ROOT}/src/daemon/security/auth-stack.yaml" ||
     fail "packaged auth-stack.yaml must bind the Dex web listener on loopback"
 grep -Eq '^  telemetry_listen: 127\.0\.0\.1:6066$' "${REPO_ROOT}/src/daemon/security/auth-stack.yaml" ||

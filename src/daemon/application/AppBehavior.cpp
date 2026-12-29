@@ -1,4 +1,3 @@
-// src/daemon/application/AppBehavior.cpp
 #include "AppBehavior.h"
 #include "../../common/Utility.h"
 
@@ -12,9 +11,6 @@ void AppBehavior::behaviorInit(Json::Value config)
 	m_exitCodeEvent.clear();
 	if (!config.isNull())
 	{
-		// The application-level unknown-field check does not descend into nested
-		// objects; reject unknown behavior keys here so a typo like behavior.cron
-		// fails loudly instead of being silently dropped.
 		for (const auto &key : config.getMemberNames())
 		{
 			if (key != JSON_KEY_APP_behavior_exit && key != JSON_KEY_APP_behavior_exit_code_actions)

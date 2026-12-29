@@ -261,8 +261,6 @@ export default {
         name: [
           { required: true, message: "Name is not empty", trigger: "blur" },
           {
-            // mirrors the daemon's normalizeAppName: trim, then 1-128 of [A-Za-z0-9_-];
-            // other characters never reach that check because the URL route 404s first
             validator: (rule, value, callback) => {
               const name = String(value ?? "").trim();
               if (name === "" || name.length > 128 || !/^[A-Za-z0-9_-]+$/.test(name)) {
@@ -296,8 +294,6 @@ export default {
     };
   },
   computed: {
-    // Advisory only: passing shell operators as literal arguments is legitimate
-    // for some commands, so warn instead of blocking the submit.
     shellOperatorsWithoutShellMode() {
       if (this.registerForm.shell) return false;
       return shouldWarnShellOperators(this.registerForm.command, this.registerForm.docker_image);
@@ -326,7 +322,7 @@ export default {
     this.setFromWithProps();
     getClient().listApps().then(
       (data) => { this.appNames = data.map((a) => a.name); },
-      () => { /* picker falls back to free-text entry */ }
+      () => { }
     );
   },
   methods: {
@@ -362,8 +358,6 @@ export default {
               value: this.registerForm.env[env]
             });
           }
-          // The pull timeout is stored as an env entry on the wire; show it in
-          // its dedicated field instead of a duplicate env row.
           const pullTimeout = readDockerPullTimeout(this.registerForm.env);
           if (pullTimeout !== null) {
             this.registerForm.APP_DOCKER_IMG_PULL_TIMEOUT = pullTimeout;
@@ -371,7 +365,6 @@ export default {
             this.registerForm.envs = this.registerForm.envs.filter((env) => env.name !== "APP_DOCKER_IMG_PULL_TIMEOUT");
           }
         }
-        // exit_code_actions object -> editable rows; secret_env is write-only, so it always starts empty on edit
         this.registerForm.exitCodeActions = [];
         const codeActions = this.registerForm.behavior && this.registerForm.behavior.exit_code_actions;
         if (codeActions && typeof codeActions === "object") {
@@ -391,8 +384,6 @@ export default {
         shell: false,
         session_login: false,
         permission: null,
-        // Strings: the radio buttons bind value="1|2|3", and a numeric default
-        // would match none of them, leaving both rows unselected on a new app.
         otherPermission: "3",
         groupPermission: "3",
         metadata: '',
@@ -432,7 +423,6 @@ export default {
         }
       };
     },
-    // interval and cron_schedule are mutually exclusive on the daemon — clear the other side
     onIntervalInput(value) {
       if (value) this.registerForm.cron_schedule = null;
     },
@@ -512,7 +502,7 @@ export default {
       try {
         await this.$refs.regForm.validate();
       } catch {
-        return; // field errors are shown inline by the form
+        return;
       }
       const dockerImage = (this.registerForm.docker_image || "").trim();
       if (dockerImage && !/^[A-Za-z0-9]/.test(String(this.registerForm.name || "").trim())) {
@@ -529,12 +519,10 @@ export default {
       let other = this.registerForm.otherPermission ? this.registerForm.otherPermission + "" : "3";
       let group = this.registerForm.groupPermission ? this.registerForm.groupPermission + "" : "3";
       this.registerForm.permission = other + group;
-      // editable rows -> behavior.exit_code_actions map (string keys, daemon contract)
       const exitCodeActions = {};
       for (const rule of this.registerForm.exitCodeActions) {
         const code = (rule.code || "").trim();
         if (code === "") continue;
-        // daemon requires numeric exit code keys (AppBehavior)
         if (!/^-?\d+$/.test(code)) {
           ElMessage.error(`Exit code "${code}" must be an integer.`);
           return;
@@ -544,15 +532,12 @@ export default {
       this.registerForm.behavior = this.registerForm.behavior || {};
       this.registerForm.behavior.exit_code_actions = Object.keys(exitCodeActions).length > 0 ? exitCodeActions : null;
       if (this.registerForm.start_time_TEXT && this.registerForm.start_time_TEXT !== "") {
-        // browser-zone datetime -> UTC seconds
         this.registerForm.start_time = localTimeToSeconds(this.registerForm.start_time_TEXT);
       }
       if (this.registerForm.end_time_TEXT && this.registerForm.end_time_TEXT !== "") {
-        // browser-zone datetime -> UTC seconds
         this.registerForm.end_time = localTimeToSeconds(this.registerForm.end_time_TEXT);
       }
       if (this.registerForm.daily_limitation.daily_start_TEXT && this.registerForm.daily_limitation.daily_start_TEXT !== "") {
-        // day time -> seconds within a day (daemon units); Date.parse would shift by the zone offset
         this.registerForm.daily_limitation.daily_start = dayTimeToSeconds(this.registerForm.daily_limitation.daily_start_TEXT);
       }
       if (this.registerForm.daily_limitation.daily_end_TEXT && this.registerForm.daily_limitation.daily_end_TEXT !== "") {
@@ -563,7 +548,6 @@ export default {
 
     merge(local, origin) {
       for (const key in local) {
-        // never copy unsafe keys (prototype pollution via API rows)
         if (key === "__proto__" || key === "constructor" || key === "prototype") continue;
         origin[key] =
           origin[key] && origin[key].toString() === "[object Object]"
@@ -594,7 +578,6 @@ export default {
 </script>
 
 <style scoped>
-/* Flex column: form area scrolls once, footer pinned below — no nested drawer/card scroll. */
 .reg-wrap {
   display: flex;
   flex-direction: column;
@@ -614,14 +597,11 @@ export default {
   margin-right: 10px;
 }
 
-/* A number stepper only ever holds a short count, so it does not need the
-   full text-input width. */
 .register-card .el-input-number {
   width: 130px;
   margin-right: 10px;
 }
 
-/* section headers — same blue accent bar as the detail pages */
 .sec-title {
   margin: 0 0 14px;
   padding-left: 9px;
@@ -655,7 +635,6 @@ export default {
   color: #e6a23c;
 }
 
-/* exit-code rule rows: code input + action select + remove button on one line */
 .exit-code-row {
   display: flex;
   align-items: center;
@@ -667,13 +646,10 @@ export default {
   max-width: 480px;
 }
 
-/* fixed-width labels so "Group"/"Other" never clip */
 .perm-row {
   display: flex;
   align-items: center;
   gap: 10px;
-  /* The form content is a wrapping flex row, so two short rows sat side by side
-     and the margin-top below never took effect. Claiming a full line stacks them. */
   flex: 0 0 100%;
 }
 
@@ -687,7 +663,6 @@ export default {
   color: #606266;
 }
 
-/* Compact spacing: tighter rows and dividers than Element defaults. */
 .register-card :deep(.el-form-item) {
   margin-bottom: 12px;
 }
@@ -697,7 +672,6 @@ export default {
 }
 
 .dialog-footer {
-  /* same action-bar metrics as the Configuration page footer */
   flex: 0 0 auto;
   border-top: 1px solid #ebeef5;
   background-color: #ffffff;

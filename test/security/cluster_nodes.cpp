@@ -1,6 +1,3 @@
-// Cluster node discovery: the owner keys every follower by the replication
-// token label, online status follows the pull cadence, invalid announcements
-// never replace a valid record, and the follower cache survives by age.
 #include "../../src/daemon/security/ClusterNodes.h"
 #include <catch.hpp>
 #include <chrono>
@@ -22,7 +19,7 @@ namespace
 		}
 		return Json::Value(Json::nullValue);
 	}
-} // namespace
+}
 
 TEST_CASE("ClusterNodes validators reject unsafe advertised addresses", "[security][cluster]")
 {
@@ -76,7 +73,6 @@ TEST_CASE("ClusterNodes owner records followers under the credential label", "[s
 	REQUIRE(follower["online"].asBool());
 	REQUIRE_FALSE(follower["self"].asBool());
 
-	// The node name is the credential label, not anything the follower claims.
 	REQUIRE(nodes.observeFollower("vault-label", "10.0.0.7", "6061", "10", now));
 	const auto labeled = nodes.ownerNodesJson(now);
 	const auto labelNode = findNode(labeled, "vault-label");
@@ -97,7 +93,6 @@ TEST_CASE("ClusterNodes rejects invalid announcements without overwriting a vali
 	REQUIRE_FALSE(nodes.observeFollower("appmesh_slave1", "https://evil.example", "6060", "30", now));
 	REQUIRE_FALSE(nodes.observeFollower("appmesh_slave1", "appmesh_slave1", "99999", "30", now));
 	REQUIRE_FALSE(nodes.observeFollower("new-node", "bad host", "6060", "30", now));
-	// A pull from a daemon that sends no node headers is not an error record.
 	REQUIRE_FALSE(nodes.observeFollower("old-node", "", "", "", now));
 
 	const auto payload = nodes.ownerNodesJson(now);
@@ -164,15 +159,12 @@ TEST_CASE("ClusterNodes follower serves the cached owner list and marks itself",
 	REQUIRE(owner["role"].asString() == "owner");
 	REQUIRE(owner["online"].asBool());
 
-	// Age continues after the cache write: the peer's 10s cadence expires at 30s,
-	// while the local node stays online.
 	const auto stale = nodes.nodesJson(start + seconds(40));
 	REQUIRE(stale["nodes"].size() == 3);
 	REQUIRE(findNode(stale, "appmesh_slave1")["online"].asBool());
 	REQUIRE_FALSE(findNode(stale, "appmesh_slave2")["online"].asBool());
 	REQUIRE(findNode(stale, "appmesh_master")["online"].asBool());
 
-	// A malformed update is rejected and the previous cache stays intact.
 	Json::Value malformed(Json::objectValue);
 	malformed["nodes"] = "not-an-array";
 	REQUIRE_FALSE(nodes.applyOwnerSnapshot(malformed, start + seconds(41)));

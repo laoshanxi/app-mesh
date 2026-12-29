@@ -1,4 +1,3 @@
-// client_builder.rs
 //! Builder pattern for constructing AppMesh clients with better ergonomics and validation.
 
 use std::path::PathBuf;
@@ -189,8 +188,6 @@ fn cert_pair_to_strings(cert: Option<PathBuf>, key: Option<PathBuf>) -> Option<(
     }
 }
 
-/// The TCP and WSS builders are identical except for the default port and the
-/// client type they construct, so both are generated from this macro.
 macro_rules !define_transport_builder
 {
 	($(#[$outer:meta]) * $name : ident, $default_port : expr,
@@ -321,10 +318,6 @@ pub fn build(self)
 	let address = Some((self.host.unwrap_or_else(|| DEFAULT_TCP_HOST.to_string()), self.port.unwrap_or($default_port), ));
 	let ssl_client_cert = cert_pair_to_strings(self.ssl_client_cert, self.ssl_client_key);
 
-	// Insecure mode is the explicit SslVerify::False flag; an empty CA path
-	// counts as unset and uses auto discovery.
-	// Plain transport applies no TLS material at all, so a leftover CA path
-	// must not fail the build.
 	let verify = if self.danger_accept_invalid_certs || self.plain_transport { crate::tls_config::SslVerify::False }
 	else {crate::tls_config::resolve_ssl_verify(self.ssl_ca_cert) ? };
 

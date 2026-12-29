@@ -1,4 +1,3 @@
-// src/common/os/sysinfo.h
 #pragma once
 
 #include <cstdint>
@@ -51,4 +50,4 @@ namespace os
 	/// Get system load averages for the last 1, 5, and 15 minutes.
 	std::shared_ptr<Load> loadavg();
 
-} // namespace os
+}

@@ -1,4 +1,3 @@
-// src/daemon/process/DockerApiProcess.h
 #pragma once
 
 #include <atomic>
@@ -31,8 +30,10 @@ std::string dockerNodeIdentity();
 std::string dockerUnavailableReason();
 
 // High-risk host-facing settings the Docker.HostSecurityPolicy gate looks for
-// in a container definition.
-std::vector<std::string> dockerHostSecurityFindings(const Json::Value &createBody);
+// in a container definition; host bind mounts must stay inside workspaceRoot
+// and are rewritten to their host path under hostWorkspaceRoot.
+std::vector<std::string> dockerHostSecurityFindings(Json::Value &createBody, const std::string &workspaceRoot = {},
+													const std::string &hostWorkspaceRoot = {});
 
 // Docker container process object: the daemon owns the run-state machine and
 // drives the agent's container lifecycle service (docker_service.go) over the

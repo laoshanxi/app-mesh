@@ -24,25 +24,21 @@ import uuid
 import requests
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
-sys.path.insert(0, os.path.abspath(os.path.join(_HERE, "..")))        # test/  -> _support package
-sys.path.insert(0, os.path.abspath(os.path.join(_HERE, "..", "..")))  # src/sdk/python -> appmesh
+sys.path.insert(0, os.path.abspath(os.path.join(_HERE, "..")))
+sys.path.insert(0, os.path.abspath(os.path.join(_HERE, "..", "..")))
 from appmesh import AppMeshClient
 from appmesh.request_signature import signed_headers
 from _support import ssl_shim  # noqa: F401  # APPMESH_TEST_SSL_VERIFY override for self-signed daemons
 from _support import config
 from _support import app_cleanup
 
-# End the module at the app list it started with; one-shot run apps otherwise leak.
 setUpModule = app_cleanup.setUpModule
 tearDownModule = app_cleanup.tearDownModule
 
 BASE_URL = config.BASE_URL
-# Resolved after ssl_shim import: honors APPMESH_TEST_SSL_VERIFY (CA path).
 SSL_VERIFY = AppMeshClient._resolve_ssl_verify(None)
 REQUEST_TIMEOUT = 15
 
-# Protected routes exercised without credentials: every handler runs
-# permissionCheck before any body/existence logic, so the anonymous face is a uniform 401.
 _PROTECTED_REQUESTS = (
     ("GET", "/appmesh/apps", None),
     ("POST", "/appmesh/apps/run", {}),
@@ -130,13 +126,9 @@ class TestMalformedAuthorization(AuthSurfaceTestBase):
         self._rejected("Bearer not-a-token-IT_AU_garbage")
 
     def test_jwt_shaped_garbage_rejected(self):
-        # Three segments but no parseable claims: the decoder rejects before any
-        # claim check, so the face matches plain garbage.
         self._rejected("Bearer eyJhbGciOiJSUzI1NiJ9.e30.c2ln")
 
     def test_well_formed_jwt_with_unknown_kid_rejected(self):
-        # Every claim the verifier checks is present, but the kid is unknown:
-        # the negative key cache rejects before signature work.
         def b64(segment):
             return base64.urlsafe_b64encode(json.dumps(segment).encode("utf-8")).rstrip(b"=").decode("ascii")
 
@@ -170,8 +162,6 @@ class TestPublicDiscoveryContract(AuthSurfaceTestBase):
         self.assertIn("audience:server:client_id:" + self.auth_config["audience"], self.auth_config["scopes"])
 
     def test_accepted_token_claims_follow_advertised_issuer(self):
-        # Discovery dials the listener the issuer names (env ISSUER without
-        # ACCESS_URL moves discovery with it): bearers verify against the advertised issuer.
         claims = _jwt_payload_claims(self.bearer)
         self.assertEqual(self.auth_config["issuer"], claims["iss"])
         self.assertIn(self.auth_config["audience"], claims["aud"])
@@ -213,8 +203,6 @@ class TestReplicationPolicyIsolation(AuthSurfaceTestBase):
         self._assertNeverServesAdminBearer(self._pull_status(bearer=self.bearer), "admin bearer pull")
 
     def test_anonymous_pull_rejected_the_same_way(self):
-        # The token check runs before the Authorization header matters: both
-        # faces agree, so the endpoint's state is legible to the operator.
         anonymous = self._pull_status()
         with_bearer = self._pull_status(bearer=self.bearer)
         self.assertEqual(anonymous.status_code, with_bearer.status_code)
@@ -278,7 +266,6 @@ class TestApiKeyLifecycle(AuthSurfaceTestBase):
             all_view = _request("GET", "/appmesh/security/apikeys?all=1", bearer=self.bearer)
             self.assertEqual(200, all_view.status_code, all_view.text[:120])
 
-            # Signed use while the key exists: the daemon accepts the request.
             response = _request("GET", "/appmesh/principals/self", headers=self._signed(key_a, "GET", "/appmesh/principals/self"))
             self.assertEqual(200, response.status_code, response.text[:120])
 
@@ -287,8 +274,6 @@ class TestApiKeyLifecycle(AuthSurfaceTestBase):
             listing = _request("GET", "/appmesh/security/apikeys", bearer=self.bearer).json()
             self.assertNotIn(key_b["key_id"], {item["key_id"] for item in listing})
 
-            # Enforcement window: revoke rejection is only observable under
-            # REST.RequestSignature=enforce; the window stays a few round trips.
             enforce_body = json.dumps({"REST": {"RequestSignature": "enforce"}}).encode("utf-8")
             restore_body = json.dumps({"REST": {"RequestSignature": original_mode}}).encode("utf-8")
             flipped = _request("PUT", "/appmesh/config",
@@ -341,8 +326,6 @@ class TestPackagedGuestPrincipal(AuthSurfaceTestBase):
     template shipped (that one can never authenticate).
     """
 
-    # Issuer the packaged authorization template historically hardcoded for the
-    # guest binding (src/apps/identity/appmesh-auth.sh DEX_FACTORY_DEFAULT_ISSUER).
     FACTORY_DEFAULT_ISSUER = "http://127.0.0.1:6065/auth"
     GUEST_EMAIL = "guest@appmesh.local"
 
@@ -362,12 +345,8 @@ class TestPackagedGuestPrincipal(AuthSurfaceTestBase):
         self.assertEqual("guest", entry.get("display_name"))
         self.assertEqual("active", entry["status"])
         self.assertIn("appmesh-viewer", entry["roles"], entry)
-        # The stable id derives from the configured issuer + packaged subject.
         self.assertEqual(principal_id, entry["principal_id"])
         self.assertEqual(self._principal_id(issuer, entry["subject"]), principal_id)
-        # A factory-default-issuer binding is retired only when it differs from
-        # the configured issuer; with the packaged default configured (CI) it is
-        # the active binding. Mirrors the guard in appmesh-auth.sh.
         if issuer != self.FACTORY_DEFAULT_ISSUER:
             retired = self._principal_id(self.FACTORY_DEFAULT_ISSUER, entry["subject"])
             self.assertNotIn(retired, principals, "factory-default-issuer guest binding must be retired")

@@ -1,4 +1,3 @@
-// src/common/UriParser.hpp
 // C++11 lightweight wrapper around uriparser to provide simple Boost::url-like API.
 
 #pragma once
@@ -22,29 +21,19 @@ public:
 
 		bool originalStartsWithSlash = (!uriStr.empty() && uriStr[0] == '/');
 
-		// 1. Schemeless / protocol-relative detection
 		size_t colonPos = uriStr.find(':');
 		size_t slashPos = uriStr.find('/');
 		bool isProtocolRelative = (uriStr.size() >= 2 && uriStr[0] == '/' && uriStr[1] == '/');
 
-		// A scheme must:
-		// - Have a colon before any slash
-		// - The part before the colon must be alphabetic (schemes can't start with digits)
-		// - Be followed by "//" for authority-based URIs, or at least not be purely numeric
 		bool hasScheme = false;
 		if (colonPos != std::string::npos && (slashPos == std::string::npos || colonPos < slashPos))
 		{
 			std::string potentialScheme = uriStr.substr(0, colonPos);
-			// Valid schemes start with a letter and contain only [a-zA-Z0-9+.-]
-			// If it looks like a host:port (e.g., starts with digit or is an IP), it's not a scheme
 			if (!potentialScheme.empty() && std::isalpha(static_cast<unsigned char>(potentialScheme[0])))
 			{
-				// Port candidate is only the segment up to the next '/'; the whole remainder would misclassify
-				// "host:port/path" as a scheme
 				size_t nextSlash = uriStr.find('/', colonPos + 1);
 				std::string afterColon = uriStr.substr(
 					colonPos + 1, nextSlash == std::string::npos ? std::string::npos : nextSlash - colonPos - 1);
-				// If the port candidate is purely numeric, this is host:port, not scheme:rest
 				bool isPort = !afterColon.empty() && afterColon.find_first_not_of("0123456789") == std::string::npos;
 				if (!isPort)
 				{
@@ -55,18 +44,14 @@ public:
 
 		bool autoScheme = !hasScheme && !isProtocolRelative;
 
-		// If autoScheme, prepend http:// so uriparser can parse the host
 		std::string temp = autoScheme ? ("http://" + uriStr) : uriStr;
 
-		// 2. Parse using RAII wrapper
 		UriWrapper wrapper(temp);
 		if (!wrapper.isValid())
 			return result;
 
 		const UriUriA *uri = wrapper.get();
 
-		// 3. Extract fields
-		// Only extract scheme if we didn't fake it
 		if (!autoScheme)
 			result.scheme = rangeToString(uri->scheme);
 
@@ -74,7 +59,6 @@ public:
 		result.query = rangeToString(uri->query);
 		result.fragment = rangeToString(uri->fragment);
 
-		// UserInfo split (user:pass)
 		std::string ui = rangeToString(uri->userInfo);
 		size_t colon = ui.find(':');
 		if (colon != std::string::npos)
@@ -87,7 +71,6 @@ public:
 			result.user = std::move(ui);
 		}
 
-		// Port: atoi overflow can wrap negative, which downstream reads as "no port".
 		std::string portStr = rangeToString(uri->portText);
 		if (!portStr.empty())
 		{
@@ -96,12 +79,6 @@ public:
 			result.port = (ec == std::errc{} && end == portStr.data() + portStr.size() && port <= 65535) ? port : 65536;
 		}
 
-		// 4. Path Construction (preserve leading slash when appropriate)
-		// Decide whether the resulting path should start with '/'
-		// - If the original input started with '/', preserve that.
-		// - If we forced a scheme (autoScheme == true) but the parser actually produced a host,
-		//   then this is an absolute URL (example.com/path) and we must include a leading '/' for the path
-		//   so that toString() concatenation yields host + "/" + path (not host+path).
 		bool addLeadingSlash = originalStartsWithSlash || (autoScheme && !result.host.empty());
 
 		if (uri->pathHead)
@@ -124,7 +101,6 @@ public:
 		}
 		else
 		{
-			// No path segments present
 			result.path = addLeadingSlash ? std::string("/") : std::string();
 		}
 
@@ -202,7 +178,6 @@ private:
 			UriParserStateA state;
 			state.uri = &m_uri;
 			int code = uriParseUriA(&state, s.c_str());
-			// Consider non-negative codes as success (success or non-fatal warnings).
 			m_valid = (code >= 0);
 		}
 
@@ -216,7 +191,6 @@ private:
 	{
 		if (!r.first || r.first >= r.afterLast)
 			return "";
-		// length = afterLast - first
 		return std::string(r.first, static_cast<size_t>(r.afterLast - r.first));
 	}
 
@@ -224,8 +198,6 @@ private:
 	{
 		if (s.find('%') == std::string::npos && s.find('+') == std::string::npos)
 			return s;
-		// uriparser keeps malformed escapes (e.g. "%zz") literal, like the
-		// hand-rolled decoder this replaces did.
 		std::string out(s);
 		const char *end = uriUnescapeInPlaceExA(&out[0], URI_TRUE, URI_BR_DONT_TOUCH);
 		out.resize(static_cast<size_t>(end - out.data()));

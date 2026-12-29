@@ -63,7 +63,6 @@ export default {
           items: [
             { k: "Name", v: r.name },
             { k: "Add time", v: r.register_time_TEXT },
-            // daemon emits owner_display_name (mutable label) + owner_principal_id (stable key); there is no plain `owner`
             { k: "Owner", v: r.owner_display_name || r.owner_principal_id },
             { k: "Execution user", v: r.execution_user },
             { k: "System app", bool: !!r.system },
@@ -110,7 +109,6 @@ export default {
               k: "Health",
               tag: r.health === 0
                 ? { type: "success", label: "Healthy" }
-                // Between runs (enabled, no process, last exit 0) is standby, not a failure.
                 : r.enabled && !r.pid && r.return_code === 0
                   ? { type: "info", label: "Standby" }
                   : (r.health === 1 ? { type: "danger", label: "Unhealthy" } : null)
@@ -145,8 +143,6 @@ export default {
       ];
     },
 
-    // Metadata is a display value, not a tree to click through. Valid JSON is
-    // pretty-printed; any other format is kept exactly as the daemon sent it.
     metadataText() {
       const m = this.record.metadata;
       if (typeof m !== "string") {
@@ -205,10 +201,6 @@ export default {
   column-gap: 28px;
   row-gap: 0;
 
-  // Env var names are identifiers of arbitrary length, so a flex row with a fixed
-  // label width let long names paint straight over the value beside them. Table
-  // layout auto-sizes the label column to the longest name: names stay on one line
-  // and the values stay aligned. Only the environment section uses this modifier.
   &--one {
     display: table;
     width: 100%;
@@ -228,7 +220,7 @@ export default {
     }
 
     .v {
-      padding-left: 10px; // replaces the flex row's gap
+      padding-left: 10px;
     }
   }
 }
@@ -280,7 +272,7 @@ export default {
   border-radius: 6px;
   background-color: #fafafa;
   padding: 8px 10px;
-  white-space: pre-wrap; // wrap long values instead of scrolling sideways
+  white-space: pre-wrap;
   word-break: break-all;
 }
 </style>

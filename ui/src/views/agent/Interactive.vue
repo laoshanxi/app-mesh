@@ -1,6 +1,5 @@
 <template>
   <div class="interactive">
-    <!-- session sidebar -->
     <div class="sessions">
       <div class="sessions-head">
         <AutoSelect
@@ -38,7 +37,6 @@
       </div>
     </div>
 
-    <!-- conversation -->
     <div class="conversation">
       <template v-if="active">
         <div class="conv-head">
@@ -74,7 +72,6 @@
       </div>
     </div>
 
-    <!-- Credential prompt: secrets aren't cloned — each session re-enters its provider credential -->
     <el-dialog v-model="keyVisible" :title="`Enter your ${credLabel}`" width="460px" align-center>
       <p style="color: #606266; margin-top: 0">
         Dedicated sessions run in a separate per-session worker that never inherits
@@ -114,15 +111,13 @@ export default {
   name: "AgentInteractive",
   components: { AutoSelect, Close },
   props: {
-    // agent picked in Shared agent mode — carried over so switching modes
-    // doesn't reset the selection
     initialAgent: { type: String, default: "" }
   },
   data() {
     return {
       agents: [],
       agentsLoading: false,
-      selectedAgent: "", // written by the shared listChatAgents helper; unused here (we use `template`)
+      selectedAgent: "",
       template: "",
       sessions: [],
       activeSid: "",
@@ -139,7 +134,6 @@ export default {
     canSend() {
       return this.active && !!this.active.input.trim() && !this.active.sending;
     },
-    // the template's provider drives which credential a new session re-enters
     templateProvider() {
       const app = this.agents.find(a => a.name === this.template);
       return agentService.envToMap(app && app.env).LLMAGENT_PROVIDER || "anthropic";
@@ -163,7 +157,6 @@ export default {
     });
   },
   beforeUnmount() {
-    // best-effort cleanup of every open worker on navigation away
     this.sessions.forEach(s => agentService.closeWorker(s.name, s.sid));
   },
   methods: {
@@ -178,7 +171,7 @@ export default {
       // Vertex uses ADC — no static credential to enter.
       if (this.templateProvider === "vertex") { this.provision(""); return; }
       this.pendingKey = "";
-      this.keyVisible = true; // each session re-enters its provider credential
+      this.keyVisible = true;
     },
     confirmKey() {
       this.keyVisible = false;
@@ -225,12 +218,9 @@ export default {
           s.outPos
         );
         s.outPos = position;
-        // if streaming produced nothing, show the final answer from metadata
         if (!reply.content && meta.answer) reply.content = meta.answer;
       } catch (e) {
         const msg = e.message || "request failed";
-        // daemon 404 (worker App removed) branches on the status code; the engine's
-        // 200 error envelope has no code field, so its text stays the fallback
         const ended = e.statusCode === 404 || /session not found|not found|no such app|404/i.test(msg);
         reply.content = (reply.content ? reply.content + "\n" : "") +
           (ended ? "Session ended — close it and start a new session." : "Failed: " + msg);
@@ -453,8 +443,6 @@ export default {
 
 .composer {
   display: flex;
-  /* the button keeps its fixed 32px height, so stretch degenerates to
-     top-align; pin both controls to the row bottom */
   align-items: flex-end;
   gap: 10px;
   padding: 10px 16px;

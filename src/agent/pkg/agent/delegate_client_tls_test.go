@@ -48,7 +48,6 @@ func writePEMFile(t *testing.T, path, blockType string, der []byte) {
 	}
 }
 
-// newTestPKI builds one cluster CA and per-role server/client leaf certificates.
 func newTestPKI(t *testing.T) testPKI {
 	t.Helper()
 	dir := t.TempDir()
@@ -123,7 +122,6 @@ func newTestPKI(t *testing.T) testPKI {
 	}
 }
 
-// newVerifyClientServer starts a TLS server that enforces REST.SSL.VerifyClient.
 func newVerifyClientServer(t *testing.T, pki testPKI) *httptest.Server {
 	t.Helper()
 	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -139,8 +137,6 @@ func newVerifyClientServer(t *testing.T, pki testPKI) *httptest.Server {
 	return srv
 }
 
-// configureDelegateTLS installs the SSL config for a test and resets the
-// process-wide delegate clients so the next getDelegateClient builds from it.
 func configureDelegateTLS(t *testing.T, mutate func(ssl *appmesh.SSLConfig)) {
 	t.Helper()
 	saved := config.ConfigData.REST.SSL
@@ -154,8 +150,6 @@ func configureDelegateTLS(t *testing.T, mutate func(ssl *appmesh.SSLConfig)) {
 	})
 }
 
-// delegateClientForTest rebuilds the delegate client's TLS policy without the
-// forward SSRF dial guard, which would otherwise block the loopback test server.
 func delegateClientForTest(client *http.Client) *http.Client {
 	tr := client.Transport.(*http.Transport).Clone()
 	tr.DialContext = nil

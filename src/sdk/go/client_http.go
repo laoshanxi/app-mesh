@@ -1,4 +1,3 @@
-// client_http.go
 package appmesh
 
 import (
@@ -112,7 +111,6 @@ func newHTTPClientWithRequester(options Option, r Requester) (*AppMeshClient, er
 	} else if options.SSLTrustedCA != nil && strings.TrimSpace(*options.SSLTrustedCA) != "" {
 		caFile = *options.SSLTrustedCA
 	} else {
-		// nil or an empty/whitespace path means "not configured": auto-discovery.
 		caFile = resolveDefaultCAFile()
 	}
 
@@ -142,9 +140,7 @@ func newHTTPClientWithRequester(options Option, r Requester) (*AppMeshClient, er
 			httpClient: httpClient,
 		}
 	}
-	// Applies to every transport: a TCP/WSS requester arrives here without the option.
 	req.setForwardTo(options.ForwardTo)
-	// A partial API-key pair is a misconfiguration; enabling requires both halves.
 	if options.RequestSignatureKeyID != "" || options.RequestSignatureSecret != "" {
 		signer, err := newRequestSigner(options.RequestSignatureKeyID, options.RequestSignatureSecret)
 		if err != nil {
@@ -162,7 +158,6 @@ func newHTTPClientWithRequester(options Option, r Requester) (*AppMeshClient, er
 	c.SetNamespace(options.Namespace)
 
 	if options.TokenProvider != nil {
-		// An explicitly configured provider wins over a static JWTToken.
 		c.SetTokenProvider(options.TokenProvider)
 	} else if options.JWTToken != "" {
 		c.SetToken(options.JWTToken)
@@ -182,8 +177,6 @@ func (r *AppMeshClient) Namespace() string {
 	return r.namespace.Load()
 }
 
-// withNamespace returns headers with X-AppMesh-Namespace attached when a
-// namespace is configured and the caller did not set the header explicitly.
 func (r *AppMeshClient) withNamespace(headers map[string]string) map[string]string {
 	namespace := r.namespace.Load()
 	if namespace == "" {
@@ -392,8 +385,6 @@ func (r *AppMeshClient) GetAppOutputContext(ctx context.Context, appName string,
 	return r.getAppOutput(ctx, appName, stdoutPosition, stdoutIndex, maxSize, processUuid, timeout, nil)
 }
 
-// getAppOutput implements the output fetch; extraHeaders allows per-request
-// X-Target-Host overrides without mutating shared client state.
 func (r *AppMeshClient) getAppOutput(ctx context.Context, appName string, stdoutPosition int64, stdoutIndex int,
 	maxSize int, processUuid string, timeout int, extraHeaders Headers) AppOutput {
 	if appName == "" {
@@ -478,8 +469,6 @@ func (r *AppMeshClient) DeleteAppContext(ctx context.Context, appName string) (b
 	return r.deleteApp(ctx, appName, nil)
 }
 
-// deleteApp implements DeleteApp; extraHeaders allows per-request
-// X-Target-Host overrides without mutating shared client state.
 func (r *AppMeshClient) deleteApp(ctx context.Context, appName string, extraHeaders Headers) (bool, error) {
 	if appName == "" {
 		return false, fmt.Errorf("application name is required")
@@ -685,7 +674,6 @@ func (r *AppMeshClient) WaitContext(ctx context.Context, asyncRun *AppRun, stdou
 				lastPos = *out.OutputPosition
 			}
 			if out.ExitCode != nil {
-				// best-effort cleanup on the same node
 				_, _ = r.deleteApp(context.Background(), asyncRun.AppName, forwardHeaders)
 				return *out.ExitCode, nil
 			}
@@ -749,7 +737,6 @@ func (r *AppMeshClient) RunAppCheckedContext(ctx context.Context, app Applicatio
 	q := url.Values{}
 	q.Set("timeout", fmt.Sprintf("%d", maxTime))
 	q.Set("lifecycle", fmt.Sprintf("%d", lifecycle))
-	// One run endpoint serves both variants; sync=1 selects the blocking one.
 	q.Set("sync", "1")
 	code, raw, hdr, err := r.post("/appmesh/apps/run", q, nil, appJson)
 	if err != nil {
@@ -778,8 +765,6 @@ func (r *AppMeshClient) RunAppCheckedContext(ctx context.Context, app Applicatio
 	return exitCode, stdout, ok, newAPIError("sync run", code, stdout)
 }
 
-// readTruncatedRunOutput pages from a full sync run reply: the position advances by
-// raw bytes, a short page ends the output, and an exceeded maxOutputBytes keeps the run.
 func (r *AppMeshClient) readTruncatedRunOutput(ctx context.Context, first []byte, hdr http.Header, runName string,
 	maxOutputBytes int64) (string, error) {
 	position, err := strconv.ParseInt(hdr.Get(headerOutputPosition), 10, 64)
@@ -788,7 +773,6 @@ func (r *AppMeshClient) readTruncatedRunOutput(ctx context.Context, first []byte
 	}
 	content := make([]byte, 0, len(first)+syncRunOutputPageBytes)
 	content = append(content, first...)
-	// The ceiling is checked before paging and after every page, the short final one included.
 	overCeiling := func() error {
 		if maxOutputBytes > 0 && int64(len(content)) > maxOutputBytes {
 			return fmt.Errorf("run app sync output exceeds MaxOutputBytes=%d; the rest stays readable on "+
@@ -826,8 +810,6 @@ func (r *AppMeshClient) readTruncatedRunOutput(ctx context.Context, first []byte
 	return decodeSyncRunOutput(content, hdr.Get("Content-Type"))
 }
 
-// decodeSyncRunOutput converts concatenated output bytes to text with the charset
-// of the Content-Type header; absent, UTF-8 and US-ASCII are returned as is.
 func decodeSyncRunOutput(content []byte, contentType string) (string, error) {
 	if contentType == "" {
 		return string(content), nil
@@ -852,7 +834,6 @@ func decodeSyncRunOutput(content []byte, contentType string) (string, error) {
 // Optional UploadOptions replace an existing remote file; without them an
 // existing destination answers 409 Conflict.
 func (r *AppMeshClient) UploadFile(localFile, remoteFile string, applyFileAttributes bool, opts ...UploadOptions) error {
-	// Default the remote filename to the local file's base name when omitted.
 	if remoteFile == "" {
 		remoteFile = filepath.Base(localFile)
 	}
@@ -869,7 +850,6 @@ func (r *AppMeshClient) UploadFile(localFile, remoteFile string, applyFileAttrib
 	// Plain-HTTP transport: POST streams the raw file bytes as the body.
 	headers := map[string]string{headerFilePath: escapeRemoteFilePath(remoteFile)}
 	applyUploadOptions(headers, opts)
-	// POSIX metadata headers; the server recreates permissions and ownership.
 	if applyFileAttributes {
 		attrs, err := fileAttributes(localFile)
 		if err != nil {
@@ -899,7 +879,6 @@ func (r *AppMeshClient) UploadFile(localFile, remoteFile string, applyFileAttrib
 // When applyFileAttributes is true, POSIX mode/owner/group metadata from response headers is
 // applied locally on a best-effort basis.
 func (r *AppMeshClient) DownloadFile(remoteFile, localFile string, applyFileAttributes bool) error {
-	// Default the local filename to the remote file's base name when omitted.
 	if localFile == "" {
 		localFile = filepath.Base(remoteFile)
 	}
@@ -907,7 +886,6 @@ func (r *AppMeshClient) DownloadFile(remoteFile, localFile string, applyFileAttr
 		return fmt.Errorf("remote file path is required")
 	}
 
-	// Plain-HTTP transport: GET answers the file bytes.
 	headers := map[string]string{headerFilePath: escapeRemoteFilePath(remoteFile)}
 	code, body, respHdr, err := r.getStream("/appmesh/files", nil, headers)
 	if err != nil {
@@ -920,7 +898,7 @@ func (r *AppMeshClient) DownloadFile(remoteFile, localFile string, applyFileAttr
 		return fmt.Errorf("file download is not supported by this server surface (legacy reply without content)")
 	}
 	if code != http.StatusOK {
-		raw, _ := io.ReadAll(body) // error responses are small
+		raw, _ := io.ReadAll(body)
 		return newAPIError("download", code, string(raw))
 	}
 	out, err := os.Create(localFile)
@@ -1206,12 +1184,10 @@ func (r *AppMeshClient) Close() {
 	r.req.Close()
 }
 
-// getForwardTo returns the current forward target host in a thread-safe manner.
 func (r *AppMeshClient) getForwardTo() string {
 	return r.req.getForwardTo()
 }
 
-// updateForwardTo sets the forward target host in a thread-safe manner.
 func (r *AppMeshClient) updateForwardTo(host string) {
 	r.req.setForwardTo(host)
 }
@@ -1220,14 +1196,10 @@ func (r *AppMeshClient) get(path string, params url.Values, headers map[string]s
 	return r.req.Send(http.MethodGet, path, params, r.withNamespace(headers), nil)
 }
 
-// streamingRequester is implemented by transports that can stream a response body (HTTP).
 type streamingRequester interface {
 	getStream(apiPath string, queries url.Values, headers map[string]string) (int, io.ReadCloser, http.Header, error)
 }
 
-// getStream performs a GET request returning the response body as a stream when the
-// transport supports it (HTTP); other transports fall back to the buffered response.
-// The caller must close the returned body.
 func (r *AppMeshClient) getStream(path string, params url.Values, headers map[string]string) (int, io.ReadCloser,
 	http.Header, error) {
 	if s, ok := r.req.(streamingRequester); ok {
@@ -1240,9 +1212,6 @@ func (r *AppMeshClient) getStream(path string, params url.Values, headers map[st
 	return code, io.NopCloser(bytes.NewReader(raw)), hdr, nil
 }
 
-// withJSONContentType returns headers with Content-Type: application/json set
-// for a non-empty JSON body, so the daemon does not have to sniff the body.
-// A caller-supplied Content-Type (e.g. multipart upload) is left untouched.
 func withJSONContentType(headers map[string]string, body []byte) map[string]string {
 	if len(body) == 0 || headers["Content-Type"] != "" {
 		return headers
@@ -1267,8 +1236,6 @@ func (r *AppMeshClient) post(path string, params url.Values, headers map[string]
 		withJSONContentType(r.withNamespace(headers), body), bytes.NewBuffer(body))
 }
 
-// patch issues a PATCH request (http.MethodPatch), e.g. the principal overlay
-// update; the body is sent as JSON when non-empty.
 func (r *AppMeshClient) patch(path string, params url.Values, headers map[string]string, body []byte) (int, []byte,
 	http.Header, error) {
 	return r.req.Send(http.MethodPatch, path, params,

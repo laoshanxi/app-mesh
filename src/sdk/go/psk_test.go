@@ -12,16 +12,12 @@ import (
 )
 
 func TestSignRequestPSK(t *testing.T) {
-	// RFC 4231-style known answer: HMAC-SHA256("key", quick-brown-fox).
 	got := signRequestPSK([]byte("key"), "The quick brown fox jumps over the lazy dog")
 	require.Equal(t, "f7bc83f430538424b13298e6aa6fb143ef4d59a14946175997479dbc2d1a3cd8", got)
 
-	// Distinct messages produce distinct signatures.
 	require.NotEqual(t, got, signRequestPSK([]byte("key"), "another message"))
 }
 
-// createTestSegment materializes a fake Engine segment: key at offset 0 and a
-// zeroed single-consumer flag at pskFlagOffset. Returns the absolute path.
 func createTestSegment(t *testing.T, key string) string {
 	t.Helper()
 	data := make([]byte, pskShmTotalSize)
@@ -46,10 +42,8 @@ func TestReadPSKFromSHM(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "0123456789abcdef0123456789abcdef", string(psk))
 	require.Equal(t, uint32(1), readTestSegmentFlag(t, shmPath))
-	// The path is cleared once the key is in memory.
 	require.Empty(t, os.Getenv(EnvPSKShmName))
 
-	// The segment is single-consumer: a second read is rejected.
 	t.Setenv(EnvPSKShmName, shmPath)
 	_, err = ReadPSKFromSHM()
 	require.ErrorIs(t, err, errPSKAlreadyRead)

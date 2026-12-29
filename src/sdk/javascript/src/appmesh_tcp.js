@@ -1,5 +1,3 @@
-// appmesh_tcp.js - App Mesh TCP Client SDK for Node.js
-// This module provides TCP-based communication for improved performance with large file transfers
 
 import tls from 'tls'
 import net from 'net'
@@ -14,11 +12,10 @@ import AppMeshClient, {
 } from './appmesh.js'
 import { canonicalQuery } from './request_signature.js'
 
-// Constants
-const TCP_BLOCK_SIZE = 16 * 1024 - 128 // TLS-optimized chunk size
+const TCP_BLOCK_SIZE = 16 * 1024 - 128
 const TCP_MESSAGE_MAGIC = 0x07C707F8 // must match TCP_MESSAGE_MAGIC in src/common/Utility.h
 const TCP_MESSAGE_HEADER_LENGTH = 8 // 4-byte magic + 4-byte body length, big-endian
-const TCP_MAX_BLOCK_SIZE = 1024 * 1024 * 1024 // 1 GB, matches the daemon and the other SDKs
+const TCP_MAX_BLOCK_SIZE = 1024 * 1024 * 1024
 
 /** Case-insensitive header lookup (the daemon's header case is not contractual). */
 const _headerValue = (headers, name) => {
@@ -31,7 +28,6 @@ const ENCODING_UTF8 = 'utf-8'
 const HTTP_USER_AGENT_TCP = 'appmesh/nodejs/tcp'
 const HTTP_HEADER_KEY_X_SEND_FILE_SOCKET = 'X-Send-File-Socket'
 const HTTP_HEADER_KEY_X_RECV_FILE_SOCKET = 'X-Recv-File-Socket'
-// Wire-header names come from the shared CONSTANTS block.
 const HTTP_HEADER_KEY_USER_AGENT = CONSTANTS.HTTP_USER_AGENT_HEADER_NAME
 const HTTP_HEADER_KEY_X_FILE_PATH = CONSTANTS.HTTP_HEADER_KEY_X_FILE_PATH
 const HTTP_HEADER_KEY_X_FILE_OVERWRITE = CONSTANTS.HTTP_HEADER_KEY_X_FILE_OVERWRITE
@@ -87,7 +83,6 @@ class TCPTransport {
     }
     this.socket.setKeepAlive(true)
 
-    // Handle connection errors
     const readyEvent = this.plainTransport ? 'connect' : 'secureConnect'
     return new Promise((resolve, reject) => {
       this.socket.once(readyEvent, () => {
@@ -114,9 +109,6 @@ class TCPTransport {
       this.socket = null
     }
     this.receiveBuffer = Buffer.alloc(0)
-    // Drop the read pump with its socket: destroying the socket resolves any
-    // pending waiter via the 'close' listener, and a later connect() re-arms a
-    // fresh pump bound to the new socket.
     this._readPump = null
   }
 
@@ -131,7 +123,7 @@ class TCPTransport {
     }
 
     const msgData = (Array.isArray(data) && data.length === 0)
-      ? Buffer.alloc(0) // EOF signal
+      ? Buffer.alloc(0)
       : (Buffer.isBuffer(data) ? data : Buffer.from(data))
 
     const payload = Buffer.alloc(TCP_MESSAGE_HEADER_LENGTH + msgData.length)
@@ -153,7 +145,6 @@ class TCPTransport {
       return null
     }
 
-    // Read message header (magic + length)
     while (this.receiveBuffer.length < TCP_MESSAGE_HEADER_LENGTH) {
       const chunk = await this._readChunk()
       if (!chunk) {
@@ -170,20 +161,16 @@ class TCPTransport {
     }
     const length = this.receiveBuffer.readUInt32BE(4)
 
-    // EOF signal
     if (length === 0) {
       this.receiveBuffer = this.receiveBuffer.slice(TCP_MESSAGE_HEADER_LENGTH)
       return Buffer.alloc(0)
     }
 
-    // Reject oversized frames before buffering them (a corrupt or hostile
-    // 8-byte header must not drive the accumulation loop below).
     if (length > TCP_MAX_BLOCK_SIZE) {
       this.close()
       throw new Error(`TCP message size ${length} exceeds maximum ${TCP_MAX_BLOCK_SIZE}`)
     }
 
-    // Read message body
     while (this.receiveBuffer.length < TCP_MESSAGE_HEADER_LENGTH + length) {
       const chunk = await this._readChunk()
       if (!chunk) {
@@ -313,20 +300,12 @@ class ResponseMessage {
   }
 }
 
-/**
- * True when `value` looks like a {host, port} address object rather than an SSL config.
- * @private
- */
 function _isAddressObject (value) {
   return !!value && typeof value === 'object' && !Array.isArray(value) && !Buffer.isBuffer(value) &&
     ('host' in value || 'port' in value) &&
     !('ca' in value) && !('cert' in value) && !('key' in value) && !('rejectUnauthorized' in value)
 }
 
-/**
- * Normalize a TCP address given as [host, port] (legacy) or {host, port} to [host, port].
- * @private
- */
 function _normalizeTcpAddress (address) {
   if (_isAddressObject(address)) {
     return [address.host ?? '127.0.0.1', address.port ?? 6062]
@@ -429,7 +408,7 @@ class MessageDemuxer {
     while (this._running && this._transport && this._transport.connected()) {
       try {
         const data = await this._transport.receiveMessage()
-        if (!data) break // null: connection closed
+        if (!data) break
         if (data.length === 0) continue // zero-length frame: not a message, keep reading
 
         const resp = new ResponseMessage().deserialize(data)
@@ -444,7 +423,6 @@ class MessageDemuxer {
         break
       }
     }
-    // Connection lost — stop() handles broadcast + pending cleanup
     this.stop()
   }
 
@@ -481,11 +459,6 @@ class MessageDemuxer {
     }
   }
 
-  /**
-   * Hold an event whose callback has not registered yet, bounded to avoid
-   * unbounded growth when a callback never registers.
-   * @private
-   */
   _bufferEvent (subId, event) {
     let buf = this._eventBuffers.get(subId)
     if (!buf) {
@@ -535,7 +508,6 @@ class AppMeshClientTCP extends AppMeshClient {
    * with `REST.SSL.SSLEnabled=false` (TLS terminated upstream).
    */
   constructor (sslConfig = null, tcpAddress = ['127.0.0.1', 6062], restPort = null, agentPort = null, options = {}) {
-    // Accept the address-first object form: new AppMeshClientTCP({host, port}, sslConfig)
     if (_isAddressObject(sslConfig)) {
       const addr = sslConfig
       sslConfig = (Array.isArray(tcpAddress) || _isAddressObject(tcpAddress)) ? null : tcpAddress
@@ -548,7 +520,6 @@ class AppMeshClientTCP extends AppMeshClient {
     tcpAddress = _normalizeTcpAddress(tcpAddress)
     const plainTransport = Boolean(options && typeof options === 'object' && options.plainTransport === true)
 
-    // Pass dummy baseURL to parent - not used for TCP communication
     super(`${plainTransport ? 'http' : 'https'}://127.0.0.1:6060`, sslConfig, null, options)
     this.tcpTransport = new TCPTransport(tcpAddress, sslConfig, plainTransport)
     this._demuxer = null
@@ -598,7 +569,6 @@ class AppMeshClientTCP extends AppMeshClient {
     return this._requestOnTransport(null, method, path, body, options)
   }
 
-  // Use the primary transport when ephemeralTransport is null, else bypass the demuxer.
   async _requestOnTransport (ephemeralTransport, method, path, body = null, options = {}) {
     const transport = ephemeralTransport || this.tcpTransport
     if (!ephemeralTransport && this._demuxerStarting) {
@@ -608,17 +578,14 @@ class AppMeshClientTCP extends AppMeshClient {
       await transport.connect()
     }
 
-    // Build request message
     const request = new RequestMessage()
     request.uuid = uuidv1()
     request.httpMethod = method.toUpperCase()
     request.requestUri = path
     request.clientAddr = os.hostname()
 
-    // Set headers from options
     request.headers[HTTP_HEADER_KEY_USER_AGENT] = HTTP_USER_AGENT_TCP
 
-    // Add authentication token if available
     const token = await this._getAccessToken()
     if (token) {
       request.headers[HTTP_HEADER_KEY_AUTH] = `Bearer ${token}`
@@ -640,15 +607,12 @@ class AppMeshClientTCP extends AppMeshClient {
       }
     }
 
-    // Set query parameters
     if (options.params) {
       Object.assign(request.query, options.params)
     }
 
-    // Set body
     if (body !== null) {
       if (typeof body === 'object' && !Buffer.isBuffer(body)) {
-        // JSON body: declare the content type (options.headers already merged, caller wins)
         if (!request.headers['Content-Type'] && !request.headers['content-type']) {
           request.headers['Content-Type'] = 'application/json'
         }
@@ -670,7 +634,6 @@ class AppMeshClientTCP extends AppMeshClient {
         canonicalQuery(request.query), request.body)
     }
 
-    // Send request
     const serialized = request.serialize()
 
     let response
@@ -690,7 +653,7 @@ class AppMeshClientTCP extends AppMeshClient {
       try {
         transport.sendMessage(serialized)
       } catch (e) {
-        respPromise.catch(() => {}) // never dispatched; silence a later stop() rejection
+        respPromise.catch(() => {})
         this._demuxer.unregisterRequest(request.uuid)
         throw e
       }
@@ -719,7 +682,6 @@ class AppMeshClientTCP extends AppMeshClient {
       }
     }
 
-    // Convert to standard response format matching axios structure
     const ctKey = Object.keys(response.headers || {}).find(k => k.toLowerCase() === 'content-type')
     const result = {
       status: response.httpStatus,
@@ -748,7 +710,6 @@ class AppMeshClientTCP extends AppMeshClient {
       }
     }
 
-    // Mirror the HTTP transport: never swallow a non-2xx into a success value.
     if (result.status < 200 || result.status >= 300) {
       const errMsg = this._extractErrorMessage(result.data)
       throw new AppMeshError(errMsg, result.status, result.data)
@@ -931,7 +892,6 @@ class AppMeshClientTCP extends AppMeshClient {
         )
       }
 
-      // Receive file chunks
       const writeStream = fs.createWriteStream(localFile)
       try {
         while (true) {
@@ -939,13 +899,11 @@ class AppMeshClientTCP extends AppMeshClient {
           if (!chunk || chunk.length === 0) {
             break
           }
-          // Honor stream backpressure so large downloads do not buffer in memory
           if (!writeStream.write(chunk)) {
             await once(writeStream, 'drain')
           }
         }
       } finally {
-        // Await the flush so the file is complete on disk before this resolves.
         await new Promise((resolve, reject) => {
           writeStream.once('finish', resolve)
           writeStream.once('error', reject)
@@ -953,12 +911,10 @@ class AppMeshClientTCP extends AppMeshClient {
         })
       }
 
-      // Apply file attributes on Unix systems
       if (applyAttrs && process.platform !== 'win32') {
         // Mode is sent as a decimal string (matches the HTTP transport and Python SDK)
         if (response.headers[HTTP_HEADER_KEY_X_FILE_MODE]) {
           const mode = parseInt(response.headers[HTTP_HEADER_KEY_X_FILE_MODE], 10)
-          // A malformed or out-of-range remote value must not fail the finished download
           if (Number.isInteger(mode) && mode >= 0 && mode <= 0o777) {
             fs.chmodSync(localFile, mode)
           } else {
@@ -1015,7 +971,6 @@ class AppMeshClientTCP extends AppMeshClient {
       headers[HTTP_HEADER_KEY_X_FILE_OVERWRITE] = 'true'
     }
 
-    // Add file attributes
     if (applyAttrs) {
       const stats = fs.statSync(localFile)
       headers[HTTP_HEADER_KEY_X_FILE_MODE] = (stats.mode & 0o777).toString()
@@ -1041,7 +996,6 @@ class AppMeshClientTCP extends AppMeshClient {
         )
       }
 
-      // Send file chunks
       const readStream = fs.createReadStream(localFile, {
         highWaterMark: TCP_BLOCK_SIZE
       })
@@ -1050,7 +1004,6 @@ class AppMeshClientTCP extends AppMeshClient {
         transport.sendMessage(chunk)
       }
 
-      // Send EOF signal
       transport.sendMessage([])
 
       const ackOpt = _headerValue(response.headers, 'X-File-Upload-Ack')
@@ -1065,7 +1018,6 @@ class AppMeshClientTCP extends AppMeshClient {
           throw new AppMeshRequestError(`HTTP ${ack.http_status}: ${msg}`, ack.http_status)
         }
       } else {
-        // Flush buffered writes on an ephemeral socket before destroy() in finally.
         const sock = ephemeral && ephemeral.socket
         if (sock && typeof sock.end === 'function' && !sock.destroyed) {
           await new Promise((resolve, reject) => {
@@ -1311,9 +1263,9 @@ class AppMeshClientTCP extends AppMeshClient {
     let exitCode = null
     let failure = null
     let disconnected = false // transport died — skip unsubscribe cleanup (SDKContract cleanup policy)
-    let deliveredUntil = 0 // next-byte offset already delivered
+    let deliveredUntil = 0
     let done = false
-    let boundPid = null // our process pid, bound by a matching START event
+    let boundPid = null
     let resolveWait
 
     const waitPromise = new Promise(resolve => { resolveWait = resolve })
@@ -1331,13 +1283,10 @@ class AppMeshClientTCP extends AppMeshClient {
       }
       deliveredUntil = end
       if (stdoutHandler) {
-        try { stdoutHandler(output.toString('utf-8'), startPos) } catch (_) { /* ignore */ }
+        try { stdoutHandler(output.toString('utf-8'), startPos) } catch (_) {  }
       }
     }
 
-    // Settle an unattributable EXIT against our process-pinned output. Fire-and-
-    // forget so the demuxer keeps dispatching; the pinned procUid makes the answer
-    // ours-only (first-writer-wins via done).
     const probeOutput = () => {
       this.getAppOutput(run.appName, 0, 0, 0, run.procUid, 0).then(appOut => {
         if (appOut.output) deliver(appOut.output, 0)
@@ -1346,7 +1295,7 @@ class AppMeshClientTCP extends AppMeshClient {
           done = true
           resolveWait()
         }
-      }).catch(_ => { /* probe is best-effort */ })
+      }).catch(_ => {  })
     }
 
     const onEvent = (event) => {
@@ -1410,7 +1359,6 @@ class AppMeshClientTCP extends AppMeshClient {
     }
 
     try {
-      // Backfill output emitted before subscribe took effect
       try {
         const backfill = await this.getAppOutput(run.appName, 0, 0, 0, run.procUid, 0)
         if (backfill.output) {
@@ -1422,13 +1370,10 @@ class AppMeshClientTCP extends AppMeshClient {
           resolveWait()
         }
       } catch (_) {
-        // backfill is best-effort
       }
 
       if (!done) {
         if (timeout > 0) {
-          // Clear the timer once the race settles so an early exit does not pin
-          // the Node event loop for the remaining timeout window.
           let timer
           const timeoutPromise = new Promise(resolve => { timer = setTimeout(resolve, timeout * 1000) })
           try {
@@ -1448,19 +1393,18 @@ class AppMeshClientTCP extends AppMeshClient {
           if (sub && sub.subscription_id) {
             await this.unsubscribe(sub.subscription_id)
           }
-        } catch (_) { /* ignore */ }
+        } catch (_) {  }
         if (baseSubscriptionId) {
           try {
             await this.unsubscribe(baseSubscriptionId)
-          } catch (_) { /* ignore */ }
+          } catch (_) {  }
         }
       }
 
-      // Best-effort delete on a real exit; on REMOVED/disconnect the app is already gone.
       if (exitCode !== null && failure === null) {
         try {
           await this.deleteApp(run.appName)
-        } catch (_) { /* ignore */ }
+        } catch (_) {  }
       }
     }
 

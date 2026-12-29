@@ -1,11 +1,4 @@
 #!/usr/bin/env powershell
-################################################################################
-## Native Windows launcher for the bundled authentication System App.
-##
-## The Linux/macOS package uses appmesh-auth.sh. The installed identity.yaml and
-## dexuser.yaml are patched on Windows to invoke this script, while retaining the
-## same actions and persisted work/auth layout.
-################################################################################
 
 param(
     [Parameter(Position = 0)]
@@ -66,10 +59,7 @@ $AuthorizationTemplate = Join-Path $AppMeshRoot "config\authorization.yaml"
 $AuthorizationRuntime = Join-Path $AppMeshWorkDir "config\authorization.yaml"
 $PasshashHelper = Join-Path $AppMeshRoot "bin\passhash.exe"
 $DexExecutable = Join-Path $AppMeshRoot "bin\dex.exe"
-# Dex administration web UI binary (the fork's examples/example-app), run by
-# the dexuser System App through the admin-ui action below.
 $AdminUiExecutable = Join-Path $AppMeshRoot "bin\dexuser.exe"
-# Writable SSL lives under $AppMeshWorkDir\ssl; reads fall back to $AppMeshRoot\ssl.
 $AuthTlsDir = Join-Path $AppMeshWorkDir "ssl"
 $AuthTlsReadDir = $AuthTlsDir
 if (-not (Test-Path -LiteralPath (Join-Path $AuthTlsDir "server.pem") -PathType Leaf) -and
@@ -365,9 +355,6 @@ function ConvertFrom-YamlScalar {
     return $trimmed
 }
 
-# Repair one guest Principal in place. A JIT record or an older policy can carry
-# the right ID with blank display_name/email; the packaged invariant must be
-# restored without duplicating the entry or touching unrelated fields.
 function Repair-GuestPrincipal {
     param(
         [System.Collections.Generic.List[string]]$Lines,
@@ -480,8 +467,6 @@ function Seed-BuiltinPrincipals {
     Assert-PlainFile $source "authorization policy"
     $lines = [System.Collections.Generic.List[string]]::new()
     $lines.AddRange([System.IO.File]::ReadAllLines($source))
-    # Retire the guest binding when guest is disabled, and a binding from an
-    # older template pinned to the factory-default issuer.
     $retiredIds = [System.Collections.Generic.List[string]]::new()
     if (-not $guestEnabled) { $retiredIds.Add($guestId) }
     if ($issuer -ne "http://127.0.0.1:6065/auth") {
@@ -566,8 +551,6 @@ function Initialize-AuthState {
     if (Test-GuestEnabled) {
         Ensure-InitialCredential $GuestCredentials $GuestMarker $GuestEmail $GuestUsername $GuestUserId "guest"
     } else {
-        # Guest is opt-in. Disabling it removes a legacy guest credential file
-        # (including a plaintext password line) and its marker.
         foreach ($path in @($GuestCredentials, $GuestMarker)) {
             if (Test-Path -LiteralPath $path) { Remove-Item -LiteralPath $path -Force }
         }
@@ -578,10 +561,6 @@ function Initialize-AuthState {
     if (-not (Test-Path -LiteralPath $ready)) { Write-PrivateText $ready "ready`n" }
 }
 
-# Single web redirect URI: <origin of browser_entry> + /oauth/callback. An empty
-# browser_entry derives the daemon's own HTTPS REST listener, the same default
-# the daemon advertises in /appmesh/auth/config, so Dex and the advertised
-# entry always agree on one address.
 function Get-WebRedirectUri {
     $browserEntry = Get-AuthEnvironmentOrYaml "APPMESH_AUTH_BROWSER_ENTRY" $OidcConfig "browser_entry" ""
     if (-not $browserEntry) {
@@ -613,8 +592,6 @@ function Render-DexConfig {
     $webRedirectUri = Get-WebRedirectUri
 
     $content = [System.IO.File]::ReadAllText($DexConfigTemplate)
-    # A non-loopback Dex listener must speak TLS with the shared credential
-    # files; loopback keeps plain HTTP for the local agent/UI proxy path.
     $webTls = $listen -notmatch '^(127\.0\.0\.1|localhost|\[::1\]):'
     if ($webTls) {
         foreach ($file in @($GrpcTlsCert, $GrpcTlsKey)) {
@@ -627,26 +604,19 @@ function Render-DexConfig {
         }
         $content = $content.Replace("  http: __APPMESH_AUTH_LISTEN__", "  https: __APPMESH_AUTH_LISTEN__`r`n  tlsCert: __APPMESH_AUTH_TLS_CERT__`r`n  tlsKey: __APPMESH_AUTH_TLS_KEY__")
     }
-    # Deployments without refresh tokens drop the refresh_token grant from the
-    # Dex grant types; sessions then end at access-token expiry. The Engine
-    # reads the same setting to advertise "refresh_token" in the auth config.
     $refreshToken = Get-AuthEnvironmentOrYaml "APPMESH_AUTH_REFRESH_TOKEN" $OidcConfig "refresh_token" "true"
     $refreshTokenDisabled = $false
     if ($refreshToken -match '^(?i)(0|false|off|disabled)$') {
         $refreshTokenDisabled = $true
     }
     elseif ($refreshToken -notmatch '^(?i)(1|true)$') {
-        # Keep this accepted set identical to the Engine's (OidcTokenVerifier.cpp).
         throw "APPMESH_AUTH_REFRESH_TOKEN must be true or false"
     }
     if ($refreshTokenDisabled) {
         $updated = $content -replace '(?m)^  grantTypes: \["authorization_code", "refresh_token", "urn:ietf:params:oauth:grant-type:device_code", "client_credentials"\]\r?$', '  grantTypes: ["authorization_code", "urn:ietf:params:oauth:grant-type:device_code", "client_credentials"]'
-        # A template drift must never silently keep a grant the operator disabled.
         if ($updated -eq $content) { throw "The authentication configuration template grantTypes line does not match; cannot drop the refresh_token grant" }
         $content = $updated
     }
-    # Absolute cap of a refresh-token chain (Dex expiry.refreshTokens
-    # absoluteLifetime); rotation does not extend it. Dex enforces it alone.
     $refreshMaxLifetime = Get-AuthEnvironmentOrYaml "APPMESH_AUTH_REFRESH_TOKEN_MAX_LIFETIME" $OidcConfig "refresh_token_max_lifetime" "168h"
     if ($refreshMaxLifetime -notmatch '^[0-9]+(s|m|h)$') {
         throw "APPMESH_AUTH_REFRESH_TOKEN_MAX_LIFETIME must be a duration like 30m or 168h"
@@ -657,27 +627,17 @@ function Render-DexConfig {
         if ($updated -eq $content) { throw "The authentication configuration template absoluteLifetime line does not match; cannot set the refresh-token maximum lifetime" }
         $content = $updated
     }
-    # The packaged guest account is opt-in; remove its static password block
-    # from the rendered Dex configuration unless APPMESH_AUTH_GUEST enables it.
     if ($guestEnabled) {
         $content = $content -replace "(?m)^# __APPMESH_AUTH_GUEST_BEGIN__\r?\n", ""
         $content = $content -replace "(?m)^# __APPMESH_AUTH_GUEST_END__\r?\n", ""
     } else {
         $content = $content -replace "(?ms)^# __APPMESH_AUTH_GUEST_BEGIN__\r?\n.*?^# __APPMESH_AUTH_GUEST_END__\r?\n", ""
     }
-    # The administrative gRPC listener serves the dexuser administration UI and
-    # is optional: it is rendered only when the administration UI is enabled and
-    # the mutual-TLS material is present, because Dex refuses to start when a
-    # configured certificate file is missing and the authentication service
-    # gates every sign-in. A template change leaves a marker unresolved and
-    # fails the check below.
     $grpcEnabled = (-not (Test-AdminUiDisabled)) -and
         (Test-Path -LiteralPath $GrpcTlsCert -PathType Leaf) -and
         (Test-Path -LiteralPath $GrpcTlsKey -PathType Leaf) -and
         (Test-Path -LiteralPath $GrpcTlsClientCA -PathType Leaf)
     if ($grpcEnabled) {
-        # Control markers, not configuration: never emit them, because the
-        # final check rejects any unresolved marker text.
         $content = $content -replace "(?m)^# __APPMESH_AUTH_GRPC_BEGIN__\r?\n", ""
         $content = $content -replace "(?m)^# __APPMESH_AUTH_GRPC_END__\r?\n", ""
     } else {
@@ -818,8 +778,6 @@ function Rotate-InitialPassword {
 
 function Set-InitialPassword {
     Assert-BuiltinOwner
-    # Read from standard input (never arguments or environment, which leak into
-    # process listings and CI logs), the same rule as the shell port.
     $password = [Console]::In.ReadLine()
     if ([string]::IsNullOrEmpty($password)) {
         throw "Provide the initial administrator password on standard input"
@@ -850,15 +808,6 @@ function Forget-InitialPassword {
     [Console]::Error.WriteLine("Removed the initial administrator plaintext password. The existing password hash remains configured.")
 }
 
-# Serve the Dex administration web UI (bin\dexuser.exe, built from the fork's
-# examples/example-app). It talks to the Dex administrative gRPC API over
-# mutual TLS, so it requires the same TLS material that gates the gRPC listener
-# in Render-DexConfig. A session or bearer is admitted only when the Engine
-# reports principal-set; the packaged automation client is exempt. It listens
-# on loopback only.
-# The administration UI and its Dex gRPC listener are off by default. Set
-# APPMESH_AUTH_ADMIN_UI=on in the service environment and restart to enable
-# them; the dexuser App then serves, otherwise it stays up and serves nothing.
 function Test-AdminUiDisabled {
     $flag = if ($env:APPMESH_AUTH_ADMIN_UI) { $env:APPMESH_AUTH_ADMIN_UI.ToLowerInvariant() } else { "off" }
     return $flag -notin @("on", "true", "1", "enabled")
@@ -886,14 +835,6 @@ function Start-AdminUi {
             throw "$($entry[0]) must bind to loopback (127.0.0.1, localhost, or [::1]): $($entry[1])"
         }
     }
-    # dexuser authentication contract: the runtime issuer it must validate
-    # sessions against, the same value rendered into dex.yaml above, and the
-    # engine it asks for the bearer's permissions. A valid token alone does not
-    # admit a session; the engine must report principal-set. Audience
-    # (appmesh-api) and session TTL keep dexuser defaults unless the operator
-    # sets APP_MESH_DEXUSER_AUDIENCE / APP_MESH_DEXUSER_SESSION_TTL himself.
-    # The auth-stack CA also signs the engine's TLS certificate. Override
-    # APP_MESH_DEXUSER_ENGINE_URL when the engine listener is not 6063.
     $env:APP_MESH_DEXUSER_ISSUER = $issuer
     if (-not $env:APP_MESH_DEXUSER_ENGINE_URL) { $env:APP_MESH_DEXUSER_ENGINE_URL = "https://127.0.0.1:6063" }
     & $AdminUiExecutable --listen "http://$listen" --issuer $issuer --issuer-root-ca $GrpcTlsClientCA --grpc-addr $grpcListen --grpc-ca $GrpcTlsClientCA --grpc-client-cert $GrpcClientCert --grpc-client-key $GrpcClientKey
@@ -906,8 +847,6 @@ function Test-AdminUiHealth {
     exit $LASTEXITCODE
 }
 
-# The authorization policy a write must target: the runtime copy when it
-# exists, the packaged template otherwise.
 function Get-AuthorizationPolicySource {
     if (Test-Path -LiteralPath $AuthorizationRuntime) {
         Assert-PlainFile $AuthorizationRuntime "authorization runtime policy"
@@ -917,9 +856,6 @@ function Get-AuthorizationPolicySource {
     return $AuthorizationTemplate
 }
 
-# An undefined role makes the Engine reject the whole policy, so every caller
-# checks before it writes. Principal keys share the four-space indent of role
-# names, so the match is scoped to the roles section.
 function Test-PolicyDefinesRole {
     param([string]$RoleName)
     $source = Get-AuthorizationPolicySource
@@ -932,9 +868,6 @@ function Test-PolicyDefinesRole {
     return $false
 }
 
-# Bind one Principal to one role in the authorization policy. The Engine owns
-# this file and rewrites it on every administrative change, so a binding that
-# is written while the Engine runs can be lost.
 function Add-PrincipalBinding {
     param([string]$PrincipalId, [string]$Issuer, [string]$Subject, [string]$RoleName)
     $source = Get-AuthorizationPolicySource
@@ -959,10 +892,6 @@ function Add-PrincipalBinding {
     Write-PrivateText $AuthorizationRuntime (($lines -join "`n") + "`n")
 }
 
-# Remove one Principal from the authorization policy. It reports success when
-# the policy does not list the Principal, because the caller only needs the
-# entry to be absent. A Principal is its own line plus the six-space fields
-# below it; the next four-space key ends the block.
 function Remove-PrincipalBinding {
     param([string]$PrincipalId)
     $source = Get-AuthorizationPolicySource
@@ -983,9 +912,6 @@ function Remove-PrincipalBinding {
     Write-PrivateText $AuthorizationRuntime (($out -join "`n") + "`n")
 }
 
-# OIDC subject for a local password user: base64url_raw of the IDTokenSubject
-# protobuf (field 1 user_id, field 2 connector id "local"), mirroring Dex's
-# GenSubject.
 function Get-OidcSubjectForUserId {
     param([string]$UserId)
     $userBytes = [System.Text.Encoding]::UTF8.GetBytes($UserId)
@@ -994,13 +920,6 @@ function Get-OidcSubjectForUserId {
     return [Convert]::ToBase64String($bytes).Replace('+', '-').Replace('/', '_').TrimEnd('=')
 }
 
-# POST one form to the administration UI (the dexuser System App, loopback
-# only). The UI answers every administrative write with a redirect: ?notice=
-# on success and ?error= on failure, so the Location header carries the result.
-# The administration routes require the automation bearer; only the ?notice=
-# redirect confirms a write; any other answer is a rejection.
-# $PasswordFile carries the password field through a private file so the value
-# never appears in a process argument list.
 function Invoke-AdminUiPost {
     param([string]$Path, [string]$Body, [string]$PasswordFile = "")
     $listen = if ($env:APPMESH_AUTH_ADMIN_LISTEN) { $env:APPMESH_AUTH_ADMIN_LISTEN } else { "127.0.0.1:6068" }
@@ -1040,18 +959,13 @@ function Add-User {
     # A malformed address would create a stray identity, because Dex keys
     # password users by email. Reject it before creation.
     if ($Email -notmatch '.+@.+') { throw "The user address must be an email address: $Email" }
-    # Check the role before the user is created. A half-done operation would
-    # leave an identity in Dex that no policy authorizes.
     if (-not (Test-PolicyDefinesRole $RoleName)) {
         throw "The authorization policy does not define the role $RoleName"
     }
 
-    # The password comes from standard input, never from arguments or
-    # environment; the same rule as set-initial-password.
     $password = [Console]::In.ReadLine()
     if ([string]::IsNullOrEmpty($password)) { throw "Provide the user password on standard input" }
     if ($null -ne [Console]::In.ReadLine()) { throw "The user password must be a single line" }
-    # bcrypt rejects inputs past 72 bytes; fail early with a clear message.
     if ([System.Text.Encoding]::UTF8.GetByteCount($password) -gt 72) {
         throw "The user password must be at most 72 bytes"
     }
@@ -1061,8 +975,6 @@ function Add-User {
     $userId = $hex.Substring(0, 8) + "-" + $hex.Substring(8, 4) + "-" + $hex.Substring(12, 4) + "-" + $hex.Substring(16, 4) + "-" + $hex.Substring(20, 12)
     $username = $Email.Split('@')[0]
 
-    # The UI hashes the password itself; hand it over through a private file so
-    # it never appears in a process argument list.
     $passwordFile = Join-Path $AuthSecretDir (".add-user-" + [Guid]::NewGuid().ToString("N"))
     try {
         Write-PrivateText -Path $passwordFile -Content $password
@@ -1104,8 +1016,6 @@ function Remove-User {
         throw "The $Email identity is a static entry in the authentication configuration. Dex cannot delete it through the administrative API."
     }
 
-    # The Principal binding keys on the OIDC subject, which embeds the user_id.
-    # Recover it from the UI password list before the entry disappears; the
     # column layout mirrors the fork's admin.html passwords table.
     $listen = if ($env:APPMESH_AUTH_ADMIN_LISTEN) { $env:APPMESH_AUTH_ADMIN_LISTEN } else { "127.0.0.1:6068" }
     try { $token = Request-AutomationToken -PassThru } catch { $token = "" }

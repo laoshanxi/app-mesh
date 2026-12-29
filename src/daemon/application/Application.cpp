@@ -1,4 +1,3 @@
-// src/daemon/application/Application.cpp
 #include "Application.h"
 
 #include <algorithm>
@@ -40,11 +39,8 @@
 namespace
 {
 	constexpr int INVALID_RETURN_CODE = std::numeric_limits<int>::min();
-	// Gap before a periodic app's next self-armed spawn: the current run already started this
-	// second, so arm from the next second to avoid a same-second double computation.
 	constexpr std::chrono::seconds PERIODIC_RESPAWN_GAP{1};
 
-	// A removed workspace takes its Principal directory along when that is left empty.
 	void removeWorkspaceTree(const std::string &path)
 	{
 		Utility::removeDir(path);
@@ -57,7 +53,6 @@ namespace
 		return !text.empty() && std::all_of(text.begin(), text.end(), [](unsigned char c) { return std::isdigit(c); });
 	}
 
-	// The administrator's sandbox.mode of a Principal; the node default when it is unset.
 	SandboxMode principalSandboxMode(const std::string &principalId, SandboxMode nodeDefault, bool &explicitMode)
 	{
 		explicitMode = false;
@@ -83,12 +78,11 @@ namespace
 	}
 #endif
 
-	// "[hostIp:]hostPort:containerPort[/proto]" — the docker run -p spelling.
 	struct DockerPortSpec
 	{
 		std::string hostIp;
 		std::string hostPort;
-		std::string containerPort; // port[/protocol]
+		std::string containerPort;
 	};
 
 	DockerPortSpec parseDockerPortSpec(const std::string &spec)
@@ -119,10 +113,8 @@ namespace
 		if (!isAllDigits(parsed.hostPort) || !isAllDigits(containerPort))
 			throw std::invalid_argument("docker_ports entry <" + spec + "> must carry numeric ports");
 	}
-} // namespace
+}
 
-// C++11 requires an out-of-class definition when this static constexpr member
-// is ODR-used (for example by the startup-phase maps below).
 constexpr int Application::DEFAULT_STARTUP_PHASE;
 
 struct Application::Runtime
@@ -161,7 +153,6 @@ struct Application::Runtime
 		bool restartEvaluationPending = false;
 		std::uint64_t lifecycleGeneration = 0;
 		ScheduleIntent scheduleIntent = ScheduleIntent::NeedsPlan;
-		// The mode this run was started with; the policy may change while it runs.
 		SandboxMode sandbox = SandboxMode::Off;
 	};
 
@@ -215,8 +206,6 @@ struct Application::Runtime
 		return consumed;
 	}
 
-	// Lock order: Application::m_process -> runMutex -> Application::m_task.
-	// lifecycleMutex precedes all of them. Callbacks run after every lock is released.
 	mutable std::mutex runMutex;
 	Run run;
 	RunCompletionSubscription nextCompletionSubscription{1};
@@ -315,7 +304,6 @@ bool Application::isRecurring() const { return m_scheduleKind != ScheduleKind::C
 
 bool Application::available(const std::chrono::system_clock::time_point &now)
 {
-	// Check if expired
 	if (m_endTime != AppTimer::TIME_UNSET && m_endTime != std::chrono::system_clock::time_point::max() && now >= m_endTime)
 	{
 		return false;
@@ -361,8 +349,6 @@ void Application::FromJson(const std::shared_ptr<Application> &app, const Json::
 	app->m_ownerPrincipalId = Utility::stdStringTrim(GET_JSON_STR_VALUE(jsonObj, JSON_KEY_APP_owner_principal_id));
 	if (app->m_ownerPrincipalId.empty())
 		throw std::invalid_argument("application owner_principal_id is required");
-	// Engine-injected marker for on-demand run instances; REST input validation
-	// (unknownApplicationFields) keeps clients from setting it.
 	app->m_runBaseApp = GET_JSON_STR_VALUE(jsonObj, JSON_KEY_APP_run_base);
 	app->m_executionUser = Utility::stdStringTrim(GET_JSON_STR_VALUE(jsonObj, JSON_KEY_APP_execution_user));
 	if (GET_JSON_BOOL_VALUE(jsonObj, JSON_KEY_APP_system))
@@ -381,16 +367,12 @@ void Application::FromJson(const std::shared_ptr<Application> &app, const Json::
 			throw std::invalid_argument("invalid application startup_phase");
 		app->m_startupPhase = phase->second;
 	}
-	// Share bits <other><group>: absent defaults to owner-only (11); 0 (everyone
-	// full access) must be requested explicitly, else the tens digit is 1-3.
 	app->m_ownerPermissionExplicit = HAS_JSON_FIELD(jsonObj, JSON_KEY_APP_permission);
 	app->m_ownerPermission =
 		app->m_ownerPermissionExplicit ? GET_JSON_INT_VALUE(jsonObj, JSON_KEY_APP_permission) : 11;
 	if (app->m_ownerPermission < 0 || app->m_ownerPermission > 39 ||
 		(app->m_ownerPermission != 0 && app->m_ownerPermission / 10 < 1))
 	{
-		// Older releases never range-checked persisted values; refusing them would block
-		// recovery, and checkOwnerPermission() already denies non-owners for such values.
 		if (!fromRecover)
 		{
 			throw std::invalid_argument("permission must be 0 or a two-digit value whose first digit is 1, 2 or 3");
@@ -413,14 +395,10 @@ void Application::FromJson(const std::shared_ptr<Application> &app, const Json::
 			}
 			catch (...)
 			{
-				// Use text field if not JSON format
 			}
 		}
 	}
 
-	// Interactive stdin keeps the daemon-side pipe write end open for the input
-	// API. It replaces the launch-time metadata stdin, conflicts with container
-	// backends, and has no Windows pipe support.
 	if (jsonObj.isMember(JSON_KEY_APP_stdin))
 	{
 		const auto stdinMode = GET_JSON_STR_VALUE(jsonObj, JSON_KEY_APP_stdin);
@@ -443,8 +421,6 @@ void Application::FromJson(const std::shared_ptr<Application> &app, const Json::
 	app->m_commandLine = Utility::stdStringTrim(GET_JSON_STR_VALUE(jsonObj, JSON_KEY_APP_command));
 	app->m_description = Utility::stdStringTrim(GET_JSON_STR_VALUE(jsonObj, JSON_KEY_APP_description));
 
-	// TODO: consider i18n and legal file name
-	// Init error handling
 	if (HAS_JSON_FIELD(jsonObj, JSON_KEY_APP_behavior))
 	{
 		app->behaviorInit(jsonObj[JSON_KEY_APP_behavior]);
@@ -484,8 +460,6 @@ void Application::FromJson(const std::shared_ptr<Application> &app, const Json::
 
 	if (HAS_JSON_FIELD(jsonObj, JSON_KEY_APP_enabled))
 	{
-		// Boolean is the documented wire form; numeric 1/0 stays accepted for
-		// persisted YAML files and internal registrations.
 		const auto &statusValue = jsonObj[JSON_KEY_APP_enabled];
 		const int status = statusValue.isBool() ? (statusValue.asBool() ? 1 : 0) : statusValue.asInt();
 		app->m_status.store(static_cast<STATUS>(status));
@@ -540,7 +514,6 @@ void Application::FromJson(const std::shared_ptr<Application> &app, const Json::
 			}
 			else
 			{
-				// Do not need decrypt when register from UI/REST
 				app->m_secEnvMap[envName] = envValue.asString();
 			}
 		}
@@ -550,9 +523,6 @@ void Application::FromJson(const std::shared_ptr<Application> &app, const Json::
 	if (app->m_stdinPipe && !app->m_dockerImage.empty())
 		throw std::invalid_argument("stdin pipe is not supported for container applications");
 
-	// First-class container wiring, compiled into the Docker create request at
-	// launch (see compileDockerContainerFields): common needs stay readable
-	// fields while metadata remains the full Docker API passthrough.
 	if (HAS_JSON_FIELD(jsonObj, JSON_KEY_APP_docker_ports))
 	{
 		const auto &ports = jsonObj[JSON_KEY_APP_docker_ports];
@@ -570,14 +540,11 @@ void Application::FromJson(const std::shared_ptr<Application> &app, const Json::
 	if (HAS_JSON_FIELD(jsonObj, JSON_KEY_APP_docker_volumes))
 	{
 		const auto &volumes = jsonObj[JSON_KEY_APP_docker_volumes];
-		// Keep the bind-specific message for a non-array value.
 		if (!volumes.isArray())
 			throw std::invalid_argument(std::string(JSON_KEY_APP_docker_volumes) + " must be an array of bind strings");
 		app->m_dockerVolumes = JSON::readStringArray<std::vector<std::string>>(volumes, JSON_KEY_APP_docker_volumes);
 	}
 	app->m_dockerNetwork = Utility::stdStringTrim(GET_JSON_STR_VALUE(jsonObj, JSON_KEY_APP_docker_network));
-	// Docker network name rules: an alphanumeric lead-in, then alnum/underscore/dot/dash.
-	// Legacy persisted values predate this check, so recovery keeps them as-is.
 	if (!fromRecover && !app->m_dockerNetwork.empty() &&
 		(app->m_dockerNetwork.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.-") !=
 			 std::string::npos ||
@@ -585,8 +552,6 @@ void Application::FromJson(const std::shared_ptr<Application> &app, const Json::
 	{
 		throw std::invalid_argument("docker_network " + app->m_dockerNetwork + " is not a valid network name");
 	}
-	// The container wiring fields only take effect with docker_image and were silently dropped
-	// without it. Legacy persisted definitions may carry them, so only registration rejects.
 	if (!fromRecover && app->m_dockerImage.empty())
 	{
 		const char *dockerOnlyField = nullptr;
@@ -607,12 +572,9 @@ void Application::FromJson(const std::shared_ptr<Application> &app, const Json::
 
 	if (!app->m_dockerImage.empty())
 	{
-		// Docker container names must start with an alphanumeric character.
 		if (app->m_name.empty() || !std::isalnum(static_cast<unsigned char>(app->m_name[0])))
 			throw std::invalid_argument("a Docker application name must start with a letter or digit "
 										"(Docker container name rules)");
-		// Refuse at registration on a node that cannot run containers, instead of an endless
-		// retry backoff; recovery keeps retrying (the endpoint may appear after a restart).
 		if (!fromRecover)
 		{
 #if !defined(_WIN32)
@@ -623,8 +585,6 @@ void Application::FromJson(const std::shared_ptr<Application> &app, const Json::
 #endif
 		}
 	}
-	// Local process limits need cgroup delegation; without it a limited app would
-	// silently run unlimited (Docker apps enforce limits through the engine).
 	else if (!fromRecover && app->m_resourceLimit && !LinuxCgroup::isApplicationLimitEnforceable() &&
 			 (app->m_resourceLimit->m_memoryMb > 0 || app->m_resourceLimit->m_memoryVirtSpecified ||
 			  app->m_resourceLimit->m_cpuShares > 0 || app->m_resourceLimit->m_cpuCores > 0))
@@ -633,8 +593,6 @@ void Application::FromJson(const std::shared_ptr<Application> &app, const Json::
 									"(see the startup log); register the application without memory/cpu limits");
 	}
 
-	// The epoch fields reject non-integer input with a message naming the field;
-	// the raw jsoncpp "not convertible to Int64" does not say which value is wrong.
 	const auto epochSeconds = [&jsonObj](const char *key) -> int64_t
 	{
 		try
@@ -649,15 +607,12 @@ void Application::FromJson(const std::shared_ptr<Application> &app, const Json::
 
 	if (HAS_JSON_FIELD(jsonObj, JSON_KEY_APP_start_time))
 	{
-		// 0 means "no window start" for clients that always send the field (the
-		// web UI form); epoch 1970 would make every schedule look expired.
 		const auto startTime = epochSeconds(JSON_KEY_APP_start_time);
 		if (startTime > 0)
 			app->m_startTime = std::chrono::system_clock::from_time_t(startTime);
 	}
 	else if (HAS_JSON_FIELD(jsonObj, JSON_KEY_APP_interval) || HAS_JSON_FIELD(jsonObj, JSON_KEY_APP_cron_schedule))
 	{
-		// For periodic run, set default startTime to now if not specified
 		app->m_startTime = std::chrono::system_clock::now() + std::chrono::seconds(1);
 	}
 
@@ -674,8 +629,6 @@ void Application::FromJson(const std::shared_ptr<Application> &app, const Json::
 		{
 			throw std::invalid_argument("end_time should greater than the start_time");
 		}
-		// A window that already closed would leave the application enabled but
-		// forever unscheduled, with nothing in its state to explain why.
 		if (!fromRecover && app->m_endTime <= std::chrono::system_clock::now())
 		{
 			throw std::invalid_argument(Utility::stringFormat("end_time has passed (%s)", DateTime::formatLocalTime(app->m_endTime).c_str()));
@@ -687,19 +640,16 @@ void Application::FromJson(const std::shared_ptr<Application> &app, const Json::
 		app->m_dailyLimit = DailyLimitation::FromJson(jsonObj[JSON_KEY_APP_daily_limitation]);
 	}
 
-	// register_time is server-owned: consumed only from recovery, never from REST input.
 	if (fromRecover && HAS_JSON_FIELD(jsonObj, JSON_KEY_APP_register_time))
 	{
 		app->m_regTime = std::chrono::system_clock::from_time_t(GET_JSON_INT64_VALUE(jsonObj, JSON_KEY_APP_register_time));
 	}
 
-	// Init m_timer
 	DurationParse duration;
 	app->m_bufferTimeValue = GET_JSON_STR_INT_TEXT(jsonObj, JSON_KEY_APP_stop_grace_period);
 	app->m_bufferTime = duration.parse(app->m_bufferTimeValue);
 	if (app->m_bufferTime < 0)
 	{
-		// Legacy releases persisted negative grace periods: clamp on recovery, reject on registration.
 		if (!fromRecover)
 			throw std::invalid_argument("stop_grace_period must not be negative: " + app->m_bufferTimeValue);
 		LOG_WAR << fname << "Negative stop_grace_period <" << app->m_bufferTimeValue << "> for application <"
@@ -719,23 +669,19 @@ void Application::FromJson(const std::shared_ptr<Application> &app, const Json::
 
 	if (!cronScheduleValue.empty())
 	{
-		// Short running on a cron expression
 		app->m_scheduleKind = ScheduleKind::Cron;
 		app->m_startIntervalValue = std::move(cronScheduleValue);
 		app->m_timer = std::make_shared<AppTimerCron>(app->m_startTime, app->m_endTime, app->m_dailyLimit,
 													  app->m_startIntervalValue, app->m_startInterval);
-		app->m_timer->nextTime(); // Validate cron expression
+		app->m_timer->nextTime();
 	}
 	else if (!intervalValue.empty())
 	{
-		// Short running on a fixed interval
 		app->m_scheduleKind = ScheduleKind::Interval;
 		app->m_startIntervalValue = std::move(intervalValue);
 		app->m_startInterval = duration.parse(app->m_startIntervalValue);
 		if (app->m_startInterval <= 0)
 		{
-			// A non-positive interval silently re-schedules far in the future;
-			// reject it instead (recovered definitions keep the old fallback).
 			if (!fromRecover)
 			{
 				throw std::invalid_argument("interval must be a positive duration: " + app->m_startIntervalValue);
@@ -749,52 +695,39 @@ void Application::FromJson(const std::shared_ptr<Application> &app, const Json::
 	}
 	else
 	{
-		// Long running
 		app->m_scheduleKind = ScheduleKind::Continuous;
 		app->m_timer = std::make_shared<AppTimer>(app->m_startTime, app->m_endTime, app->m_dailyLimit);
 	}
 
-	// The sandbox assigns a workspace; an explicit directory would leave it. Recovery keeps the
-	// definition and refuses the start instead of blocking the daemon boot.
 	if (!fromRecover && !app->m_workdir.empty() && app->effectiveSandboxMode() != SandboxMode::Off)
 		throw std::invalid_argument(
 			"working_dir must be empty for a sandboxed application; drop working_dir or set the sandbox "
 			"mode of its owner to off");
-	// A missing directory would otherwise start the process in the default share directory.
 	if (!fromRecover && !app->m_workdir.empty() && app->effectiveSandboxMode() == SandboxMode::Off &&
 		GET_JSON_STR_VALUE(jsonObj, JSON_KEY_APP_docker_image).empty())
 	{
 		const auto resolvedWorkDir = Utility::expandPathTokens(app->m_workdir);
 		std::error_code directoryError;
 		const auto isDirectory = fs::is_directory(resolvedWorkDir, directoryError);
-		// A path the daemon cannot inspect may belong to another execution user.
 		const auto knownMissing = !directoryError || directoryError == std::errc::no_such_file_or_directory ||
 								  directoryError == std::errc::not_a_directory;
 		if (!isDirectory && knownMissing)
 			throw std::invalid_argument("working_dir is not an existing directory: " + app->m_workdir);
 	}
-	// A non-shell command is tokenized only at start; reject an unparsable one before it is persisted.
 	if (!fromRecover && !app->m_shellApp)
 		Utility::str2argv(app->m_commandLine);
 
-	// Own the stdout files only after every validation passed: a rejected candidate's
-	// destructor would otherwise sweep the live application's output history.
 	int stdoutCacheNum = GET_JSON_INT_VALUE(jsonObj, JSON_KEY_APP_stdout_backup_count);
 	if (stdoutCacheNum < 0)
 	{
-		// Legacy releases persisted negative backup counts: clamp on recovery, reject on registration.
 		if (!fromRecover)
 			throw std::invalid_argument("stdout_backup_count must not be negative");
 		LOG_WAR << fname << "Negative stdout_backup_count <" << stdoutCacheNum << "> for application <" << app->m_name
 				<< ">, clamped to 0";
 		stdoutCacheNum = 0;
 	}
-	// A containerized app's cold image pull is its own run (starts=2): two slots keep the pull progress readable at stdout[1].
 	if (!app->m_dockerImage.empty() && stdoutCacheNum < 2)
 		stdoutCacheNum = 2;
-	// Any path that starts again after an exit — restart, keepalive, or a recurring
-	// schedule — needs one backup slot so the next spawn's truncating open leaves
-	// the previous run readable.
 	const auto restartsOnAnyExit = app->m_exitEvent == AppBehavior::Action::RESTART ||
 								   std::any_of(app->m_exitCodeEvent.begin(), app->m_exitCodeEvent.end(),
 											   [](const std::pair<const int, AppBehavior::Action> &action) {
@@ -905,7 +838,6 @@ Json::Value Application::AsJson(bool returnRuntimeInfo, void *ptree)
 	}
 	if (m_secEnvMap.size() && !returnRuntimeInfo)
 	{
-		// Only include secret_env when saving to disk (not in API responses).
 		Json::Value envs = Json::Value(Json::objectValue);
 		for (const auto &[name, value] : m_secEnvMap)
 		{
@@ -969,8 +901,6 @@ Json::Value Application::AsJson(bool returnRuntimeInfo, void *ptree)
 
 	if (returnRuntimeInfo)
 	{
-		// Starts are published after the corresponding run state. Sample them first
-		// so a response cannot combine a new count with the previous run's PID.
 		unsigned long long starts = 0;
 		{
 			const auto metrics = m_metrics;
@@ -988,12 +918,9 @@ Json::Value Application::AsJson(bool returnRuntimeInfo, void *ptree)
 			auto status = m_task.taskStatus();
 			result[JSON_KEY_APP_task_id] = std::get<0>(status);
 			result[JSON_KEY_APP_task_status] = std::get<1>(status);
-			// Spawn races the run-state store: the process can be running before r.pid is
-			// published (still INVALID_PID from the previous exit). Omit pid until valid.
 			if (run.pid != INVALID_PID)
 			{
 				result[JSON_KEY_APP_pid] = run.pid;
-				// lookup failure keeps the empty-user field, as before
 				result[JSON_KEY_APP_pid_user] =
 					os::getUsernameByUid(os::getProcessUid(run.pid).value_or(static_cast<uid_t>(-1)));
 			}
@@ -1035,7 +962,6 @@ Json::Value Application::AsJson(bool returnRuntimeInfo, void *ptree)
 		}
 		if (sandboxApplies())
 		{
-			// A running run reports the mode it started with.
 			const auto sandboxMode = process && process->running() ? run.sandbox : effectiveSandboxMode();
 			result[JSON_KEY_APP_sandbox_mode] = sandboxModeName(sandboxMode);
 			if (sandboxMode != SandboxMode::Off)
@@ -1043,13 +969,15 @@ Json::Value Application::AsJson(bool returnRuntimeInfo, void *ptree)
 				result[JSON_KEY_APP_sandbox_workdir] = sandboxWorkdir();
 			}
 		}
+		else if (containerWorkspaceApplies())
+		{
+			result[JSON_KEY_APP_sandbox_workdir] = sandboxWorkdir();
+		}
 		result[JSON_KEY_APP_health] = (this->health());
 		if (m_stdoutFileQueue->size())
 		{
 			result[JSON_KEY_APP_stdout_file_count] = (m_stdoutFileQueue->size());
 		}
-		// Diagnoses silently-empty output: 0 pumped bytes means the child's stdout
-		// never reached the daemon; >0 with an empty output file means disk loss.
 		const auto dispatched = m_lastStdoutDispatchedBytes.load(std::memory_order_acquire);
 		if (dispatched >= 0)
 		{
@@ -1117,16 +1045,12 @@ void Application::remove()
 	removeOwnedYamlFile(getYamlPath());
 }
 
-// The scratch workspace of an anonymous run goes with the run. Earlier data in it
-// and the workspace a run instance shares with its base application stay.
 void Application::removeScratchWorkspace()
 {
 	if (isOneShot() && m_runBaseApp.empty() && m_sandboxWorkspaceCreated.load())
 		removeWorkspaceTree(sandboxWorkdir());
 }
 
-// A deleted definition takes every workspace named after it: its own, and the ones
-// of its on-demand runs, which live under the calling Principals.
 void Application::removeDefinitionWorkspaces()
 {
 	if (!isPersistAble() || !m_runBaseApp.empty())
@@ -1142,7 +1066,7 @@ void Application::removeDefinitionWorkspaces()
 
 void Application::removePrincipalWorkspaces(const std::string &principalId)
 {
-	Utility::removeDir(principalWorkspaceDir(principalId)); // the sandbox root itself stays
+	Utility::removeDir(principalWorkspaceDir(principalId));
 }
 
 void Application::removeOwnedYamlFile(const std::string &path)
@@ -1150,8 +1074,6 @@ void Application::removeOwnedYamlFile(const std::string &path)
 	const static char fname[] = "Application::removeOwnedYamlFile() ";
 	if (!Utility::isFileExist(path))
 		return;
-	// Case-insensitive filesystems can resolve this name-based path to another
-	// application's file; only a file carrying this exact name may be deleted.
 	try
 	{
 		const auto root = YAML::LoadFile(path);
@@ -1246,7 +1168,6 @@ void Application::collectMetrics(void *ptree, bool refreshMetrics)
 		{
 			if (metrics->memory)
 				metrics->memory->metric().Set(std::get<1>(usage));
-			// Convert percent to CPU cores.
 			if (metrics->cpu)
 				metrics->cpu->metric().Set(std::get<2>(usage) / 100.0);
 			if (metrics->fileDesc)
@@ -1288,8 +1209,6 @@ void Application::collectMetrics(void *ptree, bool refreshMetrics)
 		metrics->healthy->metric().Set(processRunning && health() == 0 ? 1 : 0);
 }
 
-// Recovery entry (FromJson registration and main.cpp snapshot recovery); moving these calls
-// up into the registration flow is deferred. Returns true when the recovered process is alive.
 bool Application::attach(int pid)
 {
 	const static char fname[] = "Application::attach() ";
@@ -1299,33 +1218,27 @@ bool Application::attach(int pid)
 		return false;
 	}
 
-	// 1. Replace the current process with an attached (non-child) one
 	const auto attachWorkdir = effectiveWorkdir();
 	std::shared_ptr<AppProcess> attached;
 	std::shared_ptr<AppProcess> previous;
 	{
 		auto processLock = m_process.synchronize();
-		// Idempotent: re-attaching the pid we already hold alive must not kill it.
 		if ((*processLock) && (*processLock)->getpid() == pid && (*processLock)->running())
 		{
 			return true;
 		}
 		previous = std::move(*processLock);
 		(*processLock) = createProcess(m_dockerImage, m_name, attachWorkdir);
-		// An attached process keeps writing the head file; register it without rotating.
 		m_stdoutFileQueue->ensureHead();
-		m_processProof.reset(); // an attached process never received a key hand-over
+		m_processProof.reset();
 		(*processLock)->attach(pid, m_stdoutFile);
-		(*processLock)->markRecovered(); // not our child: maintainRuntime(now) detects its exit
+		(*processLock)->markRecovered();
 		attached = (*processLock);
 	}
 	terminate(std::move(previous));
 
-	// A recovered container run must re-bind to its container: without the ID a stop degrades to a
-	// host SIGKILL, the exit code fakes to 0, the probe loses its target; adoption verifies labels.
 	attached->adoptRecoveredContainer();
 
-	// 2. Probe liveness (Windows: no probe -> treated as dead)
 	const pid_t attachedPid = attached->getpid();
 	auto procStartTime = std::chrono::system_clock::now();
 	bool live = false;
@@ -1348,8 +1261,6 @@ bool Application::attach(int pid)
 		for (const auto &request : supersededRequests)
 			if (request)
 				request->interrupt();
-		// A recovered process with a custom probe is not ready merely because
-		// its PID exists. Keep dependents blocked until HealthCheckTask succeeds.
 		health(m_healthCheckCmd.empty());
 	}
 	else
@@ -1357,9 +1268,6 @@ bool Application::attach(int pid)
 		health(false);
 	}
 
-	// 3. Publish the recovered run-state and schedule intent before opening the
-	// AppProcess start gate. A concurrent exit remains Observed until this state
-	// and the task endpoint are ready, then finalizes against the correct run.
 	const auto attachedSandboxMode = effectiveSandboxMode();
 	{
 		std::lock_guard lifecycleGuard(m_runtime->lifecycleMutex);
@@ -1376,13 +1284,10 @@ bool Application::attach(int pid)
 				r.restartEvaluationPending = false;
 				r.lifecycleGeneration = m_runtime->lifecycleGeneration;
 				r.scheduleIntent = live ? Runtime::Run::ScheduleIntent::Dormant : Runtime::Run::ScheduleIntent::NeedsPlan;
-				// The recovered process keeps its kernel sandbox; report the matching policy.
 				r.sandbox = attachedSandboxMode;
 			});
 	}
 
-	// A dead/reused recovery pid must not leave a pending process that blocks the
-	// scheduler forever. Resolve the start only after identity and state publication.
 	attached->resolveStart(live, live ? attachedPid : INVALID_PID);
 	if (!live)
 		attached->detach();
@@ -1390,7 +1295,6 @@ bool Application::attach(int pid)
 	LOG_INF << fname << "Attached pid <" << pid << "> to application <" << m_name << ">, last start on <"
 			<< DateTime::formatLocalTime(procStartTime) << ">";
 
-	// 4. Stdout follow-up, outside the m_process lock
 	if (live && attached->running())
 	{
 		attached->startStdoutMonitoring();
@@ -1444,21 +1348,16 @@ void Application::stopAllProcesses()
 
 void Application::execute(void *ptree, bool refreshMetrics)
 {
-	// Periodic tick trigger.
 	maintainRuntime(std::chrono::system_clock::now());
-	// All applications in this scheduler pass reuse the same process snapshot.
 	collectMetrics(ptree, refreshMetrics);
 }
 
 bool Application::unmetDependencies(std::vector<std::string> &unmet) const
 {
-	// Point-in-time schedules have no defined gating; registration rejects them.
 	if (m_dependsOn.empty() || isRecurring())
 		return true;
 	for (const auto &depName : m_dependsOn)
 	{
-		// Resolve within the tenant, with the same default-to-system exception used
-		// by registration and recovery validation.
 		auto dep = Configuration::instance()->getAppInNamespace(depName, m_namespace, false);
 		if (!dep && m_namespace == "default")
 		{
@@ -1466,7 +1365,6 @@ bool Application::unmetDependencies(std::vector<std::string> &unmet) const
 			if (dep && !dep->isSystemProtected())
 				dep.reset();
 		}
-		// Unregistered names (deleted dependency) do not gate.
 		if (!dep)
 			continue;
 		if (dep->isEnabled() && dep->getpid() > 1 && dep->health() == 0)
@@ -1510,14 +1408,8 @@ void Application::maintainRuntime(const std::chrono::system_clock::time_point &n
 	{
 		if (!process || !process->canReportExit() || process->getpid() <= 1)
 			return false;
-		// Recovered processes and attached Docker containers have no child-process callback.
-		// Docker image pulls do: their empty container ID keeps the exact callback authoritative.
 		const bool lacksReactorExitCallback = process->isRecovered() || !process->containerId().empty();
-		// While the agent's event pushes are fresh, the every-tick poll stands
-		// down (die events carry the exit); the observed-death fetch below
-		// always runs, and the backstop keeps one inspect flowing per interval.
 #if defined(_WIN32)
-		// DockerApiProcess is not built on Windows: there the poll always runs.
 		const bool containerEventsFresh = false;
 #else
 		const bool containerEventsFresh = DockerApiProcess::containerEventsFresh();
@@ -1542,8 +1434,6 @@ void Application::maintainRuntime(const std::chrono::system_clock::time_point &n
 		process = *lock;
 	}
 
-	// A container run's exit code needs a docker inspect that can block for its
-	// full request timeout; reportPolledExitAsync fetches it off the scheduler thread.
 	if (needsPolledExitReport(bufferProcess))
 	{
 		bufferProcess->reportPolledExitAsync();
@@ -1554,20 +1444,15 @@ void Application::maintainRuntime(const std::chrono::system_clock::time_point &n
 		process->reportPolledExitAsync();
 	}
 
-	// Process inspection and termination may call Docker/OS backends. They own their
-	// own synchronization and must never run while the scheduling decision is locked.
 	stopUnavailableRun(now);
 	healthCheck();
 	const auto currentProcess = m_process.get();
 	const bool processRunning = currentProcess && currentProcess->running();
 
-	// Dependency gate, outside lifecycleMutex: unmet dependencies hold the plan
-	// and armed starts; the next tick retries.
 	const bool dependenciesReady = refreshDependencyGate();
 
 	std::uint64_t lifecycleGeneration = 0;
 	{
-		// Serialize only schedule/restart decisions.
 		std::lock_guard lifecycleGuard(m_runtime->lifecycleMutex);
 		if (m_runtime->needsSchedulePlan())
 		{
@@ -1575,11 +1460,9 @@ void Application::maintainRuntime(const std::chrono::system_clock::time_point &n
 				m_runtime->suspendSchedule();
 			else if (dependenciesReady)
 				scheduleNext(now);
-			// else: keep NeedsPlan so the next tick re-evaluates.
 		}
 		if (isEnabled() && !processRunning && m_runtime->consumeRestartEvaluation())
 			applyExitPolicy();
-		// An armed start stays armed and fires once the gate opens.
 		lifecycleGeneration = dependenciesReady ? consumeScheduledStart(now) : 0;
 	}
 	if (lifecycleGeneration != 0)
@@ -1610,9 +1493,6 @@ void Application::disable()
 	const static char fname[] = "Application::disable() ";
 
 	{
-		// Status and schedule intent form one lifecycle decision. Keeping them under
-		// the same lock prevents a concurrent enable from being overwritten by a
-		// late suspendSchedule(). Process termination remains outside this lock.
 		std::lock_guard lifecycleGuard(m_runtime->lifecycleMutex);
 		auto enabled = STATUS::ENABLED;
 		if (!m_status.compare_exchange_strong(enabled, STATUS::DISABLED))
@@ -1630,7 +1510,6 @@ void Application::disable()
 											m_ownerPrincipalId, getOwnerPermission(), true);
 	syncStateMetrics();
 
-	// Callers stop the runs: disableApp stops outside the mutation lock, destroy() stops itself.
 }
 
 std::string Application::runAsync(int timeoutSeconds)
@@ -1658,20 +1537,23 @@ std::string Application::startRun(bool onDemand, int timeoutSeconds, const std::
 	if (!onDemand && !isEnabled())
 		return {};
 
-	// Manual runs may start before start_time (scheduler-only semantics); only expiry blocks them.
 	if (onDemand && std::chrono::system_clock::now() >= m_endTime)
 		throw std::invalid_argument(Utility::stringFormat("end_time has passed; the application may no longer run (end_time: %s)",
 														  DateTime::formatLocalTime(m_endTime).c_str()));
 
-	// A sandboxed run works in its own workspace instead of the configured directory.
 	SandboxSpec sandbox;
 	sandbox.mode = effectiveSandboxMode();
 	auto workDir = Utility::expandPathTokens(m_workdir);
 	std::string workspaceError;
+	const bool containerWorkspace = containerWorkspaceApplies();
 	if (sandbox.mode != SandboxMode::Off)
 	{
 		workDir = sandboxWorkdir();
 		workspaceError = createSandboxWorkspace(workDir);
+	}
+	else if (containerWorkspace)
+	{
+		workspaceError = createSandboxWorkspace(sandboxWorkdir());
 	}
 
 	std::shared_ptr<AppProcess> process;
@@ -1698,7 +1580,6 @@ std::string Application::startRun(bool onDemand, int timeoutSeconds, const std::
 		}
 
 		process = createProcess(m_dockerImage, m_name, workDir);
-		// The spawn below truncates the head stdout file; rotate the previous run out first.
 		m_stdoutFileQueue->enqueue();
 		previous = std::move(*processLock);
 		bufferPrevious = !onDemand && isRecurring() && m_bufferTime > 0 && previous && previous->running();
@@ -1708,7 +1589,7 @@ std::string Application::startRun(bool onDemand, int timeoutSeconds, const std::
 			m_bufferProcess = previous;
 		}
 		*processLock = process;
-		m_processProof.reset(); // a new run proves itself with a fresh key
+		m_processProof.reset();
 		runId = process->getUuid();
 		m_runtime->update(
 			[&](Runtime::Run &run)
@@ -1727,9 +1608,6 @@ std::string Application::startRun(bool onDemand, int timeoutSeconds, const std::
 	if (lifecycleGuard.owns_lock())
 		lifecycleGuard.unlock();
 
-	// A new PID has not passed readiness yet. This closes the interval between
-	// process publication and onStartAccepted(), during which a dependent App
-	// could otherwise observe health left over from the previous run.
 	health(false);
 
 	if (previousBuffer)
@@ -1753,7 +1631,6 @@ std::string Application::startRun(bool onDemand, int timeoutSeconds, const std::
 										   headers[HTTP_HEADER_KEY_exit_code] = std::to_string(completed->returnValue());
 										   const auto body = completed->getOutputMsg(&position);
 										   headers[HTTP_HEADER_KEY_output_pos] = std::to_string(position);
-										   // A full page may have more output: name the run and keep it readable for paging.
 										   if (body.size() >= APP_STD_OUT_VIEW_DEFAULT_SIZE)
 										   {
 											   headers[HTTP_HEADER_KEY_output_truncated] = "1";
@@ -1766,23 +1643,28 @@ std::string Application::startRun(bool onDemand, int timeoutSeconds, const std::
 	}
 
 	const auto execUser = getExecUser();
-	// sudo performs the user switch itself, so the spawn must not setuid; the
-	// proof segment is still handed to the final exec user so the child can read it.
 	auto spawnUser = (!onDemand && m_shellAppFile && m_shellAppFile->isUsingSudo()) ? std::string() : execUser;
 
-	// Managed system processes (Agent, Workflow) prove themselves with a
-	// per-spawn pre-shared key handed over through shared memory.
 	std::shared_ptr<HMACVerifier> processProof;
 	auto envMap = getMergedEnvMap();
-	if (sandbox.mode != SandboxMode::Off)
+	if (sandbox.mode != SandboxMode::Off || containerWorkspace)
 	{
-		if (m_shellAppFile && sandbox.mode == SandboxMode::Strict)
-			sandbox.readOnlyPaths.push_back(m_shellAppFile->getShellFileName());
-		auto reason = workspaceError.empty() ? prepareSandboxRun(sandbox, workDir, envMap) : std::move(workspaceError);
+		std::string reason;
+		if (sandbox.mode != SandboxMode::Off)
+		{
+			if (m_shellAppFile && sandbox.mode == SandboxMode::Strict)
+				sandbox.readOnlyPaths.push_back(m_shellAppFile->getShellFileName());
+			reason = workspaceError.empty() ? prepareSandboxRun(sandbox, workDir, envMap) : workspaceError;
+		}
+		else
+		{
+			reason = workspaceError;
+			if (reason.empty() && !execUser.empty())
+				reason = ensureWorkspaceOwner(sandboxWorkdir(), execUser);
+		}
 		if (!reason.empty())
 		{
 			unsubscribeRunCompletion(completionSubscription);
-			// Finalize the never-started process: an unfinalized one blocks the next start.
 			process->resolveStart(false, INVALID_PID);
 			recordStartFailure(runId, reason, onDemand);
 			if (onDemand)
@@ -1807,8 +1689,6 @@ std::string Application::startRun(bool onDemand, int timeoutSeconds, const std::
 	LOG_INF << fname << "Starting application <" << m_name << "> with user <" << execUser << ">"
 			<< (sandbox.mode == SandboxMode::Off ? std::string()
 												 : std::string(" in sandbox mode <") + sandboxModeName(sandbox.mode) + ">");
-	// First-class docker fields ride inside this launch-time metadata copy; the
-	// application definition keeps the user's original metadata untouched.
 	auto launchMetadata = m_metadata;
 	if (!m_dockerImage.empty())
 		compileDockerContainerFields(launchMetadata);
@@ -1866,8 +1746,6 @@ void Application::onStartAccepted(const std::string &runId, pid_t pid)
 				if (state.id != runId ||
 					(state.phase != Runtime::Run::Phase::Starting && state.phase != Runtime::Run::Phase::StopRequested))
 					return;
-				// Bind the worker task endpoint before publishing Running, so SDK callers
-				// cannot observe a runnable process whose key is not active yet.
 				supersededRequests = m_task.activate((*processLock)->getKey());
 				state.pid = pid;
 				if (state.phase == Runtime::Run::Phase::Starting)
@@ -1889,8 +1767,6 @@ void Application::onStartAccepted(const std::string &runId, pid_t pid)
 		if (metrics->owner == this && metrics->startCount)
 			metrics->startCount->metric().Increment();
 	}
-	// Starting a process establishes liveness, not readiness. Applications with
-	// a custom probe become healthy only after HealthCheckTask observes success.
 	health(m_healthCheckCmd.empty());
 	Json::Value startPayload;
 	startPayload["pid"] = (Json::Int64)pid;
@@ -1924,7 +1800,6 @@ void Application::recordStartFailure(const std::string &runId, const std::string
 	health(false);
 	LOG_WAR << "Application::recordStartFailure() application <" << m_name << "> run <" << runId
 			<< "> failed to start: " << error;
-	// Start rejection has no process-exit callback, so complete observers here.
 	completeRun(runId);
 	if (onDemand)
 	{
@@ -1952,13 +1827,13 @@ bool Application::deleteTask(const std::string &sseStreamId) { return m_task.del
 
 void Application::fetchTask(const std::string &processKey, std::shared_ptr<HttpRequest> asyncHttpRequest)
 {
-	std::shared_ptr<void> req = asyncHttpRequest; // TaskRequest takes shared_ptr<void>&
+	std::shared_ptr<void> req = asyncHttpRequest;
 	m_task.fetchTask(processKey, req);
 }
 
 void Application::replyTask(const std::string &processKey, std::shared_ptr<HttpRequest> asyncHttpRequest)
 {
-	std::shared_ptr<void> req = asyncHttpRequest; // TaskRequest takes shared_ptr<void>&
+	std::shared_ptr<void> req = asyncHttpRequest;
 	m_task.replyTask(processKey, req);
 }
 
@@ -1975,8 +1850,6 @@ long Application::writeStdin(const std::vector<std::uint8_t> &data, bool closePi
 	const auto &process = *processLock;
 	if (!process || process->isFinalized())
 	{
-		// Closing an interaction whose process is already gone is an idempotent
-		// EOF, not an error: the client is ending a conversation that ended first.
 		if (closePipe && data.empty())
 			return 0;
 		throw ConflictException("no running process to receive stdin");
@@ -2013,8 +1886,6 @@ void Application::activateProcessProof(const std::string &runId, const std::shar
 		if (*processLock && (*processLock)->getUuid() == runId)
 			m_processProof = proof;
 	}
-	// Polled on the timer thread: the child reads the key and sets the flag,
-	// then the segment is removed; an unread segment is cleaned up after the timeout.
 	proof->waitPSKReadAsync();
 }
 
@@ -2072,6 +1943,8 @@ bool Application::waitProcessProofRead()
 
 bool Application::sandboxApplies() const { return !isSystemProtected() && m_dockerImage.empty(); }
 
+bool Application::containerWorkspaceApplies() const { return !isSystemProtected() && !m_dockerImage.empty(); }
+
 SandboxMode Application::effectiveSandboxMode() const
 {
 	const auto config = Configuration::instance();
@@ -2080,7 +1953,6 @@ SandboxMode Application::effectiveSandboxMode() const
 	const auto nodeDefault = parseSandboxMode(config->getSandboxMode(), SandboxMode::Off);
 	bool explicitMode = false;
 	auto mode = principalSandboxMode(m_ownerPrincipalId, nodeDefault, explicitMode);
-	// An on-demand run executes the base application's definition: the stricter owner policy wins.
 	if (!m_runBaseApp.empty())
 	{
 		if (const auto base = config->getApp(m_runBaseApp, false))
@@ -2092,9 +1964,6 @@ SandboxMode Application::effectiveSandboxMode() const
 	}
 	if (mode != SandboxMode::Off && !explicitMode)
 	{
-		// The node default degrades to off where the sandbox cannot apply: a
-		// platform or kernel without Landlock, or a root daemon that has no
-		// non-root execution user. An explicit Principal mode still fails closed.
 		if (LandlockPolicy::detectAbi() <= 0)
 			return SandboxMode::Off;
 #if !defined(_WIN32)
@@ -2116,23 +1985,19 @@ std::string Application::effectiveWorkdir() const
 
 std::string Application::sandboxWorkdir() const
 {
-	// Run instances of one base application share a workspace named after the base.
 	const auto &key = m_runBaseApp.empty() ? m_name : m_runBaseApp;
 	return (fs::path(principalWorkspaceDir(m_ownerPrincipalId)) / key).string();
 }
 
 std::string Application::principalWorkspaceDir(const std::string &principalId)
 {
-	// The hash keeps the separators of a Principal ID out of the path.
 	const auto principalDir = Utility::sha256Hex(principalId).substr(0, 16);
 	return (fs::path(Configuration::instance()->getWorkDir()) / APPMESH_WORKSPACES_DIR / principalDir).string();
 }
 
 std::string Application::createSandboxWorkspace(const std::string &workdir)
 {
-	// Parents stay daemon-owned and traverse-only; the workspace is private to the execution user.
 	const auto traverseOnly = fs::perms::owner_all | fs::perms::group_exec | fs::perms::others_exec;
-	// A concurrent first run of the same application may create a component first.
 	const auto ensure = [](const std::string &path, fs::perms perms)
 	{
 		std::error_code ec;
@@ -2140,13 +2005,21 @@ std::string Application::createSandboxWorkspace(const std::string &workdir)
 	};
 	const bool existed = fs::exists(workdir);
 	const auto principalDir = fs::path(workdir).parent_path();
+	const auto tmpDir = (fs::path(workdir) / "tmp").string();
 	std::error_code ec;
 	if (!ensure(principalDir.string(), traverseOnly) || !ensure(workdir, fs::perms::owner_all) ||
-		!ensure((fs::path(workdir) / "tmp").string(), fs::perms::owner_all))
+		!ensure(tmpDir, fs::perms::owner_all))
 	{
 		return "failed to create the sandbox workspace <" + workdir + ">";
 	}
 	fs::permissions(principalDir, traverseOnly, ec);
+	for (const auto &path : {workdir, tmpDir})
+	{
+		std::error_code permError;
+		fs::permissions(path, fs::perms::owner_all, fs::perm_options::replace, permError);
+		if (permError)
+			return "failed to set permissions on the sandbox workspace <" + path + ">";
+	}
 	m_sandboxWorkspaceCreated = !existed;
 	return {};
 }
@@ -2160,8 +2033,6 @@ std::string Application::prepareSandboxRun(SandboxSpec &sandbox, const std::stri
 	const auto execUser = getExecUser();
 	if (os::getUid() == 0 && (execUser.empty() || execUser == "root"))
 		return mode + " requires a non-root execution_user";
-	// sudo cannot read its configuration under the read baseline, and no_new_privs
-	// blocks its elevation when the daemon itself is unprivileged.
 	const auto sudoUser = sudoLoginUser();
 	if (!sudoUser.empty() && sandbox.mode == SandboxMode::Strict)
 		return mode + " cannot be combined with session_login";
@@ -2176,7 +2047,6 @@ std::string Application::prepareSandboxRun(SandboxSpec &sandbox, const std::stri
 	return {};
 }
 
-// The workspace belongs to the execution user: a changed user takes over the existing files.
 std::string Application::ensureWorkspaceOwner(const std::string &workdir, const std::string &execUser)
 {
 	const auto tmpDir = (fs::path(workdir) / "tmp").string();
@@ -2193,8 +2063,6 @@ std::string Application::ensureWorkspaceOwner(const std::string &workdir, const 
 	return {};
 }
 
-// The health probe of a native application. A sandboxed application is probed under
-// its own user and sandbox; a probe the policy refuses reports the refusal.
 std::shared_ptr<AppProcess> Application::startHealthCheck()
 {
 	auto proc = std::make_shared<AppProcess>(std::weak_ptr<Application>());
@@ -2204,7 +2072,6 @@ std::shared_ptr<AppProcess> Application::startHealthCheck()
 	std::map<std::string, std::string> envMap;
 	if (sandbox.mode == SandboxMode::Off)
 	{
-		// Unsandboxed: as before, the daemon user in the default directory.
 		user.clear();
 		workDir.clear();
 	}
@@ -2239,7 +2106,6 @@ const std::string Application::getExecUser() const
 #else
 	const bool switchingDisabled = Configuration::instance()->getDisableExecUser();
 	std::string executeUser = switchingDisabled ? std::string() : m_executionUser;
-	// System Apps keep the daemon identity unless they select a user.
 	if (executeUser.empty() && !switchingDisabled && m_kind != Kind::System)
 	{
 		executeUser = Configuration::instance()->getDefaultExecUser();
@@ -2247,8 +2113,6 @@ const std::string Application::getExecUser() const
 
 	if (executeUser.empty())
 	{
-		// A container maps only an explicitly chosen user: a daemon-user fallback would override the
-		// image's own USER with a name most images do not define (and with root on a root-host install).
 		if (m_dockerImage.empty())
 		{
 			static const auto osUser = os::getUsernameByUid();
@@ -2277,9 +2141,6 @@ const std::string &Application::getCmdLine() const
 
 void Application::healthCheck()
 {
-	// Container health is owned by the container verdict (image HEALTHCHECK or
-	// the in-container probe on the health worker's cadence); a per-tick
-	// phase-based write here would overwrite it between rounds.
 	if (m_healthCheckCmd.empty() && !isContainerized())
 	{
 		this->health(m_runtime->load().phase == Runtime::Run::Phase::Running);
@@ -2317,10 +2178,6 @@ std::tuple<std::string, bool, int> Application::getOutput(long &position, long m
 		return std::make_tuple(output, finished, exitCode);
 	}
 
-	// A caller asking for a specific run (process uuid, current index) while this app
-	// hosts no run object would otherwise poll the stdout file forever without ever
-	// receiving an exit status; fail fast instead so clients can distinguish "gone"
-	// from "pending".
 	if (!processUuid.empty() && index == 0)
 	{
 		throw NotFoundException("No corresponding process running or the given process uuid is wrong");
@@ -2365,7 +2222,6 @@ void Application::unsubscribeRunCompletion(RunCompletionSubscription subscriptio
 			}
 		}
 	}
-	// removedCallback and its captures are destroyed after runMutex is released.
 }
 
 void Application::initMetrics()
@@ -2378,10 +2234,8 @@ void Application::initMetrics()
 		resetMetricHandles(*metrics);
 		metrics->owner = this;
 
-		// No context in unit tests that never construct one: metrics stay off there.
 		if (Configuration::instance()->prometheusEnabled() && DaemonContext::instance())
 		{
-			// One-off names are unbounded; do not create Prometheus series for them.
 			if (!isManaged())
 				return;
 			const std::map<std::string, std::string> labels = {{"application", getName()}};
@@ -2389,7 +2243,6 @@ void Application::initMetrics()
 				DaemonContext::instance()->restHandler().createPromCounter(PROM_METRIC_NAME_appmesh_application_process_starts_total,
 														   PROM_METRIC_HELP_appmesh_application_process_starts_total, labels);
 			metrics->startCount->metric().Increment(static_cast<double>(metrics->starts));
-			// TODO: Add exit outcomes only when the lifecycle exposes one simple completion point.
 			metrics->collectionError = DaemonContext::instance()->restHandler().createPromCounter(
 				PROM_METRIC_NAME_appmesh_application_metrics_collection_errors_total,
 				PROM_METRIC_HELP_appmesh_application_metrics_collection_errors_total, labels);
@@ -2487,7 +2340,6 @@ std::shared_ptr<AppProcess> Application::createProcess(const std::string &docker
 	std::shared_ptr<AppProcess> process;
 	const auto weakSelf = std::weak_ptr<Application>(std::dynamic_pointer_cast<Application>(shared_from_this()));
 
-	// The script embeds its working directory: regenerate it when that changes.
 	if ((m_shellApp || m_sessionLogin) && (m_shellAppFile == nullptr || m_shellAppFile->workingDir() != workingDir ||
 										   !Utility::isFileExist(m_shellAppFile->getShellFileName())))
 	{
@@ -2499,7 +2351,6 @@ std::shared_ptr<AppProcess> Application::createProcess(const std::string &docker
 	if (!dockerImage.empty())
 	{
 #if !defined(_WIN32)
-		// The agent's container service is the only Docker backend.
 		process = std::make_shared<DockerApiProcess>(weakSelf, appName, dockerImage);
 #else
 		throw std::invalid_argument("Docker applications are not supported on Windows");
@@ -2524,15 +2375,11 @@ std::optional<int> Application::probeContainerHealth()
 	}
 	if (!process)
 	{
-		// No run at all (never started, or between registrations): a containerized app without a live
-		// run is not healthy — the same rule the per-tick phase check applies to native apps.
 		return 1;
 	}
 	if (process->containerId().empty())
-		return std::nullopt; // pull in flight or a recovered run without its container
+		return std::nullopt;
 
-	// An image HEALTHCHECK means Docker already executes the probe on its own
-	// schedule: read the maintained verdict, never run a second probe of ours.
 	if (auto verdict = process->containerHealthVerdict())
 	{
 		if (!m_healthCheckCmd.empty())
@@ -2541,7 +2388,7 @@ std::optional<int> Application::probeContainerHealth()
 		return verdict;
 	}
 	if (m_healthCheckCmd.empty())
-		return std::nullopt; // nothing probes this container; leave health untouched
+		return std::nullopt;
 	return process->execHealthProbe(m_healthCheckCmd);
 }
 
@@ -2552,7 +2399,6 @@ void Application::reportContainerEvent(const std::string &containerId)
 		auto lock = m_process.synchronize();
 		process = *lock;
 	}
-	// A stale event (previous run, or the id is not set yet) has no owner to report for.
 	if (!process || process->containerId().empty() || process->containerId() != containerId)
 		return;
 	process->reportPolledExitAsync();
@@ -2560,9 +2406,6 @@ void Application::reportContainerEvent(const std::string &containerId)
 
 void Application::compileDockerContainerFields(Json::Value &createBody) const
 {
-	// Shell-mode and session apps run a generated script; the container needs
-	// the same file the CLI backend mounts with -v, at the identical path the
-	// command line references.
 	std::string shellBind;
 	if (m_shellAppFile && Utility::isFileExist(m_shellAppFile->getShellFileName()))
 	{
@@ -2608,7 +2451,6 @@ void Application::compileDockerContainerFields(Json::Value &createBody) const
 	}
 	if (!m_dockerVolumes.empty())
 	{
-		// Append (the shell script bind above); a wholesale assignment would unmount it.
 		if (!hostConfig["Binds"].isArray())
 			hostConfig["Binds"] = Json::Value(Json::arrayValue);
 		for (const auto &bind : m_dockerVolumes)
@@ -2623,14 +2465,13 @@ void Application::destroy()
 	const static char fname[] = "Application::destroy() ";
 
 	LOG_DBG << fname << "suicide timer ID: " << m_timerRemoveId.load();
-	this->disable(); // clears nextLaunch + sets DISABLED, so the tick won't start it
+	this->disable();
 	{
 		std::lock_guard lifecycleGuard(m_runtime->lifecycleMutex);
 		this->m_status.store(STATUS::NOTAVAILABLE);
 		++m_runtime->lifecycleGeneration;
 		m_runtime->suspendSchedule();
 	}
-	// disable() is a no-op when the app was already disabled; removal still stops every run.
 	this->stopAllProcesses();
 	this->cancelTimer(m_timerRemoveId);
 }
@@ -2663,7 +2504,6 @@ void Application::recordProcessExit(int code, bool naturalExit, AppProcess *repo
 								  : Utility::stringFormat("exited with return code: %d, msg: %s", code, error.c_str());
 	}
 
-	// Commit lifecycle state before best-effort output/event side effects.
 	const auto now = std::chrono::system_clock::now();
 	const bool dockerImagePull = !m_dockerImage.empty() && reporter->containerId().empty();
 	bool currentRun = false;
@@ -2676,8 +2516,6 @@ void Application::recordProcessExit(int code, bool naturalExit, AppProcess *repo
 				if (state.id != runId)
 					return;
 				const bool currentGeneration = state.lifecycleGeneration == m_runtime->lifecycleGeneration;
-				// A successful Docker pull is an intermediate run: accepted containers always
-				// publish their container ID before exit, while the pull process has none.
 				const bool imagePullCompleted = naturalExit && enabled && currentGeneration && code == 0 && dockerImagePull;
 				state.pid = INVALID_PID;
 				state.phase = Runtime::Run::Phase::Finalizing;
@@ -2698,9 +2536,6 @@ void Application::recordProcessExit(int code, bool naturalExit, AppProcess *repo
 			setLastError(exitError);
 		health(false);
 		m_task.terminate();
-		// Run instances are one-shot: deregister shortly after the process exits
-		// (the grace keeps output readable for late pollers, SDKs do an exit
-		// backfill). Managed apps keep their registration by design.
 		if (isOneShot())
 			scheduleRemoval(RUN_INSTANCE_EXIT_GRACE_SECONDS);
 	}
@@ -2778,17 +2613,13 @@ void Application::applyExitPolicy()
 	switch (this->exitAction(m_runtime->load().returnCode))
 	{
 	case AppBehavior::Action::STANDBY:
-		// do nothing
 		break;
 	case AppBehavior::Action::RESTART:
-		// Restart after the crash-loop backoff delay (0 for a healthy run).
-		// A managed system process gets a fresh pre-shared key from startRun.
 		this->scheduleNext(std::chrono::system_clock::now() + restartDelay());
 		LOG_DBG << fname << "Next action for <" << m_name << "> is RESTART";
 		break;
 	case AppBehavior::Action::KEEPALIVE:
-		// Restart unconditionally (bypasses m_timer), still throttled by the crash-loop backoff.
-		scheduleStartAt(std::chrono::system_clock::now() + restartDelay(/*bypassesSchedule*/ true));
+		scheduleStartAt(std::chrono::system_clock::now() + restartDelay( true));
 		LOG_DBG << fname << "Next action for <" << m_name << "> is KEEPALIVE";
 		break;
 	case AppBehavior::Action::REMOVE:
@@ -2803,10 +2634,6 @@ void Application::applyExitPolicy()
 
 std::chrono::seconds Application::restartDelay(bool bypassesSchedule)
 {
-	// Crash-loop backoff applies only to long-running apps. Periodic/cron runs are already
-	// spaced by their own schedule (and are typically short), so adding backoff would skip
-	// occurrences and wrongly penalize healthy short tasks. A restart that bypasses the
-	// schedule (keepalive) has no such spacing and must throttle itself.
 	if (isRecurring() && !bypassesSchedule)
 	{
 		return std::chrono::seconds(0);
@@ -2823,8 +2650,6 @@ void Application::scheduleStartAt(const std::chrono::system_clock::time_point &w
 {
 	const static char fname[] = "Application::scheduleStartAt() ";
 
-	// Record-only: no timer. The scheduler tick claims and starts it when `when`
-	// is reached, keeping fork/exec off the shared timer thread.
 	m_runtime->update(
 		[&](Runtime::Run &run)
 		{
@@ -2866,11 +2691,9 @@ std::uint64_t Application::consumeScheduledStart(const std::chrono::system_clock
 
 void Application::scheduleNext(std::chrono::system_clock::time_point startFrom)
 {
-	// Resolve the start-form's next occurrence; backoff spacing is already baked into startFrom.
 	const auto next = m_timer->nextTime(startFrom);
 	if (next == AppTimer::TIME_UNSET)
 	{
-		// The immutable start/end/daily schedule has no future occurrence.
 		m_runtime->suspendSchedule();
 		return;
 	}
@@ -2881,8 +2704,6 @@ void Application::scheduleRemoval(int timeoutSeconds)
 {
 	const static char fname[] = "Application::scheduleRemoval() ";
 
-	// The removal hold never shortens: the run request's lifecycle stays in
-	// charge and the exit grace / reply retention only extend it.
 	const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(timeoutSeconds);
 	if (deadline <= m_removeDeadline)
 		return;

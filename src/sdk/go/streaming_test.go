@@ -11,7 +11,6 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// newTestStream wraps raw SSE wire text in an SseStream without any transport.
 func newTestStream(raw string, task bool) *SseStream {
 	body := io.NopCloser(strings.NewReader(raw))
 	return &SseStream{body: body, scanner: &sseScanner{reader: bufio.NewReader(body)}, task: task}
@@ -26,9 +25,9 @@ func TestSseScannerParsesFramesAndSkipsPings(t *testing.T) {
 		"data: line1\n" +
 		"data: line2\n" +
 		"\n" +
-		"event: bare\n" + // named event without data dispatches with empty data
+		"event: bare\n" +
 		"\n" +
-		"data: trailing-without-boundary\n" // dropped, as in the Python SDK
+		"data: trailing-without-boundary\n"
 
 	sc := &sseScanner{reader: bufio.NewReader(strings.NewReader(raw))}
 	frames := [][2]string{}
@@ -71,7 +70,6 @@ func TestSseStreamDeliversOutputChunksAndExitEnd(t *testing.T) {
 	require.NotNil(t, end.Position)
 	require.EqualValues(t, 14, *end.Position)
 
-	// Next keeps reporting the natural end once the marker is set.
 	_, err := stream.Next()
 	require.ErrorIs(t, err, io.EOF)
 	require.NoError(t, stream.Close())

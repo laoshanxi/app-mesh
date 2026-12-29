@@ -7,12 +7,10 @@ public class AppMeshWorkerWSS extends AppMeshWorker {
     }
 
     public AppMeshWorkerWSS(String host, int port) {
-        // Worker endpoints use APP_MESH_PROCESS_KEY; the worker is not an OAuth client.
         super(new AppMeshClientWSS(host, port));
     }
 
     public AppMeshWorkerWSS() {
-        // default to localhost:6063 to mirror Python defaults
         this("127.0.0.1", 6063);
     }
 }

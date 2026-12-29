@@ -26,10 +26,6 @@ import org.json.JSONObject;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 
-/**
- * Sync-run output paging against a scripted daemon (no real engine): the first page arrives in the
- * sync-run reply, the following ones are read from the output endpoint, the run is deleted after.
- */
 public class RunAppTest {
     private static final int PAGE = AppMeshClient.SYNC_RUN_OUTPUT_PAGE_BYTES;
     private static final String RUN = "sync-run-instance";
@@ -43,7 +39,6 @@ public class RunAppTest {
         if (server != null) server.stop(0);
     }
 
-    /** One scripted reply of the daemon. */
     private static final class Reply {
         final int status;
         final Map<String, String> headers = new HashMap<>();
@@ -69,17 +64,13 @@ public class RunAppTest {
         }
     }
 
-    /** What the daemon is scripted to answer, plus a log of what the client sent. */
     private static final class Daemon {
         final List<String> requests = Collections.synchronizedList(new ArrayList<>());
-        /** Output pages following the first one. */
         final List<Reply> pages = new ArrayList<>();
-        /** No scripted pages: the output endpoint answers 404. */
         void noPages() {
             this.pages.clear();
         }
 
-        /** Status of the run DELETE (200, or a failure). */
         int deleteStatus = 200;
         String method;
         String path;
@@ -95,7 +86,6 @@ public class RunAppTest {
             return reply;
         }
 
-        /** Pages after the first one; each full page also echoes the next position. */
         void pages(byte[]... pages) {
             this.pages.clear();
             long position = 0;
@@ -109,13 +99,11 @@ public class RunAppTest {
             this.deleteStatus = status;
         }
 
-        /** Route one request; the output endpoint answers the pages in order and an empty page last. */
         Reply route(String method, String path, String query) {
             this.method = method;
             this.path = path;
             this.query = query;
             if ("POST".equals(method) && "/appmesh/apps/run".equals(path)) {
-                // The merged run route: the blocking flavor is selected by the sync=1 query.
                 if (!splitQuery(query).contains("sync=1")) {
                     return new Reply(404).text("missing sync=1 for blocking run", StandardCharsets.UTF_8);
                 }
@@ -125,7 +113,6 @@ public class RunAppTest {
             if ("GET".equals(method) && path.startsWith("/appmesh/apps/" + RUN + "/output")) {
                 requests.add("output " + query);
                 if (this.pages.isEmpty()) {
-                    // the run instance is gone (expired or removed): the endpoint answers 404
                     return new Reply(404).text("app not found", StandardCharsets.UTF_8);
                 }
                 int index = Math.min(outputReads++, this.pages.size() - 1);
@@ -142,7 +129,6 @@ public class RunAppTest {
         int outputReads;
     }
 
-    /** Split a raw query string into its {@code key=value} pairs (order is not significant). */
     private static java.util.Set<String> splitQuery(String query) {
         return new java.util.HashSet<>(Arrays.asList(query.split("&")));
     }
@@ -153,17 +139,14 @@ public class RunAppTest {
         return result;
     }
 
-    /** Plain HTTP client backed by the scripted daemon through a local stub server. */
     private AppMeshClient httpClient(final Daemon daemon) throws IOException {
         server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         server.createContext("/", (HttpExchange exchange) -> {
             URI uri = exchange.getRequestURI();
             String query = uri.getRawQuery() == null ? "" : uri.getRawQuery();
             Reply reply = daemon.route(exchange.getRequestMethod(), uri.getPath(), query);
-            // drain the request body
             byte[] buffer = new byte[4096];
             while (exchange.getRequestBody().read(buffer) != -1) {
-                // discard
             }
             exchange.getResponseHeaders().set("Content-Type", reply.headers.get("Content-Type"));
             for (Map.Entry<String, String> header : reply.headers.entrySet()) {
@@ -181,7 +164,6 @@ public class RunAppTest {
         return new AppMeshClient.Builder().baseURL("http://127.0.0.1:" + server.getAddress().getPort()).build();
     }
 
-    /** A framed-transport client (TCP/WSS) whose requests are answered by the scripted daemon. */
     private AppMeshClient framedClient(final Daemon daemon, final boolean wss) {
         return wss ? wssClient(daemon) : tcpClient(daemon);
     }
@@ -206,7 +188,6 @@ public class RunAppTest {
         };
     }
 
-    /** Answer as the framed transports do: a {@link TransportHttpURLConnection} over a {@link ResponseMessage}. */
     private HttpURLConnection framedReply(Daemon daemon, String method, String path, Map<String, String> params) {
         StringBuilder query = new StringBuilder();
         if (params != null) {
@@ -233,7 +214,6 @@ public class RunAppTest {
         return repeat(fill, PAGE);
     }
 
-    // -------- not truncated: the reply page is the whole result --------
 
     @Test
     public void testUntruncatedOutputIsUnchanged() throws Exception {
@@ -296,7 +276,6 @@ public class RunAppTest {
 
     @Test
     public void testUntruncatedMaxOutputBytesEnforcedByByteLength() throws Exception {
-        // "café" is 5 UTF-8 bytes (4 chars); ceiling counts raw bytes.
         Daemon daemon = new Daemon();
         daemon.syncReply = new Reply(200).text("café", StandardCharsets.UTF_8).header("X-Exit-Code", "0");
         client = httpClient(daemon);
@@ -333,7 +312,6 @@ public class RunAppTest {
         assertTrue(streamErr.getMessage().contains("missing-resource"), streamErr.getMessage());
     }
 
-    // -------- truncated: pages are concatenated, then the run is deleted --------
 
     @Test
     public void testPagesAreConcatenatedAndPositionAdvancesByBytes() throws Exception {
@@ -360,10 +338,9 @@ public class RunAppTest {
 
     @Test
     public void testMultiByteCharacterSplitAcrossPagesIsDecodedOnce() throws Exception {
-        // "é" is 0xC3 0xA9: its first byte closes the reply page, the second opens the next page.
         byte[] first = fullPage((byte) 'a');
         first[PAGE - 1] = (byte) 0xC3;
-        byte[] second = new byte[PAGE - 1]; // short: the last page
+        byte[] second = new byte[PAGE - 1];
         Arrays.fill(second, (byte) 'b');
         second[0] = (byte) 0xA9;
         Daemon daemon = new Daemon();
@@ -377,8 +354,6 @@ public class RunAppTest {
         Arrays.fill(expected, 'a');
         String a = new String(expected);
         Arrays.fill(expected, 'b');
-        // 1 char (2 bytes) straddles the page boundary: 2 pages of PAGE and PAGE-1 bytes
-        // Per-page decoding would produce a replacement character on each side of the boundary.
         String expectedOutput = a.substring(0, PAGE - 1) + "é" + new String(expected, 0, PAGE - 2);
         assertEquals(2 * PAGE - 2, output.length());
         assertEquals(expectedOutput, output);
@@ -432,7 +407,6 @@ public class RunAppTest {
         assertEquals(Arrays.asList("sync-run", "output stdout_position=" + PAGE, "delete"), daemon.requests);
     }
 
-    // -------- maxOutputBytes --------
 
     @Test
     public void testMaxOutputExceededThrowsAndKeepsTheRun() throws Exception {
@@ -447,7 +421,6 @@ public class RunAppTest {
         assertTrue(error.getMessage().contains("maxOutputBytes=" + (PAGE + 10)), error.getMessage());
         assertTrue(error.getMessage().contains("'" + RUN + "'"), error.getMessage());
         assertTrue(error.getMessage().contains("600 seconds"), error.getMessage());
-        // the first extra full page already exceeds the ceiling: nothing further is read
         assertEquals(Arrays.asList("sync-run", "output stdout_position=" + PAGE), daemon.requests);
     }
 
@@ -459,7 +432,6 @@ public class RunAppTest {
         daemon.pages("end".getBytes(StandardCharsets.UTF_8));
         client = httpClient(daemon);
 
-        // exactly the ceiling is allowed
         Pair<Integer, String> result = client.runApp(new JSONObject(), 60, 0, PAGE + 3);
 
         assertEquals(PAGE + 3, result.getValue().length());
@@ -478,7 +450,6 @@ public class RunAppTest {
                 () -> client.runApp(new JSONObject(), 60, 0, PAGE - 1));
 
         assertTrue(error.getMessage().contains("maxOutputBytes=" + (PAGE - 1)), error.getMessage());
-        // the first page alone is over the ceiling: no page is read and the run is kept
         assertEquals(Collections.singletonList("sync-run"), daemon.requests);
     }
 
@@ -496,7 +467,6 @@ public class RunAppTest {
 
         assertTrue(error.getMessage().contains("maxOutputBytes=" + (PAGE + 10)), error.getMessage());
         assertTrue(error.getMessage().contains("'" + RUN + "'"), error.getMessage());
-        // one page GET, and the run is kept because the short final page crossed the ceiling
         assertEquals(Arrays.asList("sync-run", "output stdout_position=" + PAGE), daemon.requests);
     }
 
@@ -529,7 +499,6 @@ public class RunAppTest {
         assertEquals(Arrays.asList("sync-run", "output stdout_position=" + PAGE), daemon.requests);
     }
 
-    // -------- framed transports (TCP / WSS) share the same paging --------
 
     @Test
     public void testTcpTransportFollowsPages() throws Exception {

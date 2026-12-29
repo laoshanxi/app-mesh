@@ -17,7 +17,7 @@ export default {
       .then(res => {
         this.setConfig(vueComp, res);
       })
-      .catch(() => { }) // onError already showed the toast
+      .catch(() => { })
       .finally(() => {
         vueComp.loading = false;
       });
@@ -33,7 +33,7 @@ export default {
           vueComp.form = res;
           ElMessage.success('Configuration updated successfully.');
         })
-        .catch(() => { }) // onError already showed the toast
+        .catch(() => { })
         .finally(() => {
           vueComp.loading = false;
         });
@@ -48,8 +48,8 @@ export default {
         vueComp.error = false;
       })
       .catch(() => {
-        vueComp.error = true; // failed fetch: show the retry alert, not an empty panel
-      }) // onError already showed the toast
+        vueComp.error = true;
+      })
       .finally(() => {
         vueComp.loading = false;
       });

@@ -1,4 +1,3 @@
-// src/common/json.cpp
 #include <memory>
 #include <string>
 
@@ -7,10 +6,6 @@
 
 namespace
 {
-	// Strict UTF-8 validation for request bodies: C0/C1 leads, overlong forms,
-	// surrogates and values above U+10FFFF are rejected. This is deliberately
-	// stricter than Utility::isValidUTF8, which also feeds the stdout encoding
-	// detection and accepts C0/C1 leads.
 	bool isValidUtf8Strict(const char *data, std::size_t size)
 	{
 		const auto *p = reinterpret_cast<const unsigned char *>(data);
@@ -43,8 +38,6 @@ namespace
 		return true;
 	}
 
-	// Replace invalid UTF-8 with U+FFFD: each invalid run (bad lead byte, or a
-	// lead with its continuation bytes) costs a single U+FFFD.
 	std::string sanitizeUtf8(const std::string &input)
 	{
 		static const char UFFFD[] = "\xEF\xBF\xBD";
@@ -62,7 +55,6 @@ namespace
 				++i;
 				continue;
 			}
-			// Consume the lead byte plus any continuation bytes that follow
 			const size_t len = Utility::utf8LeadByteLength(c);
 			if (len == 0)
 			{
@@ -123,8 +115,6 @@ namespace
 		}
 
 		Json::CharReaderBuilder builder;
-		// No comments, no trailing commas, no extra content after the root value,
-		// no NaN/Infinity: malformed request bodies stay a client fault (400).
 		builder["collectComments"] = false;
 		builder["allowComments"] = false;
 		builder["allowTrailingCommas"] = false;
@@ -152,7 +142,7 @@ namespace
 		}
 		return root;
 	}
-} // namespace
+}
 
 // Strict parse: rejects malformed JSON and invalid UTF-8
 Json::Value JSON::parse(const std::string &text)

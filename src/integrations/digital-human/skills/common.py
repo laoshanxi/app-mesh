@@ -40,7 +40,7 @@ def serve(handler):
 			response = handler(request)
 			if not isinstance(response, dict):
 				raise ValueError(f"handler must return dict, got {type(response).__name__}")
-		except Exception as exc:  # 单次坏请求不能弄挂常驻服务
+		except Exception as exc:
 			log.exception("task failed")
 			response = {"status": "error", "message": str(exc)}
 		try:

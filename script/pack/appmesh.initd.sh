@@ -1,13 +1,7 @@
 #!/usr/bin/env bash
-################################################################################
-## init.d service definition file
-## will be used when systemd is not installed on Linux
-## https://gist.github.com/mrowe/8b617a8b12a6248d48b8
-################################################################################
 
 # chkconfig: 2345 99 01
 # description: App Mesh Service - controls the App Mesh daemon
-#
 ### BEGIN INIT INFO
 # Provides:          appmesh
 # Required-Start:    $local_fs $remote_fs $network $syslog
@@ -18,38 +12,32 @@
 # Description:       Controls the App Mesh service
 ### END INIT INFO
 
-set -e # Exit on error
-set -u # Exit on undefined variables
+set -e
+set -u
 
-# Environment variables with fallback defaults
 export PROG_HOME="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}" 2>/dev/null || echo "${BASH_SOURCE[0]}")")/.." && pwd -P)"
 export PROG=${PROG:-"${PROG_HOME}/bin/appmesh"}
 
-# Constants
-readonly TIMEOUT_SECONDS=10                              # Start timeout (seconds)
-readonly STOP_TIMEOUT_SECONDS=3                          # Graceful stop timeout (seconds)
-readonly SLEEP_INTERVAL=0.2                              # Check interval (seconds)
-readonly MAX_ATTEMPTS=$((TIMEOUT_SECONDS * 5))           # 5 attempts per second (1/0.2)
-readonly STOP_MAX_ATTEMPTS=$((STOP_TIMEOUT_SECONDS * 5)) # Same cadence as MAX_ATTEMPTS
+readonly TIMEOUT_SECONDS=10
+readonly STOP_TIMEOUT_SECONDS=3
+readonly SLEEP_INTERVAL=0.2
+readonly MAX_ATTEMPTS=$((TIMEOUT_SECONDS * 5))
+readonly STOP_MAX_ATTEMPTS=$((STOP_TIMEOUT_SECONDS * 5))
 ENV_FILE="$PROG_HOME/appmesh.default"
 if [ ! -r "$ENV_FILE" ] && [ -n "${APPMESH_WORK_DIR:-}" ] && [ -r "${APPMESH_WORK_DIR}/appmesh.default" ]; then
     ENV_FILE="${APPMESH_WORK_DIR}/appmesh.default"
 fi
 readonly ENV_FILE
 
-# Exit codes as per LSB standards
 readonly LSB_OK=0
 readonly LSB_INVALID_ARGS=2
 readonly LSB_NOT_RUNNING=3
-readonly LSB_NOT_ROOT=4
 readonly LSB_NOT_INSTALLED=5
 readonly LSB_NOT_CONFIGURED=6
 readonly LSB_NOT_RUNNING_RELOAD=7
 
-# Source LSB functions if available
 [ -r /lib/lsb/init-functions ] && . /lib/lsb/init-functions
 
-# Parse installer KEY=VALUE entries without shell evaluation.
 load_environment() {
     local assignment=""
     local trimmed=""
@@ -143,7 +131,7 @@ is_alive() {
     # spaces and parentheses, so the last ") " ends it.
     rest=${stat_line##*') '}
     case ${rest:0:1} in
-    Z | X) return 1 ;; # zombie / dead: exited, just not reaped yet
+    Z | X) return 1 ;;
     esac
     return 0
 }
@@ -153,7 +141,6 @@ is_running() {
     pid=$(read_pid) || return 1
     is_alive "$pid" || return 1
 
-    # Guard against PID reuse: if /proc is available, verify the process is appmesh
     if [ -r "/proc/$pid/comm" ]; then
         local comm
         read -r comm <"/proc/$pid/comm" 2>/dev/null || comm=""
@@ -176,7 +163,6 @@ start_service() {
         return $LSB_NOT_CONFIGURED
     }
 
-    # Enable core dumps. APPMESH_CORE_DUMP=0 opts out.
     [ "${APPMESH_CORE_DUMP:-1}" != "0" ] && ulimit -c unlimited 2>/dev/null || true
 
     if [ "$(id -u)" = "0" ] && [ -n "${APPMESH_DAEMON_EXEC_USER:-}" ]; then
@@ -201,7 +187,6 @@ start_service() {
         nohup "$PROG" </dev/null >/dev/null 2>&1 &
     fi
 
-    # Wait for process with timeout
     local attempt=0
     sleep 1
     while ! is_running && [ $attempt -lt $MAX_ATTEMPTS ]; do
@@ -233,7 +218,6 @@ stop_service() {
 
     kill -TERM "$pid" 2>/dev/null || true
 
-    # Wait up to STOP_TIMEOUT_SECONDS for graceful shutdown
     local attempt=0
     while is_alive "$pid" && [ $attempt -lt $STOP_MAX_ATTEMPTS ]; do
         sleep $SLEEP_INTERVAL
@@ -243,7 +227,6 @@ stop_service() {
     if is_alive "$pid"; then
         log "warn" "Graceful stop timed out after ${STOP_TIMEOUT_SECONDS}s; sending SIGKILL to PID $pid"
         kill -KILL "$pid" 2>/dev/null || true
-        # Brief wait for exit; an unreaped zombie is caught by is_alive
         attempt=0
         while is_alive "$pid" && [ $attempt -lt 5 ]; do
             sleep $SLEEP_INTERVAL

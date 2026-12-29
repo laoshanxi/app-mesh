@@ -1,4 +1,3 @@
-// src/daemon/application/AppStdoutLog.h
 #pragma once
 
 #include <memory>

@@ -24,7 +24,6 @@ import { useUserStore } from "@/store/user";
 export default {
   name: "Page401",
   computed: {
-    // Zero permissions separates an unenrolled account from a merely denied page.
     noRoles() {
       const permissions = useUserStore().permissions;
       return Array.isArray(permissions) && permissions.length === 0;

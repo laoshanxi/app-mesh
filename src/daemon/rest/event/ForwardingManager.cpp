@@ -1,4 +1,3 @@
-// src/daemon/rest/event/ForwardingManager.cpp
 #include "ForwardingManager.h"
 
 #include <algorithm>
@@ -37,11 +36,8 @@ namespace
 		return value["subscription_id"].asString();
 	}
 
-	/// Transport of this build: the TCP API.
 	std::shared_ptr<ForwardingStream> createForwardingStream() { return std::make_shared<TcpClientStream>(); }
 
-	/// Fingerprint of the bearer a peer pins at the upgrade; the raw token never
-	/// becomes a pool key.
 	std::string bearerFingerprint(const std::string &bearer)
 	{
 		if (bearer.empty())
@@ -56,8 +52,6 @@ namespace
 		}
 	}
 
-	/// A target without a port uses this node's TCP API port; an explicit port is
-	/// honored as given. Out-of-range returns -1 so the caller rejects the request.
 	int normalizeForwardPort(int port)
 	{
 		auto config = Configuration::instance();
@@ -75,16 +69,10 @@ namespace
 	}
 }
 
-// Bounds the blocking connect + TLS handshake to a forwarding peer. A healthy
-// peer completes it in well under a second, so this mostly sets how long a
-// dead peer holds requests; connections are pooled, so only new connects pay.
 constexpr int FORWARD_CONNECT_TIMEOUT_SECONDS = 3;
 
-// A silent peer keeps its pooled connection open forever; drop it on reuse once
-// its oldest request waited this long without a single inbound byte.
 constexpr int64_t FORWARD_STALE_RESPONSE_MS = 30 * 1000;
 
-// A rotated-away bearer leaves its connection behind, so drop silent, unused ones.
 constexpr int64_t FORWARD_IDLE_REAP_MS = 600 * 1000;
 
 constexpr std::size_t FORWARD_SWEEP_INTERVAL_MS = 5000;
@@ -137,9 +125,6 @@ bool ForwardingConnection::addRequest(const std::string &uuid, std::shared_ptr<H
 	int64_t prevOldest = oldestPendingTime.load(std::memory_order_relaxed);
 	if (prevOldest == 0 || now < prevOldest)
 		oldestPendingTime.store(now, std::memory_order_relaxed);
-	// failAll() may have swept between insert and this check. Whoever erases
-	// the entry owns the reply: if failAll got it, it replies and we report
-	// success; if we erase it here, the caller answers with a 502.
 	if (closed.load(std::memory_order_acquire) && pending_requests.erase(uuid))
 		return false;
 	return true;
@@ -268,8 +253,6 @@ void ForwardingConnection::handleResponse(Response &response)
 
 void ForwardingConnection::failAll(const std::string &msg)
 {
-	// The store orders before the sweep, so a request that inserts afterwards
-	// either lands in the sweep or self-erases in addRequest().
 	closed.store(true, std::memory_order_release);
 	std::vector<std::string> keys;
 	pending_requests.visit_all([&keys](auto &entry) { keys.push_back(entry.first); });
@@ -430,23 +413,18 @@ std::shared_ptr<ForwardingConnection> ForwardingManager::getOrCreateConnection(c
 	static const char fname[] = "ForwardingManager::getOrCreateConnection() ";
 
 	auto stream = createForwardingStream();
-	// An upgrade-authenticated peer pins the identity, so the bearer is part of
-	// the connection identity.
 	const bool pinsPrincipal = stream->pinsHandshakePrincipal();
 	std::string fingerprint = pinsPrincipal ? bearerFingerprint(bearer) : std::string();
-	std::string key = host + ":" + std::to_string(port); // same host may serve different ports
+	std::string key = host + ":" + std::to_string(port);
 	if (pinsPrincipal)
 		key += "|" + fingerprint;
 
 	std::shared_ptr<ForwardingConnection> conn;
-	// Phase 1: check the pool, evict stale
 	std::shared_ptr<ForwardingConnection> deadConn;
 	std::vector<std::pair<std::string, std::shared_ptr<ForwardingConnection>>> idleConns;
 	m_connections.visit(key, [&conn](auto &entry) { conn = entry.second; });
 	if (conn)
 	{
-		// A pooled entry can outlive its socket: validate the stream's own
-		// state first or every request would be queued on a dead connection.
 		if (!conn->closed.load(std::memory_order_acquire))
 		{
 			if (conn->stream && conn->stream->connected() && !conn->hasStaleRequests())
@@ -454,13 +432,10 @@ std::shared_ptr<ForwardingConnection> ForwardingManager::getOrCreateConnection(c
 			LOG_WAR << fname << "Pooled connection to " << key << " is dead or not answering; evicting and reconnecting";
 			deadConn = conn;
 		}
-		// Erase only the visited entry; a racing thread may have published a new one.
 		m_connections.erase_if(key, [&conn](auto &entry) { return entry.second == conn; });
 		conn.reset();
 	}
 
-	// Only a transport that pins the upgrade identity accumulates per-bearer
-	// connections.
 	if (pinsPrincipal)
 	{
 		m_connections.visit_all(
@@ -472,8 +447,6 @@ std::shared_ptr<ForwardingConnection> ForwardingManager::getOrCreateConnection(c
 		for (const auto &entry : idleConns)
 			m_connections.erase_if(entry.first, [&entry](auto &e) { return e.second == entry.second; });
 	}
-	// Outside m_connections: failAll touches client replies — keep the lock
-	// order stream-internal locks → m_connections.
 	if (deadConn)
 	{
 		deadConn->failAll("Forwarding host connection lost");
@@ -488,9 +461,6 @@ std::shared_ptr<ForwardingConnection> ForwardingManager::getOrCreateConnection(c
 			conn->stream->shutdown();
 	}
 
-	// Phase 2: create connection outside lock (avoids holding map lock during connect).
-	// IMPORTANT: set callbacks BEFORE connect() — the connection/message callbacks
-	// can fire as soon as the event loop starts dialing.
 	conn = std::make_shared<ForwardingConnection>();
 	conn->host = host;
 	conn->port = port;
@@ -515,7 +485,6 @@ std::shared_ptr<ForwardingConnection> ForwardingManager::getOrCreateConnection(c
 			}
 		});
 
-	// Safe: ForwardingManager is a process-lifetime singleton
 	stream->onClose(
 		[this, weakConn, key]()
 		{
@@ -524,7 +493,6 @@ std::shared_ptr<ForwardingConnection> ForwardingManager::getOrCreateConnection(c
 			{
 				c->failAll("Forwarding host connection closed");
 			}
-			// Only unbind if the mapped connection is this one (not a race winner)
 			m_connections.erase_if(key, [&weakConn](auto &entry) { return entry.second == weakConn.lock(); });
 		});
 
@@ -533,14 +501,12 @@ std::shared_ptr<ForwardingConnection> ForwardingManager::getOrCreateConnection(c
 	ForwardingConnectOptions options;
 	options.host = host;
 	options.port = port;
-	// One transport mode cluster-wide: a plaintext node forwards plaintext.
 	options.useTLS = forwardConfig->getSslEnabled();
 	options.ca = options.useTLS && verifyServer
 					 ? TlsConfig::resolveCaFile(forwardConfig->getSSLCaPath(), forwardConfig->getRuntimeDir())
 					 : std::string();
 	options.verifyPeer = verifyServer;
 	options.bearer = bearer;
-	// A peer that requires client certificates cannot be reached without them.
 	const auto clientCert = forwardConfig->getSSLClientCertificateFile();
 	if (!clientCert.empty())
 	{
@@ -550,7 +516,6 @@ std::shared_ptr<ForwardingConnection> ForwardingManager::getOrCreateConnection(c
 	options.timeoutSeconds = FORWARD_CONNECT_TIMEOUT_SECONDS;
 	if (bearer.empty() && pinsPrincipal)
 	{
-		// A bearer-less hop only works against a loopback peer.
 		LOG_WAR << fname << "Forwarding to " << key << " without a bearer; only a loopback peer accepts that upgrade";
 	}
 	if (!stream->connect(options))
@@ -561,9 +526,6 @@ std::shared_ptr<ForwardingConnection> ForwardingManager::getOrCreateConnection(c
 	conn->stream = std::move(stream);
 	conn->lastResponseTime.store(steadyNowMs(), std::memory_order_relaxed);
 
-	// Phase 3: publish, handling the race where another thread created the
-	// same connection. insert_or_visit runs atomically per key, so exactly one
-	// creator wins; a losing creator finds the winner's entry here.
 	while (true)
 	{
 		std::shared_ptr<ForwardingConnection> existing;
@@ -573,11 +535,9 @@ std::shared_ptr<ForwardingConnection> ForwardingManager::getOrCreateConnection(c
 			return conn;
 		if (!existing->closed.load(std::memory_order_acquire))
 		{
-			// Another thread won the race — close our connection and use theirs
 			conn->stream->shutdown();
 			return existing;
 		}
-		// Stale entry: remove only that exact entry and retry.
 		m_connections.erase_if(key, [&existing](auto &entry) { return entry.second == existing; });
 	}
 
@@ -599,7 +559,6 @@ bool ForwardingManager::forward(const std::string &host, int port, const std::sh
 		return true;
 	}
 
-	// Any outbound failure must end as a 502, not as an uncaught exception.
 	try
 	{
 		const auto bearer = request->m_headers.get(HTTP_HEADER_JWT_Authorization);
@@ -610,7 +569,6 @@ bool ForwardingManager::forward(const std::string &host, int port, const std::sh
 			return true;
 		}
 
-		// Register request before sending so the response callback can find it
 		if (!conn->addRequest(request->m_uuid, request, computeForwardTimeoutMs(request)))
 		{
 			request->reply(web::http::status_codes::BadGateway, Utility::text2json("Forwarding connection closed"));
@@ -620,7 +578,6 @@ bool ForwardingManager::forward(const std::string &host, int port, const std::sh
 		auto data = request->serialize();
 		if (data.empty() || !conn->stream->send(data.data(), data.size()))
 		{
-			// Refused send: drop the connection and fail its pending requests now.
 			conn->stream->shutdown();
 			conn->failAll("Failed to send to forwarding host");
 		}

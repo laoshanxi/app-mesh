@@ -417,7 +417,6 @@ public final class AppControl {
                 System.out.flush();
             }
         } catch (java.net.SocketTimeoutException e) {
-            // The requested follow window ended.
         }
     }
 

@@ -1,4 +1,3 @@
-// src/daemon/rest/event/Data.cpp
 #include <cstring>
 
 #include <json/json.h>
@@ -14,7 +13,6 @@ Response::~Response() {}
 
 namespace
 {
-	// msgpack packs into any stream with write(const char *, size_t).
 	struct StringWriteStream
 	{
 		std::string &out;
@@ -32,8 +30,6 @@ std::string Response::serialize() const
 
 namespace
 {
-/// Shared msgpack frame decode: logs and returns false on any failure, leaving
-/// `out` untouched.
 template <typename T>
 bool msgpackUnpack(const char *data, std::size_t dataSize, T &out, const char *fname, const char *kind)
 {
@@ -51,7 +47,7 @@ bool msgpackUnpack(const char *data, std::size_t dataSize, T &out, const char *f
 	}
 	return false;
 }
-} // namespace
+}
 
 bool Response::deserialize(const std::uint8_t *data, std::size_t dataSize)
 {

@@ -1,4 +1,3 @@
-# app_output.py
 """Application output information."""
 
 from dataclasses import dataclass

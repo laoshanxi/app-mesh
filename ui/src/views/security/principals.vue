@@ -18,9 +18,6 @@
         ref="principalTable" :key="tableKey" v-loading="listLoading" :data="list" element-loading-text="Loading" border
         style="width: 100%" height="100%" class="fix-table" highlight-current-row @current-change="currentRowChange"
       >
-        <!-- A principal_id is "oidc:" + a 64-char hash (69 chars, ~502px), and rows with no
-             display_name show it in full; it needs the room that the sparse columns were
-             holding. The tooltip is a safety net for an even longer id. -->
         <el-table-column label="Principal" min-width="520" show-overflow-tooltip>
           <template #default="scope">{{ scope.row.display_name || scope.row.principal_id }}</template>
         </el-table-column>
@@ -43,13 +40,10 @@
           <template #default="scope">{{ scope.row.execution_user }}</template>
         </el-table-column>
 
-        <!-- sandbox.mode of the overlay; empty while the principal follows the node default -->
         <el-table-column label="Sandbox" width="90">
           <template #default="scope">{{ scope.row.sandbox && scope.row.sandbox.mode }}</template>
         </el-table-column>
 
-        <!-- min-width so role tags keep their room; without it this column just
-             absorbs whatever the flexible columns leave and clips the tags. -->
         <el-table-column label="Roles" min-width="200">
           <template #default="scope">
             <el-tag v-for="(role, index) in scope.row.roles" :key="index" type="info" style="margin:0px 5px 5px 0px;">
@@ -63,8 +57,6 @@
       </el-table>
     </el-row>
 
-    <!-- Principal overlay editor: identities live in Dex; the engine stores only the overlay
-         (status/execution_user/sandbox/roles). principal_id = stable id derived from issuer + subject. -->
     <el-drawer v-model="formVisible" class="right-drawer" size="50%">
       <template #header>
         <span>{{ formMode === 'new' ? 'Add principal overlay' : 'Update principal overlay' }}</span>
@@ -135,7 +127,7 @@ export default {
 
       currentRow: null,
       formVisible: false,
-      formMode: "update", // new | update
+      formMode: "update",
       roleOptions: [],
       kindOptions: [
         { label: "user", value: "user" },
@@ -174,13 +166,11 @@ export default {
     canDelete() {
       return useUserStore().permissions?.includes("principal-delete");
     },
-    // tombstoned overlays are not editable: the backend only accepts active/disabled
     isTombstoned() {
       return this.currentRow?.status === "tombstoned";
     },
   },
   watch: {
-    // the backend derives the principal id from issuer + subject; show it live
     "principalForm.issuer": "updatePrincipalId",
     "principalForm.subject": "updatePrincipalId",
   },
@@ -192,7 +182,7 @@ export default {
     statusTagType(status) {
       if (status === "active") return "success";
       if (status === "disabled") return "danger";
-      return "info"; // tombstoned
+      return "info";
     },
     async updatePrincipalId() {
       if (this.formMode !== "new") return;
@@ -200,7 +190,6 @@ export default {
       this.principalForm.principal_id =
         issuer && subject ? await computePrincipalId(this.normalizeIssuer(issuer), subject.trim()) : "";
     },
-    // mirror the backend's normalizeIssuer: trim and drop trailing '/'
     normalizeIssuer(issuer) {
       return issuer.trim().replace(/\/+$/, "");
     },
@@ -248,7 +237,7 @@ export default {
             }
           },
           () => {
-            this.listError = true; // failed fetch: retryable empty-state, not "No Data"
+            this.listError = true;
             this.listLoading = false;
           }
         )
@@ -309,12 +298,11 @@ export default {
           const policy = {
             status: form.status,
             execution_user: form.execution_user,
-            sandbox: { mode: form.sandbox_mode }, // an empty mode removes the override
+            sandbox: { mode: form.sandbox_mode },
             roles: form.roles,
           };
           if (this.formMode === "new") {
             principalId = await computePrincipalId(this.normalizeIssuer(form.issuer), form.subject.trim());
-            // creation requires the full identity in the body; id = stable id from issuer+subject
             await getClient().updatePrincipal(principalId, {
               kind: form.kind,
               issuer: this.normalizeIssuer(form.issuer),
@@ -328,7 +316,7 @@ export default {
           this.formVisible = false;
           this.refreshData();
         } catch (error) {
-          console.warn(error); // onError already showed the toast
+          console.warn(error);
         } finally {
           this.saving = false;
         }
@@ -363,7 +351,6 @@ export default {
             this.listLoading = false;
           });
       }).catch(() => {
-        // confirm dialog dismissed — nothing to delete
       });
     },
     currentRowChange(currentRow) {
@@ -387,7 +374,6 @@ export default {
   margin-bottom: 8px;
 }
 
-/* Flex-fill: page fills app-main; the table row fills the rest. No pixel heights. */
 .app-container {
   display: flex;
   flex-direction: column;
@@ -399,9 +385,6 @@ export default {
   flex: 1 1 auto;
   min-height: 0;
   margin-bottom: 0;
-  /* el-row is a wrapping row-flex container: a height:100% child inside it resolves
-     against content height and overflows. Block layout keeps the percentage chain
-     so the table's horizontal scrollbar pins to the bottom of the viewport. */
   display: block;
 }
 
@@ -415,7 +398,6 @@ export default {
 }
 
 .right-drawer .dialog-footer {
-  /* same action-bar metrics as the Configuration page footer */
   border-top: 1px solid #ebeef5;
   background-color: #ffffff;
   width: 100%;

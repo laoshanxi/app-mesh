@@ -7,10 +7,6 @@ import getPageTitle from "@/utils/get-page-title";
 import { completeAuthorizationLogin } from "@/utils/oidc";
 import { checkPermission, filterRoutes, firstMenuPath } from "@/utils/permission";
 
-// "Validate the cached session once per page-load" lives in the user store
-// (user.validated): getInfo and handleLoginSuccess both set it, so a
-// login that just verified the bearer doesn't refetch principal + permissions
-// when the next guard run revalidates.
 
 const finishLoading = (immediate = false) => {
   progress.done();
@@ -36,8 +32,6 @@ const handleRouterError = (error, type = "error") => {
 };
 
 router.beforeEach(async (to, from, next) => {
-  // The Dex redirect lands on /oauth/callback?code&state (directly or via an entry relay);
-  // the hash router never routes it, so exchange the code here before any navigation.
   if (window.location.search.includes("code=")) {
     let result;
     try {
@@ -69,7 +63,6 @@ router.beforeEach(async (to, from, next) => {
 
   if (!userStore.name) {
     try {
-      // No cached identity: verify with the server (or go to login).
       await userStore.getInfo();
       next({ ...to, replace: true });
     } catch {
@@ -79,7 +72,6 @@ router.beforeEach(async (to, from, next) => {
     return;
   }
 
-  // Cached identity not yet validated this page-load: confirm it is alive, else re-login.
   if (!userStore.validated) {
     try {
       await userStore.getInfo();
@@ -94,8 +86,6 @@ router.beforeEach(async (to, from, next) => {
     to.meta?.roles &&
     !checkPermission(userStore.permissions, to.meta.roles)
   ) {
-    // Root landing on the default page without its permission: fall through to
-    // the first menu entry the user may actually open instead of showing 401.
     if (from.path === "/" && to.path === "/applications/index") {
       const fallback = firstMenuPath(filterRoutes(constantRoutes));
       next(fallback && fallback !== to.path ? { path: fallback, replace: true } : { path: "/401", replace: true });

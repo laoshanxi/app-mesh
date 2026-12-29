@@ -96,7 +96,7 @@ pip install pre-commit
 pre-commit install
 ```
 
-The hooks run: cpplint, pylint, golangci-lint, shellcheck, eslint, Checkstyle, gitleaks (secret detection), trailing-whitespace, and end-of-file-fixer.
+The hooks run: cpplint, pylint, golangci-lint, shellcheck, eslint, Checkstyle, gitleaks (secret detection), trailing-whitespace, end-of-file-fixer, and no-co-author-trailer (commit-msg stage).
 
 ## Commit Messages
 

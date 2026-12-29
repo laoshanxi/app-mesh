@@ -1,4 +1,3 @@
-// src/common/os/pstree.cpp
 #include "pstree.h"
 
 #include <functional>
@@ -15,7 +14,6 @@ namespace os
 	{
 		if (process.pid == pid)
 		{
-			// make a copy of this
 			return std::make_shared<ProcessTree>(*this);
 		}
 
@@ -43,11 +41,6 @@ namespace os
 
 	uint64_t ProcessTree::totalFileDescriptors(const std::string &rootCommand) const
 	{
-		// A forked child inherits a full copy of the root's descriptor table and
-		// only drops it at exec, so for a window after every spawn the tree total
-		// is inflated by the root's own count. A pre-exec copy still runs the
-		// root's exact command line; such descendants are skipped. Command lines
-		// are read live because snapshot entries carry at best a truncated comm.
 		uint64_t result = os::getOpenFileDescriptorCount(process.pid);
 		for (const ProcessTree &child : children)
 		{
@@ -60,7 +53,6 @@ namespace os
 
 	uint64_t ProcessTree::totalCpuTime() const
 	{
-		// Linux also exposes waited-child time; macOS and Windows expose own user/system time.
 #if defined(__APPLE__) || defined(_WIN32)
 		const auto ownCpuTime = static_cast<uint64_t>(process.utime + process.stime);
 #else
@@ -84,7 +76,6 @@ namespace os
 
 	pid_t ProcessTree::findLeafPid() const
 	{
-		// Follow the first-child chain down to a leaf.
 		if (!this->children.empty())
 			return this->children.front().findLeafPid();
 		return this->process.pid;
@@ -196,7 +187,6 @@ namespace os
 		auto result = build(pid);
 		if (!result)
 		{
-			// Sampling race: the process exited since the snapshot; callers take the empty tree.
 			LOG_DBG << fname << "No process <" << pid << "> found in process list";
 		}
 		return result;
@@ -217,11 +207,10 @@ namespace os
 		auto processTree = static_cast<std::list<Process> *>(ptree);
 		if (processTree->empty())
 		{
-			// make the cache
 			*processTree = os::processes();
 		}
 
 		return pstree(pid, *processTree);
 	}
 
-} // namespace os
+}

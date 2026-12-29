@@ -1,4 +1,3 @@
-// client_http.rs
 
 use async_trait::async_trait;
 use base64::Engine;
@@ -32,9 +31,6 @@ use nix::unistd::{chown, Gid, Group, Uid, User as UnixUser};
 
 type Result<T> = std::result::Result<T, AppMeshError>;
 
-// ---------------------------------------------------------------------------
-// Helper: build small header/query maps without per-call HashMap::new boilerplate
-// ---------------------------------------------------------------------------
 macro_rules !hmap
 {
 	() =>{HashMap::new ()};
@@ -46,9 +42,6 @@ macro_rules !hmap
 ;
 }
 
-// ---------------------------------------------------------------------------
-// HTTPRequester
-// ---------------------------------------------------------------------------
 
 /// HTTP-based requester implementation
 pub struct HTTPRequester {
@@ -73,8 +66,6 @@ impl HTTPRequester {
         danger_accept_invalid_certs: bool,
     ) -> Result<Self> {
         let timeout = timeout.unwrap_or(Duration::from_secs(60));
-        // Engine SDK sessions deliberately have no cookie store. Browser application
-        // state is a separate concern; SDK authentication is RFC 6750 Bearer-only.
         let verify = if danger_accept_invalid_certs {
             crate::tls_config::SslVerify::False
         } else {
@@ -126,8 +117,6 @@ impl HTTPRequester {
                 .or_insert_with(|| format!("{}{}", HTTP_HEADER_AUTH_BEARER, token));
         }
 
-        // Poisoning is benign here (guarded state stays valid), so recover the guard.
-        // Sent as given: a bare host is resolved to the server's own service port; the
         // client-side port may be a host-side mapping that does not exist on the target.
         if let Some(forward_to) = self.forward_to.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
             headers.insert(HTTP_HEADER_KEY_FORWARDING_HOST.to_string(), forward_to.clone());
@@ -277,9 +266,6 @@ impl Requester for HTTPRequester {
         query: Option<HashMap<String, String>>,
         fail_on_error: bool,
     ) -> Result<Option<reqwest::Response>> {
-        // A streaming body cannot be hashed without buffering it. The streamed
-        // file and SSE endpoints are exempt (empty-string hash); a body-less
-        // request hashes the empty string; anything else cannot be signed.
         let signed_body_sha256 = {
             let signer = self.signer.read().unwrap_or_else(|e| e.into_inner());
             match signer.as_ref() {
@@ -325,9 +311,6 @@ impl Requester for HTTPRequester {
     }
 }
 
-// ---------------------------------------------------------------------------
-// AppMeshClient
-// ---------------------------------------------------------------------------
 
 /// Main AppMesh client for interacting with the AppMesh service.
 ///
@@ -624,7 +607,6 @@ impl AppMeshClient {
             return;
         }
 
-        // Cancel any existing refresh task first
         self.cancel_refresh_task();
 
         let weak = Arc::downgrade(self);
@@ -640,14 +622,12 @@ impl AppMeshClient {
                     Self::compute_refresh_plan(&client)
                 };
                 if failures > 0 {
-                    // Retry on the backoff schedule, not the stale plan.
                     sleep_duration = Self::refresh_retry_delay(failures);
                     due = true;
                 }
 
                 tokio::time::sleep(sleep_duration).await;
 
-                // Re-acquire the client (it may have been dropped)
                 let Some(client) = weak.upgrade() else { break };
                 if !client.auto_refresh.load(Ordering::Relaxed) {
                     break;
@@ -667,7 +647,6 @@ impl AppMeshClient {
                     }
                     Err(e) => {
                         failures = failures.saturating_add(1);
-                        // Log sparsely: a daemon outage must not flood at the backoff rate.
                         // Not is_multiple_of: that needs Rust 1.87 and this crate declares
                         // no MSRV, so it would silently raise the bar for consumers.
                         #[allow(clippy::manual_is_multiple_of)]
@@ -689,8 +668,7 @@ impl AppMeshClient {
         let lifetime = if iat > 0 && exp > iat { exp - iat } else { exp.saturating_sub(now) };
         let margin = ((lifetime as f64 * (1.0 - TOKEN_REFRESH_LIFETIME_RATIO)) as u64).max(TOKEN_REFRESH_MARGIN_SECS);
 
-        // Jitter derived from the token: stable across polls, distinct per client.
-        let mut hash: u32 = 2166136261; // FNV-1a
+        let mut hash: u32 = 2166136261;
         for b in token.as_bytes() {
             hash ^= *b as u32;
             hash = hash.wrapping_mul(16777619);
@@ -699,8 +677,6 @@ impl AppMeshClient {
         let offset = ((hash % 2001) as f64 / 1000.0 - 1.0) * spread;
         let jittered = ((margin as f64) + offset).max(1.0) as u64;
 
-        // Clamp last: the floor (and its jitter) must never exceed the token's own life,
-        // or the loop would spin at ~1Hz.
         if lifetime > 0 {
             jittered.min(lifetime / 2)
         } else {
@@ -714,13 +690,10 @@ impl AppMeshClient {
         let poll = Duration::from_secs(TOKEN_REFRESH_INTERVAL_SECS);
 
         let Some(jwt_str) = client.get_access_token() else {
-            // A held refresh token can still mint a new access token; with neither
-            // credential there is nothing to renew, so just idle.
             let has_provider = client.token_provider.lock().unwrap_or_else(|error| error.into_inner()).is_some();
             return if has_provider { (Duration::from_secs(1), true) } else { (poll, false) };
         };
 
-        // Unreadable lifetime: fall back to the fixed cadence.
         let Some((exp, iat)) = Self::decode_jwt_times(&jwt_str) else {
             return (poll, true);
         };
@@ -728,11 +701,11 @@ impl AppMeshClient {
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs();
         let refresh_at = exp.saturating_sub(Self::refresh_margin(&jwt_str, exp, iat, now));
         if refresh_at <= now {
-            return (Duration::from_secs(1), true); // at or past the refresh point
+            return (Duration::from_secs(1), true);
         }
         let wait = refresh_at - now;
         if wait > TOKEN_REFRESH_INTERVAL_SECS {
-            (poll, false) // not due yet; wake up only to re-evaluate
+            (poll, false)
         } else {
             (Duration::from_secs(wait), true)
         }
@@ -753,7 +726,6 @@ impl AppMeshClient {
             return None;
         }
 
-        // Decode the payload (second part) using base64 URL-safe no-pad
         let payload_bytes = base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(parts[1]).ok()?;
         let payload: Value = serde_json::from_slice(&payload_bytes).ok()?;
         let exp = payload.get("exp")?.as_u64()?;
@@ -856,7 +828,6 @@ impl AppMeshClient {
     }
 }
 
-/// Legacy app routes that take their namespace from `X-AppMesh-Namespace`.
 fn is_legacy_app_path(path: &str) -> bool {
     path == "/appmesh/apps"
         || path.starts_with("/appmesh/apps/")
@@ -966,7 +937,6 @@ impl AppMeshClient {
             )
             .await?;
 
-        // Now we can read headers *and* body without cloning, thanks to &self on ResponseExt
         let mut out =
             AppOutput { status_code: resp.status().as_u16(), output: resp.text()?, output_position: None, exit_code: None };
 
@@ -2379,7 +2349,6 @@ mod tests {
         assert_eq!(event, "stdout");
         assert_eq!(payload["position"], 0);
         assert_eq!(payload["output"], "token1 ");
-        // A comment-only block dispatches nothing and resets the frame state.
         assert!(parser.feed_line(": ping").unwrap().is_none());
         assert!(parser.feed_line("").unwrap().is_none());
     }
@@ -2420,14 +2389,11 @@ mod tests {
             _ => panic!("an error end must map to a request error"),
         }
 
-        // A timeout end maps to a connection (timeout) error.
         let timeout = StreamEnd { reason: "timeout".into(), ..Default::default() };
         assert!(matches!(timeout.check(), Err(AppMeshError::ConnectionError(_))));
-        // The natural ends pass through to the caller as the stream result.
         for reason in ["exit", "removed", "eof", "final", "disconnected", "closed"] {
             assert!(StreamEnd { reason: reason.into(), ..Default::default() }.check().is_ok());
         }
-        // An unknown reason from a newer daemon fails loudly.
         assert!(matches!(
             StreamEnd { reason: "migrated".into(), ..Default::default() }.check(),
             Err(AppMeshError::Other(_))
@@ -2440,12 +2406,10 @@ mod tests {
         assert_eq!(pop_line(&mut pending).unwrap(), "event: a");
         assert_eq!(pop_line(&mut pending).unwrap(), "data: 1");
         assert_eq!(pop_line(&mut pending).unwrap(), "");
-        // No newline yet: the partial line stays buffered.
         assert!(pop_line(&mut pending).is_none());
         assert_eq!(pending, b"partial");
     }
 
-    // -- Request signing ------------------------------------------------------
 
     #[test]
     fn test_signer_attaches_signature_headers_to_built_request() {
@@ -2477,7 +2441,6 @@ mod tests {
         assert!(timestamp.chars().all(|c| c.is_ascii_digit()));
         assert_eq!(nonce.len(), 32);
 
-        // The attached signature must verify over the exact canonical string.
         let canonical = canonical_string(
             "PUT",
             "/appmesh/apps/example",
@@ -2488,8 +2451,6 @@ mod tests {
         );
         assert!(signer.verify(&canonical, signature));
 
-        // A caller-supplied stale signature header must not survive: the
-        // signer's fresh headers take precedence.
         let mut hostile = HashMap::new();
         hostile.insert(HTTP_HEADER_KEY_X_SIGNATURE.to_string(), "deadbeef".to_string());
         let headers = requester.build_request_headers(
@@ -2501,7 +2462,6 @@ mod tests {
         );
         assert_ne!(headers.get(HTTP_HEADER_KEY_X_SIGNATURE).unwrap(), "deadbeef");
 
-        // Without a signer, no signature headers are attached at all.
         requester.set_request_signer(None);
         let plain = requester.build_request_headers(
             &Method::GET,
@@ -2512,7 +2472,6 @@ mod tests {
         );
         assert!(!plain.contains_key(HTTP_HEADER_KEY_X_SIGNATURE));
 
-        // Streamed file endpoints hash the empty string even with a body.
         requester.set_request_signer(Some(RequestSigner::new("ak-http", "test-secret").expect("signer")));
         assert_eq!(
             requester.signing_body_sha("/appmesh/files", Some(b"file-bytes")).unwrap(),
@@ -2520,12 +2479,6 @@ mod tests {
         );
     }
 
-    /// Wire-derived signing test: a raw loopback HTTP server captures the exact
-    /// request bytes, and an independent mini-verifier (ring HMAC + hand-built
-    /// canonical string, NOT this crate's canonical builder) recomputes the
-    /// signature the daemon would check. A space-valued query value pins the
-    /// percent-only wire encoding: reqwest's default `.query()` form-encoding
-    /// (space → '+') would fail here, because the daemon keeps '+' literal.
     #[tokio::test]
     async fn test_signed_request_wire_form_verifies_with_independent_verifier() {
         use ring::hmac::{self, Key};
@@ -2607,18 +2560,12 @@ mod tests {
         let body_bytes = &raw[raw.len() - body.len()..];
         assert_eq!(body_bytes, &body[..], "the signed body is the wire body");
 
-        // Independent daemon-side verification: canonical string built by hand
-        // (decoded query, sha256 of the wire body), HMAC recomputed with ring.
         let body_hash = hex(&Sha256::digest(body_bytes));
         let canonical = format!("PUT\n{}\nq=two words\n{}\n{}\n{}", wire_path, body_hash, timestamp, nonce);
         let expected = hex(hmac::sign(&Key::new(hmac::HMAC_SHA256, b"wire-secret"), canonical.as_bytes()).as_ref());
         assert_eq!(signature, expected, "signature must verify against the wire-derived canonical string");
     }
 
-    /// A base URL with a path prefix (reverse-proxy deployments): the prefix is
-    /// part of the wire path, so the signed path must equal the path on the
-    /// request line (`Url::join` drops the prefix for absolute paths — signing
-    /// it would 401 on the daemon).
     #[tokio::test]
     async fn test_signed_request_with_base_path_prefix_signs_the_sent_path() {
         use ring::hmac::{self, Key};
@@ -2680,7 +2627,6 @@ mod tests {
 
     #[test]
     fn test_parse_numeric_header_rejects_malformed() {
-        // A malformed numeric header must error, never default to 0 (= success).
         let malformed = http::HeaderValue::from_str("NaN").unwrap();
         assert!(parse_numeric_header::<i32>("X-Exit-Code", &malformed).is_err());
         let valid = http::HeaderValue::from_str("42").unwrap();
@@ -2689,8 +2635,6 @@ mod tests {
 
     #[test]
     fn test_decode_jwt_exp_valid() {
-        // Build a minimal JWT: header.payload.signature
-        // payload: {"sub":"admin","exp":1700000000}
         let payload = serde_json::json!({"sub" : "admin", "exp" : 1700000000u64});
         let payload_b64 = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(serde_json::to_vec(&payload).unwrap());
         let header_b64 = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(b"{\"alg\":\"HS256\"}");
@@ -2717,7 +2661,6 @@ mod tests {
         assert_eq!(AppMeshClient::decode_jwt_times(""), None);
     }
 
-    /// Build an unsigned JWT carrying iat/exp, all the refresh pacing logic reads.
     fn make_jwt(iat: u64, exp: u64) -> String {
         let mut claims = serde_json::json!({"exp" : exp});
         if iat > 0 {
@@ -2731,13 +2674,11 @@ mod tests {
     #[test]
     fn test_refresh_margin_scales_with_lifetime() {
         let now = 1_700_000_000u64;
-        // 40% of lifetime, +/-10% of that margin.
         for (lifetime, low, high) in [(1800u64, 648u64, 792u64), (604_800, 217_728, 266_112)] {
             let exp = now + lifetime;
             let margin = AppMeshClient::refresh_margin(&make_jwt(now, exp), exp, now, now);
             assert!(margin >= low && margin <= high, "margin {} outside [{}, {}]", margin, low, high);
         }
-        // Short tokens are floored at the 30s offset, not at 40% (= 24s).
         let exp = now + 60;
         let margin = AppMeshClient::refresh_margin(&make_jwt(now, exp), exp, now, now);
         assert!((27..=33).contains(&margin), "short-token margin {} not floored", margin);
@@ -2769,15 +2710,12 @@ mod tests {
         assert_eq!(got, vec![5, 10, 20, 40, 60, 60, 60]);
     }
 
-    // -- S4: register_app_with_callback wiring ------------------------------------
 
     use crate::constants::EVENT_URI;
     use crate::subscribe::{MessageDemuxer, MessageReader};
     use crate::wire_messages::ResponseMessage;
     use tokio::sync::mpsc;
 
-    /// Scripted demuxer read side: messages are fed through a channel, matching
-    /// the mock-transport style of subscribe.rs tests.
     struct ScriptedReader {
         rx: tokio::sync::Mutex<mpsc::UnboundedReceiver<Vec<u8>>>,
     }
@@ -2789,8 +2727,6 @@ mod tests {
         }
     }
 
-    /// Shared state so the test can drive events and inspect the requester
-    /// after the client has taken ownership of it.
     struct MockDemuxerState {
         demuxer: Arc<MessageDemuxer>,
         reader: Arc<ScriptedReader>,
@@ -2798,9 +2734,6 @@ mod tests {
         calls: Mutex<Vec<&'static str>>,
     }
 
-    /// Requester double with a real demuxer: behaves like the TCP/WSS
-    /// transports, and its `send` replays the daemon's atomic-subscribe race —
-    /// START events are pushed before the add-app response is returned.
     struct MockDemuxerRequester {
         state: Arc<MockDemuxerState>,
     }
@@ -2821,7 +2754,6 @@ mod tests {
             body: serde_json::to_vec(&event).unwrap(),
             ..Default::default()
         };
-        // Struct-map encoding, matching the daemon wire format.
         rmp_serde::to_vec_named(&resp).expect("serialize response")
     }
 
@@ -2839,12 +2771,8 @@ mod tests {
             self.state.calls.lock().unwrap_or_else(|e| e.into_inner()).push("send");
             assert_eq!(path, "/appmesh/apps/atomic-app");
             assert_eq!(query.as_ref().and_then(|q| q.get("subscribe_events")).map(String::as_str), Some("START,EXIT"));
-            // The daemon pushes START before the add-app response returns.
             self.state.event_tx.send(event_frame("sub-atomic", 1)).unwrap();
             self.state.event_tx.send(event_frame("sub-atomic", 2)).unwrap();
-            // Make the race deterministic: both events must sit in the
-            // pre-registration buffer before the response is returned, so the
-            // client can only deliver them via register_event_callback's flush.
             let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
             while self.state.demuxer.buffered_event_count("sub-atomic") < 2 {
                 assert!(tokio::time::Instant::now() < deadline, "events were not buffered");
@@ -2871,11 +2799,6 @@ mod tests {
         }
     }
 
-    // Conformance: S4 — atomic register_app(subscribe_events, callback): the demuxer
-    // is enabled before the request, the callback is registered on the
-    // response's subscription_id, and events the daemon pushed ahead of the
-    // response are flushed in order before later live events;
-    // see docs/source/SDKContract.md.
     #[tokio::test]
     async fn conformance_s4_register_app_with_callback_flushes_buffered_events() {
         let (event_tx, event_rx) = mpsc::unbounded_channel::<Vec<u8>>();
@@ -2902,10 +2825,8 @@ mod tests {
             .expect("register_app_with_callback failed");
         assert_eq!(result.subscription_id.as_deref(), Some("sub-atomic"));
 
-        // The demuxer must own the read side before the request is sent.
         assert_eq!(*state.calls.lock().unwrap_or_else(|e| e.into_inner()), vec!["enable_demuxer", "send"]);
 
-        // A live event sent after registration must land after the flushed ones.
         state.event_tx.send(event_frame("sub-atomic", 3)).unwrap();
 
         for expected in 1..=3u64 {

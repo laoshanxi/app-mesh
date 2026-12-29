@@ -1,5 +1,3 @@
-// src/common/os/user.cpp
-// Platform-agnostic user utilities.
 
 #include "user.h"
 
@@ -24,4 +22,4 @@ namespace os
 		return (hash & 0x7FFFFFFF) % 1000000 + 1000;
 	}
 
-} // namespace os
+}

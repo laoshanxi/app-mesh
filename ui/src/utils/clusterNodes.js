@@ -1,4 +1,3 @@
-// Forward-target suggestions from the cluster discovery endpoint plus local history.
 
 const HOST_RE = /^(?:\[[0-9a-fA-F:.]+\]|[A-Za-z0-9._-]+)$/;
 

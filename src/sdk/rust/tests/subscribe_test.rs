@@ -1,8 +1,3 @@
-// subscribe_test.rs
-//
-// Unit tests for event subscription message types.
-// These tests verify serialization/deserialization and event model correctness
-// without requiring a running server.
 
 #[cfg(test)]
 mod tests {
@@ -63,7 +58,6 @@ mod tests {
     fn test_event_uri_identification() {
         assert_eq!(EVENT_URI, "/appmesh/event");
 
-        // An event response is identified by request_uri == EVENT_URI
         let response_uri = "/appmesh/event";
         assert!(response_uri == EVENT_URI, "Event responses use the EVENT_URI sentinel");
 

@@ -1,4 +1,3 @@
-// src/daemon/rest/http/tcp/TcpAdaptor.h
 #ifndef DROGON_TCP_ADAPTOR_H
 #define DROGON_TCP_ADAPTOR_H
 

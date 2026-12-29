@@ -1,8 +1,3 @@
-// test/security/auth_replication_tokens.cpp
-// Replication token file parsing and the accept-side match: the writer side
-// (appmesh-auth.sh issue_replication_token) emits bare 64-char tokens, so a
-// single-column line must be accepted as a token — the file-source topology
-// dies with an empty accept list otherwise.
 #include "../../src/daemon/security/AuthReplicationTokens.h"
 #include <catch.hpp>
 #include <chrono>
@@ -12,7 +7,7 @@ namespace
 {
 	constexpr const char *TOKEN_A = "5f8a1d2c3e4b5a69708192a3b4c5d6e7f8091a2b3c4d5e6f708192a3b4c5d6e7";
 	constexpr const char *TOKEN_B = "0f1e2d3c4b5a69788796a5b4c3d2e1f0091827364554637281920a1b2c3d4e5f";
-} // namespace
+}
 
 TEST_CASE("parseTokenFile accepts the bare-token and labeled file shapes", "[security][replication]")
 {
@@ -77,8 +72,6 @@ TEST_CASE("matchToken matches bare and labeled entries in constant time", "[secu
 
 	SECTION("a bare entry matches to its non-empty fallback label")
 	{
-		// The replication endpoint keys its 401 on an empty return, so a matched
-		// bare token must surface a label, never the sentinel.
 		REQUIRE(AuthReplication::matchToken(tokens, TOKEN_B) == "shared");
 		REQUIRE_FALSE(AuthReplication::matchToken(tokens, TOKEN_B).empty());
 	}
@@ -131,8 +124,6 @@ TEST_CASE("ReplicationLabelCache gates each label by its own last Vault read", "
 
 	SECTION("a co-located label's read is never suppressed by another label's read")
 	{
-		// The compose fault: slave1/slave2 read Vault ~10 ms before llm's pull
-		// on a shared 30 s cadence; a shared read timestamp 401'd llm forever.
 		AuthReplication::ReplicationLabelCache cache;
 		cache.store("appmesh_slave1", TOKEN_A, t0);
 		cache.store("appmesh_slave2", TOKEN_B, t0 + std::chrono::milliseconds(1));

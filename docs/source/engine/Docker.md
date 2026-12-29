@@ -75,7 +75,7 @@ To run one container on demand, open **Compute → Run App**, select **Docker im
 | `docker_image` | Image reference (`repo:tag` or `repo@sha256:...`) | the image argument |
 | `command` | Container command; split into argv, becomes the container `Cmd` | command after the image |
 | `docker_ports` | Array of `[hostIp:]hostPort:containerPort[/protocol]` | `-p` |
-| `docker_volumes` | Array of bind strings (`/host:/container:rw`) | `-v` |
+| `docker_volumes` | Bind strings: `./path` or absolute `sandbox_workdir` source, or a named volume | `-v` |
 | `docker_network` | `host`, `bridge`, `none`, or a network name | `--network` |
 | `resource_limit.cpu` | Fractional CPU cores (e.g. `0.5`), mapped to `NanoCPUs` | `--cpus` |
 | `metadata` | A full Docker create-request body merged into the container definition | anything Docker supports |
@@ -83,7 +83,8 @@ To run one container on demand, open **Compute → Run App**, select **Docker im
 `metadata` is the power channel: any field of the Docker Engine
 `POST /containers/create` body (for example `User`, `Entrypoint`, `Labels`,
 or any `HostConfig` key such as `PortBindings`, `Binds`, `Memory`, devices or
-ulimits) can be set directly. Merge order:
+ulimits) can be set directly. The `Docker.HostSecurityPolicy` gate applies to
+the merged body. Merge order:
 
 1. App Mesh forces `AutoRemove=false`, `RestartPolicy=no` and the ownership
    labels (its restart and cleanup semantics own the container);
@@ -94,6 +95,34 @@ ulimits) can be set directly. Merge order:
 The container user follows the principal-bound `execution_user` (mapped to
 the Docker `User` field) unless `metadata.User` overrides it — use
 `metadata.User` for `uid:gid` spellings.
+
+## Container workspace
+
+A container application is a Docker sandbox and gets the same private
+per-application workspace as a native sandboxed application:
+`work/workspaces/<principal>/<application>/` (named after the base
+application for an on-demand run). The workspace is created on the first
+start and reported as the read-only `sandbox_workdir` field of the application
+view. `sandbox_mode` stays native-only because Docker, not Landlock, confines
+the container.
+
+Host bind mount sources must resolve inside this workspace:
+
+- `./data:/data` resolves to `sandbox_workdir/data`. The source is rewritten
+  to the canonical absolute path under the workspace.
+- An absolute host path is accepted only when its canonical path stays inside
+  the workspace; symlinks that escape the workspace are rejected.
+- Named volumes (`data:/data`) and tmpfs mounts stay allowed.
+- `Docker.HostSecurityPolicy: enforce` rejects every other host path bind.
+
+The workspace follows the [Sandbox workspace rules](Sandbox.md#3-workspace)
+and is deleted with the application or Principal. Named volumes are
+node-wide Docker storage, not per-application private storage. When the
+daemon runs in a container, workspace bind sources are mapped to the host
+path of the work directory bind mount. A container that writes to its
+workspace as root while the daemon runs as an unprivileged user can leave
+files the daemon cannot change or remove; run the container as the
+execution user when it must write to the workspace.
 
 ## How App Mesh talks to Docker
 
@@ -223,7 +252,12 @@ with `docker_image` runs its command in a container of that image.
   (`resource_limit.cpu`, fractional cores); for other knobs use
   `metadata.HostConfig`.
 - `Docker.HostSecurityPolicy` (daemon config, hot-reloaded): `enforce`
-  (default, reject) / `audit` (log) / `off` for high-risk container
-  settings — privileged, `pid=host`, binds of `/` or the Docker socket,
-  `CapAdd SYS_ADMIN`/`SYS_PTRACE`. Set `off` or `audit` explicitly only for a
-  trusted deployment that needs those settings.
+  (default, reject) / `audit` (log) / `off` for high-risk container settings:
+  privileged, host or shared PID/IPC/network/UTS/cgroup namespaces, device
+  maps or rules, unsafe security options, any `CapAdd`, `PublishAllPorts`,
+  `VolumesFrom`, `DeviceRequests`, custom masked/readonly paths, sysctls,
+  `GroupAdd`, `ContainerIDFile`, and host path bind mounts outside the
+  application `sandbox_workdir`. Named volumes and tmpfs mounts stay allowed.
+  Workspace paths are validated before container creation; keep the
+  workspace free of untrusted symlinks. Set `off` or `audit` explicitly only
+  for a trusted deployment that needs those settings.

@@ -1,20 +1,13 @@
 #!/usr/bin/env bash
-################################################################################
-# OpenSSL Installation & Upgrade Script
-# Supported distributions: SUSE, CentOS, Ubuntu, RHEL
-# Purpose: Production-grade OpenSSL deployment with security considerations
-################################################################################
 
 set -euo pipefail
 IFS=$'\n\t'
 
-# Configuration
 OPENSSL_VERSION="3.5.10"
 OPENSSL_INSTALL_DIR="/usr/local/ssl"
 OPENSSL_SOURCE="https://github.com/openssl/openssl/releases/download/openssl-${OPENSSL_VERSION}/openssl-${OPENSSL_VERSION}.tar.gz"
 OPENSSL_SHA256="809c73022dfbda5dc7c6c6908cb838d59cbbace61c02f4e6b5cbf0b3c456ca03"
 
-# Logging setup
 log() {
   echo "[$(date +'%Y-%m-%d %H:%M:%S')] $*"
 }
@@ -40,11 +33,9 @@ check_prerequisites() {
 
 install_dependencies() {
   if command -v zypper >/dev/null 2>&1; then
-    # SUSE
     log "Installing dependencies using zypper..."
     zypper --non-interactive install gcc make wget tar zlib-devel perl-core
   elif command -v yum >/dev/null 2>&1; then
-    # CentOS/RHEL
     rhel_version=$(cat /etc/redhat-release | sed -r 's/.* ([0-9]+)\..*/\1/')
     if [[ $rhel_version = "8" ]]; then
       sed -i -e "s|mirrorlist=|#mirrorlist=|g" /etc/yum.repos.d/CentOS-*
@@ -53,7 +44,6 @@ install_dependencies() {
     log "Installing dependencies using yum..."
     yum install -y gcc make wget tar zlib-devel perl-core
   elif command -v apt-get >/dev/null 2>&1; then
-    # Ubuntu/Debian
     log "Installing dependencies using apt..."
     apt-get update
     apt-get install -y gcc make wget tar zlib1g-dev perl
@@ -107,8 +97,6 @@ compile_and_install_openssl() {
   log "Compiling OpenSSL..."
   make -j"$(nproc)" >/dev/null || error "Compilation failed"
 
-  # log "Running tests..."
-  # make test || error "Tests failed"
 
   log "Installing OpenSSL..."
   make install_sw >/dev/null || error "Installation failed"
@@ -117,14 +105,11 @@ compile_and_install_openssl() {
 setup_system_links() {
   log "Setting up system links and configurations..."
 
-  # Create symbolic links
   ln -sf "$OPENSSL_INSTALL_DIR/bin/openssl" "/usr/bin/openssl"
 
-  # Setup library paths
   echo "$OPENSSL_INSTALL_DIR/lib" >"/etc/ld.so.conf.d/openssl.conf"
   ldconfig
 
-  # Verify installation
   log "Verifying installation..."
   "$OPENSSL_INSTALL_DIR/bin/openssl" version -a || error "Installation verification failed"
 }

@@ -215,10 +215,6 @@ namespace
 			result["app-editor"] = makeRoleDef({allApps()});
 			result["app-operator"] = makeRoleDef({makeRule({"apps"}, {"view", "output", "subscribe", "run", "task", "control"})});
 			result["app-viewer"] = makeRoleDef({makeRule({"apps"}, {"view", "output", "subscribe"})});
-			// Run and task the packaged task applications only. The legacy others-read
-			// share bit no longer implies "run" (an execution, not a read), so this is
-			// the explicit, revocable grant that keeps py-exec/py-task convenient:
-			//   appm auth grant --role task-runner --principal <principal>
 			result["task-runner"] = makeRoleDef(
 				{makeRule({"apps"}, {"view", "output", "subscribe", "run", "task"}, {"py-exec", "py-task"})});
 			return result;
@@ -243,7 +239,7 @@ namespace
 		view["name"] = name;
 		return view;
 	}
-} // namespace
+}
 
 TenancyStore &TenancyStore::instance()
 {
@@ -254,9 +250,6 @@ TenancyStore &TenancyStore::instance()
 TenancyStore::Data TenancyStore::defaultData()
 {
 	Data data;
-	// No created_at: the built-ins normalize to BUILTIN_NAMESPACE_EPOCH so every
-	// fresh install derives identical content (and uid) and a new replica can
-	// accept the owner's first snapshot instead of forking on revision 0.
 	Json::Value labels(Json::objectValue);
 	Json::Value def;
 	def["description"] = "Built-in namespace";
@@ -379,7 +372,6 @@ Json::Value TenancyStore::normalizeNamespaceDef(const std::string &name, const J
 	normalized["description"] = JSON::optionalString(def, "description");
 	normalized["labels"] = std::move(labels);
 	normalized["created_at"] = JSON::optionalString(def, "created_at");
-	// Legacy or replicated built-ins may lack a timestamp; epoch keeps uid and replay stable.
 	if ((name == "default" || name == "system") && normalized["created_at"].asString().empty())
 		normalized["created_at"] = BUILTIN_NAMESPACE_EPOCH;
 	const auto uid = JSON::optionalString(def, "uid");
@@ -692,9 +684,6 @@ bool TenancyStore::applyReplicatedSnapshot(const Json::Value &root)
 	std::lock_guard<std::recursive_mutex> snapshotGuard(ReplicationSnapshot::mutex());
 	std::lock_guard<std::recursive_mutex> guard(m_mutex);
 	auto incoming = parseSnapshot(root);
-	// Compare content without revision: identical content is a no-op even when
-	// the incoming revision is older or equal (for example after an
-	// equal-revision bump or a restore retry).
 	const auto contentSnapshot = [](const Data &data)
 	{
 		Data copy = data;
@@ -795,12 +784,8 @@ void TenancyStore::createNamespace(const Json::Value &def)
 	if (m_data.namespaces.count(name) != 0)
 		throw std::invalid_argument("namespace already exists: " + name);
 	Json::Value stored = normalizeNamespaceDef(name, def);
-	// Truncate to whole seconds: formatRFC3339Time appends a fraction for
-	// sub-second precision, which the stored timestamps never carry.
 	stored["created_at"] = DateTime::formatRFC3339Time(
 		std::chrono::time_point_cast<std::chrono::seconds>(std::chrono::system_clock::now()));
-	// Mint a fresh generation identity per creation: a name-derived uid would
-	// repeat across delete+recreate and let orphaned Apps pass the uid check.
 	stored["uid"] = Utility::shortID();
 	Data next = m_data;
 	next.namespaces[name] = std::move(stored);

@@ -1,4 +1,3 @@
-// src/daemon/rest/RestRouter.h
 #pragma once
 
 #include <functional>

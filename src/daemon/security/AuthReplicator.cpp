@@ -36,19 +36,10 @@ namespace
 		if (!in)
 			return {};
 		std::string content((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
-		// The file may hold per-follower tokens, one per line with labels. This
-		// node presents the FIRST one: in the shared-file topology (compose)
-		// that line is the cluster's shared token; a real deployment gives each
-		// follower its own single-token file anyway.
 		const auto tokens = AuthReplication::parseTokenFile(content);
 		return tokens.empty() ? std::string() : tokens.front().token;
 	}
 
-	/// Vault-sourced token: one KV read per cache miss (TTL or rejected pull),
-	/// so a rotation done in Vault propagates without a restart while an idle
-	/// cluster keeps the Vault audit log quiet. A missing KV entry returns an
-	/// empty token and fails the pull closed; a Vault outage throws and the
-	/// pull retries next cycle.
 	std::string readVaultToken(const std::string &label)
 	{
 		VaultClient::Config config;
@@ -72,17 +63,11 @@ void AuthReplicator::start()
 	const bool vaultSource =
 		Utility::getenvTrimmed(AuthReplication::ENV_TOKEN_SOURCE) == "vault" && !vaultAddress.empty();
 	m_tokenFile = Utility::getenvTrimmed(AuthReplication::ENV_TOKEN_FILE);
-	// The Vault source reads its credential from Vault, not from the accept
-	// file: requiring the file here would leave the documented vault-only
-	// configuration without any replication at all.
 	if (m_tokenFile.empty() && !vaultSource)
 		return;
 	m_source = Utility::getenvTrimmed(AuthReplication::ENV_FROM);
 	if (m_source.empty())
 	{
-		// Owner side: only the token file is configured. Publish a random token
-		// for the followers' read-only volume; no pull runs here. The Vault
-		// source never reads it, so no unused credential is left on disk.
 		if (!vaultSource)
 			ensureOwnerTokenFile();
 		return;
@@ -128,9 +113,6 @@ void AuthReplicator::ensureOwnerTokenFile()
 	fs::create_directories(path.parent_path(), ec);
 	if (!ec && !Utility::isFileExist(m_tokenFile))
 	{
-		// 256-bit shared secret; readable by the follower identities that mount
-		// the directory read-only inside the cluster network. Owner-only mode,
-		// like the policy file the token authorizes reading.
 		std::random_device device;
 		std::ostringstream hex;
 		hex << std::hex;
@@ -149,7 +131,6 @@ void AuthReplicator::ensureOwnerTokenFile()
 		}
 		LOG_INF << fname << "generated the cluster replication token in <" << m_tokenFile << ">";
 	}
-	// Tighten a token left group/world-readable by an older build (best effort).
 	fs::permissions(path, fs::perms::owner_read | fs::perms::owner_write, ec);
 }
 
@@ -182,8 +163,6 @@ void AuthReplicator::run()
 		if (!firstRound)
 		{
 			std::unique_lock<std::mutex> lock(m_mutex);
-			// An interval tick and a policy miss both end this wait early; misses
-			// arriving during a pull coalesce into the next round.
 			m_wakeup.wait_for(lock, std::chrono::seconds(m_intervalSeconds), [this] { return m_stopped || m_missPending; });
 			if (m_stopped)
 				break;
@@ -218,8 +197,6 @@ void AuthReplicator::pullOnce()
 						   " letters, digits, '.', '_' or '-'";
 				return;
 			}
-			// Cached: the owner re-verifies every pull, so the TTL only bounds
-			// rotation pickup; a rejected pull re-reads via the stale flag.
 			constexpr auto TOKEN_TTL = std::chrono::minutes(15);
 			const auto now = std::chrono::steady_clock::now();
 			if (m_vaultTokenStale || m_vaultToken.empty() || now - m_vaultTokenAt >= TOKEN_TTL)
@@ -282,8 +259,6 @@ void AuthReplicator::pullOnce()
 		if (response->statusCode != web::http::status_codes::OK)
 		{
 			LOG_WAR << fname << "replication pull failed: HTTP <" << response->statusCode << ">";
-			// A rejection usually means the token was rotated or revoked in
-			// Vault: re-read it on the next pull instead of waiting out the TTL.
 			if (response->statusCode == web::http::status_codes::Unauthorized ||
 				response->statusCode == web::http::status_codes::Forbidden)
 				m_vaultTokenStale = true;
@@ -297,8 +272,6 @@ void AuthReplicator::pullOnce()
 					<< "): " << Utility::stdStringTrim(response->text).substr(0, 160);
 			return;
 		}
-		// Cluster membership rides the snapshot but stays outside the replicated
-		// policy document and its content hash.
 		Json::Value clusterNodes;
 		const bool hasClusterNodes = root.isObject() && root.isMember("ClusterNodes");
 		if (hasClusterNodes)

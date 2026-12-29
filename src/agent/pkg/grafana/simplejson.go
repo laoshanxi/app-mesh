@@ -49,10 +49,6 @@ func (h *GrafanaHandler) handleRestRouter(router *http.ServeMux) {
 	router.HandleFunc("POST /appmesh_grafana/search", h.HandleSearch)
 	router.HandleFunc("POST /appmesh_grafana/tag-keys", h.HandleTagKeys)
 	router.HandleFunc("POST /appmesh_grafana/tag-values", h.HandleTagValues)
-
-	// You can also add CORS for OPTIONS requests if needed:
-	// router.HandleFunc("/appmesh_grafana",
-	// utils.Cors(utils.DefaultCORSConfig)(h.HandleOptions)).Methods(http.MethodOptions)
 }
 
 // WithSource will attempt to use the datasource provided as
@@ -173,8 +169,6 @@ type TagValuer interface {
 type TagStringValue string
 
 func (k TagStringValue) tagValue() json.RawMessage {
-	// We igore the error here because the following should
-	// always be marshable.
 	bs, _ := json.Marshal(struct {
 		Text string `json:"text"`
 	}{
@@ -266,21 +260,17 @@ type Annotation struct {
 
 // HandleRoot serves a plain 200 OK for /, required by Grafana
 func (h *GrafanaHandler) HandleRoot(w http.ResponseWriter, r *http.Request) {
-	// Log the request
 	logger.Debug("Requesting root for Grafana")
 
-	// Set response headers
-	w.Header().Set("Content-Type", "application/json") // Set content type to JSON
-	w.WriteHeader(http.StatusOK)                       // Set status code to 200 OK
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusOK)
 
-	// Write the response body
 	responseBody := []byte("{\"message\": \"App Mesh Grafana SimpleJson data source\"}")
 	if _, err := w.Write(responseBody); err != nil {
 		logger.Errorf("Error writing response: %v", err)
 	}
 }
 
-// simpleJSONTime is a wrapper for time.Time that reformats for
 type simpleJSONTime time.Time
 
 // MarshalJSON implements JSON marshalling
@@ -349,31 +339,6 @@ type simpleJSONTarget struct {
 	Type   string `json:"type"`
 }
 
-/*
-{
-  "panelId": 1,
-  "range": {
-    "from": "2016-10-31T06:33:44.866Z",
-    "to": "2016-10-31T12:33:44.866Z",
-    "raw": {
-      "from": "now-6h",
-      "to": "now"
-    }
-  },
-  "rangeRaw": {
-    "from": "now-6h",
-    "to": "now"
-  },
-  "interval": "30s",
-  "intervalMs": 30000,
-  "targets": [
-    { "target": "upper_50", refId: "A" , "hide": false. "type"; "timeserie"},
-    { "target": "upper_75", refId: "B" }
-  ],
-  "format": "json",
-  "maxDataPoints": 550
-}
-*/
 
 type simpleJSONQuery struct {
 	PanelID       int                `json:"panelId"`
@@ -387,24 +352,6 @@ type simpleJSONQuery struct {
 	AdhocFilters  []QueryAdhocFilter `json:"adhocFilters"`
 }
 
-/*
-[
-  {
-    "target":"upper_75", // The field being queried for
-    "datapoints":[
-      [622,1450754160000],  // Metric value as a float , unixtimestamp in milliseconds
-      [365,1450754220000]
-    ]
-  },
-  {
-    "target":"upper_90",
-    "datapoints":[
-      [861,1450754160000],
-      [767,1450754220000]
-    ]
-  }
-]
-*/
 
 type simpleJSONPTime time.Time
 
@@ -627,25 +574,6 @@ func (h *GrafanaHandler) HandleQuery(w http.ResponseWriter, r *http.Request) {
 	w.Write(bs)
 }
 
-/*
-{
-  "range": {
-    "from": "2016-04-15T13:44:39.070Z",
-    "to": "2016-04-15T14:44:39.070Z"
-  },
-  "rangeRaw": {
-    "from": "now-1h",
-    "to": "now"
-  },
-  "annotation": {
-    "name": "deploy",
-    "datasource": "Simple JSON Datasource",
-    "iconColor": "rgba(255, 96, 96, 1)",
-    "enable": true,
-    "query": "#deploy"
-  }
-}
-*/
 
 type simpleJSONAnnotation struct {
 	Name      string `json:"name"`

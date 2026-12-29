@@ -1,4 +1,3 @@
-// src/daemon/rest/http/HttpRequest.h
 #pragma once
 
 #include <array>

@@ -16,10 +16,8 @@ import (
 
 var safeNamePattern = regexp.MustCompile(`^[a-zA-Z0-9_-]+$`)
 
-// inputKeyPattern: input keys must be usable as env var names.
 var inputKeyPattern = regexp.MustCompile(`^[a-zA-Z_][a-zA-Z0-9_]*$`)
 
-// appEventNames mirrors the trigger subscription set (trigger/events.go); STDOUT is too high frequency.
 var appEventNames = []string{"START", "EXIT", "HEALTH", "STATUS", "REMOVED"}
 
 func isKnownAppEvent(ev string) bool {
@@ -38,9 +36,6 @@ func LoadWorkflow(path string) (*models.Workflow, error) {
 		return nil, fmt.Errorf("read workflow file: %w", err)
 	}
 
-	// Strict decode: reject unknown fields so a typo (e.g. `neeeds:`) fails
-	// loudly at registration instead of being silently dropped. Decoding the
-	// original bytes keeps the source line numbers in the error.
 	var wf models.Workflow
 	dec := yaml.NewDecoder(bytes.NewReader(data))
 	dec.KnownFields(true)
@@ -87,13 +82,10 @@ func LoadWorkflow(path string) (*models.Workflow, error) {
 		}
 	}
 
-	// Concurrency requires a non-empty group; otherwise the field has no effect
-	// and the user's intent (serialize runs) would be silently lost.
 	if wf.Concurrency != nil && wf.Concurrency.Group == "" {
 		return nil, fmt.Errorf("concurrency.group is required when concurrency is set")
 	}
 
-	// Validate input keys are safe identifiers and types are from the documented enum.
 	validateInputs := func(section string, inputs map[string]models.InputParam) error {
 		for k, p := range inputs {
 			if !inputKeyPattern.MatchString(k) {
@@ -118,14 +110,10 @@ func LoadWorkflow(path string) (*models.Workflow, error) {
 				return nil, err
 			}
 		}
-		// app_event without app/events can never fire; fail loudly instead of
-		// registering a trigger that silently does nothing.
 		if wf.On.AppEvent != nil {
 			if wf.On.AppEvent.App == "" || len(wf.On.AppEvent.Events) == 0 {
 				return nil, lineError(appEventLine, fmt.Errorf("app_event trigger requires app and events"))
 			}
-			// The event listener subscribes with exactly the appEventNames set;
-			// any other value would load but never fire.
 			for _, ev := range wf.On.AppEvent.Events {
 				if !isKnownAppEvent(ev) {
 					return nil, lineError(appEventLine, fmt.Errorf("app_event event %q is not supported (valid events: %s)",
@@ -134,8 +122,6 @@ func LoadWorkflow(path string) (*models.Workflow, error) {
 			}
 		}
 	}
-	// Validate env keys wherever declared (workflow, job, step): env keys become
-	// process environment variables; `with` keys follow the same rule.
 	checkKeys := func(owner, label string, keys map[string]string) error {
 		for k := range keys {
 			if !inputKeyPattern.MatchString(k) {
@@ -173,8 +159,6 @@ func LoadWorkflow(path string) (*models.Workflow, error) {
 		}
 	}
 
-	// Validate cron syntax here too: a schedule typo must fail the load, not
-	// silently never fire (the trigger service also revalidates on scan).
 	if wf.On != nil {
 		for i, sched := range wf.On.Schedule {
 			if _, err := schedule.Parse(sched.Cron); err != nil {
@@ -201,10 +185,6 @@ var (
 	workflowRefFields = map[string]bool{"name": true, "run_id": true}
 )
 
-// validateExpressionRefs fails a workflow whose ${{ }} paths reference names
-// that do not exist: a step from the wrong job, an unknown job, an undeclared
-// input or env key. The runtime resolver would substitute empty for such
-// references, silently corrupting commands (e.g. deploying an empty tag).
 func validateExpressionRefs(wf *models.Workflow) error {
 	declaredInputs := make(map[string]bool)
 	if wf.On != nil {
@@ -245,9 +225,6 @@ func validateExpressionRefs(wf *models.Workflow) error {
 		}
 		return nil
 	}
-	// outputs is produced by sub-workflow steps (author-defined keys) and by
-	// message steps (the platform answer field); a reference through any other
-	// step can never resolve and must fail the load, not pass the literal.
 	checkOutputsRef := func(name string, step *models.Step, key string) error {
 		if key == "" {
 			return fmt.Errorf("outputs requires a key: outputs.<key>")
@@ -261,8 +238,6 @@ func validateExpressionRefs(wf *models.Workflow) error {
 		return nil
 	}
 
-	// checkPath validates one ${{ ... }} inner path. jobName scopes `steps.` refs
-	// ("" = cross-job only, used for workflow_call output values).
 	checkPath := func(where, path, jobName string) error {
 		inner := strings.TrimSpace(path)
 		if m := toJSONRefPattern.FindStringSubmatch(inner); m != nil {
@@ -274,7 +249,7 @@ func validateExpressionRefs(wf *models.Workflow) error {
 		}
 		switch parts[0] {
 		case "success", "failure", "job":
-			return nil // condition helpers / own-job status; runtime keeps them lenient
+			return nil
 		case "workflow":
 			if len(parts) == 2 && workflowRefFields[parts[1]] {
 				return nil
@@ -349,10 +324,6 @@ func validateExpressionRefs(wf *models.Workflow) error {
 		}
 	}
 
-	// checkConditionString validates one `if:` block with the runtime evaluator's
-	// own lexer (expression.ValidateCondition): every operand must be a literal,
-	// a status function or a resolvable reference — quoted literals are data and
-	// never count as references. Bare (non-${{ }}) conditions take the same path.
 	checkConditionString := func(where, s, jobName string) error {
 		return expression.ValidateCondition(s, func(ref string) error {
 			return checkPath(where, ref, jobName)
@@ -422,8 +393,6 @@ func validateExpressionRefs(wf *models.Workflow) error {
 	}
 	if wf.On != nil && wf.On.WorkflowCall != nil {
 		for name, out := range wf.On.WorkflowCall.Outputs {
-			// Output values evaluate in this workflow's own context; `steps.` is
-			// job-local and ambiguous here, so require cross-job references.
 			if err := checkString(fmt.Sprintf("workflow_call output %q", name), out.Value, ""); err != nil {
 				return err
 			}
@@ -503,12 +472,8 @@ func resolveStepTypes(steps []models.Step, defaultContinueOnError bool, jobName,
 	return nil
 }
 
-// yamlFieldErrRe matches gopkg.in/yaml.v3 strict-decode errors such as
-// `line 17: field workflow_dispatch not found in type models.TriggerConfig`.
 var yamlFieldErrRe = regexp.MustCompile(`line (\d+): field ([^ ]+) not found in type ([^ ]+)`)
 
-// rewriteYamlFieldErrors turns strict-decode internals into user-facing wording;
-// unknown types fall through to a generic phrasing.
 func rewriteYamlFieldErrors(msg string) string {
 	return yamlFieldErrRe.ReplaceAllStringFunc(msg, func(s string) string {
 		m := yamlFieldErrRe.FindStringSubmatch(s)
@@ -526,8 +491,6 @@ func rewriteYamlFieldErrors(msg string) string {
 	})
 }
 
-// lineError prefixes a trigger error with its YAML source line; 0 (unknown
-// line) returns the error untouched.
 func lineError(line int, err error) error {
 	if line <= 0 {
 		return err
@@ -535,13 +498,10 @@ func lineError(line int, err error) error {
 	return fmt.Errorf("line %d: %w", line, err)
 }
 
-// scanTriggers restores bare trigger keys (null values dropped by the strict
-// decode) and returns each on.schedule entry's cron source line in order plus
-// the on.app_event key's line for trigger validation errors.
 func scanTriggers(data []byte, wf *models.Workflow) ([]int, int) {
 	var root yaml.Node
 	if err := yaml.Unmarshal(data, &root); err != nil {
-		return nil, 0 // decode already reported the syntax error
+		return nil, 0
 	}
 	if root.Kind != yaml.DocumentNode || len(root.Content) == 0 || root.Content[0].Tag != "!!map" {
 		return nil, 0
@@ -578,7 +538,6 @@ func scanTriggers(data []byte, wf *models.Workflow) ([]int, int) {
 	return lines, appEventLine
 }
 
-// setBareTrigger enables one trigger whose YAML value was null.
 func setBareTrigger(wf *models.Workflow, trigger string, bare bool) {
 	if !bare {
 		return
@@ -600,8 +559,6 @@ func setBareTrigger(wf *models.Workflow, trigger string, bare bool) {
 			wf.On.WorkflowCall = &models.WorkflowCallTrigger{}
 		}
 	case "app_event":
-		// An empty struct trips the app/events validation below: a bare
-		// app_event must fail loudly, not register as a silent no-trigger.
 		if wf.On.AppEvent == nil {
 			wf.On.AppEvent = &models.TriggerAppEvent{}
 		}

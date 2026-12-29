@@ -10,8 +10,6 @@ on:
       - "docker/Dockerfile.build_debian13"
       - "script/bootstrap/*"
 
-# Same shared-platform-tag race as release-image (build pushes the arch tag,
-# merge deletes it): serialize in one group.
 concurrency:
   group: ${{ github.workflow }}
 

@@ -4,7 +4,6 @@ use crate::app::{Cli, LabelArgs, LogArgs};
 use crate::client::build_client_with_auth;
 use crate::output::format;
 
-// Label keys ride the route path (/appmesh/labels/<key>): '/' or '*' can never address a label.
 fn validate_key(lbl: &str, key: &str) -> Result<()> {
     if key.is_empty() {
         bail!("Invalid label '{lbl}': expected a non-empty key");
@@ -35,7 +34,6 @@ pub async fn label(cli: &Cli, args: &LabelArgs) -> Result<i32> {
         }
     }
 
-    // Always print the resulting labels (C++ prints labels after add/delete/view).
     let labels = client.list_labels().await.context("Failed to list labels")?;
     if let Some(obj) = labels.as_object() {
         for (k, v) in obj {

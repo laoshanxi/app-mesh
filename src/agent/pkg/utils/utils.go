@@ -51,8 +51,6 @@ func isGoTempBinary(exePath, tmpDir string) bool {
 			candidates = append(candidates, cleaned)
 		}
 	}
-	// A deployed *.test binary must keep its install dir, so the suffix counts
-	// only inside the temp tree; go-build covers the default `go test` location.
 	base := strings.ToLower(filepath.Base(exePath))
 	testSuffix := strings.HasSuffix(base, ".test") || strings.HasSuffix(base, ".test.exe")
 	prefixes := []string{filepath.Join(resolvedTmp, "go-build")}
@@ -97,14 +95,12 @@ func GetParentDir(directory string) string {
 		return ""
 	}
 
-	// filepath.Dir handles both Windows and Unix path separators correctly
 	return filepath.Dir(filepath.Clean(directory))
 }
 
 // MaskSecret masks the input secret, keeping `visibleChars` at the beginning and end, replacing the middle with `mask`.
 // Defaults: visibleChars = 2, mask = "***".
 func MaskSecret(secret string, visibleChars int, mask string) string {
-	// Handle invalid input
 	if visibleChars < 0 {
 		visibleChars = 0
 	}
@@ -128,16 +124,12 @@ func MaskSecret(secret string, visibleChars int, mask string) string {
 func HTTPError(w http.ResponseWriter, msg string, code int) {
 	h := w.Header()
 
-	// Delete the Content-Length header, which might be for some other content.
-	// We don't delete Content-Encoding to support gzip middleware.
 	h.Del("Content-Length")
 
-	// Reset to text/plain for the error message.
 	h.Set("Content-Type", "text/plain; charset=utf-8")
 	h.Set("X-Content-Type-Options", "nosniff")
 	w.WriteHeader(code)
 
-	// Use Fprint instead of Fprintln to avoid appending a newline
 	fmt.Fprint(w, msg)
 }
 

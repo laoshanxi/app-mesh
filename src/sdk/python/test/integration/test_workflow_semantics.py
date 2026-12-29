@@ -32,29 +32,23 @@ import time
 import unittest
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
-sys.path.insert(0, os.path.abspath(os.path.join(_HERE, "..")))        # test/  -> _support package
-sys.path.insert(0, os.path.abspath(os.path.join(_HERE, "..", "..")))  # src/sdk/python -> appmesh
+sys.path.insert(0, os.path.abspath(os.path.join(_HERE, "..")))
+sys.path.insert(0, os.path.abspath(os.path.join(_HERE, "..", "..")))
 
 from appmesh import App, AppMeshClientWSS
 from _support import config
 from _support import ssl_shim  # noqa: F401  APPMESH_TEST_SSL_VERIFY override for self-signed daemons
 from _support import app_cleanup
 
-# End the module at the app list it started with; one-shot run apps otherwise leak.
 setUpModule = app_cleanup.setUpModule
 tearDownModule = app_cleanup.tearDownModule
 
-WF_APP = "workflow"            # engine App name (default install)
-PREFIX = "IT_WF_"              # every workflow/source-app name in this module
+WF_APP = "workflow"
+PREFIX = "IT_WF_"
 ENGINE_DEF_APP_PREFIX = "workflow-"
-# Engine constants (src/apps/workflow/internal/trigger/service.go): the trigger
-# service rescans every SCAN_INTERVAL_S, which is also the same-source merge window.
 SCAN_INTERVAL_S = 30
-# Burst size for the storm test: a regression that loses the merge window fires
-# ~STORM_EVENTS runs, so the assertions keep a wide margin against flakes.
 STORM_EVENTS = 6
 TERMINAL = ("success", "failure", "cancelled")
-# Substrings that mean transport/auth failure, not a workflow business error.
 _INFRA_MARKERS = ("Token has been revoked", "Unauthorized", "Forbidden", " 401", " 403")
 
 
@@ -67,7 +61,6 @@ class TestWorkflowSemantics(unittest.TestCase):
         u = urlsplit(config.BASE_URL)
         cls.client = AppMeshClientWSS(wss_address=(u.hostname or "127.0.0.1", config.WSS_REST_PORT))
         config.attach_test_bearer(cls.client)
-        # The engine App lives in the system namespace since the multi-tenancy move.
         cls.sys_client = AppMeshClientWSS(wss_address=(u.hostname or "127.0.0.1", config.WSS_REST_PORT),
                                           namespace="system")
         config.attach_test_bearer(cls.sys_client)
@@ -85,7 +78,6 @@ class TestWorkflowSemantics(unittest.TestCase):
         probe = self.call("workflow_list")
         self.assertEqual(probe.get("status"), "ok", f"engine health probe failed: {probe.get('message')}")
 
-    # ---- helpers ----
 
     def call(self, action, timeout=90, **kw):
         """One workflow Task API action as JSON; auth/transport failures raise instead of returning."""
@@ -176,7 +168,6 @@ class TestWorkflowSemantics(unittest.TestCase):
                 return i
         raise AssertionError(f"needle {needle!r} not found in YAML text")
 
-    # ---- tests ----
 
     def test_01_enable_definition_app_active_immediately(self):
         """A committed workflow YAML leaves its definition App enabled at once (c9432d04)."""
@@ -184,7 +175,6 @@ class TestWorkflowSemantics(unittest.TestCase):
         try:
             add = self.add(name, self.basic_yaml(name))
             self.assertEqual(add.get("status"), "ok", f"add failed: {add.get('message')}")
-            # No scheduling wait: the enable is committed before workflow_add answers.
             app = self.client.get_app(self.def_app_name(name))
             self.assertTrue(app.enabled, f"definition App {self.def_app_name(name)} is not enabled right after registration")
         finally:
@@ -201,13 +191,12 @@ class TestWorkflowSemantics(unittest.TestCase):
             stale = int(time.time()) - 100000
             body = original.to_dict()
             body["register_time"] = stale
-            self.client.register_app(App(body))  # same-name PUT overwrite: re-registers server-side
+            self.client.register_app(App(body))
             after = self.client.get_app(def_app)
             now = int(time.time())
             self.assertNotEqual(after.register_time, stale, "client-supplied register_time was accepted")
             self.assertLessEqual(after.register_time, now + 5, "register_time not server-stamped")
             self.assertGreater(after.register_time, now - 120, "register_time not refreshed at overwrite time")
-            # The overwrite must keep the workflow definition engine-owned and runnable.
             meta = json.loads(json.dumps(original.to_dict().get("metadata") or {}))
             self.assertEqual(meta.get("type"), "workflow", "workflow metadata lost across PUT overwrite")
             names = [w.get("name") for w in (self.call("workflow_list").get("data") or [])]
@@ -221,7 +210,7 @@ class TestWorkflowSemantics(unittest.TestCase):
             "name: %s\n"
             "on:\n"
             "  schedule:\n"
-            "    - cron: \"0 2 * *\"\n"          # 4 fields: invalid
+            "    - cron: \"0 2 * *\"\n"
             "jobs:\n"
             "  j:\n"
             "    steps:\n"
@@ -233,7 +222,7 @@ class TestWorkflowSemantics(unittest.TestCase):
             "on:\n"
             "  app_event:\n"
             "    app: some-app\n"
-            "    events: [DESTROY]\n"           # not a supported event
+            "    events: [DESTROY]\n"
             "jobs:\n"
             "  j:\n"
             "    steps:\n"
@@ -243,7 +232,7 @@ class TestWorkflowSemantics(unittest.TestCase):
         missing_app_event = (
             "name: %s\n"
             "on:\n"
-            "  app_event: {}\n"                 # app/events can never fire
+            "  app_event: {}\n"
             "jobs:\n"
             "  j:\n"
             "    steps:\n"
@@ -254,7 +243,7 @@ class TestWorkflowSemantics(unittest.TestCase):
             "name: %s\n"
             "on:\n"
             "  schedule:\n"
-            "    - interval: 30\n"              # schedule entries take only "cron"
+            "    - interval: 30\n"
             "jobs:\n"
             "  j:\n"
             "    steps:\n"
@@ -303,7 +292,7 @@ class TestWorkflowSemantics(unittest.TestCase):
         rejected = {
             '"0 2 *"': "expected 5 to 6 fields, found 3",
             '"0 2 * *"': "expected 5 to 6 fields, found 4",
-            '"0 0 2 * * * 2026"': "expected 5 to 6 fields, found 7",   # year is not engine cron
+            '"0 0 2 * * * 2026"': "expected 5 to 6 fields, found 7",
             '"0 0 0 2 * * * *"': "expected 5 to 6 fields, found 8",
             '"*/5 * * * * *"': "below the engine's minimum schedule resolution",
             '"*/20 * * * * *"': "below the engine's minimum schedule resolution",
@@ -338,8 +327,6 @@ class TestWorkflowSemantics(unittest.TestCase):
             self.client.disable_app(def_app)
             self.assertFalse(self.client.get_app(def_app).enabled,
                              "definition App still enabled after disable")
-            # The def App stays registered (disabled), not deleted — only the engine
-            # registry view parks it, which the manual-run rejection below observes.
             parked = self.poll(
                 lambda: (lambda r: r if r.get("status") == "error" and "not found" in (r.get("message") or "") else None)(
                     self.call("run", workflow=name, timeout=15)),
@@ -379,8 +366,6 @@ class TestWorkflowSemantics(unittest.TestCase):
                 self.client.run_app_nowait(App({"name": src}))
             first = self.poll(lambda: self.event_runs(name, src) or None, timeout=15)
             self.assertIsNotNone(first, "no workflow run within 15s of the event burst")
-            # The merge window is one scan interval: keep counting until the window
-            # has fully closed after the last possible event, then count.
             time.sleep(max(0.0, (t_burst + 5 + SCAN_INTERVAL_S + 3) - time.monotonic()))
             merged_runs = self.event_runs(name, src)
             self.assertTrue(merged_runs, "no event-sourced run recorded after the storm fired one")
@@ -418,13 +403,12 @@ class TestWorkflowSemantics(unittest.TestCase):
             self.register_source_app(src)
             self.assertEqual(self.add(name, yaml_text).get("status"), "ok")
             t0 = time.monotonic()
-            self.client.run_app_nowait(App({"name": src}))  # event -> run -> step re-runs src -> self-EXIT
+            self.client.run_app_nowait(App({"name": src}))
             first = self.poll(lambda: self.event_runs(name, src) or None, timeout=15)
             self.assertIsNotNone(first, "event trigger did not fire the workflow")
             rid = first[0].get("run_id")
             self.assertEqual(self.wait_run_terminal(name, rid, timeout=20), "success",
                              "feedback-loop run did not complete")
-            # The step's own re-run of src lands inside one scan interval and must merge.
             time.sleep(max(0.0, (t0 + 10 + SCAN_INTERVAL_S + 3) - time.monotonic()))
             runs = self.event_runs(name, src)
             self.assertEqual(len(runs), 1,
@@ -443,13 +427,10 @@ class TestWorkflowSemantics(unittest.TestCase):
             before = self.sys_client.get_app(WF_APP)
             self.assertTrue(before.enabled, "workflow engine App is disabled on this daemon")
 
-            # App-level restart via the engine's exit:restart behavior (daemon restarts it);
-            # the [w] bracket keeps the pattern from matching this run's own shell cmdline,
-            # and the bin/ prefix matches both the container and a local build tree path.
             self.client.run_app_nowait("pkill -f 'bin/[w]orkflow'")
 
             def restarted():
-                app = self.sys_client.get_app(WF_APP)  # raises while the engine App is down
+                app = self.sys_client.get_app(WF_APP)
                 return app if (app.pid != before.pid or app.start_count > before.start_count) else None
             self.assertIsNotNone(self.poll(restarted, timeout=75, interval=2.0),
                                  "workflow engine App did not restart within 75s")
@@ -476,7 +457,6 @@ class TestWorkflowSemantics(unittest.TestCase):
         """
         names = [PREFIX + "semantics_sort_" + s for s in ("zebra", "alpha", "mango")]
         try:
-            # Chaotic registration order; every add must succeed.
             for name in names:
                 add = self.add(name, self.basic_yaml(name))
                 self.assertEqual(add.get("status"), "ok", f"add failed for {name}: {add.get('message')}")
@@ -484,7 +464,6 @@ class TestWorkflowSemantics(unittest.TestCase):
             self.assertEqual(sorted(listed), listed, "workflow_list entries are not sorted by name")
             for name in names:
                 self.assertIn(name, listed, f"workflow {name} missing from the sorted list")
-            # The user-facing regression was reordering between refreshes.
             listed_again = [w.get("name") for w in (self.call("workflow_list").get("data") or [])]
             self.assertEqual(listed, listed_again, "workflow_list order changed between two reads")
         finally:

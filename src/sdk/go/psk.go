@@ -49,7 +49,6 @@ func ReadPSKFromSHM() ([]byte, error) {
 	if shmPath == "" {
 		return nil, errNoSHMName
 	}
-	// Don't unset the environment variable immediately in case of errors
 	defer os.Unsetenv(EnvPSKShmName)
 
 	f, err := os.OpenFile(shmPath, os.O_RDWR, 0)
@@ -71,7 +70,6 @@ func ReadPSKFromSHM() ([]byte, error) {
 		return nil, fmt.Errorf("psk length %d > flag offset %d", pskMsgLength, pskFlagOffset)
 	}
 
-	// Read the null-terminated key within the message area.
 	actualLen := 0
 	for i := 0; i < min(len(mmapData), pskMsgLength); i++ {
 		if mmapData[i] == 0 {
@@ -82,7 +80,6 @@ func ReadPSKFromSHM() ([]byte, error) {
 	psk := make([]byte, actualLen)
 	copy(psk, mmapData[:actualLen])
 
-	// Single-consumer: only the first reader may claim the key.
 	flagPtr := (*uint32)(unsafe.Pointer(&mmapData[pskFlagOffset]))
 	if uintptr(unsafe.Pointer(flagPtr))%4 != 0 {
 		return nil, fmt.Errorf("flag address not 4-byte aligned")
@@ -98,7 +95,6 @@ func ReadPSKFromSHM() ([]byte, error) {
 	return psk, nil
 }
 
-// signRequestPSK returns the hex HMAC-SHA256 of message under psk.
 func signRequestPSK(psk []byte, message string) string {
 	mac := hmac.New(sha256.New, psk)
 	mac.Write([]byte(message))

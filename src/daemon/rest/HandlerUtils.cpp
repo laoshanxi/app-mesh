@@ -1,4 +1,3 @@
-// src/daemon/rest/HandlerUtils.cpp
 #include "HandlerUtils.h"
 
 #include "../../common/Utility.h"
@@ -48,8 +47,6 @@ void addOwnerDisplayName(Json::Value &application)
 	}
 	catch (const std::exception &)
 	{
-		// Presentation data must not make an otherwise valid App response fail.
-		// Clients fall back to the stable owner_principal_id.
 	}
 }
 

@@ -76,7 +76,6 @@
       </el-table>
     </el-row>
 
-    <!-- Register dialog (admin); credentials go to secret_env (encrypted) -->
     <el-dialog v-model="registerVisible" title="Register Agent App" width="600px" align-center>
       <el-form ref="regForm" :model="form" :rules="rules" label-width="140px">
         <el-form-item label="Provider" prop="provider">
@@ -93,7 +92,6 @@
           <el-input v-model="form.model" :placeholder="modelPlaceholder" @input="userEdited.model = true" />
         </el-form-item>
 
-        <!-- Anthropic API -->
         <template v-if="form.provider === 'anthropic'">
           <el-form-item label="API Key" prop="apiKey">
             <el-input
@@ -109,7 +107,6 @@
           </el-form-item>
         </template>
 
-        <!-- Custom gateway (Anthropic-compatible endpoint) -->
         <template v-else-if="form.provider === 'gateway'">
           <el-form-item label="Preset">
             <AutoSelect
@@ -136,7 +133,6 @@
           </el-form-item>
         </template>
 
-        <!-- Amazon Bedrock -->
         <template v-else-if="form.provider === 'bedrock'">
           <el-form-item label="AWS Region" prop="awsRegion">
             <el-input v-model="form.awsRegion" placeholder="AWS_REGION — e.g. us-east-1" />
@@ -155,7 +151,6 @@
           </el-form-item>
         </template>
 
-        <!-- Google Vertex AI -->
         <template v-else-if="form.provider === 'vertex'">
           <el-alert
             type="info" :closable="false" show-icon style="margin-bottom: 12px"
@@ -170,7 +165,6 @@
           </el-form-item>
         </template>
 
-        <!-- Advanced: custom start command (optional; empty = default) -->
         <el-form-item label="Command">
           <div style="width: 100%">
             <el-input v-model="form.command" placeholder="python3 -m llm_agent --server 127.0.0.1:6062" />
@@ -181,7 +175,6 @@
           </div>
         </el-form-item>
 
-        <!-- Advanced: non-secret extra env -->
         <el-form-item label="Advanced env">
           <div style="width: 100%">
             <div style="color: #606266; font-size: 12px; line-height: 1.5; margin-bottom: 6px">
@@ -212,7 +205,6 @@
       </template>
     </el-dialog>
 
-    <!-- Output drawer -->
     <el-drawer v-model="outputVisible" :title="`Output — ${outputName}`" size="50%">
       <div class="output-wrap">
         <pre class="output-pre">{{ output || 'No output.' }}</pre>
@@ -253,7 +245,6 @@ export default {
       outputName: "",
       output: "",
       form: this.emptyForm(),
-      // tracks which fields the user typed so presets never clobber manual input
       userEdited: { model: false, baseUrl: false },
     };
   },
@@ -261,11 +252,9 @@ export default {
     isSelected() { return !!this.currentRow; },
     isEnabled() { return this.currentRow && !!this.currentRow.enabled; },
     gatewayPresets() { return agentService.gatewayPresets(); },
-    // active forward target ("host:port") or "" — agent apps live per node
     forwarding() {
       return useSettingsStore().forwarding || "";
     },
-    // required fields vary by provider (Bedrock/Vertex can rely on roles/ADC)
     rules() {
       const req = (msg) => [{ required: true, message: msg, trigger: "blur" }];
       const r = {
@@ -296,7 +285,6 @@ export default {
     },
   },
   watch: {
-    // the agent list is per node: a forwarded-target switch must re-query, not wait for Refresh
     forwarding() {
       this.fetchData();
     },
@@ -309,21 +297,19 @@ export default {
     emptyForm() {
       return {
         name: "", workingDir: "", provider: "anthropic", model: "", description: "",
-        apiKey: "", baseUrl: "",                              // anthropic / gateway base url
-        gatewayPreset: "custom",                              // gateway provider preset
-        authToken: "",                                        // gateway
-        awsRegion: "", awsAccessKeyId: "", awsSecretAccessKey: "", // bedrock
-        vertexProject: "", vertexRegion: "",                  // vertex
-        extraEnv: [],                                         // non-secret extra env
-        command: "",                                          // start command (empty = default)
+        apiKey: "", baseUrl: "",
+        gatewayPreset: "custom",
+        authToken: "",
+        awsRegion: "", awsAccessKeyId: "", awsSecretAccessKey: "",
+        vertexProject: "", vertexRegion: "",
+        extraEnv: [],
+        command: "",
       };
     },
-    // explicit preset change: reset edit flags so the preset re-fills Base URL/Model
     applyPreset(explicit) {
       if (explicit === true) { this.userEdited.model = false; this.userEdited.baseUrl = false; }
       agentService.applyGatewayPreset(this.form, this.form.gatewayPreset, this.userEdited);
     },
-    // gateway: re-apply the preset; others: drop preset env, suggest the default model (if untouched)
     onProviderChange() {
       if (this.form.provider === "gateway") { this.applyPreset(); return; }
       this.form.extraEnv = agentService.stripPresetEnv(this.form.extraEnv);
@@ -365,7 +351,6 @@ export default {
   margin-bottom: 8px;
 }
 
-/* Flex-fill: page fills app-main; the table row fills the rest — no pixel heights. */
 .app-container {
   display: flex;
   flex-direction: column;
@@ -377,9 +362,6 @@ export default {
   flex: 1 1 auto;
   min-height: 0;
   margin-bottom: 0;
-  /* el-row is a wrapping row-flex container: a height:100% child inside it resolves
-     against content height and overflows. Block layout keeps the percentage chain
-     so the table's horizontal scrollbar pins to the bottom of the viewport. */
   display: block;
 }
 
@@ -387,8 +369,6 @@ export default {
   height: 100% !important;
 }
 
-/* Output drawer body: the same dark console panel as every other log surface,
-   stretched to the drawer height so short output doesn't sit on a white page. */
 .output-wrap {
   height: 100%;
   display: flex;

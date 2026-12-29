@@ -35,8 +35,6 @@ from _support import ssl_shim  # noqa: F401  # APPMESH_TEST_SSL_VERIFY override 
 from _support import config
 
 BASE_URL = config.BASE_URL
-# stop grace period used by test_02; MUST exceed the daemon ScheduleIntervalSeconds (default 2s)
-# to reproduce the old "REMOVE re-arms every tick and never fires" bug.
 RETENTION_SEC = int(os.environ.get("APPMESH_TEST_RETENTION_SEC", "8"))
 
 NAME_PREFIX = "e2e_runstate_"
@@ -65,7 +63,6 @@ class TestRunStateE2E(unittest.TestCase):
             except Exception:
                 pass
 
-    # ----- helpers -------------------------------------------------------
     def _name(self, suffix: str) -> str:
         return f"{NAME_PREFIX}{suffix}_{os.getpid()}"
 
@@ -83,7 +80,6 @@ class TestRunStateE2E(unittest.TestCase):
     def _pid(self, name: str) -> int:
         return int(self.client.get_app(name).pid or 0)
 
-    # ----- §2/§3: exit-driven restart -----------------------------------
     def test_01_restart_on_exit_increments_starts(self):
         name = self._name("restart")
         self._add({
@@ -93,12 +89,9 @@ class TestRunStateE2E(unittest.TestCase):
             "behavior": {"exit": "restart"},
         })
         baseline = self._starts(name)
-        # Each ~1s run exits and is restarted immediately (not waiting a full tick),
-        # so within a short window we should see several spawns.
         grew = _poll(lambda: self._starts(name) >= baseline + 3, timeout=20)
         self.assertTrue(grew, f"app did not restart on exit (starts stuck near {baseline})")
 
-    # ----- §6: REMOVE latch fix (the headline bug) ----------------------
     def test_02_remove_behavior_deletes_app(self):
         name = self._name("remove")
         self._add({
@@ -106,9 +99,6 @@ class TestRunStateE2E(unittest.TestCase):
             "command": "sh -c 'exit 0'",
             "shell": True,
             "behavior": {"exit": "remove"},
-            # stop_grace_period > ScheduleIntervalSeconds: the OLD code re-armed the self-delete
-            # timer on every tick and the app was never removed; the new one-shot latch
-            # applies the exit policy exactly once so the app is removed after `stop_grace_period`.
             "stop_grace_period": str(RETENTION_SEC),
         })
         self.assertIn(name, self._app_names(), "app should exist right after registration")
@@ -116,9 +106,8 @@ class TestRunStateE2E(unittest.TestCase):
         self.assertTrue(removed, f"REMOVE app was not deleted within {RETENTION_SEC + 20}s")
         if not removed:
             return
-        self._created.discard(name)  # already gone
+        self._created.discard(name)
 
-    # ----- §5: periodic still runs after simulate-hack removal ----------
     def test_03_periodic_runs_repeatedly(self):
         name = self._name("periodic")
         self._add({
@@ -131,7 +120,6 @@ class TestRunStateE2E(unittest.TestCase):
         grew = _poll(lambda: self._starts(name) >= baseline + 2, timeout=20)
         self.assertTrue(grew, "periodic app did not run repeatedly")
 
-    # ----- §4: m_needsSchedule reschedules on enable --------------------
     def test_04_disable_enable_reschedules(self):
         name = self._name("toggle")
         self._add({"name": name, "command": "sleep 1000"})
@@ -144,12 +132,11 @@ class TestRunStateE2E(unittest.TestCase):
         self.assertTrue(_poll(lambda: self._pid(name) > 0, timeout=15),
                         "re-enabled app did not reschedule/start")
 
-    # ----- §1 + §8: concurrent status reads during rapid restart --------
     def test_05_concurrent_status_reads_during_rapid_restart(self):
         name = self._name("race")
         self._add({
             "name": name,
-            "command": "sh -c 'sleep 0.3; exit 1'",  # spawns/exits ~every 0.3-0.8s
+            "command": "sh -c 'sleep 0.3; exit 1'",
             "shell": True,
             "behavior": {"exit": "restart"},
         })
@@ -161,8 +148,6 @@ class TestRunStateE2E(unittest.TestCase):
         def hammer():
             while time.time() < stop_at:
                 try:
-                    # Must not raise or return a torn/malformed snapshot while the app
-                    # rapidly restarts. Field values may be absent (None) between runs.
                     self.client.get_app(name)
                 except Exception as ex:  # noqa: BLE001
                     errors.append(repr(ex))
@@ -174,7 +159,6 @@ class TestRunStateE2E(unittest.TestCase):
 
         self.assertEqual(errors, [], f"status reads failed during restart churn: {errors[:3]}")
 
-    # ----- regression smoke: on-demand run path -------------------------
     def test_06_run_sync_and_async_smoke(self):
         rc, _ = self.client.run_app(App({"command": "echo done", "shell": True}), max_time=10)
         self.assertEqual(rc, 0, "synchronous run did not return exit code 0")
@@ -183,29 +167,24 @@ class TestRunStateE2E(unittest.TestCase):
         rc = self.client.wait_for_run(run, timeout=15)
         self.assertEqual(rc, 0, "asynchronous run did not return exit code 0")
 
-    # ----- step 10: crash-loop backoff throttles restarts ----------------
     def test_07_crash_loop_backoff_throttles_restarts(self):
         name = self._name("backoff")
         self._add({
             "name": name,
-            "command": "sh -c 'exit 1'",  # instant crash -> every restart is "short-lived"
+            "command": "sh -c 'exit 1'",
             "shell": True,
             "behavior": {"exit": "restart"},
         })
         self.assertTrue(_poll(lambda: self._starts(name) >= 1, timeout=15), "app never started")
         baseline = self._starts(name)
-        window = 22  # backoff 1+2+4+8 -> expect ~4-6 more starts; the old 0.5s debounce gave ~30+
+        window = 22
         time.sleep(window)
         delta = self._starts(name) - baseline
         self.assertGreaterEqual(delta, 2, f"crash-loop app stopped restarting (delta={delta})")
         self.assertLessEqual(delta, 10, f"backoff not applied: {delta} restarts in {window}s")
 
-    # ----- R4: spawn failure must keep retrying, then recover ------------
     def test_08_spawn_failure_is_reported_then_recovers(self):
         name = self._name("spawnfail")
-        # A '/'-rooted command that does not exist fails in validateCommand BEFORE fork:
-        # no process and no exit upcall. The app must expose the start error and keep
-        # no live PID, then accept a corrected definition without a daemon restart.
         self._add({"name": name, "command": "/nonexistent_e2e_spawnfail_binary"})
         failed = _poll(
             lambda: (lambda app: app if (app.pid or 0) <= 1 and app.last_error else None)(
@@ -217,18 +196,12 @@ class TestRunStateE2E(unittest.TestCase):
         self.assertTrue(failed.last_error, "spawn failure did not expose last_error")
         failed_starts = failed.start_count or 0
 
-        # Fix the app via update: it must come up without disable/enable or daemon restart.
         self._add({"name": name, "command": "sleep 1000"})
         self.assertTrue(_poll(lambda: self._pid(name) > 0, timeout=20),
                         "app did not start after the bad command was corrected")
         self.assertGreater(self._starts(name), failed_starts,
                            "recovery did not record an accepted process start")
 
-    # ----- R5/R6: attach adopts a live pid; its exit must be detected ----
-    # Requires the daemon to SHARE THE PID NAMESPACE with this test (native same-host
-    # deployment). A containerized daemon (e.g. Docker on macOS = Linux VM) cannot observe
-    # the test's child process — it may even probe an unrelated same-numbered pid inside
-    # the container — so this is opt-in.
     @unittest.skipUnless(os.environ.get("APPMESH_TEST_ATTACH") == "1",
                          "needs a native same-host daemon (set APPMESH_TEST_ATTACH=1)")
     @unittest.skipUnless(os.name == "posix", "spawns a local 'sleep' child")
@@ -239,18 +212,15 @@ class TestRunStateE2E(unittest.TestCase):
             self._add({
                 "name": name,
                 "command": "sleep 60",
-                "pid": child.pid,  # registration-time attach (recovery path)
+                "pid": child.pid,
                 "behavior": {"exit": "restart"},
             })
-            # Adopted, not killed, not spawned-over: daemon reports OUR pid and keeps it.
             self.assertTrue(_poll(lambda: self._pid(name) == child.pid, timeout=15),
                             f"daemon did not adopt pid {child.pid} (got {self._pid(name)})")
             time.sleep(5)
             self.assertIsNone(child.poll(), "attach killed the live target process")
             self.assertEqual(self._pid(name), child.pid, "daemon spawned over the attached process")
 
-            # Kill it: a recovered process is not the daemon's child (no SIGCHLD), so this
-            # exercises maintainRuntime() liveness polling -> synthesized exit -> restart.
             child.kill()
             child.wait()
             restarted = _poll(lambda: self._pid(name) > 0 and self._pid(name) != child.pid, timeout=30)
@@ -260,7 +230,6 @@ class TestRunStateE2E(unittest.TestCase):
                 child.kill()
                 child.wait()
 
-    # ----- recurring occurrence replaces current; stop grace buffers old run --
     def test_10_recurring_retention_buffer(self):
         name = self._name("retention_buffer")
         self._add({
@@ -283,7 +252,6 @@ class TestRunStateE2E(unittest.TestCase):
                         "the next occurrence did not replace the still-running current run")
         self.assertIn(name, self._app_names(), "buffered-process exit removed the current application")
 
-    # ----- R1: agent restart must not deadlock the timer thread ----------
     @unittest.skipUnless(os.environ.get("APPMESH_TEST_AGENT") == "1",
                          "disruptive: kills the agent process (set APPMESH_TEST_AGENT=1)")
     def test_11_agent_psk_restart_recovers(self):
@@ -301,8 +269,6 @@ class TestRunStateE2E(unittest.TestCase):
         except PermissionError:
             self.skipTest("insufficient permission to signal the agent process")
 
-        # The agent must come back with a working PSK handshake (old bug: the blocking
-        # wait froze the single timer thread, the spawn read a deleted SHM -> crash loop).
         recovered = _poll(lambda: agent_pid() > 0 and agent_pid() != old_pid, timeout=40, interval=0.5)
         self.assertTrue(recovered, "agent did not restart after kill")
         stable_pid = agent_pid()

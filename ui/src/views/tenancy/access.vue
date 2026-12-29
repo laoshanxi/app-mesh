@@ -5,7 +5,6 @@
     </h1>
 
     <el-tabs v-model="activeTab" class="access-tabs">
-      <!-- Bindings -->
       <el-tab-pane label="Bindings" name="bindings">
         <el-row class="toolbar">
           <el-button-group>
@@ -104,7 +103,6 @@
         </el-table>
       </el-tab-pane>
 
-      <!-- Roles (view) -->
       <el-tab-pane label="Roles" name="roles">
         <el-row class="toolbar">
           <el-button-group>
@@ -159,7 +157,6 @@
         </el-table>
       </el-tab-pane>
 
-      <!-- Groups -->
       <el-tab-pane label="Groups" name="groups">
         <el-row class="toolbar">
           <el-button-group>
@@ -211,7 +208,6 @@
         </el-table>
       </el-tab-pane>
 
-      <!-- Effective permissions -->
       <el-tab-pane label="Effective Permissions" name="effective">
         <el-form :inline="true" class="effective-form" @submit.prevent="checkEffective">
           <el-form-item label="Subject">
@@ -268,7 +264,6 @@
         </el-card>
       </el-tab-pane>
 
-      <!-- Policy export / apply -->
       <el-tab-pane label="Policy" name="policy">
         <h3 class="sec-title">Export policy</h3>
         <el-row class="toolbar">
@@ -378,7 +373,6 @@
       </template>
     </el-dialog>
 
-    <!-- Create or edit binding dialog -->
     <el-dialog
       v-model="bindingDialogVisible" :title="bindingOperation === 'create' ? 'Create Binding' : `Edit Binding — ${bindingOriginalId}`"
       width="min(720px, 92vw)" align-center :close-on-click-modal="false"
@@ -469,7 +463,6 @@
       </template>
     </el-dialog>
 
-    <!-- Create group dialog -->
     <el-dialog
       v-model="createGroupVisible" :title="createGroupExisting && createGroupReplace ? 'Replace Group' : 'New Group'"
       width="min(480px, 92vw)" align-center
@@ -500,7 +493,6 @@
       </template>
     </el-dialog>
 
-    <!-- Group members dialog -->
     <el-dialog
       v-model="membersDialogVisible" :title="`Members — ${membersGroupName}`" width="min(620px, 92vw)" align-center
       :close-on-click-modal="false"

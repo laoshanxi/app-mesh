@@ -47,7 +47,6 @@ export default {
     $route: {
       handler: function (route) {
         const redirect = route.query && route.query.redirect;
-        // Don't redirect back to error pages
         this.redirect = (redirect && !redirect.startsWith('/401') && !redirect.startsWith('/404')) ? redirect : '/';
       },
       immediate: true,
@@ -61,8 +60,6 @@ export default {
   },
 
   methods: {
-    // getAuthConfig already retries a transient gateway failure internally;
-    // if it still fails, the alert keeps the state visible with a Retry affordance.
     loadAuthConfig() {
       this.authConfigLoading = true;
       getAuthConfig().then(() => {
@@ -74,12 +71,11 @@ export default {
       });
     },
 
-    /** OAuth login (auth code + PKCE) in a popup; falls back to full-page redirect if blocked. */
     async providerLogin() {
       this.loading = true;
       try {
         const mode = await startAuthorizationLogin({ popup: true });
-        if (mode !== "popup") return; // full-page redirect in progress
+        if (mode !== "popup") return;
         window.addEventListener("message", this.onOAuthMessage);
       } catch (error) {
         this.loading = false;
@@ -91,11 +87,8 @@ export default {
       }
     },
 
-    /** Receive the code from the login popup and finish the exchange. */
     async onOAuthMessage(event) {
       if (event.data?.type !== "appmesh-oauth") return;
-      // The popup sits on the redirect_uri origin: this origin, or the browser entry when the
-      // UI is opened under another address. Accept a post from that origin only.
       const entryOrigin = new URL(webRedirectUri(await getAuthConfig())).origin;
       if (event.origin !== window.location.origin && event.origin !== entryOrigin) return;
       window.removeEventListener("message", this.onOAuthMessage);
@@ -129,7 +122,6 @@ $cursor: #fff;
   }
 }
 
-/* reset element-plus css */
 .login-container {
 
   .el-form-item {
@@ -206,13 +198,11 @@ $light_gray: #eee;
     margin-bottom: 20px;
   }
 
-  /* Full-width buttons: outbid element-plus' adjacent-button margin. */
   .el-button.login-btn {
     width: 100%;
     margin: 0 0 24px;
   }
 
-  /* The second method on the dark page: outlined, not another solid block. */
   .el-button.login-btn-ghost {
     --el-button-text-color: #fff;
     --el-button-bg-color: transparent;

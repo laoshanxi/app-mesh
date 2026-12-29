@@ -1,5 +1,3 @@
-// src/common/os/sysinfo_macos.cpp
-// macOS-specific system information using mach and sysctl.
 
 #include "sysinfo.h"
 
@@ -127,4 +125,4 @@ namespace os
 		return load;
 	}
 
-} // namespace os
+}

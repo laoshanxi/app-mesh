@@ -28,10 +28,6 @@ import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.Test;
 import org.msgpack.jackson.dataformat.MessagePackFactory;
 
-/**
- * Daemon-free tests for plaintext framed transports (daemon REST.SSL.SSLEnabled=false):
- * plaintext must dial without TLS and use http:// side channels, while TLS stays the default.
- */
 public class PlainTransportTest {
 
     private static byte[] readTcpFrame(DataInputStream in) throws IOException {

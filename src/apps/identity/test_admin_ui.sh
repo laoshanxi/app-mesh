@@ -1,18 +1,9 @@
 #!/usr/bin/env bash
-################################################################################
-# End-to-end verification for the dexuser administration UI (bin/dexuser, the
-# Dex fork's examples/example-app) and the add-user/delete-user launcher
-# actions that drive it. Runs against an installed package with the daemon
-# already up with APPMESH_AUTH_ADMIN_UI=on (the UI is off by default); see
-# .github/workflows/ci-test.yml.
-################################################################################
 set -euo pipefail
 
 LAUNCHER=${LAUNCHER:-/opt/appmesh/script/appmesh-auth.sh}
 POLICY=${APPMESH_POLICY:-/opt/appmesh/work/config/authorization.yaml}
 
-# ci-test runs against the latest *released* package: skip (instead of fail)
-# on packages that predate the bundled administration UI.
 DEXUSER_APP=${APPMESH_DEXUSER_APP:-/opt/appmesh/apps/dexuser.yaml}
 [ -f "${DEXUSER_APP}" ] || { echo "SKIP: the installed package has no dexuser System App"; exit 0; }
 ISSUER=${APPMESH_AUTH_ISSUER:-http://127.0.0.1:6065/auth}

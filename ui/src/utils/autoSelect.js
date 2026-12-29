@@ -1,4 +1,3 @@
-// Width sizer helpers for AutoSelect: resolve option labels and the selected text.
 export function normalizeOptions(options = [], optionLabel = "label", optionValue = "value") {
   return options.map((item) => {
     if (item && typeof item === "object" && !Array.isArray(item)) {

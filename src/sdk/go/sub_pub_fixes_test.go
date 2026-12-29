@@ -22,9 +22,6 @@ import (
 	"github.com/vmihailenco/msgpack/v5"
 )
 
-// newWSEchoServer runs a local WebSocket server that answers every binary
-// message with a serialized 200 Response (no frame header: WSS messages are
-// their own frame).
 func newWSEchoServer(t *testing.T, connections *int32) *httptest.Server {
 	t.Helper()
 	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -59,8 +56,6 @@ func newWSEchoServer(t *testing.T, connections *int32) *httptest.Server {
 	}))
 }
 
-// File transfers while the demuxer is active must use an ephemeral TCP socket
-// without disturbing the running demuxer on the primary connection.
 func TestFileTransferSucceedsWhileDemuxerActive(t *testing.T) {
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	require.NoError(t, err)
@@ -95,7 +90,6 @@ func TestFileTransferSucceedsWhileDemuxerActive(t *testing.T) {
 					mu.Lock()
 					seenHeaders = append(seenHeaders, req.Headers)
 					mu.Unlock()
-					// One canonical file route; the method selects the arm.
 					switch {
 					case req.HTTPMethod == http.MethodGet && req.RequestURI == restPathFiles:
 						resp := &Response{
@@ -188,15 +182,13 @@ func TestFileTransferSucceedsWhileDemuxerActive(t *testing.T) {
 	assert.Equal(t, int32(3), atomic.LoadInt32(&conns), "primary + 2 ephemeral connections")
 }
 
-// A zero-length frame is not a message: the read loop must skip it silently
-// instead of logging it as undecodable (Python parity).
 func TestMessageDemuxerSkipsZeroLengthFrames(t *testing.T) {
 	logs := make(chan string, 4)
 	SetLogger(func(format string, args ...any) { logs <- fmt.Sprintf(format, args...) })
 	defer SetLogger(nil)
 
 	msgCh := make(chan []byte, 10)
-	defer close(msgCh) // let the readLoop goroutine exit after stop()
+	defer close(msgCh)
 	readFn := func() ([]byte, error) {
 		data, ok := <-msgCh
 		if !ok {
@@ -215,7 +207,6 @@ func TestMessageDemuxerSkipsZeroLengthFrames(t *testing.T) {
 		}
 	})
 
-	// Zero-length frame first, then a real event.
 	msgCh <- []byte{}
 	pushEvent(t, msgCh, "sub-zero", "START", `{"pid":1}`)
 
@@ -232,9 +223,6 @@ func TestMessageDemuxerSkipsZeroLengthFrames(t *testing.T) {
 	}
 }
 
-// A framing error (bad magic) must close the connection: the stream is
-// desynchronized, and a later SendMessage must fail fast instead of writing
-// into a garbage stream.
 func TestTCPConnectionFramingErrorClosesConnection(t *testing.T) {
 	client, server := net.Pipe()
 	defer server.Close()
@@ -245,7 +233,6 @@ func TestTCPConnectionFramingErrorClosesConnection(t *testing.T) {
 	conn.muConn.Unlock()
 	require.True(t, conn.Connected())
 
-	// Serve a header with a wrong magic number.
 	go func() {
 		var header [8]byte
 		binary.BigEndian.PutUint32(header[:4], 0xDEADBEEF)
@@ -286,9 +273,6 @@ func writePipeFrame(w io.Writer, payload []byte) {
 	_, _ = w.Write(payload)
 }
 
-// A 401 over TCP triggers exactly one provider refresh and one replay whose
-// request carries the refreshed bearer (mirroring the Python SDK and the HTTP
-// requester).
 func TestTCPRequester401RefreshRetry(t *testing.T) {
 	client, server := net.Pipe()
 	_ = server.SetDeadline(time.Now().Add(10 * time.Second))
@@ -345,10 +329,6 @@ func TestTCPRequester401RefreshRetry(t *testing.T) {
 	assert.Equal(t, "Bearer fresh-token", authHeaders[1], "the replay must carry the refreshed bearer")
 }
 
-// A live WSS session is kept across a token rotation: the upgrade pinned the
-// session principal, and closing the socket would kill the demuxer reader and
-// every active subscription. The refreshed bearer applies on the next natural
-// reconnect (Python parity).
 func TestWSSRequesterKeepsLiveSessionOnTokenRotation(t *testing.T) {
 	var connections int32
 	srv := newWSEchoServer(t, &connections)
@@ -367,7 +347,6 @@ func TestWSSRequesterKeepsLiveSessionOnTokenRotation(t *testing.T) {
 	assert.Equal(t, http.StatusOK, status)
 	assert.Equal(t, int32(1), atomic.LoadInt32(&connections))
 
-	// Rotate the provider token: the live session must be reused, not re-dialed.
 	provider.mu.Lock()
 	provider.token = "token-b"
 	provider.mu.Unlock()

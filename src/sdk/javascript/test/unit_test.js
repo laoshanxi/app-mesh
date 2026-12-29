@@ -1,18 +1,3 @@
-/**
- * Daemon-free unit tests for response decoding and error typing.
- *
- * - A-7a: a malformed JSON body must raise a typed AppMeshError, never silently
- *   degrade to a raw string (a string body later explodes far away, e.g. on
- *   `run.procUid.length`).
- * - B-5a: check_app_health maps only the daemon's verdict to false; auth/server
- *   errors must throw, not read as "unhealthy".
- * - A-9: JSON request bodies carry Content-Type: application/json on both transports.
- *
- * No daemon required — the HTTP tests use a local loopback mock server and the
- * TCP tests use a scripted transport.
- *
- * Run: node test/unit_test.js
- */
 
 import http from 'http'
 import net from 'net'
@@ -46,7 +31,6 @@ async function assert (name, fn) {
   }
 }
 
-// Reject with an AppMeshError and verify its type/code/status carry the failure cause
 async function expectAppMeshError (promise, { errorCode, statusCode } = {}) {
   let thrown = null
   try {
@@ -66,35 +50,23 @@ async function expectAppMeshError (promise, { errorCode, statusCode } = {}) {
   return thrown
 }
 
-// Headers the mock server last received on the upload route, so a test can assert
-// what the SDK put on the wire.
 let uploadHeaders = null
 
-// Full wire snapshots (method, url, headers, body) of requests to /signed*,
-// and of the /appmesh/refreshable attempts, for the request-signature tests.
 const signedRequests = []
 const signedRefreshRequests = []
 
-// Authorization headers the mock server received on the refresh routes, in order,
-// so a test can assert the 401 retry sequence.
 let authRequests = []
 
-// Wire snapshots (url, headers) of the identity routes, so a test can assert
-// that the convenience methods forward request options.
 const identityRequests = []
 
-// Bodies and Content-Types the mock server received on the token endpoint, in
-// order, so a test can assert the refresh grant form fields.
 let tokenRequests = []
 
-// Wire snapshots of tenancy/security requests (method, url, headers, body).
 const tenancyRequests = []
 
 function startMockServer () {
   const server = http.createServer((req, res) => {
     if (req.url === '/appmesh/files') {
       uploadHeaders = req.headers
-      // Drain the multipart body before answering, or the client sees a reset.
       req.resume()
       req.on('end', () => {
         res.writeHead(200, { 'Content-Type': 'text/plain' })
@@ -102,7 +74,6 @@ function startMockServer () {
       })
     } else if (req.url === '/appmesh/refreshable') {
       authRequests.push(req.headers.authorization || null)
-      // Full header snapshots for the request-signature retry assertions.
       let body = ''
       req.on('data', chunk => { body += chunk })
       req.on('end', () => {
@@ -111,7 +82,6 @@ function startMockServer () {
           res.writeHead(200, { 'Content-Type': 'application/json' })
           res.end('{"ok": true}')
         } else {
-          // An expired bearer carries the RFC 6750 invalid_token challenge; without it a signed 401 is terminal.
           res.writeHead(401, {
             'Content-Type': 'application/json',
             'WWW-Authenticate': 'Bearer error="invalid_token", error_description="token expired"'
@@ -151,8 +121,6 @@ function startMockServer () {
       res.end('{"message": "Unauthorized"}')
     } else if (req.url.startsWith('/signed') || req.url.startsWith('/pfx/signed') ||
                req.url === '/appmesh/files/ws') {
-      // Capture the exact wire form (method, path, query, headers, body) so the
-      // request-signature tests can verify like the daemon does.
       let body = ''
       req.on('data', chunk => { body += chunk })
       req.on('end', () => {
@@ -186,7 +154,6 @@ function startMockServer () {
         res.writeHead(200, { 'Content-Type': 'application/json' })
         res.end('{"ok": true}')
       }
-      // slow=1 delays past the per-request timeout the forwarding test sets.
       if (req.url.includes('slow=1')) setTimeout(answer, 600)
       else answer()
     } else {
@@ -202,7 +169,6 @@ const baseURL = `http://127.0.0.1:${server.address().port}`
 
 console.log('=== JavaScript SDK Unit Tests (no daemon) ===\n')
 
-// ---- HTTP transport: strict JSON decoding (A-7a) ----
 
 await assert('HTTP malformed JSON raises typed JSON_PARSE error, not a string', async () => {
   const client = new AppMeshClient(baseURL)
@@ -222,7 +188,6 @@ await assert('HTTP text/plain scalar stays a string (health verdicts, stdout)', 
   if (response.data !== '0') throw new Error(`expected raw string "0", got ${JSON.stringify(response.data)}`)
 })
 
-// ---- HTTP transport: health check error semantics (B-5a) ----
 
 await assert('check_app_health returns true on verdict 0', async () => {
   const client = new AppMeshClient(baseURL)
@@ -239,7 +204,6 @@ await assert('check_app_health throws on 401 instead of reporting unhealthy', as
   await expectAppMeshError(client.checkAppHealth('denied'), { statusCode: 401 })
 })
 
-// ---- Token provider contract and 401 refresh retry ----
 
 await assert('StaticAccessTokenProvider validates the token and clear() nulls it', async () => {
   const provider = new StaticAccessTokenProvider('  abc  ')
@@ -261,8 +225,6 @@ await assert('set_token_provider rejects non-provider objects', async () => {
   if (!threw) throw new Error('expected TypeError for a provider without getAccessToken')
 })
 
-// Fake refresh-capable provider: refreshAccessToken swaps old-token for new-token
-// and records every rejected token it was called with.
 function makeRefreshableProvider (calls) {
   return {
     token: 'old-token',
@@ -327,8 +289,6 @@ await assert('TCP transport reads the token from the provider', async () => {
   }
 })
 
-// Scripted TCP transport answering 401 once, then 200: exercises the TCP
-// refresh-and-retry path end to end.
 function makeUnauthorizedThenOkTcpClient () {
   const client = new AppMeshClientTCP(false)
   const sent = []
@@ -371,10 +331,7 @@ await assert('TCP static provider: 401 raises typed error without a retry', asyn
   if (sent.length !== 1) throw new Error(`expected exactly one request (no retry), got ${sent.length}`)
 })
 
-// ---- RefreshTokenProvider ----
 
-// Fake axios instance: records post(url, body, config) calls and delegates the
-// response to `handler`, so provider tests never dial the network.
 function makeFakeTokenHttp (handler, calls) {
   return {
     post: async (url, body, config) => {
@@ -392,7 +349,6 @@ await assert('RefreshTokenProvider rejects non-loopback http and accepts https w
     } catch (error) { threw = error instanceof TypeError }
     if (!threw) throw new Error(`expected TypeError for ${JSON.stringify(bad)}`)
   }
-  // https and loopback http must construct without any network access
   new RefreshTokenProvider({ tokenUrl: 'https://idp.example.com/token', refreshToken: 'r' })
   new RefreshTokenProvider({ tokenUrl: 'http://127.0.0.1:1/token', refreshToken: 'r' })
   new RefreshTokenProvider({ tokenUrl: 'http://localhost/token', refreshToken: 'r' })
@@ -402,7 +358,6 @@ await assert('RefreshTokenProvider rejects non-loopback http and accepts https w
 await assert('RefreshTokenProvider proactively refreshes near expiry and single-flights concurrent calls', async () => {
   const calls = []
   const http = makeFakeTokenHttp(async () => {
-    // Yield so concurrent getAccessToken callers overlap on the in-flight grant
     await new Promise(resolve => setTimeout(resolve, 10))
     return { status: 200, data: { access_token: 'fresh-token', expires_in: 3600 } }
   }, calls)
@@ -410,7 +365,7 @@ await assert('RefreshTokenProvider proactively refreshes near expiry and single-
     tokenUrl: 'https://idp.example.com/token',
     accessToken: 'stale-token',
     refreshToken: 'rt-1',
-    expiresIn: 20, // inside the 30s expiry margin -> expiring soon
+    expiresIn: 20,
     httpClient: http
   })
   const tokens = await Promise.all([provider.getAccessToken(), provider.getAccessToken(), provider.getAccessToken()])
@@ -445,7 +400,7 @@ await assert('grant sends form fields, stores a rotated refresh token, keeps the
     const refreshToken = new URLSearchParams(body).get('refresh_token')
     if (refreshToken === 'rt-1')
       return { status: 200, data: { access_token: 'at-2', refresh_token: 'rt-2', expires_in: 3600 } }
-    return { status: 200, data: { access_token: 'at-3', expires_in: 3600 } } // no rotation
+    return { status: 200, data: { access_token: 'at-3', expires_in: 3600 } }
   }, calls)
   const provider = new RefreshTokenProvider({ tokenUrl: 'https://idp.example.com/token', accessToken: 'at-1',
     refreshToken: 'rt-1', httpClient: http })
@@ -464,13 +419,11 @@ await assert('grant sends form fields, stores a rotated refresh token, keeps the
     throw new Error(`expected refresh_token rt-1, got ${JSON.stringify(params.get('refresh_token'))}`)
   if ((await provider.getAccessToken()) !== 'at-2') throw new Error('expected the refreshed access token at-2')
 
-  // The rotated refresh token rt-2 must be used on the next grant
   await provider.refreshAccessToken('at-2')
   if (new URLSearchParams(calls[1].body).get('refresh_token') !== 'rt-2')
     throw new Error('expected the rotated refresh token rt-2 on the second grant')
   if ((await provider.getAccessToken()) !== 'at-3') throw new Error('expected the refreshed access token at-3')
 
-  // The response carried no refresh_token: the old rt-2 must be kept
   await provider.refreshAccessToken('at-3')
   if (new URLSearchParams(calls[2].body).get('refresh_token') !== 'rt-2')
     throw new Error('a response without refresh_token must keep the old one')
@@ -544,7 +497,6 @@ await assert('RefreshTokenProvider end-to-end: 401 drives the grant and the retr
     throw new Error(`expected auth sequence ${expected}, got ${authRequests.join(',')}`)
 })
 
-// ---- TCP transport: _decodeBody strictness (A-7a) ----
 
 const tcpClient = new AppMeshClientTCP(false)
 
@@ -595,7 +547,6 @@ await assert('TCP forwarded Content-Type header still selects text decoding', ()
   if (text !== 'forwarded body') throw new Error(`expected raw text, got ${JSON.stringify(text)}`)
 })
 
-// ---- TCP transport: request framing (A-9) ----
 
 function makeScriptedTcpClient (responseFields) {
   const client = new AppMeshClientTCP(false)
@@ -643,14 +594,6 @@ await assert('TCP malformed JSON response raises typed error through _request', 
   await expectAppMeshError(client._request('get', '/appmesh/apps/t'), { errorCode: 'JSON_PARSE', statusCode: 200 })
 })
 
-// ---- File attributes: owner/group as names, numeric ids as fallback ----
-//
-// The daemon resolves X-File-User/X-File-Group by name (os::chown -> getUidByName)
-// and accepts all-digit values as a numeric fallback, and its download side
-// reports names (falling back to numeric strings for unknown ids), so a client
-// that parseInt()s them hands NaN to chown. Both transports therefore resolve
-// to names on upload (numeric ids when unresolvable) and from names on
-// download, and skip the ownership step when a name does not resolve.
 
 await assert('uid/gid resolve to names, and unknown ids resolve to null', async () => {
   const userName = await _resolveUserName(process.getuid())
@@ -721,11 +664,6 @@ await assert('TCP upload sends owner/group names, not numeric ids', async () => 
   }
 })
 
-// ---- File upload overwrite flag ----
-//
-// The engine refuses an existing destination with 409 unless the upload
-// carries X-File-Overwrite: true. The SDK default stays no-overwrite, so the
-// header must be absent unless the caller asks for it.
 
 await assert('HTTP upload sends X-File-Overwrite only when requested', async () => {
   const client = new AppMeshClient(baseURL)
@@ -802,7 +740,6 @@ await assert('TCP download resolves names before chown and skips unknown ones', 
       throw new Error(`expected chown to ${process.getuid()}:${process.getgid()}, got ${chowns[0].join(':')}`)
     }
 
-    // A name the local host cannot resolve must skip ownership, not chown NaN.
     chowns.length = 0
     client._request = async () => ({
       headers: {
@@ -823,12 +760,6 @@ await assert('TCP download resolves names before chown and skips unknown ones', 
   }
 })
 
-// ---- Request signature (opt-in HMAC, REST.RequestSignature hardening) ----
-//
-// The canonical string must mirror src/daemon/security/RequestSignature.{h,cpp}
-// byte-for-byte. The fixed vectors below were produced independently with
-// `openssl dgst -sha256 -hmac`, so a drift in the canonical form (separator,
-// order, body hash, hex case) fails the test instead of failing on the daemon.
 
 const SIG_KEY_ID = 'ak-3f9c2a81b0d4'
 const SIG_SECRET = 's3cret-key'
@@ -836,9 +767,6 @@ const VECTOR_GET_QUERY = '714ed751a69b6e881bf829bf0402583d4280416186171b56220e7e
 const VECTOR_POST_FILE = '5359b8cf5861df8da4c4e61624878cba428967d584d67c3ab43caecfeadf06af'
 const hmacHex = (canonical) => nodeCrypto.createHmac('sha256', SIG_SECRET).update(canonical, 'utf8').digest('hex')
 
-// Independent daemon-side verification: rebuild the canonical string from what
-// the daemon would see (raw path, %-only decoded query, raw body bytes) using
-// node:crypto directly, not the SDK signer.
 function verifyCaptured (captured) {
   const url = new URL(captured.url, 'http://localhost')
   const canonical = canonicalString(
@@ -874,10 +802,8 @@ await assert('signer secret never surfaces in JSON.stringify or util.inspect', a
   const signer = new RequestSigner(SIG_KEY_ID, SIG_SECRET)
   const dumped = JSON.stringify(signer)
   if (dumped.includes(SIG_SECRET)) throw new Error(`JSON.stringify leaked the secret: ${dumped}`)
-  // Default options = what console.log renders; non-enumerable props stay hidden.
   const inspected = utilInspect(signer)
   if (inspected.includes(SIG_SECRET)) throw new Error(`util.inspect leaked the secret: ${inspected}`)
-  // The hidden own property still backs signing.
   if (!Object.prototype.hasOwnProperty.call(signer, '_secret')) throw new Error('the _secret own property must exist')
   if (await signer.sign('canonical') !== hmacHex('canonical')) throw new Error('the hidden secret must still sign')
 })
@@ -889,11 +815,9 @@ await assert('body hash: empty body, FIPS vector, and streamed-file exemption', 
       'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad') {
     throw new Error('sha256("abc") vector mismatch')
   }
-  // Streamed file endpoints sign the empty-string hash even with a body present.
   if (await bodySha256Hex('/appmesh/files', Buffer.from('streamed bytes')) !== EMPTY_BODY_SHA256) {
     throw new Error('file endpoint must sign the empty-string hash')
   }
-  // The exemption is the exact daemon route set: subpaths hash their real body.
   if (!isEmptyBodyExemptPath('/appmesh/files')) throw new Error('the route itself is exempt')
   if (!isEmptyBodyExemptPath('/appmesh/files/ws')) throw new Error('the /ws channel is exempt')
   if (isEmptyBodyExemptPath('/appmesh/files/other')) throw new Error('subpaths are NOT exempt')
@@ -909,8 +833,6 @@ await assert('canonicalQuery sorts decoded pairs and skips null values', () => {
 })
 
 await assert('canonicalQueryFromEncoded mirrors the daemon parser', () => {
-  // %20 decodes to a space, '+' stays literal, %2F decodes to '/'; a duplicate
-  // key keeps only its first occurrence (daemon std::map::emplace).
   if (canonicalQueryFromEncoded('b=2&a=%20&a=+&x=%2F') !== 'a= &b=2&x=/') {
     throw new Error(`got ${canonicalQueryFromEncoded('b=2&a=%20&a=+&x=%2F')}`)
   }
@@ -922,8 +844,6 @@ await assert('canonicalQueryFromEncoded mirrors the daemon parser', () => {
 })
 
 await assert('canonical query order is UTF-8 bytes, not UTF-16 code units', () => {
-  // An emoji (U+1F600, UTF-16 surrogate pair) sorts BEFORE U+FFFD by UTF-16
-  // code units but AFTER it by UTF-8 bytes; the daemon orders by UTF-8 bytes.
   const expected = '\uFFFD=2&\uD83D\uDE00=1'
   const encoded = canonicalQueryFromEncoded('%F0%9F%98%80=1&%EF%BF%BD=2')
   if (encoded !== expected) throw new Error(`encoded form got ${encoded}`)
@@ -932,32 +852,22 @@ await assert('canonical query order is UTF-8 bytes, not UTF-16 code units', () =
 })
 
 await assert('canonicalQueryFromEncoded treats prototype names as plain data (daemon std::map)', () => {
-  // The daemon keeps every decoded key in a std::map, so a key named like an
-  // Object prototype member is data. A plain object used to drop
-  // toString/constructor/hasOwnProperty keys and lose __proto__ assignments.
   if (canonicalQueryFromEncoded('toString=1&constructor=2&hasOwnProperty=3&valueOf=4') !==
       'constructor=2&hasOwnProperty=3&toString=1&valueOf=4') {
     throw new Error(`prototype-named keys must survive: ${canonicalQueryFromEncoded('toString=1&constructor=2&hasOwnProperty=3&valueOf=4')}`)
   }
-  // "__proto__" is a real entry, never the prototype trap.
   if (canonicalQueryFromEncoded('__proto__=x&a=1') !== '__proto__=x&a=1') {
     throw new Error(`__proto__ must stay data: ${canonicalQueryFromEncoded('__proto__=x&a=1')}`)
   }
-  // Dedup is on the DECODED key (daemon decodes each component, then emplaces):
-  // "%61" decodes to "a", so raw-key dedup used to keep both entries.
   if (canonicalQueryFromEncoded('a=1&%61=2') !== 'a=1') {
     throw new Error(`decoded-key first-wins: ${canonicalQueryFromEncoded('a=1&%61=2')}`)
   }
-  // ... while two keys that merely LOOK alike encoded stay distinct entries.
   if (canonicalQueryFromEncoded('a=1&a%61=2') !== 'a=1&aa=2') {
     throw new Error(`distinct decoded keys both stay: ${canonicalQueryFromEncoded('a=1&a%61=2')}`)
   }
 })
 
 await assert('canonicalQueryFromEncoded keeps empty segments like the daemon', () => {
-  // An empty segment inserts ("", "") and the canonical output keeps its "="
-  // (the daemon Adaptor loop has no empty-segment skip); a trailing '&' adds
-  // no segment because the loop ends at the string bounds.
   if (canonicalQueryFromEncoded('a=1&&b=2') !== '=&a=1&b=2') {
     throw new Error(`got ${canonicalQueryFromEncoded('a=1&&b=2')}`)
   }
@@ -966,9 +876,6 @@ await assert('canonicalQueryFromEncoded keeps empty segments like the daemon', (
 })
 
 await assert('cross-language golden signature vectors (fixed ts/nonce)', async () => {
-  // The same five vectors are pinned by the daemon C++, Go, Java, Python, and
-  // Rust test suites; path/query are the wire-encoded forms fed straight into
-  // the canonical layer, so no time window is involved.
   const vectors = [
     { method: 'GET', path: '/appmesh/apps/100%25', query: '', body: '',
       ts: '1700000000', nonce: 'nonce-golden-0001',
@@ -982,14 +889,12 @@ await assert('cross-language golden signature vectors (fixed ts/nonce)', async (
     { method: 'GET', path: '/appmesh/apps/%E4%B8%AD%E6%96%87', query: 'a=1%26b%3D2', body: '',
       ts: '1700000003', nonce: 'nonce-golden-0004',
       sig: '0a88406d7bdbe99a5a34ed0e53b4c6dcce9559bb773de9f8ed428a14995f09c8' },
-    // Neutral wire-format constant, deliberately not a real route: route renames must not move this vector.
     { method: 'POST', path: '/appmesh/appmesh/run', query: '', body: '{"command":"echo hi"}',
       ts: '1700000004', nonce: 'nonce-golden-0005',
       sig: '0a8de849eda2abf6389d40f11299aaf09e7b440615a6ee0c7e01012a92a1f876' }
   ]
   const signer = new RequestSigner('ak-golden', 'golden-secret')
   for (const v of vectors) {
-    // bodySha256Hex with a non-exempt path hashes the given bytes verbatim.
     const canonical = canonicalString(v.method, v.path, v.query,
       await bodySha256Hex('/golden/vector', Buffer.from(v.body, 'utf8')), v.ts, v.nonce)
     const got = await signer.sign(canonical)
@@ -1013,15 +918,12 @@ await assert('HTTP transport attaches a verifiable signature (query, body, space
     throw new Error(`signature mismatch:\n  got      ${verified.signature}\n  expected ${verified.expected}`)
   }
 
-  // A space in a query value must reach the daemon decodable (the signed client
-  // forces pure percent encoding: %20, never '+'-for-space).
   await client.request('get', '/signed/spaces', null, { params: { q: 'a b', a: '1' } })
   captured = signedRequests[signedRequests.length - 1]
   if (!captured.url.includes('q=a%20b')) throw new Error(`space must be %20 on the wire: ${captured.url}`)
   verified = verifyCaptured(captured)
   if (verified.signature !== verified.expected) throw new Error('space-query signature mismatch')
 
-  // Object bodies sign the JSON bytes axios actually writes.
   await client.request('put', '/signed/obj', { command: 'true' })
   captured = signedRequests[signedRequests.length - 1]
   if (captured.body.toString('utf8') !== '{"command":"true"}') {
@@ -1030,7 +932,6 @@ await assert('HTTP transport attaches a verifiable signature (query, body, space
   verified = verifyCaptured(captured)
   if (verified.signature !== verified.expected) throw new Error('JSON body signature mismatch')
 
-  // Opt-out removes the headers entirely.
   client.disableRequestSignature()
   if (client.isRequestSignatureEnabled()) throw new Error('signer must report disabled')
   await client.request('get', '/signed/off')
@@ -1052,8 +953,6 @@ await assert('HTTP signature binds the wire path (space, baseURL prefix, /ws str
   const client = new AppMeshClient(baseURL)
   client.enableRequestSignature(SIG_KEY_ID, SIG_SECRET)
 
-  // A path with a space: axios percent-encodes it on the wire, so the signature
-  // must be computed over the ENCODED wire path, not the caller's raw path.
   await client.request('get', '/signed/sp ace')
   let captured = signedRequests[signedRequests.length - 1]
   if (!captured.url.startsWith('/signed/sp%20ace')) {
@@ -1064,8 +963,6 @@ await assert('HTTP signature binds the wire path (space, baseURL prefix, /ws str
     throw new Error('path-with-space signature mismatch (the raw path was signed, not the wire path)')
   }
 
-  // A baseURL with a path prefix: the prefix is part of the wire path and must
-  // be signed too.
   const prefixed = new AppMeshClient(`${baseURL}/pfx`)
   prefixed.enableRequestSignature(SIG_KEY_ID, SIG_SECRET)
   await prefixed.request('get', '/signed/prefixed')
@@ -1078,8 +975,6 @@ await assert('HTTP signature binds the wire path (space, baseURL prefix, /ws str
     throw new Error('baseURL-prefix signature mismatch (the prefix was not signed)')
   }
 
-  // The /ws data-channel route signs the route WITHOUT the trailing "/ws"
-  // (daemon canonicalFileRoute) with the empty-string body hash.
   await client.request('get', '/appmesh/files/ws')
   captured = signedRequests[signedRequests.length - 1]
   if (captured.url !== '/appmesh/files/ws') throw new Error(`unexpected capture url: ${captured.url}`)
@@ -1110,9 +1005,6 @@ await assert('signed 401 without an invalid_token challenge never burns the refr
   const calls = []
   const client = new AppMeshClient(baseURL, null, makeRefreshableProvider(calls))
   client.enableRequestSignature(SIG_KEY_ID, SIG_SECRET)
-  // /appmesh/always-401 answers 401 WITHOUT a WWW-Authenticate challenge: a
-  // signature rejection, so the single-use refresh token must stay untouched
-  // and the 401 surfaces as the terminal typed error.
   let status = null
   try {
     await client.request('get', '/appmesh/always-401')
@@ -1131,7 +1023,6 @@ await assert('streamed file upload signs the empty-body hash (documented exempti
     client.enableRequestSignature(SIG_KEY_ID, SIG_SECRET)
     await client.uploadFile(localFile, '/remote/file.txt')
     if (!uploadHeaders) throw new Error('upload request was not captured')
-    // The file bytes go on the wire, but the signature binds the empty hash.
     const canonical = canonicalString('POST', '/appmesh/files', '', EMPTY_BODY_SHA256,
       uploadHeaders['x-timestamp'], uploadHeaders['x-nonce'])
     if (uploadHeaders['x-signature'] !== hmacHex(canonical)) {
@@ -1232,7 +1123,6 @@ await assert('_extractErrorMessage handles JSON objects, bare strings, null, arr
   if (client._extractErrorMessage({ message: 'obj msg' }) !== 'obj msg') throw new Error('object message failed')
 })
 
-// ---- Identity convenience methods forward request options ----
 
 await assert('identity methods forward options (params, headers) to the transport', async () => {
   const client = new AppMeshClient(baseURL)
@@ -1260,7 +1150,6 @@ await assert('per-request config.timeout overrides the transport default', async
   if (!/timeout/i.test(thrown.message)) throw new Error(`expected a timeout error, got ${thrown.message}`)
 })
 
-// ---- Multi-tenant namespace, roles, bindings, groups and policy ----
 
 await assert('namespace header is attached to REST requests only when configured', async () => {
   tenancyRequests.length = 0
@@ -1397,13 +1286,10 @@ await assert('TCP transport carries the namespace header', async () => {
   }
 })
 
-// ---- Summary ----
-// ---- Default CA auto-discovery ----
 
 await assert('_resolveDefaultCAFile precedence, trimming, and platform defaults', () => {
   const mkFs = (paths) => ({ existsSync: (p) => paths.includes(p) })
 
-  // 1. APPMESH_CA wins and trims whitespace without probing
   const got1 = _resolveDefaultCAFile(
     mkFs(['/work/ssl/ca.pem']),
     { APPMESH_CA: '  /custom/ca.pem \t', APPMESH_WORK_DIR: '/work', APPMESH_HOME: '/home' },
@@ -1411,7 +1297,6 @@ await assert('_resolveDefaultCAFile precedence, trimming, and platform defaults'
   )
   if (got1 !== '/custom/ca.pem') throw new Error(`expected /custom/ca.pem, got ${got1}`)
 
-  // 2. Whitespace-only APPMESH_CA falls through to APPMESH_WORK_DIR
   const got2 = _resolveDefaultCAFile(
     mkFs(['/work/ssl/ca.pem', '/home/work/ssl/ca.pem']),
     { APPMESH_CA: '   ', APPMESH_WORK_DIR: ' /work/ ', APPMESH_HOME: '/home' },
@@ -1419,7 +1304,6 @@ await assert('_resolveDefaultCAFile precedence, trimming, and platform defaults'
   )
   if (got2 !== '/work/ssl/ca.pem') throw new Error(`expected /work/ssl/ca.pem, got ${got2}`)
 
-  // 3. APPMESH_HOME work/ssl/ca.pem precedes ssl/ca.pem
   const got3a = _resolveDefaultCAFile(
     mkFs(['/home/work/ssl/ca.pem', '/home/ssl/ca.pem']),
     { APPMESH_HOME: ' /home/ ' },
@@ -1429,7 +1313,6 @@ await assert('_resolveDefaultCAFile precedence, trimming, and platform defaults'
   const got3b = _resolveDefaultCAFile(mkFs(['/home/ssl/ca.pem']), { APPMESH_HOME: '/home' }, 'linux')
   if (got3b !== '/home/ssl/ca.pem') throw new Error(`expected /home/ssl/ca.pem, got ${got3b}`)
 
-  // 4. Unix vs Windows platform defaults
   if (_resolveDefaultCAFile(mkFs(['/opt/appmesh/work/ssl/ca.pem', '/opt/appmesh/ssl/ca.pem']), {}, 'linux') !== '/opt/appmesh/work/ssl/ca.pem') {
     throw new Error('Unix work default must precede legacy default')
   }
@@ -1443,7 +1326,6 @@ await assert('_resolveDefaultCAFile precedence, trimming, and platform defaults'
     throw new Error('Windows legacy default mismatch')
   }
 
-  // 5. Fallback to null (system trust roots) when none exist
   if (_resolveDefaultCAFile(mkFs([]), {}, 'linux') !== null) {
     throw new Error('expected null when no candidate exists')
   }
@@ -1455,7 +1337,6 @@ await assert('_resolveSslOptions and TCPTransport.connect fail closed on missing
   const prevHome = process.env.APPMESH_HOME
   const missingCA = join(tmpdir(), `appmesh-missing-ca-${process.pid}.pem`)
   try {
-    // Ensure lazy _fs is loaded in appmesh.js
     const warmup = new AppMeshClient(baseURL)
     await warmup._ensureHttpsAgent()
 
@@ -1463,14 +1344,12 @@ await assert('_resolveSslOptions and TCPTransport.connect fail closed on missing
     delete process.env.APPMESH_WORK_DIR
     delete process.env.APPMESH_HOME
 
-    // _resolveSslOptions(null) must throw ENOENT
     let httpErr = null
     try { _resolveSslOptions(null) } catch (e) { httpErr = e }
     if (!httpErr || httpErr.code !== 'ENOENT') {
       throw new Error(`expected ENOENT from _resolveSslOptions(null), got ${httpErr}`)
     }
 
-    // TCPTransport.connect() must throw ENOENT
     const tcpClient = new AppMeshClientTCP(null)
     let tcpErr = null
     try { await tcpClient.tcpTransport.connect() } catch (e) { tcpErr = e }
@@ -1478,7 +1357,6 @@ await assert('_resolveSslOptions and TCPTransport.connect fail closed on missing
       throw new Error(`expected ENOENT from TCPTransport.connect(), got ${tcpErr}`)
     }
 
-    // Explicit sslConfig overrides APPMESH_CA
     if (_resolveSslOptions(false).rejectUnauthorized !== false) {
       throw new Error('sslConfig=false must override APPMESH_CA')
     }
@@ -1487,7 +1365,6 @@ await assert('_resolveSslOptions and TCPTransport.connect fail closed on missing
       throw new Error('explicit sslConfig object must override APPMESH_CA')
     }
 
-    // Dynamic env change is picked up immediately
     const otherMissing = join(tmpdir(), `appmesh-other-ca-${process.pid}.pem`)
     process.env.APPMESH_CA = otherMissing
     if (_resolveDefaultCAFile(fs) !== otherMissing) {
@@ -1500,7 +1377,6 @@ await assert('_resolveSslOptions and TCPTransport.connect fail closed on missing
   }
 })
 
-// ---- Plaintext framed transport (REST.SSL.SSLEnabled=false) ----
 
 await assert('TCP plaintext transport dials without TLS and TLS remains the default', async () => {
   const frames = []

@@ -34,27 +34,17 @@ var (
 )
 
 const (
-	// ContainerPathPrefix is the daemon-to-agent container lifecycle API; the
-	// agent drives Docker itself and the daemon never speaks raw Engine API.
 	ContainerPathPrefix = "/appmesh/container"
 	requestIDHeader     = "X-Request-ID"
 
-	// requestTimeout bounds every engine call except a pull, which carries its
-	// own bounded window from the daemon.
 	requestTimeout = 30 * time.Second
-	// pullProgressMaxBytes bounds the pull progress dump; the tail carries the outcome.
 	pullProgressMaxBytes = 64 * 1024
 	defaultPullTimeout   = 300 * time.Second
-	// Ownership labels: cleanup deletes only containers it owns.
 	labelManaged = "appmesh.managed"
 	labelApp     = "appmesh.app"
-	// Which node owns the container: nodes sharing one Docker engine (sibling
-	// containers, a common docker.sock) must never judge or delete each other's.
 	labelNode = "appmesh.node"
 )
 
-// nodeIdentity is the OS hostname; the daemon derives the identical value on
-// the same host, so both sides agree on what "this node" owns.
 func nodeIdentity() string {
 	host, err := os.Hostname()
 	if err != nil || host == "" {
@@ -63,13 +53,10 @@ func nodeIdentity() string {
 	return host
 }
 
-// ownedByUs reports whether the labels prove App Mesh ownership of this exact
-// application on this exact node.
 func ownedByUs(labels map[string]string, app string) bool {
 	return labels[labelManaged] == "true" && labels[labelApp] == app && labels[labelNode] == nodeIdentity()
 }
 
-// One shared engine client for the whole agent; the SDK negotiates the API version.
 var (
 	dockerClientMu sync.Mutex
 	dockerClient   *client.Client
@@ -79,7 +66,6 @@ func engineClient() (*client.Client, error) {
 	dockerClientMu.Lock()
 	defer dockerClientMu.Unlock()
 	if dockerClient == nil {
-		// FromEnv honors DOCKER_HOST (podman socket, remote engine); default is the local socket.
 		cli, err := client.NewClientWithOpts(client.FromEnv, client.WithAPIVersionNegotiation())
 		if err != nil {
 			return nil, err
@@ -89,8 +75,6 @@ func engineClient() (*client.Client, error) {
 	return dockerClient, nil
 }
 
-// dockerGateError reports why the container lifecycle service cannot run on
-// this node; nil when it may. The single DOCKER_HOST/socket endpoint check.
 func dockerGateError() error {
 	if !config.ConfigData.Docker.Enable {
 		return fmt.Errorf("disabled by configuration (Docker.Enable: false)")
@@ -114,8 +98,6 @@ func RegisterContainerRoutes(router *http.ServeMux) error {
 	listenIPs := localListenIPs()
 	guard := func(next http.HandlerFunc) http.Handler {
 		return requirePSK(listenIPs, func(w http.ResponseWriter, r *http.Request) {
-			// Docker.Enable hot-reloads (a SIGHUP / PUT /config rewrites the file the
-			// agent's config watcher picks up): a disabled switch must stop serving.
 			if err := dockerGateError(); err != nil {
 				http.Error(w, "container service disabled: "+err.Error(), http.StatusServiceUnavailable)
 				return
@@ -134,21 +116,16 @@ func RegisterContainerRoutes(router *http.ServeMux) error {
 	router.Handle("POST "+ContainerPathPrefix+"/image/ensure", guard(handleImageEnsure))
 	router.Handle("POST "+ContainerPathPrefix+"/run", guard(handleContainerRun))
 	router.Handle("GET "+ContainerPathPrefix+"/list", guard(handleContainerList))
-	// Literal paths above take precedence over "{id}", so "/image" never matches it.
 	router.Handle("GET "+ContainerPathPrefix+"/{id}", guard(handleContainerInspect))
 	router.Handle("DELETE "+ContainerPathPrefix+"/{id}", guard(handleContainerDelete))
 	router.Handle("GET "+ContainerPathPrefix+"/{id}/logs", guard(handleContainerLogs))
 	router.Handle("POST "+ContainerPathPrefix+"/{id}/stop", guard(handleContainerStop))
 	router.Handle("POST "+ContainerPathPrefix+"/{id}/kill", guard(handleContainerKill))
 	router.Handle("POST "+ContainerPathPrefix+"/{id}/exec", guard(handleContainerExec))
-	// Unknown subpaths answer 404 here instead of falling through to the
-	// daemon catch-all, as the old subrouter did.
 	router.HandleFunc(ContainerPathPrefix+"/", http.NotFound)
 	return nil
 }
 
-// localListenIPs resolves the REST listen address once at mount time; the
-// daemon dials this agent through it. Any-interface binds dial over loopback.
 func localListenIPs() []net.IP {
 	listen := config.ConfigData.REST.RESTListenAddress
 	switch listen {
@@ -165,8 +142,6 @@ func localListenIPs() []net.IP {
 	return ips
 }
 
-// isLocalDaemonPeer mirrors the daemon's HttpRequest::isLoopbackPeer: the
-// 127/8 block, ::1, the v4-mapped spelling, or this agent's own listen address.
 func isLocalDaemonPeer(remoteAddr string, listenIPs []net.IP) bool {
 	host, _, err := net.SplitHostPort(remoteAddr)
 	if err != nil {
@@ -187,8 +162,6 @@ func isLocalDaemonPeer(remoteAddr string, listenIPs []net.IP) bool {
 	return false
 }
 
-// requirePSK accepts only the local daemon: a non-local peer answers 403
-// before the proof check, a bad PSK proof answers 407.
 func requirePSK(listenIPs []net.IP, next http.HandlerFunc) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if !isLocalDaemonPeer(r.RemoteAddr, listenIPs) {
@@ -220,8 +193,6 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 	_, _ = w.Write(payload)
 }
 
-// engineError maps a Docker client error onto the HTTP statuses the daemon's
-// thin client already distinguishes (404 missing, 409 name conflict).
 
 func validImageRef(ref string) bool {
 	if ref == "" || len(ref) > 512 || ref[0] == '/' || strings.Contains(ref, "\\") {
@@ -283,7 +254,6 @@ func handleImageGet(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"present": true})
 }
 
-// Registry credentials ride the request body, never logs.
 type registryAuth struct {
 	Server   string `json:"server"`
 	Username string `json:"username"`
@@ -295,7 +265,6 @@ func (a registryAuth) pullOptions() (image.PullOptions, error) {
 	if a.Username == "" {
 		return opts, nil
 	}
-	// The engine wants URL-safe base64; the standard alphabet fails on '+' or '/'.
 	payload, err := json.Marshal(registry.AuthConfig{
 		Username:      a.Username,
 		Password:      a.Password,
@@ -308,7 +277,6 @@ func (a registryAuth) pullOptions() (image.PullOptions, error) {
 	return opts, nil
 }
 
-// One pull per reference; later callers share the owner's outcome.
 type ensureCall struct {
 	done   chan struct{}
 	result ensureResult
@@ -372,7 +340,6 @@ func runImagePull(ctx context.Context, ref string, auth registryAuth) ensureResu
 	}
 	defer reader.Close()
 
-	// NDJSON progress: consecutive duplicate lines collapse, the tail is bounded.
 	var pullErr error
 	var progress strings.Builder
 	var previous string
@@ -389,7 +356,6 @@ func runImagePull(ctx context.Context, ref string, auth registryAuth) ensureResu
 			pullErr = errors.New(msg.Error.Message)
 			break
 		}
-		// The engine reports terminal failures as a plain "error" string.
 		if msg.ErrorMessage != "" {
 			pullErr = errors.New(msg.ErrorMessage)
 			break
@@ -519,13 +485,11 @@ func handleImageEnsure(w http.ResponseWriter, r *http.Request) {
 	if body.TimeoutSeconds > 0 {
 		timeout = time.Duration(body.TimeoutSeconds) * time.Second
 	}
-	// The pull runs under its own window, outside the route's requestTimeout.
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), timeout)
 	defer cancel()
 	writeJSON(w, http.StatusOK, ensureImage(ctx, body.Ref, body.Auth))
 }
 
-// inspectState is the projection the daemon's run-state machine consumes.
 type inspectState struct {
 	ID       string            `json:"id"`
 	Pid      int               `json:"pid"`
@@ -580,7 +544,6 @@ func handleContainerStop(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	timeout := body.GraceSeconds
-	// SIGTERM first, grace is only the upper bound; already stopped is success.
 	err = cli.ContainerStop(r.Context(), r.PathValue("id"), container.StopOptions{Timeout: &timeout})
 	if err != nil && !errdefs.IsNotModified(err) {
 		engineError(w, err)
@@ -634,8 +597,6 @@ func handleContainerExec(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	created, err := cli.ContainerExecCreate(ctx, r.PathValue("id"), container.ExecOptions{
 		Cmd: body.Cmd,
-		// The verdict comes from ExecInspect; attaching would only buffer
-		// engine-side output nobody reads.
 		AttachStdout: false,
 		AttachStderr: false,
 	})
@@ -647,7 +608,6 @@ func handleContainerExec(w http.ResponseWriter, r *http.Request) {
 		engineError(w, err)
 		return
 	}
-	// Bounded wait: the start call can return before the verdict is recorded.
 	for i := 0; i < 100; i++ {
 		insp, err := cli.ContainerExecInspect(ctx, created.ID)
 		if err != nil {
@@ -674,8 +634,6 @@ func handleContainerList(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusBadGateway)
 		return
 	}
-	// Only this node's containers: a shared engine hosts sibling nodes too, and
-	// their leftovers are theirs to sweep, not ours.
 	filter := filters.NewArgs(
 		filters.Arg("label", labelManaged+"=true"),
 		filters.Arg("label", labelNode+"="+nodeIdentity()),
@@ -702,8 +660,6 @@ func handleContainerList(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, list)
 }
 
-// One log line with its RFC3339 timestamp resolved to epoch nanoseconds; ns
-// stays negative when the prefix is not a stamp and the line is kept verbatim.
 type logLine struct {
 	Ns   int64  `json:"ns"`
 	Text string `json:"text"`
@@ -727,7 +683,6 @@ func handleContainerLogs(w http.ResponseWriter, r *http.Request) {
 		engineError(w, err)
 		return
 	}
-	// docker's `since` is inclusive: advance past the caller's stored cursor.
 	since := "0"
 	if sinceNs > 0 {
 		advanced := sinceNs + int64(time.Millisecond)
@@ -769,9 +724,6 @@ func handleContainerLogs(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"lines": lines})
 }
 
-// deleteOwnedContainer removes a name occupant only when App Mesh owns it
-// (ownership labels), returning its tail logs for the daemon's archive; a
-// foreign occupant blocks with 409.
 func deleteOwnedContainer(ctx context.Context, cli *client.Client, name, app string, graceSeconds int) (string, error) {
 	insp, err := inspectContainer(ctx, cli, name)
 	if err != nil {
@@ -796,7 +748,6 @@ func deleteOwnedContainer(ctx context.Context, cli *client.Client, name, app str
 			name, labels[labelNode], nodeIdentity()))
 	}
 
-	// Leftovers get the SIGTERM grace and log archive, not the force shortcut.
 	timeout := graceSeconds
 	if err := cli.ContainerStop(ctx, name, container.StopOptions{Timeout: &timeout}); err != nil && !errdefs.IsNotModified(err) {
 		return "", err
@@ -811,9 +762,6 @@ func deleteOwnedContainer(ctx context.Context, cli *client.Client, name, app str
 	return archived, nil
 }
 
-// adoptableOrphan reports the orphan to re-bind when the daemon asked for
-// adoption: owned by this node and application, still running, and still on the
-// image the definition asks for (any other leftover goes through replacement).
 func adoptableOrphan(ctx context.Context, cli *client.Client, name, app, image string) (inspectState, bool, error) {
 	insp, err := inspectContainer(ctx, cli, name)
 	if err != nil {
@@ -835,8 +783,6 @@ func inspConfigLabels(insp container.InspectResponse) map[string]string {
 	return insp.Config.Labels
 }
 
-// sameImage keeps adoption away from a stale orphan whose image no longer
-// matches the definition; an empty image definition never blocks.
 func sameImage(config *container.Config, image string) bool {
 	if image == "" {
 		return true
@@ -844,8 +790,6 @@ func sameImage(config *container.Config, image string) bool {
 	return config != nil && config.Image == image
 }
 
-// fetchLogText returns the container's demultiplexed, timestamp-stripped log
-// text (the archive tail), best effort.
 func fetchLogText(ctx context.Context, cli *client.Client, id, tail string) (string, error) {
 	insp, err := inspectContainer(ctx, cli, id)
 	if err != nil {
@@ -864,9 +808,6 @@ func fetchLogText(ctx context.Context, cli *client.Client, id, tail string) (str
 	return readLogStream(insp, reader)
 }
 
-// readLogStream drains a container log stream: a TTY container returns one
-// plain byte stream; a non-TTY container multiplexes stdout/stderr in 8-byte
-// framed chunks that stdcopy demultiplexes.
 func readLogStream(insp container.InspectResponse, reader io.ReadCloser) (string, error) {
 	if insp.Config != nil && insp.Config.Tty {
 		raw, err := io.ReadAll(reader)
@@ -897,7 +838,6 @@ func handleContainerRun(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// The daemon compiles the create-body; ownership labels are stamped here.
 	var cfg struct {
 		container.Config
 		HostConfig *container.HostConfig `json:"HostConfig,omitempty"`
@@ -924,8 +864,6 @@ func handleContainerRun(w http.ResponseWriter, r *http.Request) {
 		if name == "" {
 			continue
 		}
-		// A still-running orphan of this very application keeps its in-container
-		// state: re-bind it instead of the delete-and-recreate (node crash recovery).
 		if name == body.Name && body.AdoptRunning {
 			state, adoptable, err := adoptableOrphan(ctx, cli, name, body.App, cfg.Config.Image)
 			if err != nil {
@@ -960,7 +898,6 @@ func handleContainerRun(w http.ResponseWriter, r *http.Request) {
 		engineError(w, fmt.Errorf("create failed: %w", err))
 		return
 	}
-	// A failed start must not leave a created-not-running container behind.
 	if err := cli.ContainerStart(ctx, created.ID, container.StartOptions{}); err != nil {
 		if rmErr := cli.ContainerRemove(context.WithoutCancel(ctx), created.ID, container.RemoveOptions{Force: true}); rmErr != nil {
 			logger.Errorf("container run: cleanup after failed start of <%s> failed: %v", created.ID, rmErr)
@@ -974,7 +911,7 @@ func handleContainerRun(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	state := projectInspect(insp)
-	state.Labels = nil // the daemon knows the labels it asked for
+	state.Labels = nil
 	writeJSON(w, http.StatusOK, map[string]any{
 		"id":           state.ID,
 		"pid":          state.Pid,

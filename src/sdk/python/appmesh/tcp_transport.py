@@ -1,4 +1,3 @@
-# tcp_transport.py
 """TCP Transport layer handling socket connections."""
 __all__ = ["TCPTransport"]
 
@@ -23,9 +22,9 @@ class TCPTransport:
     # (magic number 0x07C707F8 followed by body length), 8 bytes total.
     # Must match the C++ service implementation.
     TCP_MESSAGE_HEADER_LENGTH = 8
-    TCP_MESSAGE_MAGIC = 0x07C707F8  # Magic number
-    TCP_MAX_BLOCK_SIZE = 1024 * 1024 * 1024  # 1 GB
-    TCP_RECV_CHUNK_SIZE = 64 * 1024  # per non-blocking read
+    TCP_MESSAGE_MAGIC = 0x07C707F8
+    TCP_MAX_BLOCK_SIZE = 1024 * 1024 * 1024
+    TCP_RECV_CHUNK_SIZE = 64 * 1024
 
     def __init__(
         self,
@@ -87,7 +86,6 @@ class TCPTransport:
 
     def connect(self) -> None:
         """Establish a TLS connection, or a plain TCP connection when constructed with plain_transport=True."""
-        # Create a TCP socket
         sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         sock.setblocking(True)
 
@@ -100,12 +98,9 @@ class TCPTransport:
                 self._socket = sock
                 return
             context = self._create_ssl_context()
-            # Wrap the socket with SSL/TLS
             ssl_socket = context.wrap_socket(sock, server_hostname=self.address[0])
             ssl_socket.connect(self.address)
-            # Disable Nagle's algorithm
             ssl_socket.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
-            # Non-blocking I/O keeps the lock from spanning a peer wait.
             ssl_socket.setblocking(False)
             self._recv_buffer.clear()
             self._socket = ssl_socket
@@ -117,45 +112,37 @@ class TCPTransport:
         """Create and configure SSL context."""
         context = ssl.create_default_context(ssl.Purpose.SERVER_AUTH)
 
-        # Set minimum TLS version
         if hasattr(context, "minimum_version"):
             context.minimum_version = ssl.TLSVersion.TLSv1_2
         else:
             context.options |= ssl.OP_NO_TLSv1 | ssl.OP_NO_TLSv1_1
 
-        # Configure SSL verification
         if not self.ssl_verify:
             context.check_hostname = False
             context.verify_mode = ssl.CERT_NONE
         else:
-            context.verify_mode = ssl.CERT_REQUIRED  # Require certificate verification
-            context.load_default_certs()  # Load system's default CA certificates
+            context.verify_mode = ssl.CERT_REQUIRED
+            context.load_default_certs()
 
             if isinstance(self.ssl_verify, str):
                 path = Path(self.ssl_verify)
                 if path.is_file():
-                    # Load custom CA certificate file
                     context.load_verify_locations(cafile=str(path))
                 elif path.is_dir():
-                    # Load CA certificates from directory
                     context.load_verify_locations(capath=str(path))
                 else:
                     raise ValueError(f"ssl_verify path '{self.ssl_verify}' is invalid")
 
-        # Load client certificate if provided
         if self.ssl_client_cert:
             if isinstance(self.ssl_client_cert, tuple):
-                # Separate cert and key files
                 context.load_cert_chain(certfile=self.ssl_client_cert[0], keyfile=self.ssl_client_cert[1])
             else:
-                # Cert and key in the same PEM file
                 context.load_cert_chain(certfile=self.ssl_client_cert)
 
         return context
 
     def close(self) -> None:
         """Close socket"""
-        # Detach first: the reader thread woken by shutdown() may close() concurrently.
         sock, self._socket = self._socket, None
         if sock is None:
             return
@@ -193,10 +180,8 @@ class TCPTransport:
 
         try:
             length = len(data) if data else 0
-            # Pack the header into 8 bytes using big-endian format
             header = struct.pack("!II", self.TCP_MESSAGE_MAGIC, length)
             with self._io_lock:
-                # close() may have run between the check above and lock acquisition.
                 if self._socket is not sock:
                     raise AppMeshConnectionError("Cannot send message: not connected")
                 self._send_all(sock, header)
@@ -236,7 +221,6 @@ class TCPTransport:
                 frame = self._pop_frame()
                 if frame is not None:
                     return frame
-                # Wait outside the lock: an idle reader must not stall writers.
                 if not self._wait_readable(sock):
                     raise AppMeshConnectionError("Cannot receive message: not connected")
                 with self._io_lock:

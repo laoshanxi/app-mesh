@@ -1,4 +1,3 @@
-// src/daemon/PersistManager.h
 #pragma once
 
 #include <chrono>
@@ -8,7 +7,7 @@
 
 #include <json/json.h>
 
-#include "../common/os/models.h" // pid_t
+#include "../common/os/models.h"
 
 /// <summary>
 /// App Process Recover object

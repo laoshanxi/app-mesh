@@ -1,18 +1,4 @@
 #!/usr/bin/env bash
-# Helper for CI to run the Python integration tests with structured debug context on failure.
-#
-# Strictly additive wrapper:
-#  - Runs the test ONCE (the previous "run twice" pattern existed to work around flakiness
-#    that the SDK fixes — auto_refresh_token, atomic add+subscribe, WSS PING/PONG — have
-#    eliminated; CI time halved).
-#  - Never aborts on its own diagnostic helpers (best-effort log/grep/stat are all guarded).
-#  - Pure POSIX-ish bash, works on Ubuntu 22/24, CentOS 8, macOS (bash 3.2).
-#
-# Usage: run_python_test_with_debug.sh <python-test-script-path>
-# Env knobs:
-#   APPMESH_SERVER_LOG  override path to daemon log (default /opt/appmesh/work/server.log)
-#   APPMESH_PID_FILE    override path to daemon pid file (default: <WorkDir>/runtime/appmesh.pid,
-#                       falling back to the pre-two-root /opt/appmesh/appmesh.pid)
 
 DUMP_ONLY=0
 DUMP_LABEL=""
@@ -33,8 +19,6 @@ else
 fi
 
 SERVER_LOG="${APPMESH_SERVER_LOG:-/opt/appmesh/work/server.log}"
-# The two-root daemon writes <WorkDir>/runtime/appmesh.pid; releases before it
-# wrote <HomeDir>/appmesh.pid. Keep both so suites run against either install.
 PID_FILE="${APPMESH_PID_FILE:-}"
 if [ -z "${PID_FILE}" ]; then
     for pid_candidate in /opt/appmesh/work/runtime/appmesh.pid /opt/appmesh/appmesh.pid; do
@@ -45,7 +29,6 @@ fi
 DAEMON_BIN="${APPMESH_DAEMON_BIN:-/opt/appmesh/bin/appmesh}"
 SUSPECT_PATTERNS='500 InternalServerError|412 RuntimeError|404 NotFound|apiFileDownload|/etc/hosts|fileStat|file_download|throw|exception|deadlock|aborted|abort|crash|core dumped|signal|backtrace|terminate called|SIGSEGV|SIGABRT|error:|warning:'
 
-# GitHub Actions log group helpers (plain text outside GHA)
 gha_group()    { printf '::group::%s\n' "$*"; }
 gha_endgroup() { printf '::endgroup::\n'; }
 gha_notice()   { printf '::notice::%s\n' "$*"; }
@@ -116,7 +99,6 @@ dump_environment_snapshot() {
 }
 
 find_recent_core() {
-    # Print the most recently modified core file path, if any. Search common locations.
     local cores
     cores=$(ls -t /cores/core.* /tmp/core.* /var/lib/systemd/coredump/core.* /var/crash/core.* 2>/dev/null | head -1)
     if [ -n "${cores}" ] && [ -f "${cores}" ]; then
@@ -124,9 +106,6 @@ find_recent_core() {
     fi
 }
 
-# Run a command with sudo if available and allowed (NOPASSWD), else just run it directly.
-# Used so the same script works in docker root containers (no sudo binary) and on macOS
-# runners (need sudo to read root-owned core files).
 run_maybe_sudo() {
     if command -v sudo >/dev/null 2>&1 && sudo -n true 2>/dev/null; then
         sudo -n "$@"
@@ -147,8 +126,6 @@ daemon_pid_alive() {
     kill -0 "${pid}" 2>/dev/null
 }
 
-# Platform-aware open-fd and thread count for a given pid.
-# Sets caller-visible variables: _fds and _threads.
 get_process_metrics() {
     local pid="$1"
     _fds="n/a"; _threads="n/a"
@@ -207,7 +184,6 @@ extract_backtrace_from_core() {
 }
 
 dump_running_daemon_stack() {
-    # Best-effort: if daemon is still up but stuck, attach a debugger and dump all thread stacks.
     local pid=""
     if [ -r "${PID_FILE}" ]; then
         pid=$(cat "${PID_FILE}" 2>/dev/null)
@@ -280,7 +256,6 @@ dump_macos_system_log() {
 dump_failure_context() {
     local label="$1"
     local off="$2"
-    # One consolidated group: daemon state + crash detection + server.log tail.
     gha_group "${label} — diagnostics"
     echo "----- daemon process state -----"
     ps -ef 2>/dev/null | grep -E "appmesh" | grep -v grep || echo "(daemon process not found — likely crashed)"
@@ -302,14 +277,11 @@ dump_failure_context() {
     fi
     echo "----- server.log tail (last 200 lines) -----"
     [ -r "${SERVER_LOG}" ] && tail -n 200 "${SERVER_LOG}" || echo "(server.log not readable)"
-    # If daemon is alive but stuck, dump all thread stacks to diagnose hangs.
     dump_running_daemon_stack
-    # macOS .ips crash reports / Linux dmesg — only printed when the OS produced one.
     dump_macos_system_log
     dump_linux_system_log
     gha_endgroup
 
-    # Second group only if a core file actually exists; skip otherwise to avoid noise.
     local core
     core=$(find_recent_core)
     if [ -n "${core}" ]; then
@@ -320,20 +292,14 @@ dump_failure_context() {
     fi
 }
 
-# ----- pre-test snapshot -----
 dump_environment_snapshot
 
-# ----- dump-only mode: external caller (e.g. failed go test) just wants the
-#       full daemon diagnostic block, not to run any Python test.
 if [ "${DUMP_ONLY}" = "1" ]; then
     printf '::error::%s — dumping daemon diagnostics\n' "${DUMP_LABEL}"
     dump_failure_context "${DUMP_LABEL}" "0"
     exit 0
 fi
 
-# ----- pre-flight: refuse to run 199 tests against a dead daemon -----
-# When the daemon dies before/at startup the whole suite fans out into 199 connection-refused
-# tracebacks, drowning the real diagnostics. Detect that up-front, dump backtrace, exit fast.
 preflight_daemon_ok() {
     local pid=""
     [ -r "${PID_FILE}" ] && pid=$(cat "${PID_FILE}" 2>/dev/null)
@@ -341,13 +307,11 @@ preflight_daemon_ok() {
 }
 
 if ! preflight_daemon_ok; then
-    # Make the failure visible WITHOUT relying on the user expanding GHA groups.
     printf '::error::Daemon dead before tests started — skipping suite, dumping backtrace inline\n'
     dump_failure_context "preflight: daemon dead" "0"
     exit 97
 fi
 
-# ----- background watchdog: periodically probe daemon, dump stacks on hang -----
 WATCHDOG_PID=""
 start_watchdog() {
     local interval="${1:-60}"
@@ -366,7 +330,6 @@ start_watchdog() {
                 continue
             fi
 
-            # Periodic heartbeat every tick — always print brief status
             local fds threads
             get_process_metrics "${pid}"
             fds="${_fds}"; threads="${_threads}"
@@ -389,7 +352,6 @@ start_watchdog() {
             fi
             echo "[watchdog ${tick}] pid=${pid} health=${healthy} fds=${fds} threads=${threads} elapsed=$((tick * interval))s"
 
-            # Dump full thread stacks on consecutive failures
             if [ ${consecutive_fail} -ge 2 ]; then
                 echo "::warning::WATCHDOG: daemon unresponsive for $((consecutive_fail * interval))s — dumping thread stacks"
                 dump_proc_status "${pid}"
@@ -411,9 +373,6 @@ stop_watchdog() {
     WATCHDOG_PID=""
 }
 
-# ----- run each script in order, stop + dump on the first failure -----
-# Multi-script support is so callers can chain e.g. integration/test_client.py + sample.py
-# under one wrapper; without this, sample.py crashes lose all daemon diagnostics.
 off=$(snapshot_log_offset)
 gha_notice "Python test run starts at $(date '+%F %T')"
 start_watchdog 60
@@ -426,7 +385,6 @@ for script in "$@"; do
     set -e
     if [ ${rc} -ne 0 ]; then
         stop_watchdog
-        # Surface the headline error outside any group so it's visible without expanding folds.
         crashed_pid=""
         [ -r "${PID_FILE}" ] && crashed_pid=$(cat "${PID_FILE}" 2>/dev/null)
         if [ -n "${crashed_pid}" ] && ! daemon_pid_alive "${crashed_pid}"; then

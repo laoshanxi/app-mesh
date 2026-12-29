@@ -1,26 +1,3 @@
-//! Remote integration tests — require a running App Mesh daemon.
-//!
-//! Run: cargo test --test remote_test -- --ignored --test-threads=1
-//! Env:
-//! - APPMESH_TEST_ACCESS_TOKEN (required) — bearer for the SDK (authed()) tests
-//! - APPMESH_HOST, APPMESH_WSS_PORT — daemon endpoint override (default 127.0.0.1:6063)
-//! - APPMESH_TEST_CA_CERT — PEM file pinning the daemon's TLS CA via SSLCaPath
-//!   (a relocated/mapped daemon serves a CA no host-installed copy trusts)
-//! - APPMESH_TEST_WORK_SHARE — daemon-side exchangeable share directory
-//!   (default /opt/appmesh/work/share). The packaged default (REST.FileAllowedBaseDir
-//!   unset) jails transfers to the daemon's work tree where only work/share and
-//!   work/workspaces are exchangeable (RESTAPI.md, "File transfer notes"), so
-//!   file-transfer tests exchange through this area instead of /tmp.
-//! - APPMESH_TEST_AUTH_ACCESS_URL / APPMESH_TEST_AUTH_ALLOW_HTTP — optional
-//!   issuer overrides forwarded to every CLI child as APPMESH_AUTH_ACCESS_URL /
-//!   APPMESH_AUTH_ALLOW_HTTP.
-//!
-//! The cli_* cases need an interactive `appm logon` session (browser or device
-//! flow); CI skips them with `--skip cli_`.
-//!
-//! Every appm() child runs with APPMESH_CLI_HOME and APPMESH_HOME pointing at
-//! a fresh per-run temp directory, so the suite never reads or writes the
-//! user's real CLI state (config, sessions) and repeated runs start clean.
 
 use appmesh::{Application, ClientBuilderWSS};
 use std::sync::Arc;
@@ -34,11 +11,6 @@ fn wss_port() -> u16 {
 fn access_token() -> String {
     std::env::var("APPMESH_TEST_ACCESS_TOKEN").expect("APPMESH_TEST_ACCESS_TOKEN must contain a Dex access token")
 }
-/// Daemon-side exchangeable area for file-transfer tests. With the packaged
-/// default (REST.FileAllowedBaseDir unset) everything outside the daemon's
-/// work/share and work/workspaces trees is refused with 403 ("File path is not
-/// allowed"; RESTAPI.md, "File transfer notes"), so /tmp on the daemon is not
-/// a legal transfer target.
 fn work_share() -> String {
     std::env::var("APPMESH_TEST_WORK_SHARE").unwrap_or_else(|_| "/opt/appmesh/work/share".to_string())
 }
@@ -60,10 +32,6 @@ async fn authed() -> Arc<appmesh::AppMeshClientWSS> {
     c
 }
 
-/// Fixed app names the SDK run tests register. A run interrupted after
-/// registration leaves the definition behind, and the next run's create then
-/// fails with 400/409. Delete them before each creating test; unknown names
-/// are ignored, so this is safe to repeat.
 const FIXTURE_APPS: &[&str] = &[
     "_sync_",
     "_exit_",
@@ -85,8 +53,6 @@ async fn cleanup_fixtures(c: &Arc<appmesh::AppMeshClientWSS>) {
     }
 }
 
-/// Unique per test process, so repeated runs never share CLI state or a
-/// daemon-home config file left by an interrupted run.
 fn run_id() -> &'static str {
     static ID: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     ID.get_or_init(|| {
@@ -95,11 +61,6 @@ fn run_id() -> &'static str {
     })
 }
 
-/// APPMESH_HOME with a config.yaml disabling server cert verification —
-/// the test daemon uses a self-signed cert (CLI equivalent of the SDK's
-/// danger_accept_invalid_certs above). The address keys are required: the CLI
-/// applies a config's VerifyServer only when the -H endpoint matches
-/// RestListenAddress + WebSocketPort.
 fn test_appmesh_home() -> &'static std::path::Path {
     static HOME: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
     HOME.get_or_init(|| {
@@ -111,8 +72,6 @@ fn test_appmesh_home() -> &'static std::path::Path {
                 "REST:\n  RestListenAddress: {}\n  WebSocketPort: {}\n  SSL:\n    VerifyServer: false{}",
                 wss_host(),
                 wss_port(),
-                // A relocated/mapped test daemon serves a different CA than any
-                // host-installed /opt copy; pin it for these runs.
                 match std::env::var("APPMESH_TEST_CA_CERT") {
                     Ok(ca) => format!("\n    SSLCaPath: {}", ca),
                     Err(_) => String::new(),
@@ -124,8 +83,6 @@ fn test_appmesh_home() -> &'static std::path::Path {
     })
 }
 
-/// Isolated CLI state root: the CLI writes its config and OAuth sessions below
-/// this directory instead of the user's real config/data directories.
 fn test_cli_home() -> &'static std::path::Path {
     static HOME: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
     HOME.get_or_init(|| {
@@ -139,10 +96,7 @@ fn appm() -> std::process::Command {
     let mut cmd = std::process::Command::new(env!("CARGO_BIN_EXE_appm"));
     cmd.env("APPMESH_HOME", test_appmesh_home());
     cmd.env("APPMESH_CLI_HOME", test_cli_home());
-    // Belt-and-braces: no child path may fall back to a home-derived state dir.
     cmd.env("HOME", test_cli_home());
-    // Test-scoped auth overrides win over the runner's own values so a caller
-    // can point the CLI at a different issuer without touching the runner env.
     for (test_key, cli_key) in [
         ("APPMESH_TEST_AUTH_ACCESS_URL", "APPMESH_AUTH_ACCESS_URL"),
         ("APPMESH_TEST_AUTH_ALLOW_HTTP", "APPMESH_AUTH_ALLOW_HTTP"),
@@ -156,9 +110,6 @@ fn appm() -> std::process::Command {
 }
 
 fn cli_auth() {
-    // Interactive OAuth is intentionally not automated with a bearer import.
-    // The cli_* cases need a session created by `appm logon` (browser or device
-    // flow); CI skips them.
     let out = appm().arg("loginfo").output().unwrap();
     if out.status.success() {
         return;
@@ -169,16 +120,8 @@ fn cli_auth() {
     );
 }
 
-// ═══════════════════════════════════════════════════════════════════════════
-// SDK tests via WSS use APPMESH_TEST_ACCESS_TOKEN as a bearer.
-// ═══════════════════════════════════════════════════════════════════════════
 
-// ═══════════════════════════════════════════════════════════════════════════
-// ═══════════════════════════════════════════════════════════════════════════
 
-// ═══════════════════════════════════════════════════════════════════════════
-// SDK: Labels (07)
-// ═══════════════════════════════════════════════════════════════════════════
 
 #[tokio::test]
 #[ignore]
@@ -191,9 +134,6 @@ async fn sdk_07_labels_crud() {
     assert!(c.list_labels().await.unwrap().get("RustTag").is_none());
 }
 
-// ═══════════════════════════════════════════════════════════════════════════
-// SDK: App CRUD (08–09) + negative cases
-// ═══════════════════════════════════════════════════════════════════════════
 
 #[tokio::test]
 #[ignore]
@@ -217,7 +157,6 @@ async fn sdk_09_app_lifecycle() {
     c.disable_app("RUST_LIFE").await.unwrap();
     c.enable_app("RUST_LIFE").await.unwrap();
     assert!(c.delete_app("RUST_LIFE").await.unwrap());
-    // delete again should return false (not found)
     assert!(!c.delete_app("RUST_LIFE").await.unwrap());
 }
 
@@ -228,9 +167,6 @@ async fn sdk_09b_get_nonexistent_app() {
     assert!(c.get_app("NONEXISTENT_APP_XYZ").await.is_err());
 }
 
-// ═══════════════════════════════════════════════════════════════════════════
-// SDK: Run / Exec (10–12) + negative cases
-// ═══════════════════════════════════════════════════════════════════════════
 
 #[tokio::test]
 #[ignore]
@@ -260,7 +196,6 @@ async fn sdk_11b_run_timeout() {
     cleanup_fixtures(&c).await;
     let app = Application::builder("_timeout_").command("sleep 60").shell(true).build();
     let (code, _) = c.run_app(&app, 2, 5).await.unwrap();
-    // timeout → non-zero exit
     assert_ne!(code, Some(0));
 }
 
@@ -275,9 +210,6 @@ async fn sdk_12_run_async() {
     assert!(code.is_some());
 }
 
-// ═══════════════════════════════════════════════════════════════════════════
-// SDK: Config / Resources / Log (13–14)
-// ═══════════════════════════════════════════════════════════════════════════
 
 #[tokio::test]
 #[ignore]
@@ -297,9 +229,6 @@ async fn sdk_14_log_level() {
     assert_eq!(c.set_log_level("INFO").await.unwrap(), "INFO");
 }
 
-// ═══════════════════════════════════════════════════════════════════════════
-// SDK: File transfer (20–22)
-// ═══════════════════════════════════════════════════════════════════════════
 
 #[tokio::test]
 #[ignore]
@@ -307,8 +236,6 @@ async fn sdk_20_file_download() {
     let c = authed().await;
     cleanup_fixtures(&c).await;
     let tmp = tempfile::NamedTempFile::new().unwrap();
-    // With FileAllowedBaseDir unset the file API jails transfers to the daemon
-    // work tree, and inside it only work/share is exchangeable: seed there, download.
     let clean =
         Application::builder("_rt_dl_clean_").command(&format!("rm -f {}/rust_dl.txt", work_share())).shell(true).build();
     let _ = c.run_app(&clean, 5, 10).await;
@@ -331,7 +258,6 @@ async fn sdk_21_file_roundtrip() {
     let src = dir.path().join("up.txt");
     let dst = dir.path().join("down.txt");
     std::fs::write(&src, "rust_file_roundtrip").unwrap();
-    // remove any leftover from a previous run — the daemon rejects overwrite
     let rm = Application::builder("_rt_clean_").command(&format!("rm -f {}/rust_rt.txt", work_share())).shell(true).build();
     let _ = c.run_app(&rm, 5, 10).await;
     c.upload_file(src.to_str().unwrap(), &format!("{}/rust_rt.txt", work_share()), false).await.unwrap();
@@ -347,9 +273,6 @@ async fn sdk_22_download_nonexistent_file() {
     assert!(c.download_file("/nonexistent/path.txt", tmp.path().to_str().unwrap(), false).await.is_err());
 }
 
-// ═══════════════════════════════════════════════════════════════════════════
-// SDK: App output (30–32)
-// ═══════════════════════════════════════════════════════════════════════════
 
 #[tokio::test]
 #[ignore]
@@ -381,17 +304,12 @@ async fn sdk_31_app_output_incremental() {
     c.delete_app("RUST_INCR").await.unwrap();
 }
 
-// ═══════════════════════════════════════════════════════════════════════════
-// SDK: Subscribe (40–42)
-// ═══════════════════════════════════════════════════════════════════════════
 
 #[tokio::test]
 #[ignore]
 async fn sdk_40_subscribe_stdout() {
     let c = authed().await;
     let _ = c.delete_app("RUST_SUB").await;
-    // Register disabled: `echo` exits in milliseconds, so output must be produced
-    // only after the subscription is active, or no STDOUT event can ever arrive.
     let mut app = Application::builder("RUST_SUB").command("echo sub_test").shell(true).build();
     app.enabled = Some(false);
     c.register_app(&app, None).await.unwrap();
@@ -427,9 +345,6 @@ async fn sdk_41_subscribe_unsubscribe() {
     c.delete_app("RUST_UNSUB").await.ok();
 }
 
-// ═══════════════════════════════════════════════════════════════════════════
-// SDK: Negative / edge cases (90–94)
-// ═══════════════════════════════════════════════════════════════════════════
 
 #[tokio::test]
 #[ignore]
@@ -456,28 +371,13 @@ async fn sdk_92_disable_nonexistent() {
 #[ignore]
 async fn sdk_93_upload_nonexistent_local() {
     let c = authed().await;
-    // The upload fails on the missing local file before the daemon sees the
-    // remote path; keep the remote path inside the exchangeable share anyway.
     assert!(c.upload_file("/nonexistent/local.txt", &format!("{}/x.txt", work_share()), false).await.is_err());
 }
 
-// ═══════════════════════════════════════════════════════════════════════════
-// CLI binary: all commands (50–68)
-// ═══════════════════════════════════════════════════════════════════════════
 
 #[test]
 #[ignore]
 fn cli_99_logon_logoff() {
-    // Must run last: logoff clears the shared sign-in session that every other
-    // cli_* test needs, and ignored tests execute in name order.
-    //
-    // The suite runner exports APPMESH_BEARER_TOKEN for the SDK tests; with it
-    // set every CLI command runs bearer-mode (client.rs consumes the env var
-    // instead of a local session), so `logoff` answers "No local sign-in
-    // session exists" and never prints the cleared message. Strip the variable
-    // from the session-flow invocations below so this test exercises the real
-    // logon/logoff path.
-    // Use the shared session every other cli_* test uses.
     cli_auth();
     let out = appm().args(["logoff"]).env("APPMESH_BEARER_TOKEN", "").output().unwrap();
     assert!(out.status.success());
@@ -585,10 +485,7 @@ fn cli_64_file_put_get() {
     let src = dir.path().join("up.txt");
     let dst = dir.path().join("down.txt");
     std::fs::write(&src, "cli_file_test").unwrap();
-    // The daemon's transfer jail refuses /tmp with 403; exchange through the
-    // work share instead (see work_share()).
     let remote = format!("{}/cli_ft.txt", work_share());
-    // remove any leftover from a previous run — the daemon rejects overwrite
     let _ = appm().args(["run", "-c", &format!("rm -f {remote}"), "-u", "--timeout=-5"]).output();
     assert!(
         appm().args(["put", "-l", src.to_str().unwrap(), "-r", &remote]).output().unwrap().status.success(),
@@ -610,19 +507,13 @@ fn cli_66_metric() {
     assert!(String::from_utf8_lossy(&out.stdout).contains("appmesh_"));
 }
 
-// ─── CLI negative cases ─────────────────────────────────────────────────────
 
 #[test]
 #[ignore]
 fn cli_81_rm_nonexistent() {
     cli_auth();
-    // `appm rm` fail-fasts on unknown names before any confirmation prompt —
-    // a typo must error out, not exit 0 against nothing.
     let out = appm().args(["rm", "-a", "NONEXISTENT_XYZ", "--force"]).output().unwrap();
     assert!(!out.status.success(), "rm of a nonexistent app must fail fast: {}", String::from_utf8_lossy(&out.stdout));
-    // `appm rmfile` of a missing file preserves the daemon's 404 semantics
-    // ("file not found", RESTAPI.md "File transfer notes"); under the packaged
-    // transfer jail the exchangeable probe area is the work share, not /tmp.
     let remote = format!("{}/cli81_nonexistent.txt", work_share());
     let out = appm().args(["rmfile", "-r", &remote]).output().unwrap();
     assert!(!out.status.success());
@@ -668,15 +559,11 @@ async fn sdk_12c_run_async_captures_output() {
     let c = authed().await;
     cleanup_fixtures(&c).await;
     let app = Application::builder("_test_output_").command("echo captured_text_xyz").shell(true).build();
-    // Use run_app_nowait + wait_for_run to test subscribe output delivery
     let run = c.run_app_nowait(&app, 5, 30).await.unwrap();
     let code = c.wait_for_run(&run, appmesh::print_output_handler(), 5).await.unwrap();
     assert_eq!(code, Some(0));
 }
 
-// ═══════════════════════════════════════════════════════════════════════════
-// Regression tests: timeout response time + subscribe reliability
-// ═══════════════════════════════════════════════════════════════════════════
 
 #[test]
 #[ignore]
@@ -706,7 +593,6 @@ fn cli_91_run_negative_timeout_fast() {
 #[ignore]
 fn cli_92_run_no_name_no_leak() {
     cli_auth();
-    // Run without -a: server assigns random name, should not leave _run_cmd_ residue
     let out = appm().args(["run", "-c", "echo no_name", "-u", "--timeout=-5"]).output().unwrap();
     assert!(out.status.success());
     assert!(String::from_utf8_lossy(&out.stdout).contains("no_name"));

@@ -76,7 +76,7 @@ def main():
 			continue
 		try:
 			print_turn(send_turn(client, session, text))
-		except Exception as exc:  # 网关/daemon 错误不打断会话
+		except Exception as exc:
 			print(f"[错误] {exc}")
 
 

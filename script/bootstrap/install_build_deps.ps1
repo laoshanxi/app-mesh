@@ -1,18 +1,11 @@
 #!/usr/bin/env powershell
-################################################################################
-## Windows MSVC Build Environment Setup Script for App-Mesh
-## This script installs all dependencies needed to build the C++/Go application
-################################################################################
 
-# Ensure script runs with admin privileges
 if (-NOT ([Security.Principal.WindowsPrincipal] [Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole] "Administrator")) {
     Write-Host "This script must be run as Administrator." -ForegroundColor Red
     exit 1
 }
 
-# Set error handling and global variables
 $ErrorActionPreference = "Stop"
-# Set-PSDebug -Trace 1
 $architecture = switch ($env:PROCESSOR_ARCHITECTURE) {
     "ARM64" { "arm64" }
     "AMD64" { "amd64" }
@@ -29,9 +22,6 @@ Write-Host "App-Mesh Build Environment Setup" -ForegroundColor Green
 Write-Host "Detected architecture: $architecture" -ForegroundColor Green
 Write-Host "Working directory: $ROOTDIR" -ForegroundColor Green
 
-################################################################################
-# Helper Functions
-################################################################################
 
 function Initialize-BuildEnvironment {
     Write-Host "Initializing build environment..." -ForegroundColor Cyan
@@ -41,7 +31,6 @@ function Initialize-BuildEnvironment {
 
 function Save-File {
     param($url, $output)
-    # Simple check: if the target file already exists, skip downloading to avoid redundancy
     if (Test-Path $output) {
         Write-Host "File $output already exists. Skipping download of $url." -ForegroundColor Green
         return
@@ -71,9 +60,6 @@ function Expand-File {
     }
 }
 
-################################################################################
-# Installation Functions
-################################################################################
 
 function Install-Chocolatey {
     Write-Host "Installing Chocolatey package manager..." -ForegroundColor Cyan
@@ -98,7 +84,6 @@ function Install-VisualStudioBuildTools {
 function Install-DevelopmentTools {
     Write-Host "Ensuring development tools (CMake, Git, Wget, 7zip, OpenSSL, NSIS, NSSM, MinGW) are installed..." -ForegroundColor Cyan
 
-    # Map chocolatey package name -> command to test for
     $toolMap = @{
         'cmake'   = 'cmake'
         'git'     = 'git'
@@ -112,7 +97,6 @@ function Install-DevelopmentTools {
         'mingw'   = 'gcc'
     }
 
-    # Ensure choco is available (Install-Chocolatey will set it up)
     if (!(Get-Command choco -ErrorAction SilentlyContinue)) {
         Write-Warning "Chocolatey not found. Installing Chocolatey first..."
         Install-Chocolatey
@@ -131,7 +115,6 @@ function Install-DevelopmentTools {
 
     if ($toInstall.Count -gt 0) {
         Write-Host "Installing missing packages: $($toInstall -join ', ')" -ForegroundColor Yellow
-        # Pass package list to choco in one call to reduce overhead
         & choco install -y $toInstall
         refreshenv
     }
@@ -176,9 +159,6 @@ function Install-VcpkgPackages {
         'boost-serialization:x64-windows',
         'boost-lockfree:x64-windows',
         'drogon:x64-windows',
-        # spdlog is intentionally NOT in this list: it is built from source
-        # (pinned to v1.17.0, see Install-SpdlogFromSource) so should_log()
-        # behaviour is identical across platforms.
         'yaml-cpp:x64-windows'
     )
 
@@ -213,7 +193,6 @@ function Install-SpdlogFromSource {
 function Install-HeaderOnlyLibraries {
     Write-Host "Installing header-only libraries..." -ForegroundColor Cyan
 
-    # Message Pack
     Write-Host "Installing MessagePack..." -ForegroundColor Yellow
     git clone -b cpp_master --depth 1 https://github.com/msgpack/msgpack-c.git
     Set-Location msgpack-c
@@ -221,46 +200,37 @@ function Install-HeaderOnlyLibraries {
     cmake --install . --config Release
     Set-Location $ROOTDIR
     
-    # Additional header-only libraries
     Write-Host "Installing additional header-only libraries..." -ForegroundColor Yellow
     
-    # croncpp
     Remove-Item -Recurse -Force "croncpp" -ErrorAction Ignore
     git clone --depth=1 https://github.com/mariusbancila/croncpp.git
     Copy-Item "croncpp\include\croncpp.h" "C:\local\include\" -Force
     
-    # wildcards
     Remove-Item -Recurse -Force "wildcards" -ErrorAction Ignore
     git clone --depth=1 https://github.com/laoshanxi/wildcards.git
     Copy-Item -Recurse "wildcards\single_include" "C:\local\include\wildcards" -Force
 
-    # prometheus-cpp
     Remove-Item -Recurse -Force "prometheus-cpp" -ErrorAction Ignore
     git clone --depth=1 https://github.com/jupp0r/prometheus-cpp.git
     New-Item -ItemType Directory -Force -Path "C:\local\src\prometheus" | Out-Null
     Copy-Item -Recurse "prometheus-cpp\core\src\*" "C:\local\src\prometheus\" -Force
     Copy-Item -Recurse "prometheus-cpp\core\include\prometheus" "C:\local\include\" -Force
 
-    # Create prometheus export header
     @"
 #ifndef PROMETHEUS_CPP_CORE_EXPORT
 #define PROMETHEUS_CPP_CORE_EXPORT
 #endif
 "@ | Out-File -FilePath "C:\local\include\prometheus\detail\core_export.h" -Encoding ascii
     
-    # jwt-cpp
     git clone --depth=1 https://github.com/Thalhammer/jwt-cpp.git
     Copy-Item -Recurse "jwt-cpp\include\jwt-cpp" "C:\local\include\" -Force
     
-    # Catch2
     git clone --depth=1 -b v2.x https://github.com/catchorg/Catch2.git
     Copy-Item "Catch2\single_include\catch2\catch.hpp" "C:\local\include\" -Force
 
-    # concurrentqueue
     git clone --depth=1 https://github.com/cameron314/concurrentqueue.git
     Copy-Item -Recurse "concurrentqueue" "C:\local\include\" -Force
 
-    # uriparser
     git clone --depth=1 https://github.com/uriparser/uriparser.git
     Set-Location "uriparser"
     New-Item -ItemType Directory -Force -Path "build" | Out-Null
@@ -307,7 +277,6 @@ function Install-Go {
     Write-Host "Installing Go programming language..." -ForegroundColor Cyan
     
     $goVersion = "1.27.4"
-    # keep a system Go that is newer than (or equal to) the pinned version
     $installedVer = $null
     if (Get-Command go -ErrorAction SilentlyContinue) {
         if ((go version) -match 'go(\d+\.\d+(\.\d+)?)') { $installedVer = $Matches[1] }
@@ -391,7 +360,6 @@ function Install-Dex {
         throw "git clone failed for Dex"
     }
 
-    # Same appmesh- version stamp as the POSIX script: proves the fork build (packaging asserts it).
     $dexVersion = "appmesh-$(git -C dex rev-parse --short=7 HEAD)-$((Get-Date).ToUniversalTime().ToString('yyyyMMdd'))"
     $dexLdflags = "-s -w -X github.com/dexidp/dex/version.Version=$dexVersion"
 
@@ -402,9 +370,6 @@ function Install-Dex {
             throw "go build failed for Dex"
         }
         Pop-Location
-        # Dex administration web UI (the fork's examples/example-app, a
-        # separate Go module): packaged as dexuser and run as the dexuser
-        # System App.
         Push-Location dex\examples
         go build @buildFlags -tags "netgo,osusergo" -ldflags="$ldflags" -o "$env:GOBIN\dexuser.exe" ./example-app
         if ($LASTEXITCODE -ne 0) {
@@ -420,17 +385,15 @@ function Install-Dex {
 }
 
 function Install-NsisPlugin {
-    # https://nsis.sourceforge.io/EnVar_plug-in
     Write-Host "Installing NSIS EnVar plugin..." -ForegroundColor Cyan
     
     $pluginUrl = "https://nsis.sourceforge.io/mediawiki/images/7/7f/EnVar_plugin.zip"
-    $downloadPath = "$env:TEMP\EnVar_plugin.zip" # Download to a temporary location
-    $nsisPath = "C:\Program Files (x86)\NSIS" # CHANGE THIS IF YOUR NSIS PATH IS DIFFERENT
+    $downloadPath = "$env:TEMP\EnVar_plugin.zip"
+    $nsisPath = "C:\Program Files (x86)\NSIS"
     
     Save-File $pluginUrl $downloadPath
     Expand-File $downloadPath $nsisPath
     
-    # Optional: Clean up the downloaded zip file
     Remove-Item -Path $downloadPath -Force -ErrorAction SilentlyContinue
     
     Write-Host "EnVar plugin downloaded and extracted to $nsisPath" -ForegroundColor Green
@@ -445,13 +408,10 @@ function Set-EnvironmentVariables {
         "C:\vcpkg\installed\x64-windows\bin"
     )
     
-    # Get current PATH and split into array
     $currentPaths = $env:PATH -split ';' | Where-Object { $_ -and $_.Trim() }
     
-    # Combine new and existing paths, remove duplicates, keep all (even if they don't exist yet)
     $allPaths = ($newPaths + $currentPaths) | ForEach-Object { $_.Trim() } | Select-Object -Unique | Where-Object { $_ }
     
-    # Join back into PATH string
     $env:PATH = $allPaths -join ';'
     
     Write-Host "PATH: $env:PATH" -ForegroundColor Yellow
@@ -476,8 +436,6 @@ function Remove-TempFiles {
 }
 
 function Install-DownloadCaches {
-    # Download-only warm-up: fill the Go module cache and the cargo registry
-    # without compiling anything.
     Push-Location "$SRC_DIR\src\apps\workflow"
     go mod download
     Pop-Location
@@ -490,10 +448,6 @@ function Install-DownloadCaches {
 
 function Remove-ToolchainCaches {
     Write-Host "Cleaning Go and Rust caches..." -ForegroundColor Cyan
-    # The script runs as Administrator while later builds run as a normal
-    # user, so its admin-owned caches help no one and only waste disk.
-    # Keep the download caches for offline builds; only the compiled Go
-    # build cache is wiped.
     if (Get-Command go -ErrorAction SilentlyContinue) {
         go clean -cache -fuzzcache
     }
@@ -518,9 +472,6 @@ function Show-Summary {
     exit 0
 }
 
-################################################################################
-# Main Execution
-################################################################################
 
 try {
     Initialize-BuildEnvironment
@@ -542,7 +493,6 @@ try {
     Install-NsisPlugin
     Set-EnvironmentVariables
     Remove-ToolchainCaches
-    # Remove-TempFiles
     Show-Summary
 }
 catch {

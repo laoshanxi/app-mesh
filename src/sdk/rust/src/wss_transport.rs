@@ -1,4 +1,3 @@
-// wss_transport.rs
 //! WebSocket Secure transport using tokio-tungstenite with rustls TLS backend.
 //! Read and write halves are split so the demuxer can read concurrently with sends.
 
@@ -20,7 +19,6 @@ pub struct WSSTransport {
     address: (String, u16),
     ssl_verify: SslVerify,
     ssl_client_cert: Option<ClientCert>,
-    // True = dial ws:// without TLS (TLS-at-gateway shape).
     plain: bool,
     writer: Option<SplitSink>,
     reader: Arc<Mutex<Option<SplitStream>>>,
@@ -59,7 +57,6 @@ impl WSSTransport {
             request.headers_mut().insert("Authorization", value);
         }
 
-        // Plain mode dials ws:// with no TLS connector.
         let connector =
             if self.plain { None } else { Some(build_rustls_connector(&self.ssl_verify, self.ssl_client_cert.as_ref())?) };
 
@@ -154,15 +151,11 @@ mod tests {
     use tokio::io::AsyncWriteExt;
     use tokio_tungstenite::tungstenite::protocol::Role;
 
-    // An intermediary's keepalive Ping must be skipped, not mistaken for EOF —
-    // treating it as a close would broadcast a synthetic disconnect to every
-    // subscription.
     #[tokio::test]
     async fn read_one_skips_ping_frames() {
         let (client_side, mut server_side) = tokio::io::duplex(64);
         let mut ws = tokio_tungstenite::WebSocketStream::from_raw_socket(client_side, Role::Client, None).await;
 
-        // Server -> client: empty Ping, then a Binary [1, 2] (server frames are unmasked).
         server_side.write_all(&[0x89, 0x00]).await.unwrap();
         server_side.write_all(&[0x82, 0x02, 0x01, 0x02]).await.unwrap();
 
@@ -177,7 +170,6 @@ mod tests {
             AppMeshError::RequestFailed { status, .. } => assert_eq!(status, StatusCode::UNAUTHORIZED),
             other => panic!("handshake rejection must stay typed, got {:?}", other),
         }
-        // Non-HTTP connect failures remain transport errors with the cause in the text.
         match map_connect_error(tokio_tungstenite::tungstenite::Error::ConnectionClosed) {
             AppMeshError::ConnectionError(text) => assert!(text.contains("WebSocket connect failed")),
             other => panic!("transport failure must stay a ConnectionError, got {:?}", other),

@@ -34,7 +34,6 @@ func NewWSSConnection() *WSSConnection {
 	return &WSSConnection{}
 }
 
-// ensureWScheme maps https/http URL schemes onto the wss/ws WebSocket schemes.
 func ensureWScheme(u *url.URL) {
 	switch u.Scheme {
 	case "https":
@@ -79,7 +78,6 @@ func (w *WSSConnection) Connect(u *url.URL, sslClientCert, sslClientCertKey, ssl
 	if bearerToken != "" {
 		headers.Set(headerAuthorization, headerBearerSpace+bearerToken)
 	}
-	// The context deadline bounds the whole handshake (gorilla's HandshakeTimeout).
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	conn, _, err := websocket.Dial(ctx, u.String(), &websocket.DialOptions{
@@ -91,7 +89,6 @@ func (w *WSSConnection) Connect(u *url.URL, sslClientCert, sslClientCertKey, ssl
 	if err != nil {
 		return fmt.Errorf("failed to dial wss %s: %w", u.String(), err)
 	}
-	// 160 MiB clears the daemon's 128 MiB forward ceiling (gorilla defaulted to no read limit).
 	conn.SetReadLimit(160 << 20)
 
 	w.muConn.Lock()
@@ -113,7 +110,6 @@ func (w *WSSConnection) ReadMessage() ([]byte, error) {
 		return nil, fmt.Errorf("not connected")
 	}
 
-	// Read returns the message type and payload
 	mt, data, err := conn.Read(context.Background())
 	if err != nil {
 		// The websocket is dead after any read error (Close frame, IO failure).
@@ -122,7 +118,6 @@ func (w *WSSConnection) ReadMessage() ([]byte, error) {
 		w.Close()
 		return nil, err
 	}
-	// Treat text frames as UTF-8 bytes, binary frames as-is
 	if mt == websocket.MessageText || mt == websocket.MessageBinary {
 		if len(data) == 0 {
 			return []byte{}, nil
@@ -142,16 +137,12 @@ func (w *WSSConnection) SendMessage(ctx context.Context, buffer []byte) error {
 		return fmt.Errorf("not connected")
 	}
 
-	// Use MessageBinary for bytes
 	dataToSend := buffer
 	if dataToSend == nil {
 		dataToSend = []byte{}
 	}
 
 	if err := conn.Write(ctx, websocket.MessageBinary, dataToSend); err != nil {
-		// The websocket is unusable after a write failure; drop it so
-		// Connected() reports false and the next request re-dials instead of
-		// failing on the stale connection forever.
 		w.Close()
 		return err
 	}
@@ -174,7 +165,6 @@ func (w *WSSConnection) Ping() error {
 	return conn.Ping(ctx)
 }
 
-// Close closes the websocket connection.
 func (w *WSSConnection) Close() {
 	w.muConn.Lock()
 	defer w.muConn.Unlock()

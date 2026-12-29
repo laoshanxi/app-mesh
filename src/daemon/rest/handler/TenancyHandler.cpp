@@ -1,4 +1,3 @@
-// src/daemon/rest/handler/TenancyHandler.cpp
 #include "TenancyHandler.h"
 
 #include "../../DaemonContext.h"
@@ -96,8 +95,6 @@ namespace
 		return TenancyStore::instance().hasNamespaceAdminBinding(principalId, namespaceName);
 	}
 
-	// Rewrite a namespace app sub-resource request to its legacy path and pin the
-	// namespace, so the legacy handler runs unchanged.
 	void delegateNamespaceAppRequest(const std::shared_ptr<HttpRequest> &message, const RestPathParams &params,
 									 const std::string &legacySuffix)
 	{
@@ -336,7 +333,6 @@ void TenancyHandler::apiNamespaceDelete(const std::shared_ptr<HttpRequest> &mess
 	}
 	else
 	{
-		// Serializes force-deletes: the app-mutation lock below is not held across removeApp().
 		static std::mutex namespaceDeleteMutex;
 		std::lock_guard deleteGuard(namespaceDeleteMutex);
 
@@ -388,7 +384,6 @@ void TenancyHandler::apiNamespaceDelete(const std::shared_ptr<HttpRequest> &mess
 					break;
 				for (const auto &app : apps)
 				{
-					// Runs unlocked: removeApp()'s destroy() may block on a slow backend.
 					if (!config->removeApp(app->getName(), app.get()))
 						throw ConflictException("failed to remove an application from the namespace");
 					app->removeDefinitionWorkspaces();
@@ -401,7 +396,6 @@ void TenancyHandler::apiNamespaceDelete(const std::shared_ptr<HttpRequest> &mess
 			throw;
 		}
 
-		// One lock hold spans the emptiness check and the delete so no app can be added in between.
 		const auto mutation = config->lockAppMutation();
 		for (const auto &app : config->getApps())
 			if (app && app->getNamespace() == namespaceName)
@@ -478,8 +472,6 @@ void TenancyHandler::apiNamespaceAppsAdd(const std::shared_ptr<HttpRequest> &mes
 {
 	const auto &namespaceName = params.at("namespace");
 	requireSafeRouteSegment(namespaceName, "namespace name");
-	// Collection-style registration: the name lives only in the body. apiAppAdd
-	// re-reads the body and enforces the URL/body name match itself.
 	const auto appName = GET_JSON_STR_VALUE(message->extractJsonObject(), JSON_KEY_APP_name);
 	if (appName.empty())
 		throw std::invalid_argument("application name is required in the request body");
@@ -487,7 +479,6 @@ void TenancyHandler::apiNamespaceAppsAdd(const std::shared_ptr<HttpRequest> &mes
 	message->m_relative_uri = std::string("/appmesh/apps/") + Utility::encodeURIComponent(appName);
 	message->m_headers[HTTP_HEADER_KEY_X_AppMesh_Namespace] = namespaceName;
 	message->m_query[HTTP_QUERY_KEY_namespace] = namespaceName;
-	// The collection route has no {app} segment; apiAppAdd requires it.
 	auto forwarded = params;
 	forwarded["app"] = appName;
 	m_appHandler.apiAppAdd(message, forwarded);
@@ -637,8 +628,6 @@ void TenancyHandler::apiNamespaceBindingsEffective(const std::shared_ptr<HttpReq
 		}
 	}
 
-	// The evaluated action defaults to view; effective_actions below keeps
-	// reporting every allowed action either way.
 	auto action = Utility::stdStringTrim(RestParams(*message).string("action"));
 	if (action.empty())
 		action = "view";
@@ -1001,7 +990,6 @@ void TenancyHandler::apiPolicyApply(const std::shared_ptr<HttpRequest> &message,
 			if (namespaceName.empty())
 				namespaceName = Utility::stdStringTrim(JSON::optionalString(document, "namespace"));
 		}
-		// Binding ids are global, so the same id in two namespaces is a duplicate.
 		const auto key = kind + '\0' + (kind == "RoleBinding" ? std::string() : namespaceName) + '\0' + name;
 		if (!seenDocuments.insert(key).second)
 			throw std::invalid_argument("duplicate policy document: " + kind + "/" + name);
@@ -1013,7 +1001,6 @@ void TenancyHandler::apiPolicyApply(const std::shared_ptr<HttpRequest> &message,
 		parsed.push_back(std::move(entry));
 	}
 
-	// All dry-run validation and optimistic change detection use this one working copy.
 	std::set<std::string> namespaces;
 	std::map<std::string, Json::Value> namespaceDefs;
 	for (const auto &namespaceDef : snapshot["namespaces"])
@@ -1063,7 +1050,6 @@ void TenancyHandler::apiPolicyApply(const std::shared_ptr<HttpRequest> &message,
 		return names;
 	};
 
-	// Validate Namespace documents.
 	for (auto &entry : parsed)
 	{
 		if (entry.kind != "Namespace")
@@ -1117,7 +1103,6 @@ void TenancyHandler::apiPolicyApply(const std::shared_ptr<HttpRequest> &message,
 		entry.definition = std::move(definition);
 	}
 
-	// Validate Role documents.
 	for (auto &entry : parsed)
 	{
 		if (entry.kind != "Role")
@@ -1141,7 +1126,6 @@ void TenancyHandler::apiPolicyApply(const std::shared_ptr<HttpRequest> &message,
 		entry.definition = std::move(definition);
 	}
 
-	// Validate Group documents before any binding that references them.
 	for (auto &entry : parsed)
 	{
 		if (entry.kind != "Group")
@@ -1167,7 +1151,6 @@ void TenancyHandler::apiPolicyApply(const std::shared_ptr<HttpRequest> &message,
 		groupDefs[entry.name] = entry.definition;
 	}
 
-	// Validate RoleBinding documents.
 	for (auto &entry : parsed)
 	{
 		if (entry.kind != "RoleBinding")

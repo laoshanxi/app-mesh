@@ -5,11 +5,6 @@ import (
 	"testing"
 )
 
-// TestNewForwardPrecheckRequestCarriesExemptionMarker pins the forwarding
-// precheck shape: exactly the bearer plus the X-Appmesh-Agent-Precheck marker
-// on GET /appmesh/principals/self, so the daemon exempts the probe from its
-// mandatory request signature instead of rejecting it with 401 in enforce
-// mode.
 func TestNewForwardPrecheckRequestCarriesExemptionMarker(t *testing.T) {
 	request := newForwardPrecheckRequest("Bearer test-forward-token")
 

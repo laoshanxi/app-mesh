@@ -1,9 +1,5 @@
 #!/bin/sh
 
-# The upstream URL is TLS-only: it carries the API bearer token, and
-# default.conf proxies it as https. Reject another scheme here, before the wait
-# below turns a scheme mistake into a misleading "unreachable" timeout. Only an
-# unset value gets the Dockerfile default; an empty override is a mistake.
 if [ -z "${APP_MESH_API_URL+x}" ]; then
 	APP_MESH_API_URL="https://127.0.0.1:6060"
 fi
@@ -16,14 +12,6 @@ https://?*)
 	;;
 esac
 
-# Wait for the App Mesh upstream before nginx binds 443.
-#
-# The UI normally shares the daemon's network namespace (compose
-# network_mode), so an unreachable loopback upstream means either the daemon
-# is not ready yet (wait it out) or this container is attached to a stale
-# namespace after a daemon restart (exit, so restart: always re-creates the
-# container into the live namespace). A non-loopback upstream targets a
-# remote daemon: nothing to wait for in this namespace.
 case "$APP_MESH_API_URL" in
 *127.0.0.1* | *localhost* | *"[::1]"*)
 	i=0
@@ -36,7 +24,6 @@ case "$APP_MESH_API_URL" in
 		sleep 1
 	done
 	echo "appmesh-ui: upstream $APP_MESH_API_URL is ready"
-	# Watch the shared loopback namespace after nginx execs; exit nginx if unreachable for ~60s.
 	(
 		fails=0
 		while kill -0 1 2>/dev/null; do

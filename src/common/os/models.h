@@ -1,4 +1,3 @@
-// src/common/os/models.h
 #pragma once
 
 #include <cstdint>
@@ -9,7 +8,7 @@ using pid_t = int;
 using uid_t = unsigned int;
 using gid_t = unsigned int;
 #else
-#include <sys/types.h> // For pid_t
+#include <sys/types.h>
 #endif
 
 namespace os

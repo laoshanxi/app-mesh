@@ -1,4 +1,3 @@
-// src/daemon/rest/handler/SecurityHandler.cpp
 #include "SecurityHandler.h"
 
 #include "../../DaemonContext.h"
@@ -16,9 +15,6 @@
 
 namespace
 {
-	// The principal PATCH body's writable keys. Identity claims (display_name/email)
-	// come from the verified token only, so a body key outside this set is a typo
-	// and must fail loudly instead of silently doing nothing.
 	std::string unknownPrincipalFields(const Json::Value &definition)
 	{
 		static const std::set<std::string> keys{"status", "execution_user", "roles", "sandbox",
@@ -97,16 +93,11 @@ void SecurityHandler::apiProtectedResourceMetadata(const std::shared_ptr<HttpReq
 
 void SecurityHandler::apiEnrollFirstAdmin(const std::shared_ptr<HttpRequest> &message, const RestPathParams &)
 {
-	// The Agent proxies remote clients as loopback peers, so their requests carry
-	// x-forwarded-host; enrollment must not be reachable through that hop.
 	if (message->m_headers.contains(HTTP_HEADER_KEY_APPMESH_FORWARDED) ||
 		message->m_headers.contains(HTTP_HEADER_KEY_X_Forwarded_Host) ||
 		!HttpRequest::isLoopbackPeer(message->m_remote_address))
 		throw AuthorizationException("first-admin enrollment requires a direct loopback client");
 
-	// A WebSocket client presents its bearer only during the upgrade, which pins
-	// the verified principal on the session (same dual path as permissionCheck).
-	// HTTP/TCP callers still prove identity with the per-request Authorization header.
 	std::shared_ptr<AuthorizationPrincipal> enrolled;
 	if (!message->transportPrincipalId().empty())
 		enrolled = m_context.security()->enrollFirstAdminPinned(message->transportPrincipalId());
@@ -205,7 +196,6 @@ void SecurityHandler::apiApiKeysView(const std::shared_ptr<HttpRequest> &message
 	bool all = false;
 	if (message->m_query.count("all") != 0)
 	{
-		// Listing every principal's keys is the admin view of the policy.
 		permissionCheck(message, PERMISSION_KEY_principal_list);
 		all = true;
 	}
@@ -216,8 +206,6 @@ void SecurityHandler::apiApiKeyIssue(const std::shared_ptr<HttpRequest> &message
 {
 	const static char fname[] = "SecurityHandler::apiApiKeyIssue() ";
 	auto principalId = permissionCheck(message, "");
-	// An admin may issue a key for another principal; everyone else issues
-	// for themselves. The secret is returned exactly once, in this response.
 	auto target = principalId;
 	const auto &body = *message->m_body;
 	if (!body.empty())
@@ -233,7 +221,6 @@ void SecurityHandler::apiApiKeyIssue(const std::shared_ptr<HttpRequest> &message
 	const auto issued = m_context.security()->issueApiKey(target);
 	LOG_INF << fname << "API key <" << issued["key_id"].asString() << "> issued to <" << target << "> by <" << principalId
 			<< ">";
-	// The secret is shown exactly once; no intermediary may retain it.
 	message->reply(web::http::status_codes::OK, issued, {{"Cache-Control", "no-store"}});
 }
 
@@ -262,21 +249,14 @@ void SecurityHandler::apiClusterNodes(const std::shared_ptr<HttpRequest> &messag
 void SecurityHandler::apiAuthReplicationPolicy(const std::shared_ptr<HttpRequest> &message, const RestPathParams &)
 {
 	const static char fname[] = "SecurityHandler::apiAuthReplicationPolicy() ";
-	// The token source is a deployment choice: the accept file (default) or a
-	// secrets service (Vault). One selector, one seam; absent configuration
-	// keeps the local file behavior with no external dependency.
 	const auto source = Utility::getenvTrimmed(AuthReplication::ENV_TOKEN_SOURCE);
 	const auto vaultAddress = source == "vault" ? Utility::getenvTrimmed(AuthReplication::ENV_VAULT_ADDR) : std::string();
 	const auto tokenFile = Utility::getenvTrimmed(AuthReplication::ENV_TOKEN_FILE);
 	if (tokenFile.empty() && vaultAddress.empty())
 	{
-		// Feature off: answer as an unknown route so the endpoint's existence
-		// does not depend on the deployment.
 		LOG_DBG << fname << "replication policy requested but no replication token source is configured";
 		throw NotFoundException("Path not found");
 	}
-	// Cache freshness stays below the follower pull interval: every legitimate
-	// pull re-verifies against Vault, the cached set answers only bursts.
 	const auto authorization = Utility::stdStringTrim(message->m_headers.get(HTTP_HEADER_JWT_Authorization));
 	constexpr char scheme[] = HTTP_HEADER_JWT_BearerSpace;
 	std::string presented;
@@ -285,9 +265,6 @@ void SecurityHandler::apiAuthReplicationPolicy(const std::shared_ptr<HttpRequest
 	std::string matchedLabel;
 	if (!vaultAddress.empty())
 	{
-		// Vault is the single source of truth: issuing and revoking are KV
-		// operations through the operator tooling, and a Vault outage fails
-		// the pull closed (the follower retries next cycle).
 		const auto vaultTokenFile = Utility::getenvTrimmed(AuthReplication::ENV_VAULT_TOKEN_FILE);
 		VaultClient::Config config{vaultAddress, vaultTokenFile};
 		const auto now = std::chrono::steady_clock::now();
@@ -296,15 +273,11 @@ void SecurityHandler::apiAuthReplicationPolicy(const std::shared_ptr<HttpRequest
 		{
 			std::lock_guard<std::mutex> lock(m_vaultTokenCache.mutex);
 			sameSource = m_vaultTokenCache.address == vaultAddress && m_vaultTokenCache.tokenFile == vaultTokenFile;
-			// Spacing for the set match below; labeled requests pace themselves
-			// per label in m_replicationLabelCache and never share this gate.
 			mayReadVault = !sameSource || now - m_vaultTokenCache.lastVaultRead >= AuthReplication::LABEL_READ_SPACING;
 		}
 		const auto requestedLabel = Utility::stdStringTrim(message->m_headers.get("X-Replication-Label"));
 		if (!requestedLabel.empty() && AuthReplication::isValidLabel(requestedLabel))
 		{
-			// Per-label gates: first sight or spacing expiry reads Vault, the
-			// backstop bounds how long a cached match keeps answering bursts.
 			const auto cached = sameSource ? m_replicationLabelCache.lookup(requestedLabel, now)
 											: AuthReplication::ReplicationLabelCache::Entry{};
 			if (!cached.token.empty())
@@ -340,8 +313,6 @@ void SecurityHandler::apiAuthReplicationPolicy(const std::shared_ptr<HttpRequest
 		}
 		else
 		{
-			// A Vault list is N+1 requests, so it runs only on a miss or a backstop
-			// expiry; only a successful list refreshes, an empty set is a result.
 			std::vector<AuthReplication::AcceptedToken> tokens;
 			bool verifiedRecently = false;
 			{

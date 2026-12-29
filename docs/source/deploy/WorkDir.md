@@ -10,7 +10,7 @@ This document is the single specification for the App Mesh work directory layout
 - Directories are split by responsibility: daemon-private state, shared exchange, per-Principal workspaces.
 - `runtime/` holds daemon-private state only. Applications reach their stdout, stdin and shell scripts through file descriptors, never by path.
 - `share/` is the only cross-application data area and the default application working directory.
-- `workspaces/` holds the private workspaces of sandboxed applications. [Sandbox.md](../engine/Sandbox.md) specifies the policy; this document specifies the layout.
+- `workspaces/` holds the private workspaces of sandboxed and container applications. [Sandbox.md](../engine/Sandbox.md) specifies the policy; this document specifies the layout.
 - Execution users must be able to traverse the work directory and `runtime/`. The daemon re-applies the traverse bits at startup.
 
 A typical deployment shows the two trees side by side:
@@ -59,7 +59,7 @@ The daemon writes only inside `WorkDir` (plus the launchd streams above and a sh
 | `runtime/.snapshot` | 0600 | High-availability snapshot | Refused |
 | `workspaces/` | 0711 | Per-Principal sandbox workspaces | Allowed |
 | `workspaces/<principal>/` | 0711 | Workspaces of one Principal | Allowed |
-| `workspaces/<principal>/<application>/` | 0700, execution user | Working directory, `TMPDIR` and `HOME` of a sandboxed application | Allowed |
+| `workspaces/<principal>/<application>/` | 0700, execution user | Working directory, `TMPDIR` and `HOME` of a sandboxed application; bind workspace of a container application | Allowed |
 | `share/` | 1777 sticky | Shared exchange area; default application working directory | Allowed |
 | `workflow/` | 0755 | Run history of the workflow engine; per-run files are 0600/0700 | Refused |
 
@@ -70,6 +70,7 @@ Every directory is owned by the daemon user, except the application workspace, w
 - An application without `working_dir` runs in `share/`.
 - An application with `working_dir` runs in that directory. A sandboxed application must not set `working_dir`.
 - A sandboxed application runs in its workspace, with `TMPDIR=<workspace>/tmp` and `HOME=<workspace>`.
+- A container application has a workspace too; its host bind mount sources must resolve inside that workspace. Its container working directory comes from `working_dir` or the image.
 - An application inherits the environment of the daemon process, plus its `env` entries.
 - An on-demand run of an existing application uses the workspace named after the base application. An anonymous on-demand run gets a temporary workspace.
 - The daemon process runs with `runtime/` as its working directory.
@@ -85,7 +86,7 @@ Every directory is owned by the daemon user, except the application workspace, w
 | Output | `runtime/stdout/appmesh.<application>.out`, with `.1` … `.N` and `.bak` | Every start | When the application is deleted |
 | Shell script | `runtime/shell/appmesh.<application>.<id>.sh` | Start of a `shell` or `session_login` application | When the application stops using the script, or at daemon start |
 | Launch stdin | `runtime/stdin/appmesh.<run>.stdin` | Start of an application with `metadata` | When the run ends, or at daemon start |
-| Workspace | `workspaces/<principal>/<application>/` | First sandboxed start | See [Sandbox.md](../engine/Sandbox.md#3-workspace) |
+| Workspace | `workspaces/<principal>/<application>/` | First sandboxed or container start | See [Sandbox.md](../engine/Sandbox.md#3-workspace) |
 
 - On-demand run applications are not persistent. Their files follow the same rules and are removed when the run application is removed.
 - Output files survive a daemon restart. `stdout_backup_count` sets how many earlier outputs are kept.

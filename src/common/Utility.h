@@ -1,4 +1,3 @@
-// src/common/Utility.h
 #pragma once
 
 #include <algorithm>
@@ -26,8 +25,8 @@ namespace fs = std::filesystem;
 #define ARRAY_LEN(T) (sizeof(T) / sizeof(T[0]))
 
 // Expand micro variable (microkey=microvalue)
-#define __MICRO_KEY__(str) #str               // No expand micro
-#define __MICRO_VAR__(str) __MICRO_KEY__(str) // Expand micro
+#define __MICRO_KEY__(str) #str
+#define __MICRO_VAR__(str) __MICRO_KEY__(str)
 
 #define PRINT_VERSION()                                                                                                     \
 	if (argc >= 2 && (std::string("-V") == argv[1] || std::string("--version") == argv[1]))                                 \
@@ -81,10 +80,10 @@ namespace fs = std::filesystem;
 #define APPMESH_AUTHORIZATION_CONFIG_FILE "authorization.yaml"
 #define APPMESH_APPLICATION_DIR "apps"
 #define APPMESH_WORK_DIR "work"
-#define APPMESH_WORK_SHARE_DIR "share" // shared exchange area, default app workdir
-#define APPMESH_WORKSPACES_DIR "workspaces" // per-principal sandbox workdir root
-#define APPMESH_RUNTIME_DIR "runtime" // daemon-private state root (stdio, shell, uploads, snapshot)
-#define APPMESH_WORK_UPLOAD_DIR "uploads" // drogon upload cache, lives under work/runtime
+#define APPMESH_WORK_SHARE_DIR "share"
+#define APPMESH_WORKSPACES_DIR "workspaces"
+#define APPMESH_RUNTIME_DIR "runtime"
+#define APPMESH_WORK_UPLOAD_DIR "uploads"
 #define APPMESH_WORK_CONFIG_DIR "config"
 #define DEFAULT_PROM_LISTEN_PORT 0
 #define DEFAULT_REST_LISTEN_PORT 6060
@@ -92,14 +91,14 @@ namespace fs = std::filesystem;
 #define DEFAULT_WEB_SOCKET_PORT 6063
 #define DEFAULT_SCHEDULE_INTERVAL 2
 #define DEFAULT_REQUEST_REPLAY_WINDOW_SECONDS 300
-#define DEFAULT_WORKER_THREADS 0       // 0 = derive from the CPUs the daemon may use
-#define DEFAULT_TRANSPORT_IO_THREADS 0 // 0 = derive from the CPUs the daemon may use
+#define DEFAULT_WORKER_THREADS 0
+#define DEFAULT_TRANSPORT_IO_THREADS 0
 #define MIN_WORKER_THREADS 2
-#define MAX_DEFAULT_WORKER_THREADS 8 // cap for the CPU-derived default; an explicit WorkerThreads value is honored as-is
+#define MAX_DEFAULT_WORKER_THREADS 8
 #define MIN_TRANSPORT_IO_THREADS 2
 #define MAX_TRANSPORT_IO_THREADS 4
 #define REST_REQUEST_TIMEOUT_SECONDS 60
-#define STDOUT_BAK_POSTFIX ".bak" // one name for both stdout rotation sites (restart slot, pump disk cap)
+#define STDOUT_BAK_POSTFIX ".bak"
 #define STDOUT_FILE_SIZE_CHECK_INTERVAL 30
 #define WEBSOCKET_FILE_OPERATION_TIMEOUT 30
 #define DEFAULT_HEALTH_CHECK_INTERVAL 10
@@ -108,19 +107,19 @@ namespace fs = std::filesystem;
 constexpr size_t TCP_MESSAGE_HEADER_LENGTH = 8;    // TCP header protocol: 4 bytes magic number + 4 bytes body length
 constexpr uint32_t TCP_MESSAGE_MAGIC = 0x07C707F8; // Magic number for message validation (host byte order)
 constexpr size_t TCP_CHUNK_BLOCK_SIZE =
-	16 * 1024 - 256; // Chunk block size 16KB (target with 256 bytes reserved for overhead)
-constexpr size_t TCP_MAX_BLOCK_SIZE = 2UL * 1024 * 1024 * 1024; // Maximum allowed block size: 2 GB (file transfer)
-constexpr size_t TCP_MAX_RECV_MSG_SIZE = 200 * 1024 * 1024; // Maximum single non-file TCP message: 200 MB (DoS protection)
-constexpr size_t MAX_HTTP_BODY_SIZE = 128 * 1024 * 1024;    // Maximum HTTP body size: 128 MB
-constexpr size_t MAX_APP_DEFINITION_SIZE = 4 * 1024 * 1024; // Largest application definition JSON (registration surface)
+	16 * 1024 - 256;
+constexpr size_t TCP_MAX_BLOCK_SIZE = 2UL * 1024 * 1024 * 1024;
+constexpr size_t TCP_MAX_RECV_MSG_SIZE = 200 * 1024 * 1024;
+constexpr size_t MAX_HTTP_BODY_SIZE = 128 * 1024 * 1024;
+constexpr size_t MAX_APP_DEFINITION_SIZE = 4 * 1024 * 1024;
 constexpr size_t MAX_UPLOAD_SIZE =
-	2ULL * 1024 * 1024 * 1024; // Largest file transfer (HTTPS streaming and TCP socket upload)
+	2ULL * 1024 * 1024 * 1024;
 
 #define DEFAULT_LABEL_HOST_NAME "HOST_NAME"
 #define SNAPSHOT_FILE_NAME ".snapshot"
 #define APPMESH_LOCAL_HOST_URL "https://127.0.0.1:6060"
 
-inline const Json::Value EMPTY_STR_JSON; // null value
+inline const Json::Value EMPTY_STR_JSON;
 
 /// Namespace name as a DNS label: lowercase alphanumeric or '-', at most 63 characters.
 inline bool isValidNamespaceName(const std::string &name)
@@ -298,8 +297,8 @@ public:
 	static std::string readFileCpp(const std::string &path, long *position, long maxSize, bool readLine = false);
 
 	// Locale encoding
-	static std::string fileBytesToUtf8(const std::string &input); // Detect and convert non-UTF-8 stdout/log bytes to UTF-8
-	static std::string localEncodingToUtf8(const std::string &input); // Used for read windows system attributes
+	static std::string fileBytesToUtf8(const std::string &input);
+	static std::string localEncodingToUtf8(const std::string &input);
 	static bool isValidUTF8(const std::string &str);
 	// Length (2-4) of the UTF-8 sequence led by c, or 0 when c is not a valid
 	// lead byte (continuation byte alone, C0/C1 overlong lead, or above U+10FFFF).
@@ -337,7 +336,7 @@ public:
 #define ENV_APPMESH_APPLICATION_NAME "APP_MESH_APPLICATION_NAME"
 #define ENV_APPMESH_LAUNCH_TIME "APP_MESH_LAUNCH_TIME"
 #define ENV_APPMESH_PROCESS_KEY "APP_MESH_PROCESS_KEY"
-#define ENV_APPMESH_DOCKER_IMG_PULL_TIMEOUT "APP_DOCKER_IMG_PULL_TIMEOUT" // app manager pull docker image timeout seconds
+#define ENV_APPMESH_DOCKER_IMG_PULL_TIMEOUT "APP_DOCKER_IMG_PULL_TIMEOUT"
 // Private-registry credentials for the daemon-side image pull (X-Registry-Auth).
 // Never forwarded into the container environment.
 #define ENV_APPMESH_DOCKER_REGISTRY_SERVER "APP_DOCKER_REGISTRY_SERVER"
@@ -345,19 +344,19 @@ public:
 #define ENV_APPMESH_DOCKER_REGISTRY_PASSWORD "APP_DOCKER_REGISTRY_PASSWORD"
 #define ENV_APPMESH_PREFIX "APPMESH_"
 #define ENV_APPMESH_POSIX_TIMEZONE "APPMESH_POSIX_TIMEZONE"
-#define DEFAULT_TOKEN_EXPIRE_SECONDS int(7 * (60 * 60 * 24)) // default 7 days
+#define DEFAULT_TOKEN_EXPIRE_SECONDS int(7 * (60 * 60 * 24))
 #define MAX_TOKEN_EXPIRE_SECONDS                                                                                            \
-	int(30 * (60 * 60 * 24)) // hard cap: reject/clamp requests for tokens living longer than 30 days
+	int(30 * (60 * 60 * 24))
 // Refresh tokens are derived from the access TTL rather than pinned to a constant: a
 // fixed 7-day floor made them expire alongside a default 7-day access token, so the
 // "renew after the access token expired" path could never actually be reached.
-#define REFRESH_TOKEN_EXPIRE_MULTIPLE 2                      // refresh TTL = N x access TTL ...
-#define REFRESH_TOKEN_EXPIRE_MIN_MARGIN_SECONDS int(60 * 60) // ... but at least this much longer
-#define JWT_CLOCK_LEEWAY_SECONDS 60                          // tolerate up to 60s of clock skew on exp/nbf/iat verification
-#define DEFAULT_RUN_APP_TIMEOUT_SECONDS int((60 * 60 * 24) * 2)     // run app default timeout 2 days
-#define DEFAULT_RUN_APP_LIFECYCLE_SECONDS int((60 * 60 * 24) * 2.5) // run app max lifecycle 2.5 days
-#define MAX_RUN_APP_TIMEOUT_SECONDS int((60 * 60 * 24) * 3)         // run app max timeout 3 days
-#define DEFAULT_RUN_TASK_TIMEOUT_SECONDS int(300)                   // run_task (sync message) default 5 min
+#define REFRESH_TOKEN_EXPIRE_MULTIPLE 2
+#define REFRESH_TOKEN_EXPIRE_MIN_MARGIN_SECONDS int(60 * 60)
+#define JWT_CLOCK_LEEWAY_SECONDS 60
+#define DEFAULT_RUN_APP_TIMEOUT_SECONDS int((60 * 60 * 24) * 2)
+#define DEFAULT_RUN_APP_LIFECYCLE_SECONDS int((60 * 60 * 24) * 2.5)
+#define MAX_RUN_APP_TIMEOUT_SECONDS int((60 * 60 * 24) * 3)
+#define DEFAULT_RUN_TASK_TIMEOUT_SECONDS int(300)
 // A run instance is deregistered this long after its process exits: late
 // output readers (SDK exit backfill) still reach the registration, but the
 // entry no longer lingers for the whole run lifecycle.
@@ -365,12 +364,12 @@ public:
 // A sync run whose output filled the reply page stays readable this long, so the
 // client can fetch the rest through the output endpoint.
 #define SYNC_RUN_TRUNCATED_RETENTION_SECONDS int(600)
-#define MAX_OUTPUT_VIEW_TIMEOUT_SECONDS int(300) // output long-poll max wait; a dropped client is held this long
-#define DEFAULT_SSE_STREAM_TIMEOUT_SECONDS int(60 * 60)      // SSE output stream default lifetime
-#define MAX_SSE_STREAM_TIMEOUT_SECONDS int(24 * 60 * 60)     // SSE output stream lifetime cap
-#define SSE_HEARTBEAT_MILLISECONDS long(15 * 1000)           // SSE keep-alive cadence; also bounds disconnect detection
-#define APP_STD_OUT_MAX_FILE_SIZE 1024 * 1024 * 100   // 100M
-#define APP_STD_OUT_VIEW_DEFAULT_SIZE 1024 * 1024 * 5 // 5M
+#define MAX_OUTPUT_VIEW_TIMEOUT_SECONDS int(300)
+#define DEFAULT_SSE_STREAM_TIMEOUT_SECONDS int(60 * 60)
+#define MAX_SSE_STREAM_TIMEOUT_SECONDS int(24 * 60 * 60)
+#define SSE_HEARTBEAT_MILLISECONDS long(15 * 1000)
+#define APP_STD_OUT_MAX_FILE_SIZE 1024 * 1024 * 100
+#define APP_STD_OUT_VIEW_DEFAULT_SIZE 1024 * 1024 * 5
 #define SEPARATE_AGENT_APP_NAME "agent"
 #define WORKFLOW_APP_NAME "workflow"
 #define WORKFLOW_DEFINITION_PREFIX "workflow-"
@@ -462,7 +461,7 @@ public:
 #define JSON_KEY_APP_resource_limit "resource_limit"
 #define JSON_KEY_APP_env "env"
 #define JSON_KEY_APP_secret_env "secret_env"
-#define JSON_KEY_APP_fd "fd" // open_file_descriptors
+#define JSON_KEY_APP_fd "fd"
 #define JSON_KEY_APP_pstree "pstree"
 #define JSON_KEY_APP_docker_image "docker_image"
 // First-class container wiring; compiled into the Docker create request body
@@ -488,7 +487,6 @@ public:
 #define JSON_KEY_APP_behavior_standby "standby"
 #define JSON_KEY_APP_behavior_remove "remove"
 
-// runtime attr
 #define JSON_KEY_APP_pid "pid"
 #define JSON_KEY_APP_pid_user "pid_user"
 #define JSON_KEY_APP_return_code "return_code"
@@ -501,11 +499,11 @@ public:
 #define JSON_KEY_APP_task_status "task_status"
 #define JSON_KEY_APP_task_id "task_id"
 
-#define JSON_KEY_APP_stop_grace_period "stop_grace_period" // grace before terminating the previous run
-#define JSON_KEY_APP_interval "interval"                   // periodic schedule: int seconds or duration string
+#define JSON_KEY_APP_stop_grace_period "stop_grace_period"
+#define JSON_KEY_APP_interval "interval"
 #define JSON_KEY_APP_start_time "start_time"
 #define JSON_KEY_APP_end_time "end_time"
-#define JSON_KEY_APP_cron_schedule "cron_schedule" // presence selects the cron schedule kind
+#define JSON_KEY_APP_cron_schedule "cron_schedule"
 
 #define JSON_KEY_APP_next_start_time "next_start_time"
 
@@ -515,7 +513,7 @@ public:
 #define JSON_KEY_RESOURCE_LIMITATION_memory_mb "memory_mb"
 #define JSON_KEY_RESOURCE_LIMITATION_memory_virt_mb "memory_virt_mb"
 #define JSON_KEY_RESOURCE_LIMITATION_cpu_shares "cpu_shares"
-#define JSON_KEY_RESOURCE_LIMITATION_cpu "cpu" // CPU cores (fractional), compiled to NanoCPUs
+#define JSON_KEY_RESOURCE_LIMITATION_cpu "cpu"
 
 #define JSON_KEY_TIME_POSTFIX_STR "_TEXT"
 #define EMPTY_PLACEHOLDER "-"
@@ -580,7 +578,6 @@ public:
 #define HTTP_QUERY_KEY_loglevel "level"
 #define HTTP_QUERY_KEY_label_value "value"
 
-// Cookie
 
 #define PERMISSION_KEY_view_app "app-view"
 #define PERMISSION_KEY_view_app_output "app-output-view"

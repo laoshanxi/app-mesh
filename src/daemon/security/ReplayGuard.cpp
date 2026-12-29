@@ -41,7 +41,6 @@ void ReplayGuard::clear()
 
 void ReplayGuard::sweepLocked(std::chrono::steady_clock::time_point now, std::chrono::seconds window)
 {
-	// Expired entries can never report Duplicate again; reclaim them first.
 	for (auto it = m_seen.begin(); it != m_seen.end();)
 	{
 		if (now - it->second.recordedAt >= window)
@@ -51,9 +50,6 @@ void ReplayGuard::sweepLocked(std::chrono::steady_clock::time_point now, std::ch
 	}
 	if (m_seen.size() < MAX_ENTRIES)
 		return;
-	// Flood path: above the cap even with only fresh entries, drop the oldest
-	// tenth in one pass so eviction stays linear, not per-insert. The cutoff
-	// is the drop-th smallest sequence, so exactly `drop` entries leave.
 	const std::size_t drop = m_seen.size() / 10 + 1;
 	std::vector<std::uint64_t> sequences;
 	sequences.reserve(m_seen.size());

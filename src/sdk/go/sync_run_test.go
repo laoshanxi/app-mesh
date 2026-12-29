@@ -16,13 +16,9 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// scriptedRequester answers with the next scripted response and records the
-// requests, so sync run paging can be asserted without a live daemon.
 type scriptedRequester struct {
 	responses []scriptedResponse
 	sent      []scriptedRequest
-	// ctxErrAt is the request index from which a cancelled context is honored;
-	// the fake checks cancellation itself since it has no I/O to block on.
 	ctxErrAt int
 }
 
@@ -98,8 +94,6 @@ func repeat(b byte, n int) []byte {
 	return page
 }
 
-// Without the truncation headers the run is a single request and the returned
-// values are byte-identical to the previous behavior (no paging, no delete).
 func TestRunAppUntruncatedPathUnchanged(t *testing.T) {
 	for _, body := range []string{"out", "", "caf\xc3\xa9 \xff raw bytes"} {
 		client := &AppMeshClient{req: &scriptedRequester{responses: []scriptedResponse{{status: http.StatusOK,
@@ -119,7 +113,6 @@ func TestRunAppUntruncatedPathUnchanged(t *testing.T) {
 		assert.Equal(t, body, out)
 		assert.Equal(t, []string{"POST /appmesh/apps/run"}, client.req.(*scriptedRequester).paths())
 
-		// A named run that is not truncated (or an old daemon) is not paged either.
 		client = &AppMeshClient{req: &scriptedRequester{responses: []scriptedResponse{{status: http.StatusOK,
 			body: []byte(body), header: http.Header{"X-Exit-Code": []string{"0"}, "X-App-Name": []string{"run-x"},
 				"X-Output-Position": []string{"4"}}}}}}
@@ -129,7 +122,6 @@ func TestRunAppUntruncatedPathUnchanged(t *testing.T) {
 		assert.Equal(t, []string{"POST /appmesh/apps/run"}, client.req.(*scriptedRequester).paths())
 	}
 
-	// A failing run keeps returning the API error with the first page as message.
 	client, _ := newFakeClient(http.StatusInternalServerError, "boom")
 	_, _, err := client.RunApp(Application{Name: "app1"}, 10, 20)
 	var apiErr *APIError
@@ -139,7 +131,6 @@ func TestRunAppUntruncatedPathUnchanged(t *testing.T) {
 }
 
 func TestRunAppUntruncatedEnforcesMaxOutputBytes(t *testing.T) {
-	// "é" is 2 UTF-8 bytes; ceiling counts bytes, not runes.
 	body := []byte("café")
 	require.Len(t, body, 5)
 
@@ -160,8 +151,6 @@ func TestRunAppUntruncatedEnforcesMaxOutputBytes(t *testing.T) {
 	assert.Equal(t, "café", out)
 }
 
-// A full first page is followed from X-Output-Position; every full page leads
-// to another read at a byte position advanced by the raw page length.
 func TestRunAppTruncatedJoinsPagesAndAdvancesPosition(t *testing.T) {
 	page0 := repeat('a', syncRunOutputPageBytes)
 	page1 := repeat('b', syncRunOutputPageBytes)
@@ -200,7 +189,6 @@ func TestRunAppTruncatedJoinsPagesAndAdvancesPosition(t *testing.T) {
 	assert.Equal(t, "/appmesh/apps/run-abc", req.sent[3].path)
 }
 
-// Exactly one page: the follow-up read returns an empty page and the run is removed.
 func TestRunAppTruncatedExactlyOnePage(t *testing.T) {
 	page := repeat('x', syncRunOutputPageBytes)
 	req := &scriptedRequester{responses: []scriptedResponse{
@@ -222,10 +210,7 @@ func TestRunAppTruncatedExactlyOnePage(t *testing.T) {
 		"DELETE /appmesh/apps/run-abc"}, req.paths())
 }
 
-// A multi-byte character split across a page boundary survives: the pages are
-// joined as bytes and decoded once.
 func TestRunAppTruncatedKeepsSplitMultiByteCharacter(t *testing.T) {
-	// "é" is 0xC3 0xA9; cut between its two bytes.
 	page0 := append(repeat(' ', syncRunOutputPageBytes-1), 0xc3)
 	page1 := append([]byte{0xa9}, repeat(' ', 10)...)
 	req := truncatedRunScript(page0, page1, http.StatusOK)
@@ -237,7 +222,6 @@ func TestRunAppTruncatedKeepsSplitMultiByteCharacter(t *testing.T) {
 	assert.Equal(t, "é", out[syncRunOutputPageBytes-1:syncRunOutputPageBytes+1])
 	assert.True(t, strings.HasSuffix(out, strings.Repeat(" ", 10)))
 
-	// The charset of the first response selects the decoding.
 	req = truncatedRunScript(page0, page1, http.StatusOK)
 	client = &AppMeshClient{req: req}
 	req.responses[0].header.Set("Content-Type", "text/plain; charset=utf-8")
@@ -253,8 +237,6 @@ func TestRunAppTruncatedKeepsSplitMultiByteCharacter(t *testing.T) {
 	assert.Contains(t, err.Error(), "iso-8859-1")
 }
 
-// Exceeding MaxOutputBytes is an error, not a truncated result, and the run is
-// left on the daemon so the rest stays readable.
 func TestRunAppMaxOutputBytesExceededKeepsRun(t *testing.T) {
 	page0 := repeat('a', syncRunOutputPageBytes)
 	page1 := repeat('b', syncRunOutputPageBytes)
@@ -276,10 +258,8 @@ func TestRunAppMaxOutputBytesExceededKeepsRun(t *testing.T) {
 	assert.Contains(t, err.Error(), "application 'run-abc' for 600 seconds")
 	assert.Equal(t, 0, exit)
 	assert.Empty(t, out)
-	// Stops right after the page that crossed the ceiling; no delete.
 	assert.Equal(t, []string{"POST /appmesh/apps/run", "GET /appmesh/apps/run-abc/output"}, req.paths())
 
-	// The ceiling is inclusive: exactly MaxOutputBytes of output is accepted.
 	page2 := repeat('c', 10)
 	req = &scriptedRequester{responses: []scriptedResponse{
 		{status: http.StatusOK, body: page0, header: http.Header{
@@ -300,12 +280,10 @@ func TestRunAppMaxOutputBytesExceededKeepsRun(t *testing.T) {
 	assert.Len(t, req.sent, 4, "the run is removed once read completely")
 }
 
-// The ceiling holds for every output size, whatever the shape of the pages.
 func TestRunAppMaxOutputBytesCeilingShapes(t *testing.T) {
 	page := func(n int) []byte { return repeat('p', n) }
 	full := page(syncRunOutputPageBytes)
 
-	// (1) The first page alone is over: no page read, no delete.
 	req := truncatedRunScript(full, nil, http.StatusOK)
 	client := &AppMeshClient{req: req}
 	_, out, err := client.RunAppWithContext(context.Background(), Application{Name: "app1"}, 10, 20,
@@ -316,7 +294,6 @@ func TestRunAppMaxOutputBytesCeilingShapes(t *testing.T) {
 	assert.Empty(t, out)
 	assert.Equal(t, []string{"POST /appmesh/apps/run"}, req.paths())
 
-	// (2) 1.4 pages over: one read, error, no delete.
 	for _, tail := range []int{10, 1200000} {
 		req := truncatedRunScript(full, page(tail), http.StatusOK)
 		client = &AppMeshClient{req: req}
@@ -328,7 +305,6 @@ func TestRunAppMaxOutputBytesCeilingShapes(t *testing.T) {
 		assert.Equal(t, []string{"POST /appmesh/apps/run", "GET /appmesh/apps/run-abc/output"}, req.paths())
 	}
 
-	// (3) A short final page crosses the ceiling.
 	req = truncatedRunScript(full, page(100), http.StatusOK)
 	client = &AppMeshClient{req: req}
 	_, _, err = client.RunAppWithContext(context.Background(), Application{Name: "app1"}, 10, 20,
@@ -337,7 +313,6 @@ func TestRunAppMaxOutputBytesCeilingShapes(t *testing.T) {
 	assert.Contains(t, err.Error(), fmt.Sprintf("exceeds MaxOutputBytes=%d", syncRunOutputPageBytes+10))
 	assert.Equal(t, []string{"POST /appmesh/apps/run", "GET /appmesh/apps/run-abc/output"}, req.paths())
 
-	// (4) Exactly at the ceiling is returned, on a short final page and on a full one.
 	req = truncatedRunScript(full, page(100), http.StatusOK)
 	client = &AppMeshClient{req: req}
 	_, out, err = client.RunAppWithContext(context.Background(), Application{Name: "app1"}, 10, 20,
@@ -359,7 +334,6 @@ func TestRunAppMaxOutputBytesCeilingShapes(t *testing.T) {
 	assert.Equal(t, "DELETE", req.sent[3].method)
 }
 
-// Failing to remove the run is logged, not returned.
 func TestRunAppTruncatedToleratesDeleteFailure(t *testing.T) {
 	for _, deleteStatus := range []int{http.StatusInternalServerError, http.StatusForbidden} {
 		req := truncatedRunScript(repeat('h', syncRunOutputPageBytes), []byte("tail"), deleteStatus)
@@ -373,7 +347,6 @@ func TestRunAppTruncatedToleratesDeleteFailure(t *testing.T) {
 	}
 }
 
-// A failure while paging is an error and keeps the run for a later read.
 func TestRunAppTruncatedPageFailureKeepsRun(t *testing.T) {
 	req := &scriptedRequester{responses: []scriptedResponse{
 		{status: http.StatusOK, body: repeat('h', syncRunOutputPageBytes), header: http.Header{
@@ -393,7 +366,6 @@ func TestRunAppTruncatedPageFailureKeepsRun(t *testing.T) {
 	assert.Equal(t, http.StatusNotFound, apiErr.StatusCode)
 	assert.Equal(t, []string{"POST /appmesh/apps/run", "GET /appmesh/apps/run-abc/output"}, req.paths())
 
-	// A truncated reply without a usable position cannot be continued.
 	req = &scriptedRequester{responses: []scriptedResponse{
 		{status: http.StatusOK, body: repeat('h', syncRunOutputPageBytes), header: http.Header{
 			"X-Output-Truncated": []string{"1"},
@@ -405,9 +377,8 @@ func TestRunAppTruncatedPageFailureKeepsRun(t *testing.T) {
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "X-Output-Position")
 
-	// Cancelling while paging fails with the context error and leaves the run in place.
 	req = truncatedRunScript(repeat('h', syncRunOutputPageBytes), []byte("tail"), http.StatusOK)
-	req.ctxErrAt = 1 // the sync run itself succeeds, the first page read observes the cancellation
+	req.ctxErrAt = 1
 	client = &AppMeshClient{req: req}
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
@@ -417,7 +388,6 @@ func TestRunAppTruncatedPageFailureKeepsRun(t *testing.T) {
 	assert.Equal(t, []string{"POST /appmesh/apps/run", "GET /appmesh/apps/run-abc/output"}, req.paths())
 }
 
-// The real HTTP transport carries the truncation headers through to the shared layer.
 func TestRunAppTruncatedOverHTTPTransport(t *testing.T) {
 	page := repeat('p', syncRunOutputPageBytes)
 	var calls []string

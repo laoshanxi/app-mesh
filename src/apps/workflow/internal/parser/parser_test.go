@@ -162,10 +162,6 @@ jobs:
 	}
 }
 
-// A bare trigger key (`workflow_call:` with no value) is GitHub Actions'
-// "callable with no inputs" form: it must register as callable, not be dropped
-// as a null trigger. A genuinely absent workflow_call stays absent (not
-// callable), and a bare manual key stays dispatchable.
 func TestBareWorkflowCallTriggerIsCallable(t *testing.T) {
 	path := writeTmp(t, `
 name: callee-bare
@@ -222,9 +218,6 @@ jobs:
 		t.Fatal("an absent workflow_call must stay absent (not callable)")
 	}
 
-	// Unlike the bare manual/workflow_call forms, a bare app_event has no
-	// meaningful default: it must fail loudly instead of registering as a
-	// silent no-trigger.
 	bareAppEvent := writeTmp(t, `
 name: bare-app-event
 on:
@@ -478,8 +471,6 @@ func TestFullExample(t *testing.T) {
 	}
 }
 
-// Strict decoding: a typoed field must be rejected at parse time, not silently
-// dropped (a lost `needs:` would silently change execution order).
 func TestUnknownFieldRejected(t *testing.T) {
 	path := writeTmp(t, `
 name: typo
@@ -495,7 +486,6 @@ jobs:
 	}
 }
 
-// The error must point at the source line, not line 1.
 func TestUnknownFieldErrorLine(t *testing.T) {
 	path := writeTmp(t, `
 name: typo
@@ -530,7 +520,6 @@ jobs:
 	}
 }
 
-// Documented input schema: type must be string/number/boolean when given.
 func TestInputTypeValidated(t *testing.T) {
 	path := writeTmp(t, `
 name: badtype
@@ -550,7 +539,6 @@ jobs:
 	}
 }
 
-// An app_event trigger without app/events can never fire — reject at parse.
 func TestAppEventRequiresAppAndEvents(t *testing.T) {
 	path := writeTmp(t, `
 name: badevent
@@ -568,8 +556,6 @@ jobs:
 	}
 }
 
-// A cron syntax error must point at the schedule entry it came from, not bubble
-// up as a bare parser message.
 func TestScheduleCronErrorCarriesLineNumber(t *testing.T) {
 	path := writeTmp(t, `
 name: cronline
@@ -591,8 +577,6 @@ jobs:
 	}
 }
 
-// An app_event trigger error must point at the app_event key, same as the cron
-// errors do.
 func TestAppEventErrorCarriesLineNumber(t *testing.T) {
 	path := writeTmp(t, `
 name: badeventline
@@ -615,8 +599,6 @@ jobs:
 	}
 }
 
-// A schedule entry takes cron only; mixing in interval gets the exclusion hint
-// with the line, not a generic unsupported-field error.
 func TestScheduleIntervalRejectedWithHint(t *testing.T) {
 	path := writeTmp(t, `
 name: cronint
@@ -668,8 +650,6 @@ jobs:
 	}
 }
 
-// Job- and workflow-level env flow into the same process environment as step env,
-// so their keys must pass the same identifier check.
 func TestJobAndWorkflowEnvKeysRejected(t *testing.T) {
 	path := writeTmp(t, `
 name: job-env-keys
@@ -699,9 +679,6 @@ jobs:
 	}
 }
 
-// `if:` fields accept full expressions inside ${{ }} (the runtime evaluator
-// supports operators and status functions there); validation must accept them
-// while still rejecting a typo'd operand reference.
 func TestConditionExpressions(t *testing.T) {
 	accepted := []string{
 		`${{ steps.make.exit_code >= 0 }}`,
@@ -752,8 +729,6 @@ jobs:
 			t.Errorf("condition %q accepted with an unresolvable operand", cond)
 		}
 	}
-	// Value fields stay strict: an operator expression in a command is not
-	// supported by substitution and must still fail the load.
 	path := writeTmp(t, `
 name: cmd-bad
 jobs:
@@ -850,11 +825,7 @@ jobs:
 }
 
 func TestOutputsRefValidation(t *testing.T) {
-	// outputs exists on sub-workflow steps (any author-defined key) and on
-	// message steps (exactly the answer field); any other reference cannot
-	// resolve and must fail the load instead of substituting the literal.
 	bad := []string{
-		// command step
 		`name: out-cmd
 jobs:
   main:
@@ -864,7 +835,6 @@ jobs:
       - name: use
         command: "echo ${{ steps.make.outputs.tag }}"
 `,
-		// message step, key other than answer
 		`name: out-msg
 jobs:
   main:
@@ -876,7 +846,6 @@ jobs:
       - name: use
         command: "echo ${{ steps.ask.outputs.tag }}"
 `,
-		// bare outputs without a key, on a workflow step
 		`name: out-bare
 jobs:
   main:
@@ -887,7 +856,6 @@ jobs:
       - name: use
         command: "echo ${{ steps.call.outputs }}"
 `,
-		// cross-job reference to a command step
 		`name: out-cross
 jobs:
   build:
@@ -914,7 +882,6 @@ jobs:
 		}
 	}
 
-	// A sub-workflow step with a key stays valid.
 	path := writeTmp(t, `
 name: out-ok
 jobs:
@@ -930,7 +897,6 @@ jobs:
 		t.Fatalf("workflow-step outputs reference must load: %v", err)
 	}
 
-	// A message step's answer output loads, same-job and cross-job.
 	for i, yaml := range []string{`
 name: out-msg-ok
 jobs:
@@ -964,8 +930,6 @@ jobs:
 	}
 }
 
-// P2-4: operands are tokenized with the runtime lexer at load time, so an unknown root,
-// '===', an empty/dangling operand or an unknown function is a load error, not a silent one.
 func TestConditionOperandValidation(t *testing.T) {
 	const header = `
 name: cond-validate
@@ -985,22 +949,21 @@ jobs:
         if: 'COND'
 `
 	load := func(cond string) error {
-		// YAML single-quote escaping: the condition must stay one scalar value.
 		path := writeTmp(t, strings.ReplaceAll(header, "COND", strings.ReplaceAll(cond, "'", "''")))
 		_, err := LoadWorkflow(path)
 		return err
 	}
 	rejected := []struct{ cond, wantErr string }{
-		{`${{ stepz.make.stdout == 'x' }}`, "unknown context root"}, // (a) typo'd root
-		{"stepz.make.stdout == 'x'", "unknown context root"},        // (d) bare, unknown root
-		{"inputs.bogus_root == '1'", "input is not declared"},       // (d) bare, undeclared input
-		{`${{ inputs.n === '3' }}`, "use '==' instead of '==='"},    // (c) === misjudged at runtime
-		{"inputs.n === '3'", "use '==' instead of '==='"},           // bare ===
-		{`${{ inputs.n == }}`, "empty operand"},                     // empty right operand
-		{`${{ == '3' }}`, "empty operand"},                          // empty left operand
-		{`${{ inputs.n == '3' || }}`, "dangling"},                   // dangling ||
-		{`${{ cancelled() }}`, "unknown function"},                  // not a status function here
-		{`${{ steps.ghost.stdout == 'x' }}`, "is not defined"},      // undefined step still caught
+		{`${{ stepz.make.stdout == 'x' }}`, "unknown context root"},
+		{"stepz.make.stdout == 'x'", "unknown context root"},
+		{"inputs.bogus_root == '1'", "input is not declared"},
+		{`${{ inputs.n === '3' }}`, "use '==' instead of '==='"},
+		{"inputs.n === '3'", "use '==' instead of '==='"},
+		{`${{ inputs.n == }}`, "empty operand"},
+		{`${{ == '3' }}`, "empty operand"},
+		{`${{ inputs.n == '3' || }}`, "dangling"},
+		{`${{ cancelled() }}`, "unknown function"},
+		{`${{ steps.ghost.stdout == 'x' }}`, "is not defined"},
 	}
 	for _, c := range rejected {
 		err := load(c.cond)
@@ -1010,11 +973,11 @@ jobs:
 	}
 	accepted := []string{
 		`success()`,
-		`steps.make.exit_code == 0`, // bare comparison
-		`inputs.n == '3'`,           // bare, declared input
-		`(steps.make.exit_code == 0 && inputs.n != '9') || always()`, // grouping + status function
-		`${{ steps.make.stdout == "steps.ghost.stdout" }}`,           // P2-6: quoted literal is data
-		`${{ inputs.n == '===' }}`,                                   // '===' inside quotes is data
+		`steps.make.exit_code == 0`,
+		`inputs.n == '3'`,
+		`(steps.make.exit_code == 0 && inputs.n != '9') || always()`,
+		`${{ steps.make.stdout == "steps.ghost.stdout" }}`,
+		`${{ inputs.n == '===' }}`,
 		`${{ !failure() }}`,
 		`${{ true }}`,
 		`false`,
@@ -1026,7 +989,6 @@ jobs:
 	}
 }
 
-// P2-6: a quoted literal that looks like a reference is not one; unquoted it still is.
 func TestConditionQuotedLiteralNotAReference(t *testing.T) {
 	path := writeTmp(t, `
 name: quoted-literal
@@ -1058,8 +1020,6 @@ jobs:
 	}
 }
 
-// P3: the trigger subscribes only to START/EXIT/HEALTH/STATUS/REMOVED; any
-// other event value would load but never fire, so it is a parse error.
 func TestAppEventUnknownEventRejected(t *testing.T) {
 	path := writeTmp(t, `
 name: bad-event-type

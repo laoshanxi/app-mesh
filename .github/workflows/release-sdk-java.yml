@@ -1,13 +1,6 @@
 name: "release-sdk-java"
 
-# Publishes the Java SDK (io.github.laoshanxi:appmesh) to GitHub Packages on every push
-# that touches the SDK. Maven Central (repo1.maven.org) is published only by a
-# manual workflow_dispatch run, gated on the Central Portal secrets and on a
-# version-exists probe, so an already-published version is skipped.
-# Consuming GitHub Packages requires a GitHub token with read:packages; see
-# src/sdk/java/README.md for the exact settings.xml the consumer needs.
 
-# https://docs.github.com/en/actions/publishing-packages/publishing-java-packages-with-maven
 
 on:
   workflow_dispatch:
@@ -37,8 +30,6 @@ jobs:
 
       - name: Fail when the SDK source changes without a version bump
         run: |
-          # The paths trigger means the SDK source changed; the version-exists
-          # probes would silently skip publishing, so require the version to move.
           BEFORE='${{ github.event.before }}'
           git cat-file -e "$BEFORE^{commit}" 2>/dev/null || BEFORE=HEAD~1
           if ! git diff --quiet "$BEFORE" HEAD -- src/sdk/java; then
@@ -60,8 +51,6 @@ jobs:
 
       - name: Publish package
         working-directory: "src/sdk/java/"
-        # Re-runs (e.g. after a history rewrite) must not fail on the
-        # already-deployed artifact; deploying is idempotent here.
         run: |
           VERSION=$(mvn --batch-mode -q help:evaluate -Dexpression=project.version -DforceStdout)
           [ -n "$VERSION" ] || { echo "failed to evaluate project version"; exit 1; }
@@ -118,7 +107,6 @@ jobs:
         id: probe
         if: steps.gate.outputs.configured == 'true'
         working-directory: "src/sdk/java/"
-        # A re-run for an already-published version must be a no-op.
         run: |
           VERSION=$(mvn --batch-mode -q help:evaluate -Dexpression=project.version -DforceStdout)
           [ -n "$VERSION" ] || { echo "failed to evaluate project version"; exit 1; }

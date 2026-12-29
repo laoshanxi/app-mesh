@@ -186,11 +186,6 @@ func ApplyInputDefaults(wf *Workflow, inputs map[string]string) (map[string]stri
 	return inputs, nil
 }
 
-// validateInputType enforces a declared input type at trigger time: a number
-// must parse as one and a boolean must be exactly true/false (the same
-// lowercase literals the condition evaluator reads), so a typo like
-// num=notanumber fails the dispatch instead of corrupting downstream numeric
-// comparisons.
 func validateInputType(name string, def InputParam, value string) error {
 	switch def.Type {
 	case "number":

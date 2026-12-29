@@ -1,11 +1,8 @@
-# worker_tcp.py
 # pylint: disable=line-too-long,broad-exception-raised,broad-exception-caught,import-outside-toplevel,protected-access
 
-# Standard library imports
 import logging
 from typing import Optional, Tuple, Union
 
-# Local imports
 from .client_tcp import AppMeshClientTCP
 from .worker_http import AppMeshWorker
 

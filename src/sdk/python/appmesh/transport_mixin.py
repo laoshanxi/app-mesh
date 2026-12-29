@@ -1,7 +1,5 @@
-# transport_mixin.py
 """Shared transport logic for TCP and WSS clients."""
 
-# Standard library imports
 import json
 import logging
 import threading
@@ -9,11 +7,9 @@ import uuid
 from http import HTTPStatus
 from typing import Optional
 
-# Third-party imports
 import requests
 from requests.structures import CaseInsensitiveDict
 
-# Local imports
 from .app import App
 from .app_run import OutputHandler
 from .client_http import AppMeshClient
@@ -47,11 +43,8 @@ class TransportClientMixin:
 
     _ENCODING_UTF8 = "utf-8"
 
-    # Lazily created by _ensure_demuxer(); the class-level default keeps
-    # close()/__del__ safe even when a subclass __init__ raised early.
     _demuxer: Optional[MessageDemuxer] = None
 
-    # Persistent-connection transports can deliver app events (see AppMeshClient.supports_events)
     supports_events = True
 
     def _convert_bytes(self, body) -> bytes:
@@ -148,7 +141,6 @@ class TransportClientMixin:
             if not active_transport.connected():
                 active_transport.connect()
 
-            # Prepare request message (ensure no fields are assigned None!)
             appmesh_request = RequestMessage()
             appmesh_request.uuid = str(uuid.uuid4())
             appmesh_request.http_method = method.value
@@ -207,7 +199,6 @@ class TransportClientMixin:
 
             data = appmesh_request.serialize()
             if use_demuxer and self._demuxer and self._demuxer._running:
-                # Demuxer is active — route through it to avoid concurrent socket reads.
                 appmesh_resp = self._demuxer.send_and_receive(appmesh_request.uuid, data)
                 if not appmesh_resp:
                     active_transport.close()
@@ -215,7 +206,7 @@ class TransportClientMixin:
             else:
                 active_transport.send_message(data)
                 resp_data = active_transport.receive_message()
-                if not resp_data:  # Covers None and empty bytes
+                if not resp_data:
                     active_transport.close()
                     raise AppMeshConnectionError(f"{self._transport_name} connection broken")
                 appmesh_resp = ResponseMessage.from_bytes(resp_data)
@@ -469,16 +460,13 @@ class TransportClientMixin:
 
         wait_timeout: Optional[float] = None if timeout in (0, None) else float(timeout)
 
-        # Failure signaling (no sentinel exit codes — contract item 6):
-        #   exit_code None + failure None → caller-side timeout (returns None)
-        #   failure set → raised after cleanup
         exit_code: Optional[int] = None
         failure: Optional[Exception] = None
-        disconnected = False  # transport died — skip cleanup (SDKContract cleanup policy)
-        delivered_until = 0  # next-byte offset already passed to stdout_handler
+        disconnected = False
+        delivered_until = 0
         done = threading.Event()
         lock = threading.Lock()
-        bound_pid: Optional[int] = None  # our process pid, bound by a matching START event
+        bound_pid: Optional[int] = None
 
         def deliver(chunk, pos: int) -> None:
             nonlocal delivered_until
@@ -603,8 +591,6 @@ class TransportClientMixin:
 
             done.wait(timeout=wait_timeout)
         finally:
-            # Cleanup policy: after a disconnect the transport is dead — an unsubscribe would
-            # silently reconnect and register a never-answered waiter.
             if not disconnected:
                 try:
                     if sub.subscription_id:
@@ -616,8 +602,6 @@ class TransportClientMixin:
                         self.unsubscribe(base_subscription_id)
                     except Exception:
                         pass
-                # Best-effort delete on a real exit. On REMOVED/disconnect failures the
-                # daemon already lost track or the app is gone — don't try to delete.
                 if exit_code is not None and failure is None:
                     try:
                         self.delete_app(run.app_name)

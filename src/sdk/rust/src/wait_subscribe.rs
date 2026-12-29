@@ -1,4 +1,3 @@
-// wait_subscribe.rs
 //! Subscribe-based `wait_for_run` shared by TCP and WSS transports.
 //!
 //! Event-topic contract (docs/source/engine/AppManagement.md, "Lifecycle events"):
@@ -71,7 +70,6 @@ impl WaitState {
     }
 
     fn send_done(&self, done: WaitDone) {
-        // Poisoning is benign here (guarded state stays valid), so recover the guard.
         if let Some(tx) = self.done_tx.lock().unwrap_or_else(|e| e.into_inner()).take() {
             let _ = tx.send(Some(done));
         }
@@ -244,7 +242,6 @@ async fn run_event_base(client: &AppMeshClient, candidate: &str, instance: &str)
     }
     match client.get_app(candidate).await {
         Ok(_) => Some(candidate.to_string()),
-        // Not a run of an existing registration (or it vanished; its cascade then
         // removes the instance, which the instance-name subscription still reports).
         Err(_) => None,
     }
@@ -349,7 +346,7 @@ async fn backfill_and_wait(
                 done = done_rx.wait_for(|v| v.is_some()) => {
                     return match done {
                         Ok(v) => *v,
-                        Err(_) => None, // sender dropped without a terminal value
+                        Err(_) => None,
                     };
                 }
                 changed = probe_rx.changed() => {
@@ -358,17 +355,14 @@ async fn backfill_and_wait(
                     }
                     probe_rx.borrow_and_update();
                     probe_output(client, run, state).await;
-                    // When the probe settled the exit it published the terminal outcome
-                    // through done_tx; the next iteration's wait_for branch returns it.
                 }
             }
         }
     };
     if timeout > 0 {
-        match tokio::time::timeout(std::time::Duration::from_secs(timeout as u64), wait_fut).await {
-            Ok(done) => done,
-            _ => None,
-        }
+        tokio::time::timeout(std::time::Duration::from_secs(timeout as u64), wait_fut)
+            .await
+            .unwrap_or_default()
     } else {
         wait_fut.await
     }
@@ -405,8 +399,6 @@ mod tests {
     use crate::constants::EVENT_TYPE_DISCONNECTED;
     use serde_json::json;
 
-    /// Build callback state with an optional pid binding already in place; returns the
-    /// state and the receiver of the terminal-outcome watch.
     fn make_state(proc_uid: &str, bound_pid: Option<i64>) -> (Arc<WaitState>, watch::Receiver<Option<WaitDone>>) {
         let (state, _probe_rx, done_rx) = make_wait_state(proc_uid, None);
         if bound_pid.is_some() {
@@ -415,7 +407,6 @@ mod tests {
         (state, done_rx)
     }
 
-    /// Feed one event through the wait callback and return the observed outcome.
     fn fire(
         state: &Arc<WaitState>,
         done_rx: &watch::Receiver<Option<WaitDone>>,
@@ -434,20 +425,14 @@ mod tests {
         *done_rx.borrow()
     }
 
-    // Conformance: S6 (partial) — a negative exit code (signal kill, e.g. -2 = SIGINT) classifies as a real exit, never as
-    // an error sentinel; see docs/source/SDKContract.md.
     #[test]
     fn conformance_s6_negative_exit_code_is_exit() {
         let (state, done_rx) = make_state("uuid-1", Some(4242));
-        // An EXIT whose pid matches the bound pid is ours — even with a negative code.
         assert!(matches!(fire(&state, &done_rx, "EXIT", json!({"exit_code" : -2, "pid" : 4242})), Some(WaitDone::Exit(-2))));
-        // A missing exit_code is a distinct outcome, not a fake exit code.
         let (state, done_rx) = make_state("uuid-1", Some(4242));
         assert!(matches!(fire(&state, &done_rx, "EXIT", json!({"pid" : 4242})), Some(WaitDone::MissingExitCode)));
     }
 
-    // Conformance: S2 (partial) — the synthetic __disconnected__ event maps to
-    // the Disconnected outcome so the wait unblocks; see docs/source/SDKContract.md.
     #[test]
     fn conformance_s2_disconnected_event_classified() {
         let (state, done_rx) = make_state("uuid-1", None);
@@ -457,7 +442,6 @@ mod tests {
         ));
     }
 
-    /// A START whose process_uuid matches binds the pid; a later EXIT with that pid is accepted.
     #[test]
     fn start_binds_pid_and_matching_exit_is_accepted() {
         let (state, done_rx) = make_state("uuid-1", None);
@@ -466,7 +450,6 @@ mod tests {
         assert!(matches!(fire(&state, &done_rx, "EXIT", json!({"exit_code" : 0, "pid" : 4242})), Some(WaitDone::Exit(0))));
     }
 
-    /// A START of a sibling (different process_uuid) must not bind our pid.
     #[test]
     fn sibling_start_does_not_bind() {
         let (state, done_rx) = make_state("uuid-1", None);
@@ -474,8 +457,6 @@ mod tests {
         assert_eq!(*state.bound_pid.lock().unwrap(), None);
     }
 
-    /// An unattributable EXIT (sibling on the shared base topic) must not complete the
-    /// wait — it only raises the probe flag for the pinned-output cross-check.
     #[test]
     fn unattributed_exit_requests_probe_instead_of_done() {
         let (state, mut probe_rx, done_rx) = make_wait_state("uuid-1", None);
@@ -484,19 +465,16 @@ mod tests {
         assert!(*probe_rx.borrow_and_update(), "probe flag must be set");
         assert!(done_rx.borrow().is_none(), "wait must not be woken");
 
-        // No pid binding at all (late subscriber): same behavior.
         let (state, mut probe_rx, done_rx) = make_wait_state("uuid-1", None);
         fire(&state, &done_rx, "EXIT", json!({"exit_code" : 0, "pid" : 9999}));
         assert!(*probe_rx.borrow_and_update());
         assert!(done_rx.borrow().is_none());
     }
 
-    /// The engine-generated `<base>_<N>` instance name derives its base candidate.
     #[test]
     fn run_base_candidate_strips_generated_suffix() {
         assert_eq!(run_base_candidate("t9-app_1").as_deref(), Some("t9-app"));
         assert_eq!(run_base_candidate("t9-app_12").as_deref(), Some("t9-app"));
-        // A base name may itself end in _<digits>: only the generated suffix is stripped.
         assert_eq!(run_base_candidate("foo_1_2").as_deref(), Some("foo_1"));
         assert_eq!(run_base_candidate("plain").as_deref(), None);
         assert_eq!(run_base_candidate("trailing_").as_deref(), None);

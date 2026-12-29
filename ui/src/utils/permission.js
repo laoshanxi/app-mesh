@@ -1,6 +1,5 @@
 import { useUserStore } from "@/store/user";
 
-// OR semantics: any one of `required` grants access; empty/absent required means public.
 export const checkPermission = (userPermissions, required) => {
   if (!required) return true;
   const requiredList = Array.isArray(required) ? required : [required];
@@ -17,8 +16,6 @@ export const checkPermission = (userPermissions, required) => {
 export const hasPermission = (required) =>
   checkPermission(useUserStore().permissions, required);
 
-// Clone the route table keeping only entries the user may see; a group whose
-// children were all filtered out is dropped as well.
 export const filterRoutes = (routes, userPermissions) => {
   const granted =
     userPermissions === undefined
@@ -39,7 +36,6 @@ export const filterRoutes = (routes, userPermissions) => {
   return accessible;
 };
 
-// First non-hidden navigable leaf path of an (already filtered) route table.
 export const firstMenuPath = (routes, basePath = "") => {
   for (const route of routes) {
     if (route.hidden) continue;

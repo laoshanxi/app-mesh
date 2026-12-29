@@ -131,7 +131,7 @@ func (c *Checkpoint) UpdateStep(wfName, runID, jobName, stepName string, state S
 	}
 	job, ok := rec.Jobs[jobName]
 	if !ok {
-		return // unknown job (e.g. renamed between attempts): nothing to resume into
+		return
 	}
 	if job.Steps == nil {
 		job.Steps = make(map[string]StepState)
@@ -155,7 +155,7 @@ func (c *Checkpoint) CompletedSteps(wfName, runID string) map[string]map[string]
 	out := make(map[string]map[string]bool)
 	for jobName, js := range rec.Jobs {
 		if js.Status == "success" || js.Status == "skipped" || js.Status == "failure" {
-			continue // terminal job: recovered via CompletedJobs
+			continue
 		}
 		for stepName, ss := range js.Steps {
 			if ss.Status == "success" || ss.Status == "skipped" {

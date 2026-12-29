@@ -1,4 +1,3 @@
-// appmesh.js
 import axios from 'axios';
 import { StaticAccessTokenProvider, RefreshTokenProvider } from './token_provider.js';
 import {
@@ -16,12 +15,10 @@ async function randomNonceHex() {
   return Array.from(bytes, b => b.toString(16).padStart(2, '0')).join('');
 }
 
-// Lazy-resolved Node.js https/fs modules (null in browser)
 let _https = null;
 let _fs = null;
-let _httpsReady = null; // Promise that resolves when https/fs are loaded
+let _httpsReady = null;
 
-// Constants using Object.freeze to prevent modifications
 const CONSTANTS = Object.freeze({
   HTTP_USER_AGENT_HEADER_NAME: "User-Agent",
   HTTP_USER_AGENT: "appmesh/javascript",
@@ -46,7 +43,6 @@ const CONSTANTS = Object.freeze({
   HTTP_HEADER_KEY_X_NAMESPACE: "X-AppMesh-Namespace",
 });
 
-// Environment detection
 const ENV = Object.freeze({
   isNode: !(typeof window !== 'undefined' && window.document !== 'undefined')
 });
@@ -70,9 +66,8 @@ function _wireRequestPath(baseURL, url) {
   const rel = String(url || '');
   let fullPath = rel;
   if (base && !_ABSOLUTE_URL_RE.test(rel)) {
-    // combineURLs: strip trailing '/' from the base, leading '/' from the url.
     let end = base.length;
-    while (end > 0 && base.charCodeAt(end - 1) === 47 /* / */) end--;
+    while (end > 0 && base.charCodeAt(end - 1) === 47 ) end--;
     fullPath = rel ? base.slice(0, end) + '/' + rel.replace(/^\/+/, '') : base;
   }
   try {
@@ -163,14 +158,7 @@ const defaultOutputHandler = (output, position) => {
   }
 };
 
-/**
- * Converts ISO8601 duration to seconds
- * @param {string|number} duration - Duration string or seconds
- * @returns {number} Total seconds
- * @throws {Error} If format invalid
- */
 function parseDuration(duration) {
-  // Return if already number
   if (typeof duration === "number") {
     return duration;
   }
@@ -178,21 +166,17 @@ function parseDuration(duration) {
   if (typeof duration !== 'string') {
     throw new Error("Invalid input type. Expected number or ISO 8601 duration string.");
   } else if (/^\d+$/.test(duration)) {
-    // Parse if string contains only numbers
     return parseInt(duration, 10);
   }
 
-  // Check empty string
   if (!duration.trim()) {
     throw new Error('Duration string cannot be empty');
   }
 
-  // Check ISO8601 format (must start with P)
   if (!duration.startsWith('P')) {
     throw new Error('Invalid ISO8601 duration: must start with P');
   }
 
-  // Regex pattern for ISO8601 duration
   const numbers = "\\d+";
   const fractionalNumbers = `${numbers}(?:[\\.,]${numbers})?`;
   const datePattern = `(${numbers}Y)?(${numbers}M)?(${numbers}W)?(${numbers}D)?`;
@@ -200,53 +184,39 @@ function parseDuration(duration) {
   const iso8601 = `P(?:${datePattern}(?:${timePattern})?)`;
   const objMap = ["years", "months", "weeks", "days", "hours", "minutes", "seconds"];
 
-  // Parse duration string
   const matches = duration.replace(/,/g, ".").match(new RegExp(iso8601));
   if (!matches) {
     throw new RangeError("invalid duration: " + duration);
   }
 
-  // Get matched groups
   const slicedMatches = matches.slice(1);
 
-  // Verify valid matches exist
   if (slicedMatches.filter(v => v != null).length === 0) {
     throw new RangeError("invalid duration: " + duration);
   }
 
-  // Allow only one fractional unit
   if (slicedMatches.filter(v => /\./.test(v || "")).length > 1) {
     throw new RangeError("only the smallest unit can be fractional");
   }
 
-  // Build duration object from matches
   const durationObject = slicedMatches.reduce((prev, next, idx) => {
     prev[objMap[idx]] = parseFloat(next || "0") || 0;
     return prev;
   }, {});
 
-  // Convert to seconds
   let seconds = 0;
 
-  seconds += durationObject.years * 31536000; // 365d * 24h * 60m * 60s
-  seconds += durationObject.months * 2592000; // 30d * 24h * 60m * 60s (approx)
-  seconds += durationObject.weeks * 604800;   // 7d * 24h * 60m * 60s
-  seconds += durationObject.days * 86400;     // 24h * 60m * 60s
-  seconds += durationObject.hours * 3600;     // 60m * 60s
+  seconds += durationObject.years * 31536000;
+  seconds += durationObject.months * 2592000;
+  seconds += durationObject.weeks * 604800;
+  seconds += durationObject.days * 86400;
+  seconds += durationObject.hours * 3600;
   seconds += durationObject.minutes * 60;
   seconds += durationObject.seconds;
 
   return seconds;
 }
 
-/**
- * Normalize a response body to raw bytes. Buffer stays a Buffer (Node, also the TCP
- * transport); ArrayBuffer / typed arrays become a Uint8Array view over the same memory;
- * anything else (a string from a stubbed transport) is UTF-8 encoded.
- * @param {*} data - Response body
- * @returns {Uint8Array} Raw body bytes
- * @private
- */
 function _toBytes(data) {
   if (typeof Buffer !== "undefined" && Buffer.isBuffer(data)) return data;
   if (data instanceof ArrayBuffer) return new Uint8Array(data);
@@ -254,12 +224,6 @@ function _toBytes(data) {
   return new TextEncoder().encode(data == null ? "" : String(data));
 }
 
-/**
- * Concatenate raw byte chunks.
- * @param {Uint8Array[]} chunks - Byte chunks (Buffers or Uint8Arrays)
- * @returns {Uint8Array} One contiguous byte sequence
- * @private
- */
 function _concatBytes(chunks) {
   if (typeof Buffer !== "undefined") {
     return Buffer.concat(chunks.map(c => Buffer.isBuffer(c) ? c : Buffer.from(c.buffer, c.byteOffset, c.byteLength)));
@@ -275,53 +239,25 @@ function _concatBytes(chunks) {
   return joined;
 }
 
-/**
- * The Content-Type of a response: the header, or (framed transport) the body type
- * the daemon put in the message instead of a header.
- * @param {Object} response - Response object
- * @returns {*} Content-Type value or undefined
- * @private
- */
 function _responseContentType(response) {
   return _getHeader(response.headers, "content-type") || (response.contentType == null ? undefined : response.contentType);
 }
 
-/**
- * The charset of a Content-Type header value, or null when none is declared.
- * @param {*} contentType - Content-Type header value
- * @returns {string|null} Charset label as sent by the server
- * @private
- */
 function _charsetOf(contentType) {
   const match = /charset\s*=\s*"?([\w!#$%&*+\-.^`|~]+)"?/i.exec(String(contentType || ""));
   return match ? match[1] : null;
 }
 
-/**
- * Decode bytes in the given charset (UTF-8 when null or unsupported by this runtime).
- * Malformed sequences are replaced, like axios's own text decoding.
- * @param {Uint8Array} bytes - Raw bytes
- * @param {string|null} charset - Charset label
- * @returns {string} Decoded text
- * @private
- */
 function _decodeBytes(bytes, charset) {
   for (const label of [charset, "utf-8"]) {
     if (!label) continue;
     try {
       return new TextDecoder(label).decode(bytes);
-    } catch (error) { /* unsupported label: fall back to UTF-8 */ }
+    } catch (error) {  }
   }
   return new TextDecoder("utf-8").decode(bytes);
 }
 
-/**
- * Case-insensitive header lookup (axios lowercases names; the TCP transport keeps the daemon's case).
- * @param {Object} headers - Response headers
- * @param {string} name - Header name (any case)
- * @returns {*} Header value or undefined
- * @private
- */
 function _getHeader(headers, name) {
   if (!headers) return undefined;
   const lower = name.toLowerCase();
@@ -329,17 +265,6 @@ function _getHeader(headers, name) {
   return key === undefined ? undefined : headers[key];
 }
 
-/**
- * Strict axios transformResponse: JSON-typed or JSON-looking string bodies must parse;
- * malformed JSON raises a typed AppMeshError instead of silently degrading to a string.
- * Text-typed bodies stay strings; non-string bodies (binary downloads, streams) pass through.
- * @param {any} data - Response body
- * @param {Object} [headers] - Response headers (AxiosHeaders or plain object)
- * @param {number} [status] - HTTP status code
- * @returns {any} Parsed JSON, raw text, or the original non-string body
- * @throws {AppMeshError} With errorCode 'JSON_PARSE' when a JSON body fails to parse
- * @private
- */
 function _transformResponseJson(data, headers, status) {
   if (typeof data !== "string" || data === "") {
     return data;
@@ -358,14 +283,7 @@ function _transformResponseJson(data, headers, status) {
   }
 }
 
-/**
- * Resolve a user name or numeric string to a UID (Node.js/Unix only).
- * @param {string} user - User name or numeric UID
- * @returns {Promise<number|null>} UID or null if unresolvable
- * @private
- */
 async function _resolveUid(user) {
-  // If already numeric, return directly
   const num = parseInt(user, 10);
   if (!isNaN(num) && String(num) === user.trim()) return num;
   try {
@@ -378,12 +296,6 @@ async function _resolveUid(user) {
   }
 }
 
-/**
- * Resolve a group name or numeric string to a GID (Node.js/Unix only).
- * @param {string} group - Group name or numeric GID
- * @returns {Promise<number|null>} GID or null if unresolvable
- * @private
- */
 async function _resolveGid(group) {
   const num = parseInt(group, 10);
   if (!isNaN(num) && String(num) === group.trim()) return num;
@@ -391,26 +303,15 @@ async function _resolveGid(group) {
   return record ? record.gid : null;
 }
 
-/**
- * Read one group record from the OS directory service (Node.js/Unix only).
- * Linux answers through getent; macOS ships no getent and is queried through its
- * directory service instead, so both lookups need the fallback to work there.
- * @param {'name'|'gid'} key - Field to look the group up by
- * @param {string} value - Group name or numeric GID
- * @returns {Promise<{name: string, gid: number}|null>} Parsed record, or null when unresolved
- * @private
- */
 async function _lookupGroup(key, value) {
   try {
     const { spawnSync } = await import('child_process');
-    // Linux: "name:x:gid:members", accepting either a name or a numeric gid
     const result = spawnSync('getent', ['group', String(value)], { encoding: 'utf8', timeout: 3000 });
     if (result.status === 0 && result.stdout) {
       const parts = result.stdout.trim().split(':');
       const gid = parts.length >= 3 ? parseInt(parts[2], 10) : NaN;
       return parts[0] && !isNaN(gid) ? { name: parts[0], gid } : null;
     }
-    // macOS: "name: staff" / "gid: 20" lines, and empty output when unknown
     const macResult = spawnSync('dscacheutil', ['-q', 'group', '-a', key, String(value)],
       { encoding: 'utf8', timeout: 3000 });
     if (macResult.status !== 0 || !macResult.stdout) return null;
@@ -426,16 +327,9 @@ async function _lookupGroup(key, value) {
   }
 }
 
-/**
- * Resolve a numeric UID to a user name (Node.js/Unix only).
- * @param {number|string} uid - Numeric UID
- * @returns {Promise<string|null>} User name or null if unresolvable
- * @private
- */
 async function _resolveUserName(uid) {
   try {
     const { spawnSync } = await import('child_process');
-    // `id -un` accepts a numeric UID on Linux and macOS; getent is Linux-only.
     const result = spawnSync('id', ['-un', String(uid)], { encoding: 'utf8', timeout: 3000 });
     if (result.status !== 0 || !result.stdout) return null;
     const name = result.stdout.trim();
@@ -445,28 +339,18 @@ async function _resolveUserName(uid) {
   }
 }
 
-/**
- * Resolve a numeric GID to a group name (Node.js/Unix only).
- * @param {number|string} gid - Numeric GID
- * @returns {Promise<string|null>} Group name or null if unresolvable
- * @private
- */
 async function _resolveGroupName(gid) {
   const record = await _lookupGroup('gid', gid);
   return record ? record.name : null;
 }
 
-// Default App Mesh CA bundle, preferred when no sslConfig is given and the file exists
 const DEFAULT_CA_FILE = '/opt/appmesh/ssl/ca.pem';
 
-// Only these body types can be safely replayed on a retry after a 401 response
 function _isReplayableBody(data) {
   return data === undefined || data === null || typeof data === 'string' ||
     (typeof Buffer !== 'undefined' && Buffer.isBuffer(data));
 }
 
-// Extract the bearer token a rejected request carried, so a provider's refresh
-// can dedup concurrent 401s against the token that was actually sent
 function _extractBearerToken(headers) {
   if (!headers) return null;
   const value = typeof headers.get === 'function'
@@ -475,13 +359,10 @@ function _extractBearerToken(headers) {
   return (typeof value === 'string' && value.startsWith('Bearer ')) ? value.slice('Bearer '.length) : null;
 }
 
-// PEM material: Buffers/inline PEM pass through; any other string is a file path —
-// a missing path is a hard error, never a silent no-verify fallback.
 function _loadPem(value, fsMod = _fs) {
   return (typeof value === 'string' && !value.includes('-----BEGIN')) ? fsMod.readFileSync(value) : value;
 }
 
-// Dynamically discover default CA path (Node.js only; no Node 'path' import to keep browser bundle clean).
 function _resolveDefaultCAFile(fsMod = _fs, env, platform) {
   const procEnv = env !== undefined
     ? env
@@ -514,16 +395,13 @@ function _resolveDefaultCAFile(fsMod = _fs, env, platform) {
   return null;
 }
 
-// Resolve the sslConfig tri-state into https.Agent TLS options (Node.js only):
-// null/undefined = auto-discovered CA if installed else system CAs; false = explicit
-// insecure; object = custom ca/cert/key (rejectUnauthorized defaults to true).
 function _resolveSslOptions(sslConfig, fsMod = _fs) {
   if (sslConfig === false) return { rejectUnauthorized: false };
   if (!sslConfig) {
     const caFile = _resolveDefaultCAFile(fsMod);
     return caFile
       ? { ca: fsMod.readFileSync(caFile), rejectUnauthorized: true }
-      : { rejectUnauthorized: true }; // fall back to system trust roots, verification stays on
+      : { rejectUnauthorized: true };
   }
   const opts = { ...sslConfig };
   for (const k of ['ca', 'cert', 'key']) if (opts[k]) opts[k] = _loadPem(opts[k], fsMod);
@@ -558,12 +436,6 @@ class StreamEnd {
   }
 }
 
-/**
- * Yield `[event, payload]` pairs from an SSE body: a blank line dispatches the frame,
- * `event:`/`data:` set its fields, `:` lines are heartbeats (Python iter_sse_events rules).
- * @private
- * @param {Object} body - Streamed response body (axios responseType 'stream')
- */
 async function* _iterSseEvents(body) {
   const decoder = new TextDecoder('utf-8');
   let pending = '';
@@ -591,7 +463,6 @@ async function* _iterSseEvents(body) {
         eventName = 'message';
         dataLines = [];
       } else if (line.startsWith(':')) {
-        // heartbeat comment
       } else if (line.startsWith('event:')) {
         eventName = line.slice('event:'.length).trim();
       } else if (line.startsWith('data:')) {
@@ -601,13 +472,6 @@ async function* _iterSseEvents(body) {
   }
 }
 
-/**
- * Build the terminal marker from an `end` frame payload.
- * @private
- * @param {Object} payload - Parsed `end` frame data
- * @param {Object} [extra] - Additional fields (e.g. the collected final result)
- * @returns {StreamEnd} Terminal marker
- */
 function _endFromPayload(payload, extra = {}) {
   return new StreamEnd(String(payload.reason ?? 'closed'), {
     exitCode: payload.exit_code,
@@ -618,14 +482,6 @@ function _endFromPayload(payload, extra = {}) {
   });
 }
 
-/**
- * Turn an error/timeout terminal frame into the matching exception.
- * @private
- * @param {StreamEnd} end - Terminal marker
- * @throws {AppMeshRequestError} reason is 'error'
- * @throws {AppMeshTimeoutError} reason is 'timeout'
- * @throws {AppMeshError} reason is unknown
- */
 function _raiseOnErrorEnd(end) {
   if (end.reason === 'error') {
     throw new AppMeshRequestError(end.message || 'stream failed with an error', end.httpStatus ?? null);
@@ -663,58 +519,46 @@ class AppMeshClient {
    */
   constructor(baseURL = ENV.isNode ? 'https://127.0.0.1:6060' : window.location.origin,
     sslConfig = null, tokenProvider = null, options = {}) {
-    // Base URL for API requests
     this.baseURL = baseURL;
 
-    // Default namespace sent as X-AppMesh-Namespace; null leaves the header off.
     this.namespace = null;
     if (typeof options === 'string') {
       this.setNamespace(options);
     } else if (options && typeof options === 'object') {
       this.setNamespace(options.namespace);
     }
-    // Plaintext side channels skip TLS agent setup entirely.
     this._plainTransport = Boolean(options && typeof options === 'object' && options.plainTransport === true);
 
-    // Host to forward requests to
     this.forwardingHost = null;
 
-    // Opt-in HMAC request signer (REST.RequestSignature hardening); null when disabled
     this._requestSigner = null;
 
-    // Token provider: single source of truth for the access token; transports
-    // read from it via _getAccessToken()
     this._tokenProvider = null;
     if (tokenProvider) {
       this.setTokenProvider(tokenProvider);
     }
 
-    // Configure axios instance
     const axiosConfig = {
       baseURL,
-      timeout: 300000, // 5 minutes
+      timeout: 300000,
       validateStatus: status => true,
       // Strict JSON handling: malformed JSON bodies raise a typed error
       // instead of axios's default silent fallback to the raw string
       transformResponse: [_transformResponseJson]
     };
 
-    // Store SSL config for deferred agent setup
     this._sslConfig = sslConfig;
     this._client = axios.create(axiosConfig);
 
-    // Node.js only: start loading https/fs modules (resolved before first request)
     if (ENV.isNode && !_httpsReady) {
       _httpsReady = Promise.all([import('https'), import('fs')]).then(([h, f]) => {
         _https = h.default || h;
         _fs = f.default || f;
-      }).catch(() => { /* browser bundle — ignore */ });
+      }).catch(() => {  });
     }
 
-    // Request interceptor
     this._client.interceptors.request.use(
       async config => {
-        // Apply common headers; an explicit namespace header from the caller wins.
         const common = await this._commonHeaders();
         if (_getHeader(config.headers, CONSTANTS.HTTP_HEADER_KEY_X_NAMESPACE) !== undefined) {
           delete common[CONSTANTS.HTTP_HEADER_KEY_X_NAMESPACE];
@@ -729,19 +573,15 @@ class AppMeshClient {
         return config;
       },
       error => {
-        // Handle request setup errors
         const err = new AppMeshError('Request configuration error: ' + (error.message || 'Unknown error'))
         return Promise.reject(err);
       }
     );
 
-    // Response interceptor
     this._client.interceptors.response.use(response => this._handleUnauthorizedRetry(response), error => {
-        // Typed SDK errors (e.g. JSON parse failures from transformResponse) pass through unchanged
         if (error instanceof AppMeshError) {
           return Promise.reject(error);
         }
-        // Network-level failure (DNS, connection refused, timeout, ...)
         const err = new AppMeshError('Request failed: ' + (error.message || 'Unknown error'),
           error.response?.status ?? null, error.response?.data ?? null);
         err.cause = error;
@@ -838,7 +678,6 @@ class AppMeshClient {
     const path = _wireRequestPath(config.baseURL || this._client.defaults.baseURL || this.baseURL, config.url);
     let canonicalQuery = '';
     if (config.params && typeof config.params === 'object' && Object.keys(config.params).length > 0) {
-      // Deterministic wire form: pure percent encoding, null/undefined skipped.
       config.paramsSerializer = serializeQueryPurePercent;
       canonicalQuery = canonicalQueryFromEncoded(serializeQueryPurePercent(config.params));
     }
@@ -860,10 +699,6 @@ class AppMeshClient {
     }
   }
 
-  /**
-   * Case-insensitive lookup on a plain header object or AxiosHeaders.
-   * @private
-   */
   _headerValue(headers, name) {
     if (!headers) return undefined;
     if (typeof headers.get === 'function') return headers.get(name);
@@ -871,13 +706,6 @@ class AppMeshClient {
     return key === undefined ? undefined : headers[key];
   }
 
-  /**
-   * The body bytes as axios will serialize them for the wire, mirroring the
-   * default transformRequest: plain objects (and JSON-typed strings) become
-   * JSON, other strings pass through, buffers pass through. A body that cannot
-   * be replayed byte-for-byte (stream, File, FormData) cannot be signed.
-   * @private
-   */
   _wireBodyBytes(data, contentType) {
     if (data === null || data === undefined) {
       return Buffer.alloc(0);
@@ -910,19 +738,6 @@ class AppMeshClient {
     return this._tokenProvider ? await this._tokenProvider.getAccessToken() : null;
   }
 
-  /**
-   * Retry a request once after a 401 when the attached provider can refresh.
-   *
-   * Only replayable bodies (undefined/string/Buffer) are retried — streaming or
-   * multipart bodies fail with the original 401. The provider's
-   * `refreshAccessToken(rejectedToken)` is called at most once per request
-   * (guarded by `config.__appmeshRetried`); a second 401 surfaces unchanged so
-   * `_request` raises the standard typed error.
-   *
-   * @private
-   * @param {Object} response - Axios response (validateStatus passes every status here)
-   * @returns {Promise<Object>} The original response or the retried response
-   */
   async _handleUnauthorizedRetry(response) {
     const config = response.config || {};
     const provider = this._tokenProvider;
@@ -1151,7 +966,6 @@ class AppMeshClient {
       params.lifecycle = parseDuration(lifecycle);
     }
 
-    // Raw bytes: pages are joined as bytes and decoded once (a character may span pages).
     const response = await this._request("post", "/appmesh/apps/run", app, {
       params, config: { responseType: "arraybuffer" }
     });
@@ -1193,20 +1007,9 @@ class AppMeshClient {
     return exitCode;
   }
 
-  /**
-   * Page the output that follows a full sync-run reply and delete the run instance.
-   * @param {Object} first - The sync-run response: raw bytes in `data`, charset in `Content-Type`
-   * @param {string} runName - Run instance name (`X-App-Name`)
-   * @param {number|null} maxOutputBytes - Byte ceiling, `null` for no limit
-   * @param {number} position - Byte offset to continue from (`X-Output-Position` of the reply)
-   * @returns {Promise<string>} The complete output, decoded once in the charset of `first`
-   * @throws {AppMeshRequestError} The output exceeds `maxOutputBytes`; the run is kept.
-   * @private
-   */
   async _readTruncatedRunOutput(first, runName, maxOutputBytes, position) {
     const chunks = [_toBytes(first.data)];
     if (!Number.isFinite(position)) {
-      // No offset header: continue right after the first page.
       position = chunks[0].byteLength;
     }
     const exceeds = () => {
@@ -1227,7 +1030,6 @@ class AppMeshClient {
         });
         const bytes = _toBytes(page.data);
         chunks.push(bytes);
-        // Offset advances by raw bytes; the ceiling is checked before the short page ends the loop.
         position += bytes.byteLength;
         exceeds();
         if (bytes.byteLength < CONSTANTS.SYNC_RUN_OUTPUT_PAGE_BYTES) {
@@ -1294,16 +1096,13 @@ class AppMeshClient {
         }
 
         if (appOut.exitCode !== null) {
-          // Process finished
           await this.deleteApp(run.appName);
           return appOut.exitCode;
         }
 
         if (timeout > 0 && (new Date() - start) / 1000 > timeout) {
-          // Timeout reached
           break;
         }
-        // Small delay to prevent tight looping
         await new Promise((resolve) => setTimeout(resolve, 100));
       }
     }
@@ -1376,7 +1175,6 @@ class AppMeshClient {
         }
       }
     } catch (error) {
-      // Transport-level failure (connection reset) normalizes like _request
       throw this.onError(error);
     } finally {
       response.data?.destroy?.();
@@ -1422,7 +1220,6 @@ class AppMeshClient {
         }
       }
     } catch (error) {
-      // Transport-level failure (connection reset) normalizes like _request
       throw this.onError(error);
     } finally {
       response.data?.destroy?.();
@@ -1453,7 +1250,6 @@ class AppMeshClient {
     const run = await this.runAppNowait(appConfig, maxTime, lifecycle);
     let end;
     try {
-      // Delegate to followOutput and re-yield: JS has no `yield from`.
       const stream = this.followOutput(run.appName, {
         processUuid: run.procUid,
         follow: true,
@@ -1469,7 +1265,7 @@ class AppMeshClient {
     } finally {
       try {
         await this.deleteApp(run.appName);
-      } catch (_) { /* best-effort cleanup of the temporary run app */ }
+      } catch (_) {  }
     }
     return end;
   }
@@ -1531,7 +1327,7 @@ class AppMeshClient {
     // A JSON reply without Content-Disposition is a legacy placeholder, not content.
     if (response.status === 200 && !response.headers?.["content-disposition"] &&
         String(response.headers?.["content-type"] ?? "").toLowerCase().includes("json")) {
-      if (ENV.isNode) response.data.destroy(); // release the unread stream's socket
+      if (ENV.isNode) response.data.destroy();
       throw new AppMeshError(
         `File download is not supported by this server surface: ${filePath}`, response.status, errDetail);
     }
@@ -1551,7 +1347,7 @@ class AppMeshClient {
         await pipeline(response.data, fsMod.createWriteStream(localFile));
 
         if (applyAttrs && process.platform !== 'win32') {
-          const respHeaders = response.headers; // avoid shadowing outer `headers`
+          const respHeaders = response.headers;
           try {
             const mode = respHeaders["x-file-mode"];
             if (mode) {
@@ -1562,7 +1358,6 @@ class AppMeshClient {
                 console.warn("Warning: Invalid x-file-mode value:", mode);
               }
             }
-            // chown: resolve user/group names to uid/gid via id(1) command
             const username = respHeaders["x-file-user"];
             const groupName = respHeaders["x-file-group"];
             if (username && groupName) {
@@ -1580,7 +1375,6 @@ class AppMeshClient {
         throw new AppMeshError(`Failed to write file to ${localFile}: ${error.message}`, response.status);
       }
     } else {
-      // Browser download
       const blob = new Blob([response.data]);
       const url = window.URL.createObjectURL(blob);
       const a = document.createElement("a");
@@ -1609,7 +1403,6 @@ class AppMeshClient {
    */
   async uploadFile(localFile, filePath = null, applyAttrs = false, overwrite = false) {
     if (!filePath) {
-      // Node.js passes a path string; browser passes a File (use its name)
       const sourceName = typeof localFile === 'string' ? localFile : localFile && localFile.name;
       if (!sourceName) {
         throw new AppMeshError('filePath is required when localFile is a Blob without a name');
@@ -1627,17 +1420,15 @@ class AppMeshClient {
       const stat = fs.statSync(localFile);
 
       if (applyAttrs) {
-        headers["X-File-Mode"] = (stat.mode & 0o777).toString(); // Only permission bits
+        headers["X-File-Mode"] = (stat.mode & 0o777).toString();
         const username = await _resolveUserName(stat.uid);
         const groupName = await _resolveGroupName(stat.gid);
         headers["X-File-User"] = username || String(stat.uid);
         headers["X-File-Group"] = groupName || String(stat.gid);
       }
 
-      // Stream larger files; buffer small ones.
       body = stat.size < 10 * 1024 * 1024 ? fs.readFileSync(localFile) : fs.createReadStream(localFile);
     } else {
-      // Browser environment
       if (localFile instanceof File || localFile instanceof Blob) {
         body = localFile;
       } else {
@@ -1988,14 +1779,8 @@ class AppMeshClient {
     return this._request(method, path, body, options);
   }
 
-  /**
-   * Generate common request headers
-   * @private
-   * @returns {Promise<Object>} Headers object
-   */
   async _commonHeaders() {
     const headers = {};
-    // Add user agent in Node.js
     if (ENV.isNode) {
       headers[CONSTANTS.HTTP_USER_AGENT_HEADER_NAME] = CONSTANTS.HTTP_USER_AGENT;
     }
@@ -2016,19 +1801,7 @@ class AppMeshClient {
     return headers;
   }
 
-  /**
-   * Wrapper function to handle HTTP requests and error checking.
-   * @async
-   * @private
-   * @param {string} method - The HTTP method (get, post, put, delete, etc.)
-   * @param {string} path - The endpoint URL
-   * @param {Object} [body=null] - The request payload (for POST, PUT, PATCH)
-   * @param {Object} [options={}] - Additional options for the request
-   * @returns {Promise<any>} The http response object
-   * @throws {AppMeshError} If the request fails
-   */
   async _request(method, path, body = null, options = {}) {
-    // Ensure HTTPS agent is ready (first-call lazy setup for Node.js ESM)
     await this._ensureHttpsAgent();
 
     const { headers = {}, params = {}, config = {} } = options;
@@ -2047,7 +1820,6 @@ class AppMeshClient {
         requestConfig.data = body;
       }
 
-      // Opt-in request signature: attach the four headers to this exact request.
       if (this._requestSigner) {
         await this._applyRequestSignature(requestConfig);
       }
@@ -2064,10 +1836,6 @@ class AppMeshClient {
     }
   }
 
-  /**
-   * Lazily install the shared https.Agent on the axios instance (Node.js ESM first-use setup).
-   * @private
-   */
   async _ensureHttpsAgent() {
     if (this._plainTransport) return;
     if (ENV.isNode && _httpsReady && !this._client.defaults.httpsAgent) {
@@ -2123,13 +1891,12 @@ class AppMeshClient {
       throw this.onError(error);
     }
     if (response.status !== 200) {
-      // The error reply is short; collect it for the message.
       let detail = "";
       try {
         const chunks = [];
         for await (const chunk of response.data) chunks.push(chunk);
         detail = Buffer.concat(chunks).toString("utf8");
-      } catch (_) { /* socket already gone — raise a status-only error */ }
+      } catch (_) {  }
       let message = detail
         ? this._extractErrorMessage(detail)
         : `SSE request failed with status ${response.status}`;
@@ -2149,12 +1916,6 @@ class AppMeshClient {
     return response;
   }
 
-  /**
-   * Extract user-friendly error message from response data
-   * @private
-   * @param {any} data - Response data
-   * @returns {string|null} Error message or null
-   */
   _extractErrorMessage(responseData) {
     if (!responseData) {
       return "Unknown error";
@@ -2289,13 +2050,11 @@ class AppRun {
   }
 }
 
-// Export the main classes
 export {
   AppMeshClient, AppOutput, AppRun, AppMeshError, AppRemovedError, TransportDisconnectedError,
   AppMeshRequestError, AppMeshTimeoutError, StreamEnd,
   DEFAULT_CA_FILE, StaticAccessTokenProvider, RefreshTokenProvider, RequestSigner, CONSTANTS
 };
-// Exported for the TCP client (Node.js only); not part of the browser-facing API
 export { _resolveUid, _resolveGid, _resolveUserName, _resolveGroupName, _resolveDefaultCAFile, _resolveSslOptions };
 export default AppMeshClient;
 

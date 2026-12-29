@@ -127,8 +127,6 @@ void OidcTokenVerifier::loadConfig()
 		m_config.dexAccessUrl = normalizeIssuer(accessUrl);
 	else if (issuer != nullptr && issuer[0] != '\0')
 	{
-		// A pure-env port shift moves the issuer: discovery must dial the same
-		// listener, unless the operator pins an explicit access_url.
 		m_config.dexAccessUrl = m_config.issuer;
 	}
 	m_config.browserEntry = Utility::stdStringTrim(GET_JSON_STR_VALUE(oidc, "browser_entry"));
@@ -153,9 +151,6 @@ void OidcTokenVerifier::loadConfig()
 	if (refreshToken != nullptr && refreshToken[0] != '\0')
 	{
 		const auto value = Utility::strTolower(refreshToken);
-		// Keep this value set identical to the launchers (appmesh-auth.sh and
-		// appmesh-auth.ps1): they render the Dex grant types from the same
-		// setting, and a value one side rejects would leave the two out of step.
 		if (value == "1" || value == "true")
 			m_config.refreshToken = true;
 		else if (value == "0" || value == "false" || value == "off" || value == "disabled")
@@ -272,8 +267,6 @@ Principal OidcTokenVerifier::verify(const std::string &token)
 	}
 	catch (const std::exception &e)
 	{
-		// Keep the crypto backend's detail (e.g. OpenSSL call names) in the log
-		// only; the client gets a generic failure reason.
 		LOG_WAR << "OidcTokenVerifier::verify() token signature verification failed: " << e.what();
 		throw std::domain_error("bearer token validation failed");
 	}
@@ -311,10 +304,6 @@ Json::Value OidcTokenVerifier::publicConfig() const
 	result["audience"] = m_config.resourceAudience;
 	result["public_client_id"] = m_config.publicClientId;
 	result["scopes"] = JSON::toJsonArray(m_config.scopes);
-	// An unconfigured entry defaults to this daemon's own REST listener, so
-	// bare deployments and dev servers need no manual redirect registration.
-	// The scheme follows the listener's own TLS mode: the plaintext
-	// (TLS-at-gateway) shape must not advertise an unreachable https:// entry.
 	const auto scheme = Configuration::instance()->getSslEnabled() ? "https://" : "http://";
 	result["browser_entry"] = !m_config.browserEntry.empty()
 								  ? m_config.browserEntry
@@ -437,9 +426,6 @@ std::shared_ptr<const OidcTokenVerifier::Verifier> OidcTokenVerifier::resolveKey
 
 	if (m_keyRefreshAttemptedAt.time_since_epoch().count() != 0 && now - m_keyRefreshAttemptedAt < KEY_REFRESH_MIN_INTERVAL)
 	{
-		// A stale matching key remains cryptographically safe and is verified below.
-		// Without any cached key, preserve the distinction between an unavailable
-		// verifier and a token that is known to reference an absent key.
 		if (existing != m_keys.end())
 			return existing->second.verifier;
 		if (m_keys.empty())
@@ -472,9 +458,6 @@ std::shared_ptr<const OidcTokenVerifier::Verifier> OidcTokenVerifier::resolveKey
 	existing = m_keys.find(kid);
 	if (existing == m_keys.end())
 	{
-		// Also rate-limit the next distinct unknown kid after the initial JWKS load.
-		// Do not negative-cache keys rejected only by the global interval: a newly
-		// rotated legitimate key must be eligible for refresh as soon as it expires.
 		if (m_negativeKeys.size() >= MAX_NEGATIVE_KEYS)
 		{
 			typedef std::map<std::string, std::chrono::steady_clock::time_point>::value_type NegativeKeyEntry;

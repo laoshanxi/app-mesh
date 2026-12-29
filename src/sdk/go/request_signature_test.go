@@ -19,8 +19,6 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// emptyBodySha256 is the SHA-256 of the empty string, the documented
-// known-answer vector for the body-hash field.
 const emptyBodySha256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
 
 const (
@@ -28,8 +26,6 @@ const (
 	testSecret = "unit-test-secret"
 )
 
-// mustRequestSigner builds the test signer, asserting the now-fallible
-// constructor (newRequestSigner rejects an empty key ID or secret).
 func mustRequestSigner(t *testing.T) *requestSigner {
 	t.Helper()
 	signer, err := newRequestSigner(testKeyID, testSecret)
@@ -40,12 +36,10 @@ func mustRequestSigner(t *testing.T) *requestSigner {
 func TestSha256HexKnownAnswer(t *testing.T) {
 	assert.Equal(t, emptyBodySha256, sha256Hex(nil), "sha256 of no body must hash the empty string")
 	assert.Equal(t, emptyBodySha256, sha256Hex([]byte{}))
-	// Lowercase hex, stable second vector.
 	assert.Equal(t, "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08", sha256Hex([]byte("test")))
 }
 
 func TestSignCanonicalKnownAnswer(t *testing.T) {
-	// Same independent vector as the PSK test: HMAC-SHA256("key", quick-brown-fox).
 	assert.Equal(t, "f7bc83f430538424b13298e6aa6fb143ef4d59a14946175997479dbc2d1a3cd8",
 		signCanonical([]byte("key"), "The quick brown fox jumps over the lazy dog"))
 }
@@ -60,13 +54,10 @@ func TestCanonicalQuerySortsByKeyThenValue(t *testing.T) {
 	query := map[string]string{"timeout": "6", "lifecycle": "0", "app": "demo"}
 	assert.Equal(t, "app=demo&lifecycle=0&timeout=6", canonicalQuery(query))
 
-	// An empty query is an empty string, never a dangling separator.
 	assert.Equal(t, "", canonicalQuery(map[string]string{}))
 }
 
 func TestCanonicalQueryValuesKeepsFirstValueOfRepeatedKey(t *testing.T) {
-	// The daemon's query map is first-wins; a repeated key must canonicalize
-	// to its first value only.
 	values := url.Values{"b": []string{"2", "1"}, "a": []string{"x"}}
 	assert.Equal(t, map[string]string{"a": "x", "b": "2"}, canonicalQueryValues(values))
 	assert.Equal(t, "a=x&b=2", canonicalQuery(canonicalQueryValues(values)))
@@ -80,8 +71,6 @@ func TestEncodeQueryPercentOnlyNeverUsesPlusForSpace(t *testing.T) {
 	assert.NotContains(t, encoded, "+", "the daemon decodes '+' literally")
 	assert.Equal(t, "name=a%26b%3Dc&value=hello%20world", encoded)
 
-	// Round trip: the %-only decode the daemon performs must return the exact
-	// decoded values that get signed.
 	decoded, err := url.ParseQuery(encoded)
 	require.NoError(t, err)
 	assert.Equal(t, url.Values{"name": []string{"a&b=c"}, "value": []string{"hello world"}}, decoded)
@@ -89,7 +78,6 @@ func TestEncodeQueryPercentOnlyNeverUsesPlusForSpace(t *testing.T) {
 	assert.Equal(t, "", encodeQueryPercentOnly(nil))
 }
 
-// signFramedRequest builds and signs one framed request, returning it.
 func signFramedRequest(t *testing.T) *Request {
 	t.Helper()
 	request := NewRequest()
@@ -108,20 +96,16 @@ func TestApplyRequestSignatureFramedRequest(t *testing.T) {
 	require.Equal(t, testKeyID, request.Headers[headerRequestKey])
 	timestamp := request.Headers[headerTimestamp]
 	require.False(t, timestamp == "", "timestamp header must be set")
-	// Unix seconds, within the acceptance window of "now".
 	claimed, err := strconv.ParseInt(timestamp, 10, 64)
 	require.NoError(t, err)
 	assert.InDelta(t, time.Now().Unix(), claimed, 120)
 
-	// The framed uuid serves as the nonce.
 	assert.Equal(t, request.UUID, request.Headers[headerNonce])
 
-	// Verify the signature against an independently built canonical string.
 	expected := signCanonical([]byte(testSecret), canonicalRequestString(http.MethodPost, "/appmesh/apps/run",
 		"lifecycle=0&timeout=6", sha256Hex([]byte(`{"name":"demo"}`)), timestamp, request.UUID))
 	assert.Equal(t, expected, request.Headers[headerSignature])
 
-	// A tampered body no longer matches: the signature binds the body bytes.
 	request.Headers[headerSignature] = expected
 	tampered := *request
 	tampered.Body = []byte(`{"name":"other"}`)
@@ -132,15 +116,9 @@ func TestApplyRequestSignatureFramedRequest(t *testing.T) {
 
 func TestApplyRequestSignatureSignsEmptyBodyOnFileEndpoints(t *testing.T) {
 	for _, tc := range []struct{ method, path, signPath string }{
-		// One canonical file route: the method selects the arm (GET download,
-		// POST upload, DELETE delete) and every arm signs the empty-string body
-		// hash (daemon isFileRoute matches the path regardless of the method).
 		{http.MethodPost, "/appmesh/files", "/appmesh/files"},
 		{http.MethodGet, "/appmesh/files", "/appmesh/files"},
 		{http.MethodDelete, "/appmesh/files", "/appmesh/files"},
-		// The trailing "/ws" selects the WSS transfer channel, not the signed
-		// resource: the canonical path is the stripped route (daemon
-		// canonicalFileRoute, docs/source/Security.md).
 		{http.MethodPost, "/appmesh/files/ws", "/appmesh/files"},
 		{http.MethodGet, "/appmesh/files/ws", "/appmesh/files"},
 	} {
@@ -160,7 +138,6 @@ func TestApplyRequestSignatureSignsEmptyBodyOnFileEndpoints(t *testing.T) {
 func TestCanonicalSigningPathPassesOtherPathsThrough(t *testing.T) {
 	assert.Equal(t, "/appmesh/apps/demo", canonicalSigningPath("/appmesh/apps/demo"))
 	assert.Equal(t, "/appmesh/files", canonicalSigningPath("/appmesh/files"))
-	// Only the exact data-channel route is rewritten.
 	assert.Equal(t, "/appmesh/files/ws/other", canonicalSigningPath("/appmesh/files/ws/other"))
 }
 
@@ -191,7 +168,6 @@ func TestSignHTTPRequestHashesBodyAndSetsHeaders(t *testing.T) {
 		"timeout=6", sha256Hex(body), req.Header.Get(headerTimestamp), nonce))
 	assert.Equal(t, expected, req.Header.Get(headerSignature))
 
-	// The body stays readable after hashing and the length is preserved.
 	sent, err := io.ReadAll(req.Body)
 	require.NoError(t, err)
 	assert.Equal(t, body, sent)
@@ -209,15 +185,12 @@ func TestSignHTTPRequestKeepsStreamedFileBodiesUntouched(t *testing.T) {
 		"", emptyBodySha256, req.Header.Get(headerTimestamp), req.Header.Get(headerNonce)))
 	assert.Equal(t, expected, req.Header.Get(headerSignature))
 
-	// The stream was not consumed by the signing step.
 	sent, err := io.ReadAll(req.Body)
 	require.NoError(t, err)
 	assert.Equal(t, []byte("streamed file content"), sent)
 }
 
 func TestSignHTTPRequestSignsWsRouteAsStrippedPath(t *testing.T) {
-	// The WSS data-channel route signs the route without the trailing "/ws"
-	// (daemon canonicalFileRoute) with the empty-string body hash.
 	req, err := http.NewRequest(http.MethodGet, "https://127.0.0.1:6060/appmesh/files/ws", nil)
 	require.NoError(t, err)
 
@@ -229,8 +202,6 @@ func TestSignHTTPRequestSignsWsRouteAsStrippedPath(t *testing.T) {
 		"the /ws route must sign the stripped path with the empty-body hash")
 }
 
-// percentOnlyDecode mirrors the daemon's query decoding: %XX decodes, '+'
-// stays literal, a malformed escape keeps its raw value.
 func percentOnlyDecode(t *testing.T, value string) string {
 	t.Helper()
 	var b strings.Builder
@@ -256,9 +227,6 @@ func lowerByte(c byte) byte {
 	return c
 }
 
-// verifySignedRequest recomputes the canonical string daemon-side (percent-only
-// query decode, raw path before '?', first value per key) and compares the
-// HMAC in constant time, exactly like RequestSignature::verifyWithSecret.
 func verifySignedRequest(t *testing.T, r *http.Request, body []byte) {
 	t.Helper()
 	keyID := r.Header.Get(headerRequestKey)
@@ -288,7 +256,7 @@ func verifySignedRequest(t *testing.T, r *http.Request, body []byte) {
 		key, value, _ := strings.Cut(pair, "=")
 		decodedKey := percentOnlyDecode(t, key)
 		if _, exists := query[decodedKey]; exists {
-			continue // first value wins, like the daemon's map emplace
+			continue
 		}
 		query[decodedKey] = percentOnlyDecode(t, value)
 	}
@@ -327,21 +295,15 @@ func TestHTTPRequesterAttachesSignatureHeaders(t *testing.T) {
 	require.NoError(t, err)
 	defer client.Close()
 
-	// POST with a JSON body: the signature must bind the body bytes.
 	level, err := client.SetLogLevel("DEBUG")
 	require.NoError(t, err)
 	assert.Equal(t, "DEBUG", level)
 
-	// GET with a query that contains a space: the wire query is percent-only
-	// encoded, so the daemon-side decoded value matches the signed value.
 	ok, err := client.UpdateLabel("team label", "hello world")
 	require.NoError(t, err)
 	assert.True(t, ok)
 
 	require.Len(t, rawQueries, 2)
-	// The space-valued query reaches the wire as %20, never '+': the daemon
-	// decodes %XX only and keeps a literal '+' untouched, so a '+'-for-space
-	// wire form would not verify.
 	assert.NotContains(t, rawQueries[1], "+", "wire query: %s", rawQueries[1])
 	assert.Contains(t, rawQueries[1], "value=hello%20world", "wire query: %s", rawQueries[1])
 
@@ -363,7 +325,6 @@ func TestWithRequestSignatureTogglesSigningAtRuntime(t *testing.T) {
 	require.NoError(t, err)
 	defer client.Close()
 
-	// Off by default: no signature headers.
 	_, err = client.GetMetrics()
 	require.NoError(t, err)
 	assert.Equal(t, 0, signed)
@@ -373,15 +334,12 @@ func TestWithRequestSignatureTogglesSigningAtRuntime(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, 1, signed)
 
-	// An empty key ID disables signing again.
 	require.NoError(t, client.WithRequestSignature("", ""))
 	_, err = client.GetMetrics()
 	require.NoError(t, err)
 	assert.Equal(t, 1, signed)
 }
 
-// TestNewRequestSignerRejectsEmptyCredentials pins the sibling-SDK contract:
-// signing requires a non-empty key ID and secret.
 func TestNewRequestSignerRejectsEmptyCredentials(t *testing.T) {
 	for _, tc := range []struct {
 		name       string

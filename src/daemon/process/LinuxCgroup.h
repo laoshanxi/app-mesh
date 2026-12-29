@@ -1,4 +1,3 @@
-// src/daemon/process/LinuxCgroup.h
 #pragma once
 
 #include <memory>

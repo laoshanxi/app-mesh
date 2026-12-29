@@ -120,8 +120,6 @@ func (c *Context) resolveUnsafe(path, jobName string) (any, bool) {
 			key := jobName + "." + parts[1]
 			s, ok := c.Steps[key]
 			if !ok {
-				// An unknown step name must surface (literal kept / strict error),
-				// never silently substitute empty.
 				return nil, false
 			}
 			if parts[2] == "outputs" && len(parts) >= 4 {
@@ -156,7 +154,6 @@ func (c *Context) resolveUnsafe(path, jobName string) (any, bool) {
 				if !ok {
 					return nil, false
 				}
-				// Handle jobs.X.steps.Y.outputs.Z — drill into outputs map.
 				if parts[4] == "outputs" && len(parts) >= 6 {
 					if outs, ok := step["outputs"].(map[string]string); ok {
 						if v, ok := outs[parts[5]]; ok {
@@ -261,7 +258,6 @@ func SubstituteValue(template string, ctx *Context, jobName string) (string, err
 	return s, err
 }
 
-// substituteChecked is SubstituteForJobChecked plus the first message-outputs miss (empty when none).
 func substituteChecked(template string, ctx *Context, jobName string) (string, string, error) {
 	var strictErr error
 	miss := ""
@@ -317,10 +313,6 @@ func SubstituteCommandText(template string, ctx *Context, jobName string) (strin
 // escaped (see emitExpr). Commands the quote scanner cannot model (comments,
 // heredocs, ANSI-C quoting) lose that exception (quoteScannerUnsafe).
 func SubstituteForCommand(template string, ctx *Context, jobName string) (string, map[string]string, error) {
-	// The quote scanner does not model comments, heredocs or ANSI-C $'…'
-	// quoting, so its single-quote verdict inside such a command is untrusted.
-	// Bind every expression to $WF_E instead: for an unquoted heredoc body that
-	// is also the semantically correct form (the shell expands it there).
 	unsafeQuotes := quoteScannerUnsafe(template)
 	if unsafeQuotes {
 		logger.Warn("expression: command contains '#', '<<' or $' quoting; " +
@@ -338,12 +330,10 @@ func SubstituteForCommand(template string, ctx *Context, jobName string) (string
 					buildErr = fmt.Errorf("unresolved expression %s", match)
 				}
 			} else if msg := messageOutputMiss(match, exprText, ctx, jobName); msg != "" {
-				// Always an author mistake: fail the step, not the shell.
 				if buildErr == nil {
 					buildErr = errors.New(msg)
 				}
 			} else if msg := stepOutputMiss(match, exprText, ctx, jobName); msg != "" {
-				// Same for a non-produced outputs key of a completed step.
 				if buildErr == nil {
 					buildErr = errors.New(msg)
 				}
@@ -358,9 +348,6 @@ func SubstituteForCommand(template string, ctx *Context, jobName string) (string
 		if ref, seen := byExpr[exprText]; seen {
 			return ref
 		}
-		// $WF_E<N> is reserved: skip numbers the command already references as
-		// a whole token, so a binding never shadows the author's variable (and
-		// an unrelated name like $WF_ECHO_HOME forces no fallback at all).
 		for hasWFERef(template, nextRef) {
 			nextRef++
 		}
@@ -370,7 +357,6 @@ func SubstituteForCommand(template string, ctx *Context, jobName string) (string
 		bindings[ref[1:]] = resolved
 		return ref
 	}
-	// Expression spans are transparent to the quote state.
 	const exprOpen, exprClose = "${{", "}}"
 	var b strings.Builder
 	inSingle, inDouble := false, false
@@ -421,15 +407,12 @@ func SubstituteForCommand(template string, ctx *Context, jobName string) (string
 	return out, bindings, nil
 }
 
-// quoteScannerUnsafe reports a construct the single-quote scanner does not model ('#',
-// '<<', '$'…'): an apostrophe there flips the shell's quote state unseen, so later in-single verdicts are untrusted.
 func quoteScannerUnsafe(template string) bool {
 	return strings.Contains(template, "#") ||
 		strings.Contains(template, "<<") ||
 		strings.Contains(template, "$'")
 }
 
-// hasWFERef reports a whole-token $WF_E<n> reference; $WF_ECHO_HOME never counts.
 func hasWFERef(template string, n int) bool {
 	ref := fmt.Sprintf("$WF_E%d", n)
 	for from := 0; ; {
@@ -521,7 +504,6 @@ func SubstituteMessagePayload(template string, ctx *Context, jobName string) (st
 	return b.String(), nil
 }
 
-// jsonEscapeStringContent renders s as the body of a JSON string literal.
 func jsonEscapeStringContent(s string) string {
 	var b strings.Builder
 	enc := json.NewEncoder(&b)
@@ -533,8 +515,6 @@ func jsonEscapeStringContent(s string) string {
 	return out[1 : len(out)-1]
 }
 
-// messageOutputMiss reports an outputs reference a message step cannot have
-// produced (no outputs, or the step did not succeed); empty otherwise.
 func messageOutputMiss(match, expr string, ctx *Context, jobName string) string {
 	path := expr
 	if m := toJSONPattern.FindStringSubmatch(expr); m != nil {
@@ -557,12 +537,8 @@ func messageOutputMiss(match, expr string, ctx *Context, jobName string) string 
 	}
 	s, ok := ctx.Steps[stepKey]
 	if !ok {
-		// Not run yet (or a parallel producer still running): only the generic
-		// unresolved warning applies — failing here would race parallel jobs.
 		return ""
 	}
-	// A step that did not succeed never produced outputs; references must fail
-	// or gate on it, not read a literal.
 	if status, _ := s["status"].(string); status != models.StatusSuccess {
 		return fmt.Sprintf("unresolved expression %s: message step %q did not succeed "+
 			"(status %q); it produced no outputs", match, stepID, status)
@@ -574,10 +550,6 @@ func messageOutputMiss(match, expr string, ctx *Context, jobName string) string 
 		"(plain-text responders expose stdout)", match, stepID)
 }
 
-// stepOutputMiss reports an outputs.<key> reference at a completed non-message
-// step that never produced that key — an author mistake that must fail the
-// step in the engine instead of handing the shell a literal ${{ }} that comes
-// back as "bad substitution"; empty otherwise.
 func stepOutputMiss(match, expr string, ctx *Context, jobName string) string {
 	path := expr
 	if m := toJSONPattern.FindStringSubmatch(expr); m != nil {
@@ -598,32 +570,27 @@ func stepOutputMiss(match, expr string, ctx *Context, jobName string) string {
 	ctx.mu.RLock()
 	defer ctx.mu.RUnlock()
 	if ctx.messageSteps[stepKey] {
-		return "" // message steps answer through messageOutputMiss
+		return ""
 	}
 	var step map[string]any
 	if s, ok := ctx.Steps[stepKey]; ok {
 		step = s
 	} else if crossJob {
-		// Cross-job step results also live in the job snapshot.
 		if j, ok := ctx.Jobs[parts[1]]; ok {
 			steps, _ := j["steps"].(map[string]map[string]any)
 			step, _ = steps[parts[3]]
 		}
 	}
 	if step == nil {
-		// Not run yet (or a parallel producer still running): only the generic
-		// unresolved warning applies — failing here would race parallel jobs.
 		return ""
 	}
-	// A step that did not succeed never produced outputs; references must fail
-	// or gate on it, not read a literal.
 	if status, _ := step["status"].(string); status != models.StatusSuccess {
 		return fmt.Sprintf("unresolved expression %s: step %q did not succeed "+
 			"(status %q); it produced no outputs", match, stepID, status)
 	}
 	outs, _ := step["outputs"].(map[string]string)
 	if _, ok := outs[key]; ok {
-		return "" // produced after all; keep the substitution
+		return ""
 	}
 	if len(outs) == 0 {
 		return fmt.Sprintf("unresolved expression %s: step %q produced no output %q "+
@@ -638,8 +605,6 @@ func stepOutputMiss(match, expr string, ctx *Context, jobName string) string {
 		"(it produced: %s)", match, stepID, key, strings.Join(produced, ", "))
 }
 
-// resolveExpr renders one expression; ok is false when its path is unresolved.
-// toJSON(path) emits a quoted JSON literal so values cannot break the document.
 func resolveExpr(expr, orig string, ctx *Context, jobName string) (string, bool) {
 	if m := toJSONPattern.FindStringSubmatch(expr); m != nil {
 		val, ok := ctx.resolveForJob(strings.TrimSpace(m[1]), jobName)
@@ -658,8 +623,6 @@ func resolveExpr(expr, orig string, ctx *Context, jobName string) (string, bool)
 	return fmt.Sprintf("%v", val), true
 }
 
-// substituteExpr renders one condition operand; an unresolved reference is the
-// empty string (falsy), never the literal braces text.
 func substituteExpr(expr string, ctx *Context, jobName, orig string) string {
 	resolved, ok := resolveExpr(expr, orig, ctx, jobName)
 	if !ok {
@@ -691,10 +654,6 @@ func evalCondition(expr string, ctx *Context, jobName string, status *statusFunc
 		return true, nil
 	}
 
-	// Unwrap ${{ }} to its inner expression text so operators inside the
-	// braces take effect (GitHub Actions semantics). The braces hold
-	// author-written YAML text, not an interpolated value, so this adds no
-	// operator injection.
 	if strings.Contains(expr, "${{") {
 		expr = exprPattern.ReplaceAllStringFunc(expr, func(match string) string {
 			if inner := exprPattern.FindStringSubmatch(match); len(inner) == 2 {
@@ -708,19 +667,12 @@ func evalCondition(expr string, ctx *Context, jobName string, status *statusFunc
 		}
 	}
 
-	// Parentheses are author grouping. Unbalanced ones are an author mistake:
-	// answer with an error instead of silently evaluating to false.
 	if err := checkBalancedParens(expr); err != nil {
 		return false, err
 	}
-	// An unterminated quote or ${{ span would make everything after it one
-	// opaque truthy operand; same verdict — an error, never a silent run.
 	if err := checkClosedLiterals(expr); err != nil {
 		return false, err
 	}
-	// Recursively drop pairs that wrap the whole expression, so a grouped
-	// condition like "(a == 'x')" evaluates like "a == 'x'" instead of being
-	// read as one opaque (truthy) operand.
 	original := expr
 	for {
 		inner, unwrapped := unwrapParens(expr)
@@ -748,11 +700,6 @@ func evalCondition(expr string, ctx *Context, jobName string, status *statusFunc
 		return !allStepsSucceeded(ctx, jobName), nil
 	}
 
-	// Handle || before && so && binds tighter (standard precedence).
-	// splitTopLevel ignores operators inside quotes, ${{ }} blocks, or
-	// parentheses, so a value interpolated into an operand cannot inject a new
-	// operator (see coerce) and grouped operands stay together.
-	// A dangling operator (empty operand) is rejected up front: a truthy left side would short-circuit past it.
 	if parts := splitTopLevel(expr, "||"); len(parts) > 1 {
 		for _, part := range parts {
 			if strings.TrimSpace(part) == "" {
@@ -817,7 +764,7 @@ func allStepsSucceeded(ctx *Context, jobName string) bool {
 			continue
 		}
 		if ctx.finallySteps[key] {
-			continue // finally steps don't count toward job success/failure
+			continue
 		}
 		if s["status"] == "failure" && s["continue_on_error"] != true {
 			return false
@@ -840,21 +787,14 @@ var cmpOps = []cmpOp{
 	{"<", func(a, b float64) bool { return a < b }},
 }
 
-// conditionScanner is the shared condition lexer state: single/double-quoted
-// literals and ${{ }} expression spans are transparent to operators, and
-// parentheses nest on top (an operator inside parentheses belongs to the
-// sub-expression, so splits and symbol searches stop at depth 0).
 type conditionScanner struct {
 	inSingle   bool
 	inDouble   bool
 	tmpl       int
 	parenDepth int
-	negParens  bool // a ')' appeared with no matching '('
+	negParens  bool
 }
 
-// step consumes s[i] (and a whole ${{ or }} token when present), returning
-// the next index and whether i sits at the top level: outside quotes and
-// ${{ }} spans, and at parenthesis depth 0.
 func (cs *conditionScanner) step(s string, i int) (int, bool) {
 	if cs.tmpl == 0 && !cs.inSingle && !cs.inDouble && strings.HasPrefix(s[i:], "${{") {
 		cs.tmpl++
@@ -868,7 +808,6 @@ func (cs *conditionScanner) step(s string, i int) (int, bool) {
 		return i + 1, false
 	}
 	if cs.tmpl == 0 && (cs.inSingle || cs.inDouble) && s[i] == '\\' && i+1 < len(s) {
-		// An escaped quote: consume both bytes so it cannot toggle quote state or miscount parens.
 		return i + 2, false
 	}
 	switch c := s[i]; c {
@@ -881,7 +820,6 @@ func (cs *conditionScanner) step(s string, i int) (int, bool) {
 			cs.inDouble = !cs.inDouble
 		}
 	case '(':
-		// Parentheses are grouping only outside quoted literals.
 		if !cs.inSingle && !cs.inDouble {
 			cs.parenDepth++
 		}
@@ -896,11 +834,6 @@ func (cs *conditionScanner) step(s string, i int) (int, bool) {
 	return i + 1, !cs.inSingle && !cs.inDouble && cs.parenDepth == 0
 }
 
-// splitTopLevel splits s on sep, ignoring occurrences inside single/double
-// quotes, inside ${{ }} blocks, or inside parentheses. This keeps an
-// interpolated operand value from injecting boolean operators that would
-// restructure the condition, and lets grouped operands like
-// `a && (b || c)` split on the top-level operator only.
 func splitTopLevel(s, sep string) []string {
 	var parts []string
 	var buf strings.Builder
@@ -910,8 +843,6 @@ func splitTopLevel(s, sep string) []string {
 		if topLevel && strings.HasPrefix(s[i:], sep) {
 			parts = append(parts, buf.String())
 			buf.Reset()
-			// The separator bytes carry no lexer state (only quotes,
-			// parentheses, and ${{ }} do); skip the whole token.
 			i += len(sep)
 			continue
 		}
@@ -922,8 +853,6 @@ func splitTopLevel(s, sep string) []string {
 	return parts
 }
 
-// indexTopLevel returns the index of the first occurrence of sym in s that is
-// not inside quotes, a ${{ }} block, or parentheses, or -1 if none.
 func indexTopLevel(s, sym string) int {
 	var scanner conditionScanner
 	for i := 0; i < len(s); {
@@ -936,10 +865,6 @@ func indexTopLevel(s, sym string) int {
 	return -1
 }
 
-// indexOutsideQuotes returns the first index of sym in s that is not inside a
-// quoted literal or a ${{ }} block; parentheses do not hide it. Used for
-// status-function detection, which must see through author grouping like
-// `(success() || always())`.
 func indexOutsideQuotes(s, sym string) int {
 	var scanner conditionScanner
 	for i := 0; i < len(s); {
@@ -953,9 +878,6 @@ func indexOutsideQuotes(s, sym string) int {
 	return -1
 }
 
-// checkBalancedParens reports an error when the condition's parentheses do not
-// balance outside quoted literals and ${{ }} spans. An unbalanced condition is
-// an author mistake and must surface, never silently evaluate to false.
 func checkBalancedParens(s string) error {
 	var scanner conditionScanner
 	for i := 0; i < len(s); {
@@ -971,8 +893,6 @@ func checkBalancedParens(s string) error {
 	return nil
 }
 
-// checkClosedLiterals reports an error when a quoted literal or a ${{ }} span
-// is left unterminated: the lexer would swallow the rest as one truthy operand.
 func checkClosedLiterals(s string) error {
 	var scanner conditionScanner
 	for i := 0; i < len(s); {
@@ -988,10 +908,6 @@ func checkClosedLiterals(s string) error {
 	return nil
 }
 
-// unwrapParens strips one pair of parentheses that encloses the whole string —
-// "(a && b)" → "a && b", including across ${{ }} spans. The pair must be
-// balanced against the rest of the expression, so "(a) && b" stays unchanged.
-// Parentheses inside quoted literals are lexer-transparent and never match.
 func unwrapParens(s string) (string, bool) {
 	if !strings.HasPrefix(s, "(") {
 		return s, false
@@ -1000,8 +916,6 @@ func unwrapParens(s string) (string, bool) {
 	for i := 0; i < len(s); {
 		next, _ := scanner.step(s, i)
 		if scanner.parenDepth == 0 {
-			// i (inclusive) .. next (exclusive) consumed the ')' that closes
-			// the leading '(': only a trailing position unwraps.
 			if s[next-1] == ')' && next == len(s) {
 				return s[1 : next-1], true
 			}
@@ -1009,7 +923,7 @@ func unwrapParens(s string) (string, bool) {
 		}
 		i = next
 	}
-	return s, false // unbalanced; the caller reports it via checkBalancedParens
+	return s, false
 }
 
 // HasStatusFunction reports whether the condition references one of the status
@@ -1040,8 +954,6 @@ var numberLiteralPattern = regexp.MustCompile(`^-?\d+(?:\.\d+)?$`)
 // be a quoted literal, number, boolean, status function, toJSON(path), or a checkRef-
 // accepted reference, surfacing author mistakes as load errors, not silent verdicts.
 func ValidateCondition(cond string, checkRef func(path string) error) error {
-	// Unwrap ${{ }} exactly like evalCondition: the braces hold author-written
-	// YAML text, so operators inside them are validated, not treated as data.
 	if strings.Contains(cond, "${{") {
 		cond = exprPattern.ReplaceAllStringFunc(cond, func(match string) string {
 			if inner := exprPattern.FindStringSubmatch(match); len(inner) == 2 {
@@ -1053,9 +965,6 @@ func ValidateCondition(cond string, checkRef func(path string) error) error {
 	return validateConditionExpr(strings.TrimSpace(cond), checkRef, false)
 }
 
-// validateConditionExpr validates one (sub-)expression. nested distinguishes
-// the whole condition (empty is the documented always-true default) from a
-// part inside it (empty is a missing operand).
 func validateConditionExpr(expr string, checkRef func(path string) error, nested bool) error {
 	if expr == "" {
 		if nested {
@@ -1063,13 +972,9 @@ func validateConditionExpr(expr string, checkRef func(path string) error, nested
 		}
 		return nil
 	}
-	// '===' is not an operator here: the runtime would split it as '==' with a
-	// leading-'=' right operand and misjudge the comparison. Spell out the fix.
 	if indexOutsideQuotes(expr, "===") >= 0 {
 		return fmt.Errorf("invalid condition %q: use '==' instead of '==='", expr)
 	}
-	// Whole-expression parentheses unwrap like evalCondition, so "((a && b))"
-	// validates as "a && b" instead of one opaque operand.
 	orig := expr
 	for {
 		inner, unwrapped := unwrapParens(expr)
@@ -1090,7 +995,6 @@ func validateConditionExpr(expr string, checkRef func(path string) error, nested
 	if strings.HasPrefix(expr, "!") {
 		return validateConditionExpr(strings.TrimSpace(strings.TrimPrefix(expr, "!")), checkRef, true)
 	}
-	// Comparison operators in the same precedence order as evalComparison.
 	for _, op := range cmpOps {
 		idx := indexTopLevel(expr, op.sym)
 		if idx < 0 {
@@ -1121,11 +1025,8 @@ func validateConditionParts(parts []string, op, expr string, checkRef func(path 
 	return nil
 }
 
-// validateConditionScalar validates one operand: a quoted or numeric literal,
-// a boolean, a status function, toJSON(path), or a context reference.
 func validateConditionScalar(op string, checkRef func(path string) error) error {
 	op = strings.TrimSpace(op)
-	// Operand grouping "(x)" unwraps like coerce before the value is read.
 	for {
 		inner, unwrapped := unwrapParens(op)
 		if !unwrapped {
@@ -1137,7 +1038,7 @@ func validateConditionScalar(op string, checkRef func(path string) error) error 
 		return fmt.Errorf("empty operand in condition")
 	}
 	if len(op) >= 2 && (op[0] == '\'' && op[len(op)-1] == '\'' || op[0] == '"' && op[len(op)-1] == '"') {
-		return nil // quoted literal: its content is data, never a reference
+		return nil
 	}
 	switch op {
 	case "true", "false", "success()", "failure()", "always()":
@@ -1149,8 +1050,6 @@ func validateConditionScalar(op string, checkRef func(path string) error) error 
 	if m := toJSONPattern.FindStringSubmatch(op); m != nil {
 		return checkRef(strings.TrimSpace(m[1]))
 	}
-	// A bare name() that is not a status function above can never resolve;
-	// name it as a function rather than an unknown context root.
 	if strings.HasSuffix(op, "()") && !strings.ContainsAny(op, " \t") {
 		return fmt.Errorf("unknown function %q in condition (supported: success(), failure(), always())", op)
 	}
@@ -1186,9 +1085,6 @@ func evalComparison(expr string, ctx *Context, jobName string) bool {
 	return truthy(coerce(expr, ctx, jobName))
 }
 
-// truthy follows GitHub Actions semantics: false, 0 and "" are falsy.
-// A resolved string "false" is also falsy since inputs and step outputs are
-// carried as strings in this engine.
 func truthy(v any) bool {
 	switch n := v.(type) {
 	case bool:
@@ -1205,14 +1101,9 @@ func truthy(v any) bool {
 
 func coerce(token string, ctx *Context, jobName string) any {
 	token = strings.TrimSpace(token)
-	// Resolve any ${{ }} references first so the result is treated as a plain
-	// operand value — it is never re-parsed for operators, which is what
-	// prevents an interpolated value from injecting into the condition.
 	if strings.Contains(token, "${{") {
 		token = strings.TrimSpace(substituteInline(token, ctx, jobName))
 	}
-	// Author grouping around an operand, as in `(a) == (b)`: unwrap before the
-	// value is read, mirroring the whole-condition unwrap in evalCondition.
 	for {
 		inner, unwrapped := unwrapParens(token)
 		if !unwrapped {
@@ -1242,10 +1133,6 @@ func coerce(token string, ctx *Context, jobName string) any {
 	if val, ok := ctx.resolveForJob(token, jobName); ok {
 		return val
 	}
-	// An unresolved context-shaped path is the empty value (GitHub semantics:
-	// missing reference → '' → falsy) — the literal path text would instead read
-	// as a truthy non-empty string and gate the step open. Free text operands
-	// (e.g. if: "true", if: deploy) keep the legacy truthy-string behavior.
 	if isContextPath(token) {
 		logger.Warn("expression: unresolved " + token + " in condition treated as empty")
 		return ""
@@ -1253,8 +1140,6 @@ func coerce(token string, ctx *Context, jobName string) any {
 	return token
 }
 
-// isContextPath reports whether token is shaped like a context reference
-// (steps.x..., jobs.x..., inputs.x...) rather than free text.
 func isContextPath(token string) bool {
 	for _, root := range []string{"steps", "jobs", "job", "workflow", "inputs", "env"} {
 		if strings.HasPrefix(token, root+".") {

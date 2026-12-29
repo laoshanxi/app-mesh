@@ -1,4 +1,3 @@
-# src/apps/CMakeLists.txt
 
 add_subdirectory(dexuser)
 add_subdirectory(identity)

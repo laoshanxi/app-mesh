@@ -5,7 +5,6 @@ import (
 	"time"
 )
 
-// --- EventListener same-source merge window ---
 
 func TestMarkFired_MergesSameSource(t *testing.T) {
 	el := NewEventListener(nil, nil, nil)

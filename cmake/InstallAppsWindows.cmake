@@ -1,10 +1,3 @@
-# =============================================================================
-# Windows App Definition Patch
-# =============================================================================
-# App definitions (apps/*.yaml) are installed by their owning directories under
-# src/apps/. Install rules run in declaration order, so this file must be
-# included after add_subdirectory(src): the patch reads the installed copies.
-# =============================================================================
 
 if(WIN32)
     install(CODE [==[
@@ -13,11 +6,9 @@ if(WIN32)
         file(GLOB _app_yamls "${_apps_dir}/*.yaml")
         foreach(_yml IN LISTS _app_yamls)
             file(READ "${_yml}" _content)
-            # Simple + reliable replacement
             string(REPLACE "python3" "python.exe" _content "${_content}")
             get_filename_component(_app_name "${_yml}" NAME)
             if(_app_name STREQUAL "identity.yaml" OR _app_name STREQUAL "dexuser.yaml")
-                # Select the native PowerShell launcher on Windows without expanding ${APPMESH_HOME}.
                 string(REPLACE
                     [=[${APPMESH_HOME}/script/appmesh-auth.sh]=]
                     [=[powershell.exe -NoProfile -ExecutionPolicy Bypass -File "${APPMESH_HOME}/script/appmesh-auth.ps1"]=]

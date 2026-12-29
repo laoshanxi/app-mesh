@@ -1,4 +1,3 @@
-// src/daemon/rest/http/HttpRequest.cpp
 #include <algorithm>
 #include <cstdio>
 #include <cstring>
@@ -10,7 +9,7 @@
 #include <winsock2.h>
 #include <ws2tcpip.h>
 #else
-#include <arpa/inet.h> // inet_pton
+#include <arpa/inet.h>
 #endif
 
 #include "../../../common/Utility.h"
@@ -40,7 +39,6 @@ struct HttpReplyMetricState
 			}
 			catch (...)
 			{
-				// Metrics never affect request delivery.
 			}
 		}
 	}
@@ -55,7 +53,7 @@ HttpRequest::HttpRequest(Request &&request)
 	  m_relative_uri(std::move(request.request_uri)), m_remote_address(std::move(request.client_addr)),
 	  m_connection_id(std::move(request.connection_id)),
 	  m_body(std::make_shared<std::vector<std::uint8_t>>(
-		  std::move(request.body))), // When HttpRequest is copied, m_body only copies the shared_ptr
+		  std::move(request.body))),
 	  m_query(std::move(request.query)), m_headers(std::move(request.headers)), m_wsReplyContext(nullptr)
 {
 }
@@ -76,17 +74,12 @@ void HttpRequest::notifyReply(int status) const
 Json::Value HttpRequest::extractJson() const
 {
 	const static char fname[] = "HttpRequest::extractJson() ";
-	// A malformed body is a client fault: throw std::invalid_argument so
-	// the RestRouter dispatch maps it to 400. jsoncpp's error text is an
-	// implementation detail and stays in the server log.
 	try
 	{
 		return JSON::parse(reinterpret_cast<const char *>(m_body->data()), m_body->size());
 	}
 	catch (const std::invalid_argument &e)
 	{
-		// JSON::parse reports malformed input this way; anything else stays a
-		// server fault and keeps its 500 mapping.
 		LOG_DBG << fname << "Invalid request body: " << e.what();
 		throw std::invalid_argument("request body is not valid JSON");
 	}
@@ -96,8 +89,6 @@ Json::Value HttpRequest::extractJsonObject() const
 {
 	const static char fname[] = "HttpRequest::extractJsonObject() ";
 	auto body = extractJson();
-	// Handlers read member names; answer non-object roots consistently instead
-	// of leaking the getMemberNames() type error.
 	if (!body.isObject())
 	{
 		LOG_DBG << fname << "Request body type <" << body.type() << "> is not an object";
@@ -121,8 +112,6 @@ bool HttpRequest::reply(web::http::status_code status, const std::vector<std::ui
 bool HttpRequest::reply(web::http::status_code status, const Json::Value &body_data,
 						const std::map<std::string, std::string> &headers) const
 {
-	// JSON::dump sanitizes invalid UTF-8 to U+FFFD: a reply must never fail on
-	// non-UTF-8 argv or stdout (the pstree scenario).
 	const auto body = JSON::dump(body_data);
 	const auto bodyBytes = std::vector<std::uint8_t>(body.begin(), body.end());
 	return reply(m_relative_uri, m_uuid, bodyBytes, headers, status, web::http::mime_types::application_json);
@@ -152,8 +141,6 @@ std::shared_ptr<HttpRequest> HttpRequest::deserialize(const std::string &input, 
 		if (request->m_wsReplyContext &&
 			request->m_wsReplyContext->getProtocolType() == WSS::ReplyContext::ProtocolType::Framed)
 		{
-			// A WebSocket frame can self-declare Request.client_addr. Replace it with
-			// connection metadata captured from the actual server-side socket.
 			request->m_remote_address = request->m_wsReplyContext->getPeerAddress();
 			if (!request->m_wsReplyContext->getPrincipalId().empty())
 				request->bindTransportPrincipal(request->m_wsReplyContext->getPrincipalId());
@@ -176,8 +163,6 @@ bool HttpRequest::isPersistentClientTransport() const
 
 bool HttpRequest::isLoopbackPeer(const std::string &addr)
 {
-	// The whole 127.0.0.0/8 block is loopback (RFC 1122), plus ::1 and the
-	// v4-mapped ::ffff:127.x.x.x a dual-stack listener reports.
 	unsigned char bytes[16] = {};
 	if (addr.find(':') != std::string::npos)
 	{
@@ -227,11 +212,8 @@ void HttpRequest::dump() const
 	LOG_DBG << fname << "m_method:" << m_method;
 	LOG_DBG << fname << "m_relative_uri:" << m_relative_uri;
 	LOG_DBG << fname << "m_remote_address:" << m_remote_address;
-	// LOG_DBG << fname << "m_body:" << *m_body;
 	for (const auto &[key, value] : m_query)
 		LOG_DBG << fname << "m_query:" << key << "=" << (key == "process_key" ? "<redacted>" : value);
-	// for (const auto &h : m_headers)
-	//	LOG_DBG << fname << "m_headers:" << h.first << "=" << h.second;
 }
 
 bool HttpRequest::reply(const std::string &requestUri, const std::string &uuid, const std::vector<std::uint8_t> &body,
@@ -242,14 +224,11 @@ bool HttpRequest::reply(const std::string &requestUri, const std::string &uuid, 
 	LOG_DBG << fname << "Replying status <" << status << "> to request <" << uuid << "> for <" << requestUri << ">";
 
 	auto response = std::make_unique<Response>();
-	// Fill response data
 	response->uuid = uuid;
 	response->request_uri = requestUri;
 	response->headers = headers;
 	response->http_status = status;
 	response->body_msg_type = bodyType;
-	// The file route is method-addressed: only the POST (upload) arm carries the
-	// upload request headers (mode/overwrite) into the reply path.
 	if (requestUri == REST_PATH_FILES && m_method == web::http::methods::POST)
 		response->file_upload_request_headers = m_headers;
 
@@ -257,7 +236,6 @@ bool HttpRequest::reply(const std::string &requestUri, const std::string &uuid, 
 	{
 		if (m_wsReplyContext->getProtocolType() == WSS::ReplyContext::ProtocolType::Http)
 		{
-			// HTTP protocol
 			response->applyCorsHeaders(m_headers.get(web::http::header_names::origin));
 			response->applySecurityHeaders();
 			m_wsReplyContext->replyHTTP(std::to_string(status), std::string(body.begin(), body.end()),
@@ -267,7 +245,6 @@ bool HttpRequest::reply(const std::string &requestUri, const std::string &uuid, 
 		}
 		else if (m_wsReplyContext->getProtocolType() == WSS::ReplyContext::ProtocolType::Framed)
 		{
-			// Framed protocol serializes the whole Response, including its body
 			response->body = body;
 			m_wsReplyContext->notifyResponse(*response);
 			m_wsReplyContext->replyWebSocket(*response, false, true);
@@ -294,13 +271,8 @@ void HttpRequest::verifyHMAC() const
 	}
 }
 
-////////////////////////////////////////////////////////////////////////////////
-// HttpRequestAutoCleanup - automatically removes app from global map on cleanup
-////////////////////////////////////////////////////////////////////////////////
 namespace
 {
-	// Requests held on a plain HTTP connection, indexed by that connection so its
-	// close can stop or answer them. Multiplexed transports register nothing.
 	template <typename RequestType> class ConnectionRequestRegistry
 	{
 	public:
@@ -349,12 +321,9 @@ namespace
 		std::map<std::string, std::vector<std::pair<const RequestType *, std::weak_ptr<RequestType>>>> m_requests;
 	};
 
-	// Registry of sync-run requests pinned to a plain HTTP connection, so a client
-	// disconnect can stop the on-demand run it waited on.
 	using ConnectionRunRequests = ConnectionRequestRegistry<HttpRequestAutoCleanup>;
-	// Output views held on a plain HTTP connection, so its close can answer them at once.
 	using ConnectionOutputViews = ConnectionRequestRegistry<HttpRequestOutputView>;
-} // namespace
+}
 
 HttpRequestAutoCleanup::HttpRequestAutoCleanup(const std::shared_ptr<HttpRequest> &message,
 											   const std::shared_ptr<Application> &appObj)
@@ -377,10 +346,8 @@ HttpRequestAutoCleanup::~HttpRequestAutoCleanup()
 {
 	if (!m_connection_id.empty())
 		ConnectionRunRequests::instance().remove(m_connection_id, this);
-	// Destructors must not throw: shutdown may already have torn down the timer service.
 	try
 	{
-		// Trigger suicide timer to remove app (avoid using Application lock to access Configuration)
 		if (auto app = m_app.lock())
 		{
 			app->scheduleRemoval(m_runRetentionSeconds.load());
@@ -413,9 +380,6 @@ void HttpRequestAutoCleanup::abortDisconnectedRun() const
 	}
 }
 
-////////////////////////////////////////////////////////////////////////////////
-// HttpRequestWithTimeout - HTTP request with timeout support
-////////////////////////////////////////////////////////////////////////////////
 HttpRequestWithTimeout::HttpRequestWithTimeout(const std::shared_ptr<HttpRequest> &message)
 	: HttpRequest(*message), m_timerResponseId(INVALID_TIMER_ID), m_httpRequestReplyFlag(false)
 {
@@ -423,7 +387,6 @@ HttpRequestWithTimeout::HttpRequestWithTimeout(const std::shared_ptr<HttpRequest
 
 HttpRequestWithTimeout::~HttpRequestWithTimeout()
 {
-	// Leak guard via the flag-gated virtual reply() override; no-op if already replied.
 	HttpRequest::reply(web::http::status_codes::ServiceUnavailable);
 }
 
@@ -448,8 +411,6 @@ bool HttpRequestWithTimeout::onTimerResponse()
 	const static char fname[] = "HttpRequestWithTimeout::onTimerResponse() ";
 	LOG_DBG << fname << "Request <" << this->m_uuid << "> timed out";
 
-	// Flag-gated via the virtual reply() override; no-op if a worker already replied.
-	// Say why, so a caller sees more than a bare 408 (the workflow engine surfaces this text).
 	HttpRequest::reply(web::http::status_codes::RequestTimeout,
 					   Utility::text2json("task timed out: the application did not reply within the requested timeout"));
 
@@ -485,9 +446,6 @@ bool HttpRequestWithTimeout::reply(const std::string &requestUri, const std::str
 	return false;
 }
 
-////////////////////////////////////////////////////////////////////////////////
-// HttpRequestOutputView - handles viewing application output with async response
-////////////////////////////////////////////////////////////////////////////////
 HttpRequestOutputView::HttpRequestOutputView(const std::shared_ptr<HttpRequest> &message,
 											 const std::shared_ptr<Application> &appObj)
 	: HttpRequest(*message), m_timerResponseId(INVALID_TIMER_ID), m_app(appObj)
@@ -516,13 +474,9 @@ void HttpRequestOutputView::init()
 {
 	const static char fname[] = "HttpRequestOutputView::init() ";
 
-	// `position` was never a supported query (stdout_position is); reject it
-	// instead of silently ignoring it and returning the wrong page.
 	if (m_query.count(HTTP_QUERY_KEY_position) != 0)
 		throw std::invalid_argument("unsupported query parameter <position>; use stdout_position");
 
-	// A non-numeric stdout_index would silently read as index 0 downstream; reject
-	// it so a client typo cannot fetch the current output instead of the asked page.
 	if (auto it = m_query.find(HTTP_QUERY_KEY_stdout_index); it != m_query.end())
 	{
 		std::size_t parsed = 0;
@@ -546,7 +500,6 @@ void HttpRequestOutputView::init()
 		return;
 	}
 
-	// Clamp rather than reject: on multiplexed transports only this timer bounds a held view.
 	const size_t timeout = std::min<size_t>(RestParams(*this).duration(HTTP_QUERY_KEY_stdout_timeout, 0, 0, 0),
 											MAX_OUTPUT_VIEW_TIMEOUT_SECONDS);
 	const auto requestedRun = RestParams(*this).string(HTTP_QUERY_KEY_process_uuid);
@@ -599,7 +552,6 @@ bool HttpRequestOutputView::onTimerResponse()
 {
 	const static char fname[] = "HttpRequestOutputView::onTimerResponse() ";
 	LOG_DBG << fname << "Responding to output request <" << m_uuid << ">";
-	// Keep the request alive while timer cancellation and unsubscription release owners.
 	auto self = std::static_pointer_cast<HttpRequestOutputView>(shared_from_this());
 	unsubscribeRunCompletion();
 	try
@@ -652,7 +604,6 @@ bool HttpRequestOutputView::onTimerResponse()
 			}
 			else if (outputJson)
 			{
-				// Convert output lines to JSON array format
 				auto lines = Utility::splitString(output, "\n");
 				auto jsonArray = Json::Value(Json::arrayValue);
 				for (std::size_t i = 0; i < lines.size(); ++i)
@@ -667,7 +618,6 @@ bool HttpRequestOutputView::onTimerResponse()
 	}
 	catch (const NotFoundException &e)
 	{
-		// A bad stdout_index or process_uuid is the client's fault, not a broken view.
 		LOG_WAR << fname << "Output request <" << m_uuid << "> not found: " << e.what();
 		HttpRequest::reply(web::http::status_codes::NotFound, Utility::text2json(e.what()));
 	}
@@ -687,15 +637,7 @@ void HttpRequestOutputView::unsubscribeRunCompletion()
 		app->unsubscribeRunCompletion(subscription);
 }
 
-////////////////////////////////////////////////////////////////////////////////
-// TaskRequest - manages task request/response flow between clients and server.
-// Multiple clients can queue tasks concurrently; the server process fetches
-// and replies to them one at a time in FIFO order.
-////////////////////////////////////////////////////////////////////////////////
 
-////////////////////////////////////////////////////////////////////////////////
-// HttpRequestTaskStream - task request parked on an SSE stream
-////////////////////////////////////////////////////////////////////////////////
 HttpRequestTaskStream::HttpRequestTaskStream(const std::shared_ptr<HttpRequest> &message, std::shared_ptr<SseSink> sink,
 											   std::string sseStreamId)
 	: HttpRequestWithTimeout(message), m_sink(std::move(sink)), m_sseStreamId(std::move(sseStreamId))
@@ -760,7 +702,6 @@ void TaskRequest::sendTask(std::shared_ptr<HttpRequestWithTimeout> &taskRequest)
 			throw std::invalid_argument("No process running");
 		++m_taskId;
 
-		// If the server is already waiting for a task, claim it under the state lock.
 		if (m_fetchTask)
 		{
 			m_activeTask = taskRequest;
@@ -821,11 +762,6 @@ void TaskRequest::partialReply(const std::string &processKey, std::string_view p
 
 bool TaskRequest::deleteTask()
 {
-	// Cancel only the in-flight (active) task — the one currently dispatched to
-	// the server process. Queued tasks belong to other clients still blocking on
-	// their own requests and each carry their own timeout, so they are left
-	// intact: one client's cancel must not abort everyone else's pending work.
-	// Full teardown of the queue happens in terminate() on app stop/remove.
 	std::shared_ptr<HttpRequestWithTimeout> activeTask;
 	{
 		std::lock_guard guard(m_mutex);
@@ -836,8 +772,6 @@ bool TaskRequest::deleteTask()
 
 bool TaskRequest::deleteTask(const std::string &sseStreamId)
 {
-	// A vanished stream client may cancel only its own in-flight request; when
-	// it was merely queued, the active task belongs to someone else.
 	std::shared_ptr<HttpRequestWithTimeout> activeTask;
 	{
 		std::lock_guard guard(m_mutex);
@@ -855,7 +789,7 @@ void TaskRequest::fetchTask(const std::string &processKey, std::shared_ptr<void>
 	std::shared_ptr<HttpRequestWithTimeout> previousFetch;
 	std::shared_ptr<HttpRequestWithTimeout> previousReply;
 	std::shared_ptr<HttpRequestWithTimeout> repliedActive;
-	std::vector<std::shared_ptr<HttpRequestWithTimeout>> abandoned; // released outside the lock
+	std::vector<std::shared_ptr<HttpRequestWithTimeout>> abandoned;
 	{
 		std::lock_guard guard(m_mutex);
 		verifyProcessKeyLocked(processKey);
@@ -863,12 +797,7 @@ void TaskRequest::fetchTask(const std::string &processKey, std::shared_ptr<void>
 		m_fetchTask = std::static_pointer_cast<HttpRequestWithTimeout>(serverRequest);
 		previousReply = std::move(m_replyTask);
 
-		// A restarted worker must receive the existing in-flight task before the
-		// queued tail; only advance FIFO after that task has replied.
 		repliedActive = releaseRepliedRequestLocked(m_activeTask);
-		// A queued client that already timed out (408) is gone: never hand its task to
-		// the worker — it would do work (and an LLM worker would pay for it) that nobody
-		// receives, while real requests wait behind it.
 		while (!m_taskQueue.empty() && m_taskQueue.front()->replied())
 		{
 			LOG_WAR << fname << "dropping queued task whose client already timed out: " << m_taskQueue.front()->m_uuid;
@@ -892,7 +821,6 @@ void TaskRequest::fetchTask(const std::string &processKey, std::shared_ptr<void>
 		LOG_DBG << fname << "deliver task: " << fetchTask->m_method << " " << fetchTask->m_relative_uri;
 		fetchTask->reply(web::http::status_codes::OK, *activeTask->m_body);
 	}
-	// Otherwise m_fetchTask stays set — will be satisfied by the next sendTask.
 }
 
 void TaskRequest::replyTask(const std::string &processKey, std::shared_ptr<void> &serverRequest)
@@ -921,10 +849,8 @@ void TaskRequest::replyTask(const std::string &processKey, std::shared_ptr<void>
 	}
 	LOG_DBG << fname << "respond to client: " << activeTask->m_method << " " << activeTask->m_relative_uri;
 
-	// Forward the server's reply to the original client request.
 	activeTask->reply(web::http::status_codes::OK, *replyTask->m_body);
 
-	// Acknowledge server's reply.
 	replyTask->reply(web::http::status_codes::OK);
 }
 

@@ -63,7 +63,6 @@ func (s *PrometheusServer) ListenAndServe() error {
 	addr := net.JoinHostPort(host, strconv.Itoa(s.port))
 	logger.Infof("Starting Prometheus exporter server on %s", addr)
 
-	// Bound slow or idle connections.
 	server := &http.Server{
 		Addr:              addr,
 		Handler:           s.handler(),

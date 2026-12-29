@@ -37,9 +37,6 @@ class _StreamingOutput(StringIO):
         return super().write(s)
 
     def _emit(self, line: str) -> None:
-        # Flag first: the notice below re-enters write() when called under
-        # redirect_stdout, and a lost partial must degrade only the stream
-        # (losing the worker kills every tenant sharing it).
         self._skip_partial = True
         try:
             if self._send_partial(line):
@@ -91,7 +88,7 @@ def _file_ssl_enabled(path):
             lines = config_file.readlines()
     except OSError:
         return None
-    rest = ssl = None  # indent widths of the enclosing "REST:" / "SSL:" keys
+    rest = ssl = None
     for line in lines:
         entry = re.match(r"^(\s*)([A-Za-z][\w]*)\s*:(.*)$", line)
         if not entry:
@@ -155,9 +152,8 @@ def main():
         payload = context.fetch_task()  # Wait and fetch a payload (retries transient failures; 412/400 raise)
         output = exec_with_output(payload, send_partial=context.send_task_partial)
         try:
-            context.send_task_result(output)  # Return the output back to the client
+            context.send_task_result(output)
         except Exception as exc:
-            # The caller's request times out on its own; keep serving new tasks.
             print(f"[py-task] send_task_result failed ({exc})", file=sys.__stderr__, flush=True)
 
 

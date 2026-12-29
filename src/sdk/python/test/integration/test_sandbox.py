@@ -24,23 +24,19 @@ import uuid
 import requests
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
-sys.path.insert(0, os.path.abspath(os.path.join(_HERE, "..")))        # test/  -> _support package
-sys.path.insert(0, os.path.abspath(os.path.join(_HERE, "..", "..")))  # src/sdk/python -> appmesh
+sys.path.insert(0, os.path.abspath(os.path.join(_HERE, "..")))
+sys.path.insert(0, os.path.abspath(os.path.join(_HERE, "..", "..")))
 from appmesh import App, AppMeshClient, AppMeshRequestError
 from _support import config
 from _support import ssl_shim  # noqa: F401  # APPMESH_TEST_SSL_VERIFY override for self-signed daemons
 from _support import app_cleanup
 
-# End the module at the app list it started with; one-shot run apps otherwise leak.
 setUpModule = app_cleanup.setUpModule
 tearDownModule = app_cleanup.tearDownModule
 
-# Daemon-side scratch area (the only node-wide exchange area); work root derived from it.
 WORK_SHARE = os.environ.get("APPMESH_TEST_WORK_SHARE", "/opt/appmesh/work/share")
 WORK_ROOT = os.path.dirname(WORK_SHARE)
-# Daemon-side python binary; a Windows daemon runs python.exe, not python3.
 DAEMON_PY = "python" if sys.platform == "win32" else "python3"
-# /tmp is the canonical forbidden write location for sandboxed apps (Sandbox.md section 8).
 TMP_DIR = os.path.normpath("/tmp")
 PREFIX = "IT_SB"
 
@@ -107,7 +103,6 @@ class SandboxTestBase(unittest.TestCase):
     def setUp(self):
         self.client = AppMeshClient(base_url=config.BASE_URL)
         config.attach_test_bearer(self.client)
-        # LIFO cleanups: app deletions registered by tests run before this close.
         self.addCleanup(self._close_client)
 
     def _close_client(self):
@@ -116,7 +111,6 @@ class SandboxTestBase(unittest.TestCase):
         except Exception:
             pass
 
-    # -- sandbox state ------------------------------------------------------
     def _capture_sandbox_state(self):
         return (self.client.get_config().get("Sandbox") or {}, self._principal_sandbox_mode())
 
@@ -124,7 +118,6 @@ class SandboxTestBase(unittest.TestCase):
         node_config, principal_mode = state
         self.client.set_config({"Sandbox": {"Enable": bool(node_config.get("Enable", True)),
                                             "Mode": node_config.get("Mode") or "write"}})
-        # An empty mode removes the Principal override (Sandbox.md section 2).
         self._patch_principal_sandbox(principal_mode or "")
 
     def _patch_principal_sandbox(self, mode):
@@ -140,7 +133,6 @@ class SandboxTestBase(unittest.TestCase):
     def _principal_hash16(self):
         return hashlib.sha256(self._principal_id().encode("utf-8")).hexdigest()[:16]
 
-    # -- app helpers --------------------------------------------------------
     def _daemon_run(self, command, max_time=30):
         exit_code, output = self.client.run_app(App({"command": command, "shell": True}),
                                                 max_time=max_time, lifecycle=60)
@@ -207,7 +199,6 @@ class TestSandboxConfigContract(SandboxTestBase):
         try:
             updated = self.client.set_config({"Sandbox": {"Mode": "STRICT"}})
             self.assertEqual("strict", updated["Sandbox"]["Mode"], "Sandbox.Mode must normalize to lower case")
-            # An unknown value keeps the previous mode and logs a warning (Sandbox.md section 2).
             kept = self.client.set_config({"Sandbox": {"Mode": "bogus"}})
             self.assertEqual("strict", kept["Sandbox"]["Mode"])
         finally:
@@ -260,7 +251,6 @@ class TestSandboxEnforcement(SandboxTestBase):
             self.skipTest("daemon kernel has no Landlock: resources.sandbox={}".format(sandbox))
 
     def _skip_if_root_run_user(self):
-        # A root daemon refuses to sandbox a root app (Sandbox.md section 4).
         exit_code, output = self._daemon_run("id -u")
         if exit_code == 0 and output.strip().splitlines()[-1] == "0":
             self.skipTest("daemon runs applications as root; sandbox enforcement needs a non-root execution_user")
@@ -274,7 +264,6 @@ class TestSandboxEnforcement(SandboxTestBase):
         return output.strip().rsplit(":", 1)[-1].strip()
 
     def _read_target_code(self, name):
-        # Pre-created unsandboxed so a strict-mode refusal is EACCES, not ENOENT.
         target = os.path.join(WORK_ROOT, name)
         code = 'import sys\n' \
                'open({target},"w").write("sandbox-read-probe")\n'.format(target=json.dumps(target))
@@ -349,9 +338,6 @@ class TestSandboxEnforcement(SandboxTestBase):
             self.assertEqual("ok", probe["tmp_write"], "an unsandboxed app writes /tmp")
             self.assertEqual("ok", probe["outside_write"])
             self.assertEqual("ok", probe["read_outside"])
-            # no_new_privs is inherited: a hardened daemon (e.g. a container with
-            # no-new-privileges) already carries it, so compare with the daemon
-            # instead of assuming every unsandboxed child starts at zero.
             daemon_nnp = self._daemon_no_new_privs()
             if daemon_nnp is not None:
                 self.assertEqual([daemon_nnp], probe["nonewprivs"], "off mode must not change no_new_privs")
@@ -379,7 +365,6 @@ class TestSandboxEnforcement(SandboxTestBase):
             self.assertEqual("PermissionError", probe["tmp_write"])
             self.assertEqual("ok", probe["read_outside"])
             self.assertEqual(["1"], probe["nonewprivs"])
-            # Hot reload: the next start picks up the changed node Mode.
             self.client.set_config({"Sandbox": {"Mode": "strict"}})
             self.assertEqual("strict", self._raw_app_view(name)["sandbox_mode"])
             probe = self._run_probe_app(name)
@@ -440,7 +425,6 @@ class TestSandboxEnforcement(SandboxTestBase):
                 self.client.run_app(App({"command": "echo hi", "shell": True, "working_dir": "/tmp"}),
                                     max_time=30, lifecycle=60)
             self.assertEqual(400, ctx.exception.status_code)
-            # With the override off the client owns the directory again (Sandbox.md section 9).
             self._patch_principal_sandbox("off")
             response = _raw_request("PUT", "/appmesh/apps/" + name,
                                     {"name": name, "command": "echo hi", "shell": True, "working_dir": "/tmp"})
@@ -475,7 +459,6 @@ class TestSandboxEnforcement(SandboxTestBase):
         finally:
             self._restore_sandbox_state(original)
 
-    # -- shared assertions --------------------------------------------------
     def _raw_app_view(self, name):
         response = _raw_request("GET", "/appmesh/apps/" + name)
         self.assertEqual(200, response.status_code, response.text)

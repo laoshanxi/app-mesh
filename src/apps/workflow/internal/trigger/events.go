@@ -16,16 +16,11 @@ import (
 	appmesh "github.com/laoshanxi/app-mesh/src/sdk/go"
 )
 
-// Backoff ceiling for repeated subscribe failures: attempts run on the scan
-// cadence but grow 30s → 60s → … → 8× scanInterval instead of a fixed cycle.
 const subscribeMaxBackoffFactor = 8
 
-// subscription is one live app_event subscription. Local subscriptions ride the
-// engine's shared client; cross-node ones own a dedicated forwarding client whose
-// connection carries the daemon's event pushes back to this process.
 type subscription struct {
 	subID  string
-	client *appmesh.AppMeshClientTCP // non-nil only for remote subscriptions
+	client *appmesh.AppMeshClientTCP
 }
 
 // EventListener subscribes to App Mesh events and dispatches to matching workflows.
@@ -110,7 +105,6 @@ func (el *EventListener) SyncSubscriptions() {
 	}
 }
 
-// due reports whether an app's subscribe retry backoff has elapsed. Reads under mu.
 func (el *EventListener) due(appName string, now time.Time) bool {
 	el.mu.Lock()
 	defer el.mu.Unlock()
@@ -121,7 +115,6 @@ func (el *EventListener) due(appName string, now time.Time) bool {
 	return true
 }
 
-// noteFailure records a failed subscribe attempt and sets the next retry time.
 func (el *EventListener) noteFailure(appName string) {
 	el.mu.Lock()
 	defer el.mu.Unlock()
@@ -133,7 +126,6 @@ func (el *EventListener) noteFailure(appName string) {
 	el.nextAttempt[appName] = time.Now().Add(backoff)
 }
 
-// noteSuccess clears the failure bookkeeping after a subscribe succeeded.
 func (el *EventListener) noteSuccess(appName string) {
 	el.mu.Lock()
 	defer el.mu.Unlock()
@@ -148,9 +140,6 @@ func (el *EventListener) eventOptions(appName string) appmesh.SubscribeOption {
 	}
 }
 
-// install registers a successful subscription, unless a disconnect happened
-// during the RPC (the sub_id would be stale server-side); the caller closes the
-// client when install reports false.
 func (el *EventListener) install(appName string, gen uint64, sub *subscription, remote bool) bool {
 	el.mu.Lock()
 	stale := el.generation != gen
@@ -181,7 +170,6 @@ func (el *EventListener) subscribe(appName string) {
 	gen := el.generation
 	el.mu.Unlock()
 
-	// Bounded: this runs on the Run goroutine, so a lost reply would stall later scans.
 	ctx, cancel := context.WithTimeout(context.Background(), scanRequestTimeout)
 	subID, err := func() (string, error) {
 		sub, err := el.client.SubscribeContext(ctx, el.eventOptions(appName), el.onEvent)
@@ -197,8 +185,6 @@ func (el *EventListener) subscribe(appName string) {
 		return
 	}
 
-	// The app may live on another node: subscribe there, using the same
-	// node-resolution + forwarding path as cross-node app steps.
 	if el.tryRemoteSubscribe(appName, gen, err) {
 		el.noteSuccess(appName)
 		return
@@ -206,8 +192,6 @@ func (el *EventListener) subscribe(appName string) {
 	el.noteFailure(appName)
 }
 
-// isAppMissing reports whether the daemon rejected the subscribe because the app
-// is not registered on this node (cross-node trigger case).
 func isAppMissing(err error) bool {
 	var apiErr *appmesh.APIError
 	if errors.As(err, &apiErr) {
@@ -216,9 +200,6 @@ func isAppMissing(err error) bool {
 	return strings.Contains(err.Error(), "status 404")
 }
 
-// tryRemoteSubscribe locates the app on a cluster node and subscribes there.
-// Returns false when the trigger stays local-only (no forwarding credential, no
-// cluster topology, or the app was not found on any node).
 func (el *EventListener) tryRemoteSubscribe(appName string, gen uint64, localErr error) bool {
 	if !isAppMissing(localErr) {
 		return false
@@ -244,10 +225,8 @@ func (el *EventListener) tryRemoteSubscribe(appName string, gen uint64, localErr
 		_, viewErr := probe.AppMeshClient.GetApp(appName)
 		if viewErr != nil {
 			probe.CloseConnection()
-			continue // not on this node (or no view permission there)
+			continue
 		}
-		// The app lives here: reuse this forwarding connection for the subscription
-		// so its event pushes reach this process's callback.
 		subCtx, subCancel := context.WithTimeout(context.Background(), scanRequestTimeout)
 		sub, err := probe.AppMeshClient.SubscribeContext(subCtx, el.eventOptions(appName), el.onEvent)
 		subCancel()
@@ -266,8 +245,6 @@ func (el *EventListener) tryRemoteSubscribe(appName string, gen uint64, localErr
 }
 
 func (el *EventListener) unsubscribe(appName string, sub *subscription) {
-	// Drop the local entry only once the daemon has confirmed: deleting it first means a
-	// timed-out call leaves a subscription alive server-side that we can no longer name.
 	if err := el.unsubscribeBounded(sub); err != nil {
 		logger.Error("failed to unsubscribe from app '" + appName + "': " + err.Error())
 		return
@@ -278,7 +255,6 @@ func (el *EventListener) unsubscribe(appName string, sub *subscription) {
 	el.mu.Unlock()
 }
 
-// unsubscribeBounded applies the Run-loop deadline to an unsubscribe call.
 func (el *EventListener) unsubscribeBounded(sub *subscription) error {
 	ctx, cancel := context.WithTimeout(context.Background(), scanRequestTimeout)
 	defer cancel()
@@ -320,12 +296,6 @@ func (el *EventListener) onEvent(event appmesh.AppEvent) {
 	}
 }
 
-// markFired enforces the same-source merge window: one scan interval between
-// dispatches of the same workflow by the same (app, event) source. This both
-// collapses event storms (bursty repeated runs of one app fire one workflow
-// run) and breaks feedback loops where a workflow step re-runs the very app
-// whose event triggered it — the self-exit arrives within the window and the
-// chain stops. Manual and schedule triggers are unaffected.
 func (el *EventListener) markFired(workflow, appName, eventType string) bool {
 	key := workflow + "|" + appName + "|" + eventType
 	now := time.Now()
@@ -353,18 +323,14 @@ func evalEventCondition(condition string, data json.RawMessage) bool {
 		exitCode = toInt(v)
 	}
 
-	// Simple evaluation: replace known variable names with values.
-	// return_code is accepted as an alias since event payloads use either key.
 	expr := condition
 	expr = replaceVar(expr, "exit_code", strconv.Itoa(exitCode))
 	expr = replaceVar(expr, "return_code", strconv.Itoa(exitCode))
 
-	// Evaluate simple "N == M" / "N != M" patterns.
 	return evalSimple(expr)
 }
 
 func replaceVar(expr, name, value string) string {
-	// Only replace whole-word occurrences.
 	result := ""
 	for len(expr) > 0 {
 		idx := indexOf(expr, name)

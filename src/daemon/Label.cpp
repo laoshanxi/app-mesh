@@ -1,4 +1,3 @@
-// src/daemon/Label.cpp
 #if defined(__linux__)
 #include <wildcards/wildcards.hpp>
 #endif
@@ -63,10 +62,8 @@ void Label::delLabel(const std::string &name)
 
 void Label::readDefaultLabel()
 {
-	// 1. HOST_NAME
 	addLabel(DEFAULT_LABEL_HOST_NAME, MY_HOST_NAME);
 
-	// 2. arch
 #if !defined(_WIN32)
 	struct utsname buffer;
 	if (uname(&buffer) == 0)
@@ -75,7 +72,6 @@ void Label::readDefaultLabel()
 	}
 #endif
 
-	// 3. os_version
 	std::ifstream file("/etc/os-release");
 	if (file.is_open())
 	{
@@ -84,7 +80,7 @@ void Label::readDefaultLabel()
 		{
 			if (line.find("PRETTY_NAME=") == 0)
 			{
-				const std::string osName = line.substr(13, line.size() - 14); // Remove `PRETTY_NAME="` and ending `"`
+				const std::string osName = line.substr(13, line.size() - 14);
 				addLabel("os_version", osName);
 				break;
 			}
@@ -100,7 +96,6 @@ bool Label::match(const std::shared_ptr<Label> &condition) const
 	for (const auto &[key, val] : condition->m_labels)
 	{
 #if defined(__linux__)
-		// wildcard match in label values
 		if (!(m_labels.count(key) &&
 			  (m_labels.find(key)->second == val || wildcards::make_matcher(val).matches(m_labels.find(key)->second))))
 #else

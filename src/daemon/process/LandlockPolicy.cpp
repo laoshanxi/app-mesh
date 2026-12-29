@@ -1,4 +1,3 @@
-// src/daemon/process/LandlockPolicy.cpp
 #include "LandlockPolicy.h"
 
 #include <algorithm>
@@ -27,17 +26,15 @@ namespace
 	constexpr std::uint64_t FS_MAKE_FIFO = 1ull << 10;
 	constexpr std::uint64_t FS_MAKE_SYM = 1ull << 11;
 	constexpr std::uint64_t FS_MAKE_BLOCK = 1ull << 12;
-	constexpr std::uint64_t FS_REFER = 1ull << 13;	   // ABI 2
-	constexpr std::uint64_t FS_TRUNCATE = 1ull << 14; // ABI 3
+	constexpr std::uint64_t FS_REFER = 1ull << 13;
+	constexpr std::uint64_t FS_TRUNCATE = 1ull << 14;
 
 	constexpr std::uint64_t READ_ACCESS = FS_READ_FILE | FS_READ_DIR;
 
 #if defined(__linux__)
-	// A rule on a file may only carry these; the kernel rejects the directory-only bits.
 	constexpr std::uint64_t FS_EXECUTE = 1ull << 0;
 	constexpr std::uint64_t FILE_ACCESS = FS_EXECUTE | FS_WRITE_FILE | FS_READ_FILE | FS_TRUNCATE;
 
-	// The read-only baseline of strict mode; absent entries are skipped.
 	const char *const STRICT_BASELINE[] = {"/usr", "/lib", "/lib64", "/bin", "/sbin", "/etc/ld.so.cache",
 										   "/etc/ld.so.conf", "/etc/ld.so.conf.d", "/etc/ssl/certs", "/etc/ssl/openssl.cnf",
 										   "/etc/resolv.conf", "/etc/hosts", "/etc/nsswitch.conf", "/etc/passwd", "/etc/group",
@@ -63,7 +60,7 @@ namespace
 #define SYS_landlock_restrict_self 446
 #endif
 #endif
-} // namespace
+}
 
 SandboxMode parseSandboxMode(const std::string &text, SandboxMode fallback)
 {
@@ -143,7 +140,6 @@ int LandlockPolicy::buildRuleset(SandboxMode mode, const std::string &workdir, c
 		return -1;
 	}
 
-	// `required` entries must exist (the application directories); baseline entries may be absent.
 	const auto grant = [&](const std::string &path, std::uint64_t access, bool required)
 	{
 		const int fd = ::open(path.c_str(), O_PATH | O_CLOEXEC);
@@ -171,7 +167,6 @@ int LandlockPolicy::buildRuleset(SandboxMode mode, const std::string &workdir, c
 	};
 
 	bool granted = grant(workdir, handled, true) && grant(shareDir, handled, true);
-	// Shells and runtimes open /dev/null for writing; WRITE_FILE covers device nodes too.
 	granted = granted && grant("/dev/null", FS_WRITE_FILE | READ_ACCESS, false);
 	if (granted && mode == SandboxMode::Strict)
 	{
@@ -181,8 +176,6 @@ int LandlockPolicy::buildRuleset(SandboxMode mode, const std::string &workdir, c
 		if (granted)
 		{
 			const fs::path homeDir(Utility::getHomeDir());
-			// handledAccess(Strict) excludes FS_EXECUTE by design; matching it
-			// keeps the ruleset consistent with STRICT_BASELINE.
 			for (const auto *sub : {"bin", "lib"})
 				if (!(granted = grant((homeDir / sub).string(), READ_ACCESS, false)))
 					break;
@@ -199,7 +192,6 @@ int LandlockPolicy::buildRuleset(SandboxMode mode, const std::string &workdir, c
 		::close(ruleset);
 		return -1;
 	}
-	// The child maps its stdio onto 0-2: keep the ruleset out of that range.
 	if (ruleset > STDERR_FILENO)
 		return ruleset;
 	const int moved = ::fcntl(ruleset, F_DUPFD_CLOEXEC, STDERR_FILENO + 1);

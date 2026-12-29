@@ -1,4 +1,3 @@
-// src/common/Utility.cpp
 #include <algorithm>
 #include <atomic>
 #include <cctype>
@@ -36,7 +35,7 @@
 #include <unistd.h>
 #endif
 #if defined(__APPLE__)
-#include <mach-o/dyld.h> // For _NSGetExecutablePath
+#include <mach-o/dyld.h>
 #elif defined(_WIN32)
 #include <windows.h>
 #endif
@@ -102,15 +101,13 @@ std::string Utility::stdStringTrim(const std::string &str, const std::string &tr
 std::string Utility::shortID()
 {
 	static std::atomic<uint16_t> counter{0};
-	static const uint16_t salt = std::random_device{}() & 0xFFFF; // process unique salt
+	static const uint16_t salt = std::random_device{}() & 0xFFFF;
 
 	const auto now = std::chrono::system_clock::now().time_since_epoch();
 	uint64_t millis = std::chrono::duration_cast<std::chrono::milliseconds>(now).count();
 
-	// 64-bit: time(42) + salt(16) + counter(6)
 	uint64_t id = (millis << 22) | (uint64_t(salt) << 6) | (counter++ & 0x3F);
 
-	// base62 encode
 	static const char alphabet[] = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
 	std::string out;
 	while (id > 0)
@@ -124,7 +121,6 @@ std::string Utility::shortID()
 
 std::string Utility::uuid()
 {
-	// Generate a UUID (RFC 4122 v4) and strip the hyphens for a 32-char id
 	std::string result = drogon::utils::getUuid();
 	result.erase(std::remove(result.begin(), result.end(), '-'), result.end());
 
@@ -135,8 +131,6 @@ std::string Utility::uuid()
 
 std::vector<std::string> Utility::splitString(const std::string &source, const std::string &splitFlag)
 {
-	// iter_split with first_finder keeps the multi-character delimiter
-	// contract (splitFlag is a token, not a character set like is_any_of).
 	std::vector<std::string> tokens;
 	boost::iter_split(tokens, source, boost::first_finder(splitFlag));
 
@@ -177,8 +171,6 @@ std::string Utility::stringReplace(const std::string &strBase, const std::string
 
 std::string Utility::stringFormat(const char *fmt_str, ...)
 {
-	// Two-pass vsnprintf: measure with one va_list copy, render with the other.
-	// Each pass needs its own va_list, va_copy keeps both valid.
 	int final_n = -1;
 	va_list measure;
 	va_start(measure, fmt_str);
@@ -304,10 +296,9 @@ bool Utility::isDouble(const std::string &str)
 	if (s.empty())
 		return false;
 
-	// Handle optional leading sign
 	size_t start = (s[0] == '-' || s[0] == '+') ? 1 : 0;
 	if (start == 1 && s.size() == 1)
-		return false; // Only a sign
+		return false;
 
 	bool decimalPointSeen = false;
 	for (size_t i = start; i < s.size(); ++i)
@@ -315,7 +306,7 @@ bool Utility::isDouble(const std::string &str)
 		if (s[i] == '.')
 		{
 			if (decimalPointSeen)
-				return false; // Multiple decimal points
+				return false;
 			decimalPointSeen = true;
 		}
 		else if (!std::isdigit(s[i]))
@@ -330,13 +321,11 @@ bool Utility::containsSpecialCharacters(const std::string &str)
 {
 	for (const char &c : str)
 	{
-		// Check for common special characters and escape sequences
 		if (c == '\n' || c == '\t' || c == '\\' || c == '\"' || c == '\b' || c == '\f' || c == '\r' || c == ',')
 		{
 			return true;
 		}
 
-		// Check for UTF-8 non-printable characters
 		if ((unsigned char)c < 32 || (unsigned char)c == 127)
 		{
 			return true;
@@ -347,7 +336,6 @@ bool Utility::containsSpecialCharacters(const std::string &str)
 
 std::string Utility::strToupper(std::string s) { return boost::to_upper_copy(s, std::locale::classic()); }
 
-// jsoncpp coerces wrong-typed scalars (int -> "5"); these keep the reads strict
 std::string Utility::jsonStringField(const Json::Value &value, const std::string &key)
 {
 	const Json::Value &field = value[key];
@@ -366,7 +354,6 @@ bool Utility::jsonBoolField(const Json::Value &value, const std::string &key)
 
 void Utility::addExtraAppTimeReferStr(Json::Value &appJson)
 {
-	// append extra string format for time values
 	Utility::appendStrTimeAttr(appJson, JSON_KEY_APP_register_time);
 	Utility::appendStrTimeAttr(appJson, JSON_KEY_APP_start_time);
 	Utility::appendStrTimeAttr(appJson, JSON_KEY_APP_end_time);
@@ -387,10 +374,6 @@ Json::Value Utility::text2json(const std::string &str)
 	return result;
 }
 
-// Infer bool/null/number from plain scalar text; anything else stays string.
-// yamlToJson applies this to unquoted scalars only, and jsonToYaml quotes
-// strings whose text would land here as a non-string so a reload round-trip
-// keeps their type.
 static Json::Value plainScalarToJson(const std::string &scalar)
 {
 	if (scalar == "true")
@@ -409,7 +392,6 @@ static Json::Value plainScalarToJson(const std::string &scalar)
 		}
 		catch (const std::out_of_range &)
 		{
-			// Preserve exact integer text instead of demoting to double.
 			return Json::Value(Utility::stdStringTrim(scalar));
 		}
 	}
@@ -421,17 +403,12 @@ static Json::Value plainScalarToJson(const std::string &scalar)
 		}
 		catch (const std::exception &)
 		{
-			// Out-of-range magnitude (long digit runs) or a form isDouble accepts
-			// but stod rejects (a lone ".") throws; keep the exact text as a
-			// string instead of aborting daemon startup.
 			return Json::Value(Utility::stdStringTrim(scalar));
 		}
 	}
 	return Json::Value(Utility::stdStringTrim(scalar));
 }
 
-// Quoted scalars carry the non-specific tag "!": the author forced a string,
-// so bool/null/number inference applies to plain scalars only.
 static Json::Value scalarNodeToJson(const YAML::Node &node)
 {
 	if (node.Tag() == "!")
@@ -487,7 +464,6 @@ std::string Utility::jsonToYaml(const Json::Value &j, std::shared_ptr<YAML::Emit
 	}
 	else
 	{
-		// String
 		std::string str = j.asString();
 		if (containsSpecialCharacters(str))
 		{
@@ -495,8 +471,6 @@ std::string Utility::jsonToYaml(const Json::Value &j, std::shared_ptr<YAML::Emit
 		}
 		else if (!plainScalarToJson(str).isString())
 		{
-			// Quote text that would otherwise re-parse as bool/null/number on
-			// the next yamlToJson load, e.g. app env "true" (Application::save).
 			*out << YAML::DoubleQuoted << str;
 		}
 		else
@@ -505,7 +479,7 @@ std::string Utility::jsonToYaml(const Json::Value &j, std::shared_ptr<YAML::Emit
 		}
 	}
 
-	return out->c_str(); // Return the YAML string
+	return out->c_str();
 }
 
 Json::Value Utility::yamlToJson(const YAML::Node &node)
@@ -576,7 +550,6 @@ void Utility::appendStrDayTimeAttr(Json::Value &jsonObj, const std::string &key)
 	}
 }
 
-// The credential after a case-insensitive "Bearer" scheme; empty when absent.
 std::string Utility::bearerCredential(const std::string &authorization)
 {
 	const auto value = stdStringTrim(authorization);
@@ -591,17 +564,14 @@ std::string Utility::bearerCredential(const std::string &authorization)
 
 bool Utility::secureCompare(const std::string &a, const std::string &b)
 {
-	// Length comparison must happen first to avoid buffer overruns
 	if (a.size() != b.size())
 		return false;
 
-	// Use OpenSSL's constant-time comparison (already linked)
 	return CRYPTO_memcmp(a.data(), b.data(), a.size()) == 0;
 }
 
 std::string Utility::toHex(const unsigned char *data, size_t size)
 {
-	// hex_lower matches the lowercase digests callers persist and compare
 	std::string result;
 	result.reserve(size * 2);
 	boost::algorithm::hex_lower(data, data + size, std::back_inserter(result));
@@ -676,7 +646,6 @@ bool Utility::runningInContainer()
 {
 	static const bool isInContainer = []()
 	{
-		// Support standard and legacy container markers.
 		if (std::ifstream("/.dockerenv").good() || std::ifstream("/run/.dockerenv").good() ||
 			std::ifstream("/run/.containerenv").good())
 		{
@@ -689,7 +658,6 @@ bool Utility::runningInContainer()
 		}
 
 #if defined(__linux__)
-		// Detect runtimes without marker files.
 		const auto cgroup = Utility::readFileCpp("/proc/self/cgroup");
 		static const std::vector<std::string> containerCgroupMarkers = {"docker", "kubepods", "containerd",
 																		"libpod", "podman",   "lxc"};
@@ -718,7 +686,7 @@ bool Utility::ensureSystemRoot()
 		UINT sysLen = GetSystemWindowsDirectoryA(sysDir, MAX_PATH);
 		if (sysLen == 0 || sysLen >= MAX_PATH)
 		{
-			strcpy_s(sysDir, MAX_PATH, "C:\\Windows"); // fallback
+			strcpy_s(sysDir, MAX_PATH, "C:\\Windows");
 			std::cerr << "[Warning] GetSystemWindowsDirectoryA failed; using fallback: " << sysDir << std::endl;
 		}
 		systemRoot = sysDir;
@@ -753,7 +721,6 @@ void Utility::setThreadName(const std::string &name)
 	std::wstring wide(name.begin(), name.end());
 	SetThreadDescription(GetCurrentThread(), wide.c_str());
 #else
-	// pthread names are capped at 15 characters plus the terminator.
 	const auto capped = name.substr(0, 15);
 #if defined(__APPLE__)
 	pthread_setname_np(capped.c_str());
@@ -774,14 +741,11 @@ bool Utility::ownsPidFileLock() { return pidFileLockOwned(); }
 bool Utility::createPidFile()
 {
 	const static char fname[] = "Utility::createPidFile() ";
-	// https://stackoverflow.com/questions/5339200/how-to-create-a-single-instance-application-in-c-or-c
-	// https://stackoverflow.com/questions/65738650/c-create-a-pid-file-using-system-call
 	const auto runtimeDir = (fs::path(Utility::getWorkDir()) / APPMESH_RUNTIME_DIR).string();
 	Utility::createDirectory(runtimeDir, fs::perms::owner_all | fs::perms::group_exec | fs::perms::others_exec);
 	const auto pidFile = Utility::getPidFilePath();
 
 #if !defined(_WIN32)
-	// No O_TRUNC: the running daemon's PID must survive a failed lock attempt.
 	int fd = open(pidFile.c_str(), O_CREAT | O_RDWR, 0666);
 	if (fd < 0)
 	{
@@ -817,10 +781,6 @@ bool Utility::createPidFile()
 	}
 
 #else
-	// Windows implementation using file locking
-	// Read and write stay unshared, which is the single-instance lock itself;
-	// sharing only the delete lets the shutdown path remove the file while this
-	// handle is still open.
 	HANDLE hFile = CreateFileA(pidFile.c_str(), GENERIC_READ | GENERIC_WRITE, FILE_SHARE_DELETE, NULL, CREATE_ALWAYS,
 							   FILE_ATTRIBUTE_NORMAL, NULL);
 
@@ -848,7 +808,6 @@ bool Utility::createPidFile()
 	}
 
 	LOG_INF << fname << "New process running. PID file locked: " << pidFile;
-	// Keep handle open to maintain lock
 	pidFileLockOwned() = true;
 	return true;
 #endif
@@ -917,8 +876,6 @@ static thread_local std::string g_errorMessage;
 
 const char *last_error_msg()
 {
-	// Same policy as the former ACE wrapper: CRT errno first, GetLastError() on
-	// Windows when errno is unset (Winsock failures land there).
 	const int err_code =
 #if defined(_WIN32)
 		errno != 0 ? errno : static_cast<int>(::GetLastError());
@@ -964,13 +921,11 @@ const char *last_error_msg()
 
 namespace
 {
-	// Blocking resolver core; getaddrinfo decides the wait.
 	std::string resolveHostAddressBlocking(const std::string &host, std::string &errorText);
 }
 
 std::string Utility::resolveHostAddress(const std::string &host, std::string &errorText, long timeoutSeconds)
 {
-	// Literals skip the resolver and the bounded path below.
 	struct in_addr v4;
 	struct in6_addr v6;
 	if (host.find(':') != std::string::npos)
@@ -1010,10 +965,8 @@ std::string Utility::resolveHostAddress(const std::string &host, std::string &er
 
 namespace
 {
-	// Blocking resolver core; getaddrinfo decides the wait.
 	std::string resolveHostAddressBlocking(const std::string &host, std::string &errorText)
 	{
-		// An address literal passes through; a host name resolves via getaddrinfo.
 		struct in_addr v4;
 		struct in6_addr v6;
 		if (host.find(':') != std::string::npos)
@@ -1028,9 +981,9 @@ namespace
 
 		struct addrinfo hints;
 		memset(&hints, 0, sizeof(hints));
-		hints.ai_family = AF_UNSPEC; // resolve both families
+		hints.ai_family = AF_UNSPEC;
 		hints.ai_socktype = SOCK_STREAM;
-		hints.ai_flags = AI_ADDRCONFIG; // skip AAAA on v4-only hosts and vice versa
+		hints.ai_flags = AI_ADDRCONFIG;
 		struct addrinfo *result = nullptr;
 		const int rc = ::getaddrinfo(host.c_str(), nullptr, &hints, &result);
 		if (rc != 0 || result == nullptr)
@@ -1039,8 +992,6 @@ namespace
 			return std::string();
 		}
 
-		// Prefer IPv4: a dual-stack target keeps its legacy reachability, a v6-only
-		// target still resolves through its AAAA record.
 		const addrinfo *chosen = result;
 		for (const addrinfo *ai = result; ai != nullptr; ai = ai->ai_next)
 		{
@@ -1059,8 +1010,6 @@ namespace
 			return std::string();
 		}
 		::freeaddrinfo(result);
-		// InetAddress parses with bare inet_pton, so a scope-qualified address
-		// would silently fall back to the wildcard address.
 		if (strchr(numeric, '%') != nullptr)
 		{
 			errorText = "scope-qualified address <" + std::string(numeric) + "> of " + host + " is not supported";
@@ -1068,41 +1017,35 @@ namespace
 		}
 		return numeric;
 	}
-} // namespace
+}
 
 void Utility::initLogging(const std::string &name)
 {
 	std::vector<spdlog::sink_ptr> sinks;
 
-	// Console sink
 	auto consoleSink = std::make_shared<spdlog::sinks::stdout_color_sink_mt>();
 	sinks.push_back(consoleSink);
 
-	// Rotating file sink
 	if (!name.empty())
 	{
 		std::error_code ec;
 		fs::create_directories(Utility::getWorkDir(), ec);
 		auto logPath = (fs::path(Utility::getWorkDir()) / name).string() + ".log";
-		constexpr size_t maxFileSize = 50 * 1024 * 1024; // 50MB
+		constexpr size_t maxFileSize = 50 * 1024 * 1024;
 		constexpr size_t maxFiles = 5;
 
 		auto fileSink = std::make_shared<spdlog::sinks::rotating_file_sink_mt>(logPath, maxFileSize, maxFiles, false);
 		sinks.push_back(fileSink);
 	}
 
-	// Create logger
 	auto logger = std::make_shared<spdlog::logger>("appmesh", sinks.begin(), sinks.end());
 	spdlog::set_default_logger(logger);
-	// Flush everything at once: every enabled level reaches the file as it is
-	// emitted, so diagnosis during an incident never reads a stale tail.
 	logger->flush_on(spdlog::level::debug);
 
 	// Pattern
 	// %l = full level name (info/warning/error/debug). %L would print single chars E/D.
 	spdlog::set_pattern("[%Y-%m-%d %H:%M:%S.%e] [%t] %l: %v");
 
-	// Log level from env
 	auto levelEnv = Utility::getenv("LOG_LEVEL");
 	if (!levelEnv.empty())
 		setLogLevel(levelEnv);

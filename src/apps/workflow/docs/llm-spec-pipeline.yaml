@@ -1,18 +1,3 @@
-# LLM spec-driven development pipeline (App Mesh workflow-engine)
-#
-# Layering (see the discussion that produced this):
-#   - workflow-engine  = orchestration layer  (this DAG: sequencing, retries, fan-out, gates)
-#   - OpenSpec         = artifact layer        (specs/changes/<id>/ committed to git, the contract between stages)
-#   - claude/codex (+gstack/superpowers skills) = agent-behavior layer (runs INSIDE a step)
-#
-# Notes:
-#   * Steps run as the *triggering caller* (Phase 2), in the workflow workdir. cd into the repo first.
-#   * The engine DAG is ACYCLIC — there is no literal "loop back". Bounded iteration is expressed via
-#     `retry` (re-run a step until its acceptance gate passes) and a `if: failure()` rework job.
-#   * LLM/API keys are NOT included here — add a workflow-level `secret_env` block (encrypted at
-#     rest, exposed to steps as env vars), e.g. secret_env: { ANTHROPIC_API_KEY: "<encrypted>" },
-#     or the `claude` CLI steps will fail for lack of a credential.
-#   * A step's stdout is consumable downstream via ${{ steps.X.stdout }} / ${{ jobs.J.steps.X.stdout }}.
 
 name: llm-spec-pipeline
 
@@ -21,7 +6,7 @@ on:
     inputs:
       feature:
         type: string
-        required: true            # the requirement (text, or path to a requirements file in the repo)
+        required: true
       repo_url:
         type: string
         required: true
@@ -30,13 +15,12 @@ on:
         default: main
 
 env:
-  WORKDIR: "./checkout"           # repo checkout lives in the run's workdir (per-run isolated)
+  WORKDIR: "./checkout"
   MODEL: "claude-opus-4-8"
-  OPENSPEC: "openspec"            # spec CLI on PATH
+  OPENSPEC: "openspec"
 
 jobs:
 
-  # ---- 0. Prepare an isolated checkout of the target repo ----
   checkout:
     steps:
       - name: clone
@@ -47,7 +31,6 @@ jobs:
           echo "checked out ${{ inputs.repo_url }} @ ${{ inputs.base_branch }}"
         timeout: 120
 
-  # ---- 1. Clarify requirements into a normalized brief ----
   clarify:
     needs: [checkout]
     steps:
@@ -61,12 +44,10 @@ jobs:
           test -s requirements.md && echo "brief written"
         timeout: 600
 
-  # ---- 2. OpenSpec change proposal — the durable artifact the rest of the pipeline consumes ----
   spec:
     needs: [clarify]
     steps:
       - name: propose
-        # The change id is emitted on stdout so later jobs can reference the artifact path.
         command: |
           set -e
           cd "$WORKDIR"
@@ -75,14 +56,12 @@ jobs:
                   tasks, and tests. Keep it as the source-of-truth proposal."
           $OPENSPEC validate "$CHANGE"
           echo "$CHANGE"
-        retry:                    # bounded "until the proposal validates" loop
+        retry:
           max: 2
           backoff: fixed
           interval: 3
         timeout: 600
 
-  # ---- 3. Parallel review gates (fan-out) — gstack-style specialist reviewers ----
-  #        Each reviewer FAILS the job (non-zero exit) if it rejects the spec.
   review_eng:
     needs: [spec]
     steps:
@@ -112,7 +91,6 @@ jobs:
                   Write review-devex.md. Exit 1 if REJECT."
         timeout: 400
 
-  # ---- 3b. Rework path: runs ONLY if any reviewer rejected (escalation, one bounded pass) ----
   rework_spec:
     needs: [review_eng, review_design, review_devex]
     if: "failure()"
@@ -124,10 +102,7 @@ jobs:
                   rejections in review-eng.md / review-design.md / review-devex.md, then re-validate."
           $OPENSPEC validate ${{ jobs.spec.steps.propose.stdout }}
         timeout: 600
-    # NOTE: a true multi-round loop is not expressible in an acyclic DAG. For more rounds,
-    # either re-trigger the workflow (rerun) or run the review/revise loop INSIDE this step.
 
-  # ---- 4. Plan — only when all reviews passed (default: skipped if any `needs` failed) ----
   plan:
     needs: [review_eng, review_design, review_devex]
     steps:
@@ -138,7 +113,6 @@ jobs:
                   ${{ jobs.spec.steps.propose.stdout }}. Write plan.md."
         timeout: 400
 
-  # ---- 5. Implement — agent does TDD against the spec; retry = bounded "until acceptance gate passes" ----
   implement:
     needs: [plan]
     steps:
@@ -146,8 +120,6 @@ jobs:
         command: |
           set -e
           cd "$WORKDIR"
-          # Run the agent (superpowers TDD discipline can live here), then a fast acceptance gate.
-          # Non-zero exit triggers `retry`, so the step re-runs on the partially-built worktree.
           claude -p --model "$MODEL" "Implement the approved change ${{ jobs.spec.steps.propose.stdout }} per plan.md,
                   test-first. Make the project build."
           ./scripts/build.sh
@@ -157,7 +129,6 @@ jobs:
           interval: 5
         timeout: 1800
 
-  # ---- 6. Test gate — the repo's own suite (a plain command step) ----
   test:
     needs: [implement]
     steps:
@@ -168,7 +139,6 @@ jobs:
           ./scripts/test.sh
         timeout: 1800
 
-  # ---- 7. Code review gate ----
   code_review:
     needs: [test]
     steps:
@@ -179,7 +149,6 @@ jobs:
                   Block (exit 1) on correctness/security issues; otherwise approve."
         timeout: 600
 
-  # ---- 8. Archive the change into source-of-truth specs + open the PR ----
   ship:
     needs: [code_review]
     steps:
@@ -187,7 +156,7 @@ jobs:
         command: |
           set -e
           cd "$WORKDIR"
-          $OPENSPEC archive ${{ jobs.spec.steps.propose.stdout }}   # fold proposal into the living spec
+          $OPENSPEC archive ${{ jobs.spec.steps.propose.stdout }}
           git add -A && git commit -m "feat: ${{ inputs.feature }} (${{ jobs.spec.steps.propose.stdout }})"
           git push origin "wf/${{ workflow.run_id }}"
         timeout: 300
@@ -197,7 +166,6 @@ jobs:
           gh pr create --base "${{ inputs.base_branch }}" --fill || echo "PR step optional"
         continue-on-error: true
 
-  # ---- 9. Always-run finalizer: status summary, regardless of outcome ----
   finalize:
     needs: [ship]
     if: "always()"

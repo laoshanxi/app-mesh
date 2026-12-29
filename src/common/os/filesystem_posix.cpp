@@ -1,5 +1,3 @@
-// src/common/os/filesystem_posix.cpp
-// POSIX filesystem utilities shared by Linux and macOS.
 
 #include "filesystem.h"
 
@@ -192,4 +190,4 @@ namespace os
 		}
 	}
 
-} // namespace os
+}

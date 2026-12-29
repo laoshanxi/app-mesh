@@ -1,5 +1,3 @@
-// src/common/os/filesystem_linux.cpp
-// Linux-specific filesystem utilities.
 
 #include "filesystem.h"
 
@@ -79,7 +77,6 @@ namespace os
 			"tmpfs",   "romfs",      "ramfs",  "devtmpfs",    "overlay", "squashfs", "autofs",     "sysfs",     "proc",
 			"devpts",  "securityfs", "cgroup", "cgroup2",     "pstore",  "debugfs",  "tracefs",    "hugetlbfs", "mqueue",
 			"fusectl", "configfs",   "fuse",   "binfmt_misc", "bpf",     "nsfs",     "rpc_pipefs", "efivarfs",  "selinuxfs"};
-		// Avoid blocking the local collector on unreachable remote mounts.
 		static const std::set<std::string> remoteFileSystems = {"nfs", "nfs4", "cifs",      "smb3",    "sshfs", "fuse.sshfs",
 																"9p",  "ceph", "glusterfs", "gcsfuse", "s3fs",  "afs"};
 		// ZFS datasets are logical disks but do not expose a /dev block-device path.
@@ -151,4 +148,4 @@ namespace os
 		return mountPointsMap;
 	}
 
-} // namespace os
+}

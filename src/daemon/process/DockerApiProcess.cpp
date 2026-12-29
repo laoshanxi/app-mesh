@@ -1,4 +1,3 @@
-// src/daemon/process/DockerApiProcess.cpp
 #include "DockerApiProcess.h"
 #include "ShellScriptLaunch.h"
 
@@ -8,6 +7,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
 #include <fstream>
 #include <iterator>
 #include <limits>
@@ -35,21 +35,16 @@ namespace
 {
 	constexpr long DOCKER_REQUEST_TIMEOUT_SECONDS = 15;
 	constexpr int DEFAULT_PULL_TIMEOUT_SECONDS = 300;
-	// The pull request outlives its window by the regular call timeout so the
-	// agent's bounded pull, not the transport, decides the outcome.
 	constexpr long PULL_REQUEST_TIMEOUT_MARGIN_SECONDS = 15;
 
 	constexpr const char *const CONTAINER_SERVICE_BASE = "/appmesh/container";
 
-	// Daemon-only registry credentials never reach the container environment.
 	bool isDaemonOnlyDockerEnv(const std::string &name)
 	{
 		return name == ENV_APPMESH_DOCKER_REGISTRY_SERVER || name == ENV_APPMESH_DOCKER_REGISTRY_USER ||
 			   name == ENV_APPMESH_DOCKER_REGISTRY_PASSWORD;
 	}
 
-	// PSK headers shared by every daemon->agent container call, signed with
-	// the agent's current process proof.
 	void signContainerRequest(std::map<std::string, std::string> &header)
 	{
 		auto uuid = Utility::shortID();
@@ -61,7 +56,6 @@ namespace
 	std::string dockerAgentDialAddress()
 	{
 		auto address = Configuration::instance()->getRestListenAddress();
-		// A wildcard listener is not a peer name for certificate verification.
 		if (address == "0.0.0.0")
 			return "127.0.0.1";
 		if (address == "::" || address == "[::]")
@@ -73,7 +67,6 @@ namespace
 
 	std::string dockerAgentBaseUrl()
 	{
-		// The agent shares the REST listener and serves plaintext when SSL is off; no hardcoded https://.
 		const auto scheme = Configuration::instance()->getSslEnabled() ? "https://" : "http://";
 		return std::string(scheme) + dockerAgentDialAddress() + ":" +
 			   std::to_string(Configuration::instance()->getRestListenPort());
@@ -99,81 +92,382 @@ namespace
 		std::ofstream out(path, std::ios::app);
 		out << content;
 	}
-} // namespace
+}
 
-// High-risk host-facing settings the Docker.HostSecurityPolicy gate looks for.
-std::vector<std::string> dockerHostSecurityFindings(const Json::Value &createBody)
+namespace
 {
-	std::vector<std::string> findings;
+	std::string normalizeHostPath(const std::string &raw)
+	{
+		auto normalized = std::filesystem::path(raw).lexically_normal().generic_string();
+		while (normalized.size() > 1 && normalized.back() == '/')
+			normalized.pop_back();
+		return normalized;
+	}
+
+	bool isUnderPath(const std::string &path, const std::string &root)
+	{
+		if (root == "/")
+			return !path.empty() && path.front() == '/';
+		return path == root ||
+			   (path.size() > root.size() && path.compare(0, root.size(), root) == 0 && path[root.size()] == '/');
+	}
+
+	bool isNamedVolumeSource(const std::string &source)
+	{
+		if (source.empty() || source.front() == '-' || source.front() == '.')
+			return false;
+		for (const unsigned char ch : source)
+		{
+			const bool ok = (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') ||
+							ch == '_' || ch == '.' || ch == '-';
+			if (!ok)
+				return false;
+		}
+		return true;
+	}
+
+	bool resolveHostPath(const std::string &normalized, std::string &resolved)
+	{
+		if (normalized.empty() || normalized.front() != '/')
+			return false;
+		std::error_code ec;
+		const auto status = std::filesystem::symlink_status(normalized, ec);
+		if (ec == std::errc::no_such_file_or_directory || status.type() == std::filesystem::file_type::not_found)
+		{
+			const std::filesystem::path path(normalized);
+			const auto parent = path.parent_path();
+			if (parent.empty() || parent == path)
+				return false;
+			std::string parentResolved;
+			if (!resolveHostPath(normalizeHostPath(parent.generic_string()), parentResolved))
+				return false;
+			resolved = normalizeHostPath(parentResolved + "/" + path.filename().generic_string());
+			return !resolved.empty() && resolved.front() == '/';
+		}
+		if (ec)
+			return false;
+		const auto canonical = std::filesystem::canonical(std::filesystem::path(normalized), ec);
+		if (ec)
+			return false;
+		resolved = normalizeHostPath(canonical.generic_string());
+		return !resolved.empty() && resolved.front() == '/';
+	}
+
+	bool resolveBindSource(const std::string &source, const std::string &workspaceRoot,
+						   const std::string &hostWorkspaceRoot, std::string &resolvedHost)
+	{
+		if (workspaceRoot.empty() || workspaceRoot.front() != '/')
+			return false;
+		const auto normalizedWorkspace = normalizeHostPath(workspaceRoot);
+		if (normalizedWorkspace.empty() || normalizedWorkspace.front() != '/' || normalizedWorkspace == "/")
+			return false;
+		const auto normalizedHostRoot =
+			hostWorkspaceRoot.empty() ? normalizedWorkspace : normalizeHostPath(hostWorkspaceRoot);
+		std::string daemonCandidate;
+		if (source == "." || Utility::startWith(source, "./"))
+		{
+			const auto relative = source == "." ? std::string() : source.substr(2);
+			daemonCandidate = normalizeHostPath(normalizedWorkspace + (relative.empty() ? "" : "/" + relative));
+		}
+		else if (!source.empty() && source.front() == '/')
+		{
+			const auto normalizedSource = normalizeHostPath(source);
+			if (isUnderPath(normalizedSource, normalizedWorkspace))
+				daemonCandidate = normalizedSource;
+			else if (normalizedHostRoot != normalizedWorkspace && normalizedHostRoot.front() == '/' &&
+					 normalizedHostRoot != "/" && isUnderPath(normalizedSource, normalizedHostRoot))
+				daemonCandidate =
+					normalizeHostPath(normalizedWorkspace + normalizedSource.substr(normalizedHostRoot.size()));
+			else
+				return false;
+		}
+		else
+		{
+			return false;
+		}
+		std::string resolved;
+		std::string resolvedRoot;
+		if (!resolveHostPath(daemonCandidate, resolved) || !resolveHostPath(normalizedWorkspace, resolvedRoot))
+			return false;
+		if (!isUnderPath(resolved, resolvedRoot))
+			return false;
+		const auto suffix = resolved.size() == resolvedRoot.size() ? std::string() : resolved.substr(resolvedRoot.size());
+		const auto hostRoot = hostWorkspaceRoot.empty() ? resolvedRoot : normalizedHostRoot;
+		if (hostRoot.empty() || hostRoot.front() != '/' || hostRoot == "/")
+			return false;
+		resolvedHost = normalizeHostPath(hostRoot + suffix);
+		return true;
+	}
+
+	std::string decodeMountInfoField(const std::string &field)
+	{
+		std::string decoded;
+		for (size_t i = 0; i < field.size(); ++i)
+		{
+			if (field[i] == '\\' && i + 3 < field.size() && field[i + 1] >= '0' && field[i + 1] <= '7' &&
+				field[i + 2] >= '0' && field[i + 2] <= '7' && field[i + 3] >= '0' && field[i + 3] <= '7')
+			{
+				decoded.push_back(static_cast<char>((field[i + 1] - '0') * 64 + (field[i + 2] - '0') * 8 +
+													(field[i + 3] - '0')));
+				i += 3;
+			}
+			else
+			{
+				decoded.push_back(field[i]);
+			}
+		}
+		return decoded;
+	}
+
+	std::string detectHostWorkDir(const std::string &workDir)
+	{
+#if defined(__linux__)
+		std::ifstream input("/proc/self/mountinfo");
+		std::string line;
+		std::string bestMount;
+		std::string bestRoot;
+		while (std::getline(input, line))
+		{
+			std::istringstream fields(line);
+			std::string id, parent, device, root, mountPoint;
+			if (!(fields >> id >> parent >> device >> root >> mountPoint))
+				continue;
+			const auto mount = normalizeHostPath(decodeMountInfoField(mountPoint));
+			const auto hostRoot = normalizeHostPath(decodeMountInfoField(root));
+			if (!isUnderPath(workDir, mount) || hostRoot.empty() || hostRoot.front() != '/' || hostRoot == "/")
+				continue;
+			if (mount.size() >= bestMount.size())
+			{
+				bestMount = mount;
+				bestRoot = hostRoot;
+			}
+		}
+		if (!bestMount.empty())
+		{
+			const auto suffix = workDir.size() == bestMount.size() ? std::string() : workDir.substr(bestMount.size());
+			return normalizeHostPath(bestRoot + (bestMount == "/" ? "/" + suffix : suffix));
+		}
+#endif
+		return workDir;
+	}
+
+	std::string hostWorkspaceRootFor(const std::string &workspaceRoot)
+	{
+		const auto workDir = normalizeHostPath(Utility::getWorkDir());
+		const auto root = normalizeHostPath(workspaceRoot);
+		if (!root.empty() && root != workDir && Utility::startWith(root, workDir + "/"))
+		{
+			const auto hostWorkDir = detectHostWorkDir(workDir);
+			if (!hostWorkDir.empty() && hostWorkDir != "/")
+				return normalizeHostPath(hostWorkDir + root.substr(workDir.size()));
+		}
+		return workspaceRoot;
+	}
+}
+
+namespace
+{
+	void canonicalizeDockerFieldNames(Json::Value &object, const std::vector<const char *> &known,
+									  std::vector<std::string> &findings)
+	{
+		if (!object.isObject())
+			return;
+		for (const auto &name : object.getMemberNames())
+		{
+			const auto lowered = Utility::strTolower(name);
+			const char *matched = nullptr;
+			for (const auto *candidate : known)
+			{
+				if (Utility::strTolower(candidate) == lowered)
+				{
+					matched = candidate;
+					break;
+				}
+			}
+			if (!matched || name == matched)
+				continue;
+			if (object.isMember(matched))
+			{
+				findings.push_back("duplicate field <" + name + ">");
+				object.removeMember(name);
+				continue;
+			}
+			object[matched] = object[name];
+			object.removeMember(name);
+		}
+	}
+
+	std::vector<std::string> normalizeDockerCreateBody(Json::Value &createBody)
+	{
+		static const std::vector<const char *> configFields = {
+			"Hostname", "Domainname", "User", "AttachStdin", "AttachStdout", "AttachStderr", "ExposedPorts",
+			"Tty", "OpenStdin", "StdinOnce", "Env", "Cmd", "Healthcheck", "ArgsEscaped", "Image", "Volumes",
+			"WorkingDir", "Entrypoint", "NetworkDisabled", "MacAddress", "OnBuild", "Labels", "StopSignal",
+			"StopTimeout", "Shell", "HostConfig"};
+		static const std::vector<const char *> hostConfigFields = {
+			"Binds", "ContainerIDFile", "LogConfig", "NetworkMode", "PortBindings", "RestartPolicy", "AutoRemove",
+			"VolumeDriver", "VolumesFrom", "ConsoleSize", "Annotations", "CapAdd", "CapDrop", "CgroupnsMode",
+			"Dns", "DnsOptions", "DnsSearch", "ExtraHosts", "GroupAdd", "IpcMode", "Cgroup", "Links", "OomScoreAdj",
+			"PidMode", "Privileged", "PublishAllPorts", "ReadonlyRootfs", "SecurityOpt", "StorageOpt", "Tmpfs",
+			"UTSMode", "UsernsMode", "ShmSize", "Sysctls", "Runtime", "Isolation", "Resources", "Mounts",
+			"MaskedPaths", "ReadonlyPaths", "Init", "CpuShares", "Memory", "NanoCpus", "CgroupParent",
+			"BlkioWeight", "BlkioWeightDevice", "BlkioDeviceReadBps", "BlkioDeviceWriteBps", "BlkioDeviceReadIOps",
+			"BlkioDeviceWriteIOps", "CpuPeriod", "CpuQuota", "CpuRealtimePeriod", "CpuRealtimeRuntime",
+			"CpusetCpus", "CpusetMems", "Devices", "DeviceCgroupRules", "DeviceRequests", "KernelMemory",
+			"KernelMemoryTCP", "MemoryReservation", "MemorySwap", "MemorySwappiness", "OomKillDisable", "PidsLimit",
+			"Ulimits", "CpuCount", "CpuPercent", "IOMaximumIOps", "IOMaximumBandwidth"};
+		static const std::vector<const char *> mountFields = {
+			"Type", "Source", "Target", "ReadOnly", "Consistency", "BindOptions", "VolumeOptions", "ImageOptions",
+			"TmpfsOptions", "ClusterOptions"};
+		static const std::vector<const char *> volumeOptionsFields = {"NoCopy", "Labels", "Subpath", "DriverConfig"};
+
+		std::vector<std::string> findings;
+		if (!createBody.isObject())
+			return findings;
+		canonicalizeDockerFieldNames(createBody, configFields, findings);
+		if (!createBody["HostConfig"].isObject())
+			return findings;
+		auto &hostConfig = createBody["HostConfig"];
+		canonicalizeDockerFieldNames(hostConfig, hostConfigFields, findings);
+		if (hostConfig["Mounts"].isArray())
+		{
+			for (auto &mount : hostConfig["Mounts"])
+			{
+				if (!mount.isObject())
+					continue;
+				canonicalizeDockerFieldNames(mount, mountFields, findings);
+				if (mount["VolumeOptions"].isObject())
+					canonicalizeDockerFieldNames(mount["VolumeOptions"], volumeOptionsFields, findings);
+			}
+		}
+		return findings;
+	}
+}
+
+std::vector<std::string> dockerHostSecurityFindings(Json::Value &createBody, const std::string &workspaceRoot,
+													const std::string &hostWorkspaceRoot)
+{
+	auto findings = normalizeDockerCreateBody(createBody);
 	if (!createBody.isObject())
 		return findings;
-	const auto &hostConfig = createBody["HostConfig"];
+	auto &hostConfig = createBody["HostConfig"];
 	if (!hostConfig.isObject())
 		return findings;
 	if (hostConfig["Privileged"].isBool() && hostConfig["Privileged"].asBool())
 		findings.push_back("privileged container");
-	const auto pidMode = Utility::strToupper(GET_JSON_STR_VALUE(hostConfig, "PidMode"));
-	if (pidMode == "HOST")
+	const auto pidMode = Utility::strTolower(GET_JSON_STR_VALUE(hostConfig, "PidMode"));
+	if (pidMode == "host")
 		findings.push_back("host PID namespace (pid=host)");
-	const auto ipcMode = Utility::strToupper(GET_JSON_STR_VALUE(hostConfig, "IpcMode"));
-	if (ipcMode == "HOST" || ipcMode == "SHAREABLE")
-		findings.push_back("shared host IPC namespace (ipc=" + Utility::strTolower(ipcMode) + ")");
-	// docker network semantics: host/none/container:<id> bypass the bridge.
+	else if (Utility::startWith(pidMode, "container:"))
+		findings.push_back("shared PID namespace (pid=" + pidMode + ")");
+	const auto ipcMode = Utility::strTolower(GET_JSON_STR_VALUE(hostConfig, "IpcMode"));
+	if (!ipcMode.empty() && ipcMode != "private" && ipcMode != "none")
+		findings.push_back("shared IPC namespace (ipc=" + ipcMode + ")");
 	const auto networkMode = Utility::strTolower(GET_JSON_STR_VALUE(hostConfig, "NetworkMode"));
 	if (networkMode == "host")
 		findings.push_back("host network namespace (network=host)");
-	// Binds and Mounts are two spellings of the same host-path exposure; normalize so '//' and '/./' cannot disguise '/'.
-	const auto riskyBindSource = [](std::string source)
-	{
-		std::string normalized;
-		for (size_t i = 0; i < source.size(); i++)
-		{
-			if (source[i] == '/' && !normalized.empty() && normalized.back() == '/')
-				continue;
-			normalized += source[i];
-		}
-		// Collapse '/./' segments and a trailing '/.'.
-		const auto dotSlash = normalized.find("/./");
-		if (dotSlash != std::string::npos)
-			normalized = normalized.substr(0, dotSlash) + normalized.substr(dotSlash + 2);
-		if (Utility::endWith(normalized, "/."))
-			normalized.resize(normalized.size() - 2);
-		return normalized == "/" || normalized == "/var/run" || normalized == "/run" ||
-			   Utility::endWith(normalized, "/docker.sock");
-	};
+	else if (Utility::startWith(networkMode, "container:"))
+		findings.push_back("shared network namespace (network=" + networkMode + ")");
+	const auto utsMode = Utility::strTolower(GET_JSON_STR_VALUE(hostConfig, "UTSMode"));
+	if (!utsMode.empty() && utsMode != "private")
+		findings.push_back("shared UTS namespace (uts=" + utsMode + ")");
+	const auto usernsMode = Utility::strTolower(GET_JSON_STR_VALUE(hostConfig, "UsernsMode"));
+	if (usernsMode == "host")
+		findings.push_back("host user namespace (userns=host)");
+	const auto cgroupnsMode = Utility::strTolower(GET_JSON_STR_VALUE(hostConfig, "CgroupnsMode"));
+	if (cgroupnsMode == "host")
+		findings.push_back("host cgroup namespace (cgroupns=host)");
+	if (hostConfig["PublishAllPorts"].isBool() && hostConfig["PublishAllPorts"].asBool())
+		findings.push_back("publish all ports (PublishAllPorts=true)");
+	if (hostConfig["DeviceCgroupRules"].isArray() && hostConfig["DeviceCgroupRules"].size() > 0)
+		findings.push_back("device cgroup rules (DeviceCgroupRules)");
+	if (hostConfig["DeviceRequests"].isArray() && hostConfig["DeviceRequests"].size() > 0)
+		findings.push_back("device requests (DeviceRequests)");
+	if (hostConfig["Devices"].isArray() && hostConfig["Devices"].size() > 0)
+		findings.push_back("host device mapping (device)");
+	if (hostConfig.isMember("MaskedPaths"))
+		findings.push_back("custom masked paths (MaskedPaths)");
+	if (hostConfig.isMember("ReadonlyPaths"))
+		findings.push_back("custom readonly paths (ReadonlyPaths)");
+	if (hostConfig["Sysctls"].isObject() && !hostConfig["Sysctls"].empty())
+		findings.push_back("custom sysctls (Sysctls)");
+	if (hostConfig["GroupAdd"].isArray() && hostConfig["GroupAdd"].size() > 0)
+		findings.push_back("supplementary groups (GroupAdd)");
+	const auto nonEmptyString = [&](const char *key)
+	{ return !Utility::stdStringTrim(GET_JSON_STR_VALUE(hostConfig, key)).empty(); };
+	if (nonEmptyString("Runtime"))
+		findings.push_back("custom runtime <" + Utility::stdStringTrim(GET_JSON_STR_VALUE(hostConfig, "Runtime")) + ">");
+	if (nonEmptyString("VolumeDriver"))
+		findings.push_back("custom volume driver <" +
+						   Utility::stdStringTrim(GET_JSON_STR_VALUE(hostConfig, "VolumeDriver")) + ">");
+	if (nonEmptyString("ContainerIDFile"))
+		findings.push_back("host container ID file (ContainerIDFile)");
+	if (nonEmptyString("Cgroup") || nonEmptyString("CgroupParent"))
+		findings.push_back("custom cgroup (Cgroup)");
 	if (hostConfig["Binds"].isArray())
 	{
-		for (const auto &bind : hostConfig["Binds"])
+		for (auto &bind : hostConfig["Binds"])
 		{
 			if (!bind.isString())
+			{
+				findings.push_back("invalid bind mount entry");
 				continue;
-			const auto source = bind.asString().substr(0, bind.asString().find(':'));
-			if (riskyBindSource(source))
+			}
+			const auto spec = bind.asString();
+			const auto separator = spec.find(':');
+			if (separator == std::string::npos || separator == 0)
+			{
+				findings.push_back("invalid bind mount <" + spec + ">");
+				continue;
+			}
+			const auto source = spec.substr(0, separator);
+			if (isNamedVolumeSource(source))
+				continue;
+			std::string resolvedHost;
+			if (!resolveBindSource(source, workspaceRoot, hostWorkspaceRoot, resolvedHost))
 				findings.push_back("bind of host path <" + source + ">");
+			else if (resolvedHost != source)
+				bind = resolvedHost + spec.substr(separator);
 		}
 	}
 	if (hostConfig["Mounts"].isArray())
 	{
-		for (const auto &mount : hostConfig["Mounts"])
+		for (auto &mount : hostConfig["Mounts"])
 		{
-			// Read-only mounts still expose host content; every bind type counts.
-			if (!mount.isObject() || Utility::strTolower(GET_JSON_STR_VALUE(mount, "Type")) != "bind")
+			if (!mount.isObject())
+			{
+				findings.push_back("invalid mount entry");
 				continue;
+			}
+			const auto type = Utility::strTolower(GET_JSON_STR_VALUE(mount, "Type"));
 			const auto source = GET_JSON_STR_VALUE(mount, "Source");
-			if (riskyBindSource(source))
-				findings.push_back("Mount of host path <" + source + ">");
+			if (type == "bind")
+			{
+				std::string resolvedHost;
+				if (!resolveBindSource(source, workspaceRoot, hostWorkspaceRoot, resolvedHost))
+					findings.push_back("mount of host path <" + source + ">");
+				else if (resolvedHost != source)
+					mount["Source"] = resolvedHost;
+			}
+			else if (type == "volume")
+			{
+				if (!source.empty() && !isNamedVolumeSource(source))
+					findings.push_back("invalid volume mount source <" + source + ">");
+				if (mount["VolumeOptions"].isObject() && mount["VolumeOptions"].isMember("DriverConfig"))
+					findings.push_back("volume driver config (VolumeOptions.DriverConfig)");
+			}
+			else if (type != "tmpfs")
+			{
+				findings.push_back("unsupported mount type <" + type + ">");
+			}
 		}
 	}
-	// Volumes-from or raw host-device mapping is a host-facing capability by construction.
 	if (hostConfig["VolumesFrom"].isArray() && hostConfig["VolumesFrom"].size() > 0)
 		findings.push_back("volumes inherited from another container (volumes-from)");
-	if (hostConfig["Devices"].isArray() && hostConfig["Devices"].size() > 0)
-		findings.push_back("host device mapping (device)");
 	if (hostConfig["SecurityOpt"].isArray())
 	{
 		for (const auto &opt : hostConfig["SecurityOpt"])
 		{
-			// apparmor/seccomp/systempaths "unconfined" and label disabling are the profile-escape spellings.
 			if (opt.isString())
 			{
 				const auto text = Utility::strTolower(opt.asString());
@@ -187,19 +481,15 @@ std::vector<std::string> dockerHostSecurityFindings(const Json::Value &createBod
 	{
 		for (const auto &cap : hostConfig["CapAdd"])
 		{
-			if (!cap.isString())
-				continue;
-			const auto name = Utility::strToupper(cap.asString());
-			if (name == "ALL" || name == "SYS_ADMIN" || name == "SYS_PTRACE")
+			if (cap.isString() && !cap.asString().empty())
 				findings.push_back("CapAdd " + cap.asString());
+			else
+				findings.push_back("invalid CapAdd entry");
 		}
 	}
 	return findings;
 }
 
-// The OS hostname: the daemon and the embedded agent run on the same host, so
-// both derive the identical ownership identity, and nodes sharing one Docker
-// engine (sibling containers, a common docker.sock) stay distinguishable.
 std::string dockerNodeIdentity()
 {
 	char host[256] = {};
@@ -208,8 +498,6 @@ std::string dockerNodeIdentity()
 	return host;
 }
 
-// Why container applications cannot run here: the Docker.Enable switch,
-// then a Docker endpoint. Mirrors the agent's own gates.
 std::string dockerUnavailableReason()
 {
 	if (!Configuration::instance()->getDockerEnabled())
@@ -219,21 +507,17 @@ std::string dockerUnavailableReason()
 	return {};
 }
 
-// Namespaced by node and app so an App Mesh container can never collide with an
-// operator container, nor with the same-named application of another node.
 std::string DockerApiProcess::namespacedContainerName(const std::string &appName)
 {
 	return "appmesh-" + dockerNodeIdentity() + "-" + appName;
 }
 
-// Event-push liveness: the scheduler demotes the poll only while markers stay fresh.
 namespace
 {
 	std::atomic<int64_t> g_containerEventsAliveMs{0};
 	constexpr int64_t CONTAINER_EVENTS_FRESH_MS = 90 * 1000;
-	// Backstop inspect interval while markers stay fresh.
 	constexpr int64_t CONTAINER_EVENTS_BACKSTOP_MS = 60 * 1000;
-} // namespace
+}
 
 void DockerApiProcess::noteContainerEventsAlive()
 {
@@ -254,7 +538,6 @@ bool DockerApiProcess::containerEventsFresh()
 	return now - last < CONTAINER_EVENTS_FRESH_MS;
 }
 
-// SIGTERM grace before SIGKILL, docker's own default when the app sets none.
 int DockerApiProcess::stopGraceSeconds() const
 {
 	if (const auto ownerApplication = owner().lock())
@@ -269,8 +552,6 @@ int DockerApiProcess::stopGraceSeconds() const
 DockerApiProcess::DockerApiProcess(std::weak_ptr<Application> owner, const std::string &appName,
 								   const std::string &dockerImage)
 	: AppProcess(std::move(owner)),
-	  // A namespaced name implies its pre-namespacing original; the legacy name
-	  // only exists to clean up containers created by an older App Mesh version.
 	  m_containerName(namespacedContainerName(appName)), m_dockerImage(dockerImage),
 	  m_legacyContainerName(appName)
 {
@@ -283,10 +564,8 @@ DockerApiProcess::~DockerApiProcess()
 	const static char fname[] = "DockerApiProcess::~DockerApiProcess() ";
 	LOG_DBG << fname << "Entered";
 
-	// Destructors must not throw: cleanup is best-effort during teardown.
 	try
 	{
-		// Destruction has no shared owner; skip lifecycle callbacks.
 		DockerApiProcess::terminateImpl();
 	}
 	catch (...)
@@ -296,7 +575,6 @@ DockerApiProcess::~DockerApiProcess()
 
 bool DockerApiProcess::running() const
 {
-	// The pull thread keeps this run alive exactly like a real child did.
 	if (m_pullInFlight.load(std::memory_order_acquire))
 		return true;
 	{
@@ -309,7 +587,6 @@ bool DockerApiProcess::running() const
 
 pid_t DockerApiProcess::getpid() const
 {
-	// Return invalid PID if process ID is 1 (init/systemd)
 	if (AppProcess::getpid() == 1)
 	{
 		return INVALID_PID;
@@ -358,18 +635,15 @@ void DockerApiProcess::reportBackendExit()
 	const auto containerId = this->containerId();
 	if (containerId.empty())
 	{
-		// A pull thread owns its own exit; native fallback takes the OS answer.
 		onExit(returnValue());
 		return;
 	}
 
-	// The marker demotion may suppress the next poll until this ages past the backstop.
 	m_lastBackendPollMs.store(
 		std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch())
 			.count(),
 		std::memory_order_release);
 
-	// Docker decides; a channel failure never fabricates an exit.
 	const auto state = this->inspectState(containerId);
 	if (!state)
 	{
@@ -392,19 +666,16 @@ std::optional<int> DockerApiProcess::containerHealthVerdict()
 	if (containerId.empty())
 		return std::nullopt;
 
-	// Health exists only when the image defines a HEALTHCHECK.
 	const auto state = this->inspectState(containerId);
 	if (!state)
 	{
-		// Fail closed: a channel failure is not proof of health.
 		LOG_WAR << fname << "container inspect failed, marking unhealthy";
 		return 1;
 	}
-	// A stopped container keeps its last Health; reading it would bounce a dead app back to healthy.
 	if (!(*state)["running"].asBool())
 		return 1;
 	if (!HAS_JSON_FIELD(*state, "health"))
-		return std::nullopt; // no image HEALTHCHECK to read
+		return std::nullopt;
 
 	const auto status = GET_JSON_STR_VALUE(*state, "health");
 	if (status == "healthy")
@@ -412,7 +683,7 @@ std::optional<int> DockerApiProcess::containerHealthVerdict()
 	if (status == "unhealthy")
 		return 1;
 	if (status == "starting")
-		return 0; // docker's own start-period leniency
+		return 0;
 	LOG_WAR << fname << "unknown HEALTHCHECK status <" << status << ">";
 	return std::nullopt;
 }
@@ -424,7 +695,6 @@ std::optional<int> DockerApiProcess::execHealthProbe(const std::string &cmd)
 	if (containerId.empty() || cmd.empty())
 		return std::nullopt;
 
-	// The agent owns the exec protocol; the daemon sends the parsed argv.
 	Json::Value body;
 	auto cmdArray = Json::Value(Json::arrayValue);
 	for (const auto &arg : Utility::str2argv(cmd))
@@ -513,8 +783,6 @@ void DockerApiProcess::sweepOrphanContainers()
 			const auto appName = labels.isObject() ? GET_JSON_STR_VALUE(labels, DOCKER_LABEL_APP) : std::string();
 			if (appName.empty())
 				continue;
-			// Another node's container on the shared engine is not ours to judge;
-			// the node that owns it runs its own sweep.
 			if (!labels.isObject() || GET_JSON_STR_VALUE(labels, DOCKER_LABEL_NODE) != dockerNodeIdentity())
 				continue;
 			const auto app = Configuration::instance()->getApp(appName, false);
@@ -554,7 +822,6 @@ void DockerApiProcess::selfCheckDockerAgent()
 		return;
 	}
 
-	// A short retry covers the agent's boot race after the PSK hand-over.
 	for (int attempt = 1; attempt <= 3; attempt++)
 	{
 		try
@@ -594,8 +861,6 @@ void DockerApiProcess::adoptRecoveredContainer()
 	if (!containerId().empty())
 		return;
 
-	// Same ownership proof the agent's run operation applies: only a container
-	// labeled for this app is adopted.
 	auto resp = requestDockerAgent(web::http::methods::GET,
 									   Utility::stringFormat("/%s", m_containerName.c_str()), {}, nullptr);
 	if (resp->statusCode != web::http::status_codes::OK)
@@ -624,18 +889,15 @@ void DockerApiProcess::terminateImpl()
 {
 	const static char fname[] = "DockerApiProcess::terminateImpl() ";
 
-	// A pull in flight has no container; cancel ends its bounded request silently.
 	m_pullCancelled.store(true, std::memory_order_release);
 
 	auto containerId = takeContainerId();
 	if (containerId.empty())
 	{
-		// Image pulls are native child processes owned by AppProcess.
 		AppProcess::terminateImpl();
 		return;
 	}
 
-	// Graceful stop — SIGTERM first; docker returns as soon as the container exits.
 	const auto grace = stopGraceSeconds();
 	Json::Value stopBody;
 	stopBody["graceSeconds"] = grace;
@@ -645,14 +907,10 @@ void DockerApiProcess::terminateImpl()
 	if (resp->statusCode >= web::http::status_codes::BadRequest && resp->statusCode != web::http::status_codes::NotFound)
 	{
 		LOG_WAR << fname << "Graceful stop of container <" << containerId << "> failed <" << resp->text << ">";
-		// Never fall back to the host PID (exit handling may have reused it); the kill + delete below is the backstop.
 	}
 
-	// Persist the container's final logs before the delete removes them.
 	archiveContainerLogs(containerId);
 
-	// Kill — unless the container already exited (every stop of a completed run
-	// would otherwise log docker's "cannot kill ... is not running" noise).
 	const auto state = this->inspectState(containerId);
 	if (!state || (*state)["running"].asBool())
 	{
@@ -665,7 +923,6 @@ void DockerApiProcess::terminateImpl()
 		}
 	}
 
-	// Delete
 	resp = requestDockerAgent(web::http::methods::DEL, Utility::stringFormat("/%s", containerId.c_str()),
 								  {{"force", "1"}, {"volumes", "1"}}, nullptr);
 
@@ -674,7 +931,6 @@ void DockerApiProcess::terminateImpl()
 		LOG_WAR << fname << "Delete container <" << containerId << "> failed <" << resp->text << ">";
 	}
 
-	// Detach manually
 	this->detach();
 }
 
@@ -685,14 +941,13 @@ pid_t DockerApiProcess::startImpl(std::string cmd, std::string execUser, std::st
 {
 	const static char fname[] = "DockerApiProcess::startImpl() ";
 	LOG_DBG << fname << "Entered";
-	(void)stdinPipe; // registration rejects pipe stdin for container apps
-	(void)sandbox;   // a container is isolated by Docker, never by Landlock
+	(void)stdinPipe;
+	(void)sandbox;
 	{
 		std::lock_guard guard(m_dockerMutex);
 		m_stdoutFile = stdoutFile;
 	}
 
-	// Fail here: with the service off, the forwarded 404 would read as "image missing".
 	if (const auto unavailable = dockerUnavailableReason(); !unavailable.empty())
 	{
 		LOG_WAR << fname << "cannot start container application: " << unavailable;
@@ -700,7 +955,6 @@ pid_t DockerApiProcess::startImpl(std::string cmd, std::string execUser, std::st
 		return INVALID_PID;
 	}
 
-	// Image presence: on-demand runs never pull, managed applications arm the pull as an intermediate run.
 	auto resp = requestDockerAgent(web::http::methods::GET, "/image", {{"ref", m_dockerImage}}, nullptr);
 	if (resp->statusCode == web::http::status_codes::NotFound)
 	{
@@ -738,7 +992,6 @@ pid_t DockerApiProcess::startImpl(std::string cmd, std::string execUser, std::st
 		return INVALID_PID;
 	}
 
-	// Validate input metadata format
 	if (!stdinFileContent.isNull() && !stdinFileContent.isObject())
 	{
 		auto msg = std::string("input error format of metadata, should be a JSON format for Docker container definition: ") +
@@ -748,35 +1001,29 @@ pid_t DockerApiProcess::startImpl(std::string cmd, std::string execUser, std::st
 		return INVALID_PID;
 	}
 
-	// First-class fields were compiled into metadata by the application; labels are stamped agent-side.
 	auto createBody = stdinFileContent.isObject() ? stdinFileContent : Json::Value(Json::objectValue);
+	const auto normalizationFindings = normalizeDockerCreateBody(createBody);
 
-	// Set command
 	if (cmd.length())
 	{
 		createBody["Cmd"] = JSON::toJsonArray(Utility::str2argv(cmd));
 	}
 
-	// Set image
 	if (m_dockerImage.length())
 	{
 		createBody["Image"] = std::string(m_dockerImage);
 	}
 
-	// Container user follows the application's execution_user, the intuitive
-	// mapping; an explicit metadata User still wins.
 	if (execUser.length() && !HAS_JSON_FIELD(createBody, "User"))
 	{
 		createBody["User"] = execUser;
 	}
 
-	// Set working directory
 	if (workDir.length())
 	{
 		createBody["WorkingDir"] = workDir;
 	}
 
-	// Set environment variables
 	if (envMap.size())
 	{
 		auto array = Json::Value(Json::arrayValue);
@@ -789,7 +1036,6 @@ pid_t DockerApiProcess::startImpl(std::string cmd, std::string execUser, std::st
 		createBody["Env"] = array;
 	}
 
-	// Configure host settings
 	if (HAS_JSON_FIELD(createBody, "HostConfig") && !createBody["HostConfig"].isObject())
 	{
 		setStartError("Docker HostConfig must be a JSON object");
@@ -810,45 +1056,38 @@ pid_t DockerApiProcess::startImpl(std::string cmd, std::string execUser, std::st
 			hostConfig["NanoCPUs"] = static_cast<int64_t>(limit->m_cpuCores * 1e9);
 	}
 
-	// Keep the stopped container until its final state/logs are inspected.
 	hostConfig["AutoRemove"] = false;
 	Json::Value restartPolicy;
 	restartPolicy["Name"] = "no";
 	hostConfig["RestartPolicy"] = restartPolicy;
 	createBody["HostConfig"] = hostConfig;
 
-	// Shell mode's generated script never travels as a host bind (invisible to a
-	// docker.sock / sibling dockerd): it is inlined into the command instead.
 	inlineShellScriptCmd(createBody);
 
-	// Docker.HostSecurityPolicy: audited or rejected before the container exists.
-	{
-		const auto policy = Configuration::instance()->getDockerHostSecurityPolicy();
-		if (policy != "off")
-		{
-			const auto findings = dockerHostSecurityFindings(createBody);
-			if (!findings.empty())
-			{
-				std::string joined;
-				for (const auto &f : findings)
-					joined += (joined.empty() ? "" : "; ") + f;
-				if (policy == "enforce")
-				{
-					setStartError("Docker.HostSecurityPolicy=enforce rejected the container definition: " + joined);
-					LOG_WAR << fname << startError();
-					this->detach();
-					return INVALID_PID;
-				}
-				LOG_WAR << fname << "Docker.HostSecurityPolicy=audit: container <" << m_containerName << "> uses "
-						<< joined;
-			}
-		}
-	}
-
-	// One signed call: owned leftovers removed, container created, started, inspected.
-	// A managed application re-binds to a still-running orphan of its own instead
-	// of replacing it, so a node crash keeps the container and its in-container state.
 	const auto ownerApplication = owner().lock();
+	std::string workspaceRoot, hostWorkspaceRoot;
+	if (ownerApplication && !ownerApplication->isSystemProtected())
+	{
+		workspaceRoot = ownerApplication->sandboxWorkdir();
+		hostWorkspaceRoot = hostWorkspaceRootFor(workspaceRoot);
+	}
+	auto findings = dockerHostSecurityFindings(createBody, workspaceRoot, hostWorkspaceRoot);
+	findings.insert(findings.begin(), normalizationFindings.begin(), normalizationFindings.end());
+	const auto policy = Configuration::instance()->getDockerHostSecurityPolicy();
+	if (policy != "off" && !findings.empty())
+	{
+		std::string joined;
+		for (const auto &f : findings)
+			joined += (joined.empty() ? "" : "; ") + f;
+		if (policy == "enforce")
+		{
+			setStartError("Docker.HostSecurityPolicy=enforce rejected the container definition: " + joined);
+			LOG_WAR << fname << startError();
+			this->detach();
+			return INVALID_PID;
+		}
+		LOG_WAR << fname << "Docker.HostSecurityPolicy=audit: container <" << m_containerName << "> uses " << joined;
+	}
 	Json::Value runRequest;
 	runRequest["name"] = m_containerName;
 	runRequest["app"] = legacyContainerName();
@@ -867,7 +1106,6 @@ pid_t DockerApiProcess::startImpl(std::string cmd, std::string execUser, std::st
 	}
 
 	const auto runResponse = JSON::parse(resp->text, nullptr);
-	// The replaced leftover's final logs precede this run's own output.
 	const auto replacedLogs = GET_JSON_STR_VALUE(runResponse, "replacedLogs");
 	if (!stdoutFile.empty() && !replacedLogs.empty())
 	{
@@ -895,9 +1133,6 @@ pid_t DockerApiProcess::startImpl(std::string cmd, std::string execUser, std::st
 	if (pid > 1 && pid <= std::numeric_limits<pid_t>::max())
 	{
 		this->attach(static_cast<pid_t>(pid));
-		// A containerized daemon cannot see sibling containers' host PIDs;
-		// Docker's own state becomes the liveness authority
-		// (needsAlwaysExitPoll / reportBackendExit).
 		m_hostPidVisible.store(AppProcess::running(), std::memory_order_release);
 		m_containerRunning.store(true, std::memory_order_release);
 		LOG_INF << fname << "started pid <" << pid << "> (visible: " << m_hostPidVisible.load(std::memory_order_acquire)
@@ -922,17 +1157,14 @@ void DockerApiProcess::startApiImagePull(std::map<std::string, std::string> envM
 
 	m_pullCancelled.store(false, std::memory_order_release);
 	m_pullInFlight.store(true, std::memory_order_release);
-	// Accepted run without a PID — the early-exit handshake; the pull thread owns the report.
 	resolveStart(true, INVALID_PID);
 
-	// The thread holds the only strong self reference until its request ends.
 	auto self = std::dynamic_pointer_cast<DockerApiProcess>(shared_from_this());
 	std::thread(
 		[self = std::move(self), envMap = std::move(envMap), pullTimeoutSeconds, stdoutFile]() mutable
 		{
 			const static char pullName[] = "DockerApiProcess::imagePullThread ";
 
-			// A stop that raced this thread must not launch the pull; the exit report still fires.
 			if (self->m_pullCancelled.load(std::memory_order_acquire))
 			{
 				self->setStartError("image pull cancelled");
@@ -945,7 +1177,6 @@ void DockerApiProcess::startApiImagePull(std::map<std::string, std::string> envM
 			std::string progressDump;
 			try
 			{
-				// Daemon-side secrets in the body; same-reference pulls collapse agent-side.
 				Json::Value body;
 				body["ref"] = self->m_dockerImage;
 				body["timeoutSeconds"] = pullTimeoutSeconds;
@@ -999,7 +1230,6 @@ void DockerApiProcess::startApiImagePull(std::map<std::string, std::string> envM
 				LOG_INF << pullName << "image <" << self->m_dockerImage << "> pulled, progress bytes <"
 						<< progressDump.size() << ">, stdout file <" << (stdoutFile.empty() ? "<none>" : stdoutFile) << ">";
 
-			// The only exit report this PID-less run ever gets.
 			self->onExit(exitCode);
 			self->m_pullInFlight.store(false, std::memory_order_release);
 		})
@@ -1019,13 +1249,11 @@ const std::string DockerApiProcess::getOutputMsg(long *position, int maxSize, bo
 											nullptr);
 		if (resp->statusCode != web::http::status_codes::OK)
 		{
-			// An error body is not application output; fall back to the archived stdout file.
 			LOG_WAR << "DockerApiProcess::getOutputMsg() log fetch failed <" << resp->statusCode << ">";
 			return AppProcess::getOutputMsg(position, maxSize, readLine);
 		}
 
-		// The cursor advances only to fully delivered lines; truncated ones re-deliver on the next poll.
-		std::vector<std::tuple<std::string, long, size_t, size_t>> lines; // payload, epoch ns, start, payload end
+		std::vector<std::tuple<std::string, long, size_t, size_t>> lines;
 		const auto parsed = JSON::parse(resp->text, nullptr);
 		if (parsed.isObject() && parsed["lines"].isArray())
 		{
@@ -1065,7 +1293,6 @@ const std::string DockerApiProcess::getOutputMsg(long *position, int maxSize, bo
 			{
 				if (nanos < 0 || nanos <= *position)
 					continue;
-				// Fully delivered: neither end truncated nor beginning cut into.
 				if (start >= frontCut && payloadEnd <= output.size())
 					*position = nanos;
 			}
@@ -1073,10 +1300,6 @@ const std::string DockerApiProcess::getOutputMsg(long *position, int maxSize, bo
 		return output;
 	}
 
-	// No container is left (the run was stopped and its container removed, or it
-	// never created one): the output lives in this run's stdout slot, written by
-	// the terminate-time log archive. The base fallback reads the path attach()
-	// left behind, which is empty for container runs, and drops the archive.
 	if (const auto archiveFile = this->stdoutArchiveFile(); !archiveFile.empty())
 	{
 		try
@@ -1085,8 +1308,6 @@ const std::string DockerApiProcess::getOutputMsg(long *position, int maxSize, bo
 		}
 		catch (const std::invalid_argument &)
 		{
-			// A container-log cursor is a nanosecond stamp, not a byte offset:
-			// restart the archive read instead of failing the output request.
 			if (position)
 				*position = 0;
 			return Utility::readFileCpp(archiveFile, position, maxSize, readLine);
@@ -1127,7 +1348,6 @@ std::shared_ptr<HttpResponse> DockerApiProcess::requestDockerAgent(const web::ht
 	if (body)
 	{
 		bodyContent = JSON::dump(*body);
-		// Mask container Env and registry passwords in the logged copy.
 		auto logBody = *body;
 		if (logBody.isMember("createBody") && logBody["createBody"].isObject() && logBody["createBody"].isMember("Env"))
 			logBody["createBody"]["Env"] = "***";
@@ -1141,7 +1361,6 @@ std::shared_ptr<HttpResponse> DockerApiProcess::requestDockerAgent(const web::ht
 	std::string errorMsg = std::string("exception caught: ").append(path);
 	const long effectiveTimeout = timeoutSeconds > 0 ? timeoutSeconds : DOCKER_REQUEST_TIMEOUT_SECONDS;
 
-	// Idempotent GETs retry once (agent restart window); mutations never retry.
 	const int maxAttempts = (mtd == web::http::methods::GET) ? 2 : 1;
 	const auto requestStart = std::chrono::steady_clock::now();
 	for (int attempt = 1; attempt <= maxAttempts; attempt++)
@@ -1151,7 +1370,6 @@ std::shared_ptr<HttpResponse> DockerApiProcess::requestDockerAgent(const web::ht
 			const auto ssl = dockerAgentSslConfig();
 			response = RestClient::request(restURL, mtd, wrapperPath, bodyContent, header, query, effectiveTimeout,
 										   ssl ? &*ssl : nullptr);
-			// A transport failure returns normally with status 0 (the error callback never raises); retry like the exception path.
 			if (response->statusCode != 0 || attempt == maxAttempts)
 				break;
 		}
@@ -1175,17 +1393,14 @@ std::shared_ptr<HttpResponse> DockerApiProcess::requestDockerAgent(const web::ht
 	}
 	if (response->statusCode == 0)
 	{
-		// Never leave a fake status 0 success behind.
 		response->statusCode = web::http::status_codes::ServiceUnavailable;
 		response->text = "connection to the agent container service failed";
 	}
-	// Make a full-timeout stall visible with its duration.
 	LOG_DBG << fname << path << " status <" << response->statusCode << "> took <"
 			<< std::chrono::duration<double>(std::chrono::steady_clock::now() - requestStart).count() << "s>";
 	return response;
 }
 
-// The agent's inspect projection: {id, pid, running, exitCode, health, labels}.
 std::optional<Json::Value> DockerApiProcess::inspectState(const std::string &idOrName) const
 {
 	auto resp = requestDockerAgent(web::http::methods::GET, Utility::stringFormat("/%s", idOrName.c_str()), {}, nullptr);
@@ -1202,7 +1417,6 @@ std::optional<Json::Value> DockerApiProcess::inspectState(const std::string &idO
 	return state;
 }
 
-// The agent's log projection joined back into plain text (timestamps dropped).
 std::string DockerApiProcess::joinLogLines(const Json::Value &logs)
 {
 	if (!logs.isObject() || !logs["lines"].isArray())

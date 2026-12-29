@@ -23,9 +23,6 @@ resolve_script_dir() {
     CDPATH= cd -- "$(dirname -- "${source}")" && pwd -P
 }
 
-# Mirror Utility::initPaths: when no work-dir override is set, peek
-# BaseConfig.WorkingDirectory from <root>/work/config/config.yaml and then
-# <root>/config/config.yaml before falling back to <root>/work.
 peek_working_directory() {
     local root=$1 config value=""
     for config in "${root}/work/config/config.yaml" "${root}/config/config.yaml"; do
@@ -71,10 +68,7 @@ DEX_DIGITAL_HUMAN_CLIENT_FILE="${AUTH_SECRET_DIR}/digital-human-client"
 AUTHORIZATION_TEMPLATE="${APPMESH_ROOT}/config/authorization.yaml"
 AUTHORIZATION_RUNTIME="${APPMESH_WORK_DIR}/config/authorization.yaml"
 PASSHASH_HELPER="${APPMESH_ROOT}/bin/passhash"
-# Dex administration web UI binary (the fork's examples/example-app), run by
-# the dexuser System App through the admin-ui action below.
 ADMIN_UI_BIN="${APPMESH_ROOT}/bin/dexuser"
-# Writable TLS dir for Vault PKI provisioning; reads fall back to install ssl/.
 AUTH_TLS_DIR="${APPMESH_WORK_DIR}/ssl"
 AUTH_TLS_READ_DIR="${AUTH_TLS_DIR}"
 if [[ ! -f "${AUTH_TLS_DIR}/server.pem" && -f "${APPMESH_ROOT}/ssl/server.pem" ]]; then
@@ -87,32 +81,20 @@ AUTH_GRPC_CLIENT_CERT="${AUTH_TLS_READ_DIR}/client.pem"
 AUTH_GRPC_CLIENT_KEY="${AUTH_TLS_READ_DIR}/client-key.pem"
 readonly DEX_INITIAL_ADMIN_EMAIL="admin@appmesh.local"
 readonly DEX_INITIAL_ADMIN_USERNAME="admin"
-# Confidential client_credentials client for CI/unattended automation. Its
-# subject is derived from this id, so the App Mesh Principal is stable across
-# secret regeneration.
 readonly DEX_AUTOMATION_CLIENT_ID="appmesh-automation"
 readonly DEX_AUTOMATION_SUBJECT="ChJhcHBtZXNoLWF1dG9tYXRpb24"
 readonly DEX_AUTOMATION_ROLE="appmesh-maintenance"
-# Confidential client_credentials client for the container/Kubernetes agent.
 readonly DEX_CONTAINER_AGENT_CLIENT_ID="appmesh-container-agent"
 readonly DEX_CONTAINER_AGENT_SUBJECT="ChdhcHBtZXNoLWNvbnRhaW5lci1hZ2VudA"
 readonly DEX_CONTAINER_AGENT_ROLE="appmesh-agent"
-# Confidential client_credentials client for the digital-human integration.
 readonly DEX_DIGITAL_HUMAN_CLIENT_ID="appmesh-digital-human"
 readonly DEX_DIGITAL_HUMAN_SUBJECT="ChVhcHBtZXNoLWRpZ2l0YWwtaHVtYW4"
 readonly DEX_DIGITAL_HUMAN_ROLE="digital-human"
-# Stable OIDC subject for this packaged bootstrap identity. It is deliberately
-# not an Engine role binding; first-admin enrollment binds the verified tuple.
 readonly DEX_INITIAL_ADMIN_USER_ID="2d1c8c38-3898-4c89-a78b-3caa42f203c1"
-# Packaged read-only viewer identity. Bootstrap seeds its Principal for the
-# configured issuer and retires the factory-default-issuer binding left by
-# older templates. Its password is generated once; rotate/forget remain
-# administrator-only operations.
 readonly DEX_INITIAL_GUEST_EMAIL="guest@appmesh.local"
 readonly DEX_INITIAL_GUEST_USERNAME="guest"
 readonly DEX_INITIAL_GUEST_USER_ID="93ad39b4-eb6f-4945-97a1-3366451867fb"
 readonly DEX_INITIAL_GUEST_SUBJECT="CiQ5M2FkMzliNC1lYjZmLTQ5NDUtOTdhMS0zMzY2NDUxODY3ZmISBWxvY2Fs"
-# Issuer the packaged template historically hardcoded for the guest binding.
 readonly DEX_FACTORY_DEFAULT_ISSUER="http://127.0.0.1:6065/auth"
 
 AUTH_MODE=${APPMESH_AUTH_MODE:-builtin}
@@ -170,9 +152,6 @@ oidc_auth_value() {
     fi
 }
 
-# True only for a listen value bound to a loopback address, never 0.0.0.0 or
-# a routable interface. The administration UI and its gRPC API must stay
-# local-only so no proxy or published port can reach them.
 listen_is_loopback() {
     case "$1" in
         127.0.0.1:*|localhost:*|\[::1\]:*) return 0 ;;
@@ -227,7 +206,6 @@ stat_fmt() {
     esac
 }
 
-# Preserve target ownership; skip redundant chown for non-root installs.
 match_owner() {
     local owner=$1
     local target=$2
@@ -244,9 +222,6 @@ match_owner() {
 }
 
 hold_system_app() {
-    # A packaged System App may remain enabled in an immutable image even when
-    # runtime mode is external/follower. Stay healthy and inert instead of
-    # exiting into the Engine's restart policy; never initialize local state.
     trap 'exit 0' INT TERM
     while :; do
         sleep 3600
@@ -306,9 +281,6 @@ validate_service_client() {
     }
 }
 
-# Create a machine client credential once and reuse it on every later start;
-# an existing secret is never rotated, so machine clients keep working across
-# restarts and upgrades.
 ensure_service_client() {
     local file=$1 client_id=$2 label=$3
     if [[ -e "${file}" || -L "${file}" ]]; then
@@ -429,9 +401,6 @@ seed_builtin_principals() {
     grep -Fqx "    ${DEX_AUTOMATION_ROLE}:" "${source}" && add_role=0
     grep -Fqx "    ${DEX_CONTAINER_AGENT_ROLE}:" "${source}" && add_agent_role=0
     grep -Fqx "    ${DEX_DIGITAL_HUMAN_ROLE}:" "${source}" && add_digital_role=0
-    # Retire the guest binding when guest is disabled, and a binding from an
-    # older template pinned to the factory-default issuer (that one can never
-    # authenticate and only duplicates the identity in the principal list).
     retired_list=""
     if [[ ${guest_enabled_flag} -eq 0 ]] && grep -Fqx "    ${guest_id}:" "${source}"; then
         retired_list+=" ${guest_id}"
@@ -446,7 +415,6 @@ seed_builtin_principals() {
     if [[ -n "${retired_list}" ]]; then
         stripped=$(mktemp "${AUTHORIZATION_RUNTIME}.XXXXXX") || return 1
         chmod 600 "${stripped}"
-        # Drop the retired entries and the comment lines describing them.
         if ! awk -v retired_list="${retired_list}" '
             function retired(id) { return index(" " retired_list " ", " " id " ") > 0 }
             dropping {
@@ -536,7 +504,6 @@ seed_builtin_principals() {
                     (("execution_user" in seen) && seen["execution_user"] > 1) ||
                     (("roles" in seen) && seen["roles"] > 1))
                     guest_complete = 0
-                # The packaged guest always holds the viewer role.
                 if (!guest_role_ok)
                     roles[role_count++] = "appmesh-viewer"
                 print guest_header
@@ -728,7 +695,6 @@ seed_builtin_principals() {
         echo "authorization policy has no mergeable principals/roles sections; preserving it unchanged" >&2
         return 1
     fi
-    # Leave an already-complete policy untouched (the Engine rewrites it often).
     if [[ "${source}" == "${AUTHORIZATION_RUNTIME}" ]] && cmp -s "${temporary}" "${source}"; then
         rm -f "${temporary}" "${stripped}"
         return 0
@@ -739,21 +705,13 @@ seed_builtin_principals() {
     echo "Seeded or repaired built-in authorization bindings for issuer ${issuer}" >&2
 }
 
-# Deployments without refresh tokens drop the refresh_token grant from the
-# Dex grant types (render_dex_config); sessions then end at access-token
-# expiry. The Engine reads the same setting to advertise "refresh_token" in
-# the auth config. Exit status: 0 when refresh tokens are disabled, 1 when
-# enabled, 2 when the setting is invalid.
 refresh_tokens_disabled() {
     local refresh_token_value
     refresh_token_value="${APPMESH_AUTH_REFRESH_TOKEN:-$(oidc_value refresh_token true)}"
-    # Lowercase first: the Engine compares case-insensitively, so a mixed-case
-    # value would otherwise disable the advertised flow on one side only.
     refresh_token_value="$(printf '%s' "${refresh_token_value}" | tr '[:upper:]' '[:lower:]')"
     case "${refresh_token_value}" in
         0|false|off|disabled) return 0 ;;
         1|true) return 1 ;;
-        # Accept the same value set as the Engine (OidcTokenVerifier.cpp).
         *)
             echo "APPMESH_AUTH_REFRESH_TOKEN must be true or false" >&2
             return 2
@@ -761,8 +719,6 @@ refresh_tokens_disabled() {
     esac
 }
 
-# The packaged read-only viewer is opt-in. Fresh installations create only the
-# administrator; set APPMESH_AUTH_GUEST=on to provision guest@appmesh.local.
 guest_enabled() {
     case "${APPMESH_AUTH_GUEST:-off}" in
         on|ON|true|1|enabled) return 0 ;;
@@ -1072,7 +1028,7 @@ issue_access_token() {
 }
 
 list_access_tokens() {
-    local dir file token_id file_id principal label created expires expired now
+    local dir file token_id file_id principal label expires expired now
     dir=$(access_token_dir)
     now=$(date +%s)
     printf 'TOKEN_ID\tPRINCIPAL\tEXPIRES_AT\tLABEL\tSTATUS\n'
@@ -1091,7 +1047,6 @@ list_access_tokens() {
         [[ "${principal}" =~ ^oidc:[0-9a-f]{64}$ ]] || continue
         label=$(credential_value "${file}" label) || label=""
         validate_access_token_label "${label}" >/dev/null 2>&1 || continue
-        created=$(credential_value "${file}" created_at) || created=""
         expires=$(credential_value "${file}" expires_at) || expires=""
         [[ "${expires}" =~ ^[0-9]+$ ]] || continue
         expired=active
@@ -1318,8 +1273,6 @@ ensure_guest_credentials() {
         "${DEX_INITIAL_GUEST_USER_ID}" guest .dex-guest-initialized
 }
 
-# Guest is opt-in. Disabling it removes any legacy guest credential file
-# (including an upgraded plaintext password line) and its marker.
 retire_guest_credentials() {
     local path
     for path in "${DEX_GUEST_CREDENTIALS}" "${DEX_GUEST_CREDENTIAL_MARKER}"; do
@@ -1345,10 +1298,6 @@ rotate_initial_credentials() {
     echo "The initial administrator password was rotated. The password is printed once above and is not stored on disk; restart App Mesh to apply it." >&2
 }
 
-# Administrator-chosen password instead of a generated one. The password comes
-# from standard input (never argv/environment, which leak into ps, docker
-# inspect, and CI logs) and goes through the same write path as bootstrap and
-# rotate, so file metadata and hash validation stay identical.
 set_initial_password() {
     local password
     IFS= read -r password || [[ -n "${password}" ]] || {
@@ -1378,8 +1327,6 @@ set_initial_password() {
 }
 
 print_initial_password() {
-    # Read-only helper for first login: emit the bootstrap password. The
-    # plaintext stays absent after forget-initial-password; rotating creates one.
     validate_admin_credentials || return 1
     local password
     if ! password=$(credential_value "${DEX_INITIAL_CREDENTIALS}" password); then
@@ -1410,12 +1357,6 @@ forget_initial_password() {
     echo "Removed the initial administrator plaintext password. The existing password hash remains configured." >&2
 }
 
-# Serve the Dex administration web UI (bin/dexuser, built from the fork's
-# examples/example-app). It talks to the Dex administrative gRPC API over
-# mutual TLS, so it requires the same TLS material that gates the gRPC listener
-# in render_dex_config. A session or bearer is admitted only when the Engine
-# reports principal-set; the packaged automation client is exempt. It listens
-# on loopback only.
 admin_ui() {
     [[ ! -L "${ADMIN_UI_BIN}" && -f "${ADMIN_UI_BIN}" && -x "${ADMIN_UI_BIN}" ]] || {
         echo "The administration UI is unavailable: ${ADMIN_UI_BIN}" >&2
@@ -1433,14 +1374,6 @@ admin_ui() {
     grpc_listen=${APPMESH_AUTH_GRPC_LISTEN:-127.0.0.1:6067}
     require_loopback_listen APPMESH_AUTH_ADMIN_LISTEN "${listen}" || return 1
     require_loopback_listen APPMESH_AUTH_GRPC_LISTEN "${grpc_listen}" || return 1
-    # dexuser authentication contract: the runtime issuer it must validate
-    # sessions against, the same value rendered into dex.yaml above, and the
-    # engine it asks for the bearer's permissions. A valid token alone does not
-    # admit a session; the engine must report principal-set. Audience
-    # (appmesh-api) and session TTL keep dexuser defaults unless the operator
-    # exports APP_MESH_DEXUSER_AUDIENCE / APP_MESH_DEXUSER_SESSION_TTL himself.
-    # The auth-stack CA also signs the engine's TLS certificate. Override
-    # APP_MESH_DEXUSER_ENGINE_URL when the engine listener is not 6063.
     export APP_MESH_DEXUSER_ISSUER="${issuer}"
     export APP_MESH_DEXUSER_ENGINE_URL="${APP_MESH_DEXUSER_ENGINE_URL:-https://127.0.0.1:6063}"
     exec "${ADMIN_UI_BIN}" \
@@ -1453,9 +1386,6 @@ admin_ui() {
         --grpc-client-key "${AUTH_GRPC_CLIENT_KEY}"
 }
 
-# The administration UI and its Dex gRPC listener are off by default. Set
-# APPMESH_AUTH_ADMIN_UI=on in the service environment and restart to enable
-# them; the dexuser App then serves, otherwise it stays up and serves nothing.
 admin_ui_disabled() {
     case "${APPMESH_AUTH_ADMIN_UI:-off}" in
         on|ON|true|1|enabled) return 1 ;;
@@ -1469,8 +1399,6 @@ admin_ui_health() {
     exec curl --fail --silent --show-error --max-time 2 "http://${listen}/"
 }
 
-# The authorization policy a write must target: the runtime copy when it
-# exists, the packaged template otherwise.
 authorization_policy_source() {
     if [[ -e "${AUTHORIZATION_RUNTIME}" ]]; then
         [[ ! -L "${AUTHORIZATION_RUNTIME}" && -f "${AUTHORIZATION_RUNTIME}" ]] || {
@@ -1487,9 +1415,6 @@ authorization_policy_source() {
     printf '%s' "${AUTHORIZATION_TEMPLATE}"
 }
 
-# An undefined role makes the Engine reject the whole policy, so every caller
-# checks before it writes. Principal keys share the four-space indent of role
-# names, so the match is scoped to the roles section.
 policy_defines_role() {
     local source
     source=$(authorization_policy_source) || return 1
@@ -1501,9 +1426,6 @@ policy_defines_role() {
     ' "${source}"
 }
 
-# Bind one Principal to one role in the authorization policy. The Engine owns
-# this file and rewrites it on every administrative change, so a binding that
-# is written while the Engine runs can be lost.
 bind_principal() {
     local principal_id=$1
     local issuer=$2
@@ -1552,9 +1474,6 @@ bind_principal() {
     chmod 600 "${AUTHORIZATION_RUNTIME}"
 }
 
-# Remove one Principal from the authorization policy. It reports success when
-# the policy does not list the Principal, because the caller only needs the
-# entry to be absent.
 unbind_principal() {
     local principal_id=$1
     local source
@@ -1567,8 +1486,6 @@ unbind_principal() {
     local temporary
     temporary=$(mktemp "${AUTHORIZATION_RUNTIME}.XXXXXX") || return 1
     chmod 600 "${temporary}"
-    # A Principal is its own line plus the six-space fields below it. The next
-    # four-space key ends the block.
     if ! awk -v principal_id="${principal_id}" '
             $0 == "    " principal_id ":" { removing = 1; removed = 1; next }
             removing && /^      / { next }
@@ -1643,11 +1560,6 @@ admin_ui_post() {
     esac
 }
 
-# Create a Dex password user through the administration UI and bind its App
-# Mesh Principal. The password comes from standard input, like
-# set-initial-password: argv and the environment leak into ps, docker inspect,
-# and CI logs. The Principal ID is written to standard output; the report goes
-# to standard error.
 add_user() {
     local email=$1
     local role=${2:-appmesh-viewer}
@@ -1676,8 +1588,6 @@ add_user() {
             return 1
             ;;
     esac
-    # Check the role before the user is created. A half-done operation would
-    # leave an identity in Dex that no policy authorizes.
     policy_defines_role "${role}" || {
         echo "The authorization policy does not define the role ${role}" >&2
         return 1
@@ -1708,8 +1618,6 @@ add_user() {
     user_id="${random_hex:0:8}-${random_hex:8:4}-${random_hex:12:4}-${random_hex:16:4}-${random_hex:20:12}"
     username=${email%%@*}
 
-    # The UI hashes the password itself; hand it over through a private file so
-    # it never appears in a process argument list.
     local password_file
     password_file=$(mktemp "${AUTH_SECRET_DIR}/.add-user.XXXXXX") || return 1
     chmod 600 "${password_file}"
@@ -1723,8 +1631,6 @@ add_user() {
         --data-urlencode "password@${password_file}" 2>&1); then
         rm -f "${password_file}"
         printf '%s\n' "${ui_result}" >&2
-        # An existing identity keeps its original user ID, so the Principal ID
-        # cannot be derived here; report the case instead of printing a wrong one.
         case "${ui_result}" in
             *"already exists"*)
                 echo "Bind the role to the Principal that identity already uses:" >&2
@@ -1765,16 +1671,12 @@ add_user() {
     echo "${principal_id}"
 }
 
-# Remove a Dex password user through the administration UI and unbind its App
-# Mesh Principal. The Principal ID is written to standard output when known;
-# the report goes to standard error.
 delete_user() {
     local email=$1
     [[ -n "${email}" ]] || {
         echo "usage: appmesh-auth.sh delete-user <email>" >&2
         return 1
     }
-    # Dex compares static emails case-insensitively, so this guard does too.
     local email_lower
     email_lower=$(printf '%s' "${email}" | tr '[:upper:]' '[:lower:]')
     case "${email_lower}" in
@@ -1861,7 +1763,6 @@ derive_web_redirect_uri() {
         local address=${APPMESH_REST_RestListenAddress:-$(yaml_value "${DAEMON_CONFIG}" RestListenAddress 127.0.0.1)}
         local port=${APPMESH_REST_RestListenPort:-$(yaml_value "${DAEMON_CONFIG}" RestListenPort 6060)}
         local ssl=${APPMESH_REST_SSL_SSLEnabled:-$(yaml_value "${DAEMON_CONFIG}" SSLEnabled true)}
-        # Mirror the daemon's env coercion: TLS stays on only for exact "true" or a positive number.
         local scheme=http
         case "${ssl}" in
             true) scheme=https ;;
@@ -1888,9 +1789,6 @@ render_dex_config() {
     local issuer=${APPMESH_AUTH_ISSUER:-$(oidc_value issuer http://127.0.0.1:6065/auth)}
     local listen=${APPMESH_AUTH_LISTEN:-$(config_value listen 127.0.0.1:6065)}
     local telemetry_listen=${APPMESH_AUTH_TELEMETRY_LISTEN:-$(config_value telemetry_listen 127.0.0.1:6066)}
-    # A non-loopback Dex listener must speak TLS: the shared credential files
-    # are the listener certificate and key. Loopback stays plain HTTP so the
-    # local agent/UI proxy path needs no certificate.
     local web_tls=0
     if ! listen_is_loopback "${listen}"; then
         web_tls=1
@@ -1941,8 +1839,6 @@ render_dex_config() {
         require_loopback_listen APPMESH_AUTH_GRPC_LISTEN "${grpc_listen}" || return 1
         grpc_enabled=1
     fi
-    # Deployments without refresh tokens drop the refresh_token grant from the
-    # Dex grant types; refresh_tokens_disabled reads the deployment setting.
     local refresh_token_disabled=0 grant_types_rendered=0 refresh_token_status=0
     refresh_tokens_disabled || refresh_token_status=$?
     case ${refresh_token_status} in
@@ -1984,8 +1880,6 @@ render_dex_config() {
     while IFS= read -r line || [[ -n "${line}" ]]; do
         case "${line}" in
             "# __APPMESH_AUTH_GRPC_BEGIN__")
-                # Control markers, not configuration: never emit them, because
-                # the final check rejects any unresolved marker text.
                 [[ ${grpc_enabled} -eq 1 ]] || grpc_skip=1
                 continue
                 ;;
@@ -2093,7 +1987,6 @@ render_dex_config() {
         echo "The authentication configuration template contains an unresolved marker" >&2
         return 1
     fi
-    # A template drift must never silently keep a grant the operator disabled.
     if [[ ${refresh_token_disabled} -eq 1 && ${grant_types_rendered} -eq 0 ]]; then
         rm -f "${temporary}"
         echo "The authentication configuration template grantTypes line does not match; cannot drop the refresh_token grant" >&2
@@ -2164,30 +2057,14 @@ bootstrap_owner() {
 }
 
 prepare_dex_config() {
-    # Render deployment settings and the persisted bcrypt value into a private
-    # runtime file. The plaintext password is never materialized in Dex YAML.
     render_dex_config
 }
 
-# --- Cluster replication tokens (per follower, individually revocable) ------
-# Two interchangeable sources, selected by environment:
-#   file  (default): the accept list holds one bearer per line with an
-#          optional label; distribution is a projected token file.
-#   vault (real secrets service): the accepted per-follower tokens live in
-#          Vault KV v2 (secret/appmesh/replication/<label>). Issuing and
-#          revoking are KV operations against the component itself, every
-#          change lands in the Vault audit log, and both engine sides read
-#          live values: the owner lists per request, the follower reads its
-#          own entry per pull. Rotation propagates without any restart.
 replication_token_file() {
     echo "${APPMESH_AUTH_REPLICATION_TOKEN_FILE:-${AUTH_STATE_DIR}/replication/replication-token}"
 }
 
 replication_vault_addr() {
-    # The Vault tooling is opt-in: it activates only when the deployment
-    # selected the secrets-service source AND named an address — an empty
-    # address resolves to the file source, the same silent fallback the
-    # engine's AuthReplicator applies.
     [ "${APPMESH_AUTH_REPLICATION_TOKEN_SOURCE:-file}" = "vault" ] || return 1
     [ -n "${APPMESH_AUTH_REPLICATION_TOKEN_VAULT_ADDR:-}" ] || return 1
     echo "${APPMESH_AUTH_REPLICATION_TOKEN_VAULT_ADDR}"
@@ -2238,7 +2115,6 @@ vault_curl() {
     status=${out##*$'\n'}
     out=${out%$'\n'*}
     if [ "${status}" -ge 400 ] 2>/dev/null; then
-        # A miss (404) stays quiet: existence probes are routine.
         [ "${status}" -eq 404 ] && return 2
         echo "${out}" >&2
         return 1
@@ -2258,10 +2134,6 @@ sys.exit(1 if isinstance(errors, list) and errors else 0)' 2>/dev/null; then
 }
 
 vault_api() {
-    # vault_api <METHOD> <PATH> [JSON_BODY] — prints the response body and
-    # fails on a Vault error envelope or a transport failure. The credential
-    # is the owner's service token: one line, like the engine's VaultClient
-    # resolves it (two-line AppRole pairs are parsed by vault_tls_token).
     local token
     token=$(sed -n '1p' "${APPMESH_AUTH_REPLICATION_TOKEN_VAULT_TOKEN_FILE:?vault token file unset}" 2>/dev/null) || {
         echo "The Vault token file is not readable" >&2
@@ -2283,18 +2155,12 @@ issue_replication_token() {
     validate_replication_label "${1:-}" || return 1
     local token payload
     if replication_vault_addr >/dev/null; then
-        # A revoked label stays revoked: the tombstone written at revocation
-        # blocks this path too, not only the bootstrap.
         if vault_api GET "/v1/$(replication_vault_kv_path)/$1.revoked" >/dev/null 2>&1; then
             echo "Follower <$1> is revoked; delete the tombstone first (replication-token-restore $1)" >&2
             return 1
         fi
         token=$(openssl rand -hex 32) || { echo "Could not generate a token" >&2; return 1; }
         payload=$(python3 -c 'import json,sys;print(json.dumps({"data":{"token":sys.argv[1]}}))' "${token}") || return 1
-        # KV v2 put on an existing key is the rotation; the follower reads the
-        # new value on its next pull. A fresh label also needs its policy,
-        # AppRole and delivered credential — the same chain the bootstrap
-        # builds (a bare KV entry alone serves no new follower).
         vault_api PUT "/v1/$(replication_vault_kv_path)/$1" "${payload}" >/dev/null || return 1
         local dir
         dir=$(dirname "$(replication_token_file)")
@@ -2316,8 +2182,6 @@ issue_replication_token() {
         return 1
     fi
     if [ "${rotate}" -eq 1 ]; then
-        # Rotation: replace the accept line and rewrite the follower's file in
-        # place; the follower re-reads its token on the next pull.
         local tmp="${file}.tmp.$$"
         awk -v n="$1" '!(NF >= 2 && $2 == n)' "${file}" > "${tmp}" || { rm -f "${tmp}"; return 1; }
         chmod 600 "${tmp}"
@@ -2330,40 +2194,25 @@ issue_replication_token() {
         echo "Rotated the replication token for <${1}>" >&2
     fi
     chmod 600 "${file}"
-    echo "${token}" # shown exactly once; the label stays in the file for audit
+    echo "${token}"
 }
 
 revoke_replication_token() {
     validate_replication_label "${1:-}" || return 1
     if replication_vault_addr >/dev/null; then
-        # Persistent revocation, not a bare KV DELETE (a soft delete the next
-        # bootstrap would undo by re-issuing): a tombstone entry checked
-        # before any issuance, the accepted token deleted, the follower's
-        # AppRole and its policy destroyed. The tombstone lands first — a
-        # revoke interrupted mid-way then leaves a still-working follower
-        # (rerun to finish) instead of one that resurrects on restart.
         local dir payload
         dir=$(dirname "$(replication_token_file)")
         payload=$(python3 -c 'import json,time;print(json.dumps({"data":{"revoked_at":time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}}))') || return 1
         vault_api PUT "/v1/$(replication_vault_kv_path)/$1.revoked" "${payload}" >/dev/null ||
             { echo "Could not write the revocation tombstone for <${1}> in Vault (check Vault reachability and the owner credential)" >&2; return 1; }
-        # Exit code 2 (HTTP 404) from the data delete means the entry never
-        # existed; anything else is a broken Vault or owner credential.
         local del_rc=0
         vault_api DELETE "/v1/$(replication_vault_kv_path)/$1" >/dev/null 2>&1 || del_rc=$?
         case "${del_rc}" in
             0|2) ;;
             *) echo "Could not revoke replication token <${1}> in Vault (check Vault reachability and the owner credential)" >&2; return 1 ;;
         esac
-        # The machine identity dies with the role: a delivered credential
-        # (role_id + secret_id file a follower still holds) can no longer log
-        # in, and the policy it referenced is gone too.
         vault_api DELETE "/v1/auth/approle/role/appmesh-follower-$1" >/dev/null 2>&1 || true
         vault_api DELETE "/v1/sys/policies/acl/appmesh-follower-$1" >/dev/null 2>&1 || true
-        # Remove the credential file when this master's replication directory
-        # is writable (the compose topology mounts it read-write); a follower
-        # holding a copy is stranded safely — the AppRole is destroyed and
-        # the tombstone blocks every re-issue.
         rm -f "${dir}/$1.vault-token" 2>/dev/null || true
         echo "Revoked replication token <$1> in Vault; its next pull is rejected"
         echo "To re-enable: replication-token-restore $1" >&2
@@ -2384,18 +2233,11 @@ revoke_replication_token() {
     fi
     chmod 600 "${tmp}"
     mv "${tmp}" "${file}"
-    # Truncate (not delete) a provisioned slot: an empty file stays "present"
-    # so bootstrap provisioning does not silently re-enable the follower. To
-    # re-enable, rotate with: replication-token <label> (or delete the slot
-    # file and restart the owner bootstrap).
     slot="$(dirname "${file}")/$1.token"
     [ -f "${slot}" ] && : > "${slot}" && chmod 600 "${slot}"
     echo "Revoked replication token <${1}>; its next pull is rejected"
 }
 
-# Undo a Vault revocation (the file source has no tombstone; rotate instead).
-# Deletes the tombstone and re-runs the bootstrap chain; the follower must
-# receive the new credential file before it pulls again.
 restore_replication_token() {
     validate_replication_label "${1:-}" || return 1
     replication_vault_addr >/dev/null || {
@@ -2439,10 +2281,6 @@ for key in json.load(sys.stdin)["data"]["keys"]:
     awk 'NF && $1 !~ /^#/ { print (NF >= 2 ? $2 : "shared") }' "${file}"
 }
 
-# Provision per-follower replication tokens for the declared follower set
-# (APPMESH_AUTH_REPLICATION_FOLLOWERS, space or comma separated). Idempotent:
-# an existing token is never regenerated; rotation is a deliberate
-# replication-token re-issue.
 ensure_replication_follower_tokens() {
     local followers=${APPMESH_AUTH_REPLICATION_FOLLOWERS:-}
     [ -n "${followers}" ] || return 0
@@ -2450,7 +2288,6 @@ ensure_replication_follower_tokens() {
     dir="$(dirname "$(replication_token_file)")"
     mkdir -p "${dir}"
     followers=${followers//,/ }
-    # Word-split without globbing: a label carrying '*' must stay a label.
     printf '%s\n' "${followers}" | tr -s ' \t' '\n' | while IFS= read -r label; do
         [ -n "${label}" ] || continue
         validate_replication_label "${label}" || exit 1
@@ -2462,8 +2299,6 @@ ensure_replication_follower_tokens() {
     done
 }
 
-# File source: one single-token file per follower, registered as a labeled
-# line in the accept list (projected-secret pattern; read-only mounts).
 ensure_replication_file_token() {
     local label=$1 dir=$2 token
     [ -f "${dir}/${label}.token" ] && return 0
@@ -2474,17 +2309,8 @@ ensure_replication_file_token() {
     echo "Issued the replication token for follower <${label}>" >&2
 }
 
-# Vault source: the KV entry is the accepted token. The follower's machine
-# identity is an AppRole (role_id + one secret_id), the standard Vault
-# issuance for non-human callers: the engine logs in for a fresh client token
-# on every pull, and the role's policy can read its own KV entry only. The
-# credential file is the single bootstrap secret delivered through the volume.
 ensure_replication_vault_token() {
     local label=$1 dir=$2 token payload policy role role_id secret_id
-    # Revocation is persistent: the tombstone entry (written before the KV
-    # delete at revoke time) survives restarts, so a bootstrap never
-    # re-issues a revoked follower. "Never issued" (404, no tombstone) is
-    # the only path that auto-issues. Undo: replication-token-restore.
     if vault_api GET "/v1/$(replication_vault_kv_path)/${label}.revoked" >/dev/null 2>&1; then
         echo "Skipping follower <${label}>: revoked (tombstone at $(replication_vault_kv_path)/${label}.revoked)" >&2
         return 0
@@ -2542,21 +2368,7 @@ PY
 }
 
 
-# --- Cluster TLS material (central issuance through the Vault PKI) ----------
-# Two interchangeable sources, selected by APPMESH_SSL_SOURCE exactly like the
-# replication tokens above:
-#   file  (default): each node self-signs its six-file set (docker entrypoint
-#          / setup.sh) and the compose cluster shares the owner CA by volume.
-#   vault (real PKI): one cluster CA lives in the Vault PKI engine and signs
-#          every node's leaf certificates — owner and followers alike — so any
-#          node verifies any peer. The CA private key never leaves Vault:
-#          this path writes the five daemon-consumed files and no ca-key.pem.
-# Issuing and renewing are operator actions (bootstrap, tls-renew); the engine
-# only ever consumes files and serves new material after a restart.
 ssl_vault_addr() {
-    # Opt-in like the replication tooling: it activates only when the
-    # deployment selected the central source. The address defaults to the
-    # replication deployment's Vault when no dedicated one was pinned.
     [ "${APPMESH_SSL_SOURCE:-file}" = "vault" ] || return 1
     echo "${APPMESH_SSL_VAULT_ADDR:-${APPMESH_AUTH_REPLICATION_TOKEN_VAULT_ADDR:-}}"
 }
@@ -2570,17 +2382,10 @@ ssl_vault_pki_role() {
 }
 
 vault_tls_api() {
-    # vault_tls_api <ADDR> <TOKEN> <METHOD> <PATH> [JSON_BODY] — the PKI
-    # companion of vault_api, parametrized on address and token so one helper
-    # serves the owner's service token and the follower AppRole logins.
     vault_curl "$@"
 }
 
 vault_tls_token() {
-    # Resolve the bootstrap credential exactly like the engine's VaultClient:
-    # one line is a static service token (the owner's); a non-empty second
-    # line is an AppRole (role_id, secret_id) whose login mints a fresh client
-    # token. A lone trailing newline stays the one-line form.
     local addr=$1 file token secret_id payload
     file=$(ssl_vault_token_file)
     [ -n "${file}" ] && [ -f "${file}" ] || {
@@ -2600,14 +2405,6 @@ vault_tls_token() {
 }
 
 tls_trusts_vault_ca() {
-    # True when the five daemon-consumed files are complete, the installed
-    # ca.pem is byte-identical to the argument CA, and both leaves chain to
-    # it. Material from any other origin — a previous self-signed set, a
-    # replaced CA, a bootstrap interrupted between the CA and leaf writes —
-    # fails and is re-issued: the check doubles as the migration path from
-    # the file source and as the self-heal for a half-written set (peers
-    # verify against the installed ca.pem, so leaves that chain to the
-    # fetched CA but not to the installed one are not good enough).
     local ca_file=$1 leaf
     for leaf in ca.pem server.pem server-key.pem client.pem client-key.pem; do
         [ -f "${AUTH_TLS_DIR}/${leaf}" ] || return 1
@@ -2635,10 +2432,6 @@ print(json.dumps(payload))' "${common_name}" "${dns}" "${ips}") || return 1
 }
 
 write_vault_leaf() {
-    # Atomically install one issued pair: certificate 644, private key 600.
-    # The Vault response arrives on stdin — the private key never sits in a
-    # process's argv. The paths are argv (not secret), so the program itself
-    # rides a -c string and stdin stays the data channel.
     local cert_path=$1 key_path=$2
     python3 -c '
 import json, os, sys
@@ -2671,8 +2464,6 @@ provision_tls_vault() {
     temporary="${AUTH_TLS_DIR}/.vault-ca.$$"
     rm -f "${temporary}"
 
-    # The trust anchor: the root certificate, or the issuing chain when an
-    # operator layers an intermediate CA on the engine.
     vault_tls_api "${addr}" "" GET /v1/pki/cert/ca |
         python3 -c 'import sys,json;print(json.load(sys.stdin)["data"]["certificate"])' \
         >"${temporary}" || { rm -f "${temporary}"; return 1; }
@@ -2700,14 +2491,6 @@ provision_tls_vault() {
     # the alias the overlay already dials.
     common_name=${common_name//_/-}
 
-    # Both leaves are issued before any file changes: a failure mid-way must
-    # not leave a half-replaced set. The CA lands first: an interruption then
-    # leaves new CA + old leaves, which the next bootstrap detects (the
-    # installed ca.pem no longer matches, the leaves no longer chain) and
-    # re-issues — leaves-first would strand old CA + new leaves, a state the
-    # trust check could not see. An existing ca.pem is rewritten in place
-    # (same inode): the compose topology projects exactly that file into the
-    # followers and the MCP service.
     response=$(issue_vault_certificate "${addr}" "${token}" "${role}" \
         "${common_name}" "${san_dns}" "${san_ip}") || { rm -f "${temporary}"; return 1; }
     server_response=${response}
@@ -2722,22 +2505,15 @@ provision_tls_vault() {
     fi
     printf '%s' "${server_response}" | write_vault_leaf "${AUTH_TLS_DIR}/server.pem" "${AUTH_TLS_DIR}/server-key.pem" || return 1
     printf '%s' "${response}" | write_vault_leaf "${AUTH_TLS_DIR}/client.pem" "${AUTH_TLS_DIR}/client-key.pem" || return 1
-    # A stale signing key from the file source has no business here: this
-    # node's certificates are issued by Vault, never locally.
     rm -f "${AUTH_TLS_DIR}/ca-key.pem"
     echo "Issued the TLS certificates for <${common_name}> from the Vault PKI" >&2
 }
 
 ensure_tls_material() {
-    # Bootstrap hook on every node: central issuance when the deployment
-    # selected the Vault PKI source; the file source self-signs in the docker
-    # entrypoint / setup and needs nothing here.
     ssl_vault_addr >/dev/null || return 0
     provision_tls_vault 0
 }
 
-# Vault-source bootstraps wait here instead of crash-looping into restart:always; the
-# file source has no network dependency and returns immediately.
 wait_vault_ready() {
     replication_vault_addr >/dev/null || ssl_vault_addr >/dev/null || return 0
     local delay=1
@@ -2751,14 +2527,10 @@ wait_vault_ready() {
 vault_credential_ready() {
     local addr token
     if is_auth_owner && replication_vault_addr >/dev/null; then
-        # Minted last by the Vault bootstrap: a valid owner token implies
-        # the mounts exist; the scoped policy has no sys/mounts read.
         vault_api GET /v1/auth/token/lookup-self >/dev/null 2>&1 || return 1
     fi
     if ssl_vault_addr >/dev/null; then
         addr=$(ssl_vault_addr)
-        # An unset address is a permanent configuration error that
-        # provision_tls_vault reports; there is nothing to wait for here.
         [ -n "${addr}" ] || return 0
         token=$(vault_tls_token "${addr}" 2>/dev/null) || return 1
         vault_tls_api "${addr}" "${token}" GET /v1/pki/cert/ca >/dev/null 2>&1 || return 1
@@ -2766,7 +2538,6 @@ vault_credential_ready() {
     return 0
 }
 
-# Sourced by tests to exercise individual helpers; only a direct run dispatches.
 if [[ "${BASH_SOURCE[0]}" != "$0" ]]; then
     return 0
 fi
@@ -2774,14 +2545,7 @@ fi
 action=${1:-}
 case "${action}" in
     bootstrap)
-        # One-shot install-time initialization (setup.sh / docker entrypoint).
-        # The `dex` subcommand re-runs both steps idempotently on every start,
-        # so this only pre-creates the credentials and runtime configuration.
         wait_vault_ready
-        # Every node — owner and followers — provisions its TLS material
-        # before anything reads it: a non-loopback Dex listener renders TLS
-        # paths that must already exist. The file source self-signs in the
-        # docker entrypoint / setup.
         ensure_tls_material
         if is_builtin_auth && is_auth_owner; then
             bootstrap_owner

@@ -1,4 +1,3 @@
-// src/daemon/process/ProcessService.h
 #pragma once
 
 #include <atomic>
@@ -26,7 +25,6 @@ public:
 	ProcessService();
 	~ProcessService();
 
-	// Non-copyable, non-movable
 	ProcessService(const ProcessService &) = delete;
 	ProcessService &operator=(const ProcessService &) = delete;
 	ProcessService(ProcessService &&) = delete;

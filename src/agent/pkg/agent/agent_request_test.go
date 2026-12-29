@@ -8,9 +8,6 @@ import (
 	"testing"
 )
 
-// TestNewRequestFromHTTPPassesBodyThrough asserts the proxy forwards request
-// bodies byte-for-byte: HTML entities are valid payload data (query strings in
-// metadata, literal text) and must reach the daemon unmodified.
 func TestNewRequestFromHTTPPassesBodyThrough(t *testing.T) {
 	body := `{"command":"echo a&amp;b","metadata":"https://host/path?a=1&b=2","text":"x &#65;&lt; y"}`
 
@@ -24,12 +21,6 @@ func TestNewRequestFromHTTPPassesBodyThrough(t *testing.T) {
 	}
 }
 
-// TestNewRequestFromHTTPKeepsEncodedRequestURI pins the signature-hop
-// fidelity: the frame's request_uri must stay byte-identical to the
-// percent-encoded path the client put on the wire (a kept %2F, lowercase hex
-// untouched, %20 for space), because the daemon verifies request signatures
-// over exactly those bytes — the decoded req.URL.Path would 401 every signed
-// request carrying escapes.
 func TestNewRequestFromHTTPKeepsEncodedRequestURI(t *testing.T) {
 	const rawPath = "/appmesh/apps/%e4%b8%ad%2Fname%20x"
 	req := httptest.NewRequest(http.MethodGet, rawPath+"?k=%2Fv", nil)
@@ -41,7 +32,6 @@ func TestNewRequestFromHTTPKeepsEncodedRequestURI(t *testing.T) {
 		t.Fatalf("frame request_uri = %q, want the wire-encoded path %q", r.RequestURI, rawPath)
 	}
 
-	// A path without escapes passes through unchanged as well.
 	req = httptest.NewRequest(http.MethodGet, "/appmesh/apps", nil)
 	r, err = newRequestFromHTTP(req)
 	if err != nil {
@@ -52,10 +42,6 @@ func TestNewRequestFromHTTPKeepsEncodedRequestURI(t *testing.T) {
 	}
 }
 
-// TestForwardAppMeshRequestKeepsEncodedTarget asserts the HTTP forward hop
-// rebuilds the target URL from the request's original encoding: the target
-// daemon verifies signatures over the encoded path bytes, and no trailing "?"
-// is appended when the query is empty.
 func TestForwardAppMeshRequestKeepsEncodedTarget(t *testing.T) {
 	got := make(chan string, 1)
 	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -88,7 +74,6 @@ func TestForwardAppMeshRequestKeepsEncodedTarget(t *testing.T) {
 	}
 }
 
-// Direct clients get X-Forwarded-Host overwritten; forwarded peers keep the entry-pinned host.
 func TestNewRequestFromHTTPForwardedHost(t *testing.T) {
 	cases := []struct {
 		name, forwarded, supplied, want string
@@ -118,7 +103,6 @@ func TestNewRequestFromHTTPForwardedHost(t *testing.T) {
 	}
 }
 
-// The forward marker survives the strip; the route marker does not.
 func TestStripInternalClientProofKeepsForwardMarker(t *testing.T) {
 	req := httptest.NewRequest(http.MethodPost, "/appmesh/apps/a/task", strings.NewReader("{}"))
 	req.Header.Set(HTTPHeaderKeyAppmeshForwarded, "1")
@@ -132,8 +116,6 @@ func TestStripInternalClientProofKeepsForwardMarker(t *testing.T) {
 	}
 }
 
-// TestLocalProcessProof pins who may carry worker process proof through the
-// agent: only a loopback caller, and never through a forwarded target.
 func TestLocalProcessProof(t *testing.T) {
 	const key = "  process-key-1  "
 	cases := []struct {
@@ -163,8 +145,6 @@ func TestLocalProcessProof(t *testing.T) {
 	}
 }
 
-// TestLocalProcessProofDroppedWithoutHeader covers a loopback caller that
-// sends no proof: nothing is invented for it.
 func TestLocalProcessProofDroppedWithoutHeader(t *testing.T) {
 	req := httptest.NewRequest(http.MethodGet, "/appmesh/apps/wk/task", nil)
 	if got := localProcessProof(req); got != "" {

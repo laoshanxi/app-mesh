@@ -16,8 +16,6 @@
 namespace
 {
 	constexpr int REQUEST_TIMEOUT_SECONDS = 5;
-	// A Vault outage must not take the pull loop's thread for a long ride;
-	// one short retry smooths a leader election blip.
 	constexpr int READ_ATTEMPTS = 2;
 	constexpr int64_t DEFAULT_TOKEN_TTL_SECONDS = 300;
 	const char *ENV_VAULT_CACERT = "APPMESH_VAULT_CACERT";
@@ -37,16 +35,12 @@ namespace
 		return config.address + '\0' + roleId + '\0' + secretId;
 	}
 
-	/// Vault HTTP failure with the status attached, so a caller can tell one
-	/// revoked entry (404) from an outage.
 	struct VaultRequestError : std::runtime_error
 	{
 		VaultRequestError(const std::string &message, int status) : std::runtime_error(message), status(status) {}
 		const int status;
 	};
 
-	/// https verifies by default (APPMESH_VAULT_CACERT or the system store);
-	/// only APPMESH_VAULT_TLS_SKIP_VERIFY opts out. Inert for http addresses.
 	ClientSSLConfig vaultTlsConfig(const VaultClient::Config &config)
 	{
 		ClientSSLConfig ssl;
@@ -65,7 +59,6 @@ namespace
 		Json::Value body(Json::objectValue);
 		body["role_id"] = roleId;
 		body["secret_id"] = secretId;
-		// AppRole login takes no X-Vault-Token: issue it directly.
 		const auto ssl = vaultTlsConfig(config);
 		const auto response = RestClient::request(config.address, web::http::methods::POST, "/v1/auth/approle/login",
 												  JSON::dump(body), {}, {}, REQUEST_TIMEOUT_SECONDS, &ssl);
@@ -90,7 +83,7 @@ namespace
 	struct ResolvedCredential
 	{
 		std::string token;
-		std::string cacheKey; // non-empty when backed by AppRole cache
+		std::string cacheKey;
 	};
 
 	ResolvedCredential resolveAccessToken(const VaultClient::Config &config, bool forceRefresh = false)
@@ -174,9 +167,6 @@ namespace
 		}
 	}
 
-	/// The KV path honors the same override the operator tooling uses
-	/// (APPMESH_REPLICATION_VAULT_KV_PATH), so a custom prefix deploys
-	/// consistently on both sides: the engine reads what the tooling writes.
 	std::string kvPath()
 	{
 		const auto custom = Utility::getenvTrimmed("APPMESH_REPLICATION_VAULT_KV_PATH");
@@ -191,7 +181,6 @@ namespace
 			const auto response = vaultRequestWithCredential(
 				config, cred, std::string("/v1/") + VaultClient::KV_MOUNT + "/data/" + kvPath() + "/" + label);
 			const auto root = JSON::parse(response->text);
-			// KV v2 wraps values: {"data": {"data": {"token": ...}, ...}}
 			return root["data"]["data"]["token"].asString();
 		}
 		catch (const VaultRequestError &e)
@@ -201,7 +190,7 @@ namespace
 			throw;
 		}
 	}
-} // namespace
+}
 
 std::vector<AuthReplication::AcceptedToken> VaultClient::listReplicationTokens(const Config &config)
 {
@@ -214,7 +203,6 @@ std::vector<AuthReplication::AcceptedToken> VaultClient::listReplicationTokens(c
 	}
 	catch (const VaultRequestError &e)
 	{
-		// An empty KV store lists as 404: that is "no entries", not an outage.
 		if (e.status == 404)
 			return {};
 		throw;

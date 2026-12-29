@@ -39,7 +39,6 @@ async function request(method, url, data = null, config = {}) {
   return response.data;
 }
 
-// ---- Namespaces ----
 
 export function listNamespaces() {
   return request("get", NAMESPACE_PATH);
@@ -59,7 +58,6 @@ export function deleteNamespace(namespace, force = false) {
   });
 }
 
-// ---- Roles ----
 
 export function listRoles(namespace) {
   return request("get", namespacePath(namespace, "roles"));
@@ -77,7 +75,6 @@ export function deleteRole(namespace, name) {
   return request("delete", namespacePath(namespace, "roles", name));
 }
 
-// ---- Bindings ----
 
 export function listBindings(namespace) {
   return request("get", namespacePath(namespace, "bindings"));
@@ -102,7 +99,6 @@ export function effectiveBindings(namespace, subject, resource = "") {
   return request("get", `${namespacePath(namespace, "bindings")}/effective`, null, { params });
 }
 
-// ---- Groups ----
 
 export function listGroups() {
   return request("get", "/appmesh/security/groups");
@@ -120,7 +116,6 @@ export function deleteGroup(name) {
   return request("delete", `/appmesh/security/groups/${pathSegment(name, "group name")}`);
 }
 
-// ---- Declarative policy ----
 
 export function exportPolicy() {
   return request("get", "/appmesh/security/policy");

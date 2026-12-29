@@ -1,4 +1,3 @@
-// constants.rs
 
 // HTTP headers
 pub const HTTP_HEADER_JWT_AUTHORIZATION: &str = "Authorization";

@@ -27,7 +27,6 @@ class ClientCredentialsProvider(TokenProvider):
         self._token = None
         self._refresh_at = None
         self._dead = False
-        # Fail early on an unreadable or incomplete credential file.
         self._read_credential()
 
     def _read_credential(self):

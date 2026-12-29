@@ -43,7 +43,7 @@ class ServeOrphanedResultTest(unittest.TestCase):
             'from client waiting for response"}')
         with self.assertLogs("llm_agent", level="WARNING") as logs:
             _run_serve_once(ctx)
-        self.assertEqual(ctx.send_task_result.call_count, 1)  # no internal_error re-send
+        self.assertEqual(ctx.send_task_result.call_count, 1)
         self.assertIn("no receiver", logs.output[0])
 
     def test_other_send_failure_keeps_error_path(self):

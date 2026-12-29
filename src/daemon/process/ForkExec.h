@@ -1,4 +1,3 @@
-// src/daemon/process/ForkExec.h
 #pragma once
 
 #if !defined(_WIN32)

@@ -221,7 +221,6 @@ pub enum Commands {
     Workflow(WorkflowArgs),
 }
 
-// ─── Auth ────────────────────────────────────────────────────────────────────
 
 #[derive(Parser)]
 pub struct LogonArgs {
@@ -256,7 +255,6 @@ pub struct LogoffArgs {
 #[derive(Parser)]
 pub struct LoginfoArgs {}
 
-// ─── App Management ──────────────────────────────────────────────────────────
 
 #[derive(Parser)]
 pub struct AddArgs {
@@ -475,7 +473,6 @@ pub struct RestartArgs {
     pub all: bool,
 }
 
-// ─── Execution ───────────────────────────────────────────────────────────────
 
 #[derive(Parser)]
 pub struct RunArgs {
@@ -634,7 +631,6 @@ pub struct ShellArgs {
     pub command: Vec<String>,
 }
 
-// ─── File Operations ─────────────────────────────────────────────────────────
 
 #[derive(Parser)]
 pub struct GetArgs {
@@ -677,7 +673,6 @@ pub struct RmfileArgs {
     pub remote: String,
 }
 
-// ─── System Management ──────────────────────────────────────────────────────
 
 #[derive(Parser)]
 pub struct LabelArgs {
@@ -714,7 +709,6 @@ pub struct ResourceArgs {}
 #[derive(Parser)]
 pub struct MetricArgs {}
 
-// ─── Namespaces, Authorization, Groups, Apply ───────────────────────────────
 
 #[derive(Parser)]
 pub struct NamespaceArgs {
@@ -951,7 +945,6 @@ pub struct ApplyArgs {
     pub dry_run: bool,
 }
 
-// ─── Workflow Management ───────────────────────────────────────────────────
 
 #[derive(Parser)]
 pub struct WorkflowArgs {

@@ -4,7 +4,6 @@ import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
-import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
@@ -227,9 +226,6 @@ public class AppMeshClientTCP extends AppMeshClient {
     @Override
     public HttpURLConnection request(String method, String path, Object body, Map<String, String> headers,
             Map<String, String> params) throws IOException {
-        // Same 401 refresh-retry contract as the HTTP transport: when a refresh-capable
-        // provider is attached and the caller did not set an explicit Authorization
-        // header, one provider refresh and one replay (mirroring the Python SDK).
         TokenProvider provider = callerManagesAuth(headers) ? null : getTokenProvider();
         String sentToken = provider == null ? null : provider.getAccessToken();
         HttpURLConnection connection = doRequest(method, path, body, headers, params, sentToken);
@@ -354,7 +350,6 @@ public class AppMeshClientTCP extends AppMeshClient {
 
             ResponseMessage resp;
             if (demuxer != null && demuxer.isRunning()) {
-                // Demuxer is active: register before send to avoid race
                 demuxer.registerPending(req.uuid);
                 try {
                     // Re-check after register: racing stop()'s pending.clear() would leave the latch never counted down
@@ -362,7 +357,6 @@ public class AppMeshClientTCP extends AppMeshClient {
                         throw new TransportDisconnectedException("connection lost before request was sent");
                     }
                     tcpTransport.sendMessage(data);
-                    // No wait cap: null means the demuxer stopped (disconnect), not a slow request
                     resp = demuxer.waitForResponse(req.uuid);
                     if (resp == null) {
                         throw new TransportDisconnectedException("connection lost while waiting for response");
@@ -371,20 +365,15 @@ public class AppMeshClientTCP extends AppMeshClient {
                     demuxer.unregisterPending(req.uuid);
                 }
             } else {
-                // Legacy synchronous mode: hold one lock across send+receive so
-                // concurrent callers cannot interleave and read each other's response.
                 synchronized (tcpTransport) {
                     tcpTransport.sendMessage(data);
                     while (true) {
                         byte[] respBuf = tcpTransport.receiveMessage();
                         if (respBuf == null || respBuf.length == 0) {
-                            // EOF frame: the transport is dead; close it so the next
-                            // request reconnects instead of reusing the half-open socket.
                             tcpTransport.close();
                             throw new IOException("EOF from transport");
                         }
                         resp = ResponseMessage.deserialize(respBuf);
-                        // Skip server-push event frames (no demuxer to route them)
                         if (MessageDemuxer.EVENT_URI.equals(resp.requestUri)) {
                             continue;
                         }
@@ -439,7 +428,6 @@ public class AppMeshClientTCP extends AppMeshClient {
                 throw new IOException("Server did not respond with socket transfer option");
             }
 
-            // In TCP mode, subsequent messages on the socket are the file chunks
             try (OutputStream outputStream = new FileOutputStream(localFile)) {
                 while (true) {
                     byte[] chunk = dataTransport.receiveMessage();
@@ -528,16 +516,13 @@ public class AppMeshClientTCP extends AppMeshClient {
                 throw new IOException("Server did not respond with socket transfer option");
             }
 
-            // Send file chunks
             try (FileInputStream inputStream = new FileInputStream(file)) {
                 byte[] buffer = new byte[TCP_BLOCK_SIZE];
                 int bytesRead;
                 while ((bytesRead = inputStream.read(buffer)) != -1) {
-                    // If we read less than the buffer, copy it to a correctly sized array
                     byte[] chunk = (bytesRead == buffer.length) ? buffer : Arrays.copyOf(buffer, bytesRead);
                     dataTransport.sendMessage(chunk);
                 }
-                // Send EOF signal (empty byte array)
                 dataTransport.sendMessage(null);
             } catch (Exception e) {
                 throw new IOException("Failed to send file chunks over TCP", e);

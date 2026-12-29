@@ -55,8 +55,8 @@ type EventCallback func(event AppEvent)
 // per-subscription event ordering is preserved.
 type MessageDemuxer struct {
 	mu       sync.Mutex
-	pending  map[string]chan *Response // uuid -> response channel
-	eventCBs map[string]EventCallback  // subscription_id -> callback
+	pending  map[string]chan *Response
+	eventCBs map[string]EventCallback
 	// Events that arrive between server-side subscription and the client
 	// registering its callback (e.g. atomic register_app(subscribe_events) on a fast
 	// app, whose output is pushed before register_app returns). Held per subID and
@@ -64,7 +64,7 @@ type MessageDemuxer struct {
 	eventBufs map[string][]AppEvent
 	started   bool
 	stopCh    chan struct{}
-	readMsg   func() ([]byte, error) // transport-specific read function
+	readMsg   func() ([]byte, error)
 
 	// Unbounded dispatch queue (slice + cond): enqueue never blocks, so a slow
 	// callback can never stall the socket reader (SDKContract rule). Memory is
@@ -84,7 +84,7 @@ const (
 type dispatchTask struct {
 	cb    EventCallback
 	event AppEvent
-	stop  bool // sentinel: dispatchWorker exits after draining all earlier tasks
+	stop  bool
 }
 
 func newMessageDemuxer(readMsg func() ([]byte, error)) *MessageDemuxer {
@@ -108,7 +108,6 @@ func (d *MessageDemuxer) enqueueTask(task dispatchTask) {
 	d.qCond.Signal()
 }
 
-// start begins the background reader and dispatch goroutines.
 func (d *MessageDemuxer) start() {
 	d.mu.Lock()
 	if d.started {
@@ -160,7 +159,6 @@ func (d *MessageDemuxer) isRunning() bool {
 	return d.started
 }
 
-// stop terminates the background reader.
 func (d *MessageDemuxer) stop() {
 	d.mu.Lock()
 	if !d.started {
@@ -170,7 +168,6 @@ func (d *MessageDemuxer) stop() {
 	close(d.stopCh)
 	d.started = false
 
-	// Snapshot callbacks + pending under lock, then release before invoking
 	type cbEntry struct {
 		subID string
 		cb    EventCallback
@@ -181,10 +178,9 @@ func (d *MessageDemuxer) stop() {
 	}
 	pendingCopy := d.pending
 	d.pending = make(map[string]chan *Response)
-	d.eventBufs = make(map[string][]AppEvent) // drop events buffered for never-registered subs
+	d.eventBufs = make(map[string][]AppEvent)
 	d.mu.Unlock()
 
-	// Close pending channels (outside lock)
 	for _, ch := range pendingCopy {
 		close(ch)
 	}
@@ -200,7 +196,6 @@ func (d *MessageDemuxer) stop() {
 	d.enqueueTask(dispatchTask{stop: true})
 }
 
-// registerRequest creates a channel for a pending request identified by UUID.
 func (d *MessageDemuxer) registerRequest(uuid string) chan *Response {
 	ch := make(chan *Response, 1)
 	d.mu.Lock()
@@ -209,15 +204,12 @@ func (d *MessageDemuxer) registerRequest(uuid string) chan *Response {
 	return ch
 }
 
-// unregisterRequest removes a pending request channel.
 func (d *MessageDemuxer) unregisterRequest(uuid string) {
 	d.mu.Lock()
 	delete(d.pending, uuid)
 	d.mu.Unlock()
 }
 
-// registerEventCallback registers a callback for a subscription ID, flushing any
-// events that arrived before registration (atomic-subscribe race).
 func (d *MessageDemuxer) registerEventCallback(subID string, cb EventCallback) {
 	d.mu.Lock()
 	d.eventCBs[subID] = cb
@@ -231,7 +223,6 @@ func (d *MessageDemuxer) registerEventCallback(subID string, cb EventCallback) {
 	d.mu.Unlock()
 }
 
-// unregisterEventCallback removes a callback for a subscription ID.
 func (d *MessageDemuxer) unregisterEventCallback(subID string) {
 	d.mu.Lock()
 	delete(d.eventCBs, subID)
@@ -239,7 +230,6 @@ func (d *MessageDemuxer) unregisterEventCallback(subID string) {
 	d.mu.Unlock()
 }
 
-// readLoop continuously reads messages and routes them.
 func (d *MessageDemuxer) readLoop() {
 	for {
 		select {
@@ -250,7 +240,6 @@ func (d *MessageDemuxer) readLoop() {
 
 		data, err := d.readMsg()
 		if err != nil {
-			// Connection error — stop() handles broadcast + cleanup
 			d.stop()
 			return
 		}
@@ -274,7 +263,6 @@ func (d *MessageDemuxer) readLoop() {
 	}
 }
 
-// dispatchEvent routes an event push to the matching subscription callback.
 func (d *MessageDemuxer) dispatchEvent(resp *Response) {
 	var event AppEvent
 	if err := json.Unmarshal(resp.Body, &event); err != nil {
@@ -315,15 +303,14 @@ func (d *MessageDemuxer) dispatchEvent(resp *Response) {
 func (d *MessageDemuxer) bufferEventLocked(subID string, event AppEvent) {
 	buf, exists := d.eventBufs[subID]
 	if !exists && len(d.eventBufs) >= maxBufferedSubs {
-		return // cap distinct unregistered subs to bound memory
+		return
 	}
 	if len(buf) >= maxBufferedEventsPerSub {
-		buf = buf[1:] // drop oldest
+		buf = buf[1:]
 	}
 	d.eventBufs[subID] = append(buf, event)
 }
 
-// dispatchResponse routes a request response to the matching pending channel.
 func (d *MessageDemuxer) dispatchResponse(resp *Response) {
 	d.mu.Lock()
 	ch, ok := d.pending[resp.UUID]
@@ -432,7 +419,6 @@ func (r *AppMeshClient) UnsubscribeContext(ctx context.Context, subscriptionID s
 		return fmt.Errorf("unsubscribe failed with status %d: %s", status, string(raw))
 	}
 
-	// Unregister from demuxer (no-op if transport is closed or demuxer not enabled).
 	if d := subscriber.getDemuxer(); d != nil {
 		d.unregisterEventCallback(subscriptionID)
 	}
@@ -458,8 +444,6 @@ func (r *AppMeshClient) RegisterEventCallback(subscriptionID string, callback Ev
 	if !ok {
 		return fmt.Errorf("register event callback: %w", ErrSubscriptionNotSupported)
 	}
-	// The demuxer must own the read side; without it the synchronous request
-	// path could consume a pushed event frame as if it were a response.
 	subscriber.enableDemuxer()
 	if d := subscriber.getDemuxer(); d != nil {
 		d.registerEventCallback(subscriptionID, callback)
@@ -529,12 +513,12 @@ func (r *AppMeshClient) WaitForRun(ctx context.Context, run *AppRun, stdoutHandl
 	}
 
 	var (
-		exitCode       *int       // set on EXIT
-		waitErr        error      // first non-EXIT termination reason
-		disconnected   bool       // transport-dead flag (set even if waitErr is already populated)
-		deliveredUntil int64      // next-byte offset already delivered to handler
-		boundPID       int        // our process pid, bound by a matching START event
-		mu             sync.Mutex // guards all of the above except boundPID (demuxer-goroutine only)
+		exitCode       *int
+		waitErr        error
+		disconnected   bool
+		deliveredUntil int64
+		boundPID       int
+		mu             sync.Mutex
 		done           = make(chan struct{})
 		doneOnce       sync.Once
 	)
@@ -559,8 +543,6 @@ func (r *AppMeshClient) WaitForRun(ctx context.Context, run *AppRun, stdoutHandl
 		signalDone()
 	}
 
-	// deliver passes the not-yet-seen portion of chunk to the handler,
-	// using byte-position dedup to bridge backfill ↔ live events.
 	deliver := func(chunk string, pos int64) {
 		if len(chunk) == 0 {
 			return
@@ -585,8 +567,6 @@ func (r *AppMeshClient) WaitForRun(ctx context.Context, run *AppRun, stdoutHandl
 	}
 
 	probeOutput := func() {
-		// Settle an unattributable EXIT against our ProcUid-pinned output; runs
-		// off the demuxer goroutine so event dispatch keeps flowing.
 		ao := r.GetAppOutput(run.AppName, 0, 0, 0, run.ProcUid, 0)
 		if ao.HTTPBody != "" {
 			deliver(ao.HTTPBody, 0)
@@ -651,20 +631,13 @@ func (r *AppMeshClient) WaitForRun(ctx context.Context, run *AppRun, stdoutHandl
 			setErr(ErrAppRemoved)
 
 		case EventTypeDisconnected:
-			// Always mark disconnected (even if waitErr already set) so the
-			// defer below skips Unsubscribe on a dead connection.
 			mu.Lock()
 			disconnected = true
 			switch {
 			case exitCode != nil:
-				// Exit already reported — leave it alone, the process finished
-				// successfully (or with a normal code) before the transport died.
 			case waitErr == nil:
 				waitErr = ErrTransportDisconnected
 			default:
-				// Wrap the existing reason so callers using errors.Is can still
-				// detect ErrTransportDisconnected (race: REMOVED/malformed-EXIT
-				// arrived just before the transport dropped).
 				waitErr = fmt.Errorf("%w (also: %w)", waitErr, ErrTransportDisconnected)
 			}
 			mu.Unlock()
@@ -701,8 +674,6 @@ func (r *AppMeshClient) WaitForRun(ctx context.Context, run *AppRun, stdoutHandl
 		disc := disconnected
 		exited := exitCode != nil
 		mu.Unlock()
-		// On disconnect the demuxer is stopped; calling Unsubscribe would
-		// register a request channel that never gets a response.
 		if disc {
 			return
 		}
@@ -712,15 +683,11 @@ func (r *AppMeshClient) WaitForRun(ctx context.Context, run *AppRun, stdoutHandl
 		if baseSubscriptionID != "" {
 			_ = r.Unsubscribe(baseSubscriptionID)
 		}
-		// Best-effort delete of the temporary run app on a real exit (as in
-		// WaitContext); skipped on REMOVED/timeout (app gone or possibly still running).
 		if exited {
 			_, _ = r.DeleteApp(run.AppName)
 		}
 	}()
 
-	// Backfill: fetch output emitted before the subscribe took effect, and
-	// detect a process that already exited.
 	backfill := r.GetAppOutput(run.AppName, 0, 0, 0, run.ProcUid, 0)
 	if backfill.Error != nil {
 		logf("WaitForRun: backfill failed for %s: %v", run.AppName, backfill.Error)
@@ -732,7 +699,6 @@ func (r *AppMeshClient) WaitForRun(ctx context.Context, run *AppRun, stdoutHandl
 		setExit(*backfill.ExitCode)
 	}
 
-	// Wait for completion, timeout, or context cancellation.
 	if timeout <= 0 {
 		select {
 		case <-done:
@@ -746,10 +712,6 @@ func (r *AppMeshClient) WaitForRun(ctx context.Context, run *AppRun, stdoutHandl
 		}
 	}
 
-	// Exit backfill: the daemon-side output file is final before the exit is
-	// published, so one positional read guarantees the handler saw every byte
-	// even if some STDOUT event was missed between subscribe and exit. Must run
-	// before the deferred delete removes the temporary run app.
 	mu.Lock()
 	pos := deliveredUntil
 	exited := exitCode != nil
@@ -785,7 +747,6 @@ func (r *AppMeshClient) EnableConcurrency() {
 	}
 }
 
-// subscribableRequester is implemented by transports that support event subscriptions.
 type subscribableRequester interface {
 	enableDemuxer()
 	getDemuxer() *MessageDemuxer

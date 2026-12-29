@@ -1,4 +1,3 @@
-// src/daemon/PersistManager.cpp
 #include <chrono>
 #include <fstream>
 
@@ -12,9 +11,6 @@
 #define SNAPSHOT_JSON_KEY_pid "pid"
 #define SNAPSHOT_JSON_KEY_starttime "starttime"
 
-//////////////////////////////////////////////////////////////////////////
-/// HA for app process recover
-//////////////////////////////////////////////////////////////////////////
 AppSnap::AppSnap(pid_t pid, int64_t starttime) : m_pid(pid), m_startTime(starttime) {}
 
 bool AppSnap::operator==(const AppSnap &snapshot) const
@@ -30,14 +26,8 @@ bool Snapshot::operator==(const Snapshot &snap) const
 	{
 		if (0 == snap.m_apps.count(name))
 			return false;
-		if (appSnap == snap.m_apps.find(name)->second)
-		{
-			// continue;
-		}
-		else
-		{
+		if (!(appSnap == snap.m_apps.find(name)->second))
 			return false;
-		}
 	}
 	return true;
 }
@@ -46,7 +36,6 @@ Json::Value Snapshot::AsJson() const
 {
 	Json::Value result = Json::Value(Json::objectValue);
 
-	// Applications
 	Json::Value apps = Json::Value(Json::objectValue);
 	for (const auto &[name, appSnap] : m_apps)
 	{
@@ -99,8 +88,6 @@ void Snapshot::persist()
 	{
 		ofs << JSON::dump(this->AsJson());
 		ofs.close();
-		// The temp sits in a traversable directory; keep it owner-only even
-		// when the rename below never happens.
 		std::error_code permsError;
 		std::filesystem::permissions(tmpFile,
 									 std::filesystem::perms::owner_read | std::filesystem::perms::owner_write, permsError);
@@ -139,13 +126,11 @@ std::shared_ptr<Snapshot> PersistManager::captureSnapshot()
 		if (auto snapAppIter = m_persistedSnapshot->m_apps.find(app->getName());
 			snapAppIter != m_persistedSnapshot->m_apps.end() && snapAppIter->second.m_pid == pid)
 		{
-			// if application does not changed pid, do not need call stat
 			snap->m_apps.insert(std::pair<std::string, AppSnap>(
 				app->getName(), AppSnap(snapAppIter->second.m_pid, snapAppIter->second.m_startTime)));
 		}
 		else
 		{
-			// application pid changed
 			auto stat = os::status(pid);
 			if (stat)
 			{
@@ -161,7 +146,6 @@ void PersistManager::persistSnapshot()
 {
 	const static char fname[] = "PersistManager::persistSnapshot() ";
 
-	// only do this every minute.
 	static std::chrono::system_clock::time_point lastExecuteTime = std::chrono::system_clock::now();
 	auto now = std::chrono::system_clock::now();
 	if (std::chrono::duration_cast<std::chrono::seconds>(now - lastExecuteTime).count() < 60)

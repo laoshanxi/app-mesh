@@ -1,17 +1,4 @@
 #!/usr/bin/env bash
-# 数字人 team 自建部署脚本（R4）—— 为一个 team 生成并注册全套 App。
-#
-# 用法:
-#   bash setup.sh --team demo
-#   bash setup.sh --team sre --kb-dir /data/sre-kb          # 指定团队自己的知识库目录
-#   bash setup.sh --team demo --no-agent                    # 只部署技能，不部署大脑
-#
-# 可用环境变量覆盖默认值:
-#   APPMESH_URL / APPMESH_WSS / APPMESH_CA  连接与部署引导
-#   APPMESH_BEARER_TOKEN          可选部署 token；未设时沿用本机 `appm logon` 会话
-#   DH_TOKEN_URL / DH_CLIENT_CREDENTIAL_FILE
-#                                  运行时 provider 的认证端点与客户端凭据来源
-#   DH_PYTHON      建 venv 用的 Python（需 >=3.10，默认 python3.14）
 set -euo pipefail
 
 TEAM="" KB_DIR="" NO_AGENT=0
@@ -50,13 +37,9 @@ fi
 AUTH_SCRIPT="${DH_AUTH_SCRIPT:-${APPMESH_HOME}/script/appmesh-auth.sh}"
 TOKEN_URL="${DH_TOKEN_URL:-http://127.0.0.1:6065}"
 IM_PORT="${DH_IM_PORT:-7070}"
-# IM 适配器默认只听本机回环；对外暴露必须同时配 DH_IM_TOKEN（适配器端点鉴权）
 IM_BIND="${DH_IM_BIND:-127.0.0.1}"
 IM_TOKEN="${DH_IM_TOKEN:-}"
 TCP_API="${DH_TCP_API:-127.0.0.1:6062}"
-# ---- 运行时机器身份：client_credentials ----
-# 运行时凭据 = SDK ClientCredentialsProvider + 600 权限凭据文件（每次授予时重读，
-# 客户端 secret 轮换免重启）。凭据来自打包的 appmesh-digital-human 机密客户端。
 CLIENT_ID="appmesh-digital-human"
 CLIENT_FILE="$TEAM_RT/dh-client.credentials"
 mkdir -p "$TEAM_RT"
@@ -124,11 +107,11 @@ if [ ! -x "$VENV/bin/python" ]; then
 fi
 echo "==> 安装依赖（appmesh + claude-agent-sdk）"
 "$VENV/bin/pip" install -q --disable-pip-version-check --upgrade pip
-"$VENV/bin/pip" install -q --disable-pip-version-check -r "$LLM_DIR/requirements.txt" "appmesh>=3.2.15" # 3.2.15 起提供 ClientCredentialsProvider
+"$VENV/bin/pip" install -q --disable-pip-version-check -r "$LLM_DIR/requirements.txt" "appmesh>=3.2.15"
 
 mkdir -p "$TEAM_RT/workspace" "$TEAM_RT/apps"
 
-render() { # render <模板> <输出>
+render() {
 	sed \
 		-e "s|@TEAM@|$TEAM|g" \
 		-e "s|@PKG@|$PKG|g" \
@@ -149,19 +132,16 @@ render() { # render <模板> <输出>
 		"$1" > "$2"
 }
 
-# ---- 技能 App ----
 for tpl in kb-search jira-query sys-info oa-approval ops-action; do
 	render "$PKG/apps/$tpl.yaml" "$TEAM_RT/apps/$tpl.yaml"
 	echo "==> 注册技能 App: $TEAM-$tpl"
 	appm -H "$APPMESH_WSS" add -D "$TEAM_RT/apps/$tpl.yaml" -f >/dev/null
 done
 
-# ---- IM 适配器 App（P1-1 mock 模式）----
 render "$PKG/apps/im-adapter.yaml" "$TEAM_RT/apps/im-adapter.yaml"
 echo "==> 注册 IM 适配器: $TEAM-im-adapter (端口 $IM_PORT)"
 appm -H "$APPMESH_WSS" add -D "$TEAM_RT/apps/im-adapter.yaml" -f >/dev/null
 
-# ---- 大脑 App（复用 src/apps/llm-agent）----
 if [ "$NO_AGENT" -eq 0 ]; then
 	# R3: 复用本机 Claude Code 的模型配置（~/.claude/settings.json 的 env 块）；
 	# 没有则渲染为空，后续可手工编辑 runtime/<team>/apps/agent.yaml 或用 -z 注入密钥。
@@ -192,17 +172,14 @@ PY
 		echo "    警告: 本机未找到 ANTHROPIC_AUTH_TOKEN（~/.claude/settings.json），大脑未配密钥"
 		appm -H "$APPMESH_WSS" add -D "$TEAM_RT/apps/agent.yaml" -f >/dev/null
 	fi
-	# appm add -D 会把含 secret_env 的完整定义回写到 -D 文件，收紧权限防止本机泄漏
 	chmod 600 "$TEAM_RT/apps/agent.yaml" 2>/dev/null || true
 fi
 
-# ---- Workflow 示例（复用 Workflow 引擎）----
 render "$PKG/workflows/daily-digest.yaml" "$TEAM_RT/apps/daily-digest.yaml"
 echo "==> 注册 Workflow: $TEAM-daily-digest"
 appm -H "$APPMESH_WSS" workflow add -f "$TEAM_RT/apps/daily-digest.yaml" >/dev/null || \
 	echo "    （workflow 注册失败可稍后手动重试，不影响技能与大脑）"
 
-# ---- 技能清单（写进大脑 system prompt 引用的位置）----
 cat > "$TEAM_RT/SKILL_CATALOG.md" <<EOF
 # $TEAM 数字人技能清单
 

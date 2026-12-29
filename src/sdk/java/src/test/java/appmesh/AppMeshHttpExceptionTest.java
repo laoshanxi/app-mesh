@@ -16,13 +16,6 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
-/**
- * HTTP failures must carry their status code and use one message shape.
- *
- * <p>Intent: a Java caller can distinguish 401/403/404 programmatically instead of
- * parsing method-specific messages, and the 404-as-false existence semantics of the
- * delete APIs stay unchanged.
- */
 public class AppMeshHttpExceptionTest {
     private HttpServer server;
     private AppMeshClient client;

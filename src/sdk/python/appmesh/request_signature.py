@@ -1,4 +1,3 @@
-# request_signature.py
 """Opt-in HMAC-SHA256 request signing (docs/source/security/Security.md, "Request replay
 protection and signatures").
 
@@ -21,7 +20,6 @@ mirrors the daemon's ``src/daemon/security/RequestSignature.cpp`` byte-for-byte:
 The secret is kept in memory only and never logged; only its HMAC crosses the wire.
 """
 
-# Standard library imports
 import hashlib
 import hmac
 import time
@@ -71,7 +69,6 @@ FILE_ENDPOINT_WS_SIGNING_PATHS = {
     "/appmesh/files/ws": "/appmesh/files",
 }
 
-# Lowercase hex SHA-256 of the empty string (no-body / streamed-body hash).
 EMPTY_BODY_SHA256_HEX = hashlib.sha256(b"").hexdigest()
 
 # Client-only streaming pseudo-methods; the wire HTTP method is what gets signed.

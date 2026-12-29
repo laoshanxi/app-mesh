@@ -1,4 +1,3 @@
-// src/daemon/application/Application.h
 #pragma once
 
 #include <atomic>
@@ -20,7 +19,7 @@
 #include <json/json.h>
 
 #include "../../common/TimerHandler.h"
-#include "../../common/os/models.h" // pid_t
+#include "../../common/os/models.h"
 #include "../process/LandlockPolicy.h"
 #include "../process/ShellScriptLaunch.h"
 #include "../rest/http/HttpRequest.h"
@@ -78,6 +77,8 @@ public:
 	int stopGraceSeconds() const { return m_bufferTime; }
 	/// True when the app runs as a container (docker_image set).
 	bool isContainerized() const { return !m_dockerImage.empty(); }
+	/// Per-application workspace path under work/workspaces.
+	std::string sandboxWorkdir() const;
 	/// Health verdict straight from the container: the image HEALTHCHECK status
 	/// Docker already maintains (read, never re-executed) when the image
 	/// defines one — an explicit health_check_cmd is then bypassed to avoid
@@ -95,7 +96,6 @@ public:
 	void health(bool health);
 	void setUnPersistable();
 
-	// Persistence and representation
 	static void FromJson(const std::shared_ptr<Application> &app, const Json::Value &obj) noexcept(false);
 	virtual Json::Value AsJson(bool returnRuntimeInfo, void *ptree = nullptr);
 	virtual void save();
@@ -111,7 +111,6 @@ public:
 
 	virtual void dump();
 
-	// Managed lifecycle
 	bool available(const std::chrono::system_clock::time_point &now = std::chrono::system_clock::now());
 	bool attach(int pid);
 	void execute(void *ptree = nullptr, bool refreshMetrics = false);
@@ -123,13 +122,11 @@ public:
 	void destroy();
 	void scheduleRemoval(int timeoutSeconds);
 
-	// On-demand runs and output
 	std::string runAsync(int timeoutSeconds) noexcept(false);
 	std::string runSync(int timeoutSeconds, std::shared_ptr<HttpRequest> asyncHttpRequest) noexcept(false);
 	std::tuple<std::string, bool, int> getOutput(long &position, long maxSize, const std::string &processUuid = "",
 												 int index = 0, size_t timeout = 0);
 
-	// Worker task channel
 	void sendTask(std::shared_ptr<HttpRequest> asyncHttpRequest);
 	bool deleteTask();
 	/// Cancels the active task only when it belongs to that SSE stream.
@@ -144,7 +141,6 @@ public:
 	// into the running process; `closePipe` sends EOF. Returns bytes written.
 	long writeStdin(const std::vector<std::uint8_t> &data, bool closePipe, const std::string &processUuid = "");
 
-	// Current process identity and managed process proof
 	bool isCurrentProcessUuid(const std::string &processUuid);
 	/// Proves the caller holds the current process pre-shared key by verifying
 	/// its per-request HMAC signature, and returns the process UUID.
@@ -159,7 +155,6 @@ public:
 	/// Blocks until the spawned process has read its pre-shared key (startup fail-fast).
 	bool waitProcessProofRead();
 
-	// Prometheus metrics
 	void initMetrics();
 	void initMetrics(std::shared_ptr<Application> fromApp);
 	void clearMetrics();
@@ -193,7 +188,6 @@ private:
 	void healthCheck();
 	void applyExitPolicy();
 
-	// Run creation and process callbacks
 	std::string startRun(bool onDemand, int timeoutSeconds, const std::shared_ptr<HttpRequest> &completionRequest = nullptr,
 						 std::uint64_t lifecycleGeneration = 0);
 	std::shared_ptr<AppProcess> createProcess(const std::string &dockerImage, const std::string &appName,
@@ -230,9 +224,10 @@ private:
 	// Sandbox
 	/// True for native applications Landlock can confine.
 	bool sandboxApplies() const;
+	/// True for non-system container applications, which get a workspace but no Landlock mode.
+	bool containerWorkspaceApplies() const;
 	/// The directory a run starts in: the sandbox workspace when the next start is sandboxed.
 	std::string effectiveWorkdir() const;
-	std::string sandboxWorkdir() const;
 	static std::string principalWorkspaceDir(const std::string &principalId);
 	std::string ensureWorkspaceOwner(const std::string &workdir, const std::string &execUser);
 	/// Creates the workspace directories and notes whether this run created them;
@@ -242,7 +237,6 @@ private:
 	std::string prepareSandboxRun(SandboxSpec &sandbox, const std::string &workdir,
 								  std::map<std::string, std::string> &envMap);
 
-	// Effective launch configuration
 	const std::string getExecUser() const;
 	const std::string &getCmdLine() const;
 	std::map<std::string, std::string> getMergedEnvMap() const;
@@ -250,7 +244,6 @@ private:
 	// environment passthrough (no session_login user switch or Docker app).
 	std::string sudoLoginUser() const;
 
-	// Error state
 	void setLastError(const std::string &error) noexcept(false);
 	const std::string getLastError() const noexcept(false);
 	void setUnavailableError() noexcept(false);
@@ -263,7 +256,6 @@ private:
 		System
 	};
 
-	// Definition and ownership
 	std::shared_ptr<AppTimer> m_timer;
 	Kind m_kind;
 
@@ -300,7 +292,6 @@ private:
 	// distinguishes "output never reached the daemon" from "lost after the pump".
 	std::atomic<long> m_lastStdoutDispatchedBytes{-1};
 
-	// Availability window and scheduling
 	std::chrono::system_clock::time_point m_startTime;
 	std::chrono::system_clock::time_point m_endTime;
 	std::string m_startIntervalValue;
@@ -316,7 +307,6 @@ private:
 	ScheduleKind m_scheduleKind;
 	std::shared_ptr<AppProcess> m_bufferProcess;
 
-	// Runtime configuration
 	std::chrono::system_clock::time_point m_regTime;
 	std::string m_healthCheckCmd;
 	const std::string m_appId;
@@ -333,7 +323,6 @@ private:
 	std::vector<std::string> m_dockerVolumes;
 	std::string m_dockerNetwork;
 
-	// Runtime state
 	AppMeshProcess m_process;
 	// This run created its sandbox workspace, so no earlier data lives in it.
 	std::atomic<bool> m_sandboxWorkspaceCreated{false};
@@ -358,7 +347,7 @@ private:
 	struct MetricsState
 	{
 		std::mutex mutex;
-		const Application *owner = nullptr; // Identity only; never dereferenced.
+		const Application *owner = nullptr;
 		std::shared_ptr<CounterMetric> startCount;
 		std::shared_ptr<CounterMetric> collectionError;
 		std::shared_ptr<GaugeMetric> memory;

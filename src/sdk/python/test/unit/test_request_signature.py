@@ -26,10 +26,8 @@ from appmesh.client_tcp import AppMeshClientTCP
 from appmesh.client_wss import AppMeshClientWSS
 from appmesh.tcp_messages import ResponseMessage
 
-# sha256hex("") — the no-body / streamed-body hash, fixed by the daemon test.
 EMPTY_BODY_SHA256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
 
-# Independent HMAC vector: secret/canonical computed outside the SDK helper.
 KAT_SECRET = "test-secret"
 KAT_BODY = b'{"command":"echo hi"}'
 KAT_BODY_HASH = hashlib.sha256(KAT_BODY).hexdigest()
@@ -70,7 +68,6 @@ class TestCanonicalString(unittest.TestCase):
         self.assertEqual(headers["X-Nonce"], "nonce-1")
 
     def test_sign_known_answer_vector(self):
-        # PUT with query + body, signed with a fixed secret/timestamp/nonce.
         canonical = request_signature.canonical_string(
             "PUT", "/appmesh/apps/example", "k=v", KAT_BODY_HASH, "1700000000", "abc123"
         )
@@ -109,15 +106,12 @@ class TestCanonicalQuery(unittest.TestCase):
             request_signature.canonical_query({"k": "v2", "a": "x", "k2": "v"}),
             "a=x&k=v2&k2=v",
         )
-        # Same key: values sort within the key.
         self.assertEqual(
             request_signature.canonical_query({"k": "2", "a": "0"}),
             "a=0&k=2",
         )
 
     def test_values_stay_decoded(self):
-        # The daemon canonicalizes the decoded query map; encoded input is the
-        # caller's business — here the values are decoded already.
         query = {"filter": "a b&c=d"}
         self.assertEqual(request_signature.canonical_query(query), "filter=a b&c=d")
 
@@ -134,14 +128,11 @@ class TestWireQueryEncoding(unittest.TestCase):
     def test_encoded_query_round_trips_to_the_signed_values(self):
         query = {"events": "START,EXIT", "stdout_position": "0", "filter": "a b&c=d"}
         encoded = request_signature.encode_query(query)
-        # Decode exactly like the daemon: %XX only, '+' literal.
         daemon_map = {
             parse.unquote(key): parse.unquote(value)
             for key, value in (pair.split("=", 1) for pair in encoded.split("&"))
         }
         self.assertEqual(daemon_map, query)
-        # The canonical query built from the daemon-visible map matches the one
-        # built from the original dict.
         self.assertEqual(
             request_signature.canonical_query(daemon_map),
             request_signature.canonical_query(query),
@@ -158,8 +149,6 @@ class TestFileEndpointEmptyBodyHash(unittest.TestCase):
     file content."""
 
     def test_file_endpoints_sign_empty_hash_even_with_body(self):
-        # Download (GET), upload (POST), and delete (DELETE) share the single
-        # "/appmesh/files" route; each signs the empty-string body hash.
         for method, path in (("POST", "/appmesh/files"), ("GET", "/appmesh/files"),
                              ("DELETE", "/appmesh/files")):
             with_body = request_signature.signed_headers(
@@ -177,10 +166,6 @@ class TestFileEndpointEmptyBodyHash(unittest.TestCase):
             )
 
     def test_ws_data_channel_routes_sign_the_stripped_path(self):
-        # The trailing "/ws" selects the WSS transfer channel, not the signed
-        # resource: the daemon's canonicalFileRoute signs the route without it
-        # (Security.md, "Request replay protection and signatures"). The ws
-        # upload (POST) and download (GET) data channels share one route.
         for ws_method, ws_path, route in (
             ("GET", "/appmesh/files/ws", "/appmesh/files"),
             ("POST", "/appmesh/files/ws", "/appmesh/files"),
@@ -265,14 +250,10 @@ class TestHeadersAttached(unittest.TestCase):
         self.assertEqual(headers["X-Timestamp"], str(int(headers["X-Timestamp"])))
         nonce = headers["X-Nonce"]
         self.assertTrue(nonce)
-        # The signed request carries its query inside the prepared URL (signing
-        # and sending share one prepared request), percent-encoded (no
-        # '+'-for-space) so the daemon-visible decoded value equals the signed one.
         wire_query = parse.urlsplit(put.call_args.kwargs["url"]).query
         self.assertNotIn("+", wire_query)
         self.assertIn("k=two%20words", wire_query)
         decoded = {"k": parse.unquote(wire_query.split("=", 1)[1])}
-        # Body is the JSON string actually sent.
         body = put.call_args.kwargs["data"].encode()
         self.assertTrue(_verify(
             headers["X-Request-Key"], KAT_SECRET, headers["X-Timestamp"], nonce,
@@ -281,9 +262,6 @@ class TestHeadersAttached(unittest.TestCase):
         ))
 
     def test_http_signs_the_wire_path_not_the_raw_path(self):
-        # requests re-quotes the URL before the wire (a space becomes %20), so
-        # the signature must bind the requoted wire path; signing the caller's
-        # raw path would fail verification on the daemon.
         client = self._http_client(signed=True)
         resp = mock.Mock(status_code=200)
         with mock.patch.object(client.session, "put", return_value=resp) as put:
@@ -292,7 +270,6 @@ class TestHeadersAttached(unittest.TestCase):
                 body={"command": "echo hi"},
             )
         kwargs = put.call_args.kwargs
-        # Derive the wire path independently, exactly as requests prepares it.
         prepared = requests.Request(method="PUT", url=kwargs["url"]).prepare()
         wire_path = parse.urlsplit(prepared.url).path
         self.assertEqual(wire_path, "/appmesh/apps/my%20app")
@@ -303,8 +280,6 @@ class TestHeadersAttached(unittest.TestCase):
         ))
 
     def test_http_delete_carries_the_signed_query(self):
-        # DELETE must pass params like every other method so the signed query
-        # is the one on the wire.
         client = self._http_client(signed=True)
         resp = mock.Mock(status_code=200)
         with mock.patch.object(client.session, "delete", return_value=resp) as delete:
@@ -313,7 +288,6 @@ class TestHeadersAttached(unittest.TestCase):
                 query={"k": "two words"},
             )
         kwargs = delete.call_args.kwargs
-        # Signed requests embed the query in the prepared URL they send.
         wire_query = parse.urlsplit(kwargs["url"]).query
         self.assertIn("k=two%20words", wire_query)
         headers = kwargs["headers"]
@@ -332,12 +306,9 @@ class TestHeadersAttached(unittest.TestCase):
         headers = get.call_args.kwargs["headers"]
         for header in ("X-Request-Key", "X-Timestamp", "X-Signature"):
             self.assertNotIn(header, headers)
-        # Replay protection is enforced by default, so unsigned HTTP requests
-        # still carry a fresh nonce.
         self.assertIn("X-Nonce", headers)
 
     def test_http_get_stream_signs_as_get(self):
-        # GET_STREAM is a client-only pseudo-method; the wire method GET is signed.
         client = self._http_client(signed=True)
         resp = mock.Mock(status_code=200)
         with mock.patch.object(client.session, "get", return_value=resp) as get:
@@ -358,7 +329,6 @@ class TestHeadersAttached(unittest.TestCase):
         body = {"command": "echo hi"}
 
         transport.response = None
-        # The reply is built from the last sent frame (correlated by uuid).
         transport.receive_message = lambda: _response_frame(transport.sent[-1])
         client._request_http(AppMeshClient._Method.PUT, path="/appmesh/apps/example",
                              query=query, body=body)
@@ -366,7 +336,6 @@ class TestHeadersAttached(unittest.TestCase):
         frame = msgpack.unpackb(transport.sent[0], raw=False)
         headers = frame["headers"]
         self.assertEqual(headers["X-Request-Key"], "ak-3f9c2a81b0d4")
-        # The framed message uuid doubles as the nonce.
         self.assertEqual(headers["X-Nonce"], frame["uuid"])
         self.assertTrue(_verify(
             headers["X-Request-Key"], KAT_SECRET, headers["X-Timestamp"], headers["X-Nonce"],
@@ -404,7 +373,7 @@ class TestWSSFileSideChannelSignature(unittest.TestCase):
     def _client(self) -> AppMeshClientWSS:
         client = AppMeshClientWSS(("gateway.local", 6063), ssl_verify=False, bearer_token="token",
                                   api_key="ak-3f9c2a81b0d4", api_secret=KAT_SECRET)
-        client._request_http = mock.Mock()  # the control-channel precheck answers 200
+        client._request_http = mock.Mock()
         return client
 
     def test_download_data_request_is_signed(self):
@@ -505,9 +474,6 @@ class TestSignedWirePath(unittest.TestCase):
             client.close()
 
     def test_signed_path_equals_wire_path(self):
-        # (caller path, wire path): a bare "%" is repaired to %25 (the classic
-        # 401), a lowercase escape is normalized to uppercase hex, non-ASCII is
-        # percent-encoded; %2F and %2Ab are already wire form and must not move.
         cases = [
             ("/appmesh/apps/100%", "/appmesh/apps/100%25"),
             ("/appmesh/apps/a%2ab", "/appmesh/apps/a%2Ab"),
@@ -536,8 +502,6 @@ class TestSignedWirePath(unittest.TestCase):
             server.server_close()
 
     def test_base_url_path_prefix_is_signed_and_sent(self):
-        # A base URL with a path prefix (reverse-proxy deployments): the prefix
-        # must reach the wire AND the signature — urljoin used to drop it.
         server, captures = _start_capture_server()
         try:
             self._signed_get(f"http://127.0.0.1:{server.server_port}/pfx", "/appmesh/apps/example")
@@ -555,13 +519,8 @@ class TestSignedWirePath(unittest.TestCase):
             server.server_close()
 
 
-# Cross-language golden vectors (mirrored by the daemon C++, Go, Java,
-# JavaScript, and Rust test suites): they pin the canonical layout and the HMAC
-# itself with a fixed timestamp and nonce (no time-window involvement). The
-# path/query values are the wire-encoded forms.
 GOLDEN_SECRET = "golden-secret"
 GOLDEN_VECTORS = [
-    # (method, wire path, canonical query, body, timestamp, nonce, signature)
     ("GET", "/appmesh/apps/100%25", "", b"", "1700000000", "nonce-golden-0001",
      "0ed980263e9721e11e3e78c52b7952b0b5d80e387aa9558c18c24b704f9fd02e"),
     ("GET", "/appmesh/apps/list", "flag=true&name=dh-bot", b"", "1700000001", "nonce-golden-0002",
@@ -584,8 +543,6 @@ class TestCrossLanguageGoldenVectors(unittest.TestCase):
                 method, path, query, request_signature.sha256_hex(body), timestamp, nonce
             )
             self.assertEqual(request_signature.sign(GOLDEN_SECRET, canonical), expected, path)
-            # The header helper agrees when handed the wire forms directly (a
-            # string query is already canonical; no body → empty-string hash).
             headers = request_signature.signed_headers(
                 "ak-golden", GOLDEN_SECRET, method, path, query, body,
                 timestamp=timestamp, nonce=nonce,

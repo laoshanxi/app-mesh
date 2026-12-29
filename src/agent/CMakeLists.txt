@@ -1,8 +1,4 @@
-# src/agent/CMakeLists.txt
 
-##########################################################################
-# Golang agent build - Optimized & Debug Friendly
-##########################################################################
 
 set(AGENT_SRC_DIR "${CMAKE_CURRENT_SOURCE_DIR}/cmd")
 

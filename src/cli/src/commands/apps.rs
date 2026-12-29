@@ -34,9 +34,6 @@ pub async fn add(cli: &Cli, args: &AddArgs) -> Result<i32> {
 
     let app_name = app.name.as_deref().unwrap_or("unknown");
 
-    // Only prompt when app already exists (matching C++ behavior). A declined
-    // confirmation is a non-zero exit: nothing was registered, and scripts must
-    // not mistake a skipped update for success (same rule as a failed request).
     let app_exists = client.get_app(app_name).await.is_ok();
     if app_exists
         && !args.force
@@ -49,7 +46,6 @@ pub async fn add(cli: &Cli, args: &AddArgs) -> Result<i32> {
         return Ok(1);
     }
 
-    // Validate interval > stop_grace_period
     if args.interval.is_some() && args.stop_grace_period.is_some() {
         let interval =
             AppMeshClient::parse_duration(args.interval.as_deref().unwrap()).map_err(|e| anyhow::anyhow!("{}", e))?;
@@ -61,11 +57,6 @@ pub async fn add(cli: &Cli, args: &AddArgs) -> Result<i32> {
     }
 
     let result = if args.stdin.is_some() {
-        // Submit the caller's document unchanged (including keys the typed model
-        // lacks, e.g. a legacy `owner:`), so daemon-side fail-loud validation —
-        // like the explicit legacy-owner migration error — reaches the user
-        // instead of the app being silently registered to the caller.
-        // -e/-z bypass build_app_from_args on this path; overlay them onto the document.
         let raw_app = overlay_env_args(raw_app, args)?;
         client.register_app_raw(raw_app).await.context("Failed to add application")?
     } else {
@@ -76,8 +67,6 @@ pub async fn add(cli: &Cli, args: &AddArgs) -> Result<i32> {
     Ok(0)
 }
 
-/// Flags that a -D/--stdin document would silently swallow. -e/-z/--depends-on
-/// and -f/--force are allowed: they overlay onto the document (see overlay_env_args).
 fn stdin_conflicts(args: &AddArgs) -> Vec<&'static str> {
     let mut conflicts = Vec::new();
     if args.app.is_some() {
@@ -170,10 +159,6 @@ fn stdin_conflicts(args: &AddArgs) -> Vec<&'static str> {
     conflicts
 }
 
-/// Parse a `--stdin` document (`std`, `<file>` or `@<file>`) into the typed
-/// [`Application`] (for early field validation and the name lookup) and also
-/// return the raw JSON, which `add` forwards to the daemon because the typed
-/// model silently ignores unknown keys.
 fn read_app_from_stdin(source: &str) -> Result<(Application, serde_json::Value)> {
     let content = if source == "std" {
         let mut buf = String::new();
@@ -189,7 +174,6 @@ fn read_app_from_stdin(source: &str) -> Result<(Application, serde_json::Value)>
     Ok((app, yaml))
 }
 
-/// Overlay -e/-z/--depends-on onto a --stdin/-D document; without it they were silently dropped.
 fn overlay_env_args(mut doc: Value, args: &AddArgs) -> Result<Value> {
     fn overlay(doc: &mut Value, field: &str, pairs: &[String]) -> Result<()> {
         if pairs.is_empty() {
@@ -227,7 +211,6 @@ fn build_app_from_args(args: &AddArgs) -> Result<Application> {
     if let Some(ref dir) = args.working_dir {
         builder = builder.working_dir(dir);
     }
-    // Always set shell and session_login (C++ always sends false/true)
     builder = builder.shell(args.shell);
     builder = builder.login_shell(args.session_login);
     if let Some(ref hc) = args.health_check {
@@ -252,7 +235,6 @@ fn build_app_from_args(args: &AddArgs) -> Result<Application> {
         builder = builder.stdout_backup_count(num);
     }
 
-    // Schedule: interval (period) or cron expression
     if let Some(ref interval) = args.interval {
         AppMeshClient::parse_duration(interval).map_err(|e| anyhow::anyhow!("{}", e))?;
         builder = builder.interval(interval);
@@ -265,7 +247,6 @@ fn build_app_from_args(args: &AddArgs) -> Result<Application> {
         builder = builder.stop_grace_period(period);
     }
 
-    // Exit behavior
     if let Some(ref exit_behavior) = args.exit {
         let action = parse_exit_action(exit_behavior)?;
         builder = builder.exit_behavior(action);
@@ -275,13 +256,11 @@ fn build_app_from_args(args: &AddArgs) -> Result<Application> {
         builder = builder.exit_code_action(code, action);
     }
 
-    // Metadata
     if let Some(ref meta) = args.metadata {
         let val = parse::parse_metadata(meta)?;
         builder = builder.metadata(val);
     }
 
-    // Environment variables
     for env_str in &args.env {
         if let Some((k, v)) = env_str.split_once('=') {
             builder = builder.env(k, v);
@@ -297,7 +276,6 @@ fn build_app_from_args(args: &AddArgs) -> Result<Application> {
         }
     }
 
-    // Resource limits
     if args.memory_limit.is_some() || args.virtual_memory.is_some() || args.cpu_shares.is_some() || args.cpu_cores.is_some()
     {
         builder = builder.resource_limits(args.cpu_shares, args.memory_limit, args.virtual_memory);
@@ -306,7 +284,6 @@ fn build_app_from_args(args: &AddArgs) -> Result<Application> {
         }
     }
 
-    // Daily limitation (both required together)
     if args.daily_begin.is_some() && args.daily_end.is_some() {
         let start = parse_daily_time(args.daily_begin.as_deref().unwrap())?;
         let end = parse_daily_time(args.daily_end.as_deref().unwrap())?;
@@ -315,7 +292,6 @@ fn build_app_from_args(args: &AddArgs) -> Result<Application> {
 
     let mut app = builder.build();
 
-    // Fields that need direct assignment on the struct
     if let Some(enabled) = args.enabled {
         app.enabled = Some(enabled);
     }
@@ -326,7 +302,6 @@ fn build_app_from_args(args: &AddArgs) -> Result<Application> {
         app.permission = Some(perm);
     }
 
-    // Validity window as epoch seconds
     if let Some(ref begin) = args.begin_time {
         app.valid_from = Some(parse_iso8601_datetime(begin)?);
     }
@@ -356,9 +331,6 @@ fn parse_exit_code_action(ctrl: &str) -> Result<(i32, ExitAction)> {
     Ok((code, action))
 }
 
-/// Parse an ISO 8601 datetime to epoch seconds. Accepts an explicit offset or
-/// `Z` (an absolute instant), a zoneless datetime (interpreted in the system
-/// local timezone, matching the C++ CLI), or a bare integer (epoch seconds).
 fn parse_iso8601_datetime(s: &str) -> Result<u64> {
     let s = s.trim();
     if let Ok(epoch) = parse_datetime_to_epoch(s) {
@@ -370,25 +342,18 @@ fn parse_iso8601_datetime(s: &str) -> Result<u64> {
     bail!("Cannot parse datetime '{}'. Use ISO 8601 format: '2020-10-11T09:22:05'", s)
 }
 
-/// Convert an ISO 8601 datetime string to a UTC epoch second using `jiff`.
 fn parse_datetime_to_epoch(s: &str) -> Result<i64> {
     use std::str::FromStr;
-    // An explicit offset (e.g. "+08:00", "+08") or trailing "Z" is an absolute instant.
     if let Ok(ts) = jiff::Timestamp::from_str(s) {
         return Ok(ts.as_second());
     }
-    // Otherwise it is zoneless: interpret it in the system local timezone.
     let dt = jiff::civil::DateTime::from_str(s).map_err(|e| anyhow::anyhow!("invalid datetime '{}': {}", s, e))?;
     let zoned = dt.to_zoned(jiff::tz::TimeZone::system()).map_err(|e| anyhow::anyhow!("invalid datetime '{}': {}", s, e))?;
     Ok(zoned.timestamp().as_second())
 }
 
-/// Parse a daily time like "09:00:00+08" or "20:00:00" into seconds-of-day in
-/// UTC. An explicit offset is honored; without one the time is interpreted in
-/// the system local timezone (matching the C++ CLI's `parseDayTimeUtcDuration`).
 fn parse_daily_time(s: &str) -> Result<u64> {
     let s = s.trim();
-    // Reuse the datetime parser on a fixed reference date, then take the UTC time-of-day.
     let epoch = parse_datetime_to_epoch(&format!("2000-01-01T{}", s))
         .with_context(|| format!("Invalid daily time format: '{}'", s))?;
     Ok(epoch.rem_euclid(86400) as u64)
@@ -397,8 +362,6 @@ fn parse_daily_time(s: &str) -> Result<u64> {
 pub async fn rm(cli: &Cli, args: &RmArgs) -> Result<i32> {
     let client = build_client_with_auth(cli).await?;
 
-    // Fail fast on unknown names before any confirmation prompt: a typo should
-    // error out, not offer to remove something that is not there.
     let mut known = Vec::new();
     for name in &args.app {
         let lookup = client.get_app(name).await;
@@ -425,8 +388,6 @@ pub async fn rm(cli: &Cli, args: &RmArgs) -> Result<i32> {
     }
 
     for name in &known {
-        // delete_app maps 404 to Ok(false); surface it instead of exiting 0
-        // while nothing was actually removed.
         if !client.delete_app(name).await.context(format!("Failed to remove '{}'", name))? {
             eprintln!("Warning: application '{}' does not exist", name);
         }
@@ -460,7 +421,6 @@ pub async fn view(cli: &Cli, args: &ViewArgs) -> Result<i32> {
         return Ok(0);
     }
 
-    // List all apps
     if args.follow {
         return watch_apps(&client, args).await;
     }
@@ -481,13 +441,10 @@ fn print_app_list(apps: &[Application], args: &ViewArgs) -> Result<()> {
     Ok(())
 }
 
-/// Redraw interval for `ls -f` watch mode.
 const WATCH_INTERVAL: std::time::Duration = std::time::Duration::from_secs(2);
 
-/// Consecutive list failures tolerated, so one dropped request doesn't kill the watch.
 const WATCH_MAX_ERRORS: u32 = 5;
 
-/// Watch mode (`ls -f` without `-a`): redraw the list until interrupted with Ctrl-C.
 async fn watch_apps(client: &Arc<appmesh::AppMeshClientWSS>, args: &ViewArgs) -> Result<i32> {
     let tty = io::stdout().is_terminal();
     let mut errors = 0u32;
@@ -496,7 +453,6 @@ async fn watch_apps(client: &Arc<appmesh::AppMeshClientWSS>, args: &ViewArgs) ->
             Ok(apps) => {
                 errors = 0;
                 if tty {
-                    // Home cursor and clear below, like top(1): avoids full-clear flicker.
                     print!("\x1b[H\x1b[J");
                 }
                 print_app_list(&apps, args)?;
@@ -513,8 +469,6 @@ async fn watch_apps(client: &Arc<appmesh::AppMeshClientWSS>, args: &ViewArgs) ->
     }
 }
 
-/// One raw stdout page from `position` (0 = head). Sent raw like `run` so pages join
-/// byte-exactly, and with fail_on_error=false so a non-2xx body formats the error.
 async fn fetch_output_page(client: &AppMeshClient, app_name: &str, log_index: i32, position: i64) -> Result<Vec<u8>> {
     let mut query = std::collections::HashMap::new();
     if log_index > 0 {
@@ -545,8 +499,6 @@ async fn view_output(client: &Arc<appmesh::AppMeshClientWSS>, app_name: &str, ar
     let log_index = args.log_index.unwrap_or(0);
 
     if !args.follow {
-        // One-shot: the daemon answers one page per request, so page from the head to the
-        // tail like `run` does instead of silently showing only the first page.
         let stdout = io::stdout();
         let mut writer = run::LossyUtf8Writer::new(stdout.lock());
         let first = match fetch_output_page(client.client(), app_name, log_index, 0).await {
@@ -586,7 +538,6 @@ async fn view_output(client: &Arc<appmesh::AppMeshClientWSS>, app_name: &str, ar
         return Ok(0);
     }
 
-    // Follow mode: use subscribe for real-time STDOUT events via WSS
     let (done_tx, done_rx) = tokio::sync::watch::channel(false);
     let done_tx = Arc::new(std::sync::Mutex::new(Some(done_tx)));
     let done_tx_cb = Arc::clone(&done_tx);
@@ -612,7 +563,6 @@ async fn view_output(client: &Arc<appmesh::AppMeshClientWSS>, app_name: &str, ar
         .await
         .context("Failed to subscribe")?;
 
-    // Backfill output emitted before subscribe
     let backfill = client.get_app_output(app_name, 0, log_index, 0, None, Some(0)).await;
     if let Ok(bf) = backfill {
         if !bf.output.is_empty() {
@@ -674,9 +624,6 @@ pub async fn restart(cli: &Cli, args: &RestartArgs) -> Result<i32> {
 async fn get_app_names(client: &appmesh::AppMeshClientWSS, explicit: &[String], all: bool) -> Result<Vec<String>> {
     if all {
         let apps = client.list_apps().await.context("Failed to list apps")?;
-        // System Apps (including the bundled authentication service) are lifecycle-managed
-        // by the daemon and its service manager. The application API rejects
-        // attempts to disable them, so --all means every non-system App.
         Ok(apps.iter().filter(|app| app.system != Some(true)).filter_map(|app| app.name.clone()).collect())
     } else if explicit.is_empty() {
         bail!("No application name specified. Use -a <name> or -A for all.");
@@ -691,10 +638,6 @@ mod tests {
 
     #[test]
     fn stdin_document_keeps_legacy_owner_key_for_daemon() {
-        // The typed `Application` drops unknown keys, so `add --stdin` must submit
-        // the raw document; otherwise a legacy `owner:` is silently swallowed and
-        // the daemon's explicit migration error never fires — the app would be
-        // registered to the caller without the user ever seeing why that is wrong.
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("legacy.yaml");
         std::fs::write(&path, "name: old\ncommand: echo hi\nowner: admin\n").unwrap();
@@ -742,12 +685,11 @@ mod tests {
 
     #[test]
     fn datetime_offset_is_absolute() {
-        // Explicit offsets / "Z" are absolute instants regardless of the system timezone.
         let utc = parse_iso8601_datetime("2020-10-11T09:22:05Z").unwrap();
         let plus8 = parse_iso8601_datetime("2020-10-11T09:22:05+08:00").unwrap();
         let short = parse_iso8601_datetime("2020-10-11T09:22:05+08").unwrap();
         assert_eq!(utc - plus8, 8 * 3600);
-        assert_eq!(plus8, short); // "+08" and "+08:00" are equivalent
+        assert_eq!(plus8, short);
     }
 
     #[test]
@@ -757,16 +699,13 @@ mod tests {
 
     #[test]
     fn daily_time_applies_offset_to_utc() {
-        // 09:00:00 at +08 == 01:00:00 UTC == 3600s, matching C++ parseDayTimeUtcDuration.
         assert_eq!(parse_daily_time("09:00:00+08").unwrap(), 3600);
         assert_eq!(parse_daily_time("09:00:00+08:00").unwrap(), 3600);
-        // Wrap-around: 04:00:00 at +08 == 20:00:00 UTC the previous day.
         assert_eq!(parse_daily_time("04:00:00+08").unwrap(), 20 * 3600);
     }
 
     #[test]
     fn offsetless_inputs_parse_in_local_zone() {
-        // Value depends on the system timezone, but parsing must succeed (civil fallback).
         assert!(parse_iso8601_datetime("2020-10-11T09:22:05").is_ok());
         let d = parse_daily_time("09:00:00").unwrap();
         assert!(d < 86400);

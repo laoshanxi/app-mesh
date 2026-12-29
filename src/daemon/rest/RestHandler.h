@@ -1,4 +1,3 @@
-// src/daemon/rest/RestHandler.h
 #pragma once
 
 #include <cstdint>
@@ -32,7 +31,6 @@ public:
 	explicit RestHandler(DaemonContext &context);
 	virtual ~RestHandler();
 
-	// Non-copyable, non-movable
 	RestHandler(const RestHandler &) = delete;
 	RestHandler &operator=(const RestHandler &) = delete;
 	RestHandler(RestHandler &&) = delete;
@@ -56,13 +54,10 @@ public:
 	void observeHttpRequest(const std::shared_ptr<HttpRequest> &message);
 
 private:
-	// Prometheus metrics exporter (composition, was a base class before)
 	std::shared_ptr<PrometheusRest> m_metrics;
 
 	RestRouter m_router;
 
-	// Domain handlers; m_tenancyHandler delegates to the app/task handlers, so
-	// it must be constructed last.
 	StaticContentHandler m_staticContentHandler;
 	AppHandler m_appHandler;
 	TaskHandler m_taskHandler;

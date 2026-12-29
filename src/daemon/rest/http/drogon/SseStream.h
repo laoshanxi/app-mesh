@@ -1,4 +1,3 @@
-// src/daemon/rest/http/drogon/SseStream.h
 #pragma once
 
 #include <atomic>
@@ -36,6 +35,9 @@ public:
 	// owner can tear down without re-entering under a lock. Call before startTimers().
 	void setOnClosed(std::function<void()> onClosed);
 
+	// Optional authorization check on each heartbeat; returning false closes the stream.
+	void setOnHeartbeat(std::function<bool()> onHeartbeat);
+
 	// Starts the heartbeat timer; call once after construction.
 	void startTimers();
 	// Takes ownership of the drogon response stream and flushes buffered frames.
@@ -51,6 +53,7 @@ private:
 	bool sendFrameLocked(const std::string &frame);
 	bool flushOutLocked();
 	bool scheduleFlushLocked();
+	bool heartbeatAllowed();
 	void closeLocked();
 
 	const std::string m_id;
@@ -62,6 +65,7 @@ private:
 	std::string m_outBuf; // attached frames waiting for the next flush window
 	bool m_closed{false};
 	std::function<void()> m_onClosed; // fired once by close(), outside m_mutex
+	std::function<bool()> m_onHeartbeat;
 	std::atomic_long m_heartbeatTimerId{INVALID_TIMER_ID};
 	std::atomic_long m_flushTimerId{INVALID_TIMER_ID};
 };

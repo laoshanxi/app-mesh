@@ -23,11 +23,6 @@ import com.sun.net.httpserver.HttpServer;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 
-/**
- * Node forwarding on the streaming (SSE) side channel: the stream carries the forward
- * target, a forwarded framed side channel dials the agent REST listener, and failures
- * name their fix.
- */
 public class StreamForwardTest {
     private static final String TASK_STREAM = "/appmesh/apps/worker/task/stream";
     private static final String SSE_TASK_WIRE =
@@ -42,7 +37,6 @@ public class StreamForwardTest {
         if (server != null) server.stop(0);
     }
 
-    /** What the stub saw: per-request X-Target-Host and Authorization of the stream route. */
     private static final class StreamRecorder {
         final List<String> targets = Collections.synchronizedList(new ArrayList<>());
         final List<String> authorizations = Collections.synchronizedList(new ArrayList<>());
@@ -55,7 +49,6 @@ public class StreamForwardTest {
             count.incrementAndGet();
             byte[] buffer = new byte[4096];
             while (exchange.getRequestBody().read(buffer) != -1) {
-                // discard
             }
             byte[] body = status == 200 ? SSE_TASK_WIRE.getBytes(StandardCharsets.UTF_8) : "stub refusal".getBytes(StandardCharsets.UTF_8);
             exchange.getResponseHeaders().set("Content-Type",
@@ -68,7 +61,6 @@ public class StreamForwardTest {
         }
     }
 
-    /** Plain HTTP stub the client streams from, recording what it received. */
     private AppMeshClient httpClient(StreamRecorder recorder) throws IOException {
         server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         server.createContext("/", recorder::serve);
@@ -80,7 +72,6 @@ public class StreamForwardTest {
         return client;
     }
 
-    /** Drain a stream to its end frame and return the final result. */
     private static String drain(SseStream stream) throws IOException {
         try {
             while (stream.hasNext()) {
@@ -147,7 +138,6 @@ public class StreamForwardTest {
         assertTrue(!error.getMessage().contains("agent REST listener"), error.getMessage());
     }
 
-    /** The framed side-channel routing decision: forwarded dials the agent listener. */
     @Test
     public void framedSideChannelDialsAgentPortWhenForwarded() {
         AppMeshClientTCP tcp = new AppMeshClientTCP.Builder().host("gateway.local").port(6062)
@@ -166,7 +156,6 @@ public class StreamForwardTest {
         wss.close();
     }
 
-    /** The agent port defaults to 6060 on both framed builders. */
     @Test
     public void agentPortDefaultsTo6060() {
         AppMeshClientTCP tcp = new AppMeshClientTCP.Builder().host("gateway.local").build();

@@ -1,13 +1,4 @@
 #!/usr/bin/env bash
-################################################################################
-# Unit tests for the packaged machine clients in appmesh-auth.sh.
-#
-# Each confidential client gets its own 0600 credential file, a stable subject,
-# and a token exchange that uses that client's own secret (not another
-# client's). Runs with a fake curl; no daemon or network is needed.
-#
-# Run: bash test/identity/test_service_clients.sh
-################################################################################
 set -euo pipefail
 
 SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)

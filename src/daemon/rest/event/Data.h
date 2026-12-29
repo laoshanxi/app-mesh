@@ -1,4 +1,3 @@
-// src/daemon/rest/event/Data.h
 #pragma once
 #include <cstdint>
 #include <string>

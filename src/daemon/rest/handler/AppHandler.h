@@ -1,4 +1,3 @@
-// src/daemon/rest/handler/AppHandler.h
 #pragma once
 
 #include <memory>
@@ -30,7 +29,6 @@ constexpr auto REST_PATH_APP_RUN = "/appmesh/apps/run";
 // Interactive stdin injection for pipe-stdin apps.
 constexpr auto REST_PATH_APP_INPUT = "/appmesh/apps/{app}/input";
 
-// 4. Subscribe
 constexpr auto REST_PATH_APP_SUBSCRIBE = "/appmesh/apps/{app}/subscribe";
 constexpr auto REST_PATH_APP_SUBSCRIBE_ALL = "/appmesh/apps/subscribe";
 

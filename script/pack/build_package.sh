@@ -1,7 +1,4 @@
 #!/usr/bin/env bash
-################################################################################
-# Build Script for App-Mesh Packages
-################################################################################
 set -euo pipefail
 
 export PACKAGE_HOME="${CMAKE_INSTALL_PREFIX:-}"
@@ -20,11 +17,6 @@ die() { log "ERROR" "$@" && exit 1; }
 export GOARCH
 GOARCH=$(go env GOARCH)
 
-################################################################################
-# Copy the Dex server binaries into the main package. install_build_deps.sh
-# installs dex/dexuser into /usr/local/bin; the passhash helper is repo-native
-# (src/apps/identity) and already staged by cmake.
-################################################################################
 copy_dex() {
     local bin
     for bin in /usr/local/bin/dex /usr/local/bin/dexuser; do
@@ -39,11 +31,9 @@ copy_dex() {
     done
 }
 
-################################################################################
 # Rewrite every bundled library's RUNPATH to $ORIGIN. Builds bake host paths
 # like /usr/local/ssl/lib, and RUNPATH is not transitive: without this, each
 # library's own dependencies would resolve from the distro instead of lib/.
-################################################################################
 canonicalize_bundled_rpaths() {
     if ! command -v patchelf >/dev/null 2>&1; then
         info "Installing patchelf to rewrite bundled RUNPATHs"
@@ -61,9 +51,6 @@ canonicalize_bundled_rpaths() {
     info "Canonicalized bundled RUNPATHs"
 }
 
-################################################################################
-# macOS Code Signing Function
-################################################################################
 codesign_macos_binaries() {
     local package_root="$1"
     [[ -z "$package_root" ]] && die "package_root parameter required"
@@ -75,7 +62,6 @@ codesign_macos_binaries() {
     local failed_count=0
     local lib_suffix=".dylib"
 
-    # Find and sign all dylibs and executable files
     while IFS= read -r -d '' file; do
         if codesign --force --sign - "$file" 2>/dev/null; then
             ((signed_count++))
@@ -90,15 +76,12 @@ codesign_macos_binaries() {
 }
 
 info "Packaging contents of: ${PACKAGE_HOME}"
-# Clean previous artifacts
 find . -maxdepth 1 -type f \( -name "*.rpm" -o -name "*.deb" -o -name "*.pkg" \) -delete
 
 if [[ "$OSTYPE" == "linux"* ]]; then
-    # Dex is a mandatory content of the Linux and macOS main packages.
     copy_dex
     canonicalize_bundled_rpaths
 
-    # Render nfpm config
     envsubst <"${CMAKE_SOURCE_DIR}/script/pack/nfpm.yaml" >"${CMAKE_BINARY_DIR}/nfpm_config.yaml"
     if grep -q '\${[^}]*}' "${CMAKE_BINARY_DIR}/nfpm_config.yaml"; then
         die "Variables not substituted in nfpm.yaml"
@@ -115,14 +98,12 @@ if [[ "$OSTYPE" == "linux"* ]]; then
     nfpm pkg --config "${CMAKE_BINARY_DIR}/nfpm_config.yaml" --packager deb
     nfpm pkg --config "${CMAKE_BINARY_DIR}/nfpm_config.yaml" --packager rpm
 
-    # Rename packages
     for pkg in appmesh*.{rpm,deb}; do
         export PACKAGE_FILE_NAME="${PROJECT_NAME}_${PROJECT_VERSION}_gcc_${GCC_VERSION}_glibc_${GLIBC_VERSION}_${ARCH}.${pkg##*.}"
         mv "$pkg" "${PACKAGE_FILE_NAME}" && info "Created: ${PACKAGE_FILE_NAME}"
     done
 
 elif [[ "$OSTYPE" == "darwin"* ]]; then
-    # Dex is a mandatory content of the Linux and macOS main packages.
     copy_dex
 
     export MACOS_VERSION
@@ -131,7 +112,6 @@ elif [[ "$OSTYPE" == "darwin"* ]]; then
     CLANG_VERSION=$(clang --version | awk -F ' ' '/Apple clang version/ {print $4}' | cut -d '.' -f1)
     export PACKAGE_FILE_NAME="${CMAKE_BINARY_DIR}/${PROJECT_NAME}_${PROJECT_VERSION}_clang_${CLANG_VERSION}_macos_${MACOS_VERSION}_${GOARCH}.pkg"
 
-    # Code sign all binaries and libraries before packaging
     codesign_macos_binaries "${PACKAGE_HOME}"
 
     info "Building PKG..."
@@ -145,7 +125,6 @@ elif [[ "$OSTYPE" == "darwin"* ]]; then
              --install-location "${INSTALL_LOCATION}" \
              "${pkg_work_dir}/appmesh-component.pkg"
 
-    # Render the distribution so the Installer wizard shows the welcome/readme/conclusion pages.
     sed "s/@APP_VERSION@/${PROJECT_VERSION}/g" \
         "${CMAKE_SOURCE_DIR}/script/pack/macos/Distribution.xml.in" \
         >"${pkg_work_dir}/Distribution.xml"

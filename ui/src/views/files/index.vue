@@ -118,7 +118,6 @@ export default {
   text-align: center;
 }
 
-/* Pixel-free fill: cascade flex from app-main so the card fits its content. */
 .app-container {
   display: flex;
   flex-direction: column;

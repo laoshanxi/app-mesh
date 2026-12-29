@@ -1,4 +1,3 @@
-// client_test.rs
 
 #[cfg(test)]
 mod tests {
@@ -17,21 +16,17 @@ mod tests {
     async fn test_set_token_in_memory() {
         let server = Server::new_async().await;
 
-        // set_token on a new client (in-memory, no cookie file)
         let client = create_test_client(&server);
         assert!(client.get_access_token().is_none(), "No token initially");
 
         client.set_token("test-set-token-value");
         assert_eq!(client.get_access_token(), Some("test-set-token-value".to_string()));
 
-        // Overwrite
         client.set_token("test-set-token-value-2");
         assert_eq!(client.get_access_token(), Some("test-set-token-value-2".to_string()));
     }
 
-    // -- Token provider 401 retry -------------------------------------------
 
-    /// Provider stub that always holds a refresh grant; force_refresh mints "new-token".
     struct RefreshingProvider;
 
     #[async_trait::async_trait]
@@ -64,7 +59,6 @@ mod tests {
         }
     }
 
-    // -- HMAC request signing -------------------------------------------------
 
     #[tokio::test]
     async fn test_request_signer_headers_reach_the_server() {
@@ -111,9 +105,6 @@ mod tests {
 
     #[tokio::test]
     async fn test_401_retry_replays_body_after_refresh() {
-        // Python SDK parity: a 401 on a request with a replayable body (here a
-        // POST with a JSON payload) triggers exactly one provider refresh, then
-        // the request is re-sent once with the fresh token.
         let mut server = Server::new_async().await;
         let rejected = server
             .mock("PUT", "/appmesh/config")
@@ -142,8 +133,6 @@ mod tests {
 
     #[tokio::test]
     async fn test_401_static_provider_does_not_retry() {
-        // StaticAccessTokenProvider keeps can_refresh=false: the 401 surfaces
-        // unchanged and the request is not replayed.
         let mut server = Server::new_async().await;
         let rejected =
             server.mock("PUT", "/appmesh/config").with_status(401).with_body("unauthorized").expect(1).create_async().await;
@@ -160,11 +149,6 @@ mod tests {
 
     #[tokio::test]
     async fn test_401_retry_refreshes_via_from_token_set_provider() {
-        // End-to-end: a from_token_set provider backs the Engine 401 retry.
-        // First call: old-token is rejected, the provider posts the refresh
-        // grant (grant_type=refresh_token + client_id), installs the rotated
-        // pair, and the replay succeeds. Second call: the rotated refresh
-        // token (refresh-2) must be the one sent to the token endpoint.
         let mut server = Server::new_async().await;
         let token_url = format!("{}/auth/token", server.url());
 
@@ -188,7 +172,6 @@ mod tests {
                 Matcher::UrlEncoded("client_id".into(), "appmesh-cli".into()),
             ]))
             .with_status(200)
-            // No refresh_token in the response: the grant stays refresh-2.
             .with_body(r#"{"access_token":"newer-token","token_type":"Bearer","expires_in":3600}"#)
             .expect(1)
             .create_async()
@@ -251,7 +234,6 @@ mod tests {
     async fn test_jwt_token_constructor() {
         let server = Server::new_async().await;
 
-        // jwt_token via builder
         let client = ClientBuilder::new()
             .url(server.url())
             .danger_accept_invalid_certs(true)
@@ -319,7 +301,6 @@ mod tests {
     async fn test_get_app_output() {
         let mut server = Server::new_async().await;
 
-        // Use Matcher::Any for query since the method adds query params
         server
             .mock("GET", "/appmesh/apps/test-app/output")
             .match_query(Matcher::Any)
@@ -342,7 +323,6 @@ mod tests {
     async fn test_get_app_output_absent_headers_stay_none() {
         let mut server = Server::new_async().await;
 
-        // A long-poll timeout carries no headers: no new output, process alive.
         server
             .mock("GET", "/appmesh/apps/test-app/output")
             .match_query(Matcher::Any)
@@ -372,8 +352,6 @@ mod tests {
             .await;
 
         let client = create_test_client(&server);
-        // A malformed exit code must error — defaulting to 0 would report a
-        // failed process as successful.
         assert!(client.get_app_output("test-app", 0, 0, 1024, None, None).await.is_err());
     }
 
@@ -398,7 +376,6 @@ mod tests {
     async fn test_run_app() {
         let mut server = Server::new_async().await;
 
-        // The blocking variant of the merged run route is selected by sync=1.
         server
             .mock("POST", "/appmesh/apps/run")
             .match_query(Matcher::UrlEncoded("sync".into(), "1".into()))
@@ -453,8 +430,6 @@ mod tests {
         let client = create_test_client(&server);
 
         let app = Application::builder("test-app").command("false").build();
-        // A malformed exit code must error — reading it as 0 would turn a
-        // failed process into a success for every caller.
         assert!(client.run_app(&app, 60, 120).await.is_err());
     }
 
@@ -469,7 +444,6 @@ mod tests {
             .with_body(r#"{"name":"waitapp","process_uuid":"uid-1"}"#)
             .create_async()
             .await;
-        // Poll 1 (no stdout_position in the query yet): deliver output and a cursor.
         server
             .mock("GET", "/appmesh/apps/waitapp/output")
             .match_query(Matcher::Any)
@@ -479,8 +453,6 @@ mod tests {
             .with_body("hello")
             .create_async()
             .await;
-        // Poll 2 (stdout_position=5): long-poll timeout, no headers. The cursor
-        // must stay at 5 — resetting to 0 would re-deliver output from byte 0.
         server
             .mock("GET", "/appmesh/apps/waitapp/output")
             .match_query(Matcher::UrlEncoded("stdout_position".into(), "5".into()))
@@ -489,7 +461,6 @@ mod tests {
             .with_body("")
             .create_async()
             .await;
-        // Poll 3 must still ask from stdout_position=5 to reach the exit code.
         server
             .mock("GET", "/appmesh/apps/waitapp/output")
             .match_query(Matcher::UrlEncoded("stdout_position".into(), "5".into()))
@@ -506,8 +477,6 @@ mod tests {
             client.run_app_nowait(&Application::builder("waitapp").command("echo hello").build(), 30, 60).await.unwrap();
 
         let code = client.wait_for_run(&run, None, 30).await.unwrap();
-        // A cursor reset would send poll 3 without stdout_position, miss the
-        // exit-code mock, and end in a caller-side timeout (None) instead.
         assert_eq!(code, Some(0));
     }
 
@@ -550,9 +519,6 @@ mod tests {
         assert_eq!(secs, 330);
     }
 
-    // -----------------------------------------------------------------------
-    // Wire-format checks (mocked HTTP server, no daemon needed)
-    // -----------------------------------------------------------------------
 
     #[tokio::test]
     async fn test_upload_file_raw_body_wire_format() {
@@ -560,8 +526,6 @@ mod tests {
 
         let mut server = Server::new_async().await;
 
-        // The plain-HTTP file route takes the raw file bytes as the body; a
-        // multipart request would be stored verbatim and corrupt the file.
         let content = b"AppMesh raw upload unit test\n";
         let mut upload_src = tempfile::NamedTempFile::new().expect("failed to create temp upload file");
         upload_src.write_all(content).expect("write to temp file failed");
@@ -584,9 +548,6 @@ mod tests {
         mock.assert_async().await;
     }
 
-    // upload_file_with must send X-File-Overwrite only when the caller opts in:
-    // the engine refuses an existing destination with 409 unless the header is
-    // present.
     #[tokio::test]
     async fn test_upload_file_overwrite_header() {
         use std::io::Write;
@@ -613,7 +574,6 @@ mod tests {
             .expect("overwrite upload failed");
         overwrite_mock.assert_async().await;
 
-        // The default upload must not carry the header.
         let plain_mock = server
             .mock("POST", "/appmesh/files")
             .match_header("x-file-path", "/tmp/upload_overwrite.txt")
@@ -643,7 +603,6 @@ mod tests {
         let mut server = Server::new_async().await;
         let client = create_test_client(&server);
 
-        // forward_to is sent as given; the server resolves a bare host to its own port.
         let expected_host = "127.0.0.1";
 
         let run_mock = server
@@ -654,8 +613,6 @@ mod tests {
             .with_body(r#"{"name":"fwd-app","process_uuid":"fwd-uuid"}"#)
             .create_async()
             .await;
-        // The wait's poll must still carry the snapshot even after the client
-        // clears forward_to.
         let output_mock = server
             .mock("GET", "/appmesh/apps/fwd-app/output")
             .match_query(Matcher::Any)
@@ -680,7 +637,6 @@ mod tests {
         delete_mock.assert_async().await;
     }
 
-    // -- Namespace and tenancy API ------------------------------------------
 
     #[tokio::test]
     async fn test_namespace_header_attached_to_legacy_app_requests() {
@@ -724,7 +680,6 @@ mod tests {
         let client = create_test_client(&server);
         client.list_apps().await.unwrap();
 
-        // A configured namespace rides legacy app paths, not canonical paths.
         let scoped =
             ClientBuilder::new().url(server.url()).danger_accept_invalid_certs(true).namespace("team-a").build().unwrap();
         scoped.list_namespaces().await.unwrap();
@@ -895,39 +850,25 @@ mod tests {
     }
 }
 
-// ---------------------------------------------------------------------------
-// Integration tests — require a live AppMesh server at https://127.0.0.1:6060
-// Run with: cargo test --test client_test integration -- --test-threads=1
-// ---------------------------------------------------------------------------
 
 #[cfg(test)]
 mod integration {
-    // These tests talk to a live App Mesh daemon (https://127.0.0.1:6060) with a
-    // caller-obtained Dex bearer (APPMESH_BEARER_TOKEN). They are #[ignore]d so the
-    // documented plain `cargo test` stays green without a daemon; run them with:
-    //   cargo test -- --ignored
     use appmesh::{AppMeshClient, Application, ClientBuilder};
     use std::env;
     use std::io::Write;
     use std::sync::Arc;
     use tempfile::NamedTempFile;
 
-    /// Server REST endpoint; APPMESH_TEST_URL overrides the default so a
-    /// relocated/multi-instance daemon (shifted ports) can host the runs.
     fn server_url() -> String {
         env::var("APPMESH_TEST_URL").unwrap_or_else(|_| "https://127.0.0.1:6060".to_string())
     }
 
-    /// Build a client pointed at the real server with a caller-obtained Dex bearer.
     async fn setup_client() -> Arc<AppMeshClient> {
         let client = ClientBuilder::new().url(server_url()).danger_accept_invalid_certs(true).build().unwrap();
         client.set_token(&env::var("APPMESH_BEARER_TOKEN").expect("APPMESH_BEARER_TOKEN is required"));
         client
     }
 
-    // -----------------------------------------------------------------------
-    // 1. App management: enable_app, disable_app, delete_app, check_app_health
-    // -----------------------------------------------------------------------
 
     #[tokio::test]
     #[ignore = "requires a running App Mesh daemon and APPMESH_BEARER_TOKEN; run with cargo test -- --ignored"]
@@ -935,71 +876,52 @@ mod integration {
         let client = setup_client().await;
         let app_name = "rust-integ-app-mgmt";
 
-        // Create a long-lived test app (keep-alive so it stays registered).
         let app = Application::builder(app_name).command("sleep 300").shell(true).build();
         let created = client.register_app(&app, None).await.expect("register_app failed");
         assert_eq!(created.name.as_deref(), Some(app_name));
 
-        // Disable the app and verify health reflects disabled state.
         client.disable_app(app_name).await.expect("disable_app failed");
         let disabled = client.get_app(app_name).await.expect("get_app after disable failed");
-        // status 3 == DISABLED in AppMesh convention; just verify the call succeeded
         let _ = disabled;
 
-        // Re-enable the app.
         client.enable_app(app_name).await.expect("enable_app failed");
         let enabled = client.get_app(app_name).await.expect("get_app after enable failed");
         assert_eq!(enabled.name.as_deref(), Some(app_name));
 
-        // check_app_health returns a bool (true == healthy).
-        // The result may be true or false depending on runtime state; the call must not error.
         let _healthy = client.check_app_health(app_name).await.expect("check_app_health failed");
 
-        // Cleanup.
         let deleted = client.delete_app(app_name).await.expect("delete_app failed");
         assert!(deleted, "delete_app should return true on success");
     }
 
-    // -----------------------------------------------------------------------
-    // 2. Current principal and roles
-    // -----------------------------------------------------------------------
 
     #[tokio::test]
     #[ignore = "requires a running App Mesh daemon and APPMESH_BEARER_TOKEN; run with cargo test -- --ignored"]
     async fn test_user_and_roles() {
         let client = setup_client().await;
 
-        // get_current_principal returns the verified Dex principal.
         let me = client.get_current_principal().await.expect("get_current_principal failed");
         assert!(me.is_object(), "get_current_principal should return a principal object");
 
-        // list_roles — should return a non-empty map.
         let roles = client.list_roles().await.expect("list_roles failed");
         assert!(!roles.is_empty(), "list_roles returned empty map");
 
-        // list_permissions — global permission catalogue, must not be empty.
         let perms = client.list_permissions().await.expect("list_permissions failed");
         assert!(!perms.is_empty(), "list_permissions returned empty list");
 
-        // get_effective_permissions returns the current principal's permissions.
         let user_perms = client.get_effective_permissions().await.expect("get_effective_permissions failed");
         let _ = user_perms;
     }
 
-    // -----------------------------------------------------------------------
-    // 3. Config: get_config, get_host_resources, get_metrics, set_log_level
-    // -----------------------------------------------------------------------
 
     #[tokio::test]
     #[ignore = "requires a running App Mesh daemon and APPMESH_BEARER_TOKEN; run with cargo test -- --ignored"]
     async fn test_config() {
         let client = setup_client().await;
 
-        // get_config — returns the daemon's JSON config blob.
         let config = client.get_config().await.expect("get_config failed");
         assert!(config.is_object(), "get_config should return a JSON object");
 
-        // get_host_resources — CPU/memory/disk info.
         let resources = client.get_host_resources().await.expect("get_host_resources failed");
         assert!(resources.is_object(), "get_host_resources should return a JSON object");
         assert_eq!(resources.get("schema_version").and_then(|v| v.as_u64()), Some(3));
@@ -1013,11 +935,9 @@ mod integration {
             assert!(resources.get(field).is_some(), "get_host_resources missing {field}: {resources:?}");
         }
 
-        // get_metrics — Prometheus-format text, must be non-empty.
         let metrics = client.get_metrics().await.expect("get_metrics failed");
         assert!(metrics.contains("appmesh_metrics_scrapes_total"), "get_metrics missing scrape counter");
 
-        // set_log_level — round-trip: set DEBUG, restore to INFO.
         let new_level = client.set_log_level("DEBUG").await.expect("set_log_level(DEBUG) failed");
         assert_eq!(new_level.to_uppercase(), "DEBUG");
 
@@ -1025,16 +945,12 @@ mod integration {
         assert_eq!(restored.to_uppercase(), "INFO");
     }
 
-    // -----------------------------------------------------------------------
-    // 4. Async run: run_app_nowait + AppRun::wait
-    // -----------------------------------------------------------------------
 
     #[tokio::test]
     #[ignore = "requires a running App Mesh daemon and APPMESH_BEARER_TOKEN; run with cargo test -- --ignored"]
     async fn test_async_run() {
         let client = setup_client().await;
 
-        // Fire an async run for a quick command.
         let app = Application::builder("_integ_async_run_").command("echo async-hello").shell(true).build();
 
         let run_handle = client.run_app_nowait(&app, 30, 60).await.expect("run_app_nowait failed");
@@ -1042,30 +958,22 @@ mod integration {
         assert!(!run_handle.app_name.is_empty(), "app_name must not be empty");
         assert!(!run_handle.proc_uid.is_empty(), "proc_uid must not be empty");
 
-        // Wait for the command to finish (30 s budget, no stdout handler).
         let exit_code = run_handle.wait(None, 30).await.expect("AppRun::wait failed");
 
-        // echo exits 0.
         assert_eq!(exit_code, Some(0), "async run of 'echo' should exit 0");
     }
 
-    // -----------------------------------------------------------------------
-    // 5. File operations: upload_file, download_file
-    // -----------------------------------------------------------------------
 
     #[tokio::test]
     #[ignore = "requires a running App Mesh daemon and APPMESH_BEARER_TOKEN; run with cargo test -- --ignored"]
     async fn test_file_operations() {
         let client = setup_client().await;
 
-        // Write a small temp file with known content.
         let mut upload_src = NamedTempFile::new().expect("failed to create temp upload file");
         let content = b"AppMesh Rust SDK integration test payload\n";
         upload_src.write_all(content).expect("write to temp file failed");
         upload_src.flush().unwrap();
 
-        // Choose a unique remote path to avoid "file already exist" errors. It
-        // must sit in the exchangeable work/share area: the daemon jails transfers there.
         let share_dir = std::env::var("APPMESH_TEST_WORK_SHARE").unwrap_or_else(|_| "/opt/appmesh/work/share".to_string());
         let remote_path = format!(
             "{}/appmesh_rust_integ_{}.txt",
@@ -1074,14 +982,11 @@ mod integration {
         );
         let remote_path = remote_path.as_str();
 
-        // Upload.
         client.upload_file(upload_src.path().to_str().unwrap(), remote_path, false).await.expect("upload_file failed");
 
-        // Download to a fresh temp file.
         let download_dst = NamedTempFile::new().expect("failed to create temp download file");
         client.download_file(remote_path, download_dst.path().to_str().unwrap(), false).await.expect("download_file failed");
 
-        // Verify the downloaded content matches what we uploaded.
         let downloaded = std::fs::read(download_dst.path()).expect("failed to read downloaded file");
         assert_eq!(downloaded, content, "downloaded content does not match uploaded content");
     }

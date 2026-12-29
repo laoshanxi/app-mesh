@@ -24,9 +24,6 @@ class TestStrictJsonBodies(unittest.TestCase):
             transport._convert_bytes({"health": float("nan")})
 
     def test_app_str_with_nan_still_prints(self):
-        # __str__ is a display path: printing an app with a NaN metric must not
-        # crash diagnostics. Wire serialization raises at the sender instead
-        # (see the two tests above).
         app = App({"name": "nan-app"})
         app.metadata = {"score": float("nan")}
         self.assertIn("nan-app", str(app))

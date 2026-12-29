@@ -136,12 +136,10 @@ export default {
     formatPercent(data) {
       return data > 0.85;
     },
-    // clamp fs usage (0..1) to a valid ElProgress percentage
     fsPercent(usage) {
       const pct = Number(usage) * 100;
       return Number.isFinite(pct) ? Math.min(100, Math.max(0, parseFloat(pct.toFixed(2)))) : 0;
     },
-    // daemon field names: mem_total_bytes/mem_available_bytes/mem_swap_* (ResourceCollection.cpp)
     memPercent(total, free) {
       if (!total || total <= 0 || free == null) return 0;
       const pct = parseFloat((((total - free) / total) * 100).toFixed(2));
@@ -157,7 +155,6 @@ export default {
   font-family: "Helvetica Neue", Helvetica, "PingFang SC", "Microsoft YaHei", Arial, sans-serif;
 }
 
-/* schema v3 degradation hints (ResourceCollection collector_errors) */
 .collector-errors {
   margin-bottom: 14px;
 }
@@ -211,7 +208,6 @@ export default {
   word-break: break-all;
 }
 
-/* memory / swap meters */
 .meter {
   margin-top: 12px;
 }

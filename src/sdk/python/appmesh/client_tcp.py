@@ -1,14 +1,11 @@
-# client_tcp.py
 # pylint: disable=line-too-long,broad-exception-raised,broad-exception-caught,import-outside-toplevel,protected-access
 
-# Standard library imports
 from http import HTTPStatus
 import socket
 from pathlib import Path
 from typing import Optional, Tuple, Union
 from urllib import parse
 
-# Local imports
 from .client_http import AppMeshClient
 from .exceptions import AppMeshRequestError
 from .tcp_messages import ResponseMessage
@@ -128,7 +125,6 @@ class AppMeshClientTCP(TransportClientMixin, AppMeshClient):
         if self._demuxer:
             self._demuxer.stop()
         if hasattr(self, "tcp_transport") and self.tcp_transport:
-            # Wakes the demuxer reader (blocked in recv) before the join below.
             self.tcp_transport.close()
             self.tcp_transport = None
         if self._demuxer:
@@ -147,7 +143,6 @@ class AppMeshClientTCP(TransportClientMixin, AppMeshClient):
         return bool(self._demuxer and self._demuxer._running)
 
     def _new_file_transport(self) -> TCPTransport:
-        # Dedicated connection avoids racing the running demuxer reader for raw chunk frames.
         return TCPTransport(
             address=self.tcp_transport.address,
             ssl_verify=self.tcp_transport.ssl_verify,
@@ -249,7 +244,7 @@ class AppMeshClientTCP(TransportClientMixin, AppMeshClient):
                 while True:
                     chunk_data = fp.read(self._TCP_BLOCK_SIZE)
                     if not chunk_data:
-                        transport.send_message(b"")  # EOF signal
+                        transport.send_message(b"")
                         break
                     transport.send_message(chunk_data)
 

@@ -1,5 +1,3 @@
-// worker_http.rs
-// Server SDK implementation for App Mesh (HTTP)
 
 use bytes::Bytes;
 use http::StatusCode;
@@ -58,8 +56,6 @@ impl AppMeshWorker {
     /// Cancel any in-flight or future `fetch_task` retry loop; a cancelled
     /// `fetch_task` returns `Err(AppMeshError::Cancelled)`.
     pub fn stop(&self) {
-        // send_replace updates the value even with no live receivers, so a stop()
-        // before/between fetches is still seen by the next fetch_task's borrow check.
         self.stop_tx.send_replace(true);
     }
 
@@ -101,7 +97,6 @@ impl AppMeshWorker {
                     }
                     let status = resp.status();
                     if status == StatusCode::PRECONDITION_FAILED {
-                        // Library code must never exit the host process; surface a typed error.
                         error!("Process key mismatch (412): this process has been superseded");
                         return Err(AppMeshError::ProcessSuperseded(
                             "process key mismatch (412): this process has been superseded".into(),
@@ -175,7 +170,6 @@ impl AppMeshWorker {
             error!("send_task_partial failed with status {}: {}", status, text);
             return Err(AppMeshError::RequestFailed { status, message: text });
         }
-        // A non-JSON reply (older daemon) means nothing was delivered.
         Ok(resp.json::<Value>().ok().and_then(|v| v.get("delivered").and_then(Value::as_bool)).unwrap_or(false))
     }
 }

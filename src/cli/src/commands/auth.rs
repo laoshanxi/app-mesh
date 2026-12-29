@@ -1,5 +1,5 @@
 use anyhow::{bail, Context, Result};
-use appmesh::{AppMeshError, OAuthClient, OAuthConfig, TokenProvider};
+use appmesh::{OAuthClient, OAuthConfig, TokenProvider};
 use serde::Deserialize;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
@@ -22,8 +22,6 @@ struct EngineAuthConfig {
     scopes: Vec<String>,
     #[serde(default)]
     flows: Vec<String>,
-    // Daemons older than the refresh-token toggle omit the field; they issue
-    // refresh tokens, so absence means enabled.
     #[serde(default = "default_true")]
     refresh_token: bool,
     #[serde(default)]
@@ -47,8 +45,6 @@ enum LoginMethod {
     Device,
 }
 
-// Pick the sign-in flow from the advertised capabilities and the local display:
-// a desktop browser round-trip beats a device-code hop.
 fn select_login_method(flows: &[String], display: bool) -> Option<LoginMethod> {
     let supports = |flow: &str| flows.iter().any(|candidate| candidate == flow);
     if supports("authorization_code_pkce") && display {
@@ -60,16 +56,12 @@ fn select_login_method(flows: &[String], display: bool) -> Option<LoginMethod> {
     }
 }
 
-// Refresh tokens are issued through the offline_access scope; when the Engine
-// disables refresh tokens the login must not request a grant it never receives.
 fn login_scopes(scopes: &[String], refresh_token: bool) -> Vec<String> {
     if refresh_token {
         return scopes.to_vec();
     }
     let filtered: Vec<String> = scopes.iter().filter(|scope| scope.as_str() != "offline_access").cloned().collect();
     if filtered.is_empty() {
-        // An empty list would make the SDK apply its defaults, which include
-        // offline_access; substitute the same defaults without it.
         appmesh::DEFAULT_OAUTH_SCOPES
             .iter()
             .filter(|scope| **scope != "offline_access")
@@ -80,8 +72,6 @@ fn login_scopes(scopes: &[String], refresh_token: bool) -> Vec<String> {
     }
 }
 
-// Cluster issuers are plain HTTP on a protected network; the opt-in keeps the
-// default fail-closed for every other deployment.
 fn env_allows_plain_http() -> bool {
     std::env::var(ENV_AUTH_ALLOW_HTTP)
         .map(|value| !matches!(value.trim().to_ascii_lowercase().as_str(), "" | "0" | "false" | "no"))
@@ -90,17 +80,10 @@ fn env_allows_plain_http() -> bool {
 
 pub async fn logon(cli: &Cli, args: &LogonArgs) -> Result<i32> {
     if api_key_configured(cli) {
-        // The key signs requests after sign-in; saying this up front keeps the
-        // interactive flow below from reading as if the key were being ignored.
         eprintln!("Note: --api-key signs requests but does not replace sign-in; continuing with interactive sign-in.");
     }
     let engine = build_client(cli).await?;
     let engine_endpoint = get_current_endpoint(cli)?;
-    // Discovery goes over the HTTPS side channel: the WSS transport presents its
-    // bearer only at upgrade time, so it must stay unconnected until a token exists.
-    // It never forwards: a forwarded request requires a bearer, which logon does
-    // not have yet, and the token flow needs the gateway-side configuration that
-    // every cluster node shares.
     let advertised: EngineAuthConfig = serde_json::from_value(engine.get_auth_config_https(None).await.context(format!(
         "Engine OAuth discovery failed (TLS CA: {})",
         config::engine_ca_path(cli.home.as_deref(), cli.ca_cert.as_deref())
@@ -112,9 +95,6 @@ pub async fn logon(cli: &Cli, args: &LogonArgs) -> Result<i32> {
         .auth_access_url
         .clone()
         .or_else(|| std::env::var(ENV_AUTH_ACCESS_URL).ok())
-        // The advertised browser_entry is a redirect origin for browsers, not a
-        // client discovery route: it carries no issuer path and may use TLS the
-        // CLI does not trust. Discovery defaults to the issuer itself.
         .filter(|value| !value.trim().is_empty())
         .unwrap_or_else(|| issuer.clone());
 
@@ -138,10 +118,6 @@ pub async fn logon(cli: &Cli, args: &LogonArgs) -> Result<i32> {
     if (cli.ca_cert.is_some() || local_auth) && std::path::Path::new(&oauth_ca).is_file() {
         oauth_config = oauth_config.ca_cert(oauth_ca);
     }
-    // The advertised browser entry is a front-channel origin only: the SDK maps
-    // login and device verification URLs onto it so the browser gets the entry
-    // that serves the login assets and the callback relay. Discovery and token
-    // requests keep using the access URL.
     let oauth_config = match advertised.browser_entry.trim().is_empty() {
         true => oauth_config,
         false => oauth_config.browser_entry(advertised.browser_entry.trim()),
@@ -160,8 +136,6 @@ pub async fn logon(cli: &Cli, args: &LogonArgs) -> Result<i32> {
         }
     };
 
-    // Validate the access token at the resource server before reporting success. The
-    // refresh token remains only in the OAuth/CLI session and is never installed.
     engine.client().set_token(&tokens.access_token);
     let mut principal = engine.client().get_current_principal().await.context("Engine rejected the access token")?;
     if should_enroll_first_admin(&first_admin_enrollment, &principal) {
@@ -182,8 +156,6 @@ pub async fn logon(cli: &Cli, args: &LogonArgs) -> Result<i32> {
         .and_then(serde_json::Value::as_str)
         .filter(|name| !name.is_empty())
         .map(str::to_string)
-        // No usable display name: fall back to the shortened principal ID so the
-        // success line never claims an empty identity.
         .or_else(|| {
             principal
                 .get("principal_id")
@@ -194,8 +166,6 @@ pub async fn logon(cli: &Cli, args: &LogonArgs) -> Result<i32> {
         .unwrap_or_else(|| "authenticated principal".to_string());
     let session = StoredSession::new(engine_endpoint.clone(), oauth_config, tokens, Some(principal_name.clone()));
     config::save_session(&session)?;
-    // The endpoint proved reachable and authenticated, so it may become the
-    // remembered default even when it was passed explicitly with -H.
     crate::client::remember_engine_endpoint(cli)?;
 
     eprintln!("Logged on to <{}> as {}.", engine_endpoint, principal_name);
@@ -265,8 +235,6 @@ pub async fn loginfo(cli: &Cli, _args: &LoginfoArgs) -> Result<i32> {
     let client = build_client_with_auth(cli).await?;
     let principal =
         client.client().get_current_principal().await.context("The stored sign-in session is not valid at the Engine")?;
-    // Bearer-token automation carries no local sign-in session; token expiry is
-    // only reported when one exists.
     let session = config::load_session(&engine_endpoint)?;
 
     println!("Engine: {}", engine_endpoint);
@@ -284,8 +252,6 @@ pub async fn loginfo(cli: &Cli, _args: &LoginfoArgs) -> Result<i32> {
     Ok(0)
 }
 
-/// Render an epoch-second token expiry in the system timezone. The raw integer
-/// is kept as the fallback so an unformattable value is never hidden.
 fn format_token_expiry(epoch: u64) -> String {
     let Ok(seconds) = i64::try_from(epoch) else {
         return epoch.to_string();
@@ -331,15 +297,11 @@ async fn browser_login(oauth: &OAuthClient, timeout_seconds: u64) -> Result<appm
     oauth.exchange_authorization_code(&code, &request).await.context("Authorization code exchange failed")
 }
 
-/// Upper bound for a callback request head, matching the previous single-read buffer.
 const CALLBACK_HEAD_LIMIT: usize = 16 * 1024;
 
 enum HeadProgress {
-    /// More TCP segments are needed before the head can be parsed.
     Incomplete,
-    /// The CRLFCRLF terminator arrived; the head is complete.
     Complete,
-    /// The peer exceeded the size limit without ever completing the head.
     Overflow,
 }
 
@@ -366,7 +328,6 @@ impl CallbackHead {
         }
     }
 
-    /// The complete head, without the terminator or any bytes that follow it.
     fn into_head(self) -> Result<String> {
         let end = find_head_end(&self.bytes).context("OAuth callback head was incomplete")?;
         std::str::from_utf8(&self.bytes[..end]).context("OAuth callback was not UTF-8").map(str::to_string)
@@ -377,10 +338,6 @@ fn find_head_end(bytes: &[u8]) -> Option<usize> {
     bytes.windows(4).position(|window| window == b"\r\n\r\n")
 }
 
-/// Read the callback request head incrementally until the CRLFCRLF terminator,
-/// EOF, or the size cap. Peers that never deliver a complete head yield None so
-/// they get a 400 and the caller keeps waiting for the real callback; overall
-/// time is bounded by the login timeout around `wait_for_callback`.
 async fn read_callback_head(stream: &mut TcpStream) -> Result<Option<String>> {
     let mut head = CallbackHead::new();
     let mut chunk = vec![0_u8; 4096];
@@ -509,8 +466,6 @@ mod tests {
 
     #[test]
     fn logoff_message_names_what_revocation_actually_ended() {
-        // The local session always goes away; only the refresh-token family is
-        // revoked, so the line must not claim the live access token was too.
         let message = logoff_message("wss://engine:6063", REVOKED_NOTICE);
         assert!(message.contains("Local sign-in session cleared for <wss://engine:6063>"));
         assert!(message.contains("refresh token was revoked"), "must name the revoked grant: {}", message);
@@ -524,8 +479,6 @@ mod tests {
 
     #[test]
     fn auth_config_defaults_refresh_token_for_old_daemons() {
-        // Daemons predating the toggle omit refresh_token; they issue refresh
-        // tokens, so the CLI must treat absence as enabled.
         let config: EngineAuthConfig = serde_json::from_value(serde_json::json!(
 						  {"issuer" : "https://auth.example", "audience" : "appmesh", "public_client_id" : "appmesh-cli"}))
         .expect("old daemon config must parse");
@@ -543,8 +496,6 @@ mod tests {
 
     #[test]
     fn login_scopes_drop_offline_access_when_refresh_disabled() {
-        // offline_access is what makes the issuer hand out a refresh token; a
-        // daemon with refresh_token=false must never see it requested.
         let advertised = flows(&["openid", "profile", "offline_access"]);
         let filtered = login_scopes(&advertised, false);
         assert_eq!(filtered, flows(&["openid", "profile"]));
@@ -553,8 +504,6 @@ mod tests {
 
     #[test]
     fn login_scopes_never_passes_an_empty_set() {
-        // An empty scope list would make the SDK re-apply its defaults, which
-        // include offline_access; the fallback must supply defaults without it.
         let filtered = login_scopes(&[], false);
         assert!(!filtered.is_empty());
         assert!(filtered.iter().any(|scope| scope == "openid"));
@@ -564,8 +513,6 @@ mod tests {
 
     #[test]
     fn token_expiry_is_human_readable() {
-        // 1783000000 is 2026-07-02T04:26:40Z; any local offset (max ±14h) keeps
-        // the rendered date in July 2026, so the assertion holds in every tz.
         let formatted = format_token_expiry(1_783_000_000);
         assert_ne!(formatted, "1783000000", "raw epoch must not be shown as-is");
         assert!(formatted.contains(':'), "expected HH:MM:SS in {}", formatted);
@@ -591,8 +538,6 @@ mod tests {
 
     #[test]
     fn callback_head_assembles_across_reads() {
-        // The terminator and request line arrive in separate reads: the head must
-        // only be parsed once the final blank line has been received.
         let request = b"GET /callback?code=xyz&state=s HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n";
         let (first, second) = request.split_at(request.len() - 3);
 

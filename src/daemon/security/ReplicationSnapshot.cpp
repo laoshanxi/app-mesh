@@ -91,8 +91,6 @@ bool ReplicationSnapshot::apply(AuthorizationStore &authorization, TenancyStore 
 	{
 		if (version != 1)
 			throw std::invalid_argument("replication snapshot is missing Tenancy");
-		// A legacy owner has no tenancy state to replicate. Retract cached custom
-		// policy instead of leaving stale allow bindings active indefinitely.
 		incoming["Tenancy"]["apiVersion"] = "appmesh.io/v1";
 		incoming["Tenancy"]["revision"] = Json::UInt64(tenancy.revision() + 1);
 	}
@@ -107,7 +105,6 @@ bool ReplicationSnapshot::apply(AuthorizationStore &authorization, TenancyStore 
 			throw std::invalid_argument("replication snapshot content hash does not match");
 	}
 
-	// Both parses complete before the journal or either live store is touched.
 	authorization.validateReplicatedPolicy(incoming);
 	tenancy.validateReplicatedSnapshot(incoming["Tenancy"]);
 	const auto previousAuthorization = authorization.replicationSnapshotJson();
@@ -152,7 +149,6 @@ bool ReplicationSnapshot::apply(AuthorizationStore &authorization, TenancyStore 
 		throw;
 	}
 	Utility::removeFile(transactionPath());
-	// Runs unlocked: removeApp takes the app-mutation lock (inverted order) and may block on I/O.
 	guard.unlock();
 	Configuration::instance()->reconcileTenancyNamespaces();
 	return tenancyChanged || authorizationChanged;

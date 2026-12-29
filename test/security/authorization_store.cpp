@@ -1,8 +1,3 @@
-// test/security/authorization_store.cpp
-// Request-signing API key lifecycle invariants: the key's validity is bound
-// to its owner's principal status, the system principal never gets one, and
-// the secret is encrypted at rest while the replication snapshot (the wire
-// format followers verify against) stays plaintext.
 #include "../../src/common/Utility.h"
 #include "../../src/common/json.h"
 #include "../../src/daemon/Configuration.h"
@@ -16,9 +11,6 @@
 
 namespace
 {
-	// AuthorizationStore persists under the test binary's home tree (build/)
-	// and SecretProtector needs an installed Configuration for its key path;
-	// both mirror how the daemon wires these singletons at boot.
 	struct ConfigGuard
 	{
 		ConfigGuard() { Configuration::instance(std::make_shared<Configuration>()); }
@@ -47,9 +39,6 @@ namespace
 		return std::string((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
 	}
 
-	/// Follower boot fidelity: replication is configured through the environment
-	/// and init() loads the follower-local replica cache. The guard restores the
-	/// process environment and removes the shared cache file on scope exit.
 	class ReplicaBoot
 	{
 	public:
@@ -86,7 +75,7 @@ namespace
 		bool m_hadRole;
 		std::string m_cacheFile;
 	};
-} // namespace
+}
 
 TEST_CASE("API keys are bound to their owner's principal status", "[security][authorization]")
 {
@@ -109,7 +98,6 @@ TEST_CASE("API keys are bound to their owner's principal status", "[security][au
 		disabled["status"] = "disabled";
 		store.updatePrincipal(principalId, disabled);
 		REQUIRE_FALSE(store.apiKeySecret(keyId, owner, secret));
-		// Reviving the owner restores the same key material.
 		Json::Value active;
 		active["status"] = "active";
 		store.updatePrincipal(principalId, active);
@@ -130,20 +118,15 @@ TEST_CASE("a replicated policy hot-applies to permission checks without a restar
 	AuthorizationStore store;
 	const auto principalId = Principal::stableId(ISSUER, SUBJECT);
 
-	// Follower boot without a replica cache: the packaged policy defines roles
-	// but no principal binding, like authorization.yaml shipped in the image.
 	Json::Value boot = policyRoot(principalId);
 	boot["Authorization"].removeMember("principals");
 	REQUIRE(store.applyReplicatedPolicy(boot));
 
-	// First forwarded request ahead of the pull: the principal resolves to a
-	// role-less in-memory shadow and the pull is requested promptly.
 	const Principal verified(ISSUER, SUBJECT, Principal::Kind::User);
 	const auto shadow = store.resolve(verified);
 	REQUIRE(shadow->roles().empty());
 	REQUIRE(store.permissions(principalId).empty());
 
-	// The owner snapshot lands; the very next request must see the binding.
 	Json::Value snapshot = policyRoot(principalId);
 	Json::Value permissions(Json::arrayValue);
 	permissions.append("host-resource-view");
@@ -154,20 +137,13 @@ TEST_CASE("a replicated policy hot-applies to permission checks without a restar
 	const auto granted = store.permissions(principalId);
 	REQUIRE(granted.count("host-resource-view") == 1);
 
-	// Re-applying an identical snapshot is a no-op change test.
 	REQUIRE_FALSE(store.applyReplicatedPolicy(snapshot));
 }
 
-// The live F-C2 shape: a follower boots from a pre-enrollment replica cache,
-// the owner enrolls a brand-new principal, the next pull applies it, and the
-// forwarded request for that principal must pass WITHOUT any restart and
-// without the principal ever having been resolved on this node before.
 TEST_CASE("a follower boot snapshot hot-applies a newly enrolled principal", "[security][authorization][replica]")
 {
 	ConfigGuard guard;
 
-	// Boot fidelity: replica mode comes from the env at init(), the cache file
-	// is the follower-local replica-policy.yaml, and the auth role is follower.
 	const char *fromEnv = std::getenv("APPMESH_AUTH_REPLICATION_FROM");
 	const char *roleEnv = std::getenv("APPMESH_AUTH_ROLE");
 	setenv("APPMESH_AUTH_REPLICATION_FROM", "https://appmesh-master:6063", 1);
@@ -175,7 +151,6 @@ TEST_CASE("a follower boot snapshot hot-applies a newly enrolled principal", "[s
 	const auto cacheFile = Utility::getWorkConfigFilePath("replica-policy.yaml");
 	const auto adminId = Principal::stableId(ISSUER, SUBJECT);
 	const auto writeBootCache = [&cacheFile]() {
-		// Pre-enrollment boot snapshot: roles defined, no admin principal bound.
 		Json::Value boot;
 		boot["Authorization"]["provisioning"] = "explicit-or-minimal";
 		boot["Authorization"]["first_admin_role"] = "appmesh-admin";
@@ -194,13 +169,9 @@ TEST_CASE("a follower boot snapshot hot-applies a newly enrolled principal", "[s
 	{
 		AuthorizationStore store;
 		store.init();
-		// The boot state: the admin is absent (a check for it fails closed).
 		REQUIRE_THROWS_AS(store.get(adminId), NotFoundException);
 		REQUIRE_THROWS_AS(store.permissions(adminId), NotFoundException);
 
-		// The owner snapshot lands with the freshly enrolled admin. The next
-		// forwarded request authenticates and checks WITHOUT any prior resolve
-		// of this principal on the follower.
 		Json::Value snapshot;
 		snapshot["Authorization"]["provisioning"] = "explicit-or-minimal";
 		snapshot["Authorization"]["first_admin_role"] = "appmesh-admin";
@@ -219,22 +190,17 @@ TEST_CASE("a follower boot snapshot hot-applies a newly enrolled principal", "[s
 		snapshot["Authorization"]["principals"][adminId]["roles"].append("appmesh-admin");
 		REQUIRE(store.applyReplicatedPolicy(snapshot));
 
-		// The very next request: the new principal's binding is live.
 		const auto granted = store.permissions(adminId);
 		REQUIRE(granted.count("host-resource-view") == 1);
 		REQUIRE(granted.count("host-forward") == 1);
 
-		// And the follow-up authentications of the same request flow resolve
-		// the principal afterwards without clobbering the binding.
 		const Principal verified(ISSUER, SUBJECT, Principal::Kind::User);
 		store.resolve(verified);
 		REQUIRE(store.permissions(adminId).count("host-resource-view") == 1);
 	}
 
 	{
-		// The pre-resolve variant: a 403'd request created the role-less shadow
-		// ahead of the pull (the notifyPolicyMiss path); the pull must replace it.
-		writeBootCache(); // block 1's replica save overwrote the boot cache
+		writeBootCache();
 		AuthorizationStore store;
 		store.init();
 		const Principal verified(ISSUER, SUBJECT, Principal::Kind::User);
@@ -259,7 +225,6 @@ TEST_CASE("a follower boot snapshot hot-applies a newly enrolled principal", "[s
 		REQUIRE(store.permissions(adminId).count("host-resource-view") == 1);
 	}
 
-	// Restore the process environment and shared cache file for later tests.
 	fromEnv == nullptr ? unsetenv("APPMESH_AUTH_REPLICATION_FROM") : setenv("APPMESH_AUTH_REPLICATION_FROM", fromEnv, 1);
 	roleEnv == nullptr ? unsetenv("APPMESH_AUTH_ROLE") : setenv("APPMESH_AUTH_ROLE", roleEnv, 1);
 	Utility::removeFile(cacheFile);
@@ -272,10 +237,6 @@ TEST_CASE("API keys are never issued for the system principal", "[security][auth
 	REQUIRE_THROWS_AS(store.issueApiKey(AuthorizationStore::systemPrincipalId()), AuthorizationException);
 }
 
-// The REST run_task gate for the system workflow App admits callers holding the
-// packaged runner role or the workflow-admin permission; pin that both resolve
-// through the same store lookups the gate performs (principal roles + flattened
-// permissions) and that they stay distinct.
 TEST_CASE("app-view-all resolves as a superset of app-view", "[security][authorization]")
 {
 	ConfigGuard guard;
@@ -304,7 +265,6 @@ TEST_CASE("app-view-all resolves as a superset of app-view", "[security][authori
 
 	REQUIRE(store.permissions(viewerId).count("app-view") == 1);
 	REQUIRE(store.permissions(viewerId).count("app-view-all") == 0);
-	// The cluster-wide grant keeps the owner-filtered list route available.
 	REQUIRE(store.permissions(monitorId).count("app-view") == 1);
 	REQUIRE(store.permissions(monitorId).count("app-view-all") == 1);
 
@@ -343,26 +303,19 @@ TEST_CASE("workflow gate roles resolve through the policy store", "[security][au
 	}
 	REQUIRE(store.applyReplicatedPolicy(root));
 
-	// Runner: role membership on the principal, run_task among flattened permissions,
-	// and no admin permission.
 	const auto runner = store.get(runnerId);
 	REQUIRE(runner->roles().count("appmesh-workflow-runner") == 1);
 	const auto runnerPermissions = store.permissions(runnerId);
 	REQUIRE(runnerPermissions.count("app-run-task") == 1);
 	REQUIRE(runnerPermissions.count("workflow-admin") == 0);
 
-	// Admin: workflow-admin surfaces through the flattened permission set only.
 	const auto admin = store.get(adminId);
 	REQUIRE(admin->roles().count("appmesh-workflow-runner") == 0);
 	REQUIRE(store.permissions(adminId).count("workflow-admin") == 1);
 
-	// A principal absent from the policy throws on both lookups; the gate reads
-	// that as "no workflow role" and keeps the owner/EDIT requirement.
 	REQUIRE_THROWS(store.get(Principal::stableId(ISSUER, "subject-unknown")));
 	REQUIRE_THROWS(store.permissions(Principal::stableId(ISSUER, "subject-unknown")));
 
-	// Restore the shared base policy: the store persists under the build tree
-	// and later test cases re-apply policyRoot() expecting that base.
 	REQUIRE(store.applyReplicatedPolicy(policyRoot(Principal::stableId(ISSUER, SUBJECT))));
 }
 
@@ -393,9 +346,6 @@ TEST_CASE("api key secrets are encrypted at rest and plaintext on the wire", "[s
 
 	SECTION("a plaintext secret in the persisted policy is dropped at boot")
 	{
-		// Plaintext is the wire format; at rest only ciphertext bound to this
-		// node's key is accepted, so an unencrypted credential on disk is not
-		// adopted.
 		Json::Value root = policyRoot(principalId);
 		Json::Value entry;
 		entry["principal"] = principalId;
@@ -407,7 +357,6 @@ TEST_CASE("api key secrets are encrypted at rest and plaintext on the wire", "[s
 		booted.init();
 		std::string owner, secret;
 		REQUIRE_FALSE(booted.apiKeySecret("ak-plain", owner, secret));
-		// The rest of the policy still loads.
 		REQUIRE(booted.get(principalId)->id() == principalId);
 	}
 
@@ -416,7 +365,7 @@ TEST_CASE("api key secrets are encrypted at rest and plaintext on the wire", "[s
 		Json::Value root = policyRoot(principalId);
 		Json::Value entry;
 		entry["principal"] = principalId;
-		entry["secret"] = "sp1:AAAA"; // valid prefix, truncated payload
+		entry["secret"] = "sp1:AAAA";
 		entry["created_at"] = 1700000000;
 		root["Authorization"]["api_keys"]["ak-broken"] = entry;
 		ReplicaBoot boot(Utility::jsonToYaml(root));
@@ -428,10 +377,6 @@ TEST_CASE("api key secrets are encrypted at rest and plaintext on the wire", "[s
 	}
 }
 
-// The owner serves the snapshot through the token-authenticated replication
-// endpoint; followers must verify request HMACs with the same secret. This is
-// the regression for a follower that read every wire secret as a corrupted
-// at-rest value: the key was dropped and the pull warned on every cycle.
 TEST_CASE("API keys replicate to a follower with a usable secret", "[security][authorization][replica]")
 {
 	ConfigGuard guard;
@@ -447,7 +392,6 @@ TEST_CASE("API keys replicate to a follower with a usable secret", "[security][a
 
 	std::string cachedText;
 	{
-		// Boot before the key existed, like a follower that pulls the change.
 		ReplicaBoot boot(Utility::jsonToYaml(policyRoot(principalId)));
 		AuthorizationStore follower;
 		follower.init();
@@ -458,16 +402,13 @@ TEST_CASE("API keys replicate to a follower with a usable secret", "[security][a
 		REQUIRE(ownerId == principalId);
 		REQUIRE(secret == plaintext);
 
-		// The next identical pull is a no-op: no rewrite, no repeated warning.
 		REQUIRE_FALSE(follower.applyReplicatedPolicy(snapshot));
 
-		// The follower re-encrypts the wire secret under its own node key.
 		cachedText = readFile(Utility::getWorkConfigFilePath("replica-policy.yaml"));
 		REQUIRE(cachedText.find(plaintext) == std::string::npos);
 		REQUIRE(cachedText.find("sp1:") != std::string::npos);
 	}
 
-	// A restart loads the encrypted replica cache and still verifies the key.
 	{
 		ReplicaBoot boot(cachedText);
 		AuthorizationStore restarted;
@@ -478,8 +419,6 @@ TEST_CASE("API keys replicate to a follower with a usable secret", "[security][a
 	}
 }
 
-// The principal sandbox.mode is an administrator override of the node default: it
-// is validated, persisted in the on-disk shape and follows the replication snapshot.
 TEST_CASE("A principal sandbox mode overrides the node default and replicates", "[security][authorization]")
 {
 	ConfigGuard guard;
@@ -496,7 +435,6 @@ TEST_CASE("A principal sandbox mode overrides the node default and replicates", 
 		REQUIRE(store.get(principalId)->sandboxMode() == "strict");
 		REQUIRE(store.principalsJson()[principalId]["sandbox"]["mode"].asString() == "strict");
 
-		// An update that does not mention the sandbox leaves the override alone.
 		Json::Value displayName;
 		displayName["display_name"] = "Alice";
 		store.updatePrincipal(principalId, displayName);
@@ -533,9 +471,6 @@ TEST_CASE("A principal sandbox mode overrides the node default and replicates", 
 	}
 }
 
-// The permission catalog is a fixed definition, not whatever roles happen to
-// exist; otherwise a catalog entry no role grants would vanish from the list
-// endpoint and could not be granted again through the role editor.
 TEST_CASE("the permission catalog is independent of role grants", "[security][authorization]")
 {
 	ConfigGuard guard;
@@ -548,8 +483,6 @@ TEST_CASE("the permission catalog is independent of role grants", "[security][au
 	store.applyReplicatedPolicy(empty);
 	REQUIRE(store.allPermissions().size() == 35);
 
-	// The packaged policy uses only known identifiers and the admin role grants
-	// the complete catalog; Authentication.md states the same 35-permission count.
 	Json::Value policy = Utility::yamlToJson(
 		YAML::LoadFile(std::string(APPMESH_SOURCE_ROOT) + "src/daemon/security/authorization.yaml"));
 	Json::Value admin;
@@ -569,8 +502,6 @@ TEST_CASE("the permission catalog is independent of role grants", "[security][au
 	store.applyReplicatedPolicy(policyRoot(Principal::stableId(ISSUER, SUBJECT)));
 }
 
-// An unknown permission identifier grants nothing and must fail at every entry
-// point, including policy load and replication, so typos cannot spread.
 TEST_CASE("unknown permission identifiers are rejected", "[security][authorization]")
 {
 	ConfigGuard guard;

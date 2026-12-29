@@ -24,15 +24,13 @@ public class TCPTransport implements AutoCloseable {
     private Socket socket;
     private DataInputStream inputStream;
     private DataOutputStream outputStream;
-    // TLS sockets are full-duplex. Serialize readers and writers independently so
-    // the demuxer's blocking read never prevents a request from being written.
     private final Object readLock = new Object();
     private final Object writeLock = new Object();
 
     // Must match C++ service and Python implementation
     public static final int TCP_MESSAGE_HEADER_LENGTH = 8;
     public static final int TCP_MESSAGE_MAGIC = 0x07C707F8;
-    public static final int TCP_MAX_BLOCK_SIZE = 1024 * 1024 * 1024; // 1GB
+    public static final int TCP_MAX_BLOCK_SIZE = 1024 * 1024 * 1024;
 
     public TCPTransport(String host, int port, SSLSocketFactory socketFactory) {
         this(host, port, socketFactory, false);
@@ -60,39 +58,31 @@ public class TCPTransport implements AutoCloseable {
 
         Socket rawSocket = null;
         try {
-            // Create a TCP socket
             rawSocket = new Socket();
-            rawSocket.connect(new InetSocketAddress(host, port), 30000); // 30 sec connection timeout
+            rawSocket.connect(new InetSocketAddress(host, port), 30000);
 
             if (plainTransport) {
                 this.socket = rawSocket;
             } else {
-                // Wrap the socket with SSL/TLS
                 SSLSocket sslSocket = (SSLSocket) socketFactory.createSocket(
                         rawSocket,
                         host,
                         port,
-                        true // autoClose: close underlying socket when SSLSocket is closed
+                        true
                 );
                 this.socket = sslSocket;
 
-                // Start TLS handshake
                 sslSocket.startHandshake();
             }
 
-            // Disable Nagle's algorithm (matches Python: socket.TCP_NODELAY)
             this.socket.setTcpNoDelay(true);
 
-            // Read timeout for synchronous request-response recv; cleared via setReadTimeout(0)
-            // once a demuxer owns the read side (idle subscriptions must block indefinitely)
             this.socket.setSoTimeout(30000);
 
-            // Use buffered streams for performance
             this.inputStream = new DataInputStream(new BufferedInputStream(this.socket.getInputStream()));
             this.outputStream = new DataOutputStream(new BufferedOutputStream(this.socket.getOutputStream()));
 
         } catch (IOException e) {
-            // Clean up on failure (matches Python's exception handling)
             if (rawSocket != null && !rawSocket.isClosed()) {
                 try {
                     rawSocket.close();
@@ -106,7 +96,6 @@ public class TCPTransport implements AutoCloseable {
 
     @Override
     public synchronized void close() {
-        // Close streams first, then socket
         if (this.inputStream != null) {
             try {
                 this.inputStream.close();
@@ -160,11 +149,9 @@ public class TCPTransport implements AutoCloseable {
             try {
                 int length = (data != null) ? data.length : 0;
 
-                // Pack the header into 8 bytes using big-endian format
                 outputStream.writeInt(TCP_MESSAGE_MAGIC);
                 outputStream.writeInt(length);
 
-                // Write body if present
                 if (length > 0) {
                     outputStream.write(data);
                 }

@@ -121,7 +121,7 @@ export default {
           }
         },
         () => {
-          this.listError = true; // failed fetch: retryable empty-state, not "No Data"
+          this.listError = true;
           this.listLoading = false;
         }
       ).catch((err) => { console.warn(err); this.listError = true; });
@@ -195,7 +195,6 @@ export default {
   margin-bottom: 8px;
 }
 
-/* Flex-fill: page fills app-main; the table row fills the rest. No pixel heights. */
 .app-container {
   display: flex;
   flex-direction: column;
@@ -207,9 +206,6 @@ export default {
   flex: 1 1 auto;
   min-height: 0;
   margin-bottom: 0;
-  /* el-row is a wrapping row-flex container: a height:100% child inside it resolves
-     against content height and overflows. Block layout keeps the percentage chain
-     so the table's horizontal scrollbar pins to the bottom of the viewport. */
   display: block;
 }
 

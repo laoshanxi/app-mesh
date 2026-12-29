@@ -26,7 +26,6 @@ namespace
 														 { return lower(a) == lower(b); });
 	}
 
-	/// Host part of a replication source URL (scheme://host[:port]/path).
 	std::string hostFromSourceUrl(const std::string &source)
 	{
 		auto start = source.find("://");
@@ -88,7 +87,7 @@ namespace
 			return ROLE_OWNER;
 		return ROLE_STANDALONE;
 	}
-} // namespace
+}
 
 ClusterNodes &ClusterNodes::instance()
 {
@@ -211,7 +210,6 @@ bool ClusterNodes::observeFollower(const std::string &label, const std::string &
 	const auto hostText = Utility::stdStringTrim(hostHeader);
 	const auto portText = Utility::stdStringTrim(portHeader);
 	const auto intervalText = Utility::stdStringTrim(intervalHeader);
-	// Pulls from daemons without node announcement carry none of the headers.
 	if (hostText.empty() && portText.empty() && intervalText.empty())
 		return false;
 	if (!AuthReplication::isValidLabel(label))
@@ -379,7 +377,6 @@ Json::Value ClusterNodes::nodesJson(std::chrono::steady_clock::time_point now)
 	}
 	else if (local.role == ROLE_FOLLOWER)
 	{
-		// First start before the first owner snapshot: self plus the configured owner.
 		nodes.append(nodeJson(local.host, local.host, local.port, ROLE_FOLLOWER, true, true, DEFAULT_INTERVAL_SECONDS, 0));
 		const auto ownerHost = sanitizeHost(hostFromSourceUrl(local.ownerSource));
 		if (!ownerHost.empty())

@@ -85,7 +85,7 @@ class WorkerStream:
         while True:
             try:
                 chunk = next(gen)
-            except StopIteration as stop:  # the generator's return value is the end marker
+            except StopIteration as stop:
                 end = stop.value
                 break
             answer.append(chunk)
@@ -97,7 +97,7 @@ class WorkerStream:
         return "".join(answer), (resp.get("data") or {})
 
     def close(self):
-        try:  # session_close → a worker exits and the daemon removes its App
+        try:
             self._client.run_task(self._app, json.dumps(
                 {"action": "session_close", "session_id": self._sid}), timeout=20)
         except Exception:
@@ -157,7 +157,7 @@ def b_interactive(a, cfg):
     try:
         for msg in ["Hi! Remember the number 7.", "What number did I give you?", "Say goodbye in one word."]:
             print(f"\n     you: {msg}\n     assistant: ", end="", flush=True)
-            _answer, meta = stream.send(msg)  # tokens already rendered live by the stream
+            _answer, meta = stream.send(msg)
             print(f"\n       [done: iterations={meta.get('iterations')} turn_tokens={meta.get('turn_tokens')}]")
     finally:
         stream.close()

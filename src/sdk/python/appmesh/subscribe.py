@@ -49,7 +49,6 @@ EventCallback = Callable[[AppEvent], None]
 class MessageDemuxer:
     """Reads messages from transport and routes to pending requests or event callbacks."""
 
-    # Sentinel queued to the dispatch worker to make it exit cleanly.
     _DISPATCH_STOP = object()
 
     # Bound the pre-registration event buffer (atomic-subscribe race window) so a
@@ -70,8 +69,6 @@ class MessageDemuxer:
         self._event_buffers: Dict[str, "deque[AppEvent]"] = {}
         self._reader_thread: Optional[threading.Thread] = None
         self._running = False
-        # Single-worker FIFO queue serializes user callbacks so events arrive in
-        # transport order, and bounds thread usage to 1 regardless of event rate.
         self._dispatch_queue: "queue.Queue[Any]" = queue.Queue()
         self._dispatch_thread: Optional[threading.Thread] = None
 
@@ -87,20 +84,14 @@ class MessageDemuxer:
 
     def stop(self):
         """Signal the demuxer to stop and wake all pending waiters and event subscribers."""
-        # Flip _running before draining _pending: send_and_receive's locked check
-        # relies on this ordering to avoid registering a never-woken waiter.
         self._running = False
-        # Fan out a synthetic disconnect event to every registered callback so
-        # long-running waits (wait_for_run, custom subscribers) unblock.
         self._broadcast_disconnect()
-        # Then drain pending request waiters.
         with self._lock:
             for evt in self._pending.values():
                 evt.set()
             self._pending.clear()
             self._pending_responses.clear()
-            self._event_buffers.clear()  # drop events buffered for never-registered subs
-        # Stop the dispatch worker last so the disconnect event has been delivered.
+            self._event_buffers.clear()
         self._dispatch_queue.put(self._DISPATCH_STOP)
 
     def join(self, timeout: float = 5.0) -> bool:
@@ -130,8 +121,6 @@ class MessageDemuxer:
         exceed any fixed cap); ``stop()`` wakes all pending waiters on disconnect."""
         evt = threading.Event()
         with self._lock:
-            # Race with stop(): stop() flips _running before locking to drain _pending,
-            # so a locked check observing True guarantees the drain will set this event.
             if not self._running:
                 return None
             self._pending[uuid] = evt
@@ -153,7 +142,6 @@ class MessageDemuxer:
         with self._lock:
             self._event_callbacks[sub_id] = callback
             buffered = self._event_buffers.pop(sub_id, None)
-            # Enqueue under the lock so buffered events precede later live events.
             if buffered:
                 for event in buffered:
                     self._dispatch_queue.put((callback, event))
@@ -180,7 +168,6 @@ class MessageDemuxer:
                     self._dispatch_response(resp)
 
             except AppMeshTimeoutError:
-                # Idle timeout (no events arrived within transport recv timeout) — keep reading
                 continue
             except Exception as e:
                 if self._running:
@@ -220,7 +207,7 @@ class MessageDemuxer:
         buf = self._event_buffers.get(sub_id)
         if buf is None:
             if len(self._event_buffers) >= self._MAX_BUFFERED_SUBS:
-                return  # cap distinct unregistered subs to bound memory
+                return
             buf = self._event_buffers[sub_id] = deque(maxlen=self._MAX_BUFFERED_EVENTS_PER_SUB)
         buf.append(event)
 

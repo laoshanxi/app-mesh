@@ -3,9 +3,6 @@ use std::process::Command;
 use tempfile::TempDir;
 
 fn appm() -> Command {
-    // The tests deliberately target unreachable endpoints, and every CLI run
-    // persists its endpoint into the user's real config. Redirect HOME so the
-    // suite never poisons the developer's session state.
     let home = TempDir::new().expect("create isolated HOME").keep();
     let mut command = Command::new(env!("CARGO_BIN_EXE_appm"));
     command.env("HOME", &home);
@@ -14,9 +11,6 @@ fn appm() -> Command {
     command
 }
 
-// ═══════════════════════════════════════════════════════════════════════════
-// Help & Version
-// ═══════════════════════════════════════════════════════════════════════════
 
 #[test]
 fn test_help_lists_core_commands() {
@@ -45,9 +39,6 @@ fn test_short_help_flag() {
     assert!(String::from_utf8_lossy(&out.stdout).contains("App Mesh CLI"));
 }
 
-// ═══════════════════════════════════════════════════════════════════════════
-// Global flags
-// ═══════════════════════════════════════════════════════════════════════════
 
 #[test]
 fn test_global_flags_in_help() {
@@ -59,7 +50,6 @@ fn test_global_flags_in_help() {
 
 #[test]
 fn test_global_short_flags_accepted() {
-    // All short global flags before subcommand + --help
     let out = appm().args(["-H", "localhost:6063", "-F", "worker-1", "-v", "logon", "--help"]).output().unwrap();
     assert!(out.status.success());
 }
@@ -98,9 +88,6 @@ fn test_unknown_global_flag_rejected() {
     assert!(!out.status.success());
 }
 
-// ═══════════════════════════════════════════════════════════════════════════
-// Aliases  (6 total)
-// ═══════════════════════════════════════════════════════════════════════════
 
 #[test]
 fn test_alias_ls() {
@@ -131,14 +118,10 @@ fn test_alias_logout() {
 fn test_alias_content_matches_primary() {
     let rm_help = String::from_utf8_lossy(&appm().args(["rm", "--help"]).output().unwrap().stdout).to_string();
     let rem_help = String::from_utf8_lossy(&appm().args(["remove", "--help"]).output().unwrap().stdout).to_string();
-    // Both should list the same flags
     assert!(rm_help.contains("--app") && rem_help.contains("--app"));
     assert!(rm_help.contains("--force") && rem_help.contains("--force"));
 }
 
-// ═══════════════════════════════════════════════════════════════════════════
-// Subcommand help — exhaustive flag coverage per command
-// ═══════════════════════════════════════════════════════════════════════════
 
 #[test]
 fn test_help_logon_all_flags() {
@@ -153,7 +136,6 @@ fn test_help_logon_all_flags() {
 
 #[test]
 fn test_logon_rejects_removed_password_flags() {
-    // The password grant is not offered; the old flags must fail as unknown.
     for flag in ["--username", "--password", "--password-stdin"] {
         let out = appm().args(["-H", "localhost:6063", "logon"]).args([flag, "value"]).output().unwrap();
         assert_eq!(out.status.code(), Some(2), "logon accepted removed {:?}", flag);
@@ -264,7 +246,6 @@ fn test_help_run_all_flags() {
     ] {
         assert!(s.contains(f), "run missing {}", f);
     }
-    // No CLI-pinned lifetime default: unset -T leaves run removal to daemon governance.
     assert!(!s.contains("216000"));
 }
 
@@ -291,7 +272,6 @@ fn test_help_exec_all_flags() {
     for f in ["--shell", "--session-login", "--lifetime", "--timeout", "--retry", "--env"] {
         assert!(s.contains(f), "exec missing {}", f);
     }
-    // No CLI-pinned lifetime default: unset -T leaves run removal to daemon governance.
     assert!(!s.contains("216000"));
 }
 
@@ -341,9 +321,6 @@ fn test_help_log_all_flags() {
     assert!(s.contains("--level"));
 }
 
-// ═══════════════════════════════════════════════════════════════════════════
-// Required argument validation
-// ═══════════════════════════════════════════════════════════════════════════
 
 #[test]
 fn test_missing_subcommand() {
@@ -412,9 +389,6 @@ fn test_exec_requires_command() {
     assert!(!appm().args(["exec"]).output().unwrap().status.success());
 }
 
-// ═══════════════════════════════════════════════════════════════════════════
-// Clap type validation
-// ═══════════════════════════════════════════════════════════════════════════
 
 #[test]
 fn test_add_invalid_enabled_bool() {
@@ -446,15 +420,8 @@ fn test_view_invalid_log_index_type() {
     assert!(!out.status.success());
 }
 
-// ═══════════════════════════════════════════════════════════════════════════
-// ═══════════════════════════════════════════════════════════════════════════
 
-// ═══════════════════════════════════════════════════════════════════════════
-// ═══════════════════════════════════════════════════════════════════════════
 
-// ═══════════════════════════════════════════════════════════════════════════
-// Exit code behavior
-// ═══════════════════════════════════════════════════════════════════════════
 
 #[test]
 fn test_error_exits_1() {
@@ -465,17 +432,12 @@ fn test_error_exits_1() {
 
 #[test]
 fn test_rm_force_error_exits_nonzero() {
-    // `rm --force` only skips the interactive confirmation; a failed request
-    // (here: unreachable server — same Err propagation as a 401/403/5xx from
-    // the daemon) must still exit 1, so `appm rm -a x --force || die` works.
     let out = appm().args(["-H", "127.0.0.1:1", "rm", "-a", "nonexist", "--force"]).output().unwrap();
     assert_eq!(out.status.code(), Some(1));
 }
 
 #[test]
 fn test_add_force_error_exits_nonzero() {
-    // `add --force` must not mask a failed registration (e.g. server 400)
-    // as success — the exit code is the only signal a script gets.
     let out = appm().args(["-H", "127.0.0.1:1", "add", "-a", "nonexist", "-c", "echo", "--force"]).output().unwrap();
     assert_eq!(out.status.code(), Some(1));
 }
@@ -490,8 +452,6 @@ fn test_error_with_follow_flag_exits_zero() {
 #[cfg(unix)]
 #[test]
 fn test_watch_mode_failure_exits_nonzero() {
-    // `ls -f` (no -a) is watch mode, not output-follow: a connection failure is
-    // a real failure and must not be masked as success.
     let out = appm().args(["-H", "127.0.0.1:1", "ls", "--follow"]).output().unwrap();
     assert_eq!(out.status.code(), Some(1));
 }
@@ -499,7 +459,6 @@ fn test_watch_mode_failure_exits_nonzero() {
 #[cfg(unix)]
 #[test]
 fn test_rm_short_f_error_exits_nonzero() {
-    // -f on rm is --force: skip confirmation only, never skip the error exit.
     let out = appm().args(["-H", "127.0.0.1:1", "rm", "-a", "nonexist", "-f"]).output().unwrap();
     assert_eq!(out.status.code(), Some(1));
 }
@@ -515,13 +474,9 @@ fn test_help_always_exits_zero() {
     }
 }
 
-// ═══════════════════════════════════════════════════════════════════════════
-// Default values in help text
-// ═══════════════════════════════════════════════════════════════════════════
 
 #[test]
 fn test_default_run_lifetime() {
-    // The lifecycle is only sent when -T is passed explicitly; no CLI default.
     assert!(!stdout_of(&["run", "--help"]).contains("216000"));
 }
 
@@ -535,9 +490,6 @@ fn test_default_shell_lifetime() {
     assert!(!stdout_of(&["shell", "--help"]).contains("216000"));
 }
 
-// ═══════════════════════════════════════════════════════════════════════════
-// put — local file validation (no daemon)
-// ═══════════════════════════════════════════════════════════════════════════
 
 #[cfg(unix)]
 #[test]
@@ -546,8 +498,6 @@ fn test_put_nonexistent_local_file() {
         appm().args(["-H", "127.0.0.1:1", "put", "--remote", "/tmp/r", "--local", "/no/such/file.txt"]).output().unwrap();
     assert!(!out.status.success());
     let err = String::from_utf8_lossy(&out.stderr);
-    // `put` authenticates before touching the local file, so without a stored
-    // sign-in session, the authentication gate fires first. The command must fail.
     assert!(
         err.contains("Local file not found")
             || err.contains("not found")
@@ -555,18 +505,11 @@ fn test_put_nonexistent_local_file() {
     );
 }
 
-// ═══════════════════════════════════════════════════════════════════════════
-// ═══════════════════════════════════════════════════════════════════════════
 
-// ═══════════════════════════════════════════════════════════════════════════
-// Multiple -e env flags accumulate
-// ═══════════════════════════════════════════════════════════════════════════
 
 #[test]
 fn test_add_multiple_env_flags_accepted() {
-    // Should parse successfully (daemon-dependent for actual operation)
     let out = appm().args(["add", "-a", "test", "-c", "echo", "-e", "K1=V1", "-e", "K2=V2", "--help"]).output().unwrap();
-    // --help always exits 0; this verifies -e can appear multiple times
     assert!(out.status.success());
 }
 
@@ -590,18 +533,12 @@ fn test_add_multiple_exit_code_actions_flags_accepted() {
     assert!(out.status.success());
 }
 
-// ═══════════════════════════════════════════════════════════════════════════
-// add --stdin with temp file (no daemon for parse validation)
-// ═══════════════════════════════════════════════════════════════════════════
 
 #[test]
 fn test_add_stdin_nonexistent_file() {
-    // No --force: raw argv won't contain --force, so exit code is -1 (255)
     let out = appm().args(["-H", "127.0.0.1:1", "add", "--stdin", "/no/such/app.yaml"]).output().unwrap();
     assert!(!out.status.success());
     let err = String::from_utf8_lossy(&out.stderr);
-    // `add` authenticates before reading the file, so without a stored Dex
-    // session the auth gate fires first; either way the command must fail.
     assert!(
         err.contains("Failed to read") || err.contains("No such file") || err.contains("No sign-in session is configured")
     );
@@ -609,7 +546,6 @@ fn test_add_stdin_nonexistent_file() {
 
 #[test]
 fn test_add_stdin_conflicting_flags_rejected() {
-    // -a/-c would be silently dropped in favor of the document; fail loudly instead.
     let dir = tempfile::tempdir().unwrap();
     let yaml_path = dir.path().join("app.yaml");
     std::fs::write(&yaml_path, "name: testapp\ncommand: echo hello\n").unwrap();
@@ -630,9 +566,7 @@ fn test_add_stdin_valid_yaml_file() {
     let yaml_path = dir.path().join("app.yaml");
     std::fs::write(&yaml_path, "name: testapp\ncommand: echo hello\n").unwrap();
 
-    // Will fail at network level but should parse YAML successfully
     let out = appm().args(["-H", "127.0.0.1:1", "add", "--stdin", yaml_path.to_str().unwrap(), "--force"]).output().unwrap();
-    // Expect network error, not parse error
     let err = String::from_utf8_lossy(&out.stderr);
     assert!(
         !err.contains("Invalid YAML") && !err.contains("Invalid application"),
@@ -643,9 +577,6 @@ fn test_add_stdin_valid_yaml_file() {
 
 #[test]
 fn test_add_stdin_legacy_owner_yaml_is_accepted_locally() {
-    // A legacy `owner:` key must be forwarded to the daemon (which rejects it
-    // with an explicit migration error), never rejected or swallowed locally:
-    // local parsing succeeds and the request proceeds to the network stage.
     let dir = tempfile::tempdir().unwrap();
     let yaml_path = dir.path().join("legacy.yaml");
     std::fs::write(&yaml_path, "name: legacyapp\ncommand: echo hi\nowner: admin\n").unwrap();
@@ -659,17 +590,12 @@ fn test_add_stdin_legacy_owner_yaml_is_accepted_locally() {
     );
 }
 
-// ═══════════════════════════════════════════════════════════════════════════
-// add --metadata with @file (no daemon)
-// ═══════════════════════════════════════════════════════════════════════════
 
 #[test]
 fn test_add_metadata_file_not_found() {
-    // No --force so error exit code is not suppressed
     let out = appm().args(["-H", "127.0.0.1:1", "add", "-a", "x", "-c", "y", "-m", "@/nonexistent.json"]).output().unwrap();
     assert!(!out.status.success());
     let err = String::from_utf8_lossy(&out.stderr);
-    // Without a stored sign-in session, the authentication gate fires before metadata parsing.
     assert!(err.contains("does not exist") || err.contains("No sign-in session is configured"));
 }
 
@@ -683,25 +609,17 @@ fn test_add_metadata_valid_json_file() {
         .args(["-H", "127.0.0.1:1", "add", "-a", "x", "-c", "y", "-m", &format!("@{}", meta_path.display()), "--force"])
         .output()
         .unwrap();
-    // Parse succeeds; network error expected
     let err = String::from_utf8_lossy(&out.stderr);
     assert!(!err.contains("does not exist"), "metadata file should be found");
 }
 
-// ═══════════════════════════════════════════════════════════════════════════
-// rm — multiple apps
-// ═══════════════════════════════════════════════════════════════════════════
 
 #[test]
 fn test_rm_multiple_apps_flag() {
-    // Verify multiple -a flags are accepted by clap
     let out = appm().args(["rm", "-a", "app1", "-a", "app2", "-a", "app3", "--help"]).output().unwrap();
     assert!(out.status.success());
 }
 
-// ═══════════════════════════════════════════════════════════════════════════
-// enable/disable/restart — --all flag
-// ═══════════════════════════════════════════════════════════════════════════
 
 #[test]
 fn test_enable_all_flag_accepted() {
@@ -721,9 +639,6 @@ fn test_restart_all_flag_accepted() {
     assert!(out.status.success());
 }
 
-// ═══════════════════════════════════════════════════════════════════════════
-// label — multiple -l flags
-// ═══════════════════════════════════════════════════════════════════════════
 
 #[test]
 fn test_label_multiple_label_flags_accepted() {
@@ -731,21 +646,14 @@ fn test_label_multiple_label_flags_accepted() {
     assert!(out.status.success());
 }
 
-// ═══════════════════════════════════════════════════════════════════════════
-// exec — trailing command args
-// ═══════════════════════════════════════════════════════════════════════════
 
 #[test]
 fn test_exec_trailing_args_accepted() {
-    // exec uses trailing_var_arg; verify clap accepts it
     let out = appm().args(["exec", "--help"]).output().unwrap();
     assert!(out.status.success());
     assert!(stdout_of(&["exec", "--help"]).contains("command"));
 }
 
-// ═══════════════════════════════════════════════════════════════════════════
-// shell — optional trailing command
-// ═══════════════════════════════════════════════════════════════════════════
 
 #[test]
 fn test_shell_trailing_args_optional() {
@@ -753,9 +661,6 @@ fn test_shell_trailing_args_optional() {
     assert!(out.status.success());
 }
 
-// ═══════════════════════════════════════════════════════════════════════════
-// Helpers
-// ═══════════════════════════════════════════════════════════════════════════
 
 fn stdout_of(args: &[&str]) -> String {
     String::from_utf8_lossy(&appm().args(args).output().unwrap().stdout).to_string()
@@ -768,9 +673,6 @@ fn assert_err_contains(args: &[&str], needle: &str) {
     assert!(stderr.contains(needle), "stderr for {:?} should contain '{}', got: {}", args, needle, stderr);
 }
 
-// ═══════════════════════════════════════════════════════════════════════════
-// Workflow subcommands (argument parsing only — no daemon needed)
-// ═══════════════════════════════════════════════════════════════════════════
 
 #[test]
 fn test_workflow_help_lists_all_12_subcommands() {
@@ -797,7 +699,6 @@ fn test_workflow_get_requires_name() {
 
 #[test]
 fn test_workflow_run_rejects_input_without_equals() {
-    // -e without key=value must fail loudly, not be silently dropped.
     assert_err_contains(&["workflow", "run", "wf-x", "-e", "noequals"], "expected key=value");
 }
 
@@ -827,12 +728,7 @@ fn test_workflow_list_alias_ls() {
     assert!(out.status.success());
 }
 
-// ═══════════════════════════════════════════════════════════════════════════
-// discovery degradation — a stored session rides out an authentication outage
-// ═══════════════════════════════════════════════════════════════════════════
 
-/// Mirror the product's session directory for a redirected HOME: it lives under
-/// the platform data directory, which differs per operating system.
 #[cfg(unix)]
 fn session_dir(home: &Path) -> PathBuf {
     let (base, app) =
@@ -840,8 +736,6 @@ fn session_dir(home: &Path) -> PathBuf {
     home.join(base).join(app).join("oauth")
 }
 
-/// Store a session the spawned CLI resolves for `engine_endpoint`. Discovery
-/// matches sessions by endpoint, so the file name is free.
 #[cfg(unix)]
 fn write_stored_session(home: &Path, engine_endpoint: &str, expires_at: u64) {
     use std::os::unix::fs::PermissionsExt;
@@ -860,15 +754,12 @@ fn write_stored_session(home: &Path, engine_endpoint: &str, expires_at: u64) {
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
 }
 
-/// These cases assert on the stored session, so the spawned CLI must read the
-/// same HOME the test writes to; `appm()` owns a private one.
 #[cfg(unix)]
 fn appm_with_home(home: &Path) -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_appm"));
     command.env("HOME", home);
     command.env("XDG_CONFIG_HOME", home.join(".config"));
     command.env("XDG_DATA_HOME", home.join(".local/share"));
-    // An ambient token or CLI state root would bypass the isolated HOME.
     command.env_remove("APPMESH_BEARER_TOKEN");
     command.env_remove("APPMESH_CLI_HOME");
     command
@@ -878,7 +769,6 @@ fn appm_with_home(home: &Path) -> Command {
 #[cfg(unix)]
 fn test_stored_session_rides_out_a_discovery_outage() {
     let home = TempDir::new().expect("create isolated HOME");
-    // 4102444800 is 2100-01-01, so the token outlives the outage.
     write_stored_session(home.path(), "wss://127.0.0.1:1", 4_102_444_800);
 
     let out = appm_with_home(home.path()).args(["-H", "127.0.0.1:1", "loginfo"]).output().unwrap();

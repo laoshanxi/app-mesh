@@ -1,6 +1,5 @@
 <template>
   <div class="run-detail">
-    <!-- runs history (standalone mode only) -->
     <template v-if="!runId">
       <h1 class="page-title">Runs &mdash; {{ workflow }}</h1>
       <el-row>
@@ -60,7 +59,6 @@
       </el-row>
     </template>
 
-    <!-- single-run detail -->
     <div v-if="effectiveRunId" v-loading="detailLoading" class="run-detail">
       <div class="run-head">
         <span class="rid">{{ effectiveRunId }}</span>
@@ -75,7 +73,6 @@
         </el-button>
       </div>
 
-      <!-- jobs / pruned-run info (scrolls) -->
       <div class="section-title"><span>Jobs</span></div>
       <div class="run-jobs">
         <template v-if="!hasJobs">
@@ -133,7 +130,6 @@
         </template>
       </div>
 
-      <!-- flow log (fills remaining height) -->
       <div class="run-log">
         <div class="section-title"><span>Flow Log</span></div>
         <textarea
@@ -142,7 +138,6 @@
       </div>
     </div>
 
-    <!-- step stdout drawer -->
     <el-drawer v-model="stepLogVisible" size="50%" append-to-body @close="stopStepLog">
       <template #header>
         <span>{{ stepLogTitle }}</span>
@@ -170,7 +165,6 @@ export default {
   name: "WorkflowRunDetail",
   props: {
     workflow: { type: String, required: true },
-    // when provided, render only the single-run detail (host owns the runs table)
     runId: { type: String, default: "" }
   },
   emits: ["changed", "rerun"],
@@ -184,11 +178,10 @@ export default {
       runs: [],
       runsLoading: false,
 
-      // standalone-mode selection (no runId prop)
       internalRunId: "",
       internalRunRow: null,
 
-      detail: null, // run_detail payload (RunRecord or degraded RunIndex)
+      detail: null,
       detailLoading: false,
 
       flowLog: "",
@@ -201,10 +194,8 @@ export default {
       stepLogStep: "",
       stepLogTimer: null,
 
-      // live monitoring: re-fetch while the run is active
       pollTimer: null,
 
-      // jobName -> { stepName -> app } from the workflow YAML, to flag llm-agent steps
       stepApps: {}
     };
   },
@@ -212,9 +203,6 @@ export default {
     effectiveRunId() {
       return this.runId || this.internalRunId;
     },
-    // `message` steps emit the agent's structured reply ({"status":"ok","data":
-    // {"answer":...}}) so ${{ steps.x.outputs.* }} stays machine-readable. For a
-    // human reader, surface the answer text first and pretty-print the JSON.
     stepLogDisplay() {
       const raw = this.stepLog;
       if (!raw) return "";
@@ -236,11 +224,9 @@ export default {
     runStatus() {
       return (this.detail && this.detail.status) || (this.internalRunRow && this.internalRunRow.status) || "";
     },
-    // RunRecord has a .jobs map; pruned/old runs degrade to RunIndex (no jobs)
     hasJobs() {
       return !!(this.detail && this.detail.jobs && typeof this.detail.jobs === "object");
     },
-    // jobs/steps sorted by name; no fabricated `needs` edges (the record has no DAG topology)
     orderedJobs() {
       if (!this.hasJobs) return [];
       return Object.keys(this.detail.jobs)
@@ -304,7 +290,6 @@ export default {
       return `${Math.round(d)}s`;
     },
 
-    // Map steps to the App their `message` calls, to flag LLM-agent steps; best-effort.
     loadStepApps() {
       workflow.getWorkflow(this, this.workflow).then(text => {
         const map = {};
@@ -327,10 +312,9 @@ export default {
           });
         } catch { /* malformed YAML -> no badges */ }
         this.stepApps = map;
-      }).catch(() => { /* no read permission / not found -> no badges */ });
+      }).catch(() => { });
     },
 
-    // target App name if this step drives a Scenario-A llm-agent, else null
     agentAppFor(jobName, stepName) {
       const app = this.stepApps[jobName] && this.stepApps[jobName][stepName];
       if (!app || app.includes("-sess-")) return null;
@@ -346,7 +330,6 @@ export default {
           this.runs = runs || [];
         })
         .catch(() => {
-          // onError already toasted
         })
         .finally(() => {
           this.runsLoading = false;
@@ -367,7 +350,6 @@ export default {
       this.flowLog = "";
     },
 
-    // silent=true (live monitor): refresh in place without clearing the view/spinner
     fetchDetail(silent = false) {
       const runId = this.effectiveRunId;
       if (!runId) return;
@@ -381,13 +363,9 @@ export default {
         .then(detail => {
           const prevStatus = ((this.detail && this.detail.status) || "").toLowerCase();
           this.detail = detail || {};
-          // flow log is only present for non-pruned runs
           if (this.hasJobs) {
             this.fetchLog();
           }
-          // A live poll that just observed the run reach a terminal status: the
-          // runs list (and the host's Last Run view) would otherwise keep the
-          // stale running/pending status until a manual refresh.
           const nowStatus = ((this.detail && this.detail.status) || "").toLowerCase();
           if (silent &&
               (prevStatus === "running" || prevStatus === "pending") &&
@@ -403,7 +381,6 @@ export default {
         });
     },
 
-    // Live follow: refresh while active, stop at terminal status; single re-armed timeout.
     scheduleMonitor() {
       this.stopMonitor();
       const st = (this.runStatus || "").toLowerCase();
@@ -427,17 +404,13 @@ export default {
       workflow
         .getLog(this, this.workflow, runId)
         .then(log => {
-          // flow.log lines are stamped in UTC by the workflow engine; show them
-          // in the browser's timezone like every other time on this page.
           this.flowLog = convertUtcTimestampsToLocal(log || "");
-          // tail: keep the latest lines in view
           this.$nextTick(() => {
             const el = this.$refs.flowBox;
             if (el) el.scrollTop = el.scrollHeight;
           });
         })
         .catch(() => {
-          // "log not found" already toasted
           this.flowLog = "";
         });
     },
@@ -453,7 +426,6 @@ export default {
       this.fetchStepLog(false);
     },
 
-    // silent=true: live re-poll without spinner/transient blanking
     fetchStepLog(silent = false) {
       const runId = this.effectiveRunId;
       if (!runId || !this.stepLogJob) return;
@@ -475,7 +447,6 @@ export default {
         });
     },
 
-    // Live follow of step stdout while the drawer is open and the run is active.
     scheduleStepLog() {
       this.stopStepLog();
       const st = (this.runStatus || "").toLowerCase();
@@ -506,7 +477,6 @@ export default {
           this.$emit("changed");
         })
         .catch(() => {
-          // user dismissed or already toasted
         });
     },
 
@@ -522,7 +492,6 @@ export default {
         .then(res => {
           const newRunId = res && res.data && res.data.run_id;
           if (!this.runId) {
-            // standalone: switch our own detail view to the new run
             this.fetchRuns();
             if (newRunId) {
               this.stopMonitor();
@@ -533,7 +502,6 @@ export default {
               this.backToRuns();
             }
           } else if (newRunId) {
-            // prop-driven mode: the host owns the run_id, ask it to switch
             this.$emit("rerun", newRunId);
           }
           this.$emit("changed");
@@ -549,13 +517,12 @@ export default {
   margin-bottom: 8px;
 }
 
-/* single-run detail fills the drawer; jobs scroll, flow log takes the rest */
 .run-detail {
   display: flex;
   flex-direction: column;
   height: 100%;
   min-height: 0;
-  overflow: hidden; /* run-detail manages its own inner scroll; don't spill into the outer card */
+  overflow: hidden;
 }
 
 .run-jobs {
@@ -578,10 +545,9 @@ export default {
 .run-log .log-box {
   flex: 1 1 auto;
   height: auto;
-  min-height: 0; /* allow the textarea to shrink to the flex space (no overflow) */
+  min-height: 0;
 }
 
-/* run header: id + status + live + actions all on one line */
 .run-head {
   display: flex;
   align-items: center;
@@ -601,7 +567,6 @@ export default {
   margin-bottom: 14px;
 }
 
-/* whole step row opens the step stdout drawer, not just the name link */
 :deep(.step-row) {
   cursor: pointer;
 }
@@ -639,7 +604,6 @@ export default {
   overflow-y: auto;
 }
 
-/* native textarea log surface — full width, Shell console palette, compact */
 .log-box {
   display: block;
   width: 100%;

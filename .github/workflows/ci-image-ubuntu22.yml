@@ -10,8 +10,6 @@ on:
       - "docker/Dockerfile.build_ubuntu22"
       - "script/bootstrap/*"
 
-# Same shared-platform-tag race as release-image (build pushes the arch tag,
-# merge deletes it): serialize in one group.
 concurrency:
   group: ${{ github.workflow }}
 
@@ -46,7 +44,7 @@ jobs:
       - name: Harden Runner
         uses: step-security/harden-runner@v2.24.1
         with:
-          egress-policy: audit # TODO: change to 'egress-policy: block' after couple of runs
+          egress-policy: audit
 
       - name: Checkout Github code
         uses: actions/checkout@v7

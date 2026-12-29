@@ -479,18 +479,23 @@ sudo /opt/appmesh/script/appmesh-auth.sh access-token revoke <token-id>
 - The Engine accepts `Authorization: Bearer ampt_...` on per-request transports
   (HTTP and TCP) and validates the file, hash, expiry, and principal status on
   each request. WebSocket sessions pin the principal at upgrade, so WSS rejects
-  `ampt_` tokens at the upgrade step; use HTTP or TCP.
+  `ampt_` tokens at the upgrade step; use HTTP or TCP. HTTP SSE streams
+  re-check the bearer token on each heartbeat (15 seconds) and close when the
+  token is revoked or expires.
 - Revoking deletes the file; the token stops working on its next request.
   Replacing creates a new token and removes the old one; the command uses a lock
   and rolls back the new file when deleting the old file fails.
 - Issuance is limited to non-administrator principals in built-in owner mode.
   The command rejects administrators, inactive principals, and the packaged
   maintenance role; the Engine also rejects a local token whose principal
-  holds administrative permissions (`app-manage-all`, `principal-set`,
-  `role-set`, `policy-set`, `namespace-set`, or `workflow-admin`). External
-  mode does not accept local access tokens, and the command runs only on the
-  built-in authentication owner (a follower never issues them; do not copy
-  token files to followers).
+  holds administrative permissions (`app-manage-all`, `config-set`,
+  `host-forward`, `file-download`, `file-upload`, `file-delete`,
+  `principal-set`, `principal-delete`, `role-set`, `role-delete`,
+  `policy-set`, `namespace-set`, `workflow-admin`, `workflow-secret`,
+  `app-run-task`, `label-set`, or `label-delete`). External mode does not
+  accept local access tokens, and the command runs only on the built-in
+  authentication owner (a follower never issues them; do not copy token files
+  to followers).
 - The command resolves `<WorkDir>` from `APPMESH_WORK_DIR`,
   `APPMESH_BaseConfig_WorkingDirectory`, or `BaseConfig.WorkingDirectory` in
   `config.yaml`, in that order, as the daemon does. The default is

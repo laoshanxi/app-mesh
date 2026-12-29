@@ -57,8 +57,6 @@ func TestSubstitute_Env(t *testing.T) {
 
 func TestSubstitute_Missing(t *testing.T) {
 	ctx := NewContext()
-	// Unknown references stay literal (with a warning) so the corruption is
-	// visible instead of silently substituting empty; strict mode errors.
 	if got := SubstituteForJob("${{ steps.nope.stdout }}", ctx, "test"); got != "${{ steps.nope.stdout }}" {
 		t.Errorf("missing step: got %q, want the literal reference kept", got)
 	}
@@ -169,9 +167,7 @@ func TestSubstituteForJob_JobStatus(t *testing.T) {
 	}
 }
 
-// --- EvalCondition ---
 
-// evalOK evaluates a condition that must parse; a parse error fails the test.
 func evalOK(t *testing.T, expr string, ctx *Context, jobName string) bool {
 	t.Helper()
 	met, err := EvalConditionForJob(expr, ctx, jobName)
@@ -305,8 +301,6 @@ func TestEvalConditionForJobWithStatus_UsesJobStatusFunctions(t *testing.T) {
 	}
 }
 
-// Boolean literals and truthiness follow GitHub Actions semantics: an `if`
-// that evaluates to false/0/"" must skip, not silently run.
 func TestEvalConditionForJob_BooleanLiterals(t *testing.T) {
 	ctx := NewContext()
 	if evalOK(t, "false", ctx, "") {
@@ -338,8 +332,6 @@ func TestEvalConditionForJob_BooleanComparison(t *testing.T) {
 	}
 }
 
-// A quoted literal 'success()' is an operand, not a status function — jobs with
-// failed deps must still be skipped when the condition has no real status call.
 func TestHasStatusFunction(t *testing.T) {
 	if !HasStatusFunction("failure() || always()") {
 		t.Error("bare status function should be detected")
@@ -358,7 +350,6 @@ func TestSubstitute_ToJSON(t *testing.T) {
 	if got := Substitute(`{"input":${{ toJSON(inputs.question) }}}`, ctx); got != `{"input":"He said \"hi\" \\ and ${{ inputs.other }}"}` {
 		t.Errorf("got %q", got)
 	}
-	// CJK and control characters stay valid JSON
 	ctx.Inputs["q2"] = "报销\n流程"
 	if got := Substitute(`{"input":${{ toJSON(inputs.q2) }}}`, ctx); got != "{\"input\":\"报销\\n流程\"}" {
 		t.Errorf("got %q", got)
@@ -367,11 +358,9 @@ func TestSubstitute_ToJSON(t *testing.T) {
 
 func TestSubstitute_ToJSONUnresolved(t *testing.T) {
 	ctx := NewContext()
-	// Missing inputs resolve to "" by existing convention; toJSON must still emit valid JSON.
 	if got := Substitute(`{"input":${{ toJSON(inputs.missing) }}}`, ctx); got != `{"input":""}` {
 		t.Errorf("got %q", got)
 	}
-	// An unresolvable root keeps the literal text, matching plain substitution.
 	if got := Substitute(`{"input":${{ toJSON(nosuchroot.x) }}}`, ctx); got != `{"input":${{ toJSON(nosuchroot.x) }}}` {
 		t.Errorf("got %q", got)
 	}
@@ -384,8 +373,6 @@ func TestSubstituteForCommand_SingleQuotedExpression(t *testing.T) {
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	// The quoted expression is substituted textually: the shell keeps one closed
-	// quote around the value, and no $WF_E binding shadows it.
 	want := `echo '{"answer": "it'\''s 42"}' | jq .`
 	if cmd != want {
 		t.Errorf("command: got %q, want %q", cmd, want)
@@ -421,8 +408,6 @@ func TestSubstituteForCommand_QuotedStrictUnresolved(t *testing.T) {
 func TestSubstituteForCommand_QuoteInsideDoubleQuotesUntouched(t *testing.T) {
 	ctx := NewContext()
 	ctx.SetStepResult("j", "x", "VAL", 0, "success", "", nil)
-	// "don't ${{ ... }}" — the apostrophe is inside double quotes, so the
-	// expression is not single-quoted and keeps the environment mechanism.
 	cmd, bindings, err := SubstituteForCommand(`echo "don't ${{ steps.x.stdout }}"`, ctx, "j")
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
@@ -432,9 +417,6 @@ func TestSubstituteForCommand_QuoteInsideDoubleQuotesUntouched(t *testing.T) {
 	}
 }
 
-// A ${{ }}-wrapped condition must evaluate as its inner expression: operators
-// inside the braces take effect instead of the unresolved text turning into a
-// truthy literal.
 func TestEvalCondition_WrappedExpression(t *testing.T) {
 	ctx := NewContext()
 	ctx.SetStepResult("j", "make", "7", 0, "success", "", nil)
@@ -447,7 +429,7 @@ func TestEvalCondition_WrappedExpression(t *testing.T) {
 		{`${{ !failure() }}`, true},
 		{`${{ failure() || steps.make.exit_code == 0 }}`, true},
 		{`${{ failure() || steps.make.exit_code > 3 }}`, false},
-		{`steps.make.exit_code == 0`, true}, // bare form unchanged
+		{`steps.make.exit_code == 0`, true},
 		{`failure()`, false},
 	}
 	for _, c := range cases {
@@ -457,9 +439,6 @@ func TestEvalCondition_WrappedExpression(t *testing.T) {
 	}
 }
 
-// A JSON document payload substitutes with JSON string escaping, so quotes,
-// backslashes, and newlines in a value cannot break the document; any other
-// payload keeps the textual behavior.
 func TestSubstituteMessagePayload_JSONEscaping(t *testing.T) {
 	ctx := NewContext()
 	ctx.Inputs = map[string]string{
@@ -482,8 +461,6 @@ func TestSubstituteMessagePayload_JSONEscaping(t *testing.T) {
 	}
 }
 
-// A non-JSON template (plain text or the bare toJSON pattern) substitutes
-// textually, exactly as SubstituteForJobChecked.
 func TestSubstituteMessagePayload_NonJSONFallsBack(t *testing.T) {
 	ctx := NewContext()
 	ctx.Inputs = map[string]string{"q": "what"}
@@ -493,8 +470,6 @@ func TestSubstituteMessagePayload_NonJSONFallsBack(t *testing.T) {
 	}
 }
 
-// Strict mode must fail the substitution instead of embedding an unresolved
-// expression into a JSON payload.
 func TestSubstituteMessagePayload_StrictUnresolved(t *testing.T) {
 	ctx := NewContext()
 	ctx.Strict = true
@@ -503,8 +478,6 @@ func TestSubstituteMessagePayload_StrictUnresolved(t *testing.T) {
 	}
 }
 
-// success()/failure() tolerate a continue-on-error failure (GitHub Actions
-// conclusion semantics) while steps.<name>.status keeps the raw outcome.
 func TestSuccessFailure_ToleratedFailure(t *testing.T) {
 	ctx := NewContext()
 	ctx.SetStepResult("j", "flaky", "", 3, "failure", "", nil)
@@ -516,18 +489,15 @@ func TestSuccessFailure_ToleratedFailure(t *testing.T) {
 	if evalOK(t, "failure()", ctx, "j") {
 		t.Error("failure() must not fire for a tolerated failure")
 	}
-	// The raw outcome stays visible to expressions.
 	if !evalOK(t, "steps.flaky.status == 'failure'", ctx, "j") {
 		t.Error("steps.flaky.status must keep the raw failure")
 	}
-	// An untolerated failure still fails the job.
 	ctx.SetStepResult("j", "fatal", "", 1, "failure", "", nil)
 	if evalOK(t, "success()", ctx, "j") {
 		t.Error("success() must fail on an untolerated failure")
 	}
 }
 
-// plainMessageCtx builds a message step that completed with a plain-text reply (no outputs).
 func plainMessageCtx(job, step string) *Context {
 	ctx := NewContext()
 	ctx.SetStepResult(job, step, "answer-from-py", 0, "success", "answer-from-py", nil)
@@ -535,7 +505,6 @@ func plainMessageCtx(job, step string) *Context {
 	return ctx
 }
 
-// An outputs.answer reference at a plain-text message step fails substitution clearly.
 func TestSubstituteForCommand_MessageOutputsPlainTextFails(t *testing.T) {
 	_, _, err := SubstituteForCommand(`echo got: ${{ steps.qa.outputs.answer }}`, plainMessageCtx("j", "qa"), "j")
 	if err == nil || !strings.Contains(err.Error(), `unresolved expression ${{ steps.qa.outputs.answer }}`) ||
@@ -543,23 +512,19 @@ func TestSubstituteForCommand_MessageOutputsPlainTextFails(t *testing.T) {
 		!strings.Contains(err.Error(), "plain-text responders expose stdout") {
 		t.Fatalf("err = %v, want the plain-text no-answer engine error", err)
 	}
-	// The cross-job shape fails the same way.
 	_, _, err = SubstituteForCommand(`echo ${{ jobs.other.steps.qa.outputs.answer }}`, plainMessageCtx("other", "qa"), "j")
 	if err == nil || !strings.Contains(err.Error(), `message step "qa" produced no answer`) {
 		t.Fatalf("cross-job err = %v, want the plain-text no-answer engine error", err)
 	}
-	// toJSON(...) of the same reference too.
 	_, _, err = SubstituteForCommand(`echo ${{ toJSON(steps.qa.outputs.answer) }}`, plainMessageCtx("j", "qa"), "j")
 	if err == nil || !strings.Contains(err.Error(), `message step "qa" produced no answer`) {
 		t.Fatalf("toJSON err = %v, want the plain-text no-answer engine error", err)
 	}
-	// The shell=false path goes through the same detection.
 	if _, err := SubstituteCommandText(`echo got: ${{ steps.qa.outputs.answer }}`, plainMessageCtx("j", "qa"), "j"); err == nil {
 		t.Fatal("SubstituteCommandText must fail on the same reference")
 	}
 }
 
-// Envelope responders still substitute outputs.answer as before.
 func TestSubstituteForCommand_MessageOutputsEnvelopeSubstitutes(t *testing.T) {
 	ctx := NewContext()
 	ctx.SetStepResult("j", "qa", "", 0, "success", `{"status":"ok","data":{"answer":"42"}}`,
@@ -571,12 +536,9 @@ func TestSubstituteForCommand_MessageOutputsEnvelopeSubstitutes(t *testing.T) {
 	}
 }
 
-// Other unresolved references keep the lenient literal-kept behavior: unknown
-// steps (a parallel producer may still populate them), unknown roots, and
-// over-deep outputs paths are not proven author mistakes.
 func TestSubstituteForCommand_OtherUnresolvedRefsStayLiteral(t *testing.T) {
 	ctx := plainMessageCtx("j", "qa")
-	ctx.SetStepResult("j", "sub", "", 0, "success", "", nil) // workflow sub-step, no outputs
+	ctx.SetStepResult("j", "sub", "", 0, "success", "", nil)
 	for _, cmd := range []string{
 		`echo ${{ steps.ghost.outputs.answer }}`,
 		`echo '${{ nosuchroot.x }}'`,
@@ -589,13 +551,10 @@ func TestSubstituteForCommand_OtherUnresolvedRefsStayLiteral(t *testing.T) {
 	}
 }
 
-// A completed step that never produced the referenced outputs key fails the
-// substitution in the engine with the key and the produced keys named — the
-// literal ${{ }} must not reach the shell (bash "bad substitution").
 func TestSubstituteForCommand_StepOutputsKeyMissFails(t *testing.T) {
 	ctx := NewContext()
 	ctx.SetStepResult("j", "call-child", "", 0, "success", "",
-		map[string]string{"echo_val": "us-east-1"}) // workflow sub-step: declared echo_val only
+		map[string]string{"echo_val": "us-east-1"})
 
 	_, _, err := SubstituteForCommand(`echo ${{ steps.call-child.outputs.answer }}`, ctx, "j")
 	if err == nil || !strings.Contains(err.Error(), `unresolved expression ${{ steps.call-child.outputs.answer }}`) ||
@@ -604,7 +563,6 @@ func TestSubstituteForCommand_StepOutputsKeyMissFails(t *testing.T) {
 		t.Fatalf("err = %v, want the no-such-output engine error naming key and produced keys", err)
 	}
 
-	// The cross-job shape fails the same way.
 	other := NewContext()
 	other.SetJobResult("child", map[string]map[string]any{
 		"call": {"stdout": "", "exit_code": 0, "status": "success", "response": "", "outputs": map[string]string{}},
@@ -615,13 +573,11 @@ func TestSubstituteForCommand_StepOutputsKeyMissFails(t *testing.T) {
 		t.Fatalf("cross-job err = %v, want the empty-outputs engine error", err)
 	}
 
-	// toJSON(...) of the same reference too.
 	_, _, err = SubstituteForCommand(`echo ${{ toJSON(steps.call-child.outputs.answer) }}`, ctx, "j")
 	if err == nil || !strings.Contains(err.Error(), `step "call-child" produced no output "answer"`) {
 		t.Fatalf("toJSON err = %v, want the no-such-output engine error", err)
 	}
 
-	// A failed non-message step produced no outputs either.
 	failed := NewContext()
 	failed.SetStepResult("j", "boom", "", 7, "failure", "exit 7", nil)
 	if _, _, err := SubstituteForCommand(`echo ${{ steps.boom.outputs.answer }}`, failed, "j"); err == nil ||
@@ -629,21 +585,16 @@ func TestSubstituteForCommand_StepOutputsKeyMissFails(t *testing.T) {
 		t.Fatalf("failed step err = %v, want the did-not-succeed miss", err)
 	}
 
-	// Value fields (workflow_call with-inputs here) share the miss contract.
 	if _, err := SubstituteValue(`got: ${{ steps.call-child.outputs.answer }}`, ctx, "j"); err == nil ||
 		!strings.Contains(err.Error(), `produced no output "answer"`) {
 		t.Fatalf("SubstituteValue err = %v, want the same engine error", err)
 	}
 
-	// A not-yet-run step stays lenient (a parallel producer may still populate it).
 	if got, _, err := SubstituteForCommand(`echo ${{ steps.ghost.outputs.answer }}`, ctx, "j"); err != nil || got != `echo ${{ steps.ghost.outputs.answer }}` {
 		t.Fatalf("pending step: got %q err %v, want literal kept", got, err)
 	}
 }
 
-// The miss also fires for a message step that did not succeed: its outputs were
-// never produced, so downstream references fail instead of passing a literal.
-// Plain text stays reachable via stdout.
 func TestSubstituteForCommand_MissOnlyForCompletedMessageSteps(t *testing.T) {
 	failed := NewContext()
 	failed.SetStepResult("j", "qa", "", 1, "failure", "boom", nil)
@@ -653,7 +604,6 @@ func TestSubstituteForCommand_MissOnlyForCompletedMessageSteps(t *testing.T) {
 		!strings.Contains(err.Error(), `unresolved expression ${{ steps.qa.outputs.answer }}`) {
 		t.Fatalf("failed message step err = %v, want the did-not-succeed miss", err)
 	}
-	// A skipped message step is the same author-facing situation.
 	skipped := NewContext()
 	skipped.SetStepResult("j", "qa", "", 0, "skipped", "", nil)
 	skipped.MarkMessageStep("j", "qa")
@@ -667,11 +617,7 @@ func TestSubstituteForCommand_MissOnlyForCompletedMessageSteps(t *testing.T) {
 	}
 }
 
-// --- Parenthesized conditions ---
 
-// A whole-condition parenthesis group must not turn the condition into an
-// opaque truthy operand (the bug: `(${{ inputs.a }} == 'x')` was always false
-// because the == inside the parentheses was never found at top level).
 func TestEvalCondition_ParenthesizedComparison(t *testing.T) {
 	ctx := NewContext()
 	ctx.Inputs = map[string]string{"a": "x"}
@@ -681,13 +627,11 @@ func TestEvalCondition_ParenthesizedComparison(t *testing.T) {
 	if evalOK(t, "(${{ inputs.a }} == 'y')", ctx, "") {
 		t.Error("parenthesized comparison that fails must be false")
 	}
-	// Multiple wrapping layers unwrap recursively.
 	if !evalOK(t, "(((${{ inputs.a }} == 'x')))", ctx, "") {
 		t.Error("multi-layer wrapping must unwrap")
 	}
 }
 
-// Deep but legitimate nesting must still evaluate.
 func TestEvalCondition_DeepParenNesting(t *testing.T) {
 	ctx := NewContext()
 	ctx.Inputs = map[string]string{"a": "1"}
@@ -697,7 +641,6 @@ func TestEvalCondition_DeepParenNesting(t *testing.T) {
 	}
 }
 
-// Parentheses inside string literals are data, not grouping.
 func TestEvalCondition_ParensInLiterals(t *testing.T) {
 	ctx := NewContext()
 	ctx.Inputs = map[string]string{"smile": "(x)"}
@@ -712,7 +655,6 @@ func TestEvalCondition_ParensInLiterals(t *testing.T) {
 	}
 }
 
-// Grouping changes precedence: `a && (b || c)` is not `a && b || c`.
 func TestEvalCondition_GroupingPrecedence(t *testing.T) {
 	ctx := NewContext()
 	ctx.Inputs = map[string]string{"a": "true", "b": "false", "c": "true"}
@@ -722,7 +664,6 @@ func TestEvalCondition_GroupingPrecedence(t *testing.T) {
 	if evalOK(t, "(inputs.a == 'true' && inputs.b == 'true') || false", ctx, "") {
 		t.Error("(a && b) || false with b false must be false")
 	}
-	// Grouped operands on both sides of a comparison unwrap before coercion.
 	if !evalOK(t, "(inputs.a) == ('true')", ctx, "") {
 		t.Error("parenthesized operands must unwrap before comparison")
 	}
@@ -731,7 +672,6 @@ func TestEvalCondition_GroupingPrecedence(t *testing.T) {
 	}
 }
 
-// Unbalanced parentheses are an author error: report it, never a silent false.
 func TestEvalCondition_UnbalancedParens(t *testing.T) {
 	ctx := NewContext()
 	for _, expr := range []string{
@@ -744,13 +684,11 @@ func TestEvalCondition_UnbalancedParens(t *testing.T) {
 			t.Errorf("condition %q must report unbalanced parentheses", expr)
 		}
 	}
-	// Balanced conditions keep evaluating without error.
 	if _, err := EvalConditionForJob("(inputs.a == 'x') || (inputs.b == 'y')", ctx, ""); err != nil {
 		t.Errorf("balanced condition errored: %v", err)
 	}
 }
 
-// Status-function detection sees through author grouping.
 func TestHasStatusFunction_Grouped(t *testing.T) {
 	if !HasStatusFunction("(success() || always())") {
 		t.Error("grouped status functions must be detected")
@@ -763,8 +701,6 @@ func TestHasStatusFunction_Grouped(t *testing.T) {
 	}
 }
 
-// A wrapped condition must behave like its bare form, or skipJob drops a
-// "${{ always() }}" job whose condition is in fact always-true.
 func TestHasStatusFunction_Wrapped(t *testing.T) {
 	for _, condition := range []string{"${{ always() }}", "${{ !failure() }}", "${{ success() }} && inputs.go"} {
 		if !HasStatusFunction(condition) {
@@ -776,8 +712,6 @@ func TestHasStatusFunction_Wrapped(t *testing.T) {
 	}
 }
 
-// Dangling operators and unterminated literals are author mistakes: they must
-// error, never silently evaluate (an empty operand is truthy by legacy).
 func TestEvalCondition_Malformed(t *testing.T) {
 	ctx := NewContext()
 	ctx.Inputs["a"] = "x"
@@ -794,8 +728,6 @@ func TestEvalCondition_Malformed(t *testing.T) {
 	}
 }
 
-// An escaped double quote inside a quoted literal must not break the lexer's
-// parenthesis counting: the condition evaluates (to false), not hard-fails.
 func TestEvalCondition_EscapedQuoteParens(t *testing.T) {
 	ctx := NewContext()
 	ctx.SetStepResult("", "s", `weird "(unbalanced`, 0, "success", "", nil)
@@ -808,8 +740,6 @@ func TestEvalCondition_EscapedQuoteParens(t *testing.T) {
 	}
 }
 
-// The scanner's three blind spots (comment, unquoted heredoc, ANSI-C $'…') desync it from
-// the shell's quote state: in such a command every expression must bind to $WF_E.
 func TestSubstituteForCommand_ScannerBlindSpotsBindEnv(t *testing.T) {
 	const sentinel = "$(touch /tmp/pwned-by-workflow)"
 	cases := []string{
@@ -833,8 +763,6 @@ func TestSubstituteForCommand_ScannerBlindSpotsBindEnv(t *testing.T) {
 	}
 }
 
-// An ordinary author variable that merely starts with $WF_E (here
-// $WF_ECHO_HOME) must not disable the environment-binding mechanism.
 func TestSubstituteForCommand_WFENamePrefixNoFallback(t *testing.T) {
 	ctx := NewContext()
 	ctx.Inputs["v"] = "a; rm -rf /"
@@ -853,9 +781,6 @@ func TestSubstituteForCommand_WFENamePrefixNoFallback(t *testing.T) {
 	}
 }
 
-// A generated $WF_E<n> must not shadow a variable the command already
-// references as a whole token (at a word boundary); the next free number is
-// used instead, and the author's own references stay untouched.
 func TestSubstituteForCommand_WFERefSkipsTakenNumbers(t *testing.T) {
 	ctx := NewContext()
 	ctx.Inputs["a"] = "VA"
@@ -870,7 +795,6 @@ func TestSubstituteForCommand_WFERefSkipsTakenNumbers(t *testing.T) {
 	if bindings["WF_E1"] != "VA" || bindings["WF_E3"] != "VB" || len(bindings) != 2 {
 		t.Errorf("bindings: %v", bindings)
 	}
-	// An exact token at end of text counts as taken too.
 	cmd, bindings, err = SubstituteForCommand(`echo ${{ inputs.a }} $WF_E0`, ctx, "j")
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
@@ -883,9 +807,6 @@ func TestSubstituteForCommand_WFERefSkipsTakenNumbers(t *testing.T) {
 	}
 }
 
-// A legal command that merely contains '#', '<<' or $' still substitutes:
-// single-quote inlining is disabled for all of its expressions, which is
-// predictable (and the documented fallback).
 func TestSubstituteForCommand_DangerousConstructDisablesInlining(t *testing.T) {
 	ctx := NewContext()
 	ctx.Inputs["quote"] = "it's a & calc"
@@ -899,8 +820,6 @@ func TestSubstituteForCommand_DangerousConstructDisablesInlining(t *testing.T) {
 	if bindings["WF_E0"] != "it's a & calc" {
 		t.Errorf("binding missing: %v", bindings)
 	}
-	// Unquoted heredoc body: the shell expands $WF_E there, so the value still
-	// arrives — this is the semantically correct form for a heredoc.
 	cmd, bindings, err = SubstituteForCommand("cat <<EOF\nv=${{ inputs.quote }}\nEOF", ctx, "j")
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
@@ -913,30 +832,22 @@ func TestSubstituteForCommand_DangerousConstructDisablesInlining(t *testing.T) {
 	}
 }
 
-// Value fields (env, workdir, with-inputs, call outputs) share the command
-// paths' miss contract: an outputs reference at a plain-text message step
-// fails even in lenient mode, while other unresolved references stay literal.
 func TestSubstituteValue_MessageOutputsPlainTextFails(t *testing.T) {
 	_, err := SubstituteValue(`got: ${{ steps.qa.outputs.answer }}`, plainMessageCtx("j", "qa"), "j")
 	if err == nil || !strings.Contains(err.Error(), `unresolved expression ${{ steps.qa.outputs.answer }}`) ||
 		!strings.Contains(err.Error(), `message step "qa" produced no answer`) {
 		t.Fatalf("err = %v, want the plain-text no-answer engine error", err)
 	}
-	// The cross-job shape fails the same way.
 	_, err = SubstituteValue(`got: ${{ jobs.other.steps.qa.outputs.answer }}`, plainMessageCtx("other", "qa"), "j")
 	if err == nil || !strings.Contains(err.Error(), `message step "qa" produced no answer`) {
 		t.Fatalf("cross-job err = %v, want the plain-text no-answer engine error", err)
 	}
-	// Lenient mode keeps every other unresolved reference literal.
 	if got, err := SubstituteValue(`v=${{ steps.ghost.stdout }}`, plainMessageCtx("j", "qa"), "j"); err != nil ||
 		got != `v=${{ steps.ghost.stdout }}` {
 		t.Fatalf("got %q err %v, want the literal reference kept", got, err)
 	}
 }
 
-// A message payload referencing a missing outputs.answer must fail substitution
-// (JSON and plain-text payloads alike) instead of shipping the literal
-// ${{ }} text to the target App.
 func TestSubstituteMessagePayload_MessageOutputsMissFails(t *testing.T) {
 	ctx := plainMessageCtx("j", "qa")
 	if _, err := SubstituteMessagePayload(`{"q":"${{ steps.qa.outputs.answer }}"}`, ctx, "j"); err == nil ||
@@ -947,7 +858,6 @@ func TestSubstituteMessagePayload_MessageOutputsMissFails(t *testing.T) {
 		!strings.Contains(err.Error(), `message step "qa" produced no answer`) {
 		t.Fatalf("plain payload err = %v, want the plain-text no-answer error", err)
 	}
-	// A non-success message step is the same miss in a payload.
 	failed := NewContext()
 	failed.SetStepResult("j", "qa", "", 1, "failure", "boom", nil)
 	failed.MarkMessageStep("j", "qa")
@@ -957,10 +867,6 @@ func TestSubstituteMessagePayload_MessageOutputsMissFails(t *testing.T) {
 	}
 }
 
-// A condition whose reference cannot resolve evaluates false (GitHub semantics:
-// missing reference → empty string → falsy) instead of keeping the literal
-// braces text, which reads as a truthy non-empty string. Plain-text conditions
-// without ${{ }} keep their legacy truthiness.
 func TestEvalCondition_MissingRefIsFalse(t *testing.T) {
 	ctx := plainMessageCtx("j", "qa")
 	failed := NewContext()
@@ -971,16 +877,16 @@ func TestEvalCondition_MissingRefIsFalse(t *testing.T) {
 		cond string
 		want bool
 	}{
-		{ctx, `${{ steps.qa.outputs.answer }}`, false},          // plain-text miss
-		{ctx, `steps.qa.outputs.answer`, false},                 // bare form
-		{ctx, `${{ steps.qa.outputs.answer }} == 'yes'`, false}, // empty never equals 'yes'
-		{ctx, `!${{ steps.qa.outputs.answer }}`, true},          // negated empty
-		{failed, `${{ steps.qa.outputs.answer }}`, false},       // non-success producer
-		{ctx, `${{ steps.ghost.stdout }}`, false},               // unknown step
-		{NewContext(), `${{ inputs.mode }}`, false},             // missing input is ""
-		{ctx, `true`, true},                                     // plain text untouched
-		{ctx, `'nonempty'`, true},                               // quoted literal untouched
-		{ctx, `steps.qa.stdout == 'answer-from-py'`, true},      // resolvable refs untouched
+		{ctx, `${{ steps.qa.outputs.answer }}`, false},
+		{ctx, `steps.qa.outputs.answer`, false},
+		{ctx, `${{ steps.qa.outputs.answer }} == 'yes'`, false},
+		{ctx, `!${{ steps.qa.outputs.answer }}`, true},
+		{failed, `${{ steps.qa.outputs.answer }}`, false},
+		{ctx, `${{ steps.ghost.stdout }}`, false},
+		{NewContext(), `${{ inputs.mode }}`, false},
+		{ctx, `true`, true},
+		{ctx, `'nonempty'`, true},
+		{ctx, `steps.qa.stdout == 'answer-from-py'`, true},
 	}
 	for _, c := range cases {
 		if got := evalOK(t, c.cond, c.ctx, "j"); got != c.want {

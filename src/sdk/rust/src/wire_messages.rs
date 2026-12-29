@@ -1,4 +1,3 @@
-// wire_messages.rs
 //! MessagePack wire protocol messages (`RequestMessage`/`ResponseMessage`)
 //! shared by both the TCP and WSS transports.
 

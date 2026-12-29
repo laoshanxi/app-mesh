@@ -1,4 +1,3 @@
-// src/daemon/rest/RestHandler.cpp
 #include "RestHandler.h"
 
 #include <chrono>
@@ -88,8 +87,6 @@ void RestHandler::observeHttpRequest(const std::shared_ptr<HttpRequest> &message
 	if (path == METRIC_PATH || path == METRIC_APP_PATH)
 		return;
 
-	// Match the former method bucketing: HEAD reads the GET table and unknown
-	// methods report as OTHER with an unmatched route.
 	const auto &m = message->m_method;
 	std::string method = "OTHER";
 	if (m == web::http::methods::GET || m == web::http::methods::HEAD || m == web::http::methods::PUT ||

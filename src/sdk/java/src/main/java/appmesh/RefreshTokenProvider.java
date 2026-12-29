@@ -100,7 +100,6 @@ public class RefreshTokenProvider implements TokenProvider {
                 || "::1".equals(host) || "[::1]".equals(host);
     }
 
-    // Must be called with the lock held or during construction.
     private void installExpiry(long expiresInSeconds) {
         if (expiresInSeconds > 0) {
             this.expiresAtMs = System.currentTimeMillis() + expiresInSeconds * 1000;
@@ -120,8 +119,6 @@ public class RefreshTokenProvider implements TokenProvider {
             try {
                 return refreshGrantLocked();
             } catch (IOException e) {
-                // A failed proactive refresh must not break the caller; the current
-                // token may still be accepted until expiry, and a 401 triggers a retry.
                 if (this.accessToken == null) {
                     throw new IllegalStateException("No access token is available", e);
                 }
@@ -138,7 +135,6 @@ public class RefreshTokenProvider implements TokenProvider {
     @Override
     public synchronized String refreshAccessToken(String rejectedToken) throws IOException {
         if (rejectedToken != null && this.accessToken != null && !this.accessToken.equals(rejectedToken)) {
-            // A racing caller already replaced the rejected token.
             return this.accessToken;
         }
         return refreshGrantLocked();
@@ -151,7 +147,6 @@ public class RefreshTokenProvider implements TokenProvider {
         this.expiresAtMs = 0;
     }
 
-    // Must be called with the lock held.
     private String refreshGrantLocked() throws IOException {
         if (this.refreshToken == null) {
             throw new IOException("No refresh token is available");
@@ -187,10 +182,8 @@ public class RefreshTokenProvider implements TokenProvider {
             try {
                 error = new JSONObject(responseBody).optString("error", null);
             } catch (JSONException ignored) {
-                // Non-JSON error body; report the status only.
             }
             if ("invalid_grant".equals(error)) {
-                // The refresh token is dead; drop both tokens so canRefresh() goes false.
                 this.accessToken = null;
                 this.refreshToken = null;
                 this.expiresAtMs = 0;

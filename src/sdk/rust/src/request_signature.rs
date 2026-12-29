@@ -1,4 +1,3 @@
-// request_signature.rs
 //! HMAC-SHA256 request signing (anti-tamper layer).
 //!
 //! Mirrors the daemon's `src/daemon/security/RequestSignature.cpp` byte-for-byte;
@@ -197,7 +196,6 @@ pub fn canonical_string(
     timestamp: &str,
     nonce: &str,
 ) -> String {
-    // Same layout/reserve pattern as the daemon's canonicalString().
     let mut canonical = String::with_capacity(
         method.len() + path.len() + sorted_query.len() + body_sha256_hex.len() + timestamp.len() + nonce.len() + 6,
     );
@@ -351,14 +349,11 @@ fn hex_decode(value: &str) -> Option<Vec<u8>> {
 mod tests {
     use super::*;
 
-    // Daemon test vector (test/security/request_hardening.cpp): the empty-body
-    // hash and the exact canonical layout are pinned by the server side.
     const EMPTY_SHA256: &str = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
 
     #[test]
     fn sha256_hex_empty_body_known_answer() {
         assert_eq!(sha256_hex(b""), EMPTY_SHA256);
-        // And a non-empty body hashes its raw bytes.
         assert_eq!(sha256_hex(b"abc"), "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
     }
 
@@ -375,12 +370,10 @@ mod tests {
         query.insert("a".to_string(), "1".to_string());
         assert_eq!(canonical_query(&query), "a=1&b=2");
 
-        // Same key, several values: sorted by value.
         let mut repeated = HashMap::new();
         repeated.insert("k".to_string(), "z".to_string());
         assert_eq!(canonical_query(&repeated), "k=z");
 
-        // Byte-wise ordering: uppercase sorts before lowercase, '10' before '9'.
         let mut mixed = HashMap::new();
         mixed.insert("B".to_string(), "1".to_string());
         mixed.insert("a".to_string(), "1".to_string());
@@ -388,14 +381,11 @@ mod tests {
         mixed.insert("m".to_string(), "9".to_string());
         assert_eq!(canonical_query(&mixed), "B=1&a=1&m=9&n=10");
 
-        // Empty query is an empty string.
         assert_eq!(canonical_query(&HashMap::new()), "");
     }
 
     #[test]
     fn sign_matches_openssl_known_answer_vector() {
-        // openssl dgst -sha256 -hmac 'test-secret' over the canonical string
-        // below produces this digest; pins key handling and hex encoding.
         let signer = RequestSigner::new("ak-test", "test-secret").expect("signer");
         let canonical = canonical_string("GET", "/appmesh/apps", "a=1&b=2", EMPTY_SHA256, "1000", "nonce-1");
         assert_eq!(signer.sign(&canonical), "8f282037fb82ba419d211d8db2f7dde7f09ac9dd6b50741da53132ab738657a6");
@@ -408,12 +398,9 @@ mod tests {
         let signature = signer.sign(&canonical);
 
         assert!(signer.verify(&canonical, &signature));
-        // Tampered canonical string is rejected.
         let tampered = canonical_string("DELETE", "/appmesh/apps/example", "k=v", EMPTY_SHA256, "1700000000", "abc123");
         assert!(!signer.verify(&tampered, &signature));
-        // Wrong secret is rejected.
         assert!(!RequestSigner::new("ak-test", "other-secret").expect("signer").verify(&canonical, &signature));
-        // Malformed signature values are rejected, not mis-parsed.
         assert!(!signer.verify(&canonical, "not-hex-!!"));
         assert!(!signer.verify(&canonical, ""));
     }
@@ -428,15 +415,12 @@ mod tests {
             assert_eq!(RequestSigner::body_sha256_hex(path, Some(body)), EMPTY_SHA256, "{} must sign empty", path);
             assert_eq!(RequestSigner::body_sha256_hex(path, None), EMPTY_SHA256);
         }
-        // A non-file endpoint hashes the actual body; no body hashes "".
         assert_eq!(RequestSigner::body_sha256_hex("/appmesh/apps/example", Some(body)), body_hash);
         assert_eq!(RequestSigner::body_sha256_hex("/appmesh/apps/example", None), EMPTY_SHA256);
     }
 
     #[test]
     fn stream_endpoints_sign_the_empty_string_body_hash() {
-        // The SSE task stream signs the empty string despite its payload body
-        // (docs/source/Streaming.md); the buffered stdin route hashes its real body.
         let body = b"task-payload";
         let body_hash = sha256_hex(body);
         assert_eq!(RequestSigner::body_sha256_hex("/appmesh/apps/agent/output/stream", None), EMPTY_SHA256);
@@ -446,9 +430,6 @@ mod tests {
 
     #[test]
     fn ws_data_channel_routes_sign_the_stripped_path() {
-        // The trailing "/ws" selects the WSS transfer channel, not the signed
-        // resource: the canonical signing path drops it (daemon
-        // canonicalFileRoute, docs/source/Security.md).
         assert_eq!(canonical_signing_path("/appmesh/files/ws"), "/appmesh/files");
         assert_eq!(canonical_signing_path("/appmesh/files"), "/appmesh/files");
         assert_eq!(canonical_signing_path("/appmesh/apps"), "/appmesh/apps");
@@ -459,16 +440,12 @@ mod tests {
         let timestamp = ws.get(HTTP_HEADER_KEY_X_TIMESTAMP).expect("timestamp").clone();
         let nonce = ws.get(HTTP_HEADER_KEY_X_NONCE).expect("nonce").clone();
         let signature = ws.get(HTTP_HEADER_KEY_X_SIGNATURE).expect("signature");
-        // Signs exactly as the stripped route with the empty-body hash — even
-        // though a body was supplied.
         let expected = signer.sign(&canonical_string("GET", "/appmesh/files", "", EMPTY_SHA256, &timestamp, &nonce));
         assert_eq!(signature, &expected);
     }
 
     #[test]
     fn encode_query_is_percent_only() {
-        // Space → %20 (never '+'), everything outside the unreserved set is
-        // encoded; the daemon's %-only decode returns exactly the signed values.
         let mut query = HashMap::new();
         query.insert("q".to_string(), "two words".to_string());
         query.insert("name".to_string(), "a&b=c".to_string());
@@ -477,8 +454,6 @@ mod tests {
         assert!(encoded.contains("q=two%20words"), "got: {}", encoded);
         assert!(encoded.contains("name=a%26b%3Dc"), "got: {}", encoded);
 
-        // Round-trip with a %-only decode (the daemon's rule): the decoded map
-        // must equal the signed map.
         let mut decoded = HashMap::new();
         for pair in encoded.split('&') {
             let (k, v) = pair.split_once('=').expect("key=value");
@@ -489,7 +464,6 @@ mod tests {
         assert_eq!(encode_query(&HashMap::new()), None);
     }
 
-    /// %-only decode for the round-trip check (a minimal mirror of the daemon).
     fn percent_decode_only(value: &str) -> String {
         let bytes = value.as_bytes();
         let mut out = Vec::with_capacity(bytes.len());
@@ -531,13 +505,10 @@ mod tests {
         assert_eq!(signature.len(), 64);
         assert!(!signature.bytes().any(|b| b.is_ascii_uppercase()), "signature is lowercase hex");
 
-        // The signature verifies against the canonical string rebuilt from the
-        // same signed material.
         let canonical =
             canonical_string("PUT", "/appmesh/apps/example", &canonical_query(&query), &sha256_hex(body), timestamp, nonce);
         assert!(signer.verify(&canonical, signature));
 
-        // Two calls never reuse a nonce (replay protection).
         let second = signer.sign_request("PUT", "/appmesh/apps/example", Some(&query), Some(body));
         assert_ne!(second.get(HTTP_HEADER_KEY_X_NONCE).unwrap(), nonce);
     }
@@ -557,7 +528,6 @@ mod tests {
         sign_wire_message(&signer, &mut message);
 
         assert_eq!(message.headers.get(HTTP_HEADER_KEY_X_REQUEST_KEY).unwrap(), "ak-wire");
-        // The framed uuid doubles as the nonce.
         assert_eq!(message.headers.get(HTTP_HEADER_KEY_X_NONCE).unwrap(), &message.uuid);
         let signature = message.headers.get(HTTP_HEADER_KEY_X_SIGNATURE).unwrap().clone();
         let timestamp = message.headers.get(HTTP_HEADER_KEY_X_TIMESTAMP).unwrap().clone();
@@ -584,10 +554,6 @@ mod tests {
 
     #[test]
     fn cross_language_golden_signature_vectors() {
-        // The five vectors pin the canonical layer over the current route
-        // scheme (/appmesh/apps, /appmesh/files, /appmesh/apps/run); path/query
-        // are the wire-encoded forms fed straight into the canonical layer
-        // (fixed timestamp and nonce, so no time window is involved).
         let vectors: &[(&str, &str, &str, &[u8], &str, &str, &str)] = &[
             (
                 "GET",
@@ -627,8 +593,6 @@ mod tests {
             ),
             (
                 "POST",
-                // Neutral wire-format constant, deliberately not a real route:
-                // route renames must not move this vector.
                 "/appmesh/appmesh/run",
                 "",
                 b"{\"command\":\"echo hi\"}",
@@ -646,8 +610,6 @@ mod tests {
 
     #[test]
     fn unauthorized_refresh_gate_is_bearer_blame_only() {
-        // Unsigned 401s always justify a refresh; a signed 401 only when the
-        // server pins the blame on the bearer (invalid_token challenge).
         assert!(should_refresh_on_unauthorized(false, None));
         assert!(should_refresh_on_unauthorized(false, Some("Basic")));
         assert!(!should_refresh_on_unauthorized(true, None));

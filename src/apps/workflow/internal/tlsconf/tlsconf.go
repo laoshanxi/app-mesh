@@ -194,13 +194,6 @@ func ResolveClientCertificate() (certPath, keyPath string) {
 	return "", ""
 }
 
-// readDaemonRESTConfig reads the daemon's effective REST settings from the
-// first existing config file in its own search order, then applies the
-// APPMESH_REST_<Key> overrides both processes honor — the port keys and the
-// SSL.SSLEnabled toggle. A missing file keeps the shipped defaults (TLS on,
-// 6060/6063) minus the env overrides; a broken file fails closed to TLS but
-// keeps the port defaults. Like the daemon, an out-of-range RestListenPort
-// falls back to its default.
 func readDaemonRESTConfig() daemonRESTConfig {
 	cfg := daemonRESTConfig{
 		sslEnabled:     true,
@@ -216,7 +209,7 @@ func readDaemonRESTConfig() daemonRESTConfig {
 	} {
 		data, err := os.ReadFile(candidate)
 		if err != nil {
-			continue // missing/unreadable: try the next candidate
+			continue
 		}
 		var raw struct {
 			REST struct {
@@ -224,17 +217,14 @@ func readDaemonRESTConfig() daemonRESTConfig {
 				RestListenPort *int `yaml:"RestListenPort"`
 				TcpApiPort     *int `yaml:"TcpApiPort"`
 				SSL            struct {
-					// Nil (key absent) keeps TLS on, like the daemon's own default.
 					SSLEnabled *bool `yaml:"SSLEnabled"`
 				} `yaml:"SSL"`
 			} `yaml:"REST"`
 		}
 		if err := yaml.Unmarshal(data, &raw); err != nil {
-			return cfg // broken file: fail closed to TLS (and default ports)
+			return cfg
 		}
 		cfg.sslEnabled = raw.REST.SSL.SSLEnabled == nil || *raw.REST.SSL.SSLEnabled
-		// A port key absent from an existing file mirrors the daemon's parsed
-		// zero value: WebSocketPort/TcpApiPort 0 disables that listener.
 		cfg.webSocketPort = 0
 		if raw.REST.WebSocketPort != nil {
 			cfg.webSocketPort = *raw.REST.WebSocketPort
@@ -261,13 +251,6 @@ func readDaemonRESTConfig() daemonRESTConfig {
 	if cfg.restListenPort < 1000 || cfg.restListenPort > 65534 {
 		cfg.restListenPort = defaultRestListenPort
 	}
-	// The daemon overrides the parsed REST.SSL.SSLEnabled leaf from
-	// APPMESH_REST_SSL_SSLEnabled (Configuration::applyEnvConfig on the bool
-	// leaf) after loading its file; an env-only deployment keeps the config
-	// file untouched, so this side must read the same effective value or it
-	// keeps dialing a plaintext frame port with TLS (crash-loop on invalid
-	// frame headers). A broken file returns above: the daemon refuses to start
-	// then, and the answer stays fail-closed TLS.
 	if enabled, overridden := envSSLEnabled(); overridden {
 		cfg.sslEnabled = enabled
 	}
@@ -297,23 +280,12 @@ func envInt(name string) (int, bool) {
 	return n, true
 }
 
-// daemonSSLEnabled reports whether the daemon's effective config enables TLS.
 func daemonSSLEnabled() bool {
 	return readDaemonRESTConfig().sslEnabled
 }
 
-// daemonNumberPattern matches Utility::isNumber: an optional sign followed by
-// at least one ASCII digit.
 var daemonNumberPattern = regexp.MustCompile(`^[+-]?[0-9]+$`)
 
-// envSSLEnabled parses APPMESH_REST_SSL_SSLEnabled with the daemon's bool
-// coercion (Configuration::applyEnvConfig on the SSLEnabled bool leaf, the same
-// chain py_task.py follows): a numeric value enables when > 0, any other value
-// enables only when exactly "true". overridden is true whenever the daemon
-// would apply the override — i.e. whenever the variable is present, including
-// an empty or unparsable value, which coerces to disabled — so a garbage value
-// keeps both sides in (safe) disagreement with the config file, never in
-// opposite transports.
 func envSSLEnabled() (enabled, overridden bool) {
 	value, set := os.LookupEnv(EnvSSLEnabled)
 	if !set {
@@ -323,8 +295,6 @@ func envSSLEnabled() (enabled, overridden bool) {
 		if n, err := strconv.Atoi(value); err == nil {
 			return n > 0, true
 		}
-		// Beyond int range the sign alone decides "> 0", like the daemon's
-		// std::stoi comparison on an isNumber value.
 		return !strings.HasPrefix(value, "-"), true
 	}
 	return value == "true", true

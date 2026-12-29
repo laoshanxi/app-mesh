@@ -1,8 +1,5 @@
-// Duration input helpers shared by the Run Shell page.
 
-export const MAX_RUN_TIMEOUT_SECONDS = 259200; // daemon MAX_RUN_APP_TIMEOUT_SECONDS (3 days)
-// The UI nginx proxy_read_timeout for /appmesh/ is 3600s, and a dropped Sync
-// connection stops the run, so Sync stays within one hour.
+export const MAX_RUN_TIMEOUT_SECONDS = 259200;
 export const SYNC_MAX_TIMEOUT_SECONDS = 3600;
 
 export const SHELL_TIMEOUT_PRESETS = [
@@ -17,8 +14,6 @@ export const SHELL_TIMEOUT_PRESETS = [
 
 const UNIT_SECONDS = { s: 1, m: 60, h: 3600, d: 86400 };
 
-// Accept a count of seconds ("90") or one unit ("90s", "10m", "2h", "1d").
-// Returns null for anything else so callers can report an input error.
 export function parseDurationInput(input) {
   const text = String(input ?? "").trim();
   const match = /^(\d+)\s*([smhd]?)$/i.exec(text);

@@ -16,11 +16,8 @@ import (
 )
 
 const (
-	// formatPrefix mirrors the daemon's SecretProtector wire marker.
 	formatPrefix = "sp1:"
-	// secretEnvKey is the YAML key that holds secrets at every schema level.
 	secretEnvKey = "secret_env"
-	// brokerRequestTimeout bounds one daemon broker round trip.
 	brokerRequestTimeout = 15 * time.Second
 )
 
@@ -137,8 +134,6 @@ func ProtectYAML(ctx context.Context, broker Broker, content, workflow string) (
 		return "", fmt.Errorf("workflow secret broker is unavailable")
 	}
 
-	// Storing ciphertext bound to another workflow name would fail every run
-	// later, so reject it at registration.
 	if len(protectedSlots) > 0 {
 		values := make([]Entry, len(protectedSlots))
 		for i, s := range protectedSlots {
@@ -151,7 +146,6 @@ func ProtectYAML(ctx context.Context, broker Broker, content, workflow string) (
 		}
 	}
 	if len(plainSlots) == 0 {
-		// Re-adding the same workflow: keep the document unchanged.
 		return content, nil
 	}
 

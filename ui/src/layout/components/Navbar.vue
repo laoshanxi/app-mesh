@@ -207,7 +207,6 @@ export default {
       try {
         this.clusterNodes = normalizeClusterNodes(await listClusterNodes());
       } catch {
-        // Older daemon or unavailable discovery: keep the local history suggestions.
         this.clusterNodes = [];
       } finally {
         this.clusterNodesLoading = false;
@@ -216,8 +215,6 @@ export default {
     },
     async loadNamespaces() {
       const permissions = useUserStore().permissions || [];
-      // GET /appmesh/namespaces requires policy-view; other users can still type
-      // a namespace granted to them through a binding.
       if (!permissions.includes("policy-view")) return;
       this.namespacesLoading = true;
       this.namespaceError = "";
@@ -252,8 +249,6 @@ export default {
       if (!this.forward) {
         throw new Error('Forward target cannot be empty');
       }
-      // No port -> default to 6060, the agent HTTPS entry the browser SDK talks
-      // HTTP to; the JS SDK has no browser-capable TCP transport (6062).
       if (!this.forward.includes(":")) {
         this.forward = `${this.forward}:6060`;
       }
@@ -265,7 +260,6 @@ export default {
         this.fullscreenLoading = true;
 
         client.forwardingHost = this.forward;
-        // Probe: the bearer is forwarded unchanged; the target re-validates it against the same issuer.
         await client.getCurrentPrincipal();
         await useSettingsStore().changeSetting({
           key: "forwarding",
@@ -278,9 +272,7 @@ export default {
         this.refresh();
 
       } catch (error) {
-        // Undo the unverified forwarding target on the shared client
         client.forwardingHost = previousForwardingHost;
-        // Propagate so the caller resets the selection and shows the toast.
         throw error;
       } finally {
         this.fullscreenLoading = false;
@@ -299,8 +291,6 @@ export default {
           value: ''
         });
 
-        // The remount from refresh() re-reads the cleared store; saved targets
-        // stay in the suggestions.
         this.forward = '';
         this.forwardEnabled = false;
         ElMessage.success('Switched back to local node');
@@ -313,8 +303,6 @@ export default {
       }
     },
 
-    // Remembered targets keep repeat forwards one click away when discovery is
-    // unavailable (standalone daemon without replication, or a 404 from an older one).
     rememberForwardTarget(target) {
       let history = [];
       try {
@@ -354,7 +342,6 @@ export default {
       useAppStore().toggleSideBar()
     },
     async logout() {
-      // Cleanup must never strand the user in an authenticated view.
       try {
         await useUserStore().logout()
       } catch (error) {
@@ -362,7 +349,6 @@ export default {
         ElMessage.warning('Logout cleanup failed — reloading to the login page.')
       }
       this.$router.push(`/login?redirect=${this.$route.fullPath}`).catch(() => {
-        // a concurrent navigation already moved the router; the session is cleared
       })
     },
     async onForwardTargetChange(value) {
@@ -379,7 +365,6 @@ export default {
         return;
       }
       if (this.forwardEnabled && target === this.forwarding) return;
-      // Picking a host applies it directly: probe, save and reload in one step.
       try {
         await this.enableForward();
       } catch (error) {
@@ -488,8 +473,6 @@ export default {
     align-items: center;
   }
 
-  /* Hidden copy of the current value sets the select width; padding mirrors
-     the wrapper's horizontal padding, prefix icon and suffix arrow. */
   .select-sizer {
     visibility: hidden;
     padding: 4px 32px 4px 32px;
