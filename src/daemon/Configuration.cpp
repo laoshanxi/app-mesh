@@ -874,11 +874,12 @@ std::vector<std::shared_ptr<Application>> Configuration::getApps() const
 
 std::shared_ptr<Application> Configuration::addApp(const Json::Value &jsonApp, bool persistable,
 												   const std::shared_ptr<Application> &expectedRegistration,
-												   bool enforceRegistration)
+												   bool enforceRegistration, std::string *startError)
 {
 	const static char fname[] = "Configuration::addApp() ";
 	std::shared_ptr<Application> oldApp;
 	std::shared_ptr<Application> app;
+	bool heldStart = false;
 	{
 		AppMutationLockSentinel lockSentinel("Configuration::addApp()");
 		std::lock_guard mutationGuard(m_appMutationMutex);
@@ -932,6 +933,11 @@ std::shared_ptr<Application> Configuration::addApp(const Json::Value &jsonApp, b
 		{
 			app->save();
 		}
+		if (app->isEnabled())
+		{
+			app->holdStart();
+			heldStart = true;
+		}
 		m_apps.insert_or_assign(app->getName(), app);
 	}
 
@@ -946,7 +952,9 @@ std::shared_ptr<Application> Configuration::addApp(const Json::Value &jsonApp, b
 		app->initMetrics();
 	}
 
-	app->execute();
+	if (heldStart)
+		app->releaseStart();
+	app->execute(nullptr, false, startError);
 	app->dump();
 	return app;
 }

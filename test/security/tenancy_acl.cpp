@@ -804,6 +804,102 @@ TEST_CASE("AuthorizationEngine legacy compatibility is limited to the default na
 	}
 }
 
+TEST_CASE("AuthorizationEngine restricts system-owned reads and owner async run permissions", "[security][engine]")
+{
+	auto &store = TenancyStore::instance();
+	Json::Value policy = makePolicy(store.revision() + 1);
+	policy["bindings"].append(
+		makeInlineBinding("b-task-runner", "default", "allow", {"apps"}, {"run", "task"},
+						  makeSubjects({makeSubject("principal", "p-task-runner")}), {"py-task"}));
+	REQUIRE(store.applyReplicatedSnapshot(policy));
+	const auto &engine = Engine::instance();
+
+	SECTION("system-owned app reads require app-manage-all or the system owner")
+	{
+		Engine::SubjectContext dockerOperator;
+		dockerOperator.permissions = {PERMISSION_KEY_app_reg,
+									  PERMISSION_KEY_app_control,
+									  PERMISSION_KEY_app_delete,
+									  PERMISSION_KEY_run_app_sync,
+									  PERMISSION_KEY_view_app,
+									  PERMISSION_KEY_view_app_output,
+									  PERMISSION_KEY_docker_image_view,
+									  PERMISSION_KEY_docker_image_pull,
+									  PERMISSION_KEY_docker_image_delete,
+									  PERMISSION_KEY_view_host_resource};
+		const auto systemOwner = AuthorizationStore::systemPrincipalId();
+		for (const auto &action : {"view", "output", "subscribe"})
+		{
+			const auto denied =
+				engine.decide(appsRequest("p-docker", action, "default", "py-task", systemOwner, 20, dockerOperator));
+			REQUIRE_FALSE(denied.allow);
+			REQUIRE(denied.reason == "system_protected");
+		}
+		Engine::SubjectContext viewAll;
+		viewAll.permissions.insert(PERMISSION_KEY_view_all_app);
+		REQUIRE_FALSE(engine.decide(appsRequest("p-view-all", "view", "default", "py-task", systemOwner, 20, viewAll)).allow);
+
+		Engine::SubjectContext admin;
+		admin.permissions.insert(PERMISSION_KEY_app_manage_all);
+		for (const auto &action : {"view", "output", "subscribe"})
+		{
+			REQUIRE(engine.decide(appsRequest("p-admin", action, "default", "py-task", systemOwner, 20, admin)).allow);
+		}
+		Engine::SubjectContext owner;
+		const auto ownerDecision = engine.decide(appsRequest(systemOwner, "view", "default", "py-task", systemOwner, 20, owner));
+		REQUIRE(ownerDecision.allow);
+		REQUIRE(ownerDecision.reason == "owner");
+
+		const auto normalShared = engine.decide(appsRequest("p-docker", "view", "default", "normal", "other", 20, dockerOperator));
+		REQUIRE(normalShared.allow);
+		REQUIRE(normalShared.reason == "legacy_share");
+		Engine::SubjectContext normalOwner;
+		const auto normalOwnerDecision =
+			engine.decide(appsRequest("p-normal-owner", "view", "team-a", "normal", "p-normal-owner", 11, normalOwner));
+		REQUIRE(normalOwnerDecision.allow);
+		REQUIRE(normalOwnerDecision.reason == "owner");
+	}
+
+	SECTION("owner run requires the route permission while explicit grants remain valid")
+	{
+		Engine::SubjectContext dockerOperator;
+		dockerOperator.permissions.insert(PERMISSION_KEY_run_app_sync);
+		auto request = appsRequest("p-owner", "run", "default", "owned-app", "p-owner", 11, dockerOperator);
+		request.legacyGlobalPermission = PERMISSION_KEY_run_app_async;
+		const auto denied = engine.decide(request);
+		REQUIRE_FALSE(denied.allow);
+		REQUIRE(denied.reason == "run_permission_required");
+		request.legacyGlobalPermission = PERMISSION_KEY_run_app_sync;
+		const auto syncAllowed = engine.decide(request);
+		REQUIRE(syncAllowed.allow);
+		REQUIRE(syncAllowed.reason == "owner");
+
+		Engine::SubjectContext runner;
+		runner.permissions.insert(PERMISSION_KEY_run_app_async);
+		request.context = &runner;
+		request.legacyGlobalPermission = PERMISSION_KEY_run_app_async;
+		const auto asyncAllowed = engine.decide(request);
+		REQUIRE(asyncAllowed.allow);
+		REQUIRE(asyncAllowed.reason == "owner");
+
+		Engine::SubjectContext admin;
+		admin.permissions.insert(PERMISSION_KEY_app_manage_all);
+		request.context = &admin;
+		const auto adminAllowed = engine.decide(request);
+		REQUIRE(adminAllowed.allow);
+		REQUIRE(adminAllowed.reason == "admin_manage_all");
+
+		Engine::SubjectContext bound;
+		request.principalId = "p-task-runner";
+		request.resourceName = "py-task";
+		request.ownerPrincipalId = AuthorizationStore::systemPrincipalId();
+		request.context = &bound;
+		const auto boundAllowed = engine.decide(request);
+		REQUIRE(boundAllowed.allow);
+		REQUIRE(boundAllowed.reason == "explicit_allow");
+	}
+}
+
 TEST_CASE("AuthorizationEngine explain and revision cache invalidation", "[security][engine]")
 {
 	auto &store = TenancyStore::instance();

@@ -10,6 +10,7 @@
 #include "../../../common/json.h"
 #include "../../Configuration.h"
 #include "../../application/Application.h"
+#include "../../security/AccessTokenStore.h"
 #include "../../security/AuthorizationEngine.h"
 #include "../../security/SecretProtector.h"
 #include "../../security/Security.h"
@@ -92,6 +93,35 @@ namespace
 			"subscription_id",
 		};
 		return keys;
+	}
+
+	std::function<bool()> subscriptionTokenValidator(const std::shared_ptr<HttpRequest> &message)
+	{
+		const auto authorization = Utility::stdStringTrim(message->m_headers.get(HTTP_HEADER_JWT_Authorization));
+		if (authorization.empty())
+			return {};
+		try
+		{
+			const auto bearer = Security::validatedBearerToken(authorization);
+			if (!AccessTokenStore::isAccessToken(bearer))
+				return {};
+			return [bearer]()
+			{
+				try
+				{
+					Security::instance()->authenticate(bearer);
+					return true;
+				}
+				catch (...)
+				{
+					return false;
+				}
+			};
+		}
+		catch (...)
+		{
+			return {};
+		}
 	}
 
 	std::string unknownApplicationFields(const Json::Value &jsonApp)
@@ -387,7 +417,8 @@ void AppHandler::apiAppAdd(const std::shared_ptr<HttpRequest> &message, const Re
 				DeliveryCallback deliveryCb;
 				if (buildDeliveryCallback(message, connKey, deliveryCb))
 					subId = m_context.eventDispatcher().subscribe(appName, eventMask, tokenUser, std::move(deliveryCb),
-																  connKey, namespaceName);
+																  connKey, namespaceName, "subscribe", {},
+																  subscriptionTokenValidator(message));
 			}
 		}
 		if (stale)
@@ -397,13 +428,24 @@ void AppHandler::apiAppAdd(const std::shared_ptr<HttpRequest> &message, const Re
 		}
 		else
 		{
-			auto app = config->addApp(jsonApp, true, observed, true);
+			std::string startError;
+			auto app = config->addApp(jsonApp, true, observed, true, &startError);
 			if (!app)
 			{
 				if (!subId.empty())
 					m_context.eventDispatcher().unsubscribe(subId);
 				message->reply(web::http::status_codes::Conflict, Utility::text2json("application name is already in use"));
 				return;
+			}
+			if (startError.empty() && app->isEnabled() && !app->hasActiveRun() && app->lastStartRejected())
+			{
+				const auto lastError = app->getLastError();
+				startError = lastError.empty() ? "application start rejected" : lastError;
+			}
+			if (!startError.empty())
+			{
+				config->disableApp(appName, app.get());
+				throw std::invalid_argument(startError);
 			}
 			result = app->AsJson(true);
 		}
@@ -451,7 +493,18 @@ void AppHandler::apiAppEnable(const std::shared_ptr<HttpRequest> &message, const
 		message->reply(web::http::status_codes::Conflict);
 		return;
 	}
-	app->execute(nullptr, false);
+	std::string startError;
+	app->execute(nullptr, false, &startError);
+	if (startError.empty() && app->isEnabled() && !app->hasActiveRun() && app->lastStartRejected())
+	{
+		const auto lastError = app->getLastError();
+		startError = lastError.empty() ? "application start rejected" : lastError;
+	}
+	if (!startError.empty())
+	{
+		config->disableApp(appName, app.get());
+		throw std::invalid_argument(startError);
+	}
 	auto result = app->AsJson(true);
 	addOwnerDisplayName(result);
 	message->reply(web::http::status_codes::OK, result);
@@ -654,7 +707,8 @@ void AppHandler::apiAppSubscribe(const std::shared_ptr<HttpRequest> &message, co
 		}
 	}
 	auto subId = m_context.eventDispatcher().subscribe(appName, eventMask, userName, std::move(deliveryCb), connKey,
-													   subscriptionNamespace);
+													   subscriptionNamespace, "subscribe", {},
+													   subscriptionTokenValidator(message));
 	if (mutation.owns_lock())
 		mutation.unlock();
 
@@ -741,6 +795,25 @@ std::shared_ptr<Application> AppHandler::parseAndRegRunApp(const std::shared_ptr
 			if (fromApp->isSystemProtected())
 				throw AuthorizationException("system applications cannot be used as on-demand run templates");
 			checkAppAccessPermission(message, fromApp, "run", callerPrincipalId);
+			const auto callerPermissions = principalPermissions(m_context, callerPrincipalId);
+			if (callerPermissions.count(routePermission) == 0 &&
+				callerPermissions.count(PERMISSION_KEY_app_manage_all) == 0)
+			{
+				AuthorizationEngine::Request request;
+				request.principalId = callerPrincipalId;
+				request.action = "run";
+				request.resourceType = "apps";
+				request.namespaceName = fromApp->getNamespace();
+				request.resourceName = fromApp->getName();
+				request.legacyPermission = 0;
+				request.concreteResource = false;
+				if (!AuthorizationEngine::instance().decide(request).allow)
+				{
+					throw AuthorizationException(Utility::stringFormat(
+						"Principal <%s> is not allowed to run applications without permission <%s>",
+						callerPrincipalId.c_str(), routePermission.c_str()));
+				}
+			}
 			auto existApp = fromApp->AsJson(false);
 			std::set<std::string> clientEnvKeys;
 			if (HAS_JSON_FIELD(jsonApp, JSON_KEY_APP_command))

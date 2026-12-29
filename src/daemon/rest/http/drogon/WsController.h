@@ -35,5 +35,7 @@ namespace dgn
 
 	/// Accepted sub-protocol for a client offer; "" when none is supported.
 	std::string negotiateWsSubprotocol(const std::string &offered);
+	/// Resolves the principal for a WebSocket upgrade; throws on missing, invalid, or local access-token credentials.
+	std::string resolveWsUpgradePrincipal(const std::string &authorization);
 }
 #endif

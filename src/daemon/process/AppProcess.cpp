@@ -206,6 +206,7 @@ struct AppProcess::Lifecycle
 	bool finalizeScheduled{false};
 	StartPhase startPhase{StartPhase::Pending};
 	std::string startError;
+	bool permanentStartFailure{false};
 };
 
 AppProcess::AppProcess(std::weak_ptr<Application> owner)
@@ -263,7 +264,11 @@ ProcessStartResult AppProcess::start(std::string cmd, std::string user, std::str
 	ProcessStartResult result;
 	result.accepted = accepted;
 	result.pid = pid;
-	result.error = startError();
+	{
+		std::lock_guard guard(m_lifecycle->mutex);
+		result.error = m_lifecycle->startError;
+		result.permanent = m_lifecycle->permanentStartFailure;
+	}
 	return result;
 }
 
@@ -913,10 +918,11 @@ void AppProcess::onExit(int exitCode)
 	ProcessService::instance()->post([self = std::move(self)]() { self->finalizeExit(); });
 }
 
-void AppProcess::setStartError(const std::string &error)
+void AppProcess::setStartError(const std::string &error, bool permanent)
 {
 	std::lock_guard guard(m_lifecycle->mutex);
 	m_lifecycle->startError = error;
+	m_lifecycle->permanentStartFailure = permanent;
 }
 
 void AppProcess::resolveStart(bool accepted, pid_t pid)

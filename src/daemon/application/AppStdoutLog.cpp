@@ -98,8 +98,7 @@ const std::string LogFileQueue::getFileName(int index)
 	{
 		return m_fileQueue[index]->getFileName();
 	}
-	throw NotFoundException(
-		Utility::stringFormat("no such index <%d> of stdout log file for <%s>", index, m_baseFileName.c_str()));
+	throw NotFoundException(Utility::stringFormat("no such index <%d> of stdout log file", index));
 }
 
 void LogFileQueue::detachFiles()

@@ -21,17 +21,12 @@ services:
       APPMESH_REST_PrometheusExporterListenPort: "0"
       APPMESH_AUTH_REFRESH_TOKEN: "false"
       APPMESH_ADMIN_PASSWORD_FILE: /run/secrets/admin-password
-      # Replaced binaries use the libraries shipped in the image.
       LD_LIBRARY_PATH: /opt/appmesh/lib
     ports:
       - "${LISTEN_BIND:-0.0.0.0}:${PUBLIC_PORT:-6060}:6060"
     volumes:
       - ./work:/opt/appmesh/work
       - ./work/ssl:/opt/appmesh/work/ssl
-      # Built Linux binaries and updated auth launcher replace the image copies.
-      - ./bin/appmesh:/opt/appmesh/bin/appmesh:ro
-      - ./bin/agent:/opt/appmesh/bin/agent:ro
-      - ./bin/appmesh-auth.sh:/opt/appmesh/script/appmesh-auth.sh:ro
       - ./secrets/admin-password:/run/secrets/admin-password:ro
       - /var/run/docker.sock:/var/run/docker.sock
     group_add:

@@ -1,5 +1,6 @@
 #include "../../src/common/Utility.h"
 #include "../../src/daemon/security/AccessTokenStore.h"
+#include "../../src/daemon/security/SecurityOidc.h"
 #include <catch.hpp>
 #include <chrono>
 #include <filesystem>
@@ -44,6 +45,28 @@ namespace
 		out << "token_sha256=" << hash << "\n";
 		return tokenId;
 	}
+}
+
+TEST_CASE("local access token permission policy blocks control-plane reads and async run", "[security][access-token]")
+{
+	for (const char *permission :
+		 {PERMISSION_KEY_app_manage_all, PERMISSION_KEY_config_set, PERMISSION_KEY_host_forward,
+		  PERMISSION_KEY_file_download, PERMISSION_KEY_file_upload, PERMISSION_KEY_file_delete,
+		  PERMISSION_KEY_principal_update, PERMISSION_KEY_principal_delete, PERMISSION_KEY_role_update,
+		  PERMISSION_KEY_role_delete, PERMISSION_KEY_policy_set, PERMISSION_KEY_namespace_set,
+		  PERMISSION_KEY_workflow_admin, PERMISSION_KEY_workflow_secret, PERMISSION_KEY_run_task,
+		  PERMISSION_KEY_label_set, PERMISSION_KEY_label_delete, PERMISSION_KEY_run_app_async,
+		  PERMISSION_KEY_config_view, PERMISSION_KEY_principal_list, PERMISSION_KEY_role_view,
+		  PERMISSION_KEY_policy_view, PERMISSION_KEY_permission_list, PERMISSION_KEY_view_all_app,
+		  PERMISSION_KEY_app_subscribe, PERMISSION_KEY_label_view})
+		REQUIRE(SecurityOidc::isForbiddenAccessTokenPermission(permission));
+
+	for (const char *permission :
+		 {PERMISSION_KEY_app_reg, PERMISSION_KEY_app_control, PERMISSION_KEY_app_delete,
+		  PERMISSION_KEY_run_app_sync, PERMISSION_KEY_view_app, PERMISSION_KEY_view_app_output,
+		  PERMISSION_KEY_view_host_resource, PERMISSION_KEY_docker_image_view, PERMISSION_KEY_docker_image_pull,
+		  PERMISSION_KEY_docker_image_delete})
+		REQUIRE_FALSE(SecurityOidc::isForbiddenAccessTokenPermission(permission));
 }
 
 TEST_CASE("AccessTokenStore resolves valid tokens and fails closed on tamper or expiry", "[security][access-token]")

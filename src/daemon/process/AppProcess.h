@@ -29,6 +29,7 @@ class StdoutStrategy;
 struct ProcessStartResult
 {
 	bool accepted = false;
+	bool permanent = false;
 	pid_t pid = INVALID_PID;
 	std::string error;
 };
@@ -90,7 +91,7 @@ protected:
 	void reportEarlyExit(int exitCode);
 	/// Publish a run exit; backends without child-wait call this once from their thread (deduplicated).
 	void onExit(int exitCode);
-	void setStartError(const std::string &error);
+	void setStartError(const std::string &error, bool permanent = false);
 	/// The owning Application; expired after the application dropped the run.
 	std::weak_ptr<Application> owner() const { return m_owner; }
 	void resolveStart(bool accepted, pid_t pid);

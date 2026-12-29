@@ -823,14 +823,49 @@ prepare_access_token_dir() {
     chmod 700 "${dir}" || return 1
 }
 
+release_access_token_lock() {
+    local dir=${ACCESS_TOKEN_LOCK:-}
+    [[ -n "${dir}" && -d "${dir}" ]] || return 0
+    [[ "$(cat "${dir}/pid" 2>/dev/null || true)" == "$$" ]] || return 0
+    rm -f "${dir}/pid" 2>/dev/null || true
+    rmdir "${dir}" 2>/dev/null || true
+}
+
 acquire_access_token_lock() {
+    local dir attempt holder stale
     prepare_access_token_dir || return 1
-    ACCESS_TOKEN_LOCK="$(access_token_dir)/.lock"
-    if ! mkdir "${ACCESS_TOKEN_LOCK}" 2>/dev/null; then
-        echo "another access-token command is running" >&2
-        return 1
-    fi
-    trap 'rmdir "${ACCESS_TOKEN_LOCK:-}" 2>/dev/null || true' EXIT
+    dir=$(access_token_dir)
+    ACCESS_TOKEN_LOCK="${dir}/.lock"
+    for attempt in 1 2 3; do
+        if mkdir "${ACCESS_TOKEN_LOCK}" 2>/dev/null; then
+            if ! printf '%s\n' "$$" > "${ACCESS_TOKEN_LOCK}/pid" 2>/dev/null; then
+                rmdir "${ACCESS_TOKEN_LOCK}" 2>/dev/null || true
+                echo "failed to record access-token lock owner" >&2
+                return 1
+            fi
+            trap 'release_access_token_lock' EXIT
+            return 0
+        fi
+        holder=""
+        if [[ -f "${ACCESS_TOKEN_LOCK}/pid" ]]; then
+            holder=$(cat "${ACCESS_TOKEN_LOCK}/pid" 2>/dev/null || true)
+        else
+            # A live holder may not have written its PID yet.
+            sleep 1
+            holder=$(cat "${ACCESS_TOKEN_LOCK}/pid" 2>/dev/null || true)
+        fi
+        if [[ "${holder}" =~ ^[0-9]+$ ]] && kill -0 "${holder}" 2>/dev/null; then
+            echo "another access-token command is running" >&2
+            return 1
+        fi
+        stale="${ACCESS_TOKEN_LOCK}.stale.$$"
+        rm -rf "${stale}" 2>/dev/null || true
+        if mv "${ACCESS_TOKEN_LOCK}" "${stale}" 2>/dev/null; then
+            rm -rf "${stale}" 2>/dev/null || true
+        fi
+    done
+    echo "another access-token command is running" >&2
+    return 1
 }
 
 access_token_ttl_seconds() {
@@ -898,7 +933,7 @@ resolve_access_token_principal() {
 }
 
 validate_access_token_principal() {
-    local principal=$1 admin_role
+    local principal=$1 admin_role forbidden_hits
     [[ -f "${AUTHORIZATION_RUNTIME}" ]] || {
         echo "authorization policy is not initialized: ${AUTHORIZATION_RUNTIME}" >&2
         return 1
@@ -906,8 +941,51 @@ validate_access_token_principal() {
     admin_role=$(awk '$1 == "first_admin_role:" { sub(/^[^:]*:[[:space:]]*/, ""); gsub(/["\047]/, ""); print; exit }' "${AUTHORIZATION_RUNTIME}")
     admin_role=${admin_role:-appmesh-admin}
     local rc=0
-    awk -v key="    ${principal}:" -v admin_role="${admin_role}" '
-        BEGIN { in_principals=0; in_block=0; in_roles=0; found=0; status=""; roles="" }
+    forbidden_hits=$(awk -v key="    ${principal}:" -v admin_role="${admin_role}" '
+        BEGIN {
+            forbidden_list = "app-manage-all,config-set,config-view,host-forward,file-download,file-upload,file-delete,principal-set,principal-delete,principal-list,role-set,role-delete,role-view,policy-set,policy-view,permission-list,namespace-set,workflow-admin,workflow-secret,app-run-task,app-run-async,app-view-all,app-subscribe,label-set,label-delete,label-view"
+            forbidden_count = split(forbidden_list, forbidden_items, ",")
+            for (i = 1; i <= forbidden_count; i++)
+                forbidden[forbidden_items[i]] = 1
+            in_principals=0; in_block=0; in_roles=0; found=0; status=""; roles=""
+            in_roles_section=0; current_role=""
+        }
+        /^  roles:[[:space:]]*$/ { in_roles_section=1; current_role=""; next }
+        in_roles_section && /^  [^[:space:]]/ { in_roles_section=0; current_role="" }
+        in_roles_section {
+            if ($0 ~ /^    [^[:space:]]/) {
+                line=$0
+                sub(/^    /, "", line)
+                colon=index(line, ":")
+                if (colon > 0) {
+                    role_name=substr(line, 1, colon - 1)
+                    rest=substr(line, colon + 1)
+                    gsub(/^[ \t]+|[ \t]+$/, "", role_name)
+                    gsub(/["\047]/, "", role_name)
+                    current_role=role_name
+                    defined[current_role]=1
+                    gsub(/^[ \t]+|[ \t]+$/, "", rest)
+                    if (rest ~ /^\[/) {
+                        sub(/^\[/, "", rest)
+                        sub(/\][ \t]*$/, "", rest)
+                        count=split(rest, parts, ",")
+                        for (i=1; i<=count; i++) {
+                            perm=parts[i]
+                            gsub(/["\047 \t]/, "", perm)
+                            if (perm != "") permissions[current_role]=permissions[current_role] "," perm
+                        }
+                    }
+                }
+                next
+            }
+            if (current_role != "" && $0 ~ /^      - /) {
+                perm=$0
+                sub(/^      - /, "", perm)
+                gsub(/["\047 \t]/, "", perm)
+                if (perm != "") permissions[current_role]=permissions[current_role] "," perm
+            }
+            next
+        }
         /^  principals:[[:space:]]*$/ { in_principals=1; next }
         in_principals && /^  [^[:space:]]/ { in_principals=0 }
         !in_principals { next }
@@ -928,18 +1006,36 @@ validate_access_token_principal() {
         }
         END {
             if (!found) exit 2
-            gsub(/^,|,$/, "", roles)
             if (status != "active") exit 3
+            gsub(/^,|,$/, "", roles)
             n=split(roles, arr, ",")
             for (i=1; i<=n; i++)
                 if (arr[i] == admin_role || arr[i] == "appmesh-admin" || arr[i] == "appmesh-maintenance") exit 4
+            hits=""
+            for (i=1; i<=n; i++) {
+                role=arr[i]
+                if (role in defined) {
+                    count=split(permissions[role], perms, ",")
+                    for (j=1; j<=count; j++) {
+                        perm=perms[j]
+                        if (perm != "" && (perm in forbidden)) forbidden_hit[perm]=1
+                    }
+                }
+            }
+            for (i=1; i<=forbidden_count; i++)
+                if (forbidden_items[i] in forbidden_hit) hits = hits (hits == "" ? "" : ",") forbidden_items[i]
+            if (hits != "") {
+                print hits
+                exit 5
+            }
             exit 0
-        }' "${AUTHORIZATION_RUNTIME}" || rc=$?
+        }' "${AUTHORIZATION_RUNTIME}") || rc=$?
     if [[ ${rc} -ne 0 ]]; then
         case ${rc} in
             2) echo "principal is not present in the authorization policy: ${principal}" >&2 ;;
             3) echo "principal is not active: ${principal}" >&2 ;;
             4) echo "privileged principals cannot receive local access tokens: ${principal}" >&2 ;;
+            5) echo "principal ${principal} has permissions that local access tokens cannot use: ${forbidden_hits}" >&2 ;;
             *) echo "invalid authorization policy: ${AUTHORIZATION_RUNTIME}" >&2 ;;
         esac
         return 1
@@ -1030,13 +1126,16 @@ issue_access_token() {
 list_access_tokens() {
     local dir file token_id file_id principal label expires expired now
     dir=$(access_token_dir)
-    now=$(date +%s)
-    printf 'TOKEN_ID\tPRINCIPAL\tEXPIRES_AT\tLABEL\tSTATUS\n'
-    [[ -d "${dir}" ]] || return 0
     [[ ! -L "${dir}" ]] || {
         echo "refusing symbolic-link access token directory: ${dir}" >&2
         return 1
     }
+    [[ -d "${dir}" ]] || {
+        echo "access token directory does not exist: ${dir}" >&2
+        return 1
+    }
+    now=$(date +%s)
+    printf 'TOKEN_ID\tPRINCIPAL\tEXPIRES_AT\tLABEL\tSTATUS\n'
     for file in "${dir}"/*.token; do
         [[ ! -L "${file}" && -f "${file}" ]] || continue
         file_id=$(basename "${file}" .token)
@@ -2589,10 +2688,34 @@ case "${action}" in
         is_builtin_auth || { echo "Access tokens are unavailable in external authentication mode" >&2; exit 1; }
         is_auth_owner || { echo "Access tokens are managed only on the authentication owner" >&2; exit 1; }
         case "${2:-}" in
-            issue) issue_access_token "${3:-}" "${4:-}" "${5:-}" ;;
-            list) list_access_tokens ;;
-            revoke) revoke_access_token "${3:-}" ;;
-            replace) replace_access_token "${3:-}" "${4:-}" "${5:-}" ;;
+            issue)
+                if (( $# > 5 )); then
+                    echo "usage: appmesh-auth.sh access-token issue <principal> <duration> [label]" >&2
+                    exit 2
+                fi
+                issue_access_token "${3:-}" "${4:-}" "${5:-}"
+                ;;
+            list)
+                if (( $# != 2 )); then
+                    echo "usage: appmesh-auth.sh access-token list" >&2
+                    exit 2
+                fi
+                list_access_tokens
+                ;;
+            revoke)
+                if (( $# > 3 )); then
+                    echo "usage: appmesh-auth.sh access-token revoke <token-id>" >&2
+                    exit 2
+                fi
+                revoke_access_token "${3:-}"
+                ;;
+            replace)
+                if (( $# > 5 )); then
+                    echo "usage: appmesh-auth.sh access-token replace <token-id> <duration> [label]" >&2
+                    exit 2
+                fi
+                replace_access_token "${3:-}" "${4:-}" "${5:-}"
+                ;;
             *)
                 echo "usage: appmesh-auth.sh access-token {issue <principal> <duration> [label]|list|revoke <token-id>|replace <token-id> <duration> [label]}" >&2
                 exit 2

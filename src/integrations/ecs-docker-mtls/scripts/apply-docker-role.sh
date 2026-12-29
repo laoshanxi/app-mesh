@@ -9,14 +9,40 @@ WORK_DIR=$(docker inspect -f '{{range .Mounts}}{{if eq .Destination "/opt/appmes
     exit 1
 }
 
-docker stop "${CONTAINER}" >/dev/null
+STOPPED=0
+cleanup() {
+    local rc=$?
+    trap - EXIT
+    if [[ "${STOPPED}" -eq 1 ]]; then
+        if ! docker start "${CONTAINER}" >/dev/null; then
+            echo "failed to restart ${CONTAINER}" >&2
+            if [[ ${rc} -eq 0 ]]; then
+                rc=1
+            fi
+        fi
+    fi
+    exit "${rc}"
+}
+trap cleanup EXIT
 
-docker run --rm -i -u 482 -v "${WORK_DIR}:/work" --entrypoint python3 "${IMAGE}" - <<'PY'
+run_editor() {
+    docker run --rm -i -u 482 -v "${WORK_DIR}:/work" --entrypoint python3 "${IMAGE}" - "$@" <<'PY'
 import os
+import sys
 
 path = "/work/config/authorization.yaml"
-with open(path, "r", encoding="utf-8") as handle:
-    lines = handle.read().splitlines()
+check_only = "--check" in sys.argv[1:]
+try:
+    with open(path, "r", encoding="utf-8") as handle:
+        lines = handle.read().splitlines()
+except OSError as error:
+    raise SystemExit("cannot read " + path + ": " + (error.strerror or str(error)))
+
+content_lines = [line for line in lines if line.strip() and not line.lstrip().startswith("#")]
+if not content_lines or content_lines[0].strip() != "Authorization:":
+    raise SystemExit("authorization policy has no Authorization root: " + path)
+if "  principals:" not in lines:
+    raise SystemExit("principals section not found in " + path)
 
 role_name = "docker-operator"
 permissions = [
@@ -97,13 +123,32 @@ while i < principal_end:
 if not replaced:
     lines[principal_end:principal_end] = ["      roles: [" + role_name + "]"]
 
+if check_only:
+    raise SystemExit(0)
+
 temporary = path + ".tmp"
-with open(temporary, "w", encoding="utf-8") as handle:
-    handle.write("\n".join(lines) + "\n")
-os.chmod(temporary, 0o600)
-os.replace(temporary, path)
+try:
+    with open(temporary, "w", encoding="utf-8") as handle:
+        handle.write("\n".join(lines) + "\n")
+    os.chmod(temporary, 0o600)
+    os.replace(temporary, path)
+except OSError as error:
+    try:
+        os.unlink(temporary)
+    except OSError:
+        pass
+    raise SystemExit("cannot write " + path + ": " + (error.strerror or str(error)))
 print("docker-operator role bound to appmesh-container-agent")
 PY
+}
+
+run_editor --check
+
+docker stop "${CONTAINER}" >/dev/null
+STOPPED=1
+
+run_editor
 
 docker start "${CONTAINER}" >/dev/null
+STOPPED=0
 echo "started ${CONTAINER}; wait for the REST listener to become ready"

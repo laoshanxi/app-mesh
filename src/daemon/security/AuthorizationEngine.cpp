@@ -259,6 +259,12 @@ AuthorizationDecision AuthorizationEngine::decideWithPolicy(const Request &reque
 				<< "> reason <" << decision.reason << "> revision <" << decision.revision << ">";
 		return decision;
 	}
+	if (request.ownerPrincipalId == AuthorizationStore::systemPrincipalId() && isReadAction(request.action) &&
+		request.principalId != AuthorizationStore::systemPrincipalId())
+	{
+		decision.reason = "system_protected";
+		return decision;
+	}
 	if (context->permissions.count(PERMISSION_KEY_view_all_app) != 0 && isReadAction(request.action))
 	{
 		decision.allow = true;
@@ -333,6 +339,12 @@ AuthorizationDecision AuthorizationEngine::decideWithPolicy(const Request &reque
 
 	if (!request.ownerPrincipalId.empty() && request.ownerPrincipalId == request.principalId)
 	{
+		if (request.action == "run" && !request.legacyGlobalPermission.empty() &&
+			context->permissions.count(request.legacyGlobalPermission) == 0)
+		{
+			decision.reason = "run_permission_required";
+			return decision;
+		}
 		decision.allow = true;
 		decision.reason = "owner";
 		return decision;

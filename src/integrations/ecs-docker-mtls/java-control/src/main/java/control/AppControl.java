@@ -136,32 +136,44 @@ public final class AppControl {
 
         boolean failed = false;
         for (Node node : nodes) {
-            TokenProvider provider;
-            if (node.tokenFile != null && !node.tokenFile.isEmpty()) {
-                provider = new FileTokenProvider(node.tokenFile);
-            } else {
-                String tokenUrl = node.url.replaceAll("/+$", "") + "/auth/token";
-                provider = new ClientCredentialsTokenProvider(tokenUrl, node.clientId, node.secretFile, ssl);
-            }
-            AppMeshClient client = new AppMeshClient.Builder()
-                    .baseURL(node.url)
-                    .caCert(ca)
-                    .clientCert(cert, key)
-                    .tokenProvider(provider)
-                    .connectTimeoutMs(10_000)
-                    .readTimeoutMs(readTimeoutMs)
-                    .build();
+            AppMeshClient client = null;
             try {
                 System.out.println("== " + node.name + " (" + node.url + ") ==");
+                TokenProvider provider = tokenProvider(node, ssl);
+                client = new AppMeshClient.Builder()
+                        .baseURL(node.url)
+                        .caCert(ca)
+                        .clientCert(cert, key)
+                        .tokenProvider(provider)
+                        .connectTimeoutMs(10_000)
+                        .readTimeoutMs(readTimeoutMs)
+                        .build();
                 execute(client, action, rest);
             } catch (Exception e) {
                 failed = true;
                 System.err.println("[" + node.name + "] " + e.getMessage());
             } finally {
-                client.close();
+                if (client != null) {
+                    client.close();
+                }
             }
         }
         return failed ? 1 : 0;
+    }
+
+    private static TokenProvider tokenProvider(Node node, SSLContext ssl) {
+        if (node.tokenFile != null && !node.tokenFile.isEmpty()) {
+            return new FileTokenProvider(node.tokenFile);
+        }
+        if (node.clientId == null || node.clientId.trim().isEmpty()) {
+            throw new IllegalArgumentException(
+                    "missing config property: node." + node.name + ".client_id (or token_file)");
+        }
+        if (node.secretFile == null || node.secretFile.trim().isEmpty()) {
+            throw new IllegalArgumentException("missing config property: node." + node.name + ".secret_file");
+        }
+        String tokenUrl = node.url.replaceAll("/+$", "") + "/auth/token";
+        return new ClientCredentialsTokenProvider(tokenUrl, node.clientId.trim(), node.secretFile.trim(), ssl);
     }
 
     private static void hostResources(AppMeshClient client) throws Exception {
@@ -213,40 +225,44 @@ public final class AppControl {
                 break;
             }
             case "status":
-                requireArgs(args, 1, "status <app>");
+                requireExactArgs(args, 1, "status <app>");
                 System.out.println(client.getApp(args[0]).toString(2));
                 break;
             case "health":
-                requireArgs(args, 1, "health <app>");
-                System.out.println(client.checkAppHealth(args[0]) ? "healthy" : "unhealthy");
+                requireExactArgs(args, 1, "health <app>");
+                if (!client.checkAppHealth(args[0])) {
+                    throw new IOException("unhealthy: application " + args[0]);
+                }
+                System.out.println("healthy");
                 break;
             case "register":
+                register(client, args, false);
+                break;
             case "update":
-                register(client, args);
+                register(client, args, true);
                 break;
             case "start":
-                requireArgs(args, 1, "start <app>");
+                requireExactArgs(args, 1, "start <app>");
                 client.enableApp(args[0]);
                 System.out.println("started " + args[0]);
                 break;
             case "stop":
-                requireArgs(args, 1, "stop <app>");
+                requireExactArgs(args, 1, "stop <app>");
                 client.disableApp(args[0]);
                 System.out.println("stopped " + args[0]);
                 break;
             case "restart":
-                requireArgs(args, 1, "restart <app>");
+                requireExactArgs(args, 1, "restart <app>");
                 client.disableApp(args[0]);
                 client.enableApp(args[0]);
                 System.out.println("restarted " + args[0]);
                 break;
             case "delete":
-                requireArgs(args, 1, "delete <app>");
-                if (client.deleteApp(args[0])) {
-                    System.out.println("deleted " + args[0]);
-                } else {
-                    System.out.println("not found " + args[0]);
+                requireExactArgs(args, 1, "delete <app>");
+                if (!client.deleteApp(args[0])) {
+                    throw new IOException("application not found: " + args[0]);
                 }
+                System.out.println("deleted " + args[0]);
                 break;
             case "logs":
                 logs(client, args);
@@ -273,9 +289,9 @@ public final class AppControl {
         }
     }
 
-    private static void register(AppMeshClient client, String[] args) throws Exception {
+    private static void register(AppMeshClient client, String[] args, boolean update) throws Exception {
         if (args.length < 3) {
-            throw new IllegalArgumentException("register <app> <image> <command> [options]");
+            throw new IllegalArgumentException((update ? "update" : "register") + " <app> <image> <command> [options]");
         }
         JSONObject app = new JSONObject();
         app.put("name", args[0]);
@@ -326,11 +342,12 @@ public final class AppControl {
                     description = requireValue(args, ++i, "--description");
                     break;
                 case "--memory-mb":
-                    hostConfig.put("Memory", Long.parseLong(requireValue(args, ++i, "--memory-mb")) * 1024L * 1024L);
+                    hostConfig.put("Memory",
+                            parsePositiveLong(requireValue(args, ++i, "--memory-mb"), "--memory-mb") * 1024L * 1024L);
                     break;
                 case "--cpus":
                     hostConfig.put("NanoCpus",
-                            Math.round(Double.parseDouble(requireValue(args, ++i, "--cpus")) * 1_000_000_000d));
+                            Math.round(parsePositiveDouble(requireValue(args, ++i, "--cpus"), "--cpus") * 1_000_000_000d));
                     break;
                 case "--no-start":
                     noStart = true;
@@ -360,6 +377,20 @@ public final class AppControl {
         if (!env.isEmpty()) {
             app.put("env", env);
         }
+        boolean anyRegistry = false;
+        boolean allRegistry = true;
+        for (String key : new String[] {"APP_DOCKER_REGISTRY_SERVER", "APP_DOCKER_REGISTRY_USER",
+                "APP_DOCKER_REGISTRY_PASSWORD"}) {
+            if (secretEnv.optString(key, "").isEmpty()) {
+                allRegistry = false;
+            } else {
+                anyRegistry = true;
+            }
+        }
+        if (anyRegistry && !allRegistry) {
+            throw new IllegalArgumentException(
+                    "--registry-server, --registry-user, and --registry-password-file must be given together");
+        }
         if (!secretEnv.isEmpty()) {
             app.put("secret_env", secretEnv);
         }
@@ -380,6 +411,16 @@ public final class AppControl {
         if (!hostConfig.isEmpty()) {
             metadata.put("HostConfig", hostConfig);
             app.put("metadata", metadata);
+        }
+        if (update) {
+            try {
+                client.getApp(args[0]);
+            } catch (AppMeshHttpException e) {
+                if (e.getStatusCode() == 404) {
+                    throw new IOException("application not found: " + args[0], e);
+                }
+                throw e;
+            }
         }
         JSONObject result = client.registerApp(args[0], app);
         System.out.println("registered " + args[0] + ": " + result.toString());
@@ -409,7 +450,10 @@ public final class AppControl {
         if (!"--follow".equals(args[1])) {
             throw new IllegalArgumentException("unknown logs option: " + args[1]);
         }
-        int timeout = args.length > 2 ? Integer.parseInt(args[2]) : 30;
+        if (args.length > 3) {
+            throw new IllegalArgumentException("usage: logs <app> [--follow [seconds]]");
+        }
+        int timeout = args.length == 3 ? parsePositiveInt(args[2], "--follow") : 30;
         try (appmesh.SseStream stream = client.followOutput(appName, 0, "", true, timeout)) {
             String chunk;
             while ((chunk = stream.nextChunk()) != null) {
@@ -425,8 +469,11 @@ public final class AppControl {
             throw new IllegalArgumentException("run <image> <command> [--timeout seconds]");
         }
         int timeout = 120;
-        if (args.length >= 4 && "--timeout".equals(args[2])) {
-            timeout = Integer.parseInt(args[3]);
+        for (int i = 2; i < args.length; i++) {
+            if (!"--timeout".equals(args[i])) {
+                throw new IllegalArgumentException("unknown run option: " + args[i]);
+            }
+            timeout = parsePositiveInt(requireValue(args, ++i, "--timeout"), "--timeout");
         }
         JSONObject app = new JSONObject();
         app.put("docker_image", args[0]);
@@ -483,7 +530,7 @@ public final class AppControl {
                     password = value;
                     break;
                 case "--timeout":
-                    timeout = Integer.parseInt(requireValue(args, ++i, "--timeout"));
+                    timeout = parsePositiveInt(requireValue(args, ++i, "--timeout"), "--timeout");
                     break;
                 default:
                     throw new IllegalArgumentException("unknown image-pull option: " + args[i]);
@@ -524,7 +571,17 @@ public final class AppControl {
     }
 
     private static String readSecretFile(String path) throws IOException {
-        String value = new String(Files.readAllBytes(Paths.get(path)), StandardCharsets.UTF_8).trim();
+        final String value;
+        try {
+            value = new String(Files.readAllBytes(Paths.get(path)), StandardCharsets.UTF_8).trim();
+        } catch (IOException e) {
+            String detail = e.getMessage();
+            String message = "cannot read secret file " + path;
+            if (detail != null && !detail.isEmpty() && !detail.equals(path)) {
+                message += ": " + detail;
+            }
+            throw new IOException(message, e);
+        }
         if (value.isEmpty()) {
             throw new IOException("secret file is empty: " + path);
         }
@@ -578,10 +635,43 @@ public final class AppControl {
         return args[index];
     }
 
-    private static void requireArgs(String[] args, int count, String message) {
-        if (args.length < count) {
-            throw new IllegalArgumentException("usage: " + message);
+    private static int parsePositiveInt(String value, String option) {
+        final int parsed;
+        try {
+            parsed = Integer.parseInt(value);
+        } catch (NumberFormatException e) {
+            throw new IllegalArgumentException(option + " expects a positive integer: " + value);
         }
+        if (parsed <= 0) {
+            throw new IllegalArgumentException(option + " must be greater than 0: " + value);
+        }
+        return parsed;
+    }
+
+    private static long parsePositiveLong(String value, String option) {
+        final long parsed;
+        try {
+            parsed = Long.parseLong(value);
+        } catch (NumberFormatException e) {
+            throw new IllegalArgumentException(option + " expects a positive integer: " + value);
+        }
+        if (parsed <= 0) {
+            throw new IllegalArgumentException(option + " must be greater than 0: " + value);
+        }
+        return parsed;
+    }
+
+    private static double parsePositiveDouble(String value, String option) {
+        final double parsed;
+        try {
+            parsed = Double.parseDouble(value);
+        } catch (NumberFormatException e) {
+            throw new IllegalArgumentException(option + " expects a positive number: " + value);
+        }
+        if (!Double.isFinite(parsed) || parsed <= 0) {
+            throw new IllegalArgumentException(option + " must be greater than 0: " + value);
+        }
+        return parsed;
     }
 
     private static void requireExactArgs(String[] args, int count, String message) {

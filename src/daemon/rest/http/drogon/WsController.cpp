@@ -38,21 +38,9 @@ namespace dgn
 		}
 
 		const auto &authorization = req->getHeader(web::http::header_names::authorization);
-		if (authorization.empty())
-		{
-			req->attributes()->insert("principalId", std::string());
-			fccb();
-			return;
-		}
 		try
 		{
-			if (authorization.size() > MAX_JWT_TOKEN_LENGTH)
-				throw std::domain_error("Authentication required");
-			const auto bearer = Security::validatedBearerToken(Utility::stdStringTrim(authorization));
-			if (AccessTokenStore::isAccessToken(bearer))
-				throw std::domain_error("local access tokens require per-request transports");
-			const auto principal = Security::authenticateBearerAuthorization(authorization);
-			req->attributes()->insert("principalId", principal.id());
+			req->attributes()->insert("principalId", resolveWsUpgradePrincipal(authorization));
 			fccb();
 		}
 		catch (const std::exception &e)
@@ -133,6 +121,19 @@ namespace dgn
 			// Nothing left to close; just do not escape.
 			LOG_ERR << fname << "unknown exception";
 		}
+	}
+
+	std::string resolveWsUpgradePrincipal(const std::string &authorization)
+	{
+		const auto trimmed = Utility::stdStringTrim(authorization);
+		if (trimmed.empty())
+			throw std::domain_error("Authentication required");
+		if (trimmed.size() > MAX_JWT_TOKEN_LENGTH)
+			throw std::domain_error("Authorization header is too large");
+		const auto bearer = Security::validatedBearerToken(trimmed);
+		if (AccessTokenStore::isAccessToken(bearer))
+			throw std::domain_error("local access tokens require per-request transports");
+		return Security::authenticateBearerAuthorization(trimmed).id();
 	}
 
 	std::string negotiateWsSubprotocol(const std::string &offered)

@@ -432,60 +432,118 @@ std::vector<std::string> dockerHostSecurityFindings(Json::Value &createBody, con
 	auto &hostConfig = createBody["HostConfig"];
 	if (!hostConfig.isObject())
 		return findings;
-	if (hostConfig["Privileged"].isBool() && hostConfig["Privileged"].asBool())
+
+	const auto typedString = [&](const char *key) -> std::string
+	{
+		if (!HAS_JSON_FIELD(hostConfig, key))
+			return {};
+		if (!hostConfig[key].isString())
+		{
+			findings.push_back(std::string(key) + " must be a JSON string");
+			return {};
+		}
+		return Utility::stdStringTrim(hostConfig[key].asString());
+	};
+	const auto typedBool = [&](const char *key) -> bool
+	{
+		if (!HAS_JSON_FIELD(hostConfig, key))
+			return false;
+		if (!hostConfig[key].isBool())
+		{
+			findings.push_back(std::string(key) + " must be a JSON boolean");
+			return false;
+		}
+		return hostConfig[key].asBool();
+	};
+	const auto typedArray = [&](const char *key) -> Json::Value *
+	{
+		if (!HAS_JSON_FIELD(hostConfig, key))
+			return nullptr;
+		if (!hostConfig[key].isArray())
+		{
+			findings.push_back(std::string(key) + " must be a JSON array");
+			return nullptr;
+		}
+		return &hostConfig[key];
+	};
+	const auto typedObject = [&](const char *key) -> Json::Value *
+	{
+		if (!HAS_JSON_FIELD(hostConfig, key))
+			return nullptr;
+		if (!hostConfig[key].isObject())
+		{
+			findings.push_back(std::string(key) + " must be a JSON object");
+			return nullptr;
+		}
+		return &hostConfig[key];
+	};
+	const auto isValidPortNumber = [](const std::string &text)
+	{
+		if (text.empty() || text.size() > 5)
+			return false;
+		for (const char ch : text)
+			if (ch < '0' || ch > '9')
+				return false;
+		const auto port = std::stoi(text);
+		return port >= 1 && port <= 65535;
+	};
+
+	if (typedBool("Privileged"))
 		findings.push_back("privileged container");
-	const auto pidMode = Utility::strTolower(GET_JSON_STR_VALUE(hostConfig, "PidMode"));
+	const auto pidMode = Utility::strTolower(typedString("PidMode"));
 	if (pidMode == "host")
 		findings.push_back("host PID namespace (pid=host)");
 	else if (Utility::startWith(pidMode, "container:"))
 		findings.push_back("shared PID namespace (pid=" + pidMode + ")");
-	const auto ipcMode = Utility::strTolower(GET_JSON_STR_VALUE(hostConfig, "IpcMode"));
+	const auto ipcMode = Utility::strTolower(typedString("IpcMode"));
 	if (!ipcMode.empty() && ipcMode != "private" && ipcMode != "none")
 		findings.push_back("shared IPC namespace (ipc=" + ipcMode + ")");
-	const auto networkMode = Utility::strTolower(GET_JSON_STR_VALUE(hostConfig, "NetworkMode"));
+	const auto networkMode = Utility::strTolower(typedString("NetworkMode"));
 	if (networkMode == "host")
 		findings.push_back("host network namespace (network=host)");
 	else if (Utility::startWith(networkMode, "container:"))
 		findings.push_back("shared network namespace (network=" + networkMode + ")");
-	const auto utsMode = Utility::strTolower(GET_JSON_STR_VALUE(hostConfig, "UTSMode"));
+	const auto utsMode = Utility::strTolower(typedString("UTSMode"));
 	if (!utsMode.empty() && utsMode != "private")
 		findings.push_back("shared UTS namespace (uts=" + utsMode + ")");
-	const auto usernsMode = Utility::strTolower(GET_JSON_STR_VALUE(hostConfig, "UsernsMode"));
+	const auto usernsMode = Utility::strTolower(typedString("UsernsMode"));
 	if (usernsMode == "host")
 		findings.push_back("host user namespace (userns=host)");
-	const auto cgroupnsMode = Utility::strTolower(GET_JSON_STR_VALUE(hostConfig, "CgroupnsMode"));
+	const auto cgroupnsMode = Utility::strTolower(typedString("CgroupnsMode"));
 	if (cgroupnsMode == "host")
 		findings.push_back("host cgroup namespace (cgroupns=host)");
-	if (hostConfig["PublishAllPorts"].isBool() && hostConfig["PublishAllPorts"].asBool())
+	if (typedBool("PublishAllPorts"))
 		findings.push_back("publish all ports (PublishAllPorts=true)");
-	if (hostConfig["DeviceCgroupRules"].isArray() && hostConfig["DeviceCgroupRules"].size() > 0)
+	if (const auto rules = typedArray("DeviceCgroupRules"); rules && !rules->empty())
 		findings.push_back("device cgroup rules (DeviceCgroupRules)");
-	if (hostConfig["DeviceRequests"].isArray() && hostConfig["DeviceRequests"].size() > 0)
+	if (const auto requests = typedArray("DeviceRequests"); requests && !requests->empty())
 		findings.push_back("device requests (DeviceRequests)");
-	if (hostConfig["Devices"].isArray() && hostConfig["Devices"].size() > 0)
+	if (const auto devices = typedArray("Devices"); devices && !devices->empty())
 		findings.push_back("host device mapping (device)");
 	if (hostConfig.isMember("MaskedPaths"))
 		findings.push_back("custom masked paths (MaskedPaths)");
 	if (hostConfig.isMember("ReadonlyPaths"))
 		findings.push_back("custom readonly paths (ReadonlyPaths)");
-	if (hostConfig["Sysctls"].isObject() && !hostConfig["Sysctls"].empty())
+	if (const auto sysctls = typedObject("Sysctls"); sysctls && !sysctls->empty())
 		findings.push_back("custom sysctls (Sysctls)");
-	if (hostConfig["GroupAdd"].isArray() && hostConfig["GroupAdd"].size() > 0)
+	if (const auto groups = typedArray("GroupAdd"); groups && !groups->empty())
 		findings.push_back("supplementary groups (GroupAdd)");
-	const auto nonEmptyString = [&](const char *key)
-	{ return !Utility::stdStringTrim(GET_JSON_STR_VALUE(hostConfig, key)).empty(); };
-	if (nonEmptyString("Runtime"))
-		findings.push_back("custom runtime <" + Utility::stdStringTrim(GET_JSON_STR_VALUE(hostConfig, "Runtime")) + ">");
-	if (nonEmptyString("VolumeDriver"))
-		findings.push_back("custom volume driver <" +
-						   Utility::stdStringTrim(GET_JSON_STR_VALUE(hostConfig, "VolumeDriver")) + ">");
-	if (nonEmptyString("ContainerIDFile"))
+	const auto runtime = typedString("Runtime");
+	if (!runtime.empty())
+		findings.push_back("custom runtime <" + runtime + ">");
+	const auto volumeDriver = typedString("VolumeDriver");
+	if (!volumeDriver.empty())
+		findings.push_back("custom volume driver <" + volumeDriver + ">");
+	const auto containerIdFile = typedString("ContainerIDFile");
+	if (!containerIdFile.empty())
 		findings.push_back("host container ID file (ContainerIDFile)");
-	if (nonEmptyString("Cgroup") || nonEmptyString("CgroupParent"))
+	const auto cgroup = typedString("Cgroup");
+	const auto cgroupParent = typedString("CgroupParent");
+	if (!cgroup.empty() || !cgroupParent.empty())
 		findings.push_back("custom cgroup (Cgroup)");
-	if (hostConfig["Binds"].isArray())
+	if (auto binds = typedArray("Binds"))
 	{
-		for (auto &bind : hostConfig["Binds"])
+		for (auto &bind : *binds)
 		{
 			if (!bind.isString())
 			{
@@ -509,9 +567,9 @@ std::vector<std::string> dockerHostSecurityFindings(Json::Value &createBody, con
 				bind = resolvedHost + spec.substr(separator);
 		}
 	}
-	if (hostConfig["Mounts"].isArray())
+	if (auto mounts = typedArray("Mounts"))
 	{
-		for (auto &mount : hostConfig["Mounts"])
+		for (auto &mount : *mounts)
 		{
 			if (!mount.isObject())
 			{
@@ -541,29 +599,56 @@ std::vector<std::string> dockerHostSecurityFindings(Json::Value &createBody, con
 			}
 		}
 	}
-	if (hostConfig["VolumesFrom"].isArray() && hostConfig["VolumesFrom"].size() > 0)
+	if (const auto volumesFrom = typedArray("VolumesFrom"); volumesFrom && !volumesFrom->empty())
 		findings.push_back("volumes inherited from another container (volumes-from)");
-	if (hostConfig["SecurityOpt"].isArray())
+	if (const auto securityOpts = typedArray("SecurityOpt"))
 	{
-		for (const auto &opt : hostConfig["SecurityOpt"])
+		for (const auto &opt : *securityOpts)
 		{
-			if (opt.isString())
+			if (!opt.isString())
 			{
-				const auto text = Utility::strTolower(opt.asString());
-				if (text.find("unconfined") != std::string::npos || text.find("label=disable") == 0 ||
-					text.find("label:disable") != std::string::npos)
-					findings.push_back("security opt <" + opt.asString() + ">");
+				findings.push_back("invalid SecurityOpt entry");
+				continue;
 			}
+			const auto text = Utility::strTolower(opt.asString());
+			if (text.find("unconfined") != std::string::npos || text.find("label=disable") == 0 ||
+				text.find("label:disable") != std::string::npos)
+				findings.push_back("security opt <" + opt.asString() + ">");
 		}
 	}
-	if (hostConfig["CapAdd"].isArray())
+	if (const auto caps = typedArray("CapAdd"))
 	{
-		for (const auto &cap : hostConfig["CapAdd"])
+		for (const auto &cap : *caps)
 		{
 			if (cap.isString() && !cap.asString().empty())
 				findings.push_back("CapAdd " + cap.asString());
 			else
 				findings.push_back("invalid CapAdd entry");
+		}
+	}
+	if (const auto portBindings = typedObject("PortBindings"))
+	{
+		for (const auto &containerPort : portBindings->getMemberNames())
+		{
+			const auto &entries = (*portBindings)[containerPort];
+			if (!entries.isArray())
+			{
+				findings.push_back("invalid port binding <" + containerPort + ">");
+				continue;
+			}
+			for (const auto &entry : entries)
+			{
+				if (!entry.isObject())
+				{
+					findings.push_back("invalid port binding <" + containerPort + ">");
+					continue;
+				}
+				const auto hostPort = entry.isMember("HostPort") && entry["HostPort"].isString()
+										  ? Utility::stdStringTrim(entry["HostPort"].asString())
+										  : std::string();
+				if (!isValidPortNumber(hostPort))
+					findings.push_back("port binding <" + containerPort + "> requires an explicit host port");
+			}
 		}
 	}
 	return findings;
@@ -1180,7 +1265,7 @@ pid_t DockerApiProcess::startImpl(std::string cmd, std::string execUser, std::st
 			joined += (joined.empty() ? "" : "; ") + f;
 		if (policy == "enforce")
 		{
-			setStartError("Docker.HostSecurityPolicy=enforce rejected the container definition: " + joined);
+			setStartError("Docker.HostSecurityPolicy=enforce rejected the container definition: " + joined, true);
 			LOG_WAR << fname << startError();
 			this->detach();
 			return INVALID_PID;

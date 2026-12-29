@@ -30,6 +30,7 @@ public:
 	bool apiKeySecret(const std::string &keyId, std::string &principalId, std::string &secret) const override;
 	Json::Value replicationPolicySnapshot() const override;
 	bool applyReplicatedPolicy(const Json::Value &policy) override;
+	static bool isForbiddenAccessTokenPermission(const std::string &permission);
 
 private:
 	OidcTokenVerifier m_verifier;

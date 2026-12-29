@@ -9,6 +9,8 @@
 #include "../../src/daemon/rest/event/EventDispatcher.h"
 #include "../../src/daemon/rest/http/FileUpload.h"
 #include "../../src/daemon/rest/http/HttpRequest.h"
+#include "../../src/daemon/rest/http/drogon/WsController.h"
+#include "../../src/daemon/security/AccessTokenStore.h"
 #include <catch.hpp>
 
 #include <algorithm>
@@ -613,6 +615,73 @@ TEST_CASE("Docker HostSecurityPolicy flags host-facing container settings", "[do
 		REQUIRE(findings.size() == 1);
 		REQUIRE(hasFinding(findings, "network=host"));
 	}
+
+	SECTION("HostConfig keys with the wrong JSON type are rejected")
+	{
+		Json::Value body;
+		body["HostConfig"]["CapAdd"] = "SYS_ADMIN";
+		body["HostConfig"]["Privileged"] = "true";
+		body["HostConfig"]["PublishAllPorts"] = "true";
+		body["HostConfig"]["SecurityOpt"] = "seccomp=unconfined";
+		body["HostConfig"]["Devices"] = "hostdev";
+		body["HostConfig"]["DeviceCgroupRules"] = "c 0:0 rwm";
+		body["HostConfig"]["DeviceRequests"] = "gpu";
+		body["HostConfig"]["GroupAdd"] = "0";
+		body["HostConfig"]["VolumesFrom"] = "ecs1";
+		body["HostConfig"]["Binds"] = "/etc:/hostetc:rw";
+		body["HostConfig"]["Mounts"] = "data";
+		body["HostConfig"]["Sysctls"] = "net.ipv4.ip_forward=1";
+		body["HostConfig"]["NetworkMode"] = 1;
+		const auto findings = dockerHostSecurityFindings(body);
+		for (const auto *needle :
+			 {"CapAdd must be a JSON array", "Privileged must be a JSON boolean",
+			  "PublishAllPorts must be a JSON boolean", "SecurityOpt must be a JSON array",
+			  "Devices must be a JSON array", "DeviceCgroupRules must be a JSON array",
+			  "DeviceRequests must be a JSON array", "GroupAdd must be a JSON array",
+			  "VolumesFrom must be a JSON array", "Binds must be a JSON array",
+			  "Mounts must be a JSON array", "Sysctls must be a JSON object",
+			  "NetworkMode must be a JSON string"})
+			REQUIRE(hasFinding(findings, needle));
+	}
+
+	SECTION("port bindings require an explicit host port")
+	{
+		Json::Value body;
+		body["HostConfig"]["PortBindings"]["80/tcp"][0]["HostIp"] = "0.0.0.0";
+		body["HostConfig"]["PortBindings"]["80/tcp"][0]["HostPort"] = "0";
+		body["HostConfig"]["PortBindings"]["81/tcp"][0]["HostPort"] = "";
+		body["HostConfig"]["PortBindings"]["82/tcp"][0]["HostPort"] = 8080;
+		body["HostConfig"]["PortBindings"]["83/tcp"] = "8080";
+		body["HostConfig"]["PortBindings"]["84/tcp"][0]["HostPort"] = "70000";
+		body["HostConfig"]["PortBindings"]["85/tcp"][0]["HostIp"] = "127.0.0.1";
+		const auto findings = dockerHostSecurityFindings(body);
+		for (const auto *needle : {"80/tcp", "81/tcp", "82/tcp", "83/tcp", "84/tcp", "85/tcp"})
+			REQUIRE(hasFinding(findings, needle));
+		REQUIRE(findings.size() == 6);
+	}
+
+	SECTION("explicit host port bindings remain allowed")
+	{
+		Json::Value body;
+		body["HostConfig"]["PortBindings"]["80/tcp"][0]["HostIp"] = "0.0.0.0";
+		body["HostConfig"]["PortBindings"]["80/tcp"][0]["HostPort"] = "8080";
+		body["HostConfig"]["PortBindings"]["53/udp"][0]["HostIp"] = "127.0.0.1";
+		body["HostConfig"]["PortBindings"]["53/udp"][0]["HostPort"] = "5353";
+		const auto findings = dockerHostSecurityFindings(body);
+		REQUIRE(findings.empty());
+	}
+
+	SECTION("well-typed CapAdd arrays and allowed fields keep their findings")
+	{
+		Json::Value body;
+		body["HostConfig"]["CapAdd"][0] = "SYS_ADMIN";
+		body["HostConfig"]["SecurityOpt"][0] = "label:disable";
+		body["HostConfig"]["PortBindings"]["80/tcp"][0]["HostPort"] = "8080";
+		const auto findings = dockerHostSecurityFindings(body);
+		REQUIRE(hasFinding(findings, "CapAdd SYS_ADMIN"));
+		REQUIRE(hasFinding(findings, "security opt <label:disable>"));
+		REQUIRE(findings.size() == 2);
+	}
 }
 
 // Shell mode's generated script travels inside the command, never as a host bind a sibling dockerd cannot resolve.
@@ -936,6 +1005,70 @@ namespace
 	}
 }
 
+TEST_CASE("docker_ports requires an explicit host port", "[docker][application]")
+{
+	configureRunWorkTree();
+	struct DockerHostEnv
+	{
+		bool had = false;
+		std::string value;
+		DockerHostEnv()
+		{
+			if (const auto previous = std::getenv("DOCKER_HOST"))
+			{
+				had = true;
+				value = previous;
+			}
+			::setenv("DOCKER_HOST", "unix:///nonexistent", 1);
+		}
+		~DockerHostEnv()
+		{
+			if (had)
+				::setenv("DOCKER_HOST", value.c_str(), 1);
+			else
+				::unsetenv("DOCKER_HOST");
+		}
+	} dockerHostEnv;
+	const auto parseApp = [](const std::vector<std::string> &ports)
+	{
+		Json::Value definition;
+		definition["name"] = "portdemo";
+		definition["owner_principal_id"] = "oidc:owner";
+		definition["docker_image"] = "alpine:3";
+		Json::Value entries(Json::arrayValue);
+		for (const auto &port : ports)
+			entries.append(port);
+		definition["docker_ports"] = entries;
+		auto app = std::make_shared<Application>();
+		Application::FromJson(app, definition);
+	};
+	const auto expectRejected = [&parseApp](const std::vector<std::string> &ports)
+	{
+		try
+		{
+			parseApp(ports);
+			FAIL("docker_ports entry should be rejected");
+		}
+		catch (const std::invalid_argument &ex)
+		{
+			REQUIRE(std::string(ex.what()).find("must carry numeric ports between 1 and 65535") != std::string::npos);
+		}
+	};
+	SECTION("zero and out-of-range ports are rejected")
+	{
+		expectRejected({"0.0.0.0:0:80"});
+		expectRejected({"0:80"});
+		expectRejected({"127.0.0.1:65536:80"});
+		expectRejected({"8080:0"});
+	}
+	SECTION("explicit host ports are accepted")
+	{
+		REQUIRE_NOTHROW(parseApp({"0.0.0.0:8080:80"}));
+		REQUIRE_NOTHROW(parseApp({"127.0.0.1:5353:53/udp"}));
+		REQUIRE_NOTHROW(parseApp({"8080:80"}));
+	}
+}
+
 TEST_CASE("run instance exit fans out under the base app name", "[application][events]")
 {
 	configureRunWorkTree();
@@ -1004,6 +1137,45 @@ TEST_CASE("event delivery reauthorizes concrete resources and removed applicatio
 	context.eventDispatcher().dispatch("unknown-app", AppEventType::APP_REMOVED, {}, "team-a", "", 11, false);
 	REQUIRE(deliveries == 2);
 	REQUIRE(context.eventDispatcher().unsubscribe(subId));
+}
+
+TEST_CASE("event delivery revalidates subscription token and drops revoked subscriptions", "[application][events][security]")
+{
+	DaemonContext context(Configuration::instance(), nullptr);
+	bool tokenValid = true;
+	int deliveries = 0;
+	const auto subId = context.eventDispatcher().subscribe(
+		"*", static_cast<uint32_t>(AppEventType::STATUS_CHANGE), "oidc:owner",
+		[&deliveries](const EventEnvelope &)
+		{
+			++deliveries;
+			return true;
+		},
+		ConnectionKey::wss(3), "team-a", "subscribe",
+		[](const std::string &, const std::string &action, const std::string &ns, const std::string &,
+		   const std::string &, int, bool concrete)
+		{ return concrete && action == "subscribe" && ns == "team-a"; },
+		[&tokenValid]() { return tokenValid; });
+
+	context.eventDispatcher().dispatch("allowed-app", AppEventType::STATUS_CHANGE, {}, "team-a", "oidc:owner", 11, true);
+	REQUIRE(deliveries == 1);
+	tokenValid = false;
+	context.eventDispatcher().dispatch("allowed-app", AppEventType::STATUS_CHANGE, {}, "team-a", "oidc:owner", 11, true);
+	REQUIRE(deliveries == 1);
+	tokenValid = true;
+	context.eventDispatcher().dispatch("allowed-app", AppEventType::STATUS_CHANGE, {}, "team-a", "oidc:owner", 11, true);
+	REQUIRE(deliveries == 1);
+	REQUIRE_FALSE(context.eventDispatcher().unsubscribe(subId));
+}
+
+TEST_CASE("WebSocket upgrade rejects missing and local access-token credentials", "[rest][security][ws]")
+{
+	REQUIRE_THROWS_AS(dgn::resolveWsUpgradePrincipal(""), std::domain_error);
+	REQUIRE_THROWS_AS(dgn::resolveWsUpgradePrincipal("   "), std::domain_error);
+	REQUIRE_THROWS_AS(dgn::resolveWsUpgradePrincipal("Basic abc"), std::domain_error);
+	REQUIRE_THROWS_AS(dgn::resolveWsUpgradePrincipal(std::string("Bearer ") + AccessTokenStore::PREFIX +
+													 "0123456789abcdef0123456789abcdef_" + std::string(64, 'a')),
+					  std::domain_error);
 }
 
 TEST_CASE("managed application keeps its event name", "[application][events]")

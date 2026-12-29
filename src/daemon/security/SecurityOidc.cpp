@@ -28,14 +28,8 @@ Principal SecurityOidc::authenticate(const std::string &token)
 			auto verified = record->asPrincipal();
 			m_authorization.resolve(verified);
 			const auto granted = m_authorization.permissions(principalId);
-			for (const char *forbidden :
-				 {PERMISSION_KEY_app_manage_all, PERMISSION_KEY_config_set, PERMISSION_KEY_host_forward,
-				  PERMISSION_KEY_file_download, PERMISSION_KEY_file_upload, PERMISSION_KEY_file_delete,
-				  PERMISSION_KEY_principal_update, PERMISSION_KEY_principal_delete, PERMISSION_KEY_role_update,
-				  PERMISSION_KEY_role_delete, PERMISSION_KEY_policy_set, PERMISSION_KEY_namespace_set,
-				  PERMISSION_KEY_workflow_admin, PERMISSION_KEY_workflow_secret, PERMISSION_KEY_run_task,
-				  PERMISSION_KEY_label_set, PERMISSION_KEY_label_delete})
-				if (granted.count(forbidden) != 0)
+			for (const auto &permission : granted)
+				if (isForbiddenAccessTokenPermission(permission))
 					throw std::domain_error("access token is invalid or expired");
 			return verified;
 		}
@@ -124,4 +118,37 @@ Json::Value SecurityOidc::replicationPolicySnapshot() const
 bool SecurityOidc::applyReplicatedPolicy(const Json::Value &policy)
 {
 	return ReplicationSnapshot::apply(m_authorization, TenancyStore::instance(), policy);
+}
+
+bool SecurityOidc::isForbiddenAccessTokenPermission(const std::string &permission)
+{
+	static const std::set<std::string> forbidden{
+		PERMISSION_KEY_app_manage_all,
+		PERMISSION_KEY_config_set,
+		PERMISSION_KEY_host_forward,
+		PERMISSION_KEY_file_download,
+		PERMISSION_KEY_file_upload,
+		PERMISSION_KEY_file_delete,
+		PERMISSION_KEY_principal_update,
+		PERMISSION_KEY_principal_delete,
+		PERMISSION_KEY_role_update,
+		PERMISSION_KEY_role_delete,
+		PERMISSION_KEY_policy_set,
+		PERMISSION_KEY_namespace_set,
+		PERMISSION_KEY_workflow_admin,
+		PERMISSION_KEY_workflow_secret,
+		PERMISSION_KEY_run_task,
+		PERMISSION_KEY_label_set,
+		PERMISSION_KEY_label_delete,
+		PERMISSION_KEY_run_app_async,
+		PERMISSION_KEY_config_view,
+		PERMISSION_KEY_principal_list,
+		PERMISSION_KEY_role_view,
+		PERMISSION_KEY_policy_view,
+		PERMISSION_KEY_permission_list,
+		PERMISSION_KEY_view_all_app,
+		PERMISSION_KEY_app_subscribe,
+		PERMISSION_KEY_label_view,
+	};
+	return forbidden.count(permission) != 0;
 }

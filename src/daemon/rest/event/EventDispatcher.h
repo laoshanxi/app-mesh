@@ -62,6 +62,8 @@ using DeliveryCallback = std::function<bool(const EventEnvelope &envelope)>;
 using DeliveryAuthorizer = std::function<bool(
 	const std::string &principalId, const std::string &action, const std::string &namespaceName, const std::string &appName,
 	const std::string &ownerPrincipalId, int legacyPermission, bool concreteResource)>;
+/// Revalidates the credential behind a subscription before each delivery.
+using DeliveryTokenValidator = std::function<bool()>;
 
 struct Subscription
 {
@@ -73,6 +75,7 @@ struct Subscription
 	std::string authorizationAction = "subscribe";
 	DeliveryCallback deliveryCb;
 	DeliveryAuthorizer authorizer;
+	DeliveryTokenValidator tokenValidator;
 	ConnectionKey connKey;
 };
 
@@ -89,7 +92,8 @@ public:
 
 	std::string subscribe(const std::string &appName, uint32_t eventMask, const std::string &userName, DeliveryCallback cb,
 						  ConnectionKey connKey, const std::string &namespaceName = "",
-						  const std::string &authorizationAction = "subscribe", DeliveryAuthorizer authorizer = {});
+						  const std::string &authorizationAction = "subscribe", DeliveryAuthorizer authorizer = {},
+						  DeliveryTokenValidator tokenValidator = {});
 	/// Unsubscribe by ID; userName must match the subscription owner.
 	bool unsubscribe(const std::string &subId, const std::string &userName = "");
 	void dispatch(const std::string &appName, AppEventType type, const Json::Value &data,

@@ -28,7 +28,8 @@ EventDispatcher::~EventDispatcher() {}
 
 std::string EventDispatcher::subscribe(const std::string &appName, uint32_t eventMask, const std::string &userName,
 									   DeliveryCallback cb, ConnectionKey connKey, const std::string &namespaceName,
-									   const std::string &authorizationAction, DeliveryAuthorizer authorizer)
+									   const std::string &authorizationAction, DeliveryAuthorizer authorizer,
+									   DeliveryTokenValidator tokenValidator)
 {
 	const static char fname[] = "EventDispatcher::subscribe() ";
 
@@ -43,6 +44,7 @@ std::string EventDispatcher::subscribe(const std::string &appName, uint32_t even
 	sub.authorizationAction = authorizationAction;
 	sub.deliveryCb = std::move(cb);
 	sub.authorizer = std::move(authorizer);
+	sub.tokenValidator = std::move(tokenValidator);
 	sub.connKey = connKey;
 
 	{
@@ -126,6 +128,7 @@ void EventDispatcher::dispatch(const std::string &appName, AppEventType type, co
 		std::string principalId;
 		std::string action;
 		DeliveryAuthorizer authorizer;
+		DeliveryTokenValidator tokenValidator;
 		DeliveryCallback cb;
 	};
 	std::vector<PendingDelivery> pending;
@@ -145,7 +148,8 @@ void EventDispatcher::dispatch(const std::string &appName, AppEventType type, co
 					if (!sub.namespaceName.empty() && (eventNamespace.empty() || sub.namespaceName != eventNamespace))
 						continue;
 
-					pending.push_back({sub.subId, sub.userName, sub.authorizationAction, sub.authorizer, sub.deliveryCb});
+					pending.push_back({sub.subId, sub.userName, sub.authorizationAction, sub.authorizer,
+									   sub.tokenValidator, sub.deliveryCb});
 				}
 			}
 		};
@@ -158,6 +162,23 @@ void EventDispatcher::dispatch(const std::string &appName, AppEventType type, co
 	std::vector<std::string> deadSubscriptions;
 	for (const auto &p : pending)
 	{
+		if (p.tokenValidator)
+		{
+			bool tokenValid = false;
+			try
+			{
+				tokenValid = p.tokenValidator();
+			}
+			catch (...)
+			{
+			}
+			if (!tokenValid)
+			{
+				deadSubscriptions.push_back(p.subId);
+				continue;
+			}
+		}
+
 		AuthorizationEngine::Request authorization;
 		authorization.principalId = p.principalId;
 		authorization.action = p.action;

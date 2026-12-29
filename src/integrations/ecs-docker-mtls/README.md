@@ -100,7 +100,7 @@ docker exec ecs1 /opt/appmesh/script/appmesh-auth.sh access-token revoke <token-
 
 ### 2.5 Container and Image Management
 
-- **Container management reuses App management**: Register a Docker container as an App (with `docker_image` set). Use the existing `/appmesh/apps*` APIs for the lifecycle. Every non-system container application gets its own `sandbox_workdir` under `<WorkDir>/workspaces/<principal>/<application>/`. `Docker.HostSecurityPolicy=enforce` (default) rejects privileged mode, host or shared namespaces, device rules, unsafe security options, any `CapAdd`, publish-all-ports, and host path bind mounts that resolve outside that workspace (named volumes and tmpfs stay allowed). Relative bind sources such as `./data:/data` resolve inside the workspace.
+- **Container management reuses App management**: Register a Docker container as an App (with `docker_image` set). Use the existing `/appmesh/apps*` APIs for the lifecycle. Every non-system container application gets its own `sandbox_workdir` under `<WorkDir>/workspaces/<principal_hash>/<application>/`, where `<principal_hash>` is the first 16 hex characters of the SHA-256 of the principal ID. `Docker.HostSecurityPolicy=enforce` (default) rejects privileged mode, host or shared namespaces, device rules, unsafe security options, any `CapAdd`, publish-all-ports, and host path bind mounts that resolve outside that workspace (named volumes and tmpfs stay allowed). Relative bind sources such as `./data:/data` resolve inside the workspace.
 - **New image management APIs**:
   - `GET /appmesh/docker/images`: List local images (`id/repoTags/size/created`).
   - `GET /appmesh/docker/images/inspect?ref=<image>`: Inspect one image.
@@ -146,34 +146,11 @@ cd src/integrations/ecs-docker-mtls
   - `certs/control/*` → control side `/opt/appmesh-control/certs/`
 - Keep `ca-key.pem` offline and remove it from the deployment machine.
 
-### 3.3 Build Linux Binaries in the ubuntu22 Build Image (run once on the operations machine, at the repository root)
-
-By agreement, do not rebuild the App Mesh image. Use `laoshanxi/appmesh:build_ubuntu22` to build the daemon and agent binaries, then replace the files in the container:
+### 3.3 Deploy ECS Nodes (run on each ECS node)
 
 ```bash
-cd <repository root>
-docker run --rm -v $(pwd):/src -w /src laoshanxi/appmesh:build_ubuntu22 \
-  sh -c 'cmake -B build_linux -G Ninja -DOPENSSL_ROOT_DIR=/usr/local/ssl \
-    -DCMAKE_BUILD_TYPE=Release -DAPPMESH_NO_TESTS=1 && \
-    cmake --build build_linux --target appmesh agent --parallel "$(nproc)"'
-# Outputs:
-#   build_linux/src/daemon/appmesh
-#   build_linux/src/agent/agent
-# Updated script:
-#   src/apps/identity/appmesh-auth.sh
-```
-
-Copy `appmesh`, `agent`, and `appmesh-auth.sh` to `/opt/appmesh-docker/bin/` on each ECS node and run `chmod 0755`. Compose mounts these three files read-only over the matching paths in the image (`LD_LIBRARY_PATH=/opt/appmesh/lib` uses the libraries in the image).
-
-### 3.4 Deploy ECS Nodes (run on each ECS node)
-
-```bash
-sudo mkdir -p /opt/appmesh-docker/{bin,work/ssl,secrets}
+sudo mkdir -p /opt/appmesh-docker/{work/ssl,secrets}
 sudo cp -r src/integrations/ecs-docker-mtls/{docker-compose.yml,scripts} /opt/appmesh-docker/
-sudo cp build_linux/src/daemon/appmesh /opt/appmesh-docker/bin/appmesh
-sudo cp build_linux/src/agent/agent /opt/appmesh-docker/bin/agent
-sudo cp src/apps/identity/appmesh-auth.sh /opt/appmesh-docker/bin/appmesh-auth.sh
-sudo chmod 755 /opt/appmesh-docker/bin/*
 sudo cp certs/nodes/ecs1/* /opt/appmesh-docker/work/ssl/
 sudo chmod 644 /opt/appmesh-docker/work/ssl/ca.pem /opt/appmesh-docker/work/ssl/server.pem /opt/appmesh-docker/work/ssl/client.pem
 sudo chmod 600 /opt/appmesh-docker/work/ssl/*-key.pem
@@ -183,6 +160,7 @@ sudo chown -R 482:482 /opt/appmesh-docker/work /opt/appmesh-docker/secrets
 cd /opt/appmesh-docker
 sudo tee .env >/dev/null <<EOF
 NODE_NAME=ecs1
+COMPOSE_PROJECT_NAME=ecs1
 APPMESH_IMAGE=laoshanxi/appmesh:latest
 LISTEN_BIND=0.0.0.0
 PUBLIC_PORT=6060
@@ -192,10 +170,10 @@ sudo docker compose up -d
 sudo docker logs --tail 30 ecs1
 ```
 
-- For the second ECS node, use `NODE_NAME=ecs2` and `certs/nodes/ecs2/`.
+- For the second ECS node, use `NODE_NAME=ecs2`, `COMPOSE_PROJECT_NAME=ecs2`, and `certs/nodes/ecs2/`.
 - The log shows `Docker agent channel verified`. `docker port ecs1` shows only `6060/tcp`.
 
-### 3.5 Bind the docker-operator Role (run once on each ECS node)
+### 3.4 Bind the docker-operator Role (run once on each ECS node)
 
 ```bash
 cd /opt/appmesh-docker
@@ -204,7 +182,7 @@ sudo ./scripts/apply-docker-role.sh ecs1
 
 The script stops the container, edits `work/config/authorization.yaml` while the service is stopped, adds the `docker-operator` role, binds the `appmesh-container-agent` principal to it, and starts the container. The daemon rewrites the policy file on exit, so you must edit the file while the service is stopped. The script is idempotent.
 
-### 3.6 Administrator Signs In on the ECS Node and Issues a Token
+### 3.5 Administrator Signs In on the ECS Node and Issues a Token
 
 Run this as the administrator on the local ECS node (or over SSH from the control side). Stdout contains only the Token. Stderr contains `token_id/principal/expires_at`:
 
@@ -225,7 +203,7 @@ sudo docker exec ecs1 /opt/appmesh/script/appmesh-auth.sh access-token revoke <t
 
 Do the same on ECS2 to create `ecs2.token`. The command issues Tokens only for non-administrator service principals such as `appmesh-container-agent`. It rejects `appmesh-automation`, admin/first-admin roles, disabled principals, and system principals.
 
-### 3.7 Control-Side Configuration and Build
+### 3.6 Control-Side Configuration and Build
 
 Create the directories on the control side and copy the certificates and Tokens. Use the normal user that runs Java, not root:
 
@@ -325,7 +303,7 @@ Common `register` options:
 | Pull a private image | `image-pull registry.example.com/team/app:1.2 --registry registry.example.com --username deployer --password-file /opt/appmesh-control/secrets/registry-password` |
 | Remove an image | `image-remove alpine:latest [--force]` |
 
-The pull result returns `ok`, `alreadyPresent`, and `progress`. A failure returns 502 with an error message. You can also give the password with `--password-env VAR` in an environment variable. It does not appear in the command line.
+The pull result returns `ok`. A fresh pull also returns `progress`; an image that is already present returns `alreadyPresent`. A failure returns 502 with an error message. You can also give the password with `--password-env VAR` in an environment variable. It does not appear in the command line.
 
 ## 5. Operations
 
@@ -338,7 +316,7 @@ The pull result returns `ok`, `alreadyPresent`, and `progress`. A failure return
 
 ## 6. Local Validation Record
 
-Validation environment: macOS + Docker Desktop; 2 App Mesh containers (ecs1:16060 and ecs2:16061 map to container port 6060); base image `laoshanxi/appmesh:latest`; read-only mounts of the `appmesh` and `agent` binaries built in the ubuntu22 image and of `appmesh-auth.sh`; shared CA; `VerifyClient=true`; host Docker socket mounted.
+Validation environment: macOS + Docker Desktop; 2 App Mesh containers (ecs1:16060 and ecs2:16061 map to container port 6060); base image `laoshanxi/appmesh:latest`; shared CA; `VerifyClient=true`; host Docker socket mounted.
 
 Verified results:
 

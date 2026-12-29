@@ -130,7 +130,7 @@ public:
 	/// Register or replace an app; with enforceRegistration, nullptr on stale add; slow work runs unlocked.
 	std::shared_ptr<Application> addApp(const Json::Value &jsonApp, bool persistable = true,
 										const std::shared_ptr<Application> &expectedRegistration = {},
-										bool enforceRegistration = false);
+										bool enforceRegistration = false, std::string *startError = nullptr);
 	/// Remove an app; false when `expected` is stale. Map update is atomic; persistence and destroy run unlocked.
 	bool removeApp(const std::string &appName, const Application *expected = nullptr);
 	/// Existing name matching `appName` case-insensitively but not exactly, or empty.
