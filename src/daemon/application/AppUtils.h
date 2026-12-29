@@ -9,9 +9,6 @@
 
 std::string normalizeAppName(const std::string &name);
 
-/// <summary>
-/// Application status
-/// </summary>
 enum class STATUS : int
 {
 	DISABLED = 0,
@@ -19,9 +16,6 @@ enum class STATUS : int
 	NOTAVAILABLE
 };
 
-/// <summary>
-/// Application permissions for group user and other group users
-/// </summary>
 enum class PERMISSION : int
 {
 	GROUP_DENY = 1,
@@ -32,16 +26,13 @@ enum class PERMISSION : int
 	OTHER_WRITE = 30
 };
 
-/// <summary>
 /// Crash-loop restart backoff (k8s CrashLoopBackOff style): the delay before the next
 /// start grows exponentially (base, 2x, 4x ... capped) across consecutive short-lived runs,
 /// and resets to zero once a run survives the "stable" threshold. Not thread-safe; the
 /// caller serializes (Application invokes it under its runtime lifecycle lock).
-/// </summary>
 class RestartBackoff
 {
 public:
-	// Record a finished run by how long it lasted; returns the delay before the next start.
 	std::chrono::seconds onExit(std::chrono::seconds ranFor)
 	{
 		constexpr long BASE_SECONDS = 1;

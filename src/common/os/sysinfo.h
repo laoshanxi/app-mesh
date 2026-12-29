@@ -7,7 +7,6 @@
 
 namespace os
 {
-	/// Structure containing memory information.
 	struct Memory
 	{
 		Memory();
@@ -21,10 +20,8 @@ namespace os
 
 	std::ostream &operator<<(std::ostream &stream, const Memory &mem);
 
-	/// Returns the total size of main and free memory.
 	std::shared_ptr<Memory> memory();
 
-	/// Representation of a processor (cross-platform).
 	struct CPU
 	{
 		CPU(unsigned int _id, unsigned int _core, unsigned int _socket);
@@ -35,11 +32,8 @@ namespace os
 
 	std::ostream &operator<<(std::ostream &stream, const CPU &cpu);
 
-	/// Get information about all CPUs in the system.
 	std::list<CPU> cpus();
 
-	/// Structure returned by loadavg(). Encodes system load average
-	/// for the last 1, 5 and 15 minutes.
 	struct Load
 	{
 		double one;
@@ -47,7 +41,6 @@ namespace os
 		double fifteen;
 	};
 
-	/// Get system load averages for the last 1, 5, and 15 minutes.
 	std::shared_ptr<Load> loadavg();
 
 }

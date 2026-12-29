@@ -19,9 +19,6 @@ namespace prometheus
 };
 
 
-/// <summary>
-/// Metric Wrapper for reg/unreg metric automaticaly
-/// </summary>
 class CounterMetric
 {
 public:
@@ -40,9 +37,6 @@ private:
 	const std::string m_name;
 };
 
-/// <summary>
-/// Metric Wrapper for reg/unreg metric automaticaly
-/// </summary>
 class GaugeMetric
 {
 public:
@@ -76,38 +70,21 @@ private:
 	const std::string m_name;
 };
 
-/// <summary>
-/// Prometheus metrics exporter component, owned by RestHandler
-/// </summary>
 class PrometheusRest
 {
 public:
 	explicit PrometheusRest();
 	~PrometheusRest();
 
-	/// <summary>
 	/// Create a Counter Metric, the metric unregisters itself from the registry on destruction
-	/// </summary>
-	/// <param name="metricName"></param>
-	/// <param name="metricHelp"></param>
-	/// <param name="labels"></param>
 	std::shared_ptr<CounterMetric> createPromCounter(const std::string &metricName, const std::string &metricHelp,
 													 const std::map<std::string, std::string> &labels);
-	/// <summary>
 	/// Create a Gauge Metric, the metric unregisters itself from the registry on destruction
-	/// </summary>
-	/// <param name="metricName"></param>
-	/// <param name="metricHelp"></param>
-	/// <param name="labels"></param>
 	std::shared_ptr<GaugeMetric> createPromGauge(const std::string &metricName, const std::string &metricHelp,
 												 const std::map<std::string, std::string> &labels);
 	std::shared_ptr<HistogramMetric> createPromHistogram(const std::string &metricName, const std::string &metricHelp,
 														 const std::map<std::string, std::string> &labels,
 														 const std::vector<double> &buckets);
-	/// <summary>
-	/// Collect all metrics
-	/// </summary>
-	/// <returns></returns>
 	std::string collectData();
 	void refreshProcessMetrics(void *processSnapshot);
 
@@ -118,15 +95,11 @@ public:
 	void httpRequestFinished(const std::string &method, const std::string &route, int statusCode, double durationSeconds);
 
 private:
-	/// <summary>
-	/// Create metrics
-	/// </summary>
 	void initMetrics();
 
 private:
 	std::atomic<uint64_t> m_scrapeGeneration{0};
 
-	// prometheus registry
 	std::shared_ptr<prometheus::Registry> m_promRegistry;
 	std::mutex m_familyMutex;
 	std::map<std::string, prometheus::Family<prometheus::Counter> *> m_counterFamilies;
@@ -137,7 +110,6 @@ private:
 	std::map<std::string, std::shared_ptr<CounterMetric>> m_httpRequestCounters;
 	std::map<std::string, std::shared_ptr<GaugeMetric>> m_httpInflightGauges;
 	std::map<std::string, std::shared_ptr<HistogramMetric>> m_httpDurationHistograms;
-	// prometheus global metric
 	std::shared_ptr<CounterMetric> m_scrapeCounter;
 	std::shared_ptr<CounterMetric> m_collectionErrorCounter;
 	std::shared_ptr<GaugeMetric> m_appmeshPid;

@@ -1,4 +1,5 @@
 #pragma once
+
 #include <cstdint>
 #include <string>
 #include <string_view>
@@ -53,7 +54,7 @@ public:
 	std::string http_method;
 	std::string client_addr;
 	std::string connection_id; // HTTP connection the request arrived on; empty on multiplexed transports and when forwarded
-	std::vector<std::uint8_t> body; // raw binary
+	std::vector<std::uint8_t> body;
 	HttpHeaderMap headers;
 	std::map<std::string, std::string> query;
 

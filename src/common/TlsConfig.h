@@ -10,7 +10,6 @@ namespace trantor
 	struct TLSPolicy;
 }
 
-/// TLS helpers shared by the daemon listeners and outbound clients.
 class TlsConfig
 {
 public:

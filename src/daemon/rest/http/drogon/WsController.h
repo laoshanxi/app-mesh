@@ -8,15 +8,11 @@
 
 namespace dgn
 {
-	// Sub-protocol advertised by App Mesh WebSocket clients.
 	constexpr const char *WS_SUBPROTOCOL = "appmesh-ws";
 
 	// Accepted sub-protocol for a client offer; "" when none is supported.
 	std::string negotiateWsSubprotocol(const std::string &offered);
 
-	// Runs on the WS upgrade request before the handshake completes. A
-	// bearer-less request is accepted with only the loopback managed-worker
-	// privilege; a bearer token is authenticated and its principal pinned.
 	// Rejection answers the upgrade with HTTP 401 instead of completing the
 	// handshake.
 	class WsAuthFilter : public drogon::HttpFilter<WsAuthFilter>
@@ -26,9 +22,6 @@ namespace dgn
 					  drogon::FilterChainCallback &&fccb) override;
 	};
 
-	// Catch-all WebSocket endpoint, registered by name through
-	// registerWebSocketControllerRegex() in Adaptor.cpp. All frames carry
-	// msgpack-serialized Request objects and share the REST worker pipeline.
 	class WsController : public drogon::WebSocketController<WsController>
 	{
 	public:
@@ -41,10 +34,6 @@ namespace dgn
 		// unit is never dropped by the static-library linker.
 		static const std::string &registrationName() { return classTypeName(); }
 
-		// Routes are registered manually through
-		// registerWebSocketControllerRegex(), so the static path list stays
-		// empty; the macros only provide the initPathRouting() the base
-		// template requires.
 		WS_PATH_LIST_BEGIN
 		WS_PATH_LIST_END
 	};

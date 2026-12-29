@@ -38,7 +38,6 @@ class TaskRequest;
 
 using AppMeshProcess = boost::synchronized_value<std::shared_ptr<AppProcess>, boost::mutex>;
 
-// An Application defines and manages a process job
 class Application : public TimerHandler, public AppBehavior
 {
 public:
@@ -49,7 +48,6 @@ public:
 	Application();
 	virtual ~Application();
 
-	// Identity and state
 	const std::string &getName() const;
 	pid_t getpid() const;
 	int health() const;
@@ -70,14 +68,11 @@ public:
 	/// App-event fan-out name: a run instance reports its process events under
 	/// the base app, where app_event subscribers (workflow triggers) registered.
 	const std::string &eventAppName() const { return m_runBaseApp.empty() ? m_name : m_runBaseApp; }
-	/// True for cron and interval schedules (point-in-time runs).
 	bool isRecurring() const;
 	// stop_grace_period in seconds; 0 when unset. Container backends apply
 	// their own default when the owner did not configure one.
 	int stopGraceSeconds() const { return m_bufferTime; }
-	/// True when the app runs as a container (docker_image set).
 	bool isContainerized() const { return !m_dockerImage.empty(); }
-	/// Per-application workspace path under work/workspaces.
 	std::string sandboxWorkdir() const;
 	/// Health verdict straight from the container: the image HEALTHCHECK status
 	/// Docker already maintains (read, never re-executed) when the image
@@ -145,7 +140,6 @@ public:
 	/// Proves the caller holds the current process pre-shared key by verifying
 	/// its per-request HMAC signature, and returns the process UUID.
 	std::string currentProcessUuidForProof(const std::string &message, const std::string &hmacSignature);
-	/// Verifies a per-request HMAC signature against the current process pre-shared key.
 	bool verifyProcessProof(const std::string &message, const std::string &hmacSignature);
 	/// Signs a message with the current process pre-shared key; empty when no proof exists.
 	std::string signProcessProof(const std::string &message);
@@ -177,14 +171,12 @@ private:
 	void maintainRuntime(const std::chrono::system_clock::time_point &now);
 	// Fills `unmet` with dependencies that are disabled, not running, or unhealthy.
 	bool unmetDependencies(std::vector<std::string> &unmet) const;
-	// Recomputes the gate, updates the waiting_for snapshot, logs transitions.
 	bool refreshDependencyGate();
-	// Dependency names not yet satisfied at the last scheduler pass (runtime info).
 	const std::vector<std::string> waitingFor() const;
 	void stopUnavailableRun(const std::chrono::system_clock::time_point &now);
 	bool stopCurrentRun();
 	bool onTimerRemoval();
-	void collectMetrics(void *ptree, bool refreshMetrics); // Uses the scheduler's shared process snapshot.
+	void collectMetrics(void *ptree, bool refreshMetrics);
 	void healthCheck();
 	void applyExitPolicy();
 
@@ -202,18 +194,14 @@ private:
 	void recordProcessExit(int code, bool naturalExit, AppProcess *reporter, long stdoutDispatchedBytes);
 	void completeRun(const std::string &runId);
 
-	// Managed process proof (Agent, Workflow): a per-spawn pre-shared key handed
-	// over through shared memory on every start.
 	bool usesProcessProof() const;
 	std::shared_ptr<HMACVerifier> issueProcessProof(const std::string &execUser,
 													std::map<std::string, std::string> &envMap) const;
 	void activateProcessProof(const std::string &runId, const std::shared_ptr<HMACVerifier> &proof, bool startAccepted);
 
-	// Completion observers
 	RunCompletionSubscription subscribeRunCompletion(const std::string &processUuid, RunCompletionCallback callback);
 	void unsubscribeRunCompletion(RunCompletionSubscription subscription);
 
-	// Scheduling policy
 	// bypassesSchedule: the restart ignores the timer's spacing (keepalive), so the
 	// crash-loop backoff must throttle it even for recurring apps.
 	std::chrono::seconds restartDelay(bool bypassesSchedule = false);
@@ -221,7 +209,6 @@ private:
 	void scheduleStartAt(const std::chrono::system_clock::time_point &when);
 	std::uint64_t consumeScheduledStart(const std::chrono::system_clock::time_point &now);
 
-	// Sandbox
 	/// True for native applications Landlock can confine.
 	bool sandboxApplies() const;
 	/// True for non-system container applications, which get a workspace but no Landlock mode.
@@ -264,8 +251,6 @@ private:
 	std::string m_namespaceUid;
 	std::string m_commandLine;
 	std::string m_description;
-	// run_base marker: non-empty only for run instances copied from an existing
-	// app (AppHandler::parseAndRegRunApp); never client-writable.
 	std::string m_runBaseApp;
 	// Deadline of the armed removal hold; scheduleRemoval never shortens it.
 	std::chrono::steady_clock::time_point m_removeDeadline{};
@@ -317,8 +302,6 @@ private:
 	std::map<std::string, std::string> m_envMap;
 	std::map<std::string, std::string> m_secEnvMap;
 	std::string m_dockerImage;
-	// First-class container wiring (docker run -p/-v/--network spelling),
-	// compiled into the Docker create request body at launch.
 	std::vector<std::string> m_dockerPorts;
 	std::vector<std::string> m_dockerVolumes;
 	std::string m_dockerNetwork;
@@ -333,13 +316,10 @@ private:
 	std::atomic<STATUS> m_status;
 	mutable std::mutex m_saveMutex; // Serialise concurrent save() on same app yaml.
 
-	// Runtime lifecycle details are intentionally hidden from Application's interface.
-	// The definition owns the run snapshot, completion registry, backoff, and their locks.
 	struct Runtime;
 	std::unique_ptr<Runtime> m_runtime;
 
 	boost::synchronized_value<std::string> m_lastError;
-	// Unmet dependency names at the last scheduler pass (served by AsJson(true)).
 	boost::synchronized_value<std::vector<std::string>> m_waitingFor;
 	TaskRequest m_task;
 

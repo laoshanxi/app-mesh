@@ -7,7 +7,6 @@
 #include <fstream>
 #include <mutex>
 #include <string>
-
 #if defined(_WIN32)
 #include <windows.h>
 #elif defined(__linux__) || defined(__APPLE__)
@@ -18,7 +17,6 @@
 namespace os
 {
 
-	// Snapshot of a process (cross-platform process status).
 	struct ProcessStatus
 	{
 		ProcessStatus(pid_t _pid, const std::string &_comm, char _state, pid_t _ppid, pid_t _pgrp, pid_t _session,
@@ -29,7 +27,6 @@ namespace os
 		{
 		}
 
-		// Get process start time (platform-specific)
 		std::chrono::system_clock::time_point getStartTime() const
 		{
 #if defined(_WIN32)

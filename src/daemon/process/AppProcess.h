@@ -16,10 +16,10 @@
 #include "../../common/TimerHandler.h"
 #include "../../common/Utility.h"
 #include "../../common/os/process.h"
+#include "LandlockPolicy.h"
 #if defined(_WIN32)
 #include "../../common/os/jobobject.hpp"
 #endif
-#include "LandlockPolicy.h"
 
 class LinuxCgroup;
 class ResourceLimitation;
@@ -33,11 +33,6 @@ struct ProcessStartResult
 	std::string error;
 };
 
-// Process Object supporting:
-//  - cgroup resource limitation
-//  - stdin/stdout/stderr pipe redirection
-//  - auto kill on timeout
-//  - stdout dispatch via StdoutStrategy (pump or timer)
 class AppProcess : public TimerHandler
 {
 public:
@@ -116,8 +111,6 @@ protected:
 	void setStartError(const std::string &error);
 	// The owning Application; expired after the application dropped the run.
 	std::weak_ptr<Application> owner() const { return m_owner; }
-	// Publish an accepted start; container backends without a PID use the same
-	// handshake as reportEarlyExit.
 	void resolveStart(bool accepted, pid_t pid);
 	bool isStartAccepted() const;
 
@@ -131,8 +124,6 @@ private:
 	bool isFinalized() const noexcept;
 	bool canReportExit() const noexcept;
 	pid_t lastPid() const;
-	// Polled-exit report for runs without a child exit callback; container exit
-	// codes need a blocking backend inspect and are fetched off the caller's thread.
 	void reportPolledExitAsync();
 
 	// Runs on the ProcessService thread: stdout teardown and application
@@ -148,7 +139,6 @@ private:
 	static bool sameProcessRunning(pid_t pid, std::uint64_t expectedStart);
 
 	const std::weak_ptr<Application> m_owner;
-	// Ownerless runs (health checks, docker CLI helpers) log start/exit at debug.
 	const bool m_internal;
 	std::atomic_long m_timerTerminateId;
 	std::atomic_long m_timerCheckStdoutId;

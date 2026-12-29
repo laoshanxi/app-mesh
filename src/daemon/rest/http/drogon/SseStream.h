@@ -13,11 +13,6 @@
 #include "../../../../common/TimerHandler.h"
 #include "../SseSink.h"
 
-// Server-sent-events sink over a drogon async chunked response.
-//
-// Frames emitted before the response stream attaches are buffered (bounded)
-// and flushed in order; every send runs under one mutex, so events, the
-// terminal close and heartbeats stay strictly ordered.
 class SseStream : public SseSink, public TimerHandler
 {
 public:
@@ -43,7 +38,6 @@ public:
 	// Takes ownership of the drogon response stream and flushes buffered frames.
 	void attachStream(drogon::ResponseStreamPtr stream);
 
-	// SseSink
 	bool sendEvent(const std::string &eventName, const std::string &dataJson) override;
 	bool sendComment(const std::string &text) override;
 	void close() override;
@@ -59,12 +53,12 @@ private:
 	const std::string m_id;
 	const long m_heartbeatMs;
 	mutable std::mutex m_mutex;
-	drogon::ResponseStreamPtr m_stream; // arrives asynchronously from the IO loop
-	std::deque<std::string> m_pending;  // frames buffered until the stream attaches
+	drogon::ResponseStreamPtr m_stream;
+	std::deque<std::string> m_pending;
 	std::size_t m_pendingBytes{0};
-	std::string m_outBuf; // attached frames waiting for the next flush window
+	std::string m_outBuf;
 	bool m_closed{false};
-	std::function<void()> m_onClosed; // fired once by close(), outside m_mutex
+	std::function<void()> m_onClosed;
 	std::function<bool()> m_onHeartbeat;
 	std::atomic_long m_heartbeatTimerId{INVALID_TIMER_ID};
 	std::atomic_long m_flushTimerId{INVALID_TIMER_ID};

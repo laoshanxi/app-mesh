@@ -27,7 +27,6 @@ namespace os
 		const pid_t parent;
 		const pid_t group;
 		const pid_t session;
-		// Resident Set Size
 		const uint64_t rss_bytes;
 		const uint64_t utime;
 		const uint64_t stime;

@@ -4,17 +4,11 @@
 #include <string>
 #include <vector>
 
-/// Encrypts persisted application and workflow secrets with node/cluster master key
-/// material. Identity passwords and Principal records never participate in encryption
-/// key derivation.
 class SecretProtector
 {
 public:
 	static SecretProtector &instance();
 
-	/// Load or atomically provision the node-local master key. Calling this during
-	/// daemon startup makes key/permission failures fatal before applications are
-	/// recovered.
 	void initialize();
 	std::string protect(const std::string &plaintext, const std::string &context);
 	std::string unprotect(const std::string &ciphertext, const std::string &context);

@@ -52,7 +52,6 @@ private:
 	// window so sibling pipe traffic cannot delay events unboundedly.
 	void flushIdle();
 	void teeToDisk(const char *data, size_t length);
-	// Tees one read into the disk file and batches it for the next event flush.
 	void accumulate(size_t length);
 	// flushAll also emits a trailing incomplete character instead of carrying it
 	// into a next batch that never comes (teardown path).
@@ -87,11 +86,11 @@ private:
 	long m_batchStart{0};
 	std::chrono::steady_clock::time_point m_batchSince{};
 	std::atomic<long> m_acceptedBytes{0};
-	std::vector<char> m_readBuf; // 64 KB, resized in ctor
+	std::vector<char> m_readBuf;
 };
 
 // Stops the shared poller thread. Called once after the process io thread has
 // joined, so late pump teardowns drain without a poller.
 void StopStdoutPumpPoller();
 
-#endif // !_WIN32
+#endif

@@ -10,13 +10,10 @@
 #include "../RestBase.h"
 #include "../RestRouter.h"
 
-// Route templates registered by SecurityHandler.
-// 1. Authentication
 constexpr auto REST_PATH_AUTH_CONFIG = "/appmesh/auth/config";
 constexpr auto REST_PATH_PROTECTED_RESOURCE_METADATA = "/.well-known/oauth-protected-resource";
 constexpr auto REST_PATH_ENROLL_FIRST_ADMIN = "/appmesh/auth/enroll-first-admin";
 
-// 2. Principals, roles, permissions, API keys
 constexpr auto REST_PATH_PRINCIPAL_SELF = "/appmesh/principals/self";
 constexpr auto REST_PATH_SEC_ROLE_VIEW_ALL = "/appmesh/roles";
 constexpr auto REST_PATH_SEC_ROLE_UPDATE = "/appmesh/roles/{role}";
@@ -35,9 +32,6 @@ constexpr auto REST_PATH_AUTH_REPLICATION_STATUS = "/appmesh/security/replicatio
 // Cluster node list learned from replication pulls; served locally by every node.
 constexpr auto REST_PATH_CLUSTER_NODES = "/appmesh/cluster/nodes";
 
-/// Security domain routes: auth metadata, first-admin enrollment, principals,
-/// roles, permissions, API keys, and the cluster authorization replication
-/// endpoints.
 class SecurityHandler : public RestBase
 {
 public:
@@ -75,8 +69,6 @@ private:
 	struct VaultTokenCache
 	{
 		std::mutex mutex;
-		// Last successful Vault read; it serves both the re-read spacing and
-		// the unlabeled verify backstop, since a refresh writes it for both.
 		std::chrono::steady_clock::time_point lastVaultRead;
 		std::string address;
 		std::string tokenFile;

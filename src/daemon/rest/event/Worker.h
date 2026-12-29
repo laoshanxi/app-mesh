@@ -1,15 +1,15 @@
 #pragma once
 
-#include "../../../common/Utility.h"
-#include "Data.h"
-
-#include <concurrentqueue/blockingconcurrentqueue.h>
-
 #include <atomic>
 #include <memory>
 #include <string>
 #include <thread>
 #include <vector>
+
+#include <concurrentqueue/blockingconcurrentqueue.h>
+
+#include "../../../common/Utility.h"
+#include "Data.h"
 
 namespace WSS
 {
@@ -34,7 +34,6 @@ public:
 	Worker(Worker &&) = delete;
 	Worker &operator=(Worker &&) = delete;
 
-	/// Spawn `threadCount` worker threads draining the shared queue.
 	void start(size_t threadCount);
 
 	bool process(const std::shared_ptr<HttpRequest> &request);
@@ -43,7 +42,6 @@ public:
 
 	void shutdown();
 
-	/// Join every worker thread.
 	void wait();
 
 protected:

@@ -5,26 +5,23 @@
 #include <memory>
 #include <string>
 
+#include "RestBase.h"
+#include "RestRouter.h"
 #include "handler/AppHandler.h"
 #include "handler/ConfigHandler.h"
 #include "handler/DockerHandler.h"
 #include "handler/FileHandler.h"
 #include "handler/MetricsHandler.h"
-#include "metrics/PrometheusRest.h"
-#include "RestBase.h"
-#include "RestRouter.h"
 #include "handler/SecurityHandler.h"
 #include "handler/StaticContentHandler.h"
 #include "handler/TaskHandler.h"
 #include "handler/TenancyHandler.h"
 #include "handler/WorkflowHandler.h"
+#include "metrics/PrometheusRest.h"
 
 class DaemonContext;
 class HttpRequest;
 
-/// REST service entrypoint: owns the route table and the domain handlers, and
-/// forwards the Prometheus exporter so callers keep using the facade. Routing
-/// itself lives in RestRouter (exact method+path match, no regex).
 class RestHandler : public RestBase
 {
 public:
@@ -44,7 +41,6 @@ public:
 	void handle_options(const std::shared_ptr<HttpRequest> &message);
 	void handle_head(const std::shared_ptr<HttpRequest> &message);
 
-	// Prometheus metrics, forwarded to the owned exporter
 	std::shared_ptr<CounterMetric> createPromCounter(const std::string &metricName, const std::string &metricHelp,
 													 const std::map<std::string, std::string> &labels);
 	std::shared_ptr<GaugeMetric> createPromGauge(const std::string &metricName, const std::string &metricHelp,

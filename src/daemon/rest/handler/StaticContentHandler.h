@@ -6,13 +6,10 @@
 #include "../RestBase.h"
 #include "../RestRouter.h"
 
-// Route templates registered by StaticContentHandler.
 constexpr auto REST_PATH_LOGO = "/appmesh/logo.svg";
 constexpr auto REST_PATH_FAVICON = "/appmesh/favicon.png";
 constexpr auto REST_PATH_OAUTH_CALLBACK = "/oauth/callback";
 
-/// Static content routes: the bundled OpenAPI spec, branding assets, the web
-/// UI entry page, and the OAuth callback relay page.
 class StaticContentHandler : public RestBase
 {
 public:

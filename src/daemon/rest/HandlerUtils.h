@@ -8,23 +8,10 @@
 
 class HttpRequest;
 
-/// Helpers shared by the domain REST handlers. Route-segment hardening,
-/// owner display-name decoration, namespace resolution, and the
-/// namespace/system authorization gates that more than one handler domain
-/// applies.
-
-// Route segment hardening shared by requireSafeRouteSegment and the router's
-// parameter decoding: empty, "." / "..", path separators, URL delimiters
-// and control characters.
 bool hasUnsafeRouteChars(const std::string &value);
 
-// Stricter than hasUnsafeRouteChars: also rejects a ".." substring anywhere in
-// the segment (e.g. "a..b"), not just the exact "." / ".." segments.
 void requireSafeRouteSegment(const std::string &value, const char *label);
 
-// Keep immutable ownership and mutable presentation separate. The display name
-// is added only to API responses; persistence and authorization continue to
-// use owner_principal_id exclusively.
 void addOwnerDisplayName(Json::Value &application);
 void addOwnerDisplayNames(Json::Value &applications);
 
@@ -40,9 +27,6 @@ std::string resolveNamespaceValue(const std::string &headerValue, const std::str
 
 bool principalHasPermission(const std::string &principalId, const std::string &permission);
 
-// Docker-scoped principals hold docker-image-* permissions without app-manage-all.
-// They manage containers only: native command apps would execute inside the agent
-// container with the daemon UID, docker.sock, and work/auth access.
 bool isDockerScopedPrincipal(const std::set<std::string> &permissions);
 void requireContainerAppForDockerScope(const std::set<std::string> &permissions, bool containerized,
 									   const char *operation);

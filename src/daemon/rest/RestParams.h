@@ -18,9 +18,7 @@ public:
 	long integer(const std::string &key, long defaultValue, long min, long max) const;
 
 	// POST /appmesh/apps/run picks its variant by the sync VALUE, never by key
-	// presence: only sync=1 blocks until exit. sync=0 must stay asynchronous —
-	// the agent forwards a run with the prompt-reply client exactly when the
-	// value is not "1", and the OpenAPI schema declares the query boolean.
+	// presence: only sync=1 blocks until exit. sync=0 must stay asynchronous.
 	bool isSyncRun() const;
 
 private:

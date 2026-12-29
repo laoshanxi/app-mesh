@@ -11,7 +11,6 @@
 
 #include "../../common/Utility.h"
 
-/// Digest, HMAC, and clock helpers shared by the daemon security modules.
 namespace SecurityCrypto
 {
 	inline std::int64_t nowSeconds()
@@ -20,7 +19,6 @@ namespace SecurityCrypto
 			.count();
 	}
 
-	// Bound std::stoll input and reject non-decimal timestamps.
 	inline bool isDigits(const std::string &value)
 	{
 		return !value.empty() && value.size() <= 12 &&

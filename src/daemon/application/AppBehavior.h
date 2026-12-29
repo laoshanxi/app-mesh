@@ -5,15 +5,9 @@
 
 #include <json/json.h>
 
-/// <summary>
-/// Application error handling
-/// </summary>
 class AppBehavior
 {
 public:
-	/// <summary>
-	/// Application error handling behavior
-	/// </summary>
 	enum Action
 	{
 		STANDBY = 0,

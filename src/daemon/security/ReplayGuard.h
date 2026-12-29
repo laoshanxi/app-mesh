@@ -7,12 +7,6 @@
 #include <string>
 #include <unordered_map>
 
-/// Node-local nonce dedup cache for request replay protection.
-///
-/// A nonce is remembered per identity namespace (bearer hash, API key owner or
-/// transport principal) for at least the configured window. A nonce seen again
-/// inside the window is a replay. The cache is deliberately not replicated:
-/// each node rejects replays it has already served (see Security.md).
 class ReplayGuard
 {
 public:

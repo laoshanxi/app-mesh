@@ -5,7 +5,6 @@
 
 namespace os
 {
-	// RAII wrapper for Windows HANDLE
 	class HandleRAII
 	{
 	private:

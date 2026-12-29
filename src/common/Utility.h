@@ -4,6 +4,7 @@
 #include <chrono>
 #include <cstdint>
 #include <cstring>
+#include <filesystem>
 #include <iostream>
 #include <map>
 #include <memory>
@@ -14,7 +15,6 @@
 #include <utility>
 #include <vector>
 
-#include <filesystem>
 #include <json/json.h>
 #include <yaml-cpp/yaml.h>
 
@@ -24,7 +24,6 @@
 namespace fs = std::filesystem;
 #define ARRAY_LEN(T) (sizeof(T) / sizeof(T[0]))
 
-// Expand micro variable (microkey=microvalue)
 #define __MICRO_KEY__(str) #str
 #define __MICRO_VAR__(str) __MICRO_KEY__(str)
 
@@ -42,7 +41,6 @@ namespace fs = std::filesystem;
 		LOG_INF << fname << "Configuration value updated: " << #x;                                                          \
 	}
 
-// Get attribute from json Object
 #define GET_JSON_STR_VALUE(jsonObj, key)                                                                                    \
 	Utility::stdStringTrim(HAS_JSON_FIELD(jsonObj, key) ? Utility::jsonStringField(jsonObj, key) : std::string(""))
 #define GET_JSON_INT_VALUE(jsonObj, key) (HAS_JSON_FIELD(jsonObj, key) ? (jsonObj)[key].asInt() : 0)
@@ -135,8 +133,6 @@ inline bool isValidNamespaceName(const std::string &name)
 	return true;
 }
 
-/// ASCII-only alphanumeric check. Matches std::isalnum under the global "C"
-/// locale, which this process never changes (no setlocale/std::locale::global).
 inline bool isAsciiAlnum(unsigned char c)
 {
 	return (c >= '0' && c <= '9') || (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z');
@@ -158,13 +154,9 @@ inline bool isValidBindingId(const std::string &id)
 					   [](unsigned char c) { return isAsciiAlnum(c) || c == '-' || c == '_' || c == '.'; });
 }
 
-/// <summary>
-/// All common functions
-/// </summary>
 class Utility
 {
 public:
-	// OS related
 	static const std::string getExecutablePath();
 	static const std::string &getBinDir();
 	// Startup-only configuration: call initPaths() once before worker threads
@@ -185,9 +177,6 @@ public:
 	// 403 body text for a jailed file path: names the allowed base so a rejected
 	// client can self-correct instead of guessing.
 	static std::string filePathNotAllowedMessage(const std::string &allowedBaseDir);
-	// Open-then-verify: opens the file (O_EXCL create for the upload temp name) and
-	// runs the full validateFilePath rules against the fd's RESOLVED location, so a
-	// path component swapped to a symlink between validation and open cannot escape.
 	// Returns an owned fd (caller closes) or -1; *rejectedOut=true marks a jail
 	// violation (callers answer 403) versus a plain open failure. dirFdOut (write
 	// path, POSIX only) receives the pinned parent dirfd (caller closes) so the
@@ -208,8 +197,6 @@ public:
 	// middle directory swapped outside the jail cannot steer the unlink. Windows stays lexical.
 	static JailUnlinkStatus unlinkFileWithinJail(const std::string &filePath, const std::string &allowedBaseDir,
 												 std::string &resolvedOut);
-	// Create every missing component of `dirPath` below a verified jail ancestor; each component is
-	// opened with O_NOFOLLOW so no directory is ever created outside the jail.
 	// explicitDirMode != 0: created components are fchmod'd to it (umask-immune), for shared exchange areas.
 	static bool createDirectoriesWithinJail(const std::string &dirPath, const std::string &allowedBaseDir,
 											uint16_t explicitDirMode = 0);
@@ -220,20 +207,16 @@ public:
 														   fs::perms::others_read | fs::perms::others_exec);
 	static bool removeDir(const std::string &path);
 	static void removeFile(const std::string &path);
-	// Atomically replace `path` with `content`: write a temporary sibling file
-	// with `mode`, rename it over `path`, and remove the temporary on failure.
 	// Throws std::runtime_error naming `what` (e.g. "tenancy configuration").
 	static void writeFileAtomic(const std::string &path, const std::string &content, uint16_t mode,
 								const std::string &what);
 	static bool runningInContainer();
 	static bool ensureSystemRoot();
 
-	// Network functions
 	/// Resolve a host or literal to a numeric address; empty on failure.
 	/// timeoutSeconds > 0 bounds the resolver; literals take a fast path.
 	static std::string resolveHostAddress(const std::string &host, std::string &errorText, long timeoutSeconds = 0);
 
-	// String functions
 	static bool isNumber(const std::string &str);
 	static bool isDouble(const std::string &str);
 	static std::string stdStringTrim(const std::string &str);
@@ -265,7 +248,6 @@ public:
 	static void initLogging(const std::string &name);
 	static bool setLogLevel(const std::string &level);
 
-	// OS related
 	static unsigned long long getThreadId();
 	static void setThreadName(const std::string &name);
 	static std::map<std::string, std::string> fileAttributeHeaders(const std::string &file);
@@ -281,7 +263,6 @@ public:
 	static std::string getenvTrimmed(const std::string &envName, const std::string &defaultValue = "");
 	static std::map<std::string, std::string> getenvs();
 
-	// Base64
 	static std::string encode64(const std::string &val);
 	static std::string decode64(const std::string &val);
 
@@ -291,12 +272,10 @@ public:
 	// keep values without '%' (legacy raw paths) unchanged.
 	static std::string decodeHeaderFilePath(const std::string &val);
 
-	// Read file to string
 	static std::string readFile(const std::string &path);
 	static std::string readFileCpp(const std::string &path);
 	static std::string readFileCpp(const std::string &path, long *position, long maxSize, bool readLine = false);
 
-	// Locale encoding
 	static std::string fileBytesToUtf8(const std::string &input);
 	static std::string localEncodingToUtf8(const std::string &input);
 	static bool isValidUTF8(const std::string &str);
@@ -328,7 +307,6 @@ public:
 
 	// Lowercase hex encoding of raw bytes (HMAC digests, principal IDs)
 	static std::string toHex(const unsigned char *data, size_t size);
-	// Lowercase hex SHA-256 of text.
 	static std::string sha256Hex(const std::string &text);
 };
 
@@ -347,9 +325,6 @@ public:
 #define DEFAULT_TOKEN_EXPIRE_SECONDS int(7 * (60 * 60 * 24))
 #define MAX_TOKEN_EXPIRE_SECONDS                                                                                            \
 	int(30 * (60 * 60 * 24))
-// Refresh tokens are derived from the access TTL rather than pinned to a constant: a
-// fixed 7-day floor made them expire alongside a default 7-day access token, so the
-// "renew after the access token expired" path could never actually be reached.
 #define REFRESH_TOKEN_EXPIRE_MULTIPLE 2
 #define REFRESH_TOKEN_EXPIRE_MIN_MARGIN_SECONDS int(60 * 60)
 #define JWT_CLOCK_LEEWAY_SECONDS 60
@@ -357,12 +332,7 @@ public:
 #define DEFAULT_RUN_APP_LIFECYCLE_SECONDS int((60 * 60 * 24) * 2.5)
 #define MAX_RUN_APP_TIMEOUT_SECONDS int((60 * 60 * 24) * 3)
 #define DEFAULT_RUN_TASK_TIMEOUT_SECONDS int(300)
-// A run instance is deregistered this long after its process exits: late
-// output readers (SDK exit backfill) still reach the registration, but the
-// entry no longer lingers for the whole run lifecycle.
 #define RUN_INSTANCE_EXIT_GRACE_SECONDS int(60)
-// A sync run whose output filled the reply page stays readable this long, so the
-// client can fetch the rest through the output endpoint.
 #define SYNC_RUN_TRUNCATED_RETENTION_SECONDS int(600)
 #define MAX_OUTPUT_VIEW_TIMEOUT_SECONDS int(300)
 #define DEFAULT_SSE_STREAM_TIMEOUT_SECONDS int(60 * 60)
@@ -409,7 +379,6 @@ public:
 #define JSON_KEY_PosixTimezone "PosixTimezone"
 
 #define JSON_KEY_SSL "SSL"
-// False = every listener accepts plaintext (TLS terminates at an upstream gateway).
 #define JSON_KEY_SSLEnabled "SSLEnabled"
 #define JSON_KEY_SSLVerifyServer "VerifyServer"
 #define JSON_KEY_SSLVerifyClient "VerifyClient"
@@ -421,8 +390,6 @@ public:
 
 #define JSON_KEY_WorkerThreads "WorkerThreads"
 #define JSON_KEY_TransportIoThreads "TransportIoThreads"
-// Renamed keys; still reported so an upgraded config fails loudly instead of
-// silently dropping the value the operator had tuned.
 #define JSON_KEY_LEGACY_WorkerThreadPoolSize "WorkerThreadPoolSize"
 #define JSON_KEY_LEGACY_IOThreadPoolSize "IOThreadPoolSize"
 #define JSON_KEY_Labels "Labels"
@@ -464,8 +431,6 @@ public:
 #define JSON_KEY_APP_fd "fd"
 #define JSON_KEY_APP_pstree "pstree"
 #define JSON_KEY_APP_docker_image "docker_image"
-// First-class container wiring; compiled into the Docker create request body
-// so common needs (ports/volumes/network) need no raw HostConfig knowledge.
 #define JSON_KEY_APP_docker_ports "docker_ports"
 #define JSON_KEY_APP_docker_volumes "docker_volumes"
 #define JSON_KEY_APP_docker_network "docker_network"
@@ -621,15 +586,8 @@ namespace web
 {
 	namespace http
 	{
-		/// <summary>
-		/// Predefined method strings for the standard HTTP methods mentioned in the
-		/// HTTP 1.1 specification.
-		/// </summary>
 		typedef std::string method;
 
-		/// <summary>
-		/// Common HTTP methods.
-		/// </summary>
 		class methods
 		{
 		public:
@@ -642,9 +600,6 @@ namespace web
 
 		typedef unsigned short status_code;
 
-		/// <summary>
-		/// Predefined values for all of the standard HTTP 1.1 response status codes.
-		/// </summary>
 		class status_codes
 		{
 		public:
@@ -655,9 +610,6 @@ namespace web
 #undef DAT
 		};
 
-		/// <summary>
-		/// Constants for the HTTP headers mentioned in RFC 2616.
-		/// </summary>
 		class header_names
 		{
 		public:
@@ -668,9 +620,6 @@ namespace web
 #undef DAT
 		};
 
-		/// <summary>
-		/// Constants for MIME types.
-		/// </summary>
 		class mime_types
 		{
 		public:
@@ -699,5 +648,4 @@ public:
 	explicit ConflictException(const std::string &msg) noexcept : std::runtime_error(msg) {}
 };
 
-// cross-platform and safe last error
 const char *last_error_msg();

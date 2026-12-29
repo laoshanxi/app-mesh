@@ -1,10 +1,11 @@
 #pragma once
 
 #include <cstddef>
-#include <json/json.h>
 #include <set>
 #include <stdexcept>
 #include <string>
+
+#include <json/json.h>
 
 class JSON
 {
@@ -15,7 +16,6 @@ public:
 	// Strict parse: rejects malformed JSON, invalid UTF-8 and number overflow
 	// with std::invalid_argument (mapped to HTTP 400 by the request layer)
 	static Json::Value parse(const std::string &text);
-	// Same as parse(text), over a raw byte range (no intermediate string copy)
 	static Json::Value parse(const char *data, std::size_t size);
 
 	// Non-throwing parse: returns a null value on failure, error text in *error
@@ -30,9 +30,6 @@ public:
 	// Reject members outside `allowed`, naming `context` in the error text
 	static void rejectUnknownFields(const Json::Value &obj, const std::set<std::string> &allowed, const char *context);
 
-	// String array with shared validation messages ("<field> must be an array",
-	// "must not be empty", "entries must be non-empty strings"); the target
-	// container decides order and deduplication.
 	template <typename Container>
 	static Container readStringArray(const Json::Value &value, const char *field, bool requireNonEmpty = false)
 	{
@@ -50,7 +47,6 @@ public:
 		return result;
 	}
 
-	// Serialize a string container as a JSON array, preserving its iteration order
 	template <typename Container>
 	static Json::Value toJsonArray(const Container &values)
 	{

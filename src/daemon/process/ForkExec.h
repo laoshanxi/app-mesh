@@ -7,7 +7,6 @@
 #include <sys/types.h>
 #include <vector>
 
-/// One child launch: fork, prepare the child with raw system calls only, exec.
 struct ForkExecRequest
 {
 	std::string executable;               ///< resolved path passed to execve
@@ -37,4 +36,4 @@ struct ForkExecResult
 /// nothing within execTimeout is killed and the launch fails.
 ForkExecResult forkExec(const ForkExecRequest &request);
 
-#endif // !_WIN32
+#endif

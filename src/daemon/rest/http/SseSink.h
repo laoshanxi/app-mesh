@@ -6,9 +6,6 @@
 #include <mutex>
 #include <string>
 
-// Core-side SSE sink contract. The drogon transport owns the concrete stream;
-// pipeline objects only see this interface, so the msgpack boundary between
-// the Adaptor and the worker pool never carries drogon types.
 class SseSink
 {
 public:
@@ -22,10 +19,6 @@ public:
 	virtual bool isOpen() const = 0;
 };
 
-// Live SSE sinks keyed by the X-AppMesh-Sse-Stream marker: the Adaptor
-// registers a sink when the chunked response starts and the worker-side
-// handler resolves it across the msgpack boundary. Entries are weak; the
-// endpoint owner holds the real reference.
 class SseStreamRegistry
 {
 public:

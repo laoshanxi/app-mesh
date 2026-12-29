@@ -8,13 +8,8 @@
 class AppHandler;
 class TaskHandler;
 
-// Route templates registered by TenancyHandler: namespaces, roles, bindings,
-// groups, policy. "{name:!literal}" excludes one literal value a more specific
+// "{name:!literal}" excludes one literal value a more specific
 // sibling route owns.
-// 1. Namespaces and namespace app sub-resources. Sub-resources reuse the
-// legacy handlers: the wrapper rewrites the request to the legacy path and
-// injects the X-AppMesh-Namespace header. "run" is a collection-level POST
-// whose name lives in the body, mirroring /appmesh/apps/run.
 constexpr auto REST_PATH_NAMESPACES = "/appmesh/namespaces";
 constexpr auto REST_PATH_NAMESPACE = "/appmesh/namespaces/{namespace}";
 constexpr auto REST_PATH_NAMESPACE_APPS = "/appmesh/namespaces/{namespace}/apps";
@@ -36,10 +31,6 @@ constexpr auto REST_PATH_SEC_GROUP = "/appmesh/security/groups/{group}";
 constexpr auto REST_PATH_SEC_POLICY = "/appmesh/security/policy";
 constexpr auto REST_PATH_SEC_POLICY_APPLY = "/appmesh/security/policy/apply";
 
-/// Multi-tenancy routes: namespaces, namespace roles and bindings, groups,
-/// and the policy export/apply documents. Namespace app sub-resources rewrite
-/// the request to the legacy path and delegate to AppHandler/TaskHandler with
-/// the X-AppMesh-Namespace header pinned.
 class TenancyHandler : public RestBase
 {
 public:

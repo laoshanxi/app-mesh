@@ -4,9 +4,6 @@
 
 #include <json/json.h>
 
-/// <summary>
-/// Shell mode application manage (create/clean) shell script
-/// </summary>
 struct ShellAppFileGen
 {
 	explicit ShellAppFileGen(const std::string &name, const std::string &cmd, const std::string &execUser, bool sessionLogin,

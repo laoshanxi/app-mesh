@@ -3,7 +3,6 @@
 namespace os
 {
 
-	// RAII wrapper for malloc'd memory
 	template <typename T> class MallocRAII
 	{
 	private:

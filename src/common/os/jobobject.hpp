@@ -9,18 +9,11 @@
 
 const unsigned int SIGKILL = 0x00000009;
 
-// An RAII `HANDLE`.
 class SharedHandle : public std::shared_ptr<void>
 {
 	static_assert(std::is_same<HANDLE, void *>::value, "Expected `HANDLE` to be of type `void*`.");
 
 public:
-	// We delete the default constructor so that the callsite is forced to make
-	// an explicit decision about what the empty `HANDLE` value should be, as it
-	// is not the same for all `HANDLE` types.  For example, `OpenProcess`
-	// returns a `nullptr` for an invalid handle, but `CreateFile` returns an
-	// `INVALID_HANDLE_VALUE` instead. This inconsistency is inherent in the
-	// Windows API.
 	SharedHandle() = delete;
 
 	template <typename Deleter> SharedHandle(HANDLE handle, Deleter deleter) : std::shared_ptr<void>(handle, deleter) {}
@@ -35,10 +28,6 @@ namespace os
 	// Only named job objects are accessible via `OpenJobObject`.
 	inline std::string name_job(pid_t pid) { return Utility::stringFormat("APPMESH_JOB_%d", pid); }
 
-	// `open_job` returns a safe shared handle to the named job object `name`.
-	// `desired_access` is a job object access rights flag.
-	// `inherit_handles` if true, processes created by this
-	// process will inherit the handle. Otherwise, the processes do not inherit this handle.
 	inline SharedHandle open_job(const DWORD desired_access, const BOOL inherit_handles, const std::string &name)
 	{
 		const static char fname[] = "os::open_job() ";
@@ -58,14 +47,13 @@ namespace os
 		return open_job(desired_access, inherit_handles, os::name_job(pid));
 	}
 
-	// `create_job` function creates a named job object using `name`.
 	inline SharedHandle create_job(const std::string &name)
 	{
 		const static char fname[] = "os::create_job() ";
 
 		SharedHandle job_handle(
-			::CreateJobObjectA(nullptr, // Use a default security descriptor, and the created handle cannot be inherited.
-							   name.data()), // The name of the job.
+			::CreateJobObjectA(nullptr,
+							   name.data()),
 			::CloseHandle);
 
 		if (job_handle.get_handle() == nullptr)
@@ -91,11 +79,10 @@ namespace os
 			return false;
 		}
 
-		// Get process handle for `pid`.
 		SharedHandle process_handle(::OpenProcess(
 										// Required access rights to assign to a Job Object.
 										PROCESS_SET_QUOTA | PROCESS_TERMINATE,
-										false, // Don't inherit handle.
+										false,
 										pid),
 									::CloseHandle);
 
@@ -130,7 +117,6 @@ namespace os
 		}
 
 		const BOOL result = ::TerminateJobObject(job_handle.get_handle(),
-												 // The exit code to be used by all processes in the job object.
 												 1);
 
 		if (result == FALSE)

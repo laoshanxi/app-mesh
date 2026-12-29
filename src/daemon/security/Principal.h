@@ -1,10 +1,9 @@
 #pragma once
 
-#include <json/json.h>
-
 #include <string>
 
-/// Identity established by the configured Dex issuer.
+#include <json/json.h>
+
 /// Authorization keys are derived exclusively from (issuer, subject); display claims are
 /// deliberately excluded because they are mutable and therefore unsuitable for ownership.
 class Principal

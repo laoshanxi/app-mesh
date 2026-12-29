@@ -10,16 +10,9 @@
 
 class HttpRequest;
 
-// Decoded, validated path parameters captured by a matched route template.
 using RestPathParams = std::map<std::string, std::string>;
 using RestHandlerFunction = std::function<void(const std::shared_ptr<HttpRequest> &, const RestPathParams &)>;
 
-/// Exact method+path router for the daemon REST API. Replaces the former
-/// regex dispatch: templates use Drogon-style {param} segments parsed once at
-/// registration; request paths match segment by segment, literals before
-/// parameters. Each route declares the permission the dispatcher enforces
-/// before the handler runs (empty = the handler authenticates itself, e.g.
-/// HMAC/internal transports or resource-level AuthorizationEngine checks).
 class RestRouter
 {
 public:
@@ -39,9 +32,6 @@ public:
 	/// Dispatch to the matched route; replies 404/405 when nothing matches.
 	void dispatch(const std::shared_ptr<HttpRequest> &message) const;
 
-	/// Metric label of the route matching method+path (":param" placeholders),
-	/// "unmatched" when no route matches. HEAD reads the GET table; OPTIONS
-	/// scans every table; unknown methods never match.
 	std::string normalizedRoute(const web::http::method &method, const std::string &path) const;
 
 private:

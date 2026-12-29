@@ -3,7 +3,6 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
-
 #ifdef _WIN32
 #include <mstcpip.h>
 #else
@@ -21,11 +20,8 @@
 // 4-byte body length, network byte order) followed by the payload.
 namespace tcpframe
 {
-	// Largest single frame body: an inline HTTP body (128MB) plus envelope.
-	// Bounds the buffer wait for a declared length.
 	constexpr std::size_t MAX_FRAME_BODY_SIZE = 256UL * 1024 * 1024;
 
-	// Short keepalive probes: a peer that dies without a FIN must not look open.
 	inline void enableKeepAlive(int fd)
 	{
 		if (fd < 0)
@@ -56,7 +52,6 @@ namespace tcpframe
 #endif
 	}
 
-	// Appends one framed message (header + payload) to the buffer.
 	inline void appendFrame(trantor::MsgBuffer &buf, const void *data, std::size_t len)
 	{
 		buf.appendInt32(TCP_MESSAGE_MAGIC);

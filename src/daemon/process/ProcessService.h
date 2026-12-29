@@ -32,7 +32,6 @@ public:
 
 	boost::asio::io_context &io();
 
-	/// Queue a task on the io thread; returns immediately.
 	void post(std::function<void()> task);
 
 	/// Queue an application exit-callback task; runs off the engine thread so
@@ -55,17 +54,10 @@ public:
 	void shutdown();
 
 private:
-	/// True when called from the io thread.
 	bool onIoThread() const;
-	/// True when called from the exit-callback thread.
 	bool onCallbackThread() const;
-	/// True when called from the liveness-poll thread.
 	bool onPollThread() const;
-	/// Start the exit-callback thread on first use; no process ever exited
-	/// before, so the thread stays down until the first postCallback().
 	void ensureCallbackThread();
-	/// Start the liveness-poll thread on first use, mirroring the lazy
-	/// exit-callback thread.
 	void ensurePollThread();
 
 	/// One dispatchSync wait; released by shutdown after the io thread joins.

@@ -5,16 +5,13 @@
 #include <cstdint>
 #include <initializer_list>
 #include <string>
+#include <string_view>
 #include <type_traits>
 #include <unordered_map>
 #include <utility>
 
 #include <msgpack.hpp>
-#include <string_view>
 
-
-// Fast, locale-independent ASCII tolower.
-// HTTP headers are strictly ASCII (RFC 7230).
 inline char ascii_tolower(char c)
 {
 	unsigned char uc = static_cast<unsigned char>(c);
@@ -95,13 +92,11 @@ struct CiEqual
 #endif
 
 /**
- * @brief Case-insensitive map for HTTP headers, supporting Msgpack serialization.
  * Keys are stored in lower-case.
  */
 class HttpHeaderMap
 {
 public:
-	// Custom hasher/equal for case-insensitive comparison
 	using MapType = std::unordered_map<std::string, std::string, CiHash, CiEqual>;
 
 	// StringParam: use string_view for C++20+ heterogeneous lookup, otherwise const string&
@@ -127,7 +122,6 @@ public:
 		}
 	}
 
-	// Templated constructor for map-like containers
 	template <typename AssocContainer, typename = std::enable_if_t<std::is_convertible_v<
 										   typename AssocContainer::value_type, std::pair<std::string, std::string>>>>
 	explicit HttpHeaderMap(const AssocContainer &other)
@@ -141,7 +135,6 @@ public:
 
 	std::string &operator[](const std::string &key) { return m_headers[normalize(key)]; }
 
-	// Move optimization for operator[]
 	std::string &operator[](std::string &&key) { return m_headers[normalize(std::move(key))]; }
 
 	size_t erase(StringParam key)
@@ -208,8 +201,6 @@ public:
 #endif
 	}
 
-	// Returns by value to be safe, though slightly less efficient than returning const&
-	// because defaultValue might be temporary.
 	std::string get(StringParam key, const std::string &defaultValue = "") const
 	{
 		auto it = find(key);
@@ -229,7 +220,6 @@ public:
 	const_iterator cend() const noexcept { return m_headers.cend(); }
 
 private:
-	// Normalize in place to avoid extra allocation when passing lvalues
 	static std::string normalize(std::string key)
 	{
 		std::transform(key.begin(), key.end(), key.begin(), ascii_tolower);

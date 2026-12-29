@@ -9,8 +9,6 @@
 
 #include <json/json.h>
 
-/// In-memory cluster membership learned from authorization replication pulls.
-///
 /// A follower announces its advertised host and port on each pull; the owner
 /// keys the announcement by the token label from the pull credential and
 /// returns the node list with the policy snapshot. Followers cache that list,
@@ -47,7 +45,6 @@ public:
 	static int parseInterval(const std::string &value);
 
 	LocalNode localNode();
-	/// Test seam: replace the environment-derived local identity.
 	void configure(const std::string &role, const std::string &host, int port, const std::string &ownerSource = "");
 	void reset();
 
@@ -56,9 +53,7 @@ public:
 	bool observeFollower(const std::string &label, const std::string &hostHeader, const std::string &portHeader,
 						 const std::string &intervalHeader, std::chrono::steady_clock::time_point now = std::chrono::steady_clock::now());
 
-	/// Owner side: node list for the replication snapshot.
 	Json::Value ownerNodesJson(std::chrono::steady_clock::time_point now = std::chrono::steady_clock::now());
-	/// Follower side: adopt the node list carried by the owner snapshot.
 	bool applyOwnerSnapshot(const Json::Value &nodes, std::chrono::steady_clock::time_point now = std::chrono::steady_clock::now());
 	/// Any node: local view served by GET /appmesh/cluster/nodes.
 	Json::Value nodesJson(std::chrono::steady_clock::time_point now = std::chrono::steady_clock::now());

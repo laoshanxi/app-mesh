@@ -5,9 +5,6 @@
 #include <string>
 #include <vector>
 
-/// <summary>
-/// One application log file
-/// </summary>
 struct AppLogFile
 {
 public:
@@ -24,9 +21,6 @@ private:
 	bool m_ownsFile = true;
 };
 
-/// <summary>
-/// Manage stdout log files for an application
-/// </summary>
 class LogFileQueue
 {
 public:

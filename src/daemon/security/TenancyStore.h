@@ -9,7 +9,6 @@
 
 #include <json/json.h>
 
-/// Namespace, role, binding, and group policy store.
 /// Persists to work/config/tenancy.yaml (0600, atomic replace); a replica
 /// serves the owner's replicated snapshot read-only.
 class TenancyStore
@@ -22,23 +21,16 @@ public:
 	void initialize();
 	std::uint64_t revision() const;
 	bool isReplicaMode() const;
-	/// Reject a local mutation when the node is a replication follower.
 	void requireWritable() const;
 	Json::Value replicationSnapshotJson() const;
 	/// All policy data that AuthorizationEngine compiles (namespaces, roles,
 	/// bindings, groups) plus revision and cache generation, read under one lock.
 	Json::Value policySnapshotJson() const;
 	Json::Value replicationStatusJson() const;
-	/// Validate before commit; store the snapshot revision and persist.
-	/// Identical content (ignoring revision) is a no-op. In replica mode an
-	/// older revision is rejected only when the content differs.
+	/// Identical content (ignoring revision) is a no-op.
 	/// Throws on invalid input and leaves the current policy untouched.
 	bool applyReplicatedSnapshot(const Json::Value &root);
 	void validateReplicatedSnapshot(const Json::Value &root) const;
-	/// Restore a previously captured snapshot (content and owner revision) after
-	/// a failed coordinated apply; bypasses the monotonic revision guard and is
-	/// internal to replication. Advances the cache generation so compiled
-	/// snapshots invalidate even when the revision repeats.
 	bool restoreReplicatedSnapshot(const Json::Value &root);
 
 	struct PolicyChange
@@ -55,8 +47,7 @@ public:
 		std::string namespaceName;
 		Json::Value definition;
 	};
-	/// Validate every change against a working copy and commit them together with
-	/// one revision bump. Throws without touching the current policy on failure.
+	/// Throws without touching the current policy on failure.
 	bool applyPolicyChanges(const std::vector<PolicyChange> &changes);
 	bool applyPolicyChanges(const std::vector<PolicyChange> &changes, std::uint64_t expectedRevision);
 

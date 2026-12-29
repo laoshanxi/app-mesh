@@ -4,15 +4,13 @@
 #include <string>
 #include <vector>
 
-/// Filesystem sandbox applied to a native application process (Linux Landlock).
 enum class SandboxMode
 {
-	Off,   ///< unrestricted
+	Off,
 	Write, ///< writes confined to the application workspace and share/
 	Strict ///< Write, and reads limited to the system read baseline
 };
 
-/// The sandbox of one launch; Off leaves the process unrestricted.
 struct SandboxSpec
 {
 	SandboxMode mode = SandboxMode::Off;
@@ -25,11 +23,9 @@ const char *sandboxModeName(SandboxMode mode);
 /// The stricter of two modes (Off < Write < Strict).
 SandboxMode stricterSandboxMode(SandboxMode left, SandboxMode right);
 
-/// Linux Landlock rulesets for sandboxed application processes.
 class LandlockPolicy
 {
 public:
-	/// Access bits the policy handles for `mode` on kernel ABI `abi`.
 	static std::uint64_t handledAccess(SandboxMode mode, int abi);
 	/// Highest Landlock ABI of the running kernel; 0 when Landlock is unavailable.
 	static int detectAbi();

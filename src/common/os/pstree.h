@@ -18,19 +18,16 @@ namespace os
 		// the specified pid could not be found in this process tree.
 		std::shared_ptr<ProcessTree> find(pid_t pid) const;
 
-		// Count the total RES memory usage in the process tree
 		uint64_t totalRssMemBytes() const;
 
 		uint64_t totalFileDescriptors() const;
 
-		// get total CPU time
 		uint64_t totalCpuTime() const;
 
 		std::list<os::Process> getProcesses() const;
 
 		pid_t findLeafPid() const;
 
-		// Checks if the specified pid is contained in this process tree.
 		bool contains(pid_t pid) const;
 
 		operator Process() const;

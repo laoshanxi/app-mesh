@@ -10,22 +10,16 @@
 #include "models.h"
 #include "procstat.hpp"
 
-/// Sentinel pid for "no process", shared across the process layer.
 constexpr pid_t INVALID_PID = -1;
 
 namespace os
 {
-	/// Get the status of a process.
 	std::shared_ptr<ProcessStatus> status(pid_t pid);
 
-	/// Get the command line of a process.
 	std::string cmdline(pid_t pid = 0);
 
-	/// Cross-platform page size.
 	size_t pagesize();
 
-	/// Get a system-wide process snapshot. Callers build the required subtree
-	/// from it, which also supports recovered processes that are not our child.
 	std::list<Process> processes();
 	std::list<Process> processes(const std::vector<pid_t> &rootPids);
 

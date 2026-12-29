@@ -12,15 +12,6 @@
 #include <crt_externs.h>
 #endif
 
-/*
- * How to enable valgrind test :
- *   - touch /opt/appmesh/bin/appmesh.valgrind
- * How to finish test :
- *   - touch /opt/appmesh/bin/appmesh.valgrind.stop
- * Check valgrind report :
- *   - /opt/appmesh/bin/appmesh.valgrind.$pid.log
- */
-
 static char **CMD_ARGV = 0;
 constexpr auto VALGRIND_CMD = "/usr/bin/valgrind";
 constexpr auto VALGRIND_ENABLE_FILE = ".valgrind";
@@ -34,16 +25,11 @@ constexpr auto VALGRIND_ENV_RUN_ONCE = "VALGRIND_ENV_RUN_ONCE";
 	CMD_ARGV = argv;                                                                                                        \
 	valgrind_main();
 
-// Use this for only want to run one time
 static bool RUN_ONE_TIME = false;
 #define VALGRIND_ENTRYPOINT_ONE_TIME(argv)                                                                                  \
 	RUN_ONE_TIME = true;                                                                                                    \
 	VALGRIND_ENTRYPOINT(argv);
 
-/// <summary>
-/// program_name from errno.h
-/// </summary>
-/// <returns></returns>
 std::string binaryName()
 {
 #if defined(__APPLE__)
@@ -54,10 +40,6 @@ std::string binaryName()
 #endif
 }
 
-/// <summary>
-/// self binary full path
-/// </summary>
-/// <returns></returns>
 std::string getExecutablePath()
 {
 	std::string path;
@@ -71,10 +53,6 @@ std::string getExecutablePath()
 	return path;
 }
 
-/// <summary>
-/// full command line
-/// </summary>
-/// <returns></returns>
 std::string getFullCommandLine()
 {
 	auto path = getExecutablePath();
@@ -88,11 +66,6 @@ std::string getFullCommandLine()
 	return path;
 }
 
-/// <summary>
-/// executable process binary name plus extention name exist or not
-/// </summary>
-/// <param name="fileSuffix"></param>
-/// <returns></returns>
 bool binaryExtensionExist(const char *fileSuffix)
 {
 	auto cmdPath = getExecutablePath() + fileSuffix;
@@ -103,21 +76,12 @@ bool binaryExtensionExist(const char *fileSuffix)
 	return false;
 }
 
-/// <summary>
-/// is valgrind enable file exist
-/// </summary>
-/// <returns></returns>
 bool isValgrindEnabled()
 {
 	bool valgrindEnabled = binaryExtensionExist(VALGRIND_ENABLE_FILE);
 	return (access(VALGRIND_CMD, 0) == 0 && valgrindEnabled && !binaryExtensionExist(VALGRIND_STOP_FILE));
 }
 
-/// <summary>
-/// Thread check stop file and exit valgrind to generate report
-/// </summary>
-/// <param name=""></param>
-/// <returns></returns>
 void *valgrindStopMonitorThread(void *)
 {
 	while (true)
@@ -130,9 +94,6 @@ void *valgrindStopMonitorThread(void *)
 	}
 }
 
-/// <summary>
-/// valgrind entrypoint
-/// </summary>
 void valgrind_main()
 {
 	if (!isValgrindEnabled())

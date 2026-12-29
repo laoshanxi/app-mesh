@@ -6,7 +6,6 @@
 #include <string>
 #include <vector>
 
-/// Connection parameters of one outbound forwarding hop.
 struct ForwardingConnectOptions
 {
 	std::string host; // peer host name, also the expected TLS host name
@@ -15,14 +14,12 @@ struct ForwardingConnectOptions
 	bool verifyPeer = false;
 	std::string bearer;     // Authorization header value; empty when the request had none
 	std::string clientCert; // resolved client certificate for mTLS peers; empty when unconfigured
-	std::string clientKey;  // resolved private key of the client certificate
+	std::string clientKey;
 	// False on a plaintext cluster (SSL.SSLEnabled=false): hop without TLS.
 	bool useTLS = true;
 	int timeoutSeconds = 10;
 };
 
-/// Outbound transport of one daemon-to-daemon forwarding connection:
-/// TcpClientStream (TCP API).
 /// Framing is transport specific; request/response correlation stays in ForwardingManager.
 class ForwardingStream
 {

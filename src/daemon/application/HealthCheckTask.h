@@ -2,13 +2,13 @@
 
 #include <memory>
 #include <thread>
+
 class HealthCheckTask
 {
 public:
 	HealthCheckTask();
 	virtual ~HealthCheckTask();
 	void doHealthCheck();
-	/// Spawn the resident worker: one round, then a fixed sleep, repeated.
 	/// Health checks spawn processes and wait, so they must stay off the
 	/// scheduler loop. Call once, after the startup readiness phases (which
 	/// run doHealthCheck() inline).

@@ -26,49 +26,35 @@ namespace WSS
 	class ReplyContext;
 }
 
-// HttpRequest is a wrapper of <web::http::http_request>
-//   - Used for REST server to forward requests to TCP server and wait for TCP result before responding to REST client
-//   - Used for TCP server to send results to REST server
-//   - Serializes between RestTcpServer & RestChildObject
-//   - Handles cross-domain reply headers
 class HttpRequest
 {
 public:
-	// Constructor for deserialization
 	explicit HttpRequest(Request &&request);
 
 	virtual ~HttpRequest();
 
 	// Extracts and parses HTTP body as JSON; malformed input throws
-	// std::invalid_argument with a stable client-facing message. The root may
-	// be any JSON type (the role routes take an array).
-	// Always use this function to get HTTP body for consistent serialization
+	// std::invalid_argument with a stable client-facing message.
 	Json::Value extractJson() const;
 
 	// Same as extractJson(), but also rejects a non-object root with
 	// "request body must be a JSON object".
 	Json::Value extractJsonObject() const;
 
-	// Responds to this HTTP request with status only
 	bool reply(web::http::status_code status) const;
 
-	// Responds to this HTTP request with JSON body
 	bool reply(web::http::status_code status, const Json::Value &body_data) const;
 
-	// Responds to this HTTP request with raw bytes
 	bool reply(web::http::status_code status, const std::vector<std::uint8_t> &body_data) const;
 
-	// Responds to this HTTP request with JSON body and custom headers
 	bool reply(web::http::status_code status, const Json::Value &body_data,
 			   const std::map<std::string, std::string> &headers) const;
 
-	// Responds to this HTTP request with a string body
 	// Callers do NOT need to block waiting for the response to be sent before the body data is destroyed or goes out of
 	// scope
 	bool reply(web::http::status_code status, std::string &body_data,
 			   const std::string &content_type = web::http::mime_types::text_plain_utf8) const;
 
-	// Responds to this HTTP request with string body and custom headers
 	bool reply(web::http::status_code status, const std::string &body_data,
 			   const std::map<std::string, std::string> &headers,
 			   const std::string &content_type = web::http::mime_types::text_plain_utf8) const;
@@ -86,17 +72,15 @@ public:
 	std::string m_relative_uri;
 	std::string m_remote_address;
 	std::string m_connection_id;
-	std::shared_ptr<std::vector<std::uint8_t>> m_body; // Shared pointer to avoid copying large data
+	std::shared_ptr<std::vector<std::uint8_t>> m_body;
 	std::map<std::string, std::string> m_query;
 	HttpHeaderMap m_headers;
 
-	// Sends REST response to client through the transport captured at enqueue time
 	virtual bool reply(const std::string &requestUri, const std::string &uuid, const std::vector<std::uint8_t> &body,
 					   const std::map<std::string, std::string> &headers, const web::http::status_code &status,
 					   const std::string &bodyType) const;
 
 	const std::shared_ptr<WSS::ReplyContext> &wsReplyContext() const { return m_wsReplyContext; }
-	/// Return true when the frontend transport can receive later event frames.
 	bool isPersistentClientTransport() const;
 	const std::string &transportPrincipalId() const { return m_transportPrincipalId; }
 	/// Mark a loopback-only WebSocket session that is restricted to managed worker RPC.
@@ -109,8 +93,6 @@ public:
 
 private:
 	void notifyReply(int status) const;
-	/// Bind the immutable principal established by a WebSocket upgrade. Framed
-	/// requests may omit Authorization; policy is still checked for every route.
 	void bindTransportPrincipal(std::string principalId);
 	std::shared_ptr<HttpReplyMetricState> m_replyMetric;
 	std::shared_ptr<WSS::ReplyContext> m_wsReplyContext;
@@ -119,17 +101,12 @@ private:
 
 class Application;
 
-// HttpRequest that automatically removes Application when reply finishes
-// Used to manage Application lifecycle tied to request completion
 class HttpRequestAutoCleanup : public HttpRequest
 {
 public:
 	explicit HttpRequestAutoCleanup(const std::shared_ptr<HttpRequest> &message, const std::shared_ptr<Application> &appObj);
 	virtual ~HttpRequestAutoCleanup();
 
-	/// Answer sync-runs held on a closed connection: the caller is gone, so its
-	/// on-demand run is stopped and removed instead of living out its lifecycle
-	/// with no one reading the result.
 	static void onConnectionClosed(const std::string &connectionId);
 	/// Pin the request to its connection so onConnectionClosed can find it.
 	/// Call once after construction, while the shared_ptr exists.
@@ -144,8 +121,6 @@ private:
 	std::atomic<int> m_runRetentionSeconds{0};
 };
 
-// HttpRequest with timeout support
-// Automatically responds with timeout status if not replied within specified duration
 class HttpRequestWithTimeout : public HttpRequest, public TimerHandler
 {
 public:
@@ -155,7 +130,6 @@ public:
 
 	bool initTimer(int timeoutSeconds);
 
-	// Timer callback invoked when timeout expires
 	bool onTimerResponse();
 	bool replied() const;
 
@@ -167,7 +141,6 @@ public:
 	virtual std::string sseStreamId() const { return {}; }
 
 protected:
-	// Overridden reply to ensure single response by canceling timer and checking reply flag
 	virtual bool reply(const std::string &requestUri, const std::string &uuid, const std::vector<std::uint8_t> &body,
 					   const std::map<std::string, std::string> &headers, const web::http::status_code &status,
 					   const std::string &bodyType) const override;
@@ -177,8 +150,6 @@ private:
 	mutable std::atomic<bool> m_httpRequestReplyFlag;
 };
 
-// HttpRequest for viewing application output
-// Waits for an application run to finish, then responds with output (or on timeout).
 class HttpRequestOutputView : public HttpRequest, public TimerHandler
 {
 public:
@@ -186,14 +157,10 @@ public:
 	~HttpRequestOutputView();
 	void init();
 
-	// Triggers immediate response with current output
 	void response();
 
-	// Timer callback to respond with application output
 	bool onTimerResponse();
 
-	// Answers every view still held on that HTTP connection: a plain HTTP long-poll pins
-	// its connection, so a client that disconnects must not wait out the timer.
 	static void onConnectionClosed(const std::string &connectionId);
 
 private:
@@ -205,9 +172,6 @@ private:
 	std::atomic_bool m_responseStarted{false};
 };
 
-// Task request parked on an SSE stream: the final reply flows through the
-// sink-bound reply context; this subclass only adds the partial-delivery
-// channel the worker drives via TaskRequest::partialReply.
 class HttpRequestTaskStream : public HttpRequestWithTimeout
 {
 public:
@@ -224,12 +188,6 @@ private:
 	std::string m_sseStreamId;
 };
 
-// Manages task request/response communication between client and server
-// Coordinates message flow for bidirectional task handling
-// Manages task communication between multiple clients and a single server process.
-// Clients send tasks via sendTask (queued); the server fetches one at a time via fetchTask
-// and returns results via replyTask. Each client request gets its own queue entry,
-// so concurrent run_task calls cannot overwrite one another.
 class TaskRequest
 {
 public:
@@ -261,9 +219,9 @@ private:
 private:
 	std::mutex m_mutex;
 	std::string m_processKey;
-	std::queue<std::shared_ptr<HttpRequestWithTimeout>> m_taskQueue; // pending client requests
-	std::shared_ptr<HttpRequestWithTimeout> m_activeTask;            // task currently being processed by server
-	std::shared_ptr<HttpRequestWithTimeout> m_fetchTask;             // server blocking on GET waiting for next task
-	std::shared_ptr<HttpRequestWithTimeout> m_replyTask;             // server PUT with response payload
+	std::queue<std::shared_ptr<HttpRequestWithTimeout>> m_taskQueue;
+	std::shared_ptr<HttpRequestWithTimeout> m_activeTask;
+	std::shared_ptr<HttpRequestWithTimeout> m_fetchTask;
+	std::shared_ptr<HttpRequestWithTimeout> m_replyTask;
 	int m_taskId{0};
 };

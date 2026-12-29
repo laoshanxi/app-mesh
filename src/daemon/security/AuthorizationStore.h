@@ -11,8 +11,6 @@
 
 #include "Principal.h"
 
-/// Auth-stack deployment env names; the single spelling (also read by the
-/// daemon startup banner and the launchers).
 inline constexpr const char *AUTH_MODE_ENV = "APPMESH_AUTH_MODE";
 inline constexpr const char *AUTH_ROLE_ENV = "APPMESH_AUTH_ROLE";
 
@@ -53,7 +51,6 @@ private:
 	std::set<std::string> m_roles;
 };
 
-/// Password-free authorization store keyed by stable Principal ID.
 class AuthorizationStore
 {
 public:
@@ -124,8 +121,6 @@ private:
 		std::map<std::string, std::shared_ptr<AuthorizationPrincipal>> principals;
 		std::map<std::string, ApiKey> apiKeys;
 	};
-	/// Where the parsed document comes from, which decides how API key secrets
-	/// are encoded in it.
 	enum class ApiKeySecretEncoding
 	{
 		Protected, ///< At rest: SecretProtector ciphertext bound to this node's key.

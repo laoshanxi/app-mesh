@@ -20,8 +20,6 @@ struct AuthorizationDecision
 	std::uint64_t revision = 0;
 };
 
-/// Resource-level authorization over namespaces, roles, bindings, and legacy
-/// App share bits. Compiles and caches the tenancy snapshot keyed by revision.
 class AuthorizationEngine
 {
 public:
@@ -39,7 +37,7 @@ public:
 		std::string resourceType; // "apps"; unknown type is denied
 		std::string namespaceName;
 		std::string resourceName;
-		std::string ownerPrincipalId; // App owner_principal_id
+		std::string ownerPrincipalId;
 		int legacyPermission = 11;    // App share bits; ignored outside default namespace
 		std::string legacyGlobalPermission; // Checked only after explicit deny bindings.
 		const SubjectContext *context = nullptr; // null resolves via Security and TenancyStore

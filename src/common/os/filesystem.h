@@ -10,7 +10,6 @@
 
 namespace os
 {
-	/// List files in a directory.
 	std::vector<std::string> ls(const std::string &directory);
 
 	struct FilesystemUsage
@@ -21,7 +20,6 @@ namespace os
 		double usagePercentage = 0.0;
 	};
 
-	/// Get filesystem usage statistics.
 	std::shared_ptr<FilesystemUsage> df(const std::string &path =
 #if defined(_WIN32)
 											"C:\\"
@@ -36,7 +34,6 @@ namespace os
 	/// Get file status including mode, username, and groupname; no value when stat fails.
 	std::optional<std::tuple<int, std::string, std::string>> fileStat(const std::string &path);
 
-	/// Change file permissions using a numeric mode value.
 	bool fileChmod(const std::string &path, uint16_t mode);
 
 	/// Change permissions of an open descriptor (immune to name swaps).
@@ -45,7 +42,6 @@ namespace os
 	/// Change file permissions using a numeric shorthand value (e.g., 755).
 	bool chmod(const std::string &path, uint16_t mode);
 
-	/// Creates a temporary file with the requested mode and writes the content.
 	std::string createTmpFile(const std::string &fileName, const std::string &content, uint16_t mode = 0644);
 
 }

@@ -4,8 +4,6 @@
 #include <set>
 #include <string>
 
-/// Daemon-local authorization capability for the managed Workflow process.
-///
 /// This is deliberately not a JWT or OAuth access token.  It is accepted only on
 /// a loopback TCP connection and is additionally bound to the current Workflow
 /// process UUID.  The signing key never leaves the daemon.

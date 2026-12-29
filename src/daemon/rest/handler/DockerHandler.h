@@ -3,8 +3,6 @@
 #include "../RestBase.h"
 #include "../RestRouter.h"
 
-// Docker image management routes. Container lifecycle stays under /appmesh/apps
-// (the managed-application model owns naming, labels, logs, and security).
 constexpr auto REST_PATH_DOCKER_IMAGES = "/appmesh/docker/images";
 constexpr auto REST_PATH_DOCKER_IMAGE_INSPECT = "/appmesh/docker/images/inspect";
 constexpr auto REST_PATH_DOCKER_IMAGE_PULL = "/appmesh/docker/images/pull";

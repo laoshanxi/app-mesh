@@ -1,6 +1,7 @@
 #pragma once
 
 #include <atomic>
+#include <filesystem>
 #include <memory>
 #include <mutex>
 #include <set>
@@ -8,7 +9,6 @@
 #include <vector>
 
 #include <boost/unordered/concurrent_flat_map.hpp>
-#include <filesystem>
 #include <json/json.h>
 
 class RestHandler;
@@ -16,21 +16,15 @@ class AuthorizationStore;
 class Label;
 class Application;
 
-/// <summary>
-/// Configuration file <config.yaml> parse/update
-/// </summary>
 struct JsonDocker
 {
-	// Docker container support master switch; absent key keeps true so an
-	// upgrade never silently strands existing container applications.
 	bool m_enable = true;
-	// off | audit | enforce; anything else keeps the safe default.
+	// Host security policy: off | audit | enforce; anything else keeps the default.
 	std::string m_hostSecurityPolicy = "enforce";
 	static std::shared_ptr<JsonDocker> FromJson(const Json::Value &jsonValue);
 	Json::Value AsJson() const;
 };
 
-/// Node-level sandbox switch and default mode (config.yaml `Sandbox`).
 struct JsonSandbox
 {
 	bool m_enable = true;
@@ -60,12 +54,9 @@ public:
 	{
 		static std::shared_ptr<JsonSsl> FromJson(const Json::Value &jsonObj);
 		Json::Value AsJson() const;
-		// False = plaintext listeners (TLS terminates at an upstream gateway).
 		bool m_sslEnabled;
 		bool m_sslVerifyServer;
 		bool m_sslVerifyClient;
-		// Packaged defaults so a minimal config.yaml still provisions and
-		// resolves the generated set; empty would silently skip auto-TLS.
 		std::string m_certFile = "ssl/server.pem";
 		std::string m_certKeyFile = "ssl/server-key.pem";
 		std::string m_clientCertFile;

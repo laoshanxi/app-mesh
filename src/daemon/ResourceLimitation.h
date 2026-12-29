@@ -23,7 +23,6 @@ public:
 	// CPU cores (fractional) compiled to NanoCPUs; 0 = unspecified.
 	double m_cpuCores;
 
-	// runtime info
 	std::string m_name;
 	int m_index;
 };

@@ -14,8 +14,6 @@ class ForwardingStream;
 class HttpRequest;
 class Response;
 
-/// Represents a single forwarding connection to a remote host, with a map
-/// of pending requests awaiting responses (correlated by UUID).
 struct ForwardingConnection
 {
 	struct PendingRequest
@@ -40,7 +38,6 @@ struct ForwardingConnection
 	// Time the oldest pending request was added; staleness is measured from it.
 	std::atomic<int64_t> oldestPendingTime{0};
 
-	// Identity of the hop, so the pool key never has to be parsed apart.
 	std::string host;
 	int port = 0;
 	std::string bearerFingerprint;
@@ -59,15 +56,12 @@ struct ForwardingConnection
 	/// Expires overdue pending requests with 504; returns true if the connection should be evicted.
 	bool expireTimedOut(int64_t nowMs);
 
-	/// True when any pending request has passed its deadline.
 	bool hasStaleRequests();
 
 	/// True when the hop carries no work and stayed silent past the idle bound.
 	bool idleReapable();
 };
 
-/// Manages a pool of forwarding connections to remote hosts.
-///
 /// Key rule: getOrCreateConnection() must not touch the pool map while the
 /// blocking connect/TLS handshake runs — map operations are internally
 /// locked, so a connect inside a visitation would stall the event loop's

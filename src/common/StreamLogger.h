@@ -1,7 +1,8 @@
 #pragma once
 
-#include <spdlog/spdlog.h>
 #include <sstream>
+
+#include <spdlog/spdlog.h>
 
 class StreamLogger
 {
@@ -13,7 +14,6 @@ private:
 public:
 	StreamLogger(spdlog::level::level_enum lvl, spdlog::source_loc loc) : lvl_(lvl), loc_(loc) {}
 
-	// Destructor performs the actual logging
 	~StreamLogger()
 	{
 		spdlog::log(loc_, lvl_, oss_.str());
@@ -26,8 +26,6 @@ public:
 	}
 };
 
-// HELPER: Use a Voidify class to handle the ternary operator syntax safely
-// This allows the macro to work inside if/else blocks without braces.
 class LogVoidify
 {
 public:
@@ -40,7 +38,6 @@ public:
 		? (void)0                                                                                                           \
 		: LogVoidify() & StreamLogger(level, spdlog::source_loc{__FILE__, __LINE__, SPDLOG_FUNCTION})
 
-// 3. User Macros
 #define LOG_DBG LOG_STREAM(spdlog::level::debug)
 #define LOG_INF LOG_STREAM(spdlog::level::info)
 #define LOG_WAR LOG_STREAM(spdlog::level::warn)

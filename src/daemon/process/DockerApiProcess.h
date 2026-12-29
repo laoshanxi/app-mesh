@@ -35,10 +35,6 @@ std::string dockerUnavailableReason();
 std::vector<std::string> dockerHostSecurityFindings(Json::Value &createBody, const std::string &workspaceRoot = {},
 													const std::string &hostWorkspaceRoot = {});
 
-// Docker container process object: the daemon owns the run-state machine and
-// drives the agent's container lifecycle service (docker_service.go) over the
-// loopback REST listener with PSK-signed requests. Blocking calls on the
-// dedicated ProcessService threads, exactly like before.
 class DockerApiProcess : public AppProcess
 {
 public:
@@ -61,13 +57,10 @@ public:
 	// application of another node sharing the Docker engine.
 	static std::string namespacedContainerName(const std::string &appName);
 
-	// Returns the docker container PID from the inspect projection.
 	pid_t getpid() const override;
 
-	// Get container ID
 	std::string containerId() const override;
 
-	// Get process exit code from the inspect projection
 	int returnValue() const override;
 
 	// Get stdout content from the agent's demultiplexed log projection; once the
@@ -75,17 +68,14 @@ public:
 	const std::string getOutputMsg(long *position = nullptr, int maxSize = APP_STD_OUT_VIEW_DEFAULT_SIZE,
 								   bool readLine = false) override;
 
-	// Health probe inside the container via the exec operation
 	std::optional<int> execHealthProbe(const std::string &cmd) override;
 
-	// Docker-authoritative exit verdict (inspect Running/ExitCode)
 	void reportBackendExit() override;
 
 	// Re-bind a recovered run to its container by name + ownership labels
 	// (inspect), refreshing the container ID and running cache.
 	void adoptRecoveredContainer() override;
 
-	// Image HEALTHCHECK verdict from the inspect projection (Health status)
 	std::optional<int> containerHealthVerdict() override;
 
 	// An image pull is a detached activity without a PID; the run stays
@@ -117,7 +107,6 @@ private:
 	// The agent's inspect projection; nullopt on any failure, never a fabricated state.
 	std::optional<Json::Value> inspectState(const std::string &idOrName) const;
 
-	// The agent's log projection joined back into plain text (timestamps dropped).
 	static std::string joinLogLines(const Json::Value &logs);
 
 	// This run's own stdout slot (where terminateImpl archives the container
@@ -129,19 +118,15 @@ private:
 
 	void setContainerId(const std::string &containerId);
 	std::string takeContainerId();
-	// The pre-namespacing name, kept to clean up containers of older versions.
 	const std::string &legacyContainerName() const { return m_legacyContainerName; }
 
-	// Immutable container identity.
 	const std::string m_containerName;
 	const std::string m_dockerImage;
 	const std::string m_legacyContainerName;
 	// Where the exit archive lands; empty without a stdout file.
 	std::string m_stdoutFile;
 
-	// Liveness without a visible host PID: Docker is the authority.
 	bool needsAlwaysExitPoll() const override;
-	// True when a backstop inspect is due even while the markers stay fresh.
 	bool backendLivenessPollDue() const override;
 	// Set right after attach(): the host PID is observable (classic host deployment).
 	std::atomic_bool m_hostPidVisible{false};
@@ -150,11 +135,9 @@ private:
 	// bounds how long fresh event markers can suppress the authoritative poll.
 	mutable std::atomic<int64_t> m_lastBackendPollMs{0};
 
-	// A pull is a detached thread kept alive through the in-flight flag.
 	std::atomic_bool m_pullInFlight{false};
 	std::atomic_bool m_pullCancelled{false};
 	std::string m_containerId;
 
-	// Guards the container id.
 	mutable std::mutex m_dockerMutex;
 };

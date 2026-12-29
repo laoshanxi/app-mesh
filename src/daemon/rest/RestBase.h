@@ -11,9 +11,6 @@ class Application;
 class DaemonContext;
 class HttpRequest;
 
-/// REST base class: Dex bearer extraction and permission checking shared by
-/// the domain handlers. Dependencies come from the DaemonContext injected at
-/// construction; stores and engines outside it are reached transitionally.
 class RestBase
 {
 public:
@@ -23,9 +20,7 @@ public:
 protected:
 	/// Check permission for the request, returns the authenticated principal ID.
 	std::string permissionCheck(const std::shared_ptr<HttpRequest> &message, const std::string &permission);
-	/// Extract and normalize the Dex bearer token from the Authorization header.
 	std::string getBearerToken(const std::shared_ptr<HttpRequest> &message);
-	/// Resource-level application authorization through the AuthorizationEngine.
 	void checkAppAccessPermission(const std::shared_ptr<HttpRequest> &message, const std::shared_ptr<Application> &app,
 								  const std::string &action, const std::string &authenticatedPrincipal = "");
 

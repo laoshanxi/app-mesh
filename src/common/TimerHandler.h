@@ -12,7 +12,6 @@
 #include <boost/asio/io_context.hpp>
 
 /**
- * @brief Timer callback function type.
  * @return true to continue recurring timer, false to stop. Ignored for one-shot timers.
  */
 using TimerCallback = std::function<bool(void)>;
@@ -27,12 +26,7 @@ inline bool isValidTimerId(const std::atomic_long &timerId) noexcept
 }
 
 /**
- * @class TimerHandler
- * @brief Base class for objects requiring timer functionality.
- *
- * Uses std::enable_shared_from_this to prevent premature destruction while timers are active.
  * For lambda-only timers without an object, use TIMER_MANAGER directly.
- *
  * @note Does not support stack allocation due to enable_shared_from_this.
  */
 class TimerHandler : public std::enable_shared_from_this<TimerHandler>
@@ -41,12 +35,7 @@ public:
 	virtual ~TimerHandler() = default;
 
 	/**
-	 * @brief Registers a timer bound to this object.
-	 *
-	 * @param delayMilliseconds Initial delay in milliseconds.
 	 * @param intervalMilliseconds Interval in milliseconds. 0 for one-shot timer.
-	 * @param from Source identifier for logging.
-	 * @param handler Callback invoked on expiration.
 	 * @return Stable timer token (never reused), or INVALID_TIMER_ID on failure.
 	 */
 	long registerTimer(std::size_t delayMilliseconds, std::size_t intervalMilliseconds, const std::string &from,
@@ -63,8 +52,6 @@ public:
 					   const std::string &from, const TimerCallback &handler);
 
 	/**
-	 * @brief Cancels a timer.
-	 *
 	 * @param timerId Timer token (atomically reset to INVALID_TIMER_ID).
 	 * @return true if the timer was still active. Cancellation takes effect on the
 	 *         io thread asynchronously; a callback already dispatching runs to completion.
@@ -80,12 +67,9 @@ private:
 	TimerHandler &operator=(const TimerHandler &) = delete;
 };
 
-class TimerState; // Internal per-timer state, defined in TimerHandler.cpp.
+class TimerState;
 
 /**
- * @class TimerManager
- * @brief Singleton for managing all timer events.
- *
  * A dedicated thread runs a boost::asio::io_context of steady_timer instances
  * (monotonic clock). Callbacks execute on that thread without any lock held.
  */
@@ -96,13 +80,8 @@ public:
 	~TimerManager();
 
 	/**
-	 * @brief Registers a timer with optional TimerHandler binding.
-	 *
-	 * @param delayMilliseconds Initial delay in milliseconds.
 	 * @param intervalMilliseconds Interval in milliseconds. 0 for one-shot.
-	 * @param from Source identifier for logging.
 	 * @param timerObj Optional shared_ptr to TimerHandler (nullptr for lambda-only), kept alive until the timer stops.
-	 * @param handler Callback invoked on expiration.
 	 * @return Stable timer token, or INVALID_TIMER_ID on failure (logged at CRITICAL here).
 	 */
 	long registerTimer(std::size_t delayMilliseconds, std::size_t intervalMilliseconds, const std::string &from,
@@ -112,7 +91,6 @@ public:
 	long registerTimer(std::atomic_long &timerId, std::size_t delayMilliseconds, std::size_t intervalMilliseconds,
 					   const std::string &from, std::shared_ptr<TimerHandler> timerObj, const TimerCallback &handler);
 
-	/// @brief Convenience overload for lambda-only timers.
 	long registerTimer(std::size_t delayMilliseconds, std::size_t intervalMilliseconds, const std::string &from,
 					   const TimerCallback &handler);
 
@@ -143,7 +121,6 @@ private:
 	long m_nextTimerToken{1};
 };
 
-/// @brief Process-wide TimerManager singleton (thread-safe function-local static).
 struct TIMER_MANAGER
 {
 	static TimerManager *instance()

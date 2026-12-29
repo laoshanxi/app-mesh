@@ -12,8 +12,6 @@
 class SharedMemory;
 
 /*
-Hash-based Message Authentication Code.
-
 One instance per managed system process spawn: the constructor generates a
 fresh pre-shared key, so a restart always proves itself with a new key.
 */
@@ -26,7 +24,6 @@ public:
 	std::string generateHMAC(const std::string &message) const;
 	bool verifyHMAC(const std::string &message, const std::string &receivedHmac) const;
 
-	// Pre-Shared-Key operations
 	// Returns the absolute path of the segment holding the key, for export to
 	// the child via ENV_PSK_SHM (empty on failure).
 	// execUser: when non-empty, the shared memory segment is handed to that

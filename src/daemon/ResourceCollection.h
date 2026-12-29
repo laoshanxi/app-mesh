@@ -20,7 +20,6 @@ struct HostNetInterface
 	std::string address;
 };
 
-// Host name of the machine this daemon runs on
 #define MY_HOST_NAME ResourceCollection::instance()->getHostName()
 
 struct HostResource
@@ -50,11 +49,9 @@ class ResourceCollection
 public:
 	ResourceCollection();
 	~ResourceCollection() = default;
-	// Internal Singleton.
 	static std::unique_ptr<ResourceCollection> &instance();
 
 	std::string getHostName() const;
-	// Return a snapshot rather than exposing the mutable collector state.
 	HostResource getHostResource();
 	pid_t getPid();
 

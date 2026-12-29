@@ -10,7 +10,6 @@
 class Application;
 class TimerHandler;
 
-// Abstract base for stdout dispatch strategies.
 class StdoutStrategy
 {
 public:

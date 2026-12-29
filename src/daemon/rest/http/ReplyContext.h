@@ -13,7 +13,6 @@ class Response;
 
 namespace WSS
 {
-	// Reply context for thread-safe asynchronous responses.
 	class ReplyContext
 	{
 	public:
@@ -28,7 +27,6 @@ namespace WSS
 			Framed
 		};
 
-		// HTTP reply context (status/body/headers callback).
 		explicit ReplyContext(ProtocolType protocolType, ReplyCallback callback, std::string connectionId = "",
 							  uint64_t numericId = 0, std::string peerAddress = "", std::string principalId = "")
 			: m_protocolType(protocolType), m_callback(std::move(callback)), m_connectionId(std::move(connectionId)),
@@ -37,7 +35,6 @@ namespace WSS
 			assert(protocolType == ProtocolType::Http);
 		}
 
-		// Framed transports serialize the Response into their own send buffer.
 		explicit ReplyContext(FramedReplyCallback callback, std::string connectionId = "", uint64_t numericId = 0,
 							  std::string peerAddress = "", std::string principalId = "")
 			: m_protocolType(ProtocolType::Framed), m_framedCallback(std::move(callback)),
@@ -49,14 +46,11 @@ namespace WSS
 		ReplyContext(const ReplyContext &) = delete;
 		ReplyContext &operator=(const ReplyContext &) = delete;
 
-		// Send HTTP response
 		void replyHTTP(std::string &&httpStatus, std::string &&body, Headers &&headers, std::string &&contentType)
 		{
 			invokeCallback(std::move(body), httpStatus, headers, contentType, true, false);
 		}
 
-		// Send a framed (WebSocket/TCP) response: the transport serializes the
-		// Response into its own send buffer.
 		void replyWebSocket(const Response &response, bool isLast = false, bool isBinary = true)
 		{
 			invokeFramedCallback(response, isLast, isBinary);
@@ -68,7 +62,6 @@ namespace WSS
 			return m_completed;
 		}
 
-		// Mark the context as aborted (e.g., client disconnected).
 		// Prevents further callbacks and releases captured resources.
 		void markAborted()
 		{
@@ -81,7 +74,6 @@ namespace WSS
 				m_framedCallback = nullptr;
 				hook = std::exchange(m_abortHook, nullptr);
 			}
-			// Outside the lock: the hook tears down the transport session.
 			if (hook)
 				hook();
 		}

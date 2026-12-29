@@ -1,5 +1,3 @@
-// C++11 lightweight wrapper around uriparser to provide simple Boost::url-like API.
-
 #pragma once
 
 #include <charconv>
@@ -7,6 +5,7 @@
 #include <cstring>
 #include <map>
 #include <string>
+
 #include <uriparser/Uri.h>
 
 class Uri
@@ -165,7 +164,6 @@ public:
 	}
 
 private:
-	// Inner RAII Class for uriparser resource management
 	class UriWrapper
 	{
 		UriUriA m_uri;

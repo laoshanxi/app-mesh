@@ -6,11 +6,6 @@
 
 #include "ReplayGuard.h"
 
-/// Per-request anti-replay and signature enforcement (REST.RequestReplayProtection
-/// / REST.RequestSignature). This is the shared decision point for all three
-/// transports: Worker::process feeds it the deserialized request, the drogon
-/// file endpoints feed it the streamed-upload view (no body binding).
-///
 /// evaluate() is pure: it never replies, it decides. Callers own the response.
 class RequestHardening
 {
@@ -24,8 +19,6 @@ public:
 		std::size_t bodySize = 0;
 		std::string bearer;             // raw Authorization value, empty when absent
 		std::string transportPrincipal; // WSS-pinned principal, empty otherwise
-		/// TCP/WSS transports can receive event frames; their per-message uuid
-		/// doubles as the replay nonce so old clients need no change.
 		bool persistentTransport = false;
 		std::string fallbackNonce; // request uuid
 		// The four signature headers, empty when absent.
@@ -46,8 +39,8 @@ public:
 			Reject,
 		};
 		Action action = Action::Allow;
-		int status = 0;      // HTTP status on Reject
-		std::string reason;  // rejection / audit detail
+		int status = 0;
+		std::string reason;
 		bool audit = false;  // true when a violation was detected but tolerated
 	};
 
@@ -64,8 +57,6 @@ public:
 
 	Decision evaluate(const Input &input);
 
-	/// Exposed for tests and for the daemon's own loopback internal capabilities,
-	/// which are loopback-only and TTL-bound (see InternalCapability).
 	const ReplayGuard &guard() const { return m_guard; }
 
 private:
