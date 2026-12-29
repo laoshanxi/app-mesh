@@ -164,19 +164,24 @@ TEST_CASE("The application sandbox follows the node policy", "[process][sandbox]
 		REQUIRE_FALSE(app->AsJson(false).isMember("sandbox_workdir"));
 	}
 
-	SECTION("containers and system applications are never sandboxed")
+	SECTION("containers get a workspace but no Landlock mode; system applications are not sandboxed")
 	{
 		configure(dir.path, "write");
 		::setenv("DOCKER_HOST", "tcp://127.0.0.1:1", 1);
 		const auto container = define(object({"docker_image", "alpine:3.19"}));
 		REQUIRE(container->effectiveSandboxMode() == SandboxMode::Off);
-		REQUIRE_FALSE(container->AsJson(true).isMember("sandbox_mode"));
+		const auto containerView = container->AsJson(true);
+		REQUIRE_FALSE(containerView.isMember("sandbox_mode"));
+		REQUIRE(containerView["sandbox_workdir"].asString() == workspaceOf("sandbox-app"));
 		::unsetenv("DOCKER_HOST");
 
 		auto system = object({"owner_principal_id", "system:appmesh"});
 		system["system"] = true;
-		REQUIRE(define(system)->effectiveSandboxMode() == SandboxMode::Off);
-		REQUIRE_FALSE(define(system)->AsJson(true).isMember("sandbox_mode"));
+		const auto systemApp = define(system);
+		REQUIRE(systemApp->effectiveSandboxMode() == SandboxMode::Off);
+		const auto systemView = systemApp->AsJson(true);
+		REQUIRE_FALSE(systemView.isMember("sandbox_mode"));
+		REQUIRE_FALSE(systemView.isMember("sandbox_workdir"));
 	}
 
 	SECTION("a run instance works in a workspace named after its base application")

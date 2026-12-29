@@ -1,15 +1,21 @@
 #include "Adaptor.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cctype>
 #include <charconv>
 #include <chrono>
+#include <condition_variable>
 #include <cstring>
+#include <deque>
 #include <filesystem>
 #include <fstream>
+#include <functional>
+#include <mutex>
 #include <optional>
 #include <stdexcept>
 #include <sys/stat.h>
+#include <thread>
 
 #ifdef _WIN32
 #include <mstcpip.h>
@@ -264,50 +270,80 @@ namespace
 		return resolved;
 	}
 
+	std::shared_ptr<Application> findStreamApp(const std::string &appName, const std::string &namespaceName)
+	{
+		auto app = Configuration::instance()->getAppInNamespace(appName, namespaceName, false);
+		if (!app && namespaceName == "default" && appName == WORKFLOW_APP_NAME)
+			app = Configuration::instance()->getApp(WORKFLOW_APP_NAME, false);
+		return app;
+	}
+
+	bool streamNamespaceAllowed(const std::string &principalId, const std::string &requestedNamespace)
+	{
+		if (requestedNamespace != "system")
+			return true;
+		try
+		{
+			return Security::instance()->permissions(principalId).count(PERMISSION_KEY_app_manage_all) != 0;
+		}
+		catch (const std::exception &)
+		{
+			return false;
+		}
+	}
+
+	bool streamAccessAllowed(const std::string &principalId, const std::shared_ptr<Application> &app,
+							 const std::string &action, const std::string &requestedNamespace)
+	{
+		if (!app || !streamNamespaceAllowed(principalId, requestedNamespace))
+			return false;
+		AuthorizationEngine::Request request;
+		request.principalId = principalId;
+		request.action = action;
+		request.resourceType = "apps";
+		request.namespaceName = app->getNamespace();
+		request.resourceName = app->getName();
+		request.ownerPrincipalId = app->getOwnerPrincipalId();
+		request.legacyPermission = app->getOwnerPermission();
+		if (!AuthorizationEngine::instance().decide(request).allow)
+			return false;
+		if (action == "output" && app->isSystemProtected())
+		{
+			request.action = "edit";
+			if (!AuthorizationEngine::instance().decide(request).allow)
+				return false;
+		}
+		return true;
+	}
+
 	std::shared_ptr<Application> authorizeStreamApp(const drogon::HttpRequestPtr &req, const drogon::AdviceCallback &callback,
-												   const std::string &appName, const std::string &action)
+												   const std::string &appName, const std::string &action,
+												   std::string *principalIdOut = nullptr, std::string *namespaceOut = nullptr)
 	{
 		const static char fname[] = "authorizeStreamApp() ";
 		try
 		{
 			const auto principalId = authorize(req->getHeader(web::http::header_names::authorization));
 			const auto namespaceName = streamRequestNamespace(req);
-			if (namespaceName == "system")
+			if (!streamNamespaceAllowed(principalId, namespaceName))
 			{
-				bool manageAll = false;
-				try
-				{
-					manageAll = Security::instance()->permissions(principalId).count(PERMISSION_KEY_app_manage_all) != 0;
-				}
-				catch (const std::exception &)
-				{
-				}
-				if (!manageAll)
-				{
-					callback(plainResponse(drogon::k403Forbidden, "Permission denied"));
-					return {};
-				}
+				callback(plainResponse(drogon::k403Forbidden, "Permission denied"));
+				return {};
 			}
-			auto app = Configuration::instance()->getAppInNamespace(appName, namespaceName, false);
-			if (!app && namespaceName == "default" && appName == WORKFLOW_APP_NAME)
-				app = Configuration::instance()->getApp(WORKFLOW_APP_NAME, false);
+			auto app = findStreamApp(appName, namespaceName);
 			if (!app)
 				throw NotFoundException("No such application");
-			AuthorizationEngine::Request request;
-			request.principalId = principalId;
-			request.action = action;
-			request.resourceType = "apps";
-			request.namespaceName = app->getNamespace();
-			request.resourceName = app->getName();
-			request.ownerPrincipalId = app->getOwnerPrincipalId();
-			request.legacyPermission = app->getOwnerPermission();
-			if (!AuthorizationEngine::instance().decide(request).allow)
+			if (!streamAccessAllowed(principalId, app, action, namespaceName))
 			{
 				LOG_WAR << fname << "Principal <" << principalId << "> is not allowed to <" << action << "> app <"
 						<< appName << ">";
 				callback(plainResponse(drogon::k403Forbidden, "Permission denied"));
 				return {};
 			}
+			if (principalIdOut)
+				*principalIdOut = principalId;
+			if (namespaceOut)
+				*namespaceOut = namespaceName;
 			return app;
 		}
 		catch (const AuthorizationException &)
@@ -327,6 +363,105 @@ namespace
 			replyUnauthorized(callback);
 		}
 		return {};
+	}
+
+	struct SseAuthQueue
+	{
+		std::mutex mutex;
+		std::condition_variable ready;
+		std::deque<std::function<void()>> jobs;
+	};
+
+	SseAuthQueue &sseAuthQueue()
+	{
+		static auto *queue = new SseAuthQueue();
+		return *queue;
+	}
+
+	void scheduleSseAuthCheck(std::function<void()> job)
+	{
+		auto &queue = sseAuthQueue();
+		static const bool started = []()
+		{
+			auto &workerQueue = sseAuthQueue();
+			std::thread(
+				[&workerQueue]()
+				{
+					for (;;)
+					{
+						std::function<void()> next;
+						{
+							std::unique_lock lock(workerQueue.mutex);
+							workerQueue.ready.wait(lock, [&workerQueue]() { return !workerQueue.jobs.empty(); });
+							next = std::move(workerQueue.jobs.front());
+							workerQueue.jobs.pop_front();
+						}
+						try
+						{
+							next();
+						}
+						catch (...)
+						{
+						}
+					}
+				})
+				.detach();
+			return true;
+		}();
+		(void)started;
+		{
+			std::lock_guard lock(queue.mutex);
+			queue.jobs.push_back(std::move(job));
+		}
+		queue.ready.notify_one();
+	}
+
+	void setSseHeartbeatCheck(const std::shared_ptr<SseStream> &sink, const std::string &authorization,
+							  const std::string &expectedPrincipal = {}, std::function<bool()> authorizeCheck = {})
+	{
+		if (!sink || authorization.empty())
+			return;
+		const auto inFlight = std::make_shared<std::atomic_bool>(false);
+		const std::weak_ptr<SseStream> weakSink = sink;
+		sink->setOnHeartbeat(
+			[weakSink, authorization, expectedPrincipal, authorizeCheck = std::move(authorizeCheck), inFlight]() -> bool
+			{
+				if (inFlight->exchange(true))
+					return true;
+				try
+				{
+					scheduleSseAuthCheck(
+						[weakSink, authorization, expectedPrincipal, authorizeCheck, inFlight]()
+						{
+							bool valid = false;
+							try
+							{
+								const auto principal = Security::authenticateBearerAuthorization(authorization);
+								valid = (expectedPrincipal.empty() || principal.id() == expectedPrincipal) &&
+										(!authorizeCheck || authorizeCheck());
+							}
+							catch (...)
+							{
+								valid = false;
+							}
+							try
+							{
+								if (auto stream = weakSink.lock(); stream && !valid)
+									stream->close();
+							}
+							catch (...)
+							{
+							}
+							inFlight->store(false);
+						});
+					return true;
+				}
+				catch (...)
+				{
+					inFlight->store(false);
+					return false;
+				}
+			});
 	}
 
 	std::shared_ptr<SseStream> startSseResponse(const drogon::HttpRequestPtr &req, drogon::AdviceCallback &callback)
@@ -1120,25 +1255,11 @@ void DrogonAdaptor::handleOutputStream(const drogon::HttpRequestPtr &req, drogon
 		callback(plainResponse(drogon::k404NotFound, "Application not found"));
 		return;
 	}
-	const auto app = authorizeStreamApp(req, callback, appName, "output");
+	std::string streamPrincipalId;
+	std::string streamNamespace;
+	const auto app = authorizeStreamApp(req, callback, appName, "output", &streamPrincipalId, &streamNamespace);
 	if (!app)
 		return;
-	if (app->isSystemProtected())
-	{
-		AuthorizationEngine::Request request;
-		request.principalId = authorize(req->getHeader(web::http::header_names::authorization));
-		request.action = "edit";
-		request.resourceType = "apps";
-		request.namespaceName = app->getNamespace();
-		request.resourceName = app->getName();
-		request.ownerPrincipalId = app->getOwnerPrincipalId();
-		request.legacyPermission = app->getOwnerPermission();
-		if (!AuthorizationEngine::instance().decide(request).allow)
-		{
-			callback(plainResponse(drogon::k403Forbidden, "Permission denied"));
-			return;
-		}
-	}
 
 	const auto processUuid = streamQueryParam(req, HTTP_QUERY_KEY_process_uuid);
 	const bool follow = streamQueryParam(req, "follow") != "false";
@@ -1234,7 +1355,13 @@ void DrogonAdaptor::handleOutputStream(const drogon::HttpRequestPtr &req, drogon
 
 	sink->setOnClosed([endFollow]() { endFollow("disconnected", {}); });
 
-	const auto streamPrincipalId = authorize(req->getHeader(web::http::header_names::authorization));
+	setSseHeartbeatCheck(
+		sink, req->getHeader(web::http::header_names::authorization), streamPrincipalId,
+		[app, streamPrincipalId, streamNamespace]()
+		{
+			const auto current = findStreamApp(app->getName(), streamNamespace);
+			return current == app && streamAccessAllowed(streamPrincipalId, current, "output", streamNamespace);
+		});
 	const auto subId = DaemonContext::instance()->eventDispatcher().subscribe(
 		appName,
 		static_cast<uint32_t>(AppEventType::STDOUT_OUTPUT) | static_cast<uint32_t>(AppEventType::PROCESS_EXIT) |
@@ -1380,13 +1507,22 @@ void DrogonAdaptor::handleTaskStream(const drogon::HttpRequestPtr &req, drogon::
 		callback(plainResponse(drogon::k404NotFound, "Application not found"));
 		return;
 	}
-	const auto app = authorizeStreamApp(req, callback, appName, "task");
+	std::string taskPrincipalId;
+	std::string streamNamespace;
+	const auto app = authorizeStreamApp(req, callback, appName, "task", &taskPrincipalId, &streamNamespace);
 	if (!app)
 		return;
 	auto sink = startSseResponse(req, callback);
 	if (!sink)
 		return;
 	sink->setOnClosed([app, streamId = sink->id()]() { app->deleteTask(streamId); });
+	setSseHeartbeatCheck(
+		sink, req->getHeader(web::http::header_names::authorization), taskPrincipalId,
+		[app, taskPrincipalId, streamNamespace]()
+		{
+			const auto current = findStreamApp(app->getName(), streamNamespace);
+			return current == app && streamAccessAllowed(taskPrincipalId, current, "task", streamNamespace);
+		});
 
 	auto replyCtx = std::make_shared<WSS::ReplyContext>(
 		WSS::ReplyContext::ProtocolType::Http,

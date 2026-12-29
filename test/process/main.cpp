@@ -423,6 +423,213 @@ TEST_CASE("Docker container naming carries the node identity", "[docker]")
 			"appmesh-" + dockerNodeIdentity() + "-demo");
 }
 
+TEST_CASE("Docker HostSecurityPolicy flags host-facing container settings", "[docker][security]")
+{
+	const auto hasFinding = [](const std::vector<std::string> &findings, const std::string &needle)
+	{
+		return std::any_of(findings.begin(), findings.end(),
+						   [&needle](const std::string &item) { return item.find(needle) != std::string::npos; });
+	};
+
+	SECTION("host path binds are denied by default while named volumes stay allowed")
+	{
+		Json::Value body;
+		body["HostConfig"]["Binds"][0] = "/etc:/hostetc:rw";
+		body["HostConfig"]["Binds"][1] = "/opt/appmesh-docker/work:/work:rw";
+		body["HostConfig"]["Binds"][2] = "data:/data";
+		const auto findings = dockerHostSecurityFindings(body);
+		REQUIRE(hasFinding(findings, "bind of host path </etc>"));
+		REQUIRE(hasFinding(findings, "bind of host path </opt/appmesh-docker/work>"));
+		REQUIRE_FALSE(hasFinding(findings, "data"));
+	}
+
+	SECTION("workspace binds are resolved and confined to the application workspace")
+	{
+		const auto jail = std::filesystem::temp_directory_path() / ("appmesh-bind-root-" + Utility::shortID());
+		std::error_code ec;
+		const auto workspace = jail / "workspace";
+		std::filesystem::create_directories(workspace / "data", ec);
+		REQUIRE_FALSE(ec);
+		std::filesystem::create_symlink("/etc", workspace / "escape", ec);
+		REQUIRE_FALSE(ec);
+		Json::Value body;
+		body["HostConfig"]["Binds"][0] = "./data:/data:rw";
+		body["HostConfig"]["Binds"][1] = (workspace / "data").string() + ":/data2:rw";
+		body["HostConfig"]["Binds"][2] = "/etc:/hostetc:rw";
+		body["HostConfig"]["Binds"][3] = "data:/data3";
+		body["HostConfig"]["Binds"][4] = "./escape:/host:rw";
+		body["HostConfig"]["Binds"][5] = "../outside:/out:rw";
+		const auto findings = dockerHostSecurityFindings(body, workspace.string());
+		const auto resolvedData = std::filesystem::weakly_canonical(workspace / "data").string();
+		REQUIRE(body["HostConfig"]["Binds"][0].asString() == resolvedData + ":/data:rw");
+		REQUIRE(body["HostConfig"]["Binds"][1].asString() == resolvedData + ":/data2:rw");
+		REQUIRE(body["HostConfig"]["Binds"][2].asString() == "/etc:/hostetc:rw");
+		REQUIRE(body["HostConfig"]["Binds"][3].asString() == "data:/data3");
+		REQUIRE(body["HostConfig"]["Binds"][4].asString() == "./escape:/host:rw");
+		REQUIRE(body["HostConfig"]["Binds"][5].asString() == "../outside:/out:rw");
+		REQUIRE(findings.size() == 3);
+		REQUIRE(hasFinding(findings, "bind of host path </etc>"));
+		REQUIRE(hasFinding(findings, "bind of host path <./escape>"));
+		REQUIRE(hasFinding(findings, "bind of host path <../outside>"));
+		std::filesystem::remove_all(jail, ec);
+	}
+
+	SECTION("workspace binds are rewritten to the host work directory path")
+	{
+		Json::Value body;
+		body["HostConfig"]["Binds"][0] = "./data:/data:rw";
+		body["HostConfig"]["Binds"][1] = "/opt/appmesh/work/workspaces/abc/app/data:/data2:rw";
+		body["HostConfig"]["Binds"][2] = "/etc:/hostetc:rw";
+		const auto findings = dockerHostSecurityFindings(
+			body, "/opt/appmesh/work/workspaces/abc/app", "/srv/appmesh/work/workspaces/abc/app");
+		REQUIRE(findings.size() == 1);
+		REQUIRE(hasFinding(findings, "bind of host path </etc>"));
+		REQUIRE(body["HostConfig"]["Binds"][0].asString() ==
+				"/srv/appmesh/work/workspaces/abc/app/data:/data:rw");
+		REQUIRE(body["HostConfig"]["Binds"][1].asString() ==
+				"/srv/appmesh/work/workspaces/abc/app/data:/data2:rw");
+	}
+
+	SECTION("mounts follow the same workspace rules")
+	{
+		const auto jail = std::filesystem::temp_directory_path() / ("appmesh-mount-root-" + Utility::shortID());
+		std::error_code ec;
+		const auto workspace = jail / "workspace";
+		std::filesystem::create_directories(workspace / "data", ec);
+		REQUIRE_FALSE(ec);
+		Json::Value body;
+		body["HostConfig"]["Mounts"][0]["Type"] = "bind";
+		body["HostConfig"]["Mounts"][0]["Source"] = "./data";
+		body["HostConfig"]["Mounts"][1]["Type"] = "bind";
+		body["HostConfig"]["Mounts"][1]["Source"] = "/etc";
+		body["HostConfig"]["Mounts"][2]["Type"] = "volume";
+		body["HostConfig"]["Mounts"][2]["Source"] = "vol";
+		body["HostConfig"]["Mounts"][3]["Type"] = "tmpfs";
+		const auto findings = dockerHostSecurityFindings(body, workspace.string());
+		REQUIRE(body["HostConfig"]["Mounts"][0]["Source"].asString() ==
+				std::filesystem::weakly_canonical(workspace / "data").string());
+		REQUIRE(findings.size() == 1);
+		REQUIRE(hasFinding(findings, "mount of host path </etc>"));
+		std::filesystem::remove_all(jail, ec);
+	}
+
+	SECTION("an empty workspace root rejects every host path bind")
+	{
+		Json::Value body;
+		body["HostConfig"]["Binds"][0] = "/srv/data:/data:rw";
+		body["HostConfig"]["Binds"][1] = "./data:/data2:rw";
+		const auto findings = dockerHostSecurityFindings(body, "");
+		REQUIRE(findings.size() == 2);
+	}
+
+	SECTION("non-canonical and duplicate Docker field names cannot bypass the policy")
+	{
+		Json::Value lowercase;
+		lowercase["hostconfig"]["privileged"] = true;
+		lowercase["hostconfig"]["binds"][0] = "/etc:/hostetc:rw";
+		const auto lowercaseFindings = dockerHostSecurityFindings(lowercase);
+		REQUIRE(hasFinding(lowercaseFindings, "privileged container"));
+		REQUIRE(hasFinding(lowercaseFindings, "bind of host path </etc>"));
+
+		Json::Value duplicate;
+		duplicate["HostConfig"]["Privileged"] = false;
+		duplicate["hostconfig"]["Privileged"] = true;
+		const auto duplicateFindings = dockerHostSecurityFindings(duplicate);
+		REQUIRE(hasFinding(duplicateFindings, "duplicate field <hostconfig>"));
+	}
+
+	SECTION("volume driver config cannot bind a host path through a volume mount")
+	{
+		Json::Value body;
+		body["HostConfig"]["mounts"][0]["type"] = "volume";
+		body["HostConfig"]["mounts"][0]["target"] = "/host";
+		body["HostConfig"]["mounts"][0]["volumeoptions"]["driverconfig"]["name"] = "local";
+		body["HostConfig"]["mounts"][0]["volumeoptions"]["driverconfig"]["options"]["type"] = "none";
+		body["HostConfig"]["mounts"][0]["volumeoptions"]["driverconfig"]["options"]["device"] = "/etc";
+		body["HostConfig"]["mounts"][0]["volumeoptions"]["driverconfig"]["options"]["o"] = "bind";
+		const auto findings = dockerHostSecurityFindings(body);
+		REQUIRE(hasFinding(findings, "VolumeOptions.DriverConfig"));
+	}
+
+	SECTION("additional host-facing Docker options are rejected")
+	{
+		Json::Value body;
+		body["HostConfig"]["UsernsMode"] = "host";
+		body["HostConfig"]["DeviceRequests"][0]["Driver"] = "nvidia";
+		body["HostConfig"]["MaskedPaths"] = Json::Value(Json::arrayValue);
+		body["HostConfig"]["ReadonlyPaths"] = Json::Value(Json::arrayValue);
+		body["HostConfig"]["Sysctls"]["net.ipv4.ip_forward"] = "1";
+		body["HostConfig"]["Runtime"] = "kata";
+		body["HostConfig"]["VolumeDriver"] = "local";
+		body["HostConfig"]["GroupAdd"][0] = "0";
+		body["HostConfig"]["ContainerIDFile"] = "/tmp/id";
+		body["HostConfig"]["CgroupParent"] = "/system.slice";
+		const auto findings = dockerHostSecurityFindings(body);
+		for (const auto *needle : {"userns=host", "DeviceRequests", "MaskedPaths", "ReadonlyPaths", "Sysctls",
+								   "custom runtime <kata>", "custom volume driver <local>", "GroupAdd",
+								   "ContainerIDFile", "custom cgroup"})
+			REQUIRE(hasFinding(findings, needle));
+	}
+
+	SECTION("dangling symlinks are rejected")
+	{
+		const auto jail = std::filesystem::temp_directory_path() / ("appmesh-dangling-root-" + Utility::shortID());
+		std::error_code ec;
+		const auto workspace = jail / "workspace";
+		std::filesystem::create_directories(workspace, ec);
+		REQUIRE_FALSE(ec);
+		std::filesystem::create_symlink("/definitely/not/a/real/host/path", workspace / "dangling", ec);
+		REQUIRE_FALSE(ec);
+		Json::Value body;
+		body["HostConfig"]["Binds"][0] = "./dangling:/host:rw";
+		const auto findings = dockerHostSecurityFindings(body, workspace.string());
+		REQUIRE(findings.size() == 1);
+		REQUIRE(hasFinding(findings, "bind of host path <./dangling>"));
+		std::filesystem::remove_all(jail, ec);
+	}
+
+	SECTION("shared namespaces and host-facing options are rejected")
+	{
+		Json::Value body;
+		body["HostConfig"]["PidMode"] = "container:abc";
+		body["HostConfig"]["IpcMode"] = "shareable";
+		body["HostConfig"]["NetworkMode"] = "container:abc";
+		body["HostConfig"]["UTSMode"] = "host";
+		body["HostConfig"]["CgroupnsMode"] = "host";
+		body["HostConfig"]["Privileged"] = true;
+		body["HostConfig"]["PublishAllPorts"] = true;
+		body["HostConfig"]["DeviceCgroupRules"][0] = "c 1:3 rwm";
+		body["HostConfig"]["CapAdd"][0] = "NET_ADMIN";
+		body["HostConfig"]["SecurityOpt"][0] = "seccomp=unconfined";
+		body["HostConfig"]["Devices"][0]["PathOnHost"] = "/dev/sda";
+		body["HostConfig"]["VolumesFrom"][0] = "ecs1";
+		const auto findings = dockerHostSecurityFindings(body);
+		REQUIRE(hasFinding(findings, "pid=container:abc"));
+		REQUIRE(hasFinding(findings, "ipc=shareable"));
+		REQUIRE(hasFinding(findings, "network=container:abc"));
+		REQUIRE(hasFinding(findings, "uts=host"));
+		REQUIRE(hasFinding(findings, "cgroupns=host"));
+		REQUIRE(hasFinding(findings, "privileged container"));
+		REQUIRE(hasFinding(findings, "PublishAllPorts"));
+		REQUIRE(hasFinding(findings, "DeviceCgroupRules"));
+		REQUIRE(hasFinding(findings, "CapAdd NET_ADMIN"));
+		REQUIRE(hasFinding(findings, "security opt <seccomp=unconfined>"));
+		REQUIRE(hasFinding(findings, "host device mapping"));
+		REQUIRE(hasFinding(findings, "volumes-from"));
+	}
+
+	SECTION("host network and private namespace spellings")
+	{
+		Json::Value body;
+		body["HostConfig"]["NetworkMode"] = "host";
+		body["HostConfig"]["IpcMode"] = "private";
+		body["HostConfig"]["UTSMode"] = "private";
+		const auto findings = dockerHostSecurityFindings(body);
+		REQUIRE(findings.size() == 1);
+		REQUIRE(hasFinding(findings, "network=host"));
+	}
+}
+
 // Shell mode's generated script travels inside the command, never as a host
 // bind a sibling dockerd cannot resolve.
 TEST_CASE("inlineShellScriptCmd inlines the shell-mode script bind", "[docker]")

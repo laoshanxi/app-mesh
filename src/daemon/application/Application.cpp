@@ -969,6 +969,10 @@ Json::Value Application::AsJson(bool returnRuntimeInfo, void *ptree)
 				result[JSON_KEY_APP_sandbox_workdir] = sandboxWorkdir();
 			}
 		}
+		else if (containerWorkspaceApplies())
+		{
+			result[JSON_KEY_APP_sandbox_workdir] = sandboxWorkdir();
+		}
 		result[JSON_KEY_APP_health] = (this->health());
 		if (m_stdoutFileQueue->size())
 		{
@@ -1541,10 +1545,15 @@ std::string Application::startRun(bool onDemand, int timeoutSeconds, const std::
 	sandbox.mode = effectiveSandboxMode();
 	auto workDir = Utility::expandPathTokens(m_workdir);
 	std::string workspaceError;
+	const bool containerWorkspace = containerWorkspaceApplies();
 	if (sandbox.mode != SandboxMode::Off)
 	{
 		workDir = sandboxWorkdir();
 		workspaceError = createSandboxWorkspace(workDir);
+	}
+	else if (containerWorkspace)
+	{
+		workspaceError = createSandboxWorkspace(sandboxWorkdir());
 	}
 
 	std::shared_ptr<AppProcess> process;
@@ -1638,11 +1647,21 @@ std::string Application::startRun(bool onDemand, int timeoutSeconds, const std::
 
 	std::shared_ptr<HMACVerifier> processProof;
 	auto envMap = getMergedEnvMap();
-	if (sandbox.mode != SandboxMode::Off)
+	if (sandbox.mode != SandboxMode::Off || containerWorkspace)
 	{
-		if (m_shellAppFile && sandbox.mode == SandboxMode::Strict)
-			sandbox.readOnlyPaths.push_back(m_shellAppFile->getShellFileName());
-		auto reason = workspaceError.empty() ? prepareSandboxRun(sandbox, workDir, envMap) : std::move(workspaceError);
+		std::string reason;
+		if (sandbox.mode != SandboxMode::Off)
+		{
+			if (m_shellAppFile && sandbox.mode == SandboxMode::Strict)
+				sandbox.readOnlyPaths.push_back(m_shellAppFile->getShellFileName());
+			reason = workspaceError.empty() ? prepareSandboxRun(sandbox, workDir, envMap) : workspaceError;
+		}
+		else
+		{
+			reason = workspaceError;
+			if (reason.empty() && !execUser.empty())
+				reason = ensureWorkspaceOwner(sandboxWorkdir(), execUser);
+		}
 		if (!reason.empty())
 		{
 			unsubscribeRunCompletion(completionSubscription);
@@ -1924,6 +1943,8 @@ bool Application::waitProcessProofRead()
 
 bool Application::sandboxApplies() const { return !isSystemProtected() && m_dockerImage.empty(); }
 
+bool Application::containerWorkspaceApplies() const { return !isSystemProtected() && !m_dockerImage.empty(); }
+
 SandboxMode Application::effectiveSandboxMode() const
 {
 	const auto config = Configuration::instance();
@@ -1984,13 +2005,21 @@ std::string Application::createSandboxWorkspace(const std::string &workdir)
 	};
 	const bool existed = fs::exists(workdir);
 	const auto principalDir = fs::path(workdir).parent_path();
+	const auto tmpDir = (fs::path(workdir) / "tmp").string();
 	std::error_code ec;
 	if (!ensure(principalDir.string(), traverseOnly) || !ensure(workdir, fs::perms::owner_all) ||
-		!ensure((fs::path(workdir) / "tmp").string(), fs::perms::owner_all))
+		!ensure(tmpDir, fs::perms::owner_all))
 	{
 		return "failed to create the sandbox workspace <" + workdir + ">";
 	}
 	fs::permissions(principalDir, traverseOnly, ec);
+	for (const auto &path : {workdir, tmpDir})
+	{
+		std::error_code permError;
+		fs::permissions(path, fs::perms::owner_all, fs::perm_options::replace, permError);
+		if (permError)
+			return "failed to set permissions on the sandbox workspace <" + path + ">";
+	}
 	m_sandboxWorkspaceCreated = !existed;
 	return {};
 }

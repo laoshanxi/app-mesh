@@ -13,6 +13,14 @@
 
 namespace
 {
+#if defined(_WIN32)
+	bool dockerReady(const std::shared_ptr<HttpRequest> &message)
+	{
+		message->reply(web::http::status_codes::ServiceUnavailable,
+					   Utility::text2json("Docker applications are not supported on Windows"));
+		return false;
+	}
+#else
 	std::string requireImageRef(const std::string &raw)
 	{
 		const auto ref = Utility::stdStringTrim(raw);
@@ -71,6 +79,7 @@ namespace
 		message->reply(web::http::status_codes::ServiceUnavailable, Utility::text2json(reason));
 		return false;
 	}
+#endif
 }
 
 DockerHandler::DockerHandler(DaemonContext &context) : RestBase(context) {}
@@ -94,25 +103,30 @@ void DockerHandler::apiImagesList(const std::shared_ptr<HttpRequest> &message, c
 {
 	if (!dockerReady(message))
 		return;
+#if !defined(_WIN32)
 	auto response =
 		DockerApiProcess::requestDockerAgent(web::http::methods::GET, "/image/list", {}, nullptr, 30);
 	replyAgentResult(message, response);
+#endif
 }
 
 void DockerHandler::apiImageInspect(const std::shared_ptr<HttpRequest> &message, const RestPathParams &)
 {
 	if (!dockerReady(message))
 		return;
+#if !defined(_WIN32)
 	const auto ref = requireImageRef(RestParams(*message).string("ref"));
 	auto response = DockerApiProcess::requestDockerAgent(web::http::methods::GET, "/image/inspect", {{"ref", ref}},
 														 nullptr, 30);
 	replyAgentResult(message, response);
+#endif
 }
 
 void DockerHandler::apiImagePull(const std::shared_ptr<HttpRequest> &message, const RestPathParams &)
 {
 	if (!dockerReady(message))
 		return;
+#if !defined(_WIN32)
 	const auto request = message->extractJsonObject();
 	static const std::set<std::string> allowed{"image", "registry", "timeout_seconds"};
 	for (const auto &key : request.getMemberNames())
@@ -164,12 +178,14 @@ void DockerHandler::apiImagePull(const std::shared_ptr<HttpRequest> &message, co
 	auto response = DockerApiProcess::requestDockerAgent(web::http::methods::POST, "/image/ensure", {}, &payload,
 														 timeoutSeconds + 15);
 	replyAgentResult(message, response);
+#endif
 }
 
 void DockerHandler::apiImageRemove(const std::shared_ptr<HttpRequest> &message, const RestPathParams &)
 {
 	if (!dockerReady(message))
 		return;
+#if !defined(_WIN32)
 	const auto ref = requireImageRef(RestParams(*message).string("ref"));
 	std::map<std::string, std::string> query{{"ref", ref}};
 	const auto force = Utility::strTolower(Utility::stdStringTrim(RestParams(*message).string("force")));
@@ -177,4 +193,5 @@ void DockerHandler::apiImageRemove(const std::shared_ptr<HttpRequest> &message, 
 		query["force"] = "1";
 	auto response = DockerApiProcess::requestDockerAgent(web::http::methods::DEL, "/image", query, nullptr, 30);
 	replyAgentResult(message, response);
+#endif
 }

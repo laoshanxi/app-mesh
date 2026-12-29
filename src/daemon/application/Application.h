@@ -77,6 +77,8 @@ public:
 	int stopGraceSeconds() const { return m_bufferTime; }
 	/// True when the app runs as a container (docker_image set).
 	bool isContainerized() const { return !m_dockerImage.empty(); }
+	/// Per-application workspace path under work/workspaces.
+	std::string sandboxWorkdir() const;
 	/// Health verdict straight from the container: the image HEALTHCHECK status
 	/// Docker already maintains (read, never re-executed) when the image
 	/// defines one — an explicit health_check_cmd is then bypassed to avoid
@@ -222,9 +224,10 @@ private:
 	// Sandbox
 	/// True for native applications Landlock can confine.
 	bool sandboxApplies() const;
+	/// True for non-system container applications, which get a workspace but no Landlock mode.
+	bool containerWorkspaceApplies() const;
 	/// The directory a run starts in: the sandbox workspace when the next start is sandboxed.
 	std::string effectiveWorkdir() const;
-	std::string sandboxWorkdir() const;
 	static std::string principalWorkspaceDir(const std::string &principalId);
 	std::string ensureWorkspaceOwner(const std::string &workdir, const std::string &execUser);
 	/// Creates the workspace directories and notes whether this run created them;

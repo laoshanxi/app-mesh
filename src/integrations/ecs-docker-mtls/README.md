@@ -54,7 +54,7 @@ The security group allows only the fixed control-side IP address to access port 
   - Each node gets `work/ssl/{ca.pem,server.pem,server-key.pem,client.pem,client-key.pem}`.
   - The control side gets `control/{ca.pem,client.pem,client-key.pem}`.
   - Keep `ca-key.pem` offline. Do not put it on any node.
-- The server certificate SAN on each node must contain the ECS IP address or DNS name that the control side uses.
+- The server certificate SAN on each node must contain the ECS IP address or DNS name that the control side uses. The generator adds only the SANs given with `--node`; add `127.0.0.1,localhost` explicitly for local loopback validation.
 - Nodes start with `VerifyClient=true` and `VerifyServer=true`. All listeners require a client certificate.
 - Private keys have mode 0600. Certificates have mode 0644. The owner in the container is UID 482. Certificates are startup configuration. Restart the container after a certificate rotation.
 
@@ -92,7 +92,7 @@ docker exec ecs1 /opt/appmesh/script/appmesh-auth.sh access-token revoke <token-
 - `issue` prints the Token to stdout once (format `ampt_<token_id>_<secret>`). It prints `token_id`, principal, and expiry time to stderr.
 - Storage: `<WorkDir>/auth/tokens/<token_id>.token` (mode 0600, owner UID 482). The file contains only the SHA-256 hash, principal, label, creation time, and expiry time. It does not contain the plaintext Token.
 - Validation: The Engine checks `Authorization: Bearer ampt_...` on each request. It checks that the file exists, the hash matches, the Token is not expired, and the principal is active. Then it applies the existing RBAC permissions of that principal. This path does not use Dex and does not depend on an admin Token.
-- The command issues Tokens only for non-administrator principals. The script rejects admin/first-admin roles (default `appmesh-admin`), the `appmesh-maintenance` role, disabled or tombstoned principals, and `system:appmesh`. The daemon also rejects an `ampt_` Token when its principal holds administrative permissions such as `app-manage-all`, `principal-set`, `role-set`, `policy-set`, `namespace-set`, or `workflow-admin`. External authentication mode does not accept this Token type. You can issue Tokens only on the built-in owner (a follower cannot issue Tokens; do not copy Token files to a follower).
+- The command issues Tokens only for non-administrator principals. The script rejects admin/first-admin roles (default `appmesh-admin`), the `appmesh-maintenance` role, disabled or tombstoned principals, and `system:appmesh`. The daemon also rejects an `ampt_` Token when its principal holds administrative or control-plane permissions such as `app-manage-all`, `config-set`, `host-forward`, `file-download`, `file-upload`, `file-delete`, `principal-set`, `principal-delete`, `role-set`, `role-delete`, `policy-set`, `namespace-set`, `workflow-admin`, `workflow-secret`, `app-run-task`, `label-set`, or `label-delete`. External authentication mode does not accept this Token type. You can issue Tokens only on the built-in owner (a follower cannot issue Tokens; do not copy Token files to a follower).
 - `revoke` deletes the file and the Token stops working immediately. `replace` creates a new Token and deletes the old Token. `list` does not show the secret.
 - The Token is bound to `appmesh-container-agent`, so its permissions are the 10 permissions of `docker-operator`, not administrator permissions.
 - The Java control side can use `node.<name>.token_file` to read an administrator-issued Token. It reads the file again if the file changes or if a request returns 401. The `client_id`/`secret_file` `client_credentials` method remains as an alternative for 30-minute Tokens.
@@ -100,7 +100,7 @@ docker exec ecs1 /opt/appmesh/script/appmesh-auth.sh access-token revoke <token-
 
 ### 2.5 Container and Image Management
 
-- **Container management reuses App management**: Register a Docker container as an App (with `docker_image` set). Use the existing `/appmesh/apps*` APIs for the lifecycle. `Docker.HostSecurityPolicy=enforce` (default) rejects privileged mode, host network, host root mounts, socket mounts, and other high-risk host settings.
+- **Container management reuses App management**: Register a Docker container as an App (with `docker_image` set). Use the existing `/appmesh/apps*` APIs for the lifecycle. Every non-system container application gets its own `sandbox_workdir` under `<WorkDir>/workspaces/<principal>/<application>/`. `Docker.HostSecurityPolicy=enforce` (default) rejects privileged mode, host or shared namespaces, device rules, unsafe security options, any `CapAdd`, publish-all-ports, and host path bind mounts that resolve outside that workspace (named volumes and tmpfs stay allowed). Relative bind sources such as `./data:/data` resolve inside the workspace.
 - **New image management APIs**:
   - `GET /appmesh/docker/images`: List local images (`id/repoTags/size/created`).
   - `GET /appmesh/docker/images/inspect?ref=<image>`: Inspect one image.
@@ -116,7 +116,7 @@ docker exec ecs1 /opt/appmesh/script/appmesh-auth.sh access-token revoke <token-
 - The container image runs with UID/GID `482` by default, `cap_drop: ALL`, and `no-new-privileges: true`.
 - The administrator password comes from a read-only secret file mount (`APPMESH_ADMIN_PASSWORD_FILE`).
 - Only port 6060 is published. The security group limits the source IP address.
-- `Docker.HostSecurityPolicy: enforce` (default) rejects high-risk settings such as `--network host`.
+- `Docker.HostSecurityPolicy: enforce` (default) rejects high-risk settings such as `--network host` and confines host path bind mounts to the container application's `sandbox_workdir`.
 - The control-side certificate has mode 0644. Private keys, Token files, and machine credentials have mode 0600.
 
 ## 3. Deployment Steps
@@ -307,7 +307,7 @@ $JAVA -cp "$CP" control.AppControl --config $CFG --node ecs1 register app1 nginx
 Common `register` options:
 
 - `--port [ip:]hostPort:containerPort[/proto]` (repeatable)
-- `--volume /host:/container:rw` (repeatable)
+- `--volume ./data:/container:rw` (repeatable; `./path` resolves inside the application `sandbox_workdir`, an absolute path must resolve inside it, and a plain name is a Docker named volume)
 - `--network bridge|host|none|<name>` (`host` and other high-risk modes are rejected by `HostSecurityPolicy`)
 - `--env KEY=VALUE`, `--secret-env KEY=VALUE` (`secret_env` is stored encrypted and not shown in responses)
 - `--health-cmd "CMD"`, `--description TEXT`
@@ -349,16 +349,18 @@ Verified results:
    - `access-token issue appmesh-container-agent 1mo` creates `ampt_<id>_<secret>`. Stderr shows `token_id/principal/expires_at` (1 month later). The file contains only the hash (0600).
    - A 2-second Token returns 200 immediately. After 3 seconds it returns 401 (`access token is invalid or expired`).
    - After `replace`, the old Token returns 401 and the new Token returns 200. After `revoke`, the Token returns 401 immediately. `list` shows the state and does not show the secret.
-5. **Container management (reuses the App API)**: `register --no-start --env ...`, `list`, `start`, `health`, `status`, `logs`, `run` (one-shot), `stop`, `restart`, and `delete` all succeed on both nodes. `HostSecurityPolicy=enforce` rejects `--network host`.
+   - Granting an administrative permission such as `config-set` to the bound role makes the existing `ampt_` Token return 401.
+5. **Container management (reuses the App API)**: `register --no-start --env ...`, `list`, `start`, `health`, `status`, `logs`, `run` (one-shot), `stop`, `restart`, and `delete` all succeed on both nodes. `HostSecurityPolicy=enforce` rejects `--network host`, host binds outside `sandbox_workdir` such as `--volume /etc:/hostetc:ro`, and `metadata.HostConfig.CapAdd` entries; relative `./data:/data` workspace binds and named volumes are accepted.
 6. **Image management**: `images`, `image-inspect alpine:latest`, `image-pull` (pulls `hello-world`), and `image-remove` all succeed.
 7. **Private registry**: A local `registry:2` with htpasswd on `127.0.0.1:15000` hosts a private image. A pull with a wrong password returns 502/401 Unauthorized. A pull with the correct password succeeds. `register --registry-server/--registry-user/--registry-password-file` pulls and starts the container. Checks of the container log, the application definition, and `server.log` find no plaintext password (0 hits).
 8. **Host resources**: `resources` returns `host/cpu_cores/effective_cpus/load_1m/5m/15m/mem_total_mb/mem_available_mb/mem_used_pct` for both nodes. The two local nodes share the Docker Desktop host, so the values are equal. In production, each ECS node is independent.
 9. **Workflow client certificate**: The earlier validation run observed the system App `workflow` restarting under `VerifyClient=true` because it did not present a client certificate. The workflow engine now presents `<WorkDir>/ssl/client.pem` and `client-key.pem`; Go unit tests cover the mutual TLS handshake.
+10. **SSE Token revocation**: An open `logs --follow` SSE stream opened with a 60-second `ampt_` Token closes after the Token is revoked (measured 12 seconds, the next heartbeat).
 
-The Docker-scoped native application rejection, the `config.yaml` `WorkingDirectory` resolution, and the workflow client certificate support were added after this validation run. Unit tests cover these changes.
+The Docker-scoped native application rejection and the `config.yaml` `WorkingDirectory` resolution were verified in a later run. Unit tests cover the Docker host security policy and workspace bind resolution; local validation covers the SSE heartbeat re-check.
 
 ## 7. Known Limitations
 
-- Local access Tokens work only on transports that send a Bearer Token on each request, such as HTTP and TCP. A WSS session fixes the principal at the handshake, so the handshake rejects `ampt_` Tokens. This prevents a revoked or expired Token from continuing on an old connection.
+- Local access Tokens work only on transports that send a Bearer Token on each request, such as HTTP and TCP. A WSS session fixes the principal at the handshake, so the handshake rejects `ampt_` Tokens. This prevents a revoked or expired Token from continuing on an old connection. HTTP SSE streams re-check the Bearer Token on each heartbeat (15 seconds) and close when the Token is revoked or expires.
 - In the local validation, both nodes share one Docker Desktop Docker engine. In production, each ECS node has its own Docker engine.
 - Tokens are node-local. Each independent node issues and revokes its own Tokens. The control side configures one Token file per node.

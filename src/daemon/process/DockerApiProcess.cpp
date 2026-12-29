@@ -7,6 +7,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
 #include <fstream>
 #include <iterator>
 #include <limits>
@@ -93,68 +94,376 @@ namespace
 	}
 }
 
-std::vector<std::string> dockerHostSecurityFindings(const Json::Value &createBody)
+namespace
 {
-	std::vector<std::string> findings;
+	std::string normalizeHostPath(const std::string &raw)
+	{
+		auto normalized = std::filesystem::path(raw).lexically_normal().generic_string();
+		while (normalized.size() > 1 && normalized.back() == '/')
+			normalized.pop_back();
+		return normalized;
+	}
+
+	bool isUnderPath(const std::string &path, const std::string &root)
+	{
+		if (root == "/")
+			return !path.empty() && path.front() == '/';
+		return path == root ||
+			   (path.size() > root.size() && path.compare(0, root.size(), root) == 0 && path[root.size()] == '/');
+	}
+
+	bool isNamedVolumeSource(const std::string &source)
+	{
+		if (source.empty() || source.front() == '-' || source.front() == '.')
+			return false;
+		for (const unsigned char ch : source)
+		{
+			const bool ok = (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') ||
+							ch == '_' || ch == '.' || ch == '-';
+			if (!ok)
+				return false;
+		}
+		return true;
+	}
+
+	bool resolveHostPath(const std::string &normalized, std::string &resolved)
+	{
+		if (normalized.empty() || normalized.front() != '/')
+			return false;
+		std::error_code ec;
+		const auto status = std::filesystem::symlink_status(normalized, ec);
+		if (ec == std::errc::no_such_file_or_directory || status.type() == std::filesystem::file_type::not_found)
+		{
+			const std::filesystem::path path(normalized);
+			const auto parent = path.parent_path();
+			if (parent.empty() || parent == path)
+				return false;
+			std::string parentResolved;
+			if (!resolveHostPath(normalizeHostPath(parent.generic_string()), parentResolved))
+				return false;
+			resolved = normalizeHostPath(parentResolved + "/" + path.filename().generic_string());
+			return !resolved.empty() && resolved.front() == '/';
+		}
+		if (ec)
+			return false;
+		const auto canonical = std::filesystem::canonical(std::filesystem::path(normalized), ec);
+		if (ec)
+			return false;
+		resolved = normalizeHostPath(canonical.generic_string());
+		return !resolved.empty() && resolved.front() == '/';
+	}
+
+	bool resolveBindSource(const std::string &source, const std::string &workspaceRoot,
+						   const std::string &hostWorkspaceRoot, std::string &resolvedHost)
+	{
+		if (workspaceRoot.empty() || workspaceRoot.front() != '/')
+			return false;
+		const auto normalizedWorkspace = normalizeHostPath(workspaceRoot);
+		if (normalizedWorkspace.empty() || normalizedWorkspace.front() != '/' || normalizedWorkspace == "/")
+			return false;
+		const auto normalizedHostRoot =
+			hostWorkspaceRoot.empty() ? normalizedWorkspace : normalizeHostPath(hostWorkspaceRoot);
+		std::string daemonCandidate;
+		if (source == "." || Utility::startWith(source, "./"))
+		{
+			const auto relative = source == "." ? std::string() : source.substr(2);
+			daemonCandidate = normalizeHostPath(normalizedWorkspace + (relative.empty() ? "" : "/" + relative));
+		}
+		else if (!source.empty() && source.front() == '/')
+		{
+			const auto normalizedSource = normalizeHostPath(source);
+			if (isUnderPath(normalizedSource, normalizedWorkspace))
+				daemonCandidate = normalizedSource;
+			else if (normalizedHostRoot != normalizedWorkspace && normalizedHostRoot.front() == '/' &&
+					 normalizedHostRoot != "/" && isUnderPath(normalizedSource, normalizedHostRoot))
+				daemonCandidate =
+					normalizeHostPath(normalizedWorkspace + normalizedSource.substr(normalizedHostRoot.size()));
+			else
+				return false;
+		}
+		else
+		{
+			return false;
+		}
+		std::string resolved;
+		std::string resolvedRoot;
+		if (!resolveHostPath(daemonCandidate, resolved) || !resolveHostPath(normalizedWorkspace, resolvedRoot))
+			return false;
+		if (!isUnderPath(resolved, resolvedRoot))
+			return false;
+		const auto suffix = resolved.size() == resolvedRoot.size() ? std::string() : resolved.substr(resolvedRoot.size());
+		const auto hostRoot = hostWorkspaceRoot.empty() ? resolvedRoot : normalizedHostRoot;
+		if (hostRoot.empty() || hostRoot.front() != '/' || hostRoot == "/")
+			return false;
+		resolvedHost = normalizeHostPath(hostRoot + suffix);
+		return true;
+	}
+
+	std::string decodeMountInfoField(const std::string &field)
+	{
+		std::string decoded;
+		for (size_t i = 0; i < field.size(); ++i)
+		{
+			if (field[i] == '\\' && i + 3 < field.size() && field[i + 1] >= '0' && field[i + 1] <= '7' &&
+				field[i + 2] >= '0' && field[i + 2] <= '7' && field[i + 3] >= '0' && field[i + 3] <= '7')
+			{
+				decoded.push_back(static_cast<char>((field[i + 1] - '0') * 64 + (field[i + 2] - '0') * 8 +
+													(field[i + 3] - '0')));
+				i += 3;
+			}
+			else
+			{
+				decoded.push_back(field[i]);
+			}
+		}
+		return decoded;
+	}
+
+	std::string detectHostWorkDir(const std::string &workDir)
+	{
+#if defined(__linux__)
+		std::ifstream input("/proc/self/mountinfo");
+		std::string line;
+		std::string bestMount;
+		std::string bestRoot;
+		while (std::getline(input, line))
+		{
+			std::istringstream fields(line);
+			std::string id, parent, device, root, mountPoint;
+			if (!(fields >> id >> parent >> device >> root >> mountPoint))
+				continue;
+			const auto mount = normalizeHostPath(decodeMountInfoField(mountPoint));
+			const auto hostRoot = normalizeHostPath(decodeMountInfoField(root));
+			if (!isUnderPath(workDir, mount) || hostRoot.empty() || hostRoot.front() != '/' || hostRoot == "/")
+				continue;
+			if (mount.size() >= bestMount.size())
+			{
+				bestMount = mount;
+				bestRoot = hostRoot;
+			}
+		}
+		if (!bestMount.empty())
+		{
+			const auto suffix = workDir.size() == bestMount.size() ? std::string() : workDir.substr(bestMount.size());
+			return normalizeHostPath(bestRoot + (bestMount == "/" ? "/" + suffix : suffix));
+		}
+#endif
+		return workDir;
+	}
+
+	std::string hostWorkspaceRootFor(const std::string &workspaceRoot)
+	{
+		const auto workDir = normalizeHostPath(Utility::getWorkDir());
+		const auto root = normalizeHostPath(workspaceRoot);
+		if (!root.empty() && root != workDir && Utility::startWith(root, workDir + "/"))
+		{
+			const auto hostWorkDir = detectHostWorkDir(workDir);
+			if (!hostWorkDir.empty() && hostWorkDir != "/")
+				return normalizeHostPath(hostWorkDir + root.substr(workDir.size()));
+		}
+		return workspaceRoot;
+	}
+}
+
+namespace
+{
+	void canonicalizeDockerFieldNames(Json::Value &object, const std::vector<const char *> &known,
+									  std::vector<std::string> &findings)
+	{
+		if (!object.isObject())
+			return;
+		for (const auto &name : object.getMemberNames())
+		{
+			const auto lowered = Utility::strTolower(name);
+			const char *matched = nullptr;
+			for (const auto *candidate : known)
+			{
+				if (Utility::strTolower(candidate) == lowered)
+				{
+					matched = candidate;
+					break;
+				}
+			}
+			if (!matched || name == matched)
+				continue;
+			if (object.isMember(matched))
+			{
+				findings.push_back("duplicate field <" + name + ">");
+				object.removeMember(name);
+				continue;
+			}
+			object[matched] = object[name];
+			object.removeMember(name);
+		}
+	}
+
+	std::vector<std::string> normalizeDockerCreateBody(Json::Value &createBody)
+	{
+		static const std::vector<const char *> configFields = {
+			"Hostname", "Domainname", "User", "AttachStdin", "AttachStdout", "AttachStderr", "ExposedPorts",
+			"Tty", "OpenStdin", "StdinOnce", "Env", "Cmd", "Healthcheck", "ArgsEscaped", "Image", "Volumes",
+			"WorkingDir", "Entrypoint", "NetworkDisabled", "MacAddress", "OnBuild", "Labels", "StopSignal",
+			"StopTimeout", "Shell", "HostConfig"};
+		static const std::vector<const char *> hostConfigFields = {
+			"Binds", "ContainerIDFile", "LogConfig", "NetworkMode", "PortBindings", "RestartPolicy", "AutoRemove",
+			"VolumeDriver", "VolumesFrom", "ConsoleSize", "Annotations", "CapAdd", "CapDrop", "CgroupnsMode",
+			"Dns", "DnsOptions", "DnsSearch", "ExtraHosts", "GroupAdd", "IpcMode", "Cgroup", "Links", "OomScoreAdj",
+			"PidMode", "Privileged", "PublishAllPorts", "ReadonlyRootfs", "SecurityOpt", "StorageOpt", "Tmpfs",
+			"UTSMode", "UsernsMode", "ShmSize", "Sysctls", "Runtime", "Isolation", "Resources", "Mounts",
+			"MaskedPaths", "ReadonlyPaths", "Init", "CpuShares", "Memory", "NanoCpus", "CgroupParent",
+			"BlkioWeight", "BlkioWeightDevice", "BlkioDeviceReadBps", "BlkioDeviceWriteBps", "BlkioDeviceReadIOps",
+			"BlkioDeviceWriteIOps", "CpuPeriod", "CpuQuota", "CpuRealtimePeriod", "CpuRealtimeRuntime",
+			"CpusetCpus", "CpusetMems", "Devices", "DeviceCgroupRules", "DeviceRequests", "KernelMemory",
+			"KernelMemoryTCP", "MemoryReservation", "MemorySwap", "MemorySwappiness", "OomKillDisable", "PidsLimit",
+			"Ulimits", "CpuCount", "CpuPercent", "IOMaximumIOps", "IOMaximumBandwidth"};
+		static const std::vector<const char *> mountFields = {
+			"Type", "Source", "Target", "ReadOnly", "Consistency", "BindOptions", "VolumeOptions", "ImageOptions",
+			"TmpfsOptions", "ClusterOptions"};
+		static const std::vector<const char *> volumeOptionsFields = {"NoCopy", "Labels", "Subpath", "DriverConfig"};
+
+		std::vector<std::string> findings;
+		if (!createBody.isObject())
+			return findings;
+		canonicalizeDockerFieldNames(createBody, configFields, findings);
+		if (!createBody["HostConfig"].isObject())
+			return findings;
+		auto &hostConfig = createBody["HostConfig"];
+		canonicalizeDockerFieldNames(hostConfig, hostConfigFields, findings);
+		if (hostConfig["Mounts"].isArray())
+		{
+			for (auto &mount : hostConfig["Mounts"])
+			{
+				if (!mount.isObject())
+					continue;
+				canonicalizeDockerFieldNames(mount, mountFields, findings);
+				if (mount["VolumeOptions"].isObject())
+					canonicalizeDockerFieldNames(mount["VolumeOptions"], volumeOptionsFields, findings);
+			}
+		}
+		return findings;
+	}
+}
+
+std::vector<std::string> dockerHostSecurityFindings(Json::Value &createBody, const std::string &workspaceRoot,
+													const std::string &hostWorkspaceRoot)
+{
+	auto findings = normalizeDockerCreateBody(createBody);
 	if (!createBody.isObject())
 		return findings;
-	const auto &hostConfig = createBody["HostConfig"];
+	auto &hostConfig = createBody["HostConfig"];
 	if (!hostConfig.isObject())
 		return findings;
 	if (hostConfig["Privileged"].isBool() && hostConfig["Privileged"].asBool())
 		findings.push_back("privileged container");
-	const auto pidMode = Utility::strToupper(GET_JSON_STR_VALUE(hostConfig, "PidMode"));
-	if (pidMode == "HOST")
+	const auto pidMode = Utility::strTolower(GET_JSON_STR_VALUE(hostConfig, "PidMode"));
+	if (pidMode == "host")
 		findings.push_back("host PID namespace (pid=host)");
-	const auto ipcMode = Utility::strToupper(GET_JSON_STR_VALUE(hostConfig, "IpcMode"));
-	if (ipcMode == "HOST" || ipcMode == "SHAREABLE")
-		findings.push_back("shared host IPC namespace (ipc=" + Utility::strTolower(ipcMode) + ")");
+	else if (Utility::startWith(pidMode, "container:"))
+		findings.push_back("shared PID namespace (pid=" + pidMode + ")");
+	const auto ipcMode = Utility::strTolower(GET_JSON_STR_VALUE(hostConfig, "IpcMode"));
+	if (!ipcMode.empty() && ipcMode != "private" && ipcMode != "none")
+		findings.push_back("shared IPC namespace (ipc=" + ipcMode + ")");
 	const auto networkMode = Utility::strTolower(GET_JSON_STR_VALUE(hostConfig, "NetworkMode"));
 	if (networkMode == "host")
 		findings.push_back("host network namespace (network=host)");
-	const auto riskyBindSource = [](std::string source)
-	{
-		std::string normalized;
-		for (size_t i = 0; i < source.size(); i++)
-		{
-			if (source[i] == '/' && !normalized.empty() && normalized.back() == '/')
-				continue;
-			normalized += source[i];
-		}
-		const auto dotSlash = normalized.find("/./");
-		if (dotSlash != std::string::npos)
-			normalized = normalized.substr(0, dotSlash) + normalized.substr(dotSlash + 2);
-		if (Utility::endWith(normalized, "/."))
-			normalized.resize(normalized.size() - 2);
-		return normalized == "/" || normalized == "/var/run" || normalized == "/run" ||
-			   Utility::endWith(normalized, "/docker.sock");
-	};
+	else if (Utility::startWith(networkMode, "container:"))
+		findings.push_back("shared network namespace (network=" + networkMode + ")");
+	const auto utsMode = Utility::strTolower(GET_JSON_STR_VALUE(hostConfig, "UTSMode"));
+	if (!utsMode.empty() && utsMode != "private")
+		findings.push_back("shared UTS namespace (uts=" + utsMode + ")");
+	const auto usernsMode = Utility::strTolower(GET_JSON_STR_VALUE(hostConfig, "UsernsMode"));
+	if (usernsMode == "host")
+		findings.push_back("host user namespace (userns=host)");
+	const auto cgroupnsMode = Utility::strTolower(GET_JSON_STR_VALUE(hostConfig, "CgroupnsMode"));
+	if (cgroupnsMode == "host")
+		findings.push_back("host cgroup namespace (cgroupns=host)");
+	if (hostConfig["PublishAllPorts"].isBool() && hostConfig["PublishAllPorts"].asBool())
+		findings.push_back("publish all ports (PublishAllPorts=true)");
+	if (hostConfig["DeviceCgroupRules"].isArray() && hostConfig["DeviceCgroupRules"].size() > 0)
+		findings.push_back("device cgroup rules (DeviceCgroupRules)");
+	if (hostConfig["DeviceRequests"].isArray() && hostConfig["DeviceRequests"].size() > 0)
+		findings.push_back("device requests (DeviceRequests)");
+	if (hostConfig["Devices"].isArray() && hostConfig["Devices"].size() > 0)
+		findings.push_back("host device mapping (device)");
+	if (hostConfig.isMember("MaskedPaths"))
+		findings.push_back("custom masked paths (MaskedPaths)");
+	if (hostConfig.isMember("ReadonlyPaths"))
+		findings.push_back("custom readonly paths (ReadonlyPaths)");
+	if (hostConfig["Sysctls"].isObject() && !hostConfig["Sysctls"].empty())
+		findings.push_back("custom sysctls (Sysctls)");
+	if (hostConfig["GroupAdd"].isArray() && hostConfig["GroupAdd"].size() > 0)
+		findings.push_back("supplementary groups (GroupAdd)");
+	const auto nonEmptyString = [&](const char *key)
+	{ return !Utility::stdStringTrim(GET_JSON_STR_VALUE(hostConfig, key)).empty(); };
+	if (nonEmptyString("Runtime"))
+		findings.push_back("custom runtime <" + Utility::stdStringTrim(GET_JSON_STR_VALUE(hostConfig, "Runtime")) + ">");
+	if (nonEmptyString("VolumeDriver"))
+		findings.push_back("custom volume driver <" +
+						   Utility::stdStringTrim(GET_JSON_STR_VALUE(hostConfig, "VolumeDriver")) + ">");
+	if (nonEmptyString("ContainerIDFile"))
+		findings.push_back("host container ID file (ContainerIDFile)");
+	if (nonEmptyString("Cgroup") || nonEmptyString("CgroupParent"))
+		findings.push_back("custom cgroup (Cgroup)");
 	if (hostConfig["Binds"].isArray())
 	{
-		for (const auto &bind : hostConfig["Binds"])
+		for (auto &bind : hostConfig["Binds"])
 		{
 			if (!bind.isString())
+			{
+				findings.push_back("invalid bind mount entry");
 				continue;
-			const auto source = bind.asString().substr(0, bind.asString().find(':'));
-			if (riskyBindSource(source))
+			}
+			const auto spec = bind.asString();
+			const auto separator = spec.find(':');
+			if (separator == std::string::npos || separator == 0)
+			{
+				findings.push_back("invalid bind mount <" + spec + ">");
+				continue;
+			}
+			const auto source = spec.substr(0, separator);
+			if (isNamedVolumeSource(source))
+				continue;
+			std::string resolvedHost;
+			if (!resolveBindSource(source, workspaceRoot, hostWorkspaceRoot, resolvedHost))
 				findings.push_back("bind of host path <" + source + ">");
+			else if (resolvedHost != source)
+				bind = resolvedHost + spec.substr(separator);
 		}
 	}
 	if (hostConfig["Mounts"].isArray())
 	{
-		for (const auto &mount : hostConfig["Mounts"])
+		for (auto &mount : hostConfig["Mounts"])
 		{
-			if (!mount.isObject() || Utility::strTolower(GET_JSON_STR_VALUE(mount, "Type")) != "bind")
+			if (!mount.isObject())
+			{
+				findings.push_back("invalid mount entry");
 				continue;
+			}
+			const auto type = Utility::strTolower(GET_JSON_STR_VALUE(mount, "Type"));
 			const auto source = GET_JSON_STR_VALUE(mount, "Source");
-			if (riskyBindSource(source))
-				findings.push_back("Mount of host path <" + source + ">");
+			if (type == "bind")
+			{
+				std::string resolvedHost;
+				if (!resolveBindSource(source, workspaceRoot, hostWorkspaceRoot, resolvedHost))
+					findings.push_back("mount of host path <" + source + ">");
+				else if (resolvedHost != source)
+					mount["Source"] = resolvedHost;
+			}
+			else if (type == "volume")
+			{
+				if (!source.empty() && !isNamedVolumeSource(source))
+					findings.push_back("invalid volume mount source <" + source + ">");
+				if (mount["VolumeOptions"].isObject() && mount["VolumeOptions"].isMember("DriverConfig"))
+					findings.push_back("volume driver config (VolumeOptions.DriverConfig)");
+			}
+			else if (type != "tmpfs")
+			{
+				findings.push_back("unsupported mount type <" + type + ">");
+			}
 		}
 	}
 	if (hostConfig["VolumesFrom"].isArray() && hostConfig["VolumesFrom"].size() > 0)
 		findings.push_back("volumes inherited from another container (volumes-from)");
-	if (hostConfig["Devices"].isArray() && hostConfig["Devices"].size() > 0)
-		findings.push_back("host device mapping (device)");
 	if (hostConfig["SecurityOpt"].isArray())
 	{
 		for (const auto &opt : hostConfig["SecurityOpt"])
@@ -172,11 +481,10 @@ std::vector<std::string> dockerHostSecurityFindings(const Json::Value &createBod
 	{
 		for (const auto &cap : hostConfig["CapAdd"])
 		{
-			if (!cap.isString())
-				continue;
-			const auto name = Utility::strToupper(cap.asString());
-			if (name == "ALL" || name == "SYS_ADMIN" || name == "SYS_PTRACE")
+			if (cap.isString() && !cap.asString().empty())
 				findings.push_back("CapAdd " + cap.asString());
+			else
+				findings.push_back("invalid CapAdd entry");
 		}
 	}
 	return findings;
@@ -694,6 +1002,7 @@ pid_t DockerApiProcess::startImpl(std::string cmd, std::string execUser, std::st
 	}
 
 	auto createBody = stdinFileContent.isObject() ? stdinFileContent : Json::Value(Json::objectValue);
+	const auto normalizationFindings = normalizeDockerCreateBody(createBody);
 
 	if (cmd.length())
 	{
@@ -755,30 +1064,30 @@ pid_t DockerApiProcess::startImpl(std::string cmd, std::string execUser, std::st
 
 	inlineShellScriptCmd(createBody);
 
-	{
-		const auto policy = Configuration::instance()->getDockerHostSecurityPolicy();
-		if (policy != "off")
-		{
-			const auto findings = dockerHostSecurityFindings(createBody);
-			if (!findings.empty())
-			{
-				std::string joined;
-				for (const auto &f : findings)
-					joined += (joined.empty() ? "" : "; ") + f;
-				if (policy == "enforce")
-				{
-					setStartError("Docker.HostSecurityPolicy=enforce rejected the container definition: " + joined);
-					LOG_WAR << fname << startError();
-					this->detach();
-					return INVALID_PID;
-				}
-				LOG_WAR << fname << "Docker.HostSecurityPolicy=audit: container <" << m_containerName << "> uses "
-						<< joined;
-			}
-		}
-	}
-
 	const auto ownerApplication = owner().lock();
+	std::string workspaceRoot, hostWorkspaceRoot;
+	if (ownerApplication && !ownerApplication->isSystemProtected())
+	{
+		workspaceRoot = ownerApplication->sandboxWorkdir();
+		hostWorkspaceRoot = hostWorkspaceRootFor(workspaceRoot);
+	}
+	auto findings = dockerHostSecurityFindings(createBody, workspaceRoot, hostWorkspaceRoot);
+	findings.insert(findings.begin(), normalizationFindings.begin(), normalizationFindings.end());
+	const auto policy = Configuration::instance()->getDockerHostSecurityPolicy();
+	if (policy != "off" && !findings.empty())
+	{
+		std::string joined;
+		for (const auto &f : findings)
+			joined += (joined.empty() ? "" : "; ") + f;
+		if (policy == "enforce")
+		{
+			setStartError("Docker.HostSecurityPolicy=enforce rejected the container definition: " + joined);
+			LOG_WAR << fname << startError();
+			this->detach();
+			return INVALID_PID;
+		}
+		LOG_WAR << fname << "Docker.HostSecurityPolicy=audit: container <" << m_containerName << "> uses " << joined;
+	}
 	Json::Value runRequest;
 	runRequest["name"] = m_containerName;
 	runRequest["app"] = legacyContainerName();

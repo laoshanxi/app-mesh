@@ -53,7 +53,7 @@ openssl req -new -x509 -sha256 -days "${DAYS_CA}" -key ca-key.pem -out ca.pem -c
 san_block() {
     local san_list=$1 dns_idx=1 ip_idx=1 item
     IFS=',' read -ra entries <<< "${san_list}"
-    for item in "${entries[@]}" "localhost" "127.0.0.1"; do
+    for item in "${entries[@]}"; do
         item=$(printf '%s' "${item}" | xargs)
         [[ -n "${item}" ]] || continue
         if [[ "${item}" =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}$ ]]; then
@@ -137,6 +137,7 @@ for spec in "${NODES[@]}"; do
     name=${spec%%=*}
     sans=${spec#*=}
     [[ "${spec}" == *=* ]] || { echo "node must use name=san1,san2: ${spec}" >&2; exit 2; }
+    [[ -n "${sans//[[:space:],]/}" ]] || { echo "node must specify at least one SAN: ${spec}" >&2; exit 2; }
     [[ "${name}" =~ ^[A-Za-z0-9._-]+$ ]] || { echo "invalid node name: ${name}" >&2; exit 2; }
     dir="${OUT}/nodes/${name}"
     make_leaf "${dir}" "${name}" server "$(san_block "${sans}")"

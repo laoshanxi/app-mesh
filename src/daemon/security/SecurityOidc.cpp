@@ -28,9 +28,15 @@ Principal SecurityOidc::authenticate(const std::string &token)
 			auto verified = record->asPrincipal();
 			m_authorization.resolve(verified);
 			const auto granted = m_authorization.permissions(principalId);
-			for (const char *forbidden :
-				 {PERMISSION_KEY_app_manage_all, PERMISSION_KEY_principal_update, PERMISSION_KEY_role_update,
-				  PERMISSION_KEY_policy_set, PERMISSION_KEY_namespace_set, PERMISSION_KEY_workflow_admin})
+			for (const char *forbidden : {PERMISSION_KEY_app_manage_all, PERMISSION_KEY_config_set,
+										  PERMISSION_KEY_host_forward, PERMISSION_KEY_file_download,
+										  PERMISSION_KEY_file_upload, PERMISSION_KEY_file_delete,
+										  PERMISSION_KEY_principal_update, PERMISSION_KEY_principal_delete,
+										  PERMISSION_KEY_role_update, PERMISSION_KEY_role_delete,
+										  PERMISSION_KEY_policy_set, PERMISSION_KEY_namespace_set,
+										  PERMISSION_KEY_workflow_admin, PERMISSION_KEY_workflow_secret,
+										  PERMISSION_KEY_run_task, PERMISSION_KEY_label_set,
+										  PERMISSION_KEY_label_delete})
 				if (granted.count(forbidden) != 0)
 					throw std::domain_error("access token is invalid or expired");
 			return verified;

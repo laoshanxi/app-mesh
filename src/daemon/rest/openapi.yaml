@@ -2077,18 +2077,22 @@ components:
           enum: [off, write, strict]
           readOnly: true
           description: >-
-            File system sandbox of the process. Present on native applications only;
-            containers are isolated by Docker and system applications are not sandboxed.
-            A running process reports the mode it was started with, an idle application
-            reports the mode of its next start. write limits writes to sandbox_workdir
-            and work/share; strict also limits reads to the system read baseline.
+            File system sandbox (Landlock) of the process. Present on native applications only;
+            containers are isolated by Docker and report sandbox_workdir without sandbox_mode;
+            system applications are not sandboxed. A running process reports the mode it was
+            started with, an idle application reports the mode of its next start. write limits
+            writes to sandbox_workdir and work/share; strict also limits reads to the system
+            read baseline.
         sandbox_workdir:
           type: string
           readOnly: true
           description: >-
-            Private working directory of the application under work/workspaces.
-            Present when sandbox_mode is not off. An application with sandbox_mode
-            other than off must not set working_dir.
+            Private workspace of the application under work/workspaces. For a
+            native application it is present when sandbox_mode is not off; for a
+            container application it is always present on non-system applications
+            and is the only host directory that bind mounts may resolve inside.
+            A native application with sandbox_mode other than off must not set
+            working_dir.
         docker_image: { type: string, description: Docker image to run instead of a local command. }
         docker_ports:
           type: array
@@ -2100,8 +2104,9 @@ components:
           type: array
           items: { type: string }
           description: >-
-            Bind specs, each "/host:/container" with an optional "rw"/"ro" suffix.
-            Requires docker_image.
+            Bind specs, each "source:/container" with an optional "rw"/"ro" suffix.
+            A host source must resolve inside sandbox_workdir ("./path" resolves
+            there); a plain name is a Docker named volume. Requires docker_image.
         docker_network:
           type: string
           description: >-

@@ -36,6 +36,31 @@ void SseStream::setOnClosed(std::function<void()> onClosed)
 	m_onClosed = std::move(onClosed);
 }
 
+void SseStream::setOnHeartbeat(std::function<bool()> onHeartbeat)
+{
+	std::lock_guard lock(m_mutex);
+	m_onHeartbeat = std::move(onHeartbeat);
+}
+
+bool SseStream::heartbeatAllowed()
+{
+	std::function<bool()> checker;
+	{
+		std::lock_guard lock(m_mutex);
+		checker = m_onHeartbeat;
+	}
+	if (!checker)
+		return true;
+	try
+	{
+		return checker();
+	}
+	catch (...)
+	{
+		return false;
+	}
+}
+
 void SseStream::startTimers()
 {
 	if (m_heartbeatMs > 0)
@@ -48,7 +73,7 @@ void SseStream::startTimers()
 						  auto sink = weak.lock();
 						  if (!sink)
 							  return false;
-						  if (sink->sendComment("ping"))
+						  if (sink->heartbeatAllowed() && sink->sendComment("ping"))
 							  return true;
 						  sink->close();
 						  return false;
