@@ -17,6 +17,7 @@ AppTimer::AppTimer(const std::chrono::system_clock::time_point &startTime,
 std::chrono::system_clock::time_point AppTimer::nextTime(const std::chrono::system_clock::time_point &startFrom)
 {
 	auto next = adjustDailyTimeRange(applyStartBoundary(startFrom));
+	// check end
 	if (next >= m_endTime)
 	{
 		return TIME_UNSET;
@@ -29,9 +30,11 @@ std::chrono::system_clock::time_point AppTimer::adjustDailyTimeRange(std::chrono
 	const static char fname[] = "AppTimer::adjustDailyTimeRange() ";
 	if (m_dailyLimit != nullptr)
 	{
+		// Convert now to day time [%H:%M:%S], less than 24h
 		auto now = DateTime::pickDayTimeUtcDuration(target);
 		if (m_dailyLimit->m_startTimeValue < m_dailyLimit->m_endTimeValue)
 		{
+			// Start less than End means valid range should between start and end.
 			if (now < m_dailyLimit->m_startTimeValue)
 			{
 				auto offset = (m_dailyLimit->m_startTimeValue - now).total_seconds();
@@ -49,8 +52,11 @@ std::chrono::system_clock::time_point AppTimer::adjustDailyTimeRange(std::chrono
 		}
 		else if (m_dailyLimit->m_startTimeValue > m_dailyLimit->m_endTimeValue)
 		{
+			// Start greater than End means from end to start is invalid range (the valid range is across 0:00).
+			// Invalid range: [endTime, startTime), Valid range: [startTime, 24:00) + [00:00, endTime)
 			if (now >= m_dailyLimit->m_endTimeValue && now < m_dailyLimit->m_startTimeValue)
 			{
+				// In the invalid range, advance to startTime
 				auto offset = (m_dailyLimit->m_startTimeValue - now).total_seconds();
 				target += std::chrono::seconds(offset);
 				LOG_DBG << fname << "day time <" << now << "> with startTime <" << m_dailyLimit->m_startTimeValue
@@ -63,19 +69,24 @@ std::chrono::system_clock::time_point AppTimer::adjustDailyTimeRange(std::chrono
 
 bool AppTimer::isInDailyTimeRange(const std::chrono::system_clock::time_point &target)
 {
+	//  1. check date range
 	if (target < m_startTime || target >= m_endTime)
 	{
 		return false;
 	}
+	// 2. check daily range
 	if (m_dailyLimit != nullptr)
 	{
+		// Convert now to day time [%H:%M:%S], less than 24h
 		auto now = DateTime::pickDayTimeUtcDuration(target);
 		if (m_dailyLimit->m_startTimeValue < m_dailyLimit->m_endTimeValue)
 		{
+			// Start less than End means valid range should between start and end.
 			return (now >= m_dailyLimit->m_startTimeValue && now < m_dailyLimit->m_endTimeValue);
 		}
 		else if (m_dailyLimit->m_startTimeValue > m_dailyLimit->m_endTimeValue)
 		{
+			// Start greater than End means from end to start is invalid range (the valid range is across 0:00).
 			return !(now >= m_dailyLimit->m_endTimeValue && now < m_dailyLimit->m_startTimeValue);
 		}
 	}
@@ -107,6 +118,7 @@ std::chrono::system_clock::time_point AppTimerPeriod::nextTime(const std::chrono
 		}
 	}
 
+	// Daily limitation adjusts a computed occurrence; it does not redefine the interval grid.
 	next = adjustDailyTimeRange(next);
 	return next < m_endTime ? next : TIME_UNSET;
 }
@@ -129,6 +141,7 @@ AppTimerCron::AppTimerCron(const std::chrono::system_clock::time_point &startTim
 std::chrono::system_clock::time_point AppTimerCron::nextTime(const std::chrono::system_clock::time_point &startFrom)
 {
 	auto next = applyStartBoundary(startFrom);
+	// check end
 	if (next < m_endTime)
 	{
 		auto nextStartTimeT = std::chrono::system_clock::to_time_t(next);
