@@ -88,6 +88,117 @@ void OidcTokenVerifier::prewarm()
 	refreshKeysLocked();
 }
 
+Principal OidcTokenVerifier::verify(const std::string &token)
+{
+	const auto decoded = [&token]()
+	{
+		try
+		{
+			return JwtHelper::decode(token);
+		}
+		catch (const std::exception &)
+		{
+			throw std::domain_error("bearer token is malformed");
+		}
+	}();
+	if (!decoded.has_subject())
+		throw std::domain_error("bearer token is missing subject");
+	if (!decoded.has_payload_claim("iss"))
+		throw std::domain_error("bearer token is missing issuer");
+	if (!decoded.has_audience())
+		throw std::domain_error("bearer token is missing audience");
+	if (!decoded.has_expires_at())
+		throw std::domain_error("bearer token is missing expiration");
+	if (!decoded.has_header_claim("kid"))
+		throw std::domain_error("bearer token is missing key identifier");
+
+	std::string algorithm;
+	std::string keyId;
+	std::set<std::string> audiences;
+	try
+	{
+		algorithm = decoded.get_algorithm();
+		keyId = decoded.get_header_claim("kid").as_string();
+		audiences = decoded.get_audience();
+	}
+	catch (const std::exception &)
+	{
+		throw std::domain_error("bearer token contains malformed claims");
+	}
+	if (m_config.allowedAlgorithms.count(algorithm) == 0)
+		throw std::domain_error("bearer token uses an unsupported signing algorithm");
+
+	const auto verifier = resolveKey(keyId);
+	try
+	{
+		verifier->verify(decoded);
+	}
+	catch (const std::exception &e)
+	{
+		LOG_WAR << "OidcTokenVerifier::verify() token signature verification failed: " << e.what();
+		throw std::domain_error("bearer token validation failed");
+	}
+
+	if (audiences.count(m_config.resourceAudience) == 0)
+	{
+		throw std::domain_error("bearer token is not intended for the App Mesh API");
+	}
+	std::string subject;
+	try
+	{
+		subject = decoded.get_subject();
+	}
+	catch (const std::exception &)
+	{
+		throw std::domain_error("bearer token contains malformed claims");
+	}
+	Principal principal(m_config.issuer, subject);
+	std::string displayName = claimString(decoded, "name");
+	if (displayName.empty())
+		displayName = claimString(decoded, "preferred_username");
+	principal.displayName(std::move(displayName));
+	principal.email(claimString(decoded, "email"));
+	principal.connectorId(claimString(decoded, "connector_id"));
+	return principal;
+}
+
+const OidcTokenVerifier::Config &OidcTokenVerifier::config() const { return m_config; }
+
+Json::Value OidcTokenVerifier::publicConfig() const
+{
+	Json::Value result;
+	result["issuer"] = m_config.issuer;
+	result["resource"] = m_config.resourceUrl;
+	result["audience"] = m_config.resourceAudience;
+	result["public_client_id"] = m_config.publicClientId;
+	result["scopes"] = JSON::toJsonArray(m_config.scopes);
+	const auto scheme = Configuration::instance()->getSslEnabled() ? "https://" : "http://";
+	result["browser_entry"] = !m_config.browserEntry.empty()
+								  ? m_config.browserEntry
+								  : scheme + Configuration::instance()->getRestListenAddress() + ":" +
+										std::to_string(Configuration::instance()->getRestListenPort());
+	Json::Value flows(Json::arrayValue);
+	flows.append("authorization_code_pkce");
+	flows.append("device_code");
+	result["flows"] = flows;
+	result["refresh_token"] = m_config.refreshToken;
+	return result;
+}
+
+Json::Value OidcTokenVerifier::protectedResourceMetadata() const
+{
+	Json::Value result;
+	result["resource"] = m_config.resourceUrl;
+	Json::Value servers(Json::arrayValue);
+	servers.append(m_config.issuer);
+	result["authorization_servers"] = servers;
+	result["scopes_supported"] = JSON::toJsonArray(m_config.scopes);
+	Json::Value methods(Json::arrayValue);
+	methods.append("header");
+	result["bearer_methods_supported"] = methods;
+	return result;
+}
+
 void OidcTokenVerifier::loadConfig()
 {
 	const auto configFile = Utility::getConfigFilePath(APPMESH_OIDC_CONFIG_FILE);
@@ -216,117 +327,6 @@ void OidcTokenVerifier::loadConfig()
 		if (auto config = Configuration::instance())
 			m_dexSslConfig.m_ca_location = TlsConfig::resolveCaFile(m_dexSslConfig.m_ca_location, config->getRuntimeDir());
 	}
-}
-
-Principal OidcTokenVerifier::verify(const std::string &token)
-{
-	const auto decoded = [&token]()
-	{
-		try
-		{
-			return JwtHelper::decode(token);
-		}
-		catch (const std::exception &)
-		{
-			throw std::domain_error("bearer token is malformed");
-		}
-	}();
-	if (!decoded.has_subject())
-		throw std::domain_error("bearer token is missing subject");
-	if (!decoded.has_payload_claim("iss"))
-		throw std::domain_error("bearer token is missing issuer");
-	if (!decoded.has_audience())
-		throw std::domain_error("bearer token is missing audience");
-	if (!decoded.has_expires_at())
-		throw std::domain_error("bearer token is missing expiration");
-	if (!decoded.has_header_claim("kid"))
-		throw std::domain_error("bearer token is missing key identifier");
-
-	std::string algorithm;
-	std::string keyId;
-	std::set<std::string> audiences;
-	try
-	{
-		algorithm = decoded.get_algorithm();
-		keyId = decoded.get_header_claim("kid").as_string();
-		audiences = decoded.get_audience();
-	}
-	catch (const std::exception &)
-	{
-		throw std::domain_error("bearer token contains malformed claims");
-	}
-	if (m_config.allowedAlgorithms.count(algorithm) == 0)
-		throw std::domain_error("bearer token uses an unsupported signing algorithm");
-
-	const auto verifier = resolveKey(keyId);
-	try
-	{
-		verifier->verify(decoded);
-	}
-	catch (const std::exception &e)
-	{
-		LOG_WAR << "OidcTokenVerifier::verify() token signature verification failed: " << e.what();
-		throw std::domain_error("bearer token validation failed");
-	}
-
-	if (audiences.count(m_config.resourceAudience) == 0)
-	{
-		throw std::domain_error("bearer token is not intended for the App Mesh API");
-	}
-	std::string subject;
-	try
-	{
-		subject = decoded.get_subject();
-	}
-	catch (const std::exception &)
-	{
-		throw std::domain_error("bearer token contains malformed claims");
-	}
-	Principal principal(m_config.issuer, subject);
-	std::string displayName = claimString(decoded, "name");
-	if (displayName.empty())
-		displayName = claimString(decoded, "preferred_username");
-	principal.displayName(std::move(displayName));
-	principal.email(claimString(decoded, "email"));
-	principal.connectorId(claimString(decoded, "connector_id"));
-	return principal;
-}
-
-const OidcTokenVerifier::Config &OidcTokenVerifier::config() const { return m_config; }
-
-Json::Value OidcTokenVerifier::publicConfig() const
-{
-	Json::Value result;
-	result["issuer"] = m_config.issuer;
-	result["resource"] = m_config.resourceUrl;
-	result["audience"] = m_config.resourceAudience;
-	result["public_client_id"] = m_config.publicClientId;
-	result["scopes"] = JSON::toJsonArray(m_config.scopes);
-	const auto scheme = Configuration::instance()->getSslEnabled() ? "https://" : "http://";
-	result["browser_entry"] = !m_config.browserEntry.empty()
-								  ? m_config.browserEntry
-								  : scheme + Configuration::instance()->getRestListenAddress() + ":" +
-										std::to_string(Configuration::instance()->getRestListenPort());
-	Json::Value flows(Json::arrayValue);
-	flows.append("authorization_code_pkce");
-	flows.append("device_code");
-	result["flows"] = flows;
-	result["refresh_token"] = m_config.refreshToken;
-	return result;
-}
-
-Json::Value OidcTokenVerifier::protectedResourceMetadata() const
-{
-	Json::Value result;
-	result["resource"] = m_config.resourceUrl;
-	Json::Value servers(Json::arrayValue);
-	servers.append(m_config.issuer);
-	result["authorization_servers"] = servers;
-	result["scopes_supported"] = JSON::toJsonArray(m_config.scopes);
-	Json::Value methods(Json::arrayValue);
-	methods.append("header");
-	result["bearer_methods_supported"] = methods;
-	return result;
 }
 
 void OidcTokenVerifier::refreshDiscoveryLocked()

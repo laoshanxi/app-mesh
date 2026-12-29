@@ -1,5 +1,7 @@
 #pragma once
 
+#include <cstdlib>
+
 namespace os
 {
 	template <typename T> class MallocRAII

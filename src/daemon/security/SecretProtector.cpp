@@ -95,6 +95,111 @@ SecretProtector &SecretProtector::instance()
 
 void SecretProtector::initialize() { ensureKey(); }
 
+std::string SecretProtector::protect(const std::string &plaintext, const std::string &context)
+{
+	ensureKey();
+	std::vector<unsigned char> nonce(NONCE_SIZE);
+	if (RAND_bytes(nonce.data(), static_cast<int>(nonce.size())) != 1)
+		throw std::runtime_error("failed to generate SecretProtector nonce");
+	std::vector<unsigned char> cipher(plaintext.size() + EVP_MAX_BLOCK_LENGTH);
+	std::vector<unsigned char> tag(TAG_SIZE);
+	int length = 0;
+	int total = 0;
+	EVP_CIPHER_CTX *ctx = EVP_CIPHER_CTX_new();
+	if (!ctx)
+		throw std::runtime_error("failed to create SecretProtector cipher context");
+	const bool ok = EVP_EncryptInit_ex(ctx, EVP_aes_256_gcm(), nullptr, nullptr, nullptr) == 1 &&
+					EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_GCM_SET_IVLEN, static_cast<int>(nonce.size()), nullptr) == 1 &&
+					EVP_EncryptInit_ex(ctx, nullptr, nullptr, m_key.data(), nonce.data()) == 1 &&
+					EVP_EncryptUpdate(ctx, nullptr, &length, reinterpret_cast<const unsigned char *>(context.data()),
+									  static_cast<int>(context.size())) == 1 &&
+					EVP_EncryptUpdate(ctx, cipher.data(), &length, reinterpret_cast<const unsigned char *>(plaintext.data()),
+									  static_cast<int>(plaintext.size())) == 1;
+	total = length;
+	const bool finalized = ok && EVP_EncryptFinal_ex(ctx, cipher.data() + total, &length) == 1;
+	total += length;
+	const bool tagged =
+		finalized && EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_GCM_GET_TAG, static_cast<int>(tag.size()), tag.data()) == 1;
+	EVP_CIPHER_CTX_free(ctx);
+	if (!tagged)
+		throw std::runtime_error("failed to encrypt application secret");
+	cipher.resize(static_cast<size_t>(total));
+
+	std::string payload(reinterpret_cast<const char *>(nonce.data()), nonce.size());
+	payload.append(reinterpret_cast<const char *>(tag.data()), tag.size());
+	payload.append(reinterpret_cast<const char *>(cipher.data()), cipher.size());
+	return std::string(FORMAT_PREFIX) + Utility::encode64(payload);
+}
+
+std::string SecretProtector::unprotect(const std::string &ciphertext, const std::string &context)
+{
+	ensureKey();
+	if (!Utility::startWith(ciphertext, FORMAT_PREFIX))
+		throw std::invalid_argument("unsupported SecretProtector ciphertext format");
+	const auto payload = decodeBase64(ciphertext.substr(std::char_traits<char>::length(FORMAT_PREFIX)));
+	if (payload.size() < NONCE_SIZE + TAG_SIZE)
+		throw std::invalid_argument("SecretProtector ciphertext is truncated");
+	const unsigned char *nonce = payload.data();
+	const unsigned char *tag = payload.data() + NONCE_SIZE;
+	const unsigned char *encrypted = payload.data() + NONCE_SIZE + TAG_SIZE;
+	const size_t encryptedSize = payload.size() - NONCE_SIZE - TAG_SIZE;
+	std::vector<unsigned char> plain(encryptedSize + EVP_MAX_BLOCK_LENGTH);
+	int length = 0;
+	int total = 0;
+	EVP_CIPHER_CTX *ctx = EVP_CIPHER_CTX_new();
+	if (!ctx)
+		throw std::runtime_error("failed to create SecretProtector cipher context");
+	const bool ok = EVP_DecryptInit_ex(ctx, EVP_aes_256_gcm(), nullptr, nullptr, nullptr) == 1 &&
+					EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_GCM_SET_IVLEN, NONCE_SIZE, nullptr) == 1 &&
+					EVP_DecryptInit_ex(ctx, nullptr, nullptr, m_key.data(), nonce) == 1 &&
+					EVP_DecryptUpdate(ctx, nullptr, &length, reinterpret_cast<const unsigned char *>(context.data()),
+									  static_cast<int>(context.size())) == 1 &&
+					EVP_DecryptUpdate(ctx, plain.data(), &length, encrypted, static_cast<int>(encryptedSize)) == 1;
+	total = length;
+	const bool tagged =
+		ok && EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_GCM_SET_TAG, TAG_SIZE, const_cast<unsigned char *>(tag)) == 1;
+	const bool finalized = tagged && EVP_DecryptFinal_ex(ctx, plain.data() + total, &length) == 1;
+	total += length;
+	EVP_CIPHER_CTX_free(ctx);
+	if (!finalized)
+		throw std::domain_error("application secret authentication failed");
+	return std::string(reinterpret_cast<const char *>(plain.data()), static_cast<size_t>(total));
+}
+
+std::vector<unsigned char> SecretProtector::decodeBase64(const std::string &value)
+{
+	static const std::string base64Chars = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+	if (value.empty() || value.size() % 4 != 0)
+		throw std::invalid_argument("invalid base64 SecretProtector value");
+	const auto firstPad = value.find('=');
+	const auto dataEnd = firstPad == std::string::npos ? value.size() : firstPad;
+	const auto badData = value.find_first_not_of(base64Chars);
+	if (badData != std::string::npos && badData < dataEnd)
+		throw std::invalid_argument("invalid base64 SecretProtector value");
+	if (firstPad != std::string::npos &&
+		(value.size() - firstPad > 2 || value.find_first_not_of('=', firstPad) != std::string::npos))
+		throw std::invalid_argument("invalid base64 SecretProtector value");
+	const auto decoded = Utility::decode64(value);
+	if (decoded.empty())
+		throw std::invalid_argument("invalid base64 SecretProtector value");
+	return std::vector<unsigned char>(decoded.begin(), decoded.end());
+}
+
+std::string SecretProtector::secretsFilePath(const std::string &fileName)
+{
+	return (fs::path(Utility::getWorkDir()) / "auth" / "secrets" / fileName).string();
+}
+
+std::string SecretProtector::workflowSecretContext(const std::string &workflow, const std::string &key)
+{
+	std::string context = "workflow:";
+	context.push_back('\0');
+	context.append(workflow);
+	context.push_back('\0');
+	context.append(key);
+	return context;
+}
+
 void SecretProtector::ensureKey()
 {
 	std::lock_guard guard(m_mutex);
@@ -145,21 +250,6 @@ std::string SecretProtector::masterKeyFile()
 	if (!Configuration::instance())
 		throw std::logic_error("SecretProtector requires initialized daemon configuration");
 	return secretsFilePath(MASTER_KEY_FILE_NAME);
-}
-
-std::string SecretProtector::secretsFilePath(const std::string &fileName)
-{
-	return (fs::path(Utility::getWorkDir()) / "auth" / "secrets" / fileName).string();
-}
-
-std::string SecretProtector::workflowSecretContext(const std::string &workflow, const std::string &key)
-{
-	std::string context = "workflow:";
-	context.push_back('\0');
-	context.append(workflow);
-	context.push_back('\0');
-	context.append(key);
-	return context;
 }
 
 std::string SecretProtector::readSecureKeyFile(const std::string &path)
@@ -261,94 +351,4 @@ void SecretProtector::publishKeyFile(const std::string &path, const std::string 
 		::close(directoryFd);
 	}
 #endif
-}
-
-std::string SecretProtector::protect(const std::string &plaintext, const std::string &context)
-{
-	ensureKey();
-	std::vector<unsigned char> nonce(NONCE_SIZE);
-	if (RAND_bytes(nonce.data(), static_cast<int>(nonce.size())) != 1)
-		throw std::runtime_error("failed to generate SecretProtector nonce");
-	std::vector<unsigned char> cipher(plaintext.size() + EVP_MAX_BLOCK_LENGTH);
-	std::vector<unsigned char> tag(TAG_SIZE);
-	int length = 0;
-	int total = 0;
-	EVP_CIPHER_CTX *ctx = EVP_CIPHER_CTX_new();
-	if (!ctx)
-		throw std::runtime_error("failed to create SecretProtector cipher context");
-	const bool ok = EVP_EncryptInit_ex(ctx, EVP_aes_256_gcm(), nullptr, nullptr, nullptr) == 1 &&
-					EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_GCM_SET_IVLEN, static_cast<int>(nonce.size()), nullptr) == 1 &&
-					EVP_EncryptInit_ex(ctx, nullptr, nullptr, m_key.data(), nonce.data()) == 1 &&
-					EVP_EncryptUpdate(ctx, nullptr, &length, reinterpret_cast<const unsigned char *>(context.data()),
-									  static_cast<int>(context.size())) == 1 &&
-					EVP_EncryptUpdate(ctx, cipher.data(), &length, reinterpret_cast<const unsigned char *>(plaintext.data()),
-									  static_cast<int>(plaintext.size())) == 1;
-	total = length;
-	const bool finalized = ok && EVP_EncryptFinal_ex(ctx, cipher.data() + total, &length) == 1;
-	total += length;
-	const bool tagged =
-		finalized && EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_GCM_GET_TAG, static_cast<int>(tag.size()), tag.data()) == 1;
-	EVP_CIPHER_CTX_free(ctx);
-	if (!tagged)
-		throw std::runtime_error("failed to encrypt application secret");
-	cipher.resize(static_cast<size_t>(total));
-
-	std::string payload(reinterpret_cast<const char *>(nonce.data()), nonce.size());
-	payload.append(reinterpret_cast<const char *>(tag.data()), tag.size());
-	payload.append(reinterpret_cast<const char *>(cipher.data()), cipher.size());
-	return std::string(FORMAT_PREFIX) + Utility::encode64(payload);
-}
-
-std::string SecretProtector::unprotect(const std::string &ciphertext, const std::string &context)
-{
-	ensureKey();
-	if (!Utility::startWith(ciphertext, FORMAT_PREFIX))
-		throw std::invalid_argument("unsupported SecretProtector ciphertext format");
-	const auto payload = decodeBase64(ciphertext.substr(std::char_traits<char>::length(FORMAT_PREFIX)));
-	if (payload.size() < NONCE_SIZE + TAG_SIZE)
-		throw std::invalid_argument("SecretProtector ciphertext is truncated");
-	const unsigned char *nonce = payload.data();
-	const unsigned char *tag = payload.data() + NONCE_SIZE;
-	const unsigned char *encrypted = payload.data() + NONCE_SIZE + TAG_SIZE;
-	const size_t encryptedSize = payload.size() - NONCE_SIZE - TAG_SIZE;
-	std::vector<unsigned char> plain(encryptedSize + EVP_MAX_BLOCK_LENGTH);
-	int length = 0;
-	int total = 0;
-	EVP_CIPHER_CTX *ctx = EVP_CIPHER_CTX_new();
-	if (!ctx)
-		throw std::runtime_error("failed to create SecretProtector cipher context");
-	const bool ok = EVP_DecryptInit_ex(ctx, EVP_aes_256_gcm(), nullptr, nullptr, nullptr) == 1 &&
-					EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_GCM_SET_IVLEN, NONCE_SIZE, nullptr) == 1 &&
-					EVP_DecryptInit_ex(ctx, nullptr, nullptr, m_key.data(), nonce) == 1 &&
-					EVP_DecryptUpdate(ctx, nullptr, &length, reinterpret_cast<const unsigned char *>(context.data()),
-									  static_cast<int>(context.size())) == 1 &&
-					EVP_DecryptUpdate(ctx, plain.data(), &length, encrypted, static_cast<int>(encryptedSize)) == 1;
-	total = length;
-	const bool tagged =
-		ok && EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_GCM_SET_TAG, TAG_SIZE, const_cast<unsigned char *>(tag)) == 1;
-	const bool finalized = tagged && EVP_DecryptFinal_ex(ctx, plain.data() + total, &length) == 1;
-	total += length;
-	EVP_CIPHER_CTX_free(ctx);
-	if (!finalized)
-		throw std::domain_error("application secret authentication failed");
-	return std::string(reinterpret_cast<const char *>(plain.data()), static_cast<size_t>(total));
-}
-
-std::vector<unsigned char> SecretProtector::decodeBase64(const std::string &value)
-{
-	static const std::string base64Chars = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-	if (value.empty() || value.size() % 4 != 0)
-		throw std::invalid_argument("invalid base64 SecretProtector value");
-	const auto firstPad = value.find('=');
-	const auto dataEnd = firstPad == std::string::npos ? value.size() : firstPad;
-	const auto badData = value.find_first_not_of(base64Chars);
-	if (badData != std::string::npos && badData < dataEnd)
-		throw std::invalid_argument("invalid base64 SecretProtector value");
-	if (firstPad != std::string::npos &&
-		(value.size() - firstPad > 2 || value.find_first_not_of('=', firstPad) != std::string::npos))
-		throw std::invalid_argument("invalid base64 SecretProtector value");
-	const auto decoded = Utility::decode64(value);
-	if (decoded.empty())
-		throw std::invalid_argument("invalid base64 SecretProtector value");
-	return std::vector<unsigned char>(decoded.begin(), decoded.end());
 }

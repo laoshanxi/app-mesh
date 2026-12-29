@@ -170,121 +170,6 @@ void Worker::start(size_t threadCount)
 	LOG_INF << fname << "Worker pool started with " << threadCount << " threads";
 }
 
-void Worker::wait()
-{
-	for (auto &thread : m_threads)
-	{
-		if (thread.joinable())
-			thread.join();
-	}
-	m_threads.clear();
-}
-
-void Worker::shutdown()
-{
-	const size_t threadNum = m_threadCount;
-	for (size_t i = 0; i < threadNum; ++i)
-	{
-		auto sentinel = std::make_shared<HttpRequestContext>();
-		sentinel->m_isShutdownSentinel = true;
-		m_messages.enqueue(std::move(sentinel));
-	}
-}
-
-bool Worker::enqueueRequest(std::shared_ptr<HttpRequestContext> ctx)
-{
-	static const char fname[] = "Worker::enqueueRequest() ";
-	if (m_pendingCount.fetch_add(1, std::memory_order_relaxed) + 1 > MAX_PENDING_REQUESTS)
-	{
-		m_pendingCount.fetch_sub(1, std::memory_order_relaxed);
-		LOG_WAR << fname << "Inbound queue saturated (" << MAX_PENDING_REQUESTS << "), dropping request";
-		return false;
-	}
-	bool enqueued = false;
-	try
-	{
-		enqueued = m_messages.enqueue(std::move(ctx));
-	}
-	catch (...)
-	{
-		enqueued = false;
-	}
-	if (!enqueued)
-	{
-		m_pendingCount.fetch_sub(1, std::memory_order_relaxed);
-		LOG_ERR << fname << "Failed to enqueue request (allocation failure)";
-		return false;
-	}
-	return true;
-}
-
-void Worker::queueWsRequest(std::string &&data, std::shared_ptr<WSS::ReplyContext> wsContext)
-{
-	auto ctx = std::make_shared<HttpRequestContext>();
-	ctx->m_data = std::move(data);
-	ctx->m_wsReplyContext = std::move(wsContext);
-	enqueueRequest(std::move(ctx));
-}
-
-void Worker::svc()
-{
-	static const char fname[] = "Worker::svc() ";
-	Utility::setThreadName("appmesh-worker");
-	LOG_INF << fname << "Worker thread started";
-
-	while (!QuitHandler::instance()->shouldExit())
-	{
-		std::shared_ptr<HttpRequestContext> requestContext;
-		m_messages.wait_dequeue(requestContext);
-
-		if (!requestContext || requestContext->m_isShutdownSentinel)
-		{
-			LOG_INF << fname << "Received shutdown sentinel";
-			break;
-		}
-		m_pendingCount.fetch_sub(1, std::memory_order_relaxed);
-
-		auto request = HttpRequest::deserialize(requestContext->m_data, requestContext->m_wsReplyContext);
-
-		bool processed = false;
-		if (request)
-		{
-			try
-			{
-				processed = process(request);
-			}
-			catch (const std::exception &e)
-			{
-				LOG_ERR << fname << "Unhandled exception processing request <" << request->m_uuid << ">: " << e.what();
-				request->reply(web::http::status_codes::InternalError, Utility::text2json("Internal server error"));
-				processed = true;
-			}
-			catch (...)
-			{
-				LOG_ERR << fname << "Unknown exception processing request <" << request->m_uuid << ">";
-				request->reply(web::http::status_codes::InternalError, Utility::text2json("Internal server error"));
-				processed = true;
-			}
-		}
-
-		if (!request || !processed)
-		{
-			LOG_WAR << fname << "Failed to parse or process request";
-
-			if (requestContext->m_wsReplyContext)
-			{
-				auto &wsCtx = requestContext->m_wsReplyContext;
-				if (wsCtx->getProtocolType() == WSS::ReplyContext::ProtocolType::Http)
-					wsCtx->replyHTTP("500 Internal Server Error", "Internal Server Error", {}, "text/plain");
-				else if (!replyUndecodableRequest(wsCtx, requestContext->m_data))
-					wsCtx->markAborted();
-			}
-		}
-	}
-
-	LOG_INF << fname << "Worker thread exiting";
-}
-
 bool Worker::process(const std::shared_ptr<HttpRequest> &request)
 {
 	static const char fname[] = "Worker::process() ";
@@ -422,6 +307,94 @@ bool Worker::process(const std::shared_ptr<HttpRequest> &request)
 	return true;
 }
 
+void Worker::queueWsRequest(std::string &&data, std::shared_ptr<WSS::ReplyContext> wsContext)
+{
+	auto ctx = std::make_shared<HttpRequestContext>();
+	ctx->m_data = std::move(data);
+	ctx->m_wsReplyContext = std::move(wsContext);
+	enqueueRequest(std::move(ctx));
+}
+
+void Worker::shutdown()
+{
+	const size_t threadNum = m_threadCount;
+	for (size_t i = 0; i < threadNum; ++i)
+	{
+		auto sentinel = std::make_shared<HttpRequestContext>();
+		sentinel->m_isShutdownSentinel = true;
+		m_messages.enqueue(std::move(sentinel));
+	}
+}
+
+void Worker::wait()
+{
+	for (auto &thread : m_threads)
+	{
+		if (thread.joinable())
+			thread.join();
+	}
+	m_threads.clear();
+}
+
+void Worker::svc()
+{
+	static const char fname[] = "Worker::svc() ";
+	Utility::setThreadName("appmesh-worker");
+	LOG_INF << fname << "Worker thread started";
+
+	while (!QuitHandler::instance()->shouldExit())
+	{
+		std::shared_ptr<HttpRequestContext> requestContext;
+		m_messages.wait_dequeue(requestContext);
+
+		if (!requestContext || requestContext->m_isShutdownSentinel)
+		{
+			LOG_INF << fname << "Received shutdown sentinel";
+			break;
+		}
+		m_pendingCount.fetch_sub(1, std::memory_order_relaxed);
+
+		auto request = HttpRequest::deserialize(requestContext->m_data, requestContext->m_wsReplyContext);
+
+		bool processed = false;
+		if (request)
+		{
+			try
+			{
+				processed = process(request);
+			}
+			catch (const std::exception &e)
+			{
+				LOG_ERR << fname << "Unhandled exception processing request <" << request->m_uuid << ">: " << e.what();
+				request->reply(web::http::status_codes::InternalError, Utility::text2json("Internal server error"));
+				processed = true;
+			}
+			catch (...)
+			{
+				LOG_ERR << fname << "Unknown exception processing request <" << request->m_uuid << ">";
+				request->reply(web::http::status_codes::InternalError, Utility::text2json("Internal server error"));
+				processed = true;
+			}
+		}
+
+		if (!request || !processed)
+		{
+			LOG_WAR << fname << "Failed to parse or process request";
+
+			if (requestContext->m_wsReplyContext)
+			{
+				auto &wsCtx = requestContext->m_wsReplyContext;
+				if (wsCtx->getProtocolType() == WSS::ReplyContext::ProtocolType::Http)
+					wsCtx->replyHTTP("500 Internal Server Error", "Internal Server Error", {}, "text/plain");
+				else if (!replyUndecodableRequest(wsCtx, requestContext->m_data))
+					wsCtx->markAborted();
+			}
+		}
+	}
+
+	LOG_INF << fname << "Worker thread exiting";
+}
+
 bool Worker::forward(std::string forwardTo, const std::shared_ptr<HttpRequest> &request)
 {
 	static const char fname[] = "Worker::forward() ";
@@ -459,4 +432,31 @@ bool Worker::forward(std::string forwardTo, const std::shared_ptr<HttpRequest> &
 	}
 
 	return ForwardingManager::instance().forward(uri.host, uri.port, request);
+}
+
+bool Worker::enqueueRequest(std::shared_ptr<HttpRequestContext> ctx)
+{
+	static const char fname[] = "Worker::enqueueRequest() ";
+	if (m_pendingCount.fetch_add(1, std::memory_order_relaxed) + 1 > MAX_PENDING_REQUESTS)
+	{
+		m_pendingCount.fetch_sub(1, std::memory_order_relaxed);
+		LOG_WAR << fname << "Inbound queue saturated (" << MAX_PENDING_REQUESTS << "), dropping request";
+		return false;
+	}
+	bool enqueued = false;
+	try
+	{
+		enqueued = m_messages.enqueue(std::move(ctx));
+	}
+	catch (...)
+	{
+		enqueued = false;
+	}
+	if (!enqueued)
+	{
+		m_pendingCount.fetch_sub(1, std::memory_order_relaxed);
+		LOG_ERR << fname << "Failed to enqueue request (allocation failure)";
+		return false;
+	}
+	return true;
 }

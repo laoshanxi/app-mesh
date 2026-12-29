@@ -257,20 +257,6 @@ void EventDispatcher::removeByApp(const std::string &appName)
 	}
 }
 
-void EventDispatcher::removeSubscriptionLocked(const std::string &subId)
-{
-	auto it = m_subscriptions.find(subId);
-	if (it == m_subscriptions.end())
-		return;
-
-	const auto &sub = it->second;
-
-	removeFromIndex(m_appIndex, sub.appName, subId);
-	removeFromIndex(m_connectionIndex, sub.connKey, subId);
-
-	m_subscriptions.erase(it);
-}
-
 bool EventDispatcher::hasStdoutSubscriber(const std::string &appName) const
 {
 	std::lock_guard lock(m_mutex);
@@ -312,4 +298,18 @@ void EventDispatcher::flushStdout(const std::string &appName, AppProcess *proces
 	{
 		LOG_WAR << fname << "Failed to flush stdout for app <" << appName << ">: " << e.what();
 	}
+}
+
+void EventDispatcher::removeSubscriptionLocked(const std::string &subId)
+{
+	auto it = m_subscriptions.find(subId);
+	if (it == m_subscriptions.end())
+		return;
+
+	const auto &sub = it->second;
+
+	removeFromIndex(m_appIndex, sub.appName, subId);
+	removeFromIndex(m_connectionIndex, sub.connKey, subId);
+
+	m_subscriptions.erase(it);
 }

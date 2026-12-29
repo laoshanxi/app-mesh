@@ -235,13 +235,138 @@ Application::~Application()
 	Utility::removeFile(m_stdoutFile);
 }
 
-void Application::releaseStdoutFiles()
+const std::string &Application::getName() const { return m_name; }
+
+pid_t Application::getpid() const { return m_runtime->load().pid; }
+
+int Application::health() const { return 1 - m_health.load(); }
+
+const std::string &Application::healthCheckCmd() const { return m_healthCheckCmd; }
+
+const std::string &Application::getNamespace() const { return m_namespace; }
+
+const std::string &Application::getNamespaceUid() const { return m_namespaceUid; }
+
+void Application::setNamespaceUid(const std::string &uid) { m_namespaceUid = uid; }
+
+const std::string &Application::getOwnerPrincipalId() const { return m_ownerPrincipalId; }
+
+int Application::getOwnerPermission() const { return m_ownerPermission; }
+
+SandboxMode Application::effectiveSandboxMode() const
 {
-	m_stdoutFileQueue->detachFiles();
-	m_stdoutFile.clear();
+	const auto config = Configuration::instance();
+	if (!config || !config->sandboxEnabled() || !sandboxApplies())
+		return SandboxMode::Off;
+	const auto nodeDefault = parseSandboxMode(config->getSandboxMode(), SandboxMode::Off);
+	bool explicitMode = false;
+	auto mode = principalSandboxMode(m_ownerPrincipalId, nodeDefault, explicitMode);
+	if (!m_runBaseApp.empty())
+	{
+		if (const auto base = config->getApp(m_runBaseApp, false))
+		{
+			bool baseExplicit = false;
+			mode = stricterSandboxMode(mode, principalSandboxMode(base->getOwnerPrincipalId(), nodeDefault, baseExplicit));
+			explicitMode = explicitMode || baseExplicit;
+		}
+	}
+	if (mode != SandboxMode::Off && !explicitMode)
+	{
+		if (LandlockPolicy::detectAbi() <= 0)
+			return SandboxMode::Off;
+#if !defined(_WIN32)
+		if (os::getUid() == 0)
+		{
+			const auto execUser = getExecUser();
+			if (execUser.empty() || execUser == "root")
+				return SandboxMode::Off;
+		}
+#endif
+	}
+	return mode;
 }
 
-const std::string &Application::getName() const { return m_name; }
+bool Application::isPersistAble() const { return m_kind == Kind::Managed; }
+
+bool Application::isManaged() const { return m_kind != Kind::OneShot; }
+
+bool Application::isOneShot() const { return m_kind == Kind::OneShot; }
+
+bool Application::isRecurring() const { return m_scheduleKind != ScheduleKind::Continuous; }
+
+std::string Application::sandboxWorkdir() const
+{
+	const auto &key = m_runBaseApp.empty() ? m_name : m_runBaseApp;
+	return (fs::path(principalWorkspaceDir(m_ownerPrincipalId)) / key).string();
+}
+
+std::optional<int> Application::probeContainerHealth()
+{
+	const static char fname[] = "Application::probeContainerHealth() ";
+	if (m_dockerImage.empty())
+		return std::nullopt;
+	std::shared_ptr<AppProcess> process;
+	{
+		auto lock = m_process.synchronize();
+		process = *lock;
+	}
+	if (!process)
+	{
+		return 1;
+	}
+	if (process->containerId().empty())
+		return std::nullopt;
+
+	if (auto verdict = process->containerHealthVerdict())
+	{
+		if (!m_healthCheckCmd.empty())
+			LOG_INF << fname << "Application <" << m_name
+					<< ">: image HEALTHCHECK takes precedence, health_check_cmd is not executed";
+		return verdict;
+	}
+	if (m_healthCheckCmd.empty())
+		return std::nullopt;
+	return process->execHealthProbe(m_healthCheckCmd);
+}
+
+std::shared_ptr<AppProcess> Application::startHealthCheck()
+{
+	auto proc = std::make_shared<AppProcess>(std::weak_ptr<Application>());
+	SandboxSpec sandbox;
+	sandbox.mode = effectiveSandboxMode();
+	std::string user = getExecUser(), workDir = m_workdir, reason;
+	std::map<std::string, std::string> envMap;
+	if (sandbox.mode == SandboxMode::Off)
+	{
+		user.clear();
+		workDir.clear();
+	}
+	else
+	{
+		workDir = sandboxWorkdir();
+		reason = createSandboxWorkspace(workDir);
+		if (reason.empty())
+			reason = prepareSandboxRun(sandbox, workDir, envMap);
+	}
+	if (reason.empty())
+	{
+		proc->start(m_healthCheckCmd, user, workDir, std::move(envMap), nullptr, "", EMPTY_STR_JSON, 0, false, sandbox);
+	}
+	else
+	{
+		LOG_WAR << "Application::startHealthCheck() probe of application <" << m_name << "> refused: " << reason;
+		proc->setStartError(reason);
+	}
+	return proc;
+}
+
+bool Application::isEnabled() const { return (m_status.load() == STATUS::ENABLED); }
+
+bool Application::isSystemProtected() const { return m_kind == Kind::System || m_kind == Kind::SystemAgent; }
+
+int Application::startupPhase() const { return m_startupPhase; }
+
+const std::vector<std::string> &Application::dependsOn() const { return m_dependsOn; }
 
 void Application::health(bool newHealth)
 {
@@ -258,56 +383,11 @@ void Application::health(bool newHealth)
 	syncStateMetrics();
 }
 
-pid_t Application::getpid() const { return m_runtime->load().pid; }
-
-int Application::health() const { return 1 - m_health.load(); }
-
-bool Application::isEnabled() const { return (m_status.load() == STATUS::ENABLED); }
-
-bool Application::isSystemProtected() const { return m_kind == Kind::System || m_kind == Kind::SystemAgent; }
-
-int Application::startupPhase() const { return m_startupPhase; }
-
-const std::vector<std::string> &Application::dependsOn() const { return m_dependsOn; }
-
-const std::vector<std::string> Application::waitingFor() const { return *m_waitingFor.synchronize(); }
-
-const std::string &Application::healthCheckCmd() const { return m_healthCheckCmd; }
-
-const std::string &Application::getNamespace() const { return m_namespace; }
-
-const std::string &Application::getNamespaceUid() const { return m_namespaceUid; }
-
-void Application::setNamespaceUid(const std::string &uid) { m_namespaceUid = uid; }
-
-const std::string &Application::getOwnerPrincipalId() const { return m_ownerPrincipalId; }
-
-int Application::getOwnerPermission() const { return m_ownerPermission; }
-
-STATUS Application::getStatus() const { return m_status.load(); }
-
-bool Application::isPersistAble() const { return m_kind == Kind::Managed; }
-
-bool Application::isManaged() const { return m_kind != Kind::OneShot; }
-
-bool Application::isOneShot() const { return m_kind == Kind::OneShot; }
-
 void Application::setUnPersistable()
 {
 	m_kind = (m_name == SEPARATE_AGENT_APP_NAME) ? Kind::SystemAgent : Kind::OneShot;
 	if (m_kind == Kind::OneShot)
 		m_runtime->suspendSchedule();
-}
-
-bool Application::isRecurring() const { return m_scheduleKind != ScheduleKind::Continuous; }
-
-bool Application::available(const std::chrono::system_clock::time_point &now)
-{
-	if (m_endTime != AppTimer::TIME_UNSET && m_endTime != std::chrono::system_clock::time_point::max() && now >= m_endTime)
-	{
-		return false;
-	}
-	return isEnabled();
 }
 
 void Application::FromJson(const std::shared_ptr<Application> &app, const Json::Value &jsonObj)
@@ -1040,6 +1120,12 @@ void Application::save()
 
 void Application::remove() { removeOwnedYamlFile(getYamlPath()); }
 
+void Application::releaseStdoutFiles()
+{
+	m_stdoutFileQueue->detachFiles();
+	m_stdoutFile.clear();
+}
+
 void Application::removeScratchWorkspace()
 {
 	if (isOneShot() && m_runBaseApp.empty() && m_sandboxWorkspaceCreated.load())
@@ -1062,29 +1148,6 @@ void Application::removeDefinitionWorkspaces()
 void Application::removePrincipalWorkspaces(const std::string &principalId)
 {
 	Utility::removeDir(principalWorkspaceDir(principalId));
-}
-
-void Application::removeOwnedYamlFile(const std::string &path)
-{
-	const static char fname[] = "Application::removeOwnedYamlFile() ";
-	if (!Utility::isFileExist(path))
-		return;
-	try
-	{
-		const auto root = YAML::LoadFile(path);
-		if (!root[JSON_KEY_APP_name] || !root[JSON_KEY_APP_name].IsScalar() ||
-			root[JSON_KEY_APP_name].as<std::string>() != m_name)
-		{
-			LOG_WAR << fname << "Keeping file <" << path << ">: it belongs to another application";
-			return;
-		}
-	}
-	catch (const std::exception &e)
-	{
-		LOG_WAR << fname << "Keeping file <" << path << ">: unreadable (" << e.what() << ")";
-		return;
-	}
-	Utility::removeFile(path);
 }
 
 void Application::dump()
@@ -1137,71 +1200,13 @@ void Application::dump()
 	}
 }
 
-std::string Application::getYamlPath()
+bool Application::available(const std::chrono::system_clock::time_point &now)
 {
-	return (fs::path(Configuration::instance()->getWorkDir()) / APPMESH_APPLICATION_DIR / (getName() + ".yaml")).string();
-}
-
-void Application::collectMetrics(void *ptree, bool refreshMetrics)
-{
-	if (!refreshMetrics || !Configuration::instance()->prometheusEnabled())
+	if (m_endTime != AppTimer::TIME_UNSET && m_endTime != std::chrono::system_clock::time_point::max() && now >= m_endTime)
 	{
-		return;
+		return false;
 	}
-
-	const auto process = m_process.get();
-	const auto metrics = m_metrics;
-	std::lock_guard metricsGuard(metrics->mutex);
-	if (metrics->owner != this)
-		return;
-
-	const bool processRunning = process && process->running();
-	if (processRunning && ptree != nullptr && (metrics->memory || metrics->cpu || metrics->fileDesc))
-	{
-		auto usage = process->getProcessDetails(ptree, false, true);
-		if (std::get<0>(usage))
-		{
-			if (metrics->memory)
-				metrics->memory->metric().Set(std::get<1>(usage));
-			if (metrics->cpu)
-				metrics->cpu->metric().Set(std::get<2>(usage) / 100.0);
-			if (metrics->fileDesc)
-				metrics->fileDesc->metric().Set(std::get<3>(usage));
-		}
-		else
-		{
-			if (metrics->memory)
-				metrics->memory->metric().Set(0);
-			if (metrics->cpu)
-				metrics->cpu->metric().Set(0);
-			if (metrics->fileDesc)
-				metrics->fileDesc->metric().Set(0);
-			if (metrics->collectionError)
-				metrics->collectionError->metric().Increment();
-		}
-	}
-	else if (!processRunning || ptree == nullptr)
-	{
-		if (metrics->memory)
-			metrics->memory->metric().Set(0);
-		if (metrics->cpu)
-			metrics->cpu->metric().Set(0);
-		if (metrics->fileDesc)
-			metrics->fileDesc->metric().Set(0);
-		if (processRunning && ptree == nullptr && metrics->collectionError)
-			metrics->collectionError->metric().Increment();
-	}
-	const auto run = m_runtime->load();
-	if (metrics->appPid)
-	{
-		metrics->appPid->metric().Set(processRunning && run.pid != INVALID_PID ? run.pid : 0);
-	}
-	if (metrics->enabled)
-		metrics->enabled->metric().Set(getStatus() == STATUS::ENABLED ? 1 : 0);
-	if (metrics->running)
-		metrics->running->metric().Set(processRunning ? 1 : 0);
-	if (metrics->healthy)
-		metrics->healthy->metric().Set(processRunning && health() == 0 ? 1 : 0);
+	return isEnabled();
 }
 
 bool Application::attach(int pid)
@@ -1297,35 +1302,52 @@ bool Application::attach(int pid)
 	return live;
 }
 
-void Application::stopUnavailableRun(const std::chrono::system_clock::time_point &now)
+void Application::execute(void *ptree, bool refreshMetrics)
 {
-	const static char fname[] = "Application::stopUnavailableRun() ";
-
-	const auto status = getStatus();
-	if (status == STATUS::NOTAVAILABLE || (status == STATUS::ENABLED && m_timer->isInDailyTimeRange(now)))
-		return;
-	if (!stopCurrentRun())
-		return;
-
-	LOG_INF << fname << "Application <" << m_name
-			<< "> stopped: " << (status == STATUS::ENABLED ? "outside its valid time range" : "disabled") << ", startTime <"
-			<< DateTime::formatLocalTime(m_startTime) << ">, endTime <" << DateTime::formatLocalTime(m_endTime) << ">, now <"
-			<< DateTime::formatLocalTime(now) << ">";
+	maintainRuntime(std::chrono::system_clock::now());
+	collectMetrics(ptree, refreshMetrics);
 }
 
-bool Application::stopCurrentRun()
+void Application::enable()
 {
-	std::shared_ptr<AppProcess> process;
 	{
-		auto processLock = m_process.synchronize();
-		if (!(*processLock) || !(*processLock)->running())
-			return false;
-		process = std::move(*processLock);
+		std::lock_guard lifecycleGuard(m_runtime->lifecycleMutex);
+		auto disabled = STATUS::DISABLED;
+		if (!m_status.compare_exchange_strong(disabled, STATUS::ENABLED))
+			return;
+		++m_runtime->lifecycleGeneration;
+		m_runtime->requireSchedulePlan();
 	}
-	terminate(std::move(process));
-	setUnavailableError();
-	m_runtime->requireSchedulePlan();
-	return true;
+	Json::Value statusPayload;
+	statusPayload["enabled"] = true;
+	statusPayload["previous_enabled"] = false;
+	if (auto *context = DaemonContext::instance())
+		context->eventDispatcher().dispatch(m_name, AppEventType::STATUS_CHANGE, statusPayload, m_namespace,
+											m_ownerPrincipalId, getOwnerPermission(), true);
+	syncStateMetrics();
+}
+
+void Application::disable()
+{
+	const static char fname[] = "Application::disable() ";
+
+	{
+		std::lock_guard lifecycleGuard(m_runtime->lifecycleMutex);
+		auto enabled = STATUS::ENABLED;
+		if (!m_status.compare_exchange_strong(enabled, STATUS::DISABLED))
+			return;
+		++m_runtime->lifecycleGeneration;
+		m_runtime->suspendSchedule();
+	}
+
+	LOG_INF << fname << "Application <" << m_name << "> disabled.";
+	Json::Value statusPayload;
+	statusPayload["enabled"] = false;
+	statusPayload["previous_enabled"] = true;
+	if (auto *context = DaemonContext::instance())
+		context->eventDispatcher().dispatch(m_name, AppEventType::STATUS_CHANGE, statusPayload, m_namespace,
+											m_ownerPrincipalId, getOwnerPermission(), true);
+	syncStateMetrics();
 }
 
 void Application::stopAllProcesses()
@@ -1341,60 +1363,307 @@ void Application::stopAllProcesses()
 	terminate(std::move(bufferProcess));
 }
 
-void Application::execute(void *ptree, bool refreshMetrics)
+void Application::destroy()
 {
-	maintainRuntime(std::chrono::system_clock::now());
-	collectMetrics(ptree, refreshMetrics);
+	const static char fname[] = "Application::destroy() ";
+
+	LOG_DBG << fname << "suicide timer ID: " << m_timerRemoveId.load();
+	this->disable();
+	{
+		std::lock_guard lifecycleGuard(m_runtime->lifecycleMutex);
+		this->m_status.store(STATUS::NOTAVAILABLE);
+		++m_runtime->lifecycleGeneration;
+		m_runtime->suspendSchedule();
+	}
+	this->stopAllProcesses();
+	this->cancelTimer(m_timerRemoveId);
 }
 
-bool Application::unmetDependencies(std::vector<std::string> &unmet) const
+void Application::scheduleRemoval(int timeoutSeconds)
 {
-	if (m_dependsOn.empty() || isRecurring())
-		return true;
-	for (const auto &depName : m_dependsOn)
-	{
-		auto dep = Configuration::instance()->getAppInNamespace(depName, m_namespace, false);
-		if (!dep && m_namespace == "default")
-		{
-			dep = Configuration::instance()->getAppInNamespace(depName, "system", false);
-			if (dep && !dep->isSystemProtected())
-				dep.reset();
-		}
-		if (!dep)
-			continue;
-		if (dep->isEnabled() && dep->getpid() > 1 && dep->health() == 0)
-			continue;
-		unmet.push_back(depName);
-	}
-	return unmet.empty();
+	const static char fname[] = "Application::scheduleRemoval() ";
+
+	const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(timeoutSeconds);
+	if (deadline <= m_removeDeadline)
+		return;
+	m_removeDeadline = deadline;
+
+	LOG_DBG << fname << "Application <" << getName() << "> will be removed after <" << timeoutSeconds << "> seconds";
+	this->registerTimer(m_timerRemoveId, 1000L * timeoutSeconds, 0, fname, std::bind(&Application::onTimerRemoval, this));
 }
 
-bool Application::refreshDependencyGate()
+std::string Application::runAsync(int timeoutSeconds)
 {
-	const static char fname[] = "Application::refreshDependencyGate() ";
+	const static char fname[] = "Application::runAsync() ";
+	LOG_DBG << fname << "Entered.";
 
-	std::vector<std::string> unmet;
-	const bool satisfied = unmetDependencies(unmet);
+	return startRun(true, timeoutSeconds);
+}
+
+std::string Application::runSync(int timeoutSeconds, std::shared_ptr<HttpRequest> asyncHttpRequest)
+{
+	const static char fname[] = "Application::runSync() ";
+	LOG_DBG << fname << "Entered.";
+
+	return startRun(true, timeoutSeconds, asyncHttpRequest);
+}
+
+std::tuple<std::string, bool, int> Application::getOutput(long &position, long maxSize, const std::string &processUuid,
+														  int index, size_t timeout)
+{
+	const static char fname[] = "Application::getOutput() ";
+
+	auto process = m_process.get();
+	const bool matchesRun = process && (processUuid.empty() || process->getUuid() == processUuid);
+	if (matchesRun && index == 0 && !process->isFinalized() && timeout > 0)
 	{
-		auto locked = m_waitingFor.synchronize();
-		if (*locked == unmet)
-			return satisfied;
-		*locked = unmet;
+		process->wait(std::chrono::seconds(timeout));
 	}
-	if (satisfied)
-		LOG_INF << fname << "Dependencies of application <" << m_name << "> are satisfied";
-	else
+
+	bool finished = false;
+	int exitCode = 0;
+
+	if (process && index == 0)
 	{
-		std::string pending;
-		for (const auto &depName : unmet)
+		if (!matchesRun)
 		{
-			if (!pending.empty())
-				pending += ", ";
-			pending += depName;
+			throw NotFoundException("No corresponding process running or the given process uuid is wrong");
 		}
-		LOG_INF << fname << "Application <" << m_name << "> waits for dependencies: <" << pending << ">";
+		if (process->isFinalized())
+		{
+			exitCode = process->returnValue();
+			finished = true;
+			LOG_DBG << fname << "Process <" << process->getUuid() << "> finished with exit code <" << exitCode << ">";
+		}
+		auto output = process->getOutputMsg(&position, maxSize);
+		return std::make_tuple(output, finished, exitCode);
 	}
-	return satisfied;
+
+	if (!processUuid.empty() && index == 0)
+	{
+		throw NotFoundException("No corresponding process running or the given process uuid is wrong");
+	}
+
+	auto file = m_stdoutFileQueue->getFileName(index);
+	return std::make_tuple(Utility::readFileCpp(file, &position, maxSize), finished, exitCode);
+}
+
+void Application::sendTask(std::shared_ptr<HttpRequest> asyncHttpRequest)
+{
+	auto taskRequest = std::static_pointer_cast<HttpRequestWithTimeout>(asyncHttpRequest);
+	m_task.sendTask(taskRequest);
+}
+
+bool Application::deleteTask() { return m_task.deleteTask(); }
+
+bool Application::deleteTask(const std::string &sseStreamId) { return m_task.deleteTask(sseStreamId); }
+
+void Application::fetchTask(const std::string &processKey, std::shared_ptr<HttpRequest> asyncHttpRequest)
+{
+	std::shared_ptr<void> req = asyncHttpRequest;
+	m_task.fetchTask(processKey, req);
+}
+
+void Application::replyTask(const std::string &processKey, std::shared_ptr<HttpRequest> asyncHttpRequest)
+{
+	std::shared_ptr<void> req = asyncHttpRequest;
+	m_task.replyTask(processKey, req);
+}
+
+void Application::partialTask(const std::string &processKey, std::string_view payload, bool &delivered)
+{
+	m_task.partialReply(processKey, payload, delivered);
+}
+
+std::tuple<int, std::string> Application::taskStatus() { return m_task.taskStatus(); }
+
+long Application::writeStdin(const std::vector<std::uint8_t> &data, bool closePipe, const std::string &processUuid)
+{
+	if (!m_stdinPipe)
+		throw ConflictException("stdin is not piped for this application");
+	auto processLock = m_process.synchronize();
+	const auto &process = *processLock;
+	if (!process || process->isFinalized())
+	{
+		if (closePipe && data.empty())
+			return 0;
+		throw ConflictException("no running process to receive stdin");
+	}
+	if (!processUuid.empty() && process->getUuid() != processUuid)
+		throw ConflictException("process uuid mismatch");
+	return process->writeStdin(data, closePipe);
+}
+
+bool Application::isCurrentProcessUuid(const std::string &processUuid)
+{
+	if (processUuid.empty())
+		return false;
+	auto processLock = m_process.synchronize();
+	if (!(*processLock) || !Utility::secureCompare((*processLock)->getUuid(), processUuid))
+		return false;
+	const auto run = m_runtime->load();
+	return run.id == processUuid &&
+		   (run.phase == Runtime::Run::Phase::Starting || run.phase == Runtime::Run::Phase::Running);
+}
+
+std::string Application::currentProcessUuidForProof(const std::string &message, const std::string &hmacSignature)
+{
+	if (!verifyProcessProof(message, hmacSignature))
+		return {};
+	auto processLock = m_process.synchronize();
+	return (*processLock) ? (*processLock)->getUuid() : std::string();
+}
+
+bool Application::verifyProcessProof(const std::string &message, const std::string &hmacSignature)
+{
+	if (message.empty() || hmacSignature.empty())
+		return false;
+	auto processLock = m_process.synchronize();
+	if (!(*processLock) || !m_processProof || !m_processProof->verifyHMAC(message, hmacSignature))
+		return false;
+	const auto run = m_runtime->load();
+	return run.id == (*processLock)->getUuid() &&
+		   (run.phase == Runtime::Run::Phase::Starting || run.phase == Runtime::Run::Phase::Running);
+}
+
+std::string Application::signProcessProof(const std::string &message)
+{
+	auto processLock = m_process.synchronize();
+	if (!(*processLock) || !m_processProof)
+		return {};
+	return m_processProof->generateHMAC(message);
+}
+
+void Application::reportContainerEvent(const std::string &containerId)
+{
+	std::shared_ptr<AppProcess> process;
+	{
+		auto lock = m_process.synchronize();
+		process = *lock;
+	}
+	if (!process || process->containerId().empty() || process->containerId() != containerId)
+		return;
+	process->reportPolledExitAsync();
+}
+
+bool Application::waitProcessProofRead()
+{
+	std::shared_ptr<HMACVerifier> proof;
+	{
+		auto processLock = m_process.synchronize();
+		proof = m_processProof;
+	}
+	if (!proof)
+		return false;
+	return proof->waitPSKRead();
+}
+
+void Application::initMetrics()
+{
+	{
+		const auto metrics = m_metrics;
+		std::lock_guard guard(metrics->mutex);
+		if (metrics->startCount)
+			return;
+		resetMetricHandles(*metrics);
+		metrics->owner = this;
+
+		if (Configuration::instance()->prometheusEnabled() && DaemonContext::instance())
+		{
+			if (!isManaged())
+				return;
+			const std::map<std::string, std::string> labels = {{"application", getName()}};
+			metrics->startCount = DaemonContext::instance()->restHandler().createPromCounter(
+				PROM_METRIC_NAME_appmesh_application_process_starts_total,
+				PROM_METRIC_HELP_appmesh_application_process_starts_total, labels);
+			metrics->startCount->metric().Increment(static_cast<double>(metrics->starts));
+			metrics->collectionError = DaemonContext::instance()->restHandler().createPromCounter(
+				PROM_METRIC_NAME_appmesh_application_metrics_collection_errors_total,
+				PROM_METRIC_HELP_appmesh_application_metrics_collection_errors_total, labels);
+			metrics->appPid = DaemonContext::instance()->restHandler().createPromGauge(
+				PROM_METRIC_NAME_appmesh_application_process_id, PROM_METRIC_HELP_appmesh_application_process_id, labels);
+			metrics->memory = DaemonContext::instance()->restHandler().createPromGauge(
+				PROM_METRIC_NAME_appmesh_application_process_resident_memory_bytes,
+				PROM_METRIC_HELP_appmesh_application_process_resident_memory_bytes, labels);
+			metrics->cpu = DaemonContext::instance()->restHandler().createPromGauge(
+				PROM_METRIC_NAME_appmesh_application_process_cpu_usage_cores,
+				PROM_METRIC_HELP_appmesh_application_process_cpu_usage_cores, labels);
+			metrics->fileDesc = DaemonContext::instance()->restHandler().createPromGauge(
+				PROM_METRIC_NAME_appmesh_application_process_open_fds, PROM_METRIC_HELP_appmesh_application_process_open_fds,
+				labels);
+			metrics->enabled = DaemonContext::instance()->restHandler().createPromGauge(
+				PROM_METRIC_NAME_appmesh_application_enabled, PROM_METRIC_HELP_appmesh_application_enabled, labels);
+			metrics->running = DaemonContext::instance()->restHandler().createPromGauge(
+				PROM_METRIC_NAME_appmesh_application_running, PROM_METRIC_HELP_appmesh_application_running, labels);
+			metrics->healthy = DaemonContext::instance()->restHandler().createPromGauge(
+				PROM_METRIC_NAME_appmesh_application_healthy, PROM_METRIC_HELP_appmesh_application_healthy, labels);
+		}
+	}
+	syncStateMetrics();
+}
+
+void Application::initMetrics(std::shared_ptr<Application> fromApp)
+{
+	if (!fromApp)
+	{
+		clearMetrics();
+		return;
+	}
+	const auto registersApplicationMetrics = [](const Application &app) { return app.isManaged(); };
+	if (registersApplicationMetrics(*this) != registersApplicationMetrics(*fromApp))
+	{
+		fromApp->clearMetrics();
+		initMetrics();
+		return;
+	}
+
+	{
+		const auto inherited = fromApp->m_metrics;
+		std::lock_guard guard(inherited->mutex);
+		inherited->owner = this;
+		m_metrics = inherited;
+	}
+	syncStateMetrics();
+}
+
+void Application::clearMetrics()
+{
+	const auto metrics = m_metrics;
+	std::lock_guard guard(metrics->mutex);
+	if (metrics->owner != this)
+		return;
+	metrics->owner = nullptr;
+	resetMetricHandles(*metrics);
+}
+
+STATUS Application::getStatus() const { return m_status.load(); }
+
+std::string Application::getYamlPath()
+{
+	return (fs::path(Configuration::instance()->getWorkDir()) / APPMESH_APPLICATION_DIR / (getName() + ".yaml")).string();
+}
+
+void Application::removeOwnedYamlFile(const std::string &path)
+{
+	const static char fname[] = "Application::removeOwnedYamlFile() ";
+	if (!Utility::isFileExist(path))
+		return;
+	try
+	{
+		const auto root = YAML::LoadFile(path);
+		if (!root[JSON_KEY_APP_name] || !root[JSON_KEY_APP_name].IsScalar() ||
+			root[JSON_KEY_APP_name].as<std::string>() != m_name)
+		{
+			LOG_WAR << fname << "Keeping file <" << path << ">: it belongs to another application";
+			return;
+		}
+	}
+	catch (const std::exception &e)
+	{
+		LOG_WAR << fname << "Keeping file <" << path << ">: unreadable (" << e.what() << ")";
+		return;
+	}
+	Utility::removeFile(path);
 }
 
 void Application::maintainRuntime(const std::chrono::system_clock::time_point &now)
@@ -1463,62 +1732,198 @@ void Application::maintainRuntime(const std::chrono::system_clock::time_point &n
 		startRun(false, 0, nullptr, lifecycleGeneration);
 }
 
-void Application::enable()
+bool Application::unmetDependencies(std::vector<std::string> &unmet) const
 {
+	if (m_dependsOn.empty() || isRecurring())
+		return true;
+	for (const auto &depName : m_dependsOn)
 	{
-		std::lock_guard lifecycleGuard(m_runtime->lifecycleMutex);
-		auto disabled = STATUS::DISABLED;
-		if (!m_status.compare_exchange_strong(disabled, STATUS::ENABLED))
-			return;
-		++m_runtime->lifecycleGeneration;
-		m_runtime->requireSchedulePlan();
+		auto dep = Configuration::instance()->getAppInNamespace(depName, m_namespace, false);
+		if (!dep && m_namespace == "default")
+		{
+			dep = Configuration::instance()->getAppInNamespace(depName, "system", false);
+			if (dep && !dep->isSystemProtected())
+				dep.reset();
+		}
+		if (!dep)
+			continue;
+		if (dep->isEnabled() && dep->getpid() > 1 && dep->health() == 0)
+			continue;
+		unmet.push_back(depName);
 	}
-	Json::Value statusPayload;
-	statusPayload["enabled"] = true;
-	statusPayload["previous_enabled"] = false;
-	if (auto *context = DaemonContext::instance())
-		context->eventDispatcher().dispatch(m_name, AppEventType::STATUS_CHANGE, statusPayload, m_namespace,
-											m_ownerPrincipalId, getOwnerPermission(), true);
-	syncStateMetrics();
+	return unmet.empty();
 }
 
-void Application::disable()
+bool Application::refreshDependencyGate()
 {
-	const static char fname[] = "Application::disable() ";
+	const static char fname[] = "Application::refreshDependencyGate() ";
 
+	std::vector<std::string> unmet;
+	const bool satisfied = unmetDependencies(unmet);
 	{
-		std::lock_guard lifecycleGuard(m_runtime->lifecycleMutex);
-		auto enabled = STATUS::ENABLED;
-		if (!m_status.compare_exchange_strong(enabled, STATUS::DISABLED))
-			return;
-		++m_runtime->lifecycleGeneration;
+		auto locked = m_waitingFor.synchronize();
+		if (*locked == unmet)
+			return satisfied;
+		*locked = unmet;
+	}
+	if (satisfied)
+		LOG_INF << fname << "Dependencies of application <" << m_name << "> are satisfied";
+	else
+	{
+		std::string pending;
+		for (const auto &depName : unmet)
+		{
+			if (!pending.empty())
+				pending += ", ";
+			pending += depName;
+		}
+		LOG_INF << fname << "Application <" << m_name << "> waits for dependencies: <" << pending << ">";
+	}
+	return satisfied;
+}
+
+const std::vector<std::string> Application::waitingFor() const { return *m_waitingFor.synchronize(); }
+
+void Application::stopUnavailableRun(const std::chrono::system_clock::time_point &now)
+{
+	const static char fname[] = "Application::stopUnavailableRun() ";
+
+	const auto status = getStatus();
+	if (status == STATUS::NOTAVAILABLE || (status == STATUS::ENABLED && m_timer->isInDailyTimeRange(now)))
+		return;
+	if (!stopCurrentRun())
+		return;
+
+	LOG_INF << fname << "Application <" << m_name
+			<< "> stopped: " << (status == STATUS::ENABLED ? "outside its valid time range" : "disabled") << ", startTime <"
+			<< DateTime::formatLocalTime(m_startTime) << ">, endTime <" << DateTime::formatLocalTime(m_endTime) << ">, now <"
+			<< DateTime::formatLocalTime(now) << ">";
+}
+
+bool Application::stopCurrentRun()
+{
+	std::shared_ptr<AppProcess> process;
+	{
+		auto processLock = m_process.synchronize();
+		if (!(*processLock) || !(*processLock)->running())
+			return false;
+		process = std::move(*processLock);
+	}
+	terminate(std::move(process));
+	setUnavailableError();
+	m_runtime->requireSchedulePlan();
+	return true;
+}
+
+bool Application::onTimerRemoval()
+{
+	const static char fname[] = "Application::onTimerRemoval() ";
+
+	try
+	{
+		Configuration::instance()->removeApp(m_name, this);
+	}
+	catch (...)
+	{
+		LOG_CRT << fname << "FATAL: failed to remove application <" << m_name << ">";
+	}
+	return false;
+}
+
+void Application::collectMetrics(void *ptree, bool refreshMetrics)
+{
+	if (!refreshMetrics || !Configuration::instance()->prometheusEnabled())
+	{
+		return;
+	}
+
+	const auto process = m_process.get();
+	const auto metrics = m_metrics;
+	std::lock_guard metricsGuard(metrics->mutex);
+	if (metrics->owner != this)
+		return;
+
+	const bool processRunning = process && process->running();
+	if (processRunning && ptree != nullptr && (metrics->memory || metrics->cpu || metrics->fileDesc))
+	{
+		auto usage = process->getProcessDetails(ptree, false, true);
+		if (std::get<0>(usage))
+		{
+			if (metrics->memory)
+				metrics->memory->metric().Set(std::get<1>(usage));
+			if (metrics->cpu)
+				metrics->cpu->metric().Set(std::get<2>(usage) / 100.0);
+			if (metrics->fileDesc)
+				metrics->fileDesc->metric().Set(std::get<3>(usage));
+		}
+		else
+		{
+			if (metrics->memory)
+				metrics->memory->metric().Set(0);
+			if (metrics->cpu)
+				metrics->cpu->metric().Set(0);
+			if (metrics->fileDesc)
+				metrics->fileDesc->metric().Set(0);
+			if (metrics->collectionError)
+				metrics->collectionError->metric().Increment();
+		}
+	}
+	else if (!processRunning || ptree == nullptr)
+	{
+		if (metrics->memory)
+			metrics->memory->metric().Set(0);
+		if (metrics->cpu)
+			metrics->cpu->metric().Set(0);
+		if (metrics->fileDesc)
+			metrics->fileDesc->metric().Set(0);
+		if (processRunning && ptree == nullptr && metrics->collectionError)
+			metrics->collectionError->metric().Increment();
+	}
+	const auto run = m_runtime->load();
+	if (metrics->appPid)
+	{
+		metrics->appPid->metric().Set(processRunning && run.pid != INVALID_PID ? run.pid : 0);
+	}
+	if (metrics->enabled)
+		metrics->enabled->metric().Set(getStatus() == STATUS::ENABLED ? 1 : 0);
+	if (metrics->running)
+		metrics->running->metric().Set(processRunning ? 1 : 0);
+	if (metrics->healthy)
+		metrics->healthy->metric().Set(processRunning && health() == 0 ? 1 : 0);
+}
+
+void Application::healthCheck()
+{
+	if (m_healthCheckCmd.empty() && !isContainerized())
+	{
+		this->health(m_runtime->load().phase == Runtime::Run::Phase::Running);
+	}
+}
+
+void Application::applyExitPolicy()
+{
+	const static char fname[] = "Application::applyExitPolicy() ";
+
+	switch (this->exitAction(m_runtime->load().returnCode))
+	{
+	case AppBehavior::Action::STANDBY:
+		break;
+	case AppBehavior::Action::RESTART:
+		this->scheduleNext(std::chrono::system_clock::now() + restartDelay());
+		LOG_DBG << fname << "Next action for <" << m_name << "> is RESTART";
+		break;
+	case AppBehavior::Action::KEEPALIVE:
+		scheduleStartAt(std::chrono::system_clock::now() + restartDelay(true));
+		LOG_DBG << fname << "Next action for <" << m_name << "> is KEEPALIVE";
+		break;
+	case AppBehavior::Action::REMOVE:
 		m_runtime->suspendSchedule();
+		this->scheduleRemoval(m_bufferTime);
+		LOG_DBG << fname << "Next action for <" << m_name << "> is REMOVE";
+		break;
+	default:
+		break;
 	}
-
-	LOG_INF << fname << "Application <" << m_name << "> disabled.";
-	Json::Value statusPayload;
-	statusPayload["enabled"] = false;
-	statusPayload["previous_enabled"] = true;
-	if (auto *context = DaemonContext::instance())
-		context->eventDispatcher().dispatch(m_name, AppEventType::STATUS_CHANGE, statusPayload, m_namespace,
-											m_ownerPrincipalId, getOwnerPermission(), true);
-	syncStateMetrics();
-}
-
-std::string Application::runAsync(int timeoutSeconds)
-{
-	const static char fname[] = "Application::runAsync() ";
-	LOG_DBG << fname << "Entered.";
-
-	return startRun(true, timeoutSeconds);
-}
-
-std::string Application::runSync(int timeoutSeconds, std::shared_ptr<HttpRequest> asyncHttpRequest)
-{
-	const static char fname[] = "Application::runSync() ";
-	LOG_DBG << fname << "Entered.";
-
-	return startRun(true, timeoutSeconds, asyncHttpRequest);
 }
 
 std::string Application::startRun(bool onDemand, int timeoutSeconds, const std::shared_ptr<HttpRequest> &completionRequest,
@@ -1725,6 +2130,108 @@ std::string Application::startRun(bool onDemand, int timeoutSeconds, const std::
 	return process->getUuid();
 }
 
+std::shared_ptr<AppProcess> Application::createProcess(const std::string &dockerImage, const std::string &appName,
+													   const std::string &workingDir)
+{
+	std::shared_ptr<AppProcess> process;
+	const auto weakSelf = std::weak_ptr<Application>(std::dynamic_pointer_cast<Application>(shared_from_this()));
+
+	if ((m_shellApp || m_sessionLogin) && (m_shellAppFile == nullptr || m_shellAppFile->workingDir() != workingDir ||
+										   !Utility::isFileExist(m_shellAppFile->getShellFileName())))
+	{
+		m_shellAppFile.reset();
+		m_shellAppFile =
+			std::make_shared<ShellAppFileGen>(appName, m_commandLine, getExecUser(), m_sessionLogin, workingDir);
+	}
+
+	if (!dockerImage.empty())
+	{
+#if !defined(_WIN32)
+		process = std::make_shared<DockerApiProcess>(weakSelf, appName, dockerImage);
+#else
+		throw std::invalid_argument("Docker applications are not supported on Windows");
+#endif
+	}
+	else
+	{
+		process = std::make_shared<AppProcess>(weakSelf);
+	}
+	return process;
+}
+
+void Application::compileDockerContainerFields(Json::Value &createBody) const
+{
+	std::string shellBind;
+	if (m_shellAppFile && Utility::isFileExist(m_shellAppFile->getShellFileName()))
+	{
+		const auto script = m_shellAppFile->getShellFileName();
+		shellBind = script + ":" + script + ":ro";
+	}
+
+	if (m_dockerPorts.empty() && m_dockerVolumes.empty() && m_dockerNetwork.empty() && shellBind.empty())
+		return;
+	if (!createBody.isObject())
+		createBody = Json::Value(Json::objectValue);
+	if (!createBody["HostConfig"].isObject())
+		createBody["HostConfig"] = Json::Value(Json::objectValue);
+	auto &hostConfig = createBody["HostConfig"];
+
+	if (!shellBind.empty())
+	{
+		if (!hostConfig["Binds"].isArray())
+			hostConfig["Binds"] = Json::Value(Json::arrayValue);
+		const auto &binds = hostConfig["Binds"];
+		const bool already = std::any_of(binds.begin(), binds.end(), [&shellBind](const Json::Value &bind)
+										 { return bind.isString() && Utility::startWith(bind.asString(), shellBind); });
+		if (!already)
+			hostConfig["Binds"].append(shellBind);
+	}
+
+	if (!m_dockerPorts.empty())
+	{
+		auto bindings = Json::Value(Json::objectValue);
+		for (const auto &spec : m_dockerPorts)
+		{
+			const auto parsed = parseDockerPortSpec(spec);
+			auto binding = Json::Value(Json::objectValue);
+			binding["HostPort"] = parsed.hostPort;
+			if (!parsed.hostIp.empty())
+				binding["HostIp"] = parsed.hostIp;
+			if (!bindings[parsed.containerPort].isArray())
+				bindings[parsed.containerPort] = Json::Value(Json::arrayValue);
+			bindings[parsed.containerPort].append(std::move(binding));
+		}
+		hostConfig["PortBindings"] = std::move(bindings);
+	}
+	if (!m_dockerVolumes.empty())
+	{
+		if (!hostConfig["Binds"].isArray())
+			hostConfig["Binds"] = Json::Value(Json::arrayValue);
+		for (const auto &bind : m_dockerVolumes)
+			hostConfig["Binds"].append(bind);
+	}
+	if (!m_dockerNetwork.empty())
+		hostConfig["NetworkMode"] = std::string(m_dockerNetwork);
+}
+
+void Application::terminate(std::shared_ptr<AppProcess> p)
+{
+	if (p)
+	{
+		const auto &runId = p->getUuid();
+		m_runtime->update(
+			[&](Runtime::Run &run)
+			{
+				if (run.id == runId &&
+					(run.phase == Runtime::Run::Phase::Starting || run.phase == Runtime::Run::Phase::Running))
+					run.phase = Runtime::Run::Phase::StopRequested;
+			});
+		p->terminate();
+	}
+
+	m_task.terminate();
+}
+
 void Application::onStartAccepted(const std::string &runId, pid_t pid)
 {
 	bool currentRun = false;
@@ -1807,681 +2314,6 @@ void Application::recordStartFailure(const std::string &runId, const std::string
 		return;
 	const auto retryDelay = isRecurring() ? PERIODIC_RESPAWN_GAP : restartDelay();
 	scheduleNext(now + retryDelay);
-}
-
-void Application::sendTask(std::shared_ptr<HttpRequest> asyncHttpRequest)
-{
-	auto taskRequest = std::static_pointer_cast<HttpRequestWithTimeout>(asyncHttpRequest);
-	m_task.sendTask(taskRequest);
-}
-
-bool Application::deleteTask() { return m_task.deleteTask(); }
-
-bool Application::deleteTask(const std::string &sseStreamId) { return m_task.deleteTask(sseStreamId); }
-
-void Application::fetchTask(const std::string &processKey, std::shared_ptr<HttpRequest> asyncHttpRequest)
-{
-	std::shared_ptr<void> req = asyncHttpRequest;
-	m_task.fetchTask(processKey, req);
-}
-
-void Application::replyTask(const std::string &processKey, std::shared_ptr<HttpRequest> asyncHttpRequest)
-{
-	std::shared_ptr<void> req = asyncHttpRequest;
-	m_task.replyTask(processKey, req);
-}
-
-void Application::partialTask(const std::string &processKey, std::string_view payload, bool &delivered)
-{
-	m_task.partialReply(processKey, payload, delivered);
-}
-
-long Application::writeStdin(const std::vector<std::uint8_t> &data, bool closePipe, const std::string &processUuid)
-{
-	if (!m_stdinPipe)
-		throw ConflictException("stdin is not piped for this application");
-	auto processLock = m_process.synchronize();
-	const auto &process = *processLock;
-	if (!process || process->isFinalized())
-	{
-		if (closePipe && data.empty())
-			return 0;
-		throw ConflictException("no running process to receive stdin");
-	}
-	if (!processUuid.empty() && process->getUuid() != processUuid)
-		throw ConflictException("process uuid mismatch");
-	return process->writeStdin(data, closePipe);
-}
-
-std::tuple<int, std::string> Application::taskStatus() { return m_task.taskStatus(); }
-
-bool Application::usesProcessProof() const
-{
-	return m_kind == Kind::SystemAgent || (m_kind == Kind::System && m_name == WORKFLOW_APP_NAME);
-}
-
-std::shared_ptr<HMACVerifier> Application::issueProcessProof(const std::string &execUser,
-															 std::map<std::string, std::string> &envMap) const
-{
-	auto proof = std::make_shared<HMACVerifier>();
-	const auto shmPath = proof->writePSKToSHM(execUser);
-	if (shmPath.empty())
-		return nullptr;
-	envMap[ENV_PSK_SHM] = shmPath;
-	return proof;
-}
-
-void Application::activateProcessProof(const std::string &runId, const std::shared_ptr<HMACVerifier> &proof,
-									   bool startAccepted)
-{
-	if (startAccepted)
-	{
-		auto processLock = m_process.synchronize();
-		if (*processLock && (*processLock)->getUuid() == runId)
-			m_processProof = proof;
-	}
-	proof->waitPSKReadAsync();
-}
-
-bool Application::isCurrentProcessUuid(const std::string &processUuid)
-{
-	if (processUuid.empty())
-		return false;
-	auto processLock = m_process.synchronize();
-	if (!(*processLock) || !Utility::secureCompare((*processLock)->getUuid(), processUuid))
-		return false;
-	const auto run = m_runtime->load();
-	return run.id == processUuid &&
-		   (run.phase == Runtime::Run::Phase::Starting || run.phase == Runtime::Run::Phase::Running);
-}
-
-std::string Application::currentProcessUuidForProof(const std::string &message, const std::string &hmacSignature)
-{
-	if (!verifyProcessProof(message, hmacSignature))
-		return {};
-	auto processLock = m_process.synchronize();
-	return (*processLock) ? (*processLock)->getUuid() : std::string();
-}
-
-bool Application::verifyProcessProof(const std::string &message, const std::string &hmacSignature)
-{
-	if (message.empty() || hmacSignature.empty())
-		return false;
-	auto processLock = m_process.synchronize();
-	if (!(*processLock) || !m_processProof || !m_processProof->verifyHMAC(message, hmacSignature))
-		return false;
-	const auto run = m_runtime->load();
-	return run.id == (*processLock)->getUuid() &&
-		   (run.phase == Runtime::Run::Phase::Starting || run.phase == Runtime::Run::Phase::Running);
-}
-
-std::string Application::signProcessProof(const std::string &message)
-{
-	auto processLock = m_process.synchronize();
-	if (!(*processLock) || !m_processProof)
-		return {};
-	return m_processProof->generateHMAC(message);
-}
-
-bool Application::waitProcessProofRead()
-{
-	std::shared_ptr<HMACVerifier> proof;
-	{
-		auto processLock = m_process.synchronize();
-		proof = m_processProof;
-	}
-	if (!proof)
-		return false;
-	return proof->waitPSKRead();
-}
-
-bool Application::sandboxApplies() const { return !isSystemProtected() && m_dockerImage.empty(); }
-
-bool Application::containerWorkspaceApplies() const { return !isSystemProtected() && !m_dockerImage.empty(); }
-
-SandboxMode Application::effectiveSandboxMode() const
-{
-	const auto config = Configuration::instance();
-	if (!config || !config->sandboxEnabled() || !sandboxApplies())
-		return SandboxMode::Off;
-	const auto nodeDefault = parseSandboxMode(config->getSandboxMode(), SandboxMode::Off);
-	bool explicitMode = false;
-	auto mode = principalSandboxMode(m_ownerPrincipalId, nodeDefault, explicitMode);
-	if (!m_runBaseApp.empty())
-	{
-		if (const auto base = config->getApp(m_runBaseApp, false))
-		{
-			bool baseExplicit = false;
-			mode = stricterSandboxMode(mode, principalSandboxMode(base->getOwnerPrincipalId(), nodeDefault, baseExplicit));
-			explicitMode = explicitMode || baseExplicit;
-		}
-	}
-	if (mode != SandboxMode::Off && !explicitMode)
-	{
-		if (LandlockPolicy::detectAbi() <= 0)
-			return SandboxMode::Off;
-#if !defined(_WIN32)
-		if (os::getUid() == 0)
-		{
-			const auto execUser = getExecUser();
-			if (execUser.empty() || execUser == "root")
-				return SandboxMode::Off;
-		}
-#endif
-	}
-	return mode;
-}
-
-std::string Application::effectiveWorkdir() const
-{
-	return effectiveSandboxMode() == SandboxMode::Off ? Utility::expandPathTokens(m_workdir) : sandboxWorkdir();
-}
-
-std::string Application::sandboxWorkdir() const
-{
-	const auto &key = m_runBaseApp.empty() ? m_name : m_runBaseApp;
-	return (fs::path(principalWorkspaceDir(m_ownerPrincipalId)) / key).string();
-}
-
-std::string Application::principalWorkspaceDir(const std::string &principalId)
-{
-	const auto principalDir = Utility::sha256Hex(principalId).substr(0, 16);
-	return (fs::path(Configuration::instance()->getWorkDir()) / APPMESH_WORKSPACES_DIR / principalDir).string();
-}
-
-std::string Application::createSandboxWorkspace(const std::string &workdir)
-{
-	const auto traverseOnly = fs::perms::owner_all | fs::perms::group_exec | fs::perms::others_exec;
-	const auto ensure = [](const std::string &path, fs::perms perms)
-	{
-		std::error_code ec;
-		return Utility::createDirectory(path, perms) || fs::is_directory(fs::path(path), ec);
-	};
-	const bool existed = fs::exists(workdir);
-	const auto principalDir = fs::path(workdir).parent_path();
-	const auto tmpDir = (fs::path(workdir) / "tmp").string();
-	std::error_code ec;
-	if (!ensure(principalDir.string(), traverseOnly) || !ensure(workdir, fs::perms::owner_all) ||
-		!ensure(tmpDir, fs::perms::owner_all))
-	{
-		return "failed to create the sandbox workspace <" + workdir + ">";
-	}
-	fs::permissions(principalDir, traverseOnly, ec);
-	for (const auto &path : {workdir, tmpDir})
-	{
-		std::error_code permError;
-		fs::permissions(path, fs::perms::owner_all, fs::perm_options::replace, permError);
-		if (permError)
-			return "failed to set permissions on the sandbox workspace <" + path + ">";
-	}
-	m_sandboxWorkspaceCreated = !existed;
-	return {};
-}
-
-std::string Application::prepareSandboxRun(SandboxSpec &sandbox, const std::string &workdir,
-										   std::map<std::string, std::string> &envMap)
-{
-	const auto mode = std::string("sandbox mode <") + sandboxModeName(sandbox.mode) + ">";
-	if (!m_workdir.empty())
-		return "working_dir must be empty: " + mode + " assigns the workspace <" + workdir + ">";
-	const auto execUser = getExecUser();
-	if (os::getUid() == 0 && (execUser.empty() || execUser == "root"))
-		return mode + " requires a non-root execution_user";
-	const auto sudoUser = sudoLoginUser();
-	if (!sudoUser.empty() && sandbox.mode == SandboxMode::Strict)
-		return mode + " cannot be combined with session_login";
-	if (!sudoUser.empty() && os::getUid() != 0)
-		return mode + " cannot switch users with session_login: no_new_privs blocks sudo";
-
-	const auto ownerError = ensureWorkspaceOwner(workdir, execUser);
-	if (!ownerError.empty())
-		return ownerError;
-	envMap.emplace("TMPDIR", (fs::path(workdir) / "tmp").string());
-	envMap.emplace("HOME", workdir);
-	return {};
-}
-
-std::string Application::ensureWorkspaceOwner(const std::string &workdir, const std::string &execUser)
-{
-	const auto tmpDir = (fs::path(workdir) / "tmp").string();
-#if !defined(_WIN32)
-	if (const auto ids = os::getUidByName(execUser); ids && (!ownedBy(workdir, ids->first) || !ownedBy(tmpDir, ids->first)))
-	{
-		if (!os::chown(workdir, execUser, "", true))
-			return "failed to change the owner of the sandbox workspace <" + workdir + "> to <" + execUser + ">";
-	}
-#else
-	(void)workdir;
-	(void)execUser;
-#endif
-	return {};
-}
-
-std::shared_ptr<AppProcess> Application::startHealthCheck()
-{
-	auto proc = std::make_shared<AppProcess>(std::weak_ptr<Application>());
-	SandboxSpec sandbox;
-	sandbox.mode = effectiveSandboxMode();
-	std::string user = getExecUser(), workDir = m_workdir, reason;
-	std::map<std::string, std::string> envMap;
-	if (sandbox.mode == SandboxMode::Off)
-	{
-		user.clear();
-		workDir.clear();
-	}
-	else
-	{
-		workDir = sandboxWorkdir();
-		reason = createSandboxWorkspace(workDir);
-		if (reason.empty())
-			reason = prepareSandboxRun(sandbox, workDir, envMap);
-	}
-	if (reason.empty())
-	{
-		proc->start(m_healthCheckCmd, user, workDir, std::move(envMap), nullptr, "", EMPTY_STR_JSON, 0, false, sandbox);
-	}
-	else
-	{
-		LOG_WAR << "Application::startHealthCheck() probe of application <" << m_name << "> refused: " << reason;
-		proc->setStartError(reason);
-	}
-	return proc;
-}
-
-const std::string Application::getExecUser() const
-{
-	if (m_kind == Kind::SystemAgent)
-	{
-		return "";
-	}
-
-#if defined(_WIN32)
-	return "";
-#else
-	const bool switchingDisabled = Configuration::instance()->getDisableExecUser();
-	std::string executeUser = switchingDisabled ? std::string() : m_executionUser;
-	if (executeUser.empty() && !switchingDisabled && m_kind != Kind::System)
-	{
-		executeUser = Configuration::instance()->getDefaultExecUser();
-	}
-
-	if (executeUser.empty())
-	{
-		if (m_dockerImage.empty())
-		{
-			static const auto osUser = os::getUsernameByUid();
-			executeUser = osUser;
-		}
-	}
-	return executeUser;
-#endif
-}
-
-std::string Application::sudoLoginUser() const
-{
-	if (m_dockerImage.empty() && m_shellAppFile && m_shellAppFile->isUsingSudo())
-		return m_shellAppFile->sudoUser();
-	return "";
-}
-
-const std::string &Application::getCmdLine() const
-{
-	if (m_shellAppFile)
-	{
-		return m_shellAppFile->getShellStartCmd();
-	}
-	return m_commandLine;
-}
-
-void Application::healthCheck()
-{
-	if (m_healthCheckCmd.empty() && !isContainerized())
-	{
-		this->health(m_runtime->load().phase == Runtime::Run::Phase::Running);
-	}
-}
-
-std::tuple<std::string, bool, int> Application::getOutput(long &position, long maxSize, const std::string &processUuid,
-														  int index, size_t timeout)
-{
-	const static char fname[] = "Application::getOutput() ";
-
-	auto process = m_process.get();
-	const bool matchesRun = process && (processUuid.empty() || process->getUuid() == processUuid);
-	if (matchesRun && index == 0 && !process->isFinalized() && timeout > 0)
-	{
-		process->wait(std::chrono::seconds(timeout));
-	}
-
-	bool finished = false;
-	int exitCode = 0;
-
-	if (process && index == 0)
-	{
-		if (!matchesRun)
-		{
-			throw NotFoundException("No corresponding process running or the given process uuid is wrong");
-		}
-		if (process->isFinalized())
-		{
-			exitCode = process->returnValue();
-			finished = true;
-			LOG_DBG << fname << "Process <" << process->getUuid() << "> finished with exit code <" << exitCode << ">";
-		}
-		auto output = process->getOutputMsg(&position, maxSize);
-		return std::make_tuple(output, finished, exitCode);
-	}
-
-	if (!processUuid.empty() && index == 0)
-	{
-		throw NotFoundException("No corresponding process running or the given process uuid is wrong");
-	}
-
-	auto file = m_stdoutFileQueue->getFileName(index);
-	return std::make_tuple(Utility::readFileCpp(file, &position, maxSize), finished, exitCode);
-}
-
-Application::RunCompletionSubscription Application::subscribeRunCompletion(const std::string &processUuid,
-																		   RunCompletionCallback callback)
-{
-	if (!callback)
-		return INVALID_RUN_COMPLETION_SUBSCRIPTION;
-
-	std::lock_guard guard(m_runtime->runMutex);
-	const auto &run = m_runtime->run;
-	if (run.id.empty() || (!processUuid.empty() && processUuid != run.id) || run.phase == Runtime::Run::Phase::Completed)
-	{
-		return INVALID_RUN_COMPLETION_SUBSCRIPTION;
-	}
-
-	const auto subscription = m_runtime->nextCompletionSubscription++;
-	m_runtime->completionCallbacks.push_back({subscription, run.id, std::move(callback)});
-	return subscription;
-}
-
-void Application::unsubscribeRunCompletion(RunCompletionSubscription subscription)
-{
-	if (subscription == INVALID_RUN_COMPLETION_SUBSCRIPTION)
-		return;
-	RunCompletionCallback removedCallback;
-	{
-		std::lock_guard guard(m_runtime->runMutex);
-		for (auto it = m_runtime->completionCallbacks.begin(); it != m_runtime->completionCallbacks.end(); ++it)
-		{
-			if (it->id == subscription)
-			{
-				removedCallback = std::move(it->callback);
-				m_runtime->completionCallbacks.erase(it);
-				break;
-			}
-		}
-	}
-}
-
-void Application::initMetrics()
-{
-	{
-		const auto metrics = m_metrics;
-		std::lock_guard guard(metrics->mutex);
-		if (metrics->startCount)
-			return;
-		resetMetricHandles(*metrics);
-		metrics->owner = this;
-
-		if (Configuration::instance()->prometheusEnabled() && DaemonContext::instance())
-		{
-			if (!isManaged())
-				return;
-			const std::map<std::string, std::string> labels = {{"application", getName()}};
-			metrics->startCount = DaemonContext::instance()->restHandler().createPromCounter(
-				PROM_METRIC_NAME_appmesh_application_process_starts_total,
-				PROM_METRIC_HELP_appmesh_application_process_starts_total, labels);
-			metrics->startCount->metric().Increment(static_cast<double>(metrics->starts));
-			metrics->collectionError = DaemonContext::instance()->restHandler().createPromCounter(
-				PROM_METRIC_NAME_appmesh_application_metrics_collection_errors_total,
-				PROM_METRIC_HELP_appmesh_application_metrics_collection_errors_total, labels);
-			metrics->appPid = DaemonContext::instance()->restHandler().createPromGauge(
-				PROM_METRIC_NAME_appmesh_application_process_id, PROM_METRIC_HELP_appmesh_application_process_id, labels);
-			metrics->memory = DaemonContext::instance()->restHandler().createPromGauge(
-				PROM_METRIC_NAME_appmesh_application_process_resident_memory_bytes,
-				PROM_METRIC_HELP_appmesh_application_process_resident_memory_bytes, labels);
-			metrics->cpu = DaemonContext::instance()->restHandler().createPromGauge(
-				PROM_METRIC_NAME_appmesh_application_process_cpu_usage_cores,
-				PROM_METRIC_HELP_appmesh_application_process_cpu_usage_cores, labels);
-			metrics->fileDesc = DaemonContext::instance()->restHandler().createPromGauge(
-				PROM_METRIC_NAME_appmesh_application_process_open_fds, PROM_METRIC_HELP_appmesh_application_process_open_fds,
-				labels);
-			metrics->enabled = DaemonContext::instance()->restHandler().createPromGauge(
-				PROM_METRIC_NAME_appmesh_application_enabled, PROM_METRIC_HELP_appmesh_application_enabled, labels);
-			metrics->running = DaemonContext::instance()->restHandler().createPromGauge(
-				PROM_METRIC_NAME_appmesh_application_running, PROM_METRIC_HELP_appmesh_application_running, labels);
-			metrics->healthy = DaemonContext::instance()->restHandler().createPromGauge(
-				PROM_METRIC_NAME_appmesh_application_healthy, PROM_METRIC_HELP_appmesh_application_healthy, labels);
-		}
-	}
-	syncStateMetrics();
-}
-
-void Application::initMetrics(std::shared_ptr<Application> fromApp)
-{
-	if (!fromApp)
-	{
-		clearMetrics();
-		return;
-	}
-	const auto registersApplicationMetrics = [](const Application &app) { return app.isManaged(); };
-	if (registersApplicationMetrics(*this) != registersApplicationMetrics(*fromApp))
-	{
-		fromApp->clearMetrics();
-		initMetrics();
-		return;
-	}
-
-	{
-		const auto inherited = fromApp->m_metrics;
-		std::lock_guard guard(inherited->mutex);
-		inherited->owner = this;
-		m_metrics = inherited;
-	}
-	syncStateMetrics();
-}
-
-void Application::syncStateMetrics()
-{
-	const auto metrics = m_metrics;
-	std::lock_guard guard(metrics->mutex);
-	if (metrics->owner != this)
-		return;
-	const auto run = m_runtime->load();
-	const bool processRunning = run.pid != INVALID_PID && (run.phase == Runtime::Run::Phase::Running ||
-														   run.phase == Runtime::Run::Phase::StopRequested);
-	if (metrics->appPid)
-		metrics->appPid->metric().Set(processRunning ? run.pid : 0);
-	if (metrics->enabled)
-		metrics->enabled->metric().Set(getStatus() == STATUS::ENABLED ? 1 : 0);
-	if (metrics->running)
-		metrics->running->metric().Set(processRunning ? 1 : 0);
-	if (metrics->healthy)
-		metrics->healthy->metric().Set(processRunning && health() == 0 ? 1 : 0);
-}
-
-void Application::clearMetrics()
-{
-	const auto metrics = m_metrics;
-	std::lock_guard guard(metrics->mutex);
-	if (metrics->owner != this)
-		return;
-	metrics->owner = nullptr;
-	resetMetricHandles(*metrics);
-}
-
-void Application::resetMetricHandles(MetricsState &metrics)
-{
-	metrics.startCount.reset();
-	metrics.collectionError.reset();
-	metrics.appPid.reset();
-	metrics.memory.reset();
-	metrics.cpu.reset();
-	metrics.fileDesc.reset();
-	metrics.enabled.reset();
-	metrics.running.reset();
-	metrics.healthy.reset();
-}
-
-std::shared_ptr<AppProcess> Application::createProcess(const std::string &dockerImage, const std::string &appName,
-													   const std::string &workingDir)
-{
-	std::shared_ptr<AppProcess> process;
-	const auto weakSelf = std::weak_ptr<Application>(std::dynamic_pointer_cast<Application>(shared_from_this()));
-
-	if ((m_shellApp || m_sessionLogin) && (m_shellAppFile == nullptr || m_shellAppFile->workingDir() != workingDir ||
-										   !Utility::isFileExist(m_shellAppFile->getShellFileName())))
-	{
-		m_shellAppFile.reset();
-		m_shellAppFile =
-			std::make_shared<ShellAppFileGen>(appName, m_commandLine, getExecUser(), m_sessionLogin, workingDir);
-	}
-
-	if (!dockerImage.empty())
-	{
-#if !defined(_WIN32)
-		process = std::make_shared<DockerApiProcess>(weakSelf, appName, dockerImage);
-#else
-		throw std::invalid_argument("Docker applications are not supported on Windows");
-#endif
-	}
-	else
-	{
-		process = std::make_shared<AppProcess>(weakSelf);
-	}
-	return process;
-}
-
-std::optional<int> Application::probeContainerHealth()
-{
-	const static char fname[] = "Application::probeContainerHealth() ";
-	if (m_dockerImage.empty())
-		return std::nullopt;
-	std::shared_ptr<AppProcess> process;
-	{
-		auto lock = m_process.synchronize();
-		process = *lock;
-	}
-	if (!process)
-	{
-		return 1;
-	}
-	if (process->containerId().empty())
-		return std::nullopt;
-
-	if (auto verdict = process->containerHealthVerdict())
-	{
-		if (!m_healthCheckCmd.empty())
-			LOG_INF << fname << "Application <" << m_name
-					<< ">: image HEALTHCHECK takes precedence, health_check_cmd is not executed";
-		return verdict;
-	}
-	if (m_healthCheckCmd.empty())
-		return std::nullopt;
-	return process->execHealthProbe(m_healthCheckCmd);
-}
-
-void Application::reportContainerEvent(const std::string &containerId)
-{
-	std::shared_ptr<AppProcess> process;
-	{
-		auto lock = m_process.synchronize();
-		process = *lock;
-	}
-	if (!process || process->containerId().empty() || process->containerId() != containerId)
-		return;
-	process->reportPolledExitAsync();
-}
-
-void Application::compileDockerContainerFields(Json::Value &createBody) const
-{
-	std::string shellBind;
-	if (m_shellAppFile && Utility::isFileExist(m_shellAppFile->getShellFileName()))
-	{
-		const auto script = m_shellAppFile->getShellFileName();
-		shellBind = script + ":" + script + ":ro";
-	}
-
-	if (m_dockerPorts.empty() && m_dockerVolumes.empty() && m_dockerNetwork.empty() && shellBind.empty())
-		return;
-	if (!createBody.isObject())
-		createBody = Json::Value(Json::objectValue);
-	if (!createBody["HostConfig"].isObject())
-		createBody["HostConfig"] = Json::Value(Json::objectValue);
-	auto &hostConfig = createBody["HostConfig"];
-
-	if (!shellBind.empty())
-	{
-		if (!hostConfig["Binds"].isArray())
-			hostConfig["Binds"] = Json::Value(Json::arrayValue);
-		const auto &binds = hostConfig["Binds"];
-		const bool already = std::any_of(binds.begin(), binds.end(), [&shellBind](const Json::Value &bind)
-										 { return bind.isString() && Utility::startWith(bind.asString(), shellBind); });
-		if (!already)
-			hostConfig["Binds"].append(shellBind);
-	}
-
-	if (!m_dockerPorts.empty())
-	{
-		auto bindings = Json::Value(Json::objectValue);
-		for (const auto &spec : m_dockerPorts)
-		{
-			const auto parsed = parseDockerPortSpec(spec);
-			auto binding = Json::Value(Json::objectValue);
-			binding["HostPort"] = parsed.hostPort;
-			if (!parsed.hostIp.empty())
-				binding["HostIp"] = parsed.hostIp;
-			if (!bindings[parsed.containerPort].isArray())
-				bindings[parsed.containerPort] = Json::Value(Json::arrayValue);
-			bindings[parsed.containerPort].append(std::move(binding));
-		}
-		hostConfig["PortBindings"] = std::move(bindings);
-	}
-	if (!m_dockerVolumes.empty())
-	{
-		if (!hostConfig["Binds"].isArray())
-			hostConfig["Binds"] = Json::Value(Json::arrayValue);
-		for (const auto &bind : m_dockerVolumes)
-			hostConfig["Binds"].append(bind);
-	}
-	if (!m_dockerNetwork.empty())
-		hostConfig["NetworkMode"] = std::string(m_dockerNetwork);
-}
-
-void Application::destroy()
-{
-	const static char fname[] = "Application::destroy() ";
-
-	LOG_DBG << fname << "suicide timer ID: " << m_timerRemoveId.load();
-	this->disable();
-	{
-		std::lock_guard lifecycleGuard(m_runtime->lifecycleMutex);
-		this->m_status.store(STATUS::NOTAVAILABLE);
-		++m_runtime->lifecycleGeneration;
-		m_runtime->suspendSchedule();
-	}
-	this->stopAllProcesses();
-	this->cancelTimer(m_timerRemoveId);
-}
-
-bool Application::onTimerRemoval()
-{
-	const static char fname[] = "Application::onTimerRemoval() ";
-
-	try
-	{
-		Configuration::instance()->removeApp(m_name, this);
-	}
-	catch (...)
-	{
-		LOG_CRT << fname << "FATAL: failed to remove application <" << m_name << ">";
-	}
-	return false;
 }
 
 void Application::recordProcessExit(int code, bool naturalExit, AppProcess *reporter, long stdoutDispatchedBytes)
@@ -2581,47 +2413,68 @@ void Application::completeRun(const std::string &runId)
 	}
 }
 
-void Application::terminate(std::shared_ptr<AppProcess> p)
+bool Application::usesProcessProof() const
 {
-	if (p)
-	{
-		const auto &runId = p->getUuid();
-		m_runtime->update(
-			[&](Runtime::Run &run)
-			{
-				if (run.id == runId &&
-					(run.phase == Runtime::Run::Phase::Starting || run.phase == Runtime::Run::Phase::Running))
-					run.phase = Runtime::Run::Phase::StopRequested;
-			});
-		p->terminate();
-	}
-
-	m_task.terminate();
+	return m_kind == Kind::SystemAgent || (m_kind == Kind::System && m_name == WORKFLOW_APP_NAME);
 }
 
-void Application::applyExitPolicy()
+std::shared_ptr<HMACVerifier> Application::issueProcessProof(const std::string &execUser,
+															 std::map<std::string, std::string> &envMap) const
 {
-	const static char fname[] = "Application::applyExitPolicy() ";
+	auto proof = std::make_shared<HMACVerifier>();
+	const auto shmPath = proof->writePSKToSHM(execUser);
+	if (shmPath.empty())
+		return nullptr;
+	envMap[ENV_PSK_SHM] = shmPath;
+	return proof;
+}
 
-	switch (this->exitAction(m_runtime->load().returnCode))
+void Application::activateProcessProof(const std::string &runId, const std::shared_ptr<HMACVerifier> &proof,
+									   bool startAccepted)
+{
+	if (startAccepted)
 	{
-	case AppBehavior::Action::STANDBY:
-		break;
-	case AppBehavior::Action::RESTART:
-		this->scheduleNext(std::chrono::system_clock::now() + restartDelay());
-		LOG_DBG << fname << "Next action for <" << m_name << "> is RESTART";
-		break;
-	case AppBehavior::Action::KEEPALIVE:
-		scheduleStartAt(std::chrono::system_clock::now() + restartDelay(true));
-		LOG_DBG << fname << "Next action for <" << m_name << "> is KEEPALIVE";
-		break;
-	case AppBehavior::Action::REMOVE:
-		m_runtime->suspendSchedule();
-		this->scheduleRemoval(m_bufferTime);
-		LOG_DBG << fname << "Next action for <" << m_name << "> is REMOVE";
-		break;
-	default:
-		break;
+		auto processLock = m_process.synchronize();
+		if (*processLock && (*processLock)->getUuid() == runId)
+			m_processProof = proof;
+	}
+	proof->waitPSKReadAsync();
+}
+
+Application::RunCompletionSubscription Application::subscribeRunCompletion(const std::string &processUuid,
+																		   RunCompletionCallback callback)
+{
+	if (!callback)
+		return INVALID_RUN_COMPLETION_SUBSCRIPTION;
+
+	std::lock_guard guard(m_runtime->runMutex);
+	const auto &run = m_runtime->run;
+	if (run.id.empty() || (!processUuid.empty() && processUuid != run.id) || run.phase == Runtime::Run::Phase::Completed)
+	{
+		return INVALID_RUN_COMPLETION_SUBSCRIPTION;
+	}
+
+	const auto subscription = m_runtime->nextCompletionSubscription++;
+	m_runtime->completionCallbacks.push_back({subscription, run.id, std::move(callback)});
+	return subscription;
+}
+
+void Application::unsubscribeRunCompletion(RunCompletionSubscription subscription)
+{
+	if (subscription == INVALID_RUN_COMPLETION_SUBSCRIPTION)
+		return;
+	RunCompletionCallback removedCallback;
+	{
+		std::lock_guard guard(m_runtime->runMutex);
+		for (auto it = m_runtime->completionCallbacks.begin(); it != m_runtime->completionCallbacks.end(); ++it)
+		{
+			if (it->id == subscription)
+			{
+				removedCallback = std::move(it->callback);
+				m_runtime->completionCallbacks.erase(it);
+				break;
+			}
+		}
 	}
 }
 
@@ -2637,6 +2490,17 @@ std::chrono::seconds Application::restartDelay(bool bypassesSchedule)
 							? std::chrono::duration_cast<std::chrono::seconds>(*run.exitTime - *run.startTime)
 							: std::chrono::seconds(0);
 	return m_runtime->restartBackoff.onExit(ranFor);
+}
+
+void Application::scheduleNext(std::chrono::system_clock::time_point startFrom)
+{
+	const auto next = m_timer->nextTime(startFrom);
+	if (next == AppTimer::TIME_UNSET)
+	{
+		m_runtime->suspendSchedule();
+		return;
+	}
+	scheduleStartAt(next);
 }
 
 void Application::scheduleStartAt(const std::chrono::system_clock::time_point &when)
@@ -2682,28 +2546,146 @@ std::uint64_t Application::consumeScheduledStart(const std::chrono::system_clock
 	return m_runtime->lifecycleGeneration;
 }
 
-void Application::scheduleNext(std::chrono::system_clock::time_point startFrom)
+bool Application::sandboxApplies() const { return !isSystemProtected() && m_dockerImage.empty(); }
+
+bool Application::containerWorkspaceApplies() const { return !isSystemProtected() && !m_dockerImage.empty(); }
+
+std::string Application::effectiveWorkdir() const
 {
-	const auto next = m_timer->nextTime(startFrom);
-	if (next == AppTimer::TIME_UNSET)
-	{
-		m_runtime->suspendSchedule();
-		return;
-	}
-	scheduleStartAt(next);
+	return effectiveSandboxMode() == SandboxMode::Off ? Utility::expandPathTokens(m_workdir) : sandboxWorkdir();
 }
 
-void Application::scheduleRemoval(int timeoutSeconds)
+std::string Application::principalWorkspaceDir(const std::string &principalId)
 {
-	const static char fname[] = "Application::scheduleRemoval() ";
+	const auto principalDir = Utility::sha256Hex(principalId).substr(0, 16);
+	return (fs::path(Configuration::instance()->getWorkDir()) / APPMESH_WORKSPACES_DIR / principalDir).string();
+}
 
-	const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(timeoutSeconds);
-	if (deadline <= m_removeDeadline)
-		return;
-	m_removeDeadline = deadline;
+std::string Application::ensureWorkspaceOwner(const std::string &workdir, const std::string &execUser)
+{
+	const auto tmpDir = (fs::path(workdir) / "tmp").string();
+#if !defined(_WIN32)
+	if (const auto ids = os::getUidByName(execUser); ids && (!ownedBy(workdir, ids->first) || !ownedBy(tmpDir, ids->first)))
+	{
+		if (!os::chown(workdir, execUser, "", true))
+			return "failed to change the owner of the sandbox workspace <" + workdir + "> to <" + execUser + ">";
+	}
+#else
+	(void)workdir;
+	(void)execUser;
+#endif
+	return {};
+}
 
-	LOG_DBG << fname << "Application <" << getName() << "> will be removed after <" << timeoutSeconds << "> seconds";
-	this->registerTimer(m_timerRemoveId, 1000L * timeoutSeconds, 0, fname, std::bind(&Application::onTimerRemoval, this));
+std::string Application::createSandboxWorkspace(const std::string &workdir)
+{
+	const auto traverseOnly = fs::perms::owner_all | fs::perms::group_exec | fs::perms::others_exec;
+	const auto ensure = [](const std::string &path, fs::perms perms)
+	{
+		std::error_code ec;
+		return Utility::createDirectory(path, perms) || fs::is_directory(fs::path(path), ec);
+	};
+	const bool existed = fs::exists(workdir);
+	const auto principalDir = fs::path(workdir).parent_path();
+	const auto tmpDir = (fs::path(workdir) / "tmp").string();
+	std::error_code ec;
+	if (!ensure(principalDir.string(), traverseOnly) || !ensure(workdir, fs::perms::owner_all) ||
+		!ensure(tmpDir, fs::perms::owner_all))
+	{
+		return "failed to create the sandbox workspace <" + workdir + ">";
+	}
+	fs::permissions(principalDir, traverseOnly, ec);
+	for (const auto &path : {workdir, tmpDir})
+	{
+		std::error_code permError;
+		fs::permissions(path, fs::perms::owner_all, fs::perm_options::replace, permError);
+		if (permError)
+			return "failed to set permissions on the sandbox workspace <" + path + ">";
+	}
+	m_sandboxWorkspaceCreated = !existed;
+	return {};
+}
+
+std::string Application::prepareSandboxRun(SandboxSpec &sandbox, const std::string &workdir,
+										   std::map<std::string, std::string> &envMap)
+{
+	const auto mode = std::string("sandbox mode <") + sandboxModeName(sandbox.mode) + ">";
+	if (!m_workdir.empty())
+		return "working_dir must be empty: " + mode + " assigns the workspace <" + workdir + ">";
+	const auto execUser = getExecUser();
+	if (os::getUid() == 0 && (execUser.empty() || execUser == "root"))
+		return mode + " requires a non-root execution_user";
+	const auto sudoUser = sudoLoginUser();
+	if (!sudoUser.empty() && sandbox.mode == SandboxMode::Strict)
+		return mode + " cannot be combined with session_login";
+	if (!sudoUser.empty() && os::getUid() != 0)
+		return mode + " cannot switch users with session_login: no_new_privs blocks sudo";
+
+	const auto ownerError = ensureWorkspaceOwner(workdir, execUser);
+	if (!ownerError.empty())
+		return ownerError;
+	envMap.emplace("TMPDIR", (fs::path(workdir) / "tmp").string());
+	envMap.emplace("HOME", workdir);
+	return {};
+}
+
+const std::string Application::getExecUser() const
+{
+	if (m_kind == Kind::SystemAgent)
+	{
+		return "";
+	}
+
+#if defined(_WIN32)
+	return "";
+#else
+	const bool switchingDisabled = Configuration::instance()->getDisableExecUser();
+	std::string executeUser = switchingDisabled ? std::string() : m_executionUser;
+	if (executeUser.empty() && !switchingDisabled && m_kind != Kind::System)
+	{
+		executeUser = Configuration::instance()->getDefaultExecUser();
+	}
+
+	if (executeUser.empty())
+	{
+		if (m_dockerImage.empty())
+		{
+			static const auto osUser = os::getUsernameByUid();
+			executeUser = osUser;
+		}
+	}
+	return executeUser;
+#endif
+}
+
+const std::string &Application::getCmdLine() const
+{
+	if (m_shellAppFile)
+	{
+		return m_shellAppFile->getShellStartCmd();
+	}
+	return m_commandLine;
+}
+
+std::map<std::string, std::string> Application::getMergedEnvMap() const
+{
+	std::map<std::string, std::string> envMap;
+	for (const auto &[key, value] : m_envMap)
+	{
+		envMap[key] = Utility::expandPathTokens(value);
+	}
+	for (const auto &[key, value] : m_secEnvMap)
+	{
+		envMap[key] = value;
+	}
+	return envMap;
+}
+
+std::string Application::sudoLoginUser() const
+{
+	if (m_dockerImage.empty() && m_shellAppFile && m_shellAppFile->isUsingSudo())
+		return m_shellAppFile->sudoUser();
+	return "";
 }
 
 void Application::setLastError(const std::string &error)
@@ -2744,16 +2726,34 @@ void Application::setUnavailableError()
 	}
 }
 
-std::map<std::string, std::string> Application::getMergedEnvMap() const
+void Application::syncStateMetrics()
 {
-	std::map<std::string, std::string> envMap;
-	for (const auto &[key, value] : m_envMap)
-	{
-		envMap[key] = Utility::expandPathTokens(value);
-	}
-	for (const auto &[key, value] : m_secEnvMap)
-	{
-		envMap[key] = value;
-	}
-	return envMap;
+	const auto metrics = m_metrics;
+	std::lock_guard guard(metrics->mutex);
+	if (metrics->owner != this)
+		return;
+	const auto run = m_runtime->load();
+	const bool processRunning = run.pid != INVALID_PID && (run.phase == Runtime::Run::Phase::Running ||
+														   run.phase == Runtime::Run::Phase::StopRequested);
+	if (metrics->appPid)
+		metrics->appPid->metric().Set(processRunning ? run.pid : 0);
+	if (metrics->enabled)
+		metrics->enabled->metric().Set(getStatus() == STATUS::ENABLED ? 1 : 0);
+	if (metrics->running)
+		metrics->running->metric().Set(processRunning ? 1 : 0);
+	if (metrics->healthy)
+		metrics->healthy->metric().Set(processRunning && health() == 0 ? 1 : 0);
+}
+
+void Application::resetMetricHandles(MetricsState &metrics)
+{
+	metrics.startCount.reset();
+	metrics.collectionError.reset();
+	metrics.appPid.reset();
+	metrics.memory.reset();
+	metrics.cpu.reset();
+	metrics.fileDesc.reset();
+	metrics.enabled.reset();
+	metrics.running.reset();
+	metrics.healthy.reset();
 }

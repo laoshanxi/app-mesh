@@ -68,6 +68,33 @@ bool Utility::isNumber(const std::string &str)
 	return std::all_of(s.begin() + start, s.end(), ::isdigit);
 }
 
+bool Utility::isDouble(const std::string &str)
+{
+	std::string s = str;
+	if (s.empty())
+		return false;
+
+	size_t start = (s[0] == '-' || s[0] == '+') ? 1 : 0;
+	if (start == 1 && s.size() == 1)
+		return false;
+
+	bool decimalPointSeen = false;
+	for (size_t i = start; i < s.size(); ++i)
+	{
+		if (s[i] == '.')
+		{
+			if (decimalPointSeen)
+				return false;
+			decimalPointSeen = true;
+		}
+		else if (!std::isdigit(s[i]))
+		{
+			return false;
+		}
+	}
+	return true;
+}
+
 std::string Utility::stdStringTrim(const std::string &str) { return boost::trim_copy(str, std::locale::classic()); }
 
 std::string Utility::stdStringTrim(const std::string &str, char trimChar, bool leftTrim, bool rightTrim)
@@ -95,37 +122,6 @@ std::string Utility::stdStringTrim(const std::string &str, const std::string &tr
 	{
 		result.erase(result.length() - trimChars.length(), trimChars.length());
 	}
-	return result;
-}
-
-std::string Utility::shortID()
-{
-	static std::atomic<uint16_t> counter{0};
-	static const uint16_t salt = std::random_device{}() & 0xFFFF;
-
-	const auto now = std::chrono::system_clock::now().time_since_epoch();
-	uint64_t millis = std::chrono::duration_cast<std::chrono::milliseconds>(now).count();
-
-	uint64_t id = (millis << 22) | (uint64_t(salt) << 6) | (counter++ & 0x3F);
-
-	static const char alphabet[] = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
-	std::string out;
-	while (id > 0)
-	{
-		out.push_back(alphabet[id % 62]);
-		id /= 62;
-	}
-	std::reverse(out.begin(), out.end());
-	return out;
-}
-
-std::string Utility::uuid()
-{
-	std::string result = drogon::utils::getUuid();
-	result.erase(std::remove(result.begin(), result.end(), '-'), result.end());
-
-	if (result.empty())
-		return shortID();
 	return result;
 }
 
@@ -169,6 +165,37 @@ std::string Utility::stringReplace(const std::string &strBase, const std::string
 	return str;
 }
 
+std::string Utility::shortID()
+{
+	static std::atomic<uint16_t> counter{0};
+	static const uint16_t salt = std::random_device{}() & 0xFFFF;
+
+	const auto now = std::chrono::system_clock::now().time_since_epoch();
+	uint64_t millis = std::chrono::duration_cast<std::chrono::milliseconds>(now).count();
+
+	uint64_t id = (millis << 22) | (uint64_t(salt) << 6) | (counter++ & 0x3F);
+
+	static const char alphabet[] = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
+	std::string out;
+	while (id > 0)
+	{
+		out.push_back(alphabet[id % 62]);
+		id /= 62;
+	}
+	std::reverse(out.begin(), out.end());
+	return out;
+}
+
+std::string Utility::uuid()
+{
+	std::string result = drogon::utils::getUuid();
+	result.erase(std::remove(result.begin(), result.end(), '-'), result.end());
+
+	if (result.empty())
+		return shortID();
+	return result;
+}
+
 std::string Utility::stringFormat(const char *fmt_str, ...)
 {
 	int final_n = -1;
@@ -188,7 +215,26 @@ std::string Utility::stringFormat(const char *fmt_str, ...)
 	return formatted;
 }
 
+std::string Utility::strToupper(std::string s) { return boost::to_upper_copy(s, std::locale::classic()); }
+
 std::string Utility::strTolower(std::string s) { return boost::to_lower_copy(s, std::locale::classic()); }
+
+bool Utility::containsSpecialCharacters(const std::string &str)
+{
+	for (const char &c : str)
+	{
+		if (c == '\n' || c == '\t' || c == '\\' || c == '\"' || c == '\b' || c == '\f' || c == '\r' || c == ',')
+		{
+			return true;
+		}
+
+		if ((unsigned char)c < 32 || (unsigned char)c == 127)
+		{
+			return true;
+		}
+	}
+	return false;
+}
 
 std::vector<std::string> Utility::str2argv(const std::string &commandLine)
 {
@@ -267,6 +313,44 @@ std::vector<std::string> Utility::str2argv(const std::string &commandLine)
 #endif
 }
 
+std::string Utility::jsonStringField(const Json::Value &value, const std::string &key)
+{
+	const Json::Value &field = value[key];
+	if (!field.isString())
+		throw std::invalid_argument("JSON field '" + key + "' expects a string");
+	return field.asString();
+}
+
+bool Utility::jsonBoolField(const Json::Value &value, const std::string &key)
+{
+	const Json::Value &field = value[key];
+	if (!field.isBool())
+		throw std::invalid_argument("JSON field '" + key + "' expects a boolean");
+	return field.asBool();
+}
+
+Json::Value Utility::text2json(const std::string &str)
+{
+	Json::Value result;
+	result[REST_TEXT_MESSAGE_JSON_KEY] = std::string(str);
+	return result;
+}
+
+void Utility::addExtraAppTimeReferStr(Json::Value &appJson)
+{
+	Utility::appendStrTimeAttr(appJson, JSON_KEY_APP_register_time);
+	Utility::appendStrTimeAttr(appJson, JSON_KEY_APP_start_time);
+	Utility::appendStrTimeAttr(appJson, JSON_KEY_APP_end_time);
+	Utility::appendStrTimeAttr(appJson, JSON_KEY_APP_last_start);
+	Utility::appendStrTimeAttr(appJson, JSON_KEY_APP_last_exit);
+	Utility::appendStrTimeAttr(appJson, JSON_KEY_APP_next_start_time);
+	if (HAS_JSON_FIELD(appJson, JSON_KEY_APP_daily_limitation))
+	{
+		Utility::appendStrDayTimeAttr(appJson[JSON_KEY_APP_daily_limitation], JSON_KEY_DAILY_LIMITATION_daily_start);
+		Utility::appendStrDayTimeAttr(appJson[JSON_KEY_APP_daily_limitation], JSON_KEY_DAILY_LIMITATION_daily_end);
+	}
+}
+
 std::string Utility::escapeCommandLine(const std::string &input)
 {
 	std::string output;
@@ -288,90 +372,6 @@ std::string Utility::escapeCommandLine(const std::string &input)
 		}
 	}
 	return output;
-}
-
-bool Utility::isDouble(const std::string &str)
-{
-	std::string s = str;
-	if (s.empty())
-		return false;
-
-	size_t start = (s[0] == '-' || s[0] == '+') ? 1 : 0;
-	if (start == 1 && s.size() == 1)
-		return false;
-
-	bool decimalPointSeen = false;
-	for (size_t i = start; i < s.size(); ++i)
-	{
-		if (s[i] == '.')
-		{
-			if (decimalPointSeen)
-				return false;
-			decimalPointSeen = true;
-		}
-		else if (!std::isdigit(s[i]))
-		{
-			return false;
-		}
-	}
-	return true;
-}
-
-bool Utility::containsSpecialCharacters(const std::string &str)
-{
-	for (const char &c : str)
-	{
-		if (c == '\n' || c == '\t' || c == '\\' || c == '\"' || c == '\b' || c == '\f' || c == '\r' || c == ',')
-		{
-			return true;
-		}
-
-		if ((unsigned char)c < 32 || (unsigned char)c == 127)
-		{
-			return true;
-		}
-	}
-	return false;
-}
-
-std::string Utility::strToupper(std::string s) { return boost::to_upper_copy(s, std::locale::classic()); }
-
-std::string Utility::jsonStringField(const Json::Value &value, const std::string &key)
-{
-	const Json::Value &field = value[key];
-	if (!field.isString())
-		throw std::invalid_argument("JSON field '" + key + "' expects a string");
-	return field.asString();
-}
-
-bool Utility::jsonBoolField(const Json::Value &value, const std::string &key)
-{
-	const Json::Value &field = value[key];
-	if (!field.isBool())
-		throw std::invalid_argument("JSON field '" + key + "' expects a boolean");
-	return field.asBool();
-}
-
-void Utility::addExtraAppTimeReferStr(Json::Value &appJson)
-{
-	Utility::appendStrTimeAttr(appJson, JSON_KEY_APP_register_time);
-	Utility::appendStrTimeAttr(appJson, JSON_KEY_APP_start_time);
-	Utility::appendStrTimeAttr(appJson, JSON_KEY_APP_end_time);
-	Utility::appendStrTimeAttr(appJson, JSON_KEY_APP_last_start);
-	Utility::appendStrTimeAttr(appJson, JSON_KEY_APP_last_exit);
-	Utility::appendStrTimeAttr(appJson, JSON_KEY_APP_next_start_time);
-	if (HAS_JSON_FIELD(appJson, JSON_KEY_APP_daily_limitation))
-	{
-		Utility::appendStrDayTimeAttr(appJson[JSON_KEY_APP_daily_limitation], JSON_KEY_DAILY_LIMITATION_daily_start);
-		Utility::appendStrDayTimeAttr(appJson[JSON_KEY_APP_daily_limitation], JSON_KEY_DAILY_LIMITATION_daily_end);
-	}
-}
-
-Json::Value Utility::text2json(const std::string &str)
-{
-	Json::Value result;
-	result[REST_TEXT_MESSAGE_JSON_KEY] = std::string(str);
-	return result;
 }
 
 static Json::Value plainScalarToJson(const std::string &scalar)
@@ -414,6 +414,72 @@ static Json::Value scalarNodeToJson(const YAML::Node &node)
 	if (node.Tag() == "!")
 		return Json::Value(Utility::stdStringTrim(node.Scalar()));
 	return plainScalarToJson(node.Scalar());
+}
+
+bool Utility::runningInContainer()
+{
+	static const bool isInContainer = []()
+	{
+		if (std::ifstream("/.dockerenv").good() || std::ifstream("/run/.dockerenv").good() ||
+			std::ifstream("/run/.containerenv").good())
+		{
+			return true;
+		}
+		const char *containerRuntime = std::getenv("container");
+		if (containerRuntime != nullptr && containerRuntime[0] != '\0')
+		{
+			return true;
+		}
+
+#if defined(__linux__)
+		const auto cgroup = Utility::readFileCpp("/proc/self/cgroup");
+		static const std::vector<std::string> containerCgroupMarkers = {"docker", "kubepods", "containerd",
+																		"libpod", "podman",   "lxc"};
+		return std::any_of(containerCgroupMarkers.begin(), containerCgroupMarkers.end(),
+						   [&cgroup](const std::string &marker) { return cgroup.find(marker) != std::string::npos; });
+#else
+		return false;
+#endif
+	}();
+
+	return isInContainer;
+}
+
+bool Utility::ensureSystemRoot()
+{
+	// https://github.com/pypa/hatch/issues/1598
+	// https://stackoverflow.com/questions/1554878/why-does-windows-not-allow-winsock-to-be-started-while-impersonating-another-use
+	// https://github.com/golang/go/issues/61452
+	// https://github.com/golang/go/issues/26457
+	// https://go-review.googlesource.com/c/go/+/124858
+#if defined(_WIN32)
+	std::string systemRoot = Utility::getenv("SYSTEMROOT");
+	if (systemRoot.empty())
+	{
+		char sysDir[MAX_PATH] = {0};
+		UINT sysLen = GetSystemWindowsDirectoryA(sysDir, MAX_PATH);
+		if (sysLen == 0 || sysLen >= MAX_PATH)
+		{
+			strcpy_s(sysDir, MAX_PATH, "C:\\Windows");
+			std::cerr << "[Warning] GetSystemWindowsDirectoryA failed; using fallback: " << sysDir << std::endl;
+		}
+		systemRoot = sysDir;
+
+		if (_putenv_s("SYSTEMROOT", systemRoot.c_str()) != 0)
+		{
+			std::cerr << "[Error] Failed to set SYSTEMROOT to: " << systemRoot << " (Error " << last_error_msg() << ")"
+					  << std::endl;
+			return false;
+		}
+		std::cout << "[Info] SYSTEMROOT set to: " << systemRoot << std::endl;
+	}
+	else
+	{
+		std::cout << "[Info] SYSTEMROOT already set to: " << systemRoot << std::endl;
+	}
+
+#endif
+	return true;
 }
 
 std::string Utility::jsonToYaml(const Json::Value &j, std::shared_ptr<YAML::Emitter> out)
@@ -530,78 +596,76 @@ Json::Value Utility::yamlToJson(const YAML::Node &node)
 	return result;
 }
 
-void Utility::appendStrTimeAttr(Json::Value &jsonObj, const std::string &key)
+unsigned long long Utility::getThreadId()
 {
-	if (HAS_JSON_FIELD(jsonObj, key))
+	std::ostringstream oss;
+	oss << std::this_thread::get_id();
+	return std::stoull(oss.str());
+}
+
+void Utility::setThreadName(const std::string &name)
+{
+#if defined(_WIN32)
+	std::wstring wide(name.begin(), name.end());
+	SetThreadDescription(GetCurrentThread(), wide.c_str());
+#else
+	const auto capped = name.substr(0, 15);
+#if defined(__APPLE__)
+	pthread_setname_np(capped.c_str());
+#else
+	pthread_setname_np(pthread_self(), capped.c_str());
+#endif
+#endif
+}
+
+std::string Utility::getenv(const std::string &envName, const std::string &defaultValue)
+{
+	const char *val = std::getenv(envName.data());
+	if (val == nullptr || val[0] == '\0')
+		return defaultValue;
+
+	return val;
+}
+
+std::string Utility::getenvTrimmed(const std::string &envName, const std::string &defaultValue)
+{
+	return stdStringTrim(getenv(envName, defaultValue));
+}
+
+std::map<std::string, std::string> Utility::getenvs()
+{
+	std::map<std::string, std::string> env;
+
+#if defined(_WIN32)
+	LPCH envStrings = GetEnvironmentStringsA();
+	if (!envStrings)
+		return env;
+
+	for (LPCH var = envStrings; *var; var += std::strlen(var) + 1)
 	{
-		jsonObj[key + JSON_KEY_TIME_POSTFIX_STR] = std::string(
-			DateTime::formatLocalTime(std::chrono::system_clock::from_time_t(GET_JSON_INT64_VALUE(jsonObj, key))));
+		std::string entry(var);
+		auto pos = entry.find('=');
+		if (pos != std::string::npos)
+		{
+			env.emplace(entry.substr(0, pos), entry.substr(pos + 1));
+		}
 	}
-}
+	FreeEnvironmentStringsA(envStrings);
 
-void Utility::appendStrDayTimeAttr(Json::Value &jsonObj, const std::string &key)
-{
-	if (HAS_JSON_FIELD(jsonObj, key))
+#else
+	extern char **environ;
+	for (char **current = environ; *current; ++current)
 	{
-		jsonObj[key + JSON_KEY_TIME_POSTFIX_STR] = std::string(
-			splitString(
-				DateTime::formatISO8601Time(std::chrono::system_clock::from_time_t(GET_JSON_INT64_VALUE(jsonObj, key))), "T")
-				.back());
+		std::string entry(*current);
+		auto pos = entry.find('=');
+		if (pos != std::string::npos)
+		{
+			env.emplace(entry.substr(0, pos), entry.substr(pos + 1));
+		}
 	}
-}
+#endif
 
-std::string Utility::bearerCredential(const std::string &authorization)
-{
-	const auto value = stdStringTrim(authorization);
-	const auto separator = value.find(' ');
-	if (separator == std::string::npos)
-		return {};
-	const auto scheme = value.substr(0, separator);
-	if (strTolower(scheme) != "bearer")
-		return {};
-	return stdStringTrim(value.substr(separator + 1));
-}
-
-bool Utility::secureCompare(const std::string &a, const std::string &b)
-{
-	if (a.size() != b.size())
-		return false;
-
-	return CRYPTO_memcmp(a.data(), b.data(), a.size()) == 0;
-}
-
-std::string Utility::toHex(const unsigned char *data, size_t size)
-{
-	std::string result;
-	result.reserve(size * 2);
-	boost::algorithm::hex_lower(data, data + size, std::back_inserter(result));
-	return result;
-}
-
-std::string Utility::sha256Hex(const std::string &text)
-{
-	unsigned char digest[EVP_MAX_MD_SIZE];
-	unsigned int length = 0;
-	if (EVP_Digest(text.data(), text.size(), digest, &length, EVP_sha256(), nullptr) != 1)
-		throw std::runtime_error("Failed to compute a SHA-256 digest");
-	return toHex(digest, length);
-}
-
-std::string Utility::maskSecret(const std::string &secret, size_t visibleChars, const std::string &mask)
-{
-	const size_t length = secret.length();
-
-	if (length <= static_cast<size_t>(visibleChars * 2))
-		return std::string(3, '*');
-
-	std::string result;
-	result.reserve(visibleChars * 2 + mask.length());
-
-	result.append(secret, 0, visibleChars);
-	result.append(mask);
-	result.append(secret, length - visibleChars, visibleChars);
-
-	return result;
+	return env;
 }
 
 #define _XPLATSTR(x) x
@@ -637,106 +701,6 @@ namespace web
 #endif
 	}
 }
-
-NotFoundException::NotFoundException(const char *what) noexcept : std::logic_error(what) {}
-
-NotFoundException::NotFoundException(const std::string &what) noexcept : std::logic_error(what) {}
-
-bool Utility::runningInContainer()
-{
-	static const bool isInContainer = []()
-	{
-		if (std::ifstream("/.dockerenv").good() || std::ifstream("/run/.dockerenv").good() ||
-			std::ifstream("/run/.containerenv").good())
-		{
-			return true;
-		}
-		const char *containerRuntime = std::getenv("container");
-		if (containerRuntime != nullptr && containerRuntime[0] != '\0')
-		{
-			return true;
-		}
-
-#if defined(__linux__)
-		const auto cgroup = Utility::readFileCpp("/proc/self/cgroup");
-		static const std::vector<std::string> containerCgroupMarkers = {"docker", "kubepods", "containerd",
-																		"libpod", "podman",   "lxc"};
-		return std::any_of(containerCgroupMarkers.begin(), containerCgroupMarkers.end(),
-						   [&cgroup](const std::string &marker) { return cgroup.find(marker) != std::string::npos; });
-#else
-		return false;
-#endif
-	}();
-
-	return isInContainer;
-}
-
-bool Utility::ensureSystemRoot()
-{
-	// https://github.com/pypa/hatch/issues/1598
-	// https://stackoverflow.com/questions/1554878/why-does-windows-not-allow-winsock-to-be-started-while-impersonating-another-use
-	// https://github.com/golang/go/issues/61452
-	// https://github.com/golang/go/issues/26457
-	// https://go-review.googlesource.com/c/go/+/124858
-#if defined(_WIN32)
-	std::string systemRoot = Utility::getenv("SYSTEMROOT");
-	if (systemRoot.empty())
-	{
-		char sysDir[MAX_PATH] = {0};
-		UINT sysLen = GetSystemWindowsDirectoryA(sysDir, MAX_PATH);
-		if (sysLen == 0 || sysLen >= MAX_PATH)
-		{
-			strcpy_s(sysDir, MAX_PATH, "C:\\Windows");
-			std::cerr << "[Warning] GetSystemWindowsDirectoryA failed; using fallback: " << sysDir << std::endl;
-		}
-		systemRoot = sysDir;
-
-		if (_putenv_s("SYSTEMROOT", systemRoot.c_str()) != 0)
-		{
-			std::cerr << "[Error] Failed to set SYSTEMROOT to: " << systemRoot << " (Error " << last_error_msg() << ")"
-					  << std::endl;
-			return false;
-		}
-		std::cout << "[Info] SYSTEMROOT set to: " << systemRoot << std::endl;
-	}
-	else
-	{
-		std::cout << "[Info] SYSTEMROOT already set to: " << systemRoot << std::endl;
-	}
-
-#endif
-	return true;
-}
-
-unsigned long long Utility::getThreadId()
-{
-	std::ostringstream oss;
-	oss << std::this_thread::get_id();
-	return std::stoull(oss.str());
-}
-
-void Utility::setThreadName(const std::string &name)
-{
-#if defined(_WIN32)
-	std::wstring wide(name.begin(), name.end());
-	SetThreadDescription(GetCurrentThread(), wide.c_str());
-#else
-	const auto capped = name.substr(0, 15);
-#if defined(__APPLE__)
-	pthread_setname_np(capped.c_str());
-#else
-	pthread_setname_np(pthread_self(), capped.c_str());
-#endif
-#endif
-}
-
-bool &Utility::pidFileLockOwned()
-{
-	static bool owned = false;
-	return owned;
-}
-
-bool Utility::ownsPidFileLock() { return pidFileLockOwned(); }
 
 bool Utility::createPidFile()
 {
@@ -813,6 +777,28 @@ bool Utility::createPidFile()
 #endif
 }
 
+bool Utility::ownsPidFileLock() { return pidFileLockOwned(); }
+
+void Utility::appendStrTimeAttr(Json::Value &jsonObj, const std::string &key)
+{
+	if (HAS_JSON_FIELD(jsonObj, key))
+	{
+		jsonObj[key + JSON_KEY_TIME_POSTFIX_STR] = std::string(
+			DateTime::formatLocalTime(std::chrono::system_clock::from_time_t(GET_JSON_INT64_VALUE(jsonObj, key))));
+	}
+}
+
+void Utility::appendStrDayTimeAttr(Json::Value &jsonObj, const std::string &key)
+{
+	if (HAS_JSON_FIELD(jsonObj, key))
+	{
+		jsonObj[key + JSON_KEY_TIME_POSTFIX_STR] = std::string(
+			splitString(
+				DateTime::formatISO8601Time(std::chrono::system_clock::from_time_t(GET_JSON_INT64_VALUE(jsonObj, key))), "T")
+				.back());
+	}
+}
+
 void Utility::initDateTimeZone(const std::string &posixTimezone, bool writeLog)
 {
 	const auto &zone = DateTime::initOutputFormatPosixZone(posixTimezone);
@@ -822,55 +808,69 @@ void Utility::initDateTimeZone(const std::string &posixTimezone, bool writeLog)
 	}
 }
 
-std::string Utility::getenv(const std::string &envName, const std::string &defaultValue)
+std::string Utility::bearerCredential(const std::string &authorization)
 {
-	const char *val = std::getenv(envName.data());
-	if (val == nullptr || val[0] == '\0')
-		return defaultValue;
-
-	return val;
+	const auto value = stdStringTrim(authorization);
+	const auto separator = value.find(' ');
+	if (separator == std::string::npos)
+		return {};
+	const auto scheme = value.substr(0, separator);
+	if (strTolower(scheme) != "bearer")
+		return {};
+	return stdStringTrim(value.substr(separator + 1));
 }
 
-std::string Utility::getenvTrimmed(const std::string &envName, const std::string &defaultValue)
+std::string Utility::maskSecret(const std::string &secret, size_t visibleChars, const std::string &mask)
 {
-	return stdStringTrim(getenv(envName, defaultValue));
+	const size_t length = secret.length();
+
+	if (length <= static_cast<size_t>(visibleChars * 2))
+		return std::string(3, '*');
+
+	std::string result;
+	result.reserve(visibleChars * 2 + mask.length());
+
+	result.append(secret, 0, visibleChars);
+	result.append(mask);
+	result.append(secret, length - visibleChars, visibleChars);
+
+	return result;
 }
 
-std::map<std::string, std::string> Utility::getenvs()
+bool Utility::secureCompare(const std::string &a, const std::string &b)
 {
-	std::map<std::string, std::string> env;
+	if (a.size() != b.size())
+		return false;
 
-#if defined(_WIN32)
-	LPCH envStrings = GetEnvironmentStringsA();
-	if (!envStrings)
-		return env;
-
-	for (LPCH var = envStrings; *var; var += std::strlen(var) + 1)
-	{
-		std::string entry(var);
-		auto pos = entry.find('=');
-		if (pos != std::string::npos)
-		{
-			env.emplace(entry.substr(0, pos), entry.substr(pos + 1));
-		}
-	}
-	FreeEnvironmentStringsA(envStrings);
-
-#else
-	extern char **environ;
-	for (char **current = environ; *current; ++current)
-	{
-		std::string entry(*current);
-		auto pos = entry.find('=');
-		if (pos != std::string::npos)
-		{
-			env.emplace(entry.substr(0, pos), entry.substr(pos + 1));
-		}
-	}
-#endif
-
-	return env;
+	return CRYPTO_memcmp(a.data(), b.data(), a.size()) == 0;
 }
+
+std::string Utility::toHex(const unsigned char *data, size_t size)
+{
+	std::string result;
+	result.reserve(size * 2);
+	boost::algorithm::hex_lower(data, data + size, std::back_inserter(result));
+	return result;
+}
+
+std::string Utility::sha256Hex(const std::string &text)
+{
+	unsigned char digest[EVP_MAX_MD_SIZE];
+	unsigned int length = 0;
+	if (EVP_Digest(text.data(), text.size(), digest, &length, EVP_sha256(), nullptr) != 1)
+		throw std::runtime_error("Failed to compute a SHA-256 digest");
+	return toHex(digest, length);
+}
+
+bool &Utility::pidFileLockOwned()
+{
+	static bool owned = false;
+	return owned;
+}
+
+NotFoundException::NotFoundException(const char *what) noexcept : std::logic_error(what) {}
+
+NotFoundException::NotFoundException(const std::string &what) noexcept : std::logic_error(what) {}
 
 static thread_local std::string g_errorMessage;
 

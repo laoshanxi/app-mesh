@@ -148,25 +148,6 @@ bool SseStream::isOpen() const
 	return !m_closed;
 }
 
-bool SseStream::heartbeatAllowed()
-{
-	std::function<bool()> checker;
-	{
-		std::lock_guard lock(m_mutex);
-		checker = m_onHeartbeat;
-	}
-	if (!checker)
-		return true;
-	try
-	{
-		return checker();
-	}
-	catch (...)
-	{
-		return false;
-	}
-}
-
 bool SseStream::sendFrameLocked(const std::string &frame)
 {
 	if (m_closed)
@@ -222,6 +203,25 @@ bool SseStream::scheduleFlushLocked()
 					  return false;
 				  });
 	return isValidTimerId(m_flushTimerId);
+}
+
+bool SseStream::heartbeatAllowed()
+{
+	std::function<bool()> checker;
+	{
+		std::lock_guard lock(m_mutex);
+		checker = m_onHeartbeat;
+	}
+	if (!checker)
+		return true;
+	try
+	{
+		return checker();
+	}
+	catch (...)
+	{
+		return false;
+	}
 }
 
 void SseStream::closeLocked()

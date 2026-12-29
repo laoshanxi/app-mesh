@@ -132,22 +132,6 @@ bool TcpClientStream::connect(const ForwardingConnectOptions &options)
 	return future.get();
 }
 
-void TcpClientStream::onClosed(const std::shared_ptr<TcpClientStream> &self)
-{
-	{
-		std::lock_guard lock(m_connMutex);
-		m_conn.reset();
-	}
-	m_connected.store(false, std::memory_order_release);
-
-	if (m_closeCb)
-		m_closeCb();
-
-	// Defer releasing this reference to the next loop turn: destroying the trantor client in its own callback is unsafe.
-	if (m_client && m_client->getLoop())
-		m_client->getLoop()->queueInLoop([self]() {});
-}
-
 bool TcpClientStream::send(const char *data, std::size_t len)
 {
 	trantor::TcpConnectionPtr conn;
@@ -172,6 +156,22 @@ void TcpClientStream::shutdown()
 	m_connected.store(false, std::memory_order_release);
 	if (m_client)
 		m_client->disconnect();
+}
+
+void TcpClientStream::onClosed(const std::shared_ptr<TcpClientStream> &self)
+{
+	{
+		std::lock_guard lock(m_connMutex);
+		m_conn.reset();
+	}
+	m_connected.store(false, std::memory_order_release);
+
+	if (m_closeCb)
+		m_closeCb();
+
+	// Defer releasing this reference to the next loop turn: destroying the trantor client in its own callback is unsafe.
+	if (m_client && m_client->getLoop())
+		m_client->getLoop()->queueInLoop([self]() {});
 }
 
 void TcpClientStream::onMessage(const trantor::TcpConnectionPtr &conn, trantor::MsgBuffer *buf)

@@ -185,114 +185,6 @@ namespace
 
 void SigHupHandler(int) { g_reloadRequested = 1; }
 
-void Configuration::reloadOnSignal()
-{
-	if (g_reloadRequested == 0)
-		return;
-	g_reloadRequested = 0;
-
-	const static char fname[] = "Configuration::reloadOnSignal() ";
-
-	LOG_INF << fname << "Reloading configuration on SIGHUP";
-	try
-	{
-		auto configJson = Utility::yamlToJson(YAML::Load(Configuration::readConfiguration()));
-		Configuration::overrideConfigWithEnv(configJson);
-		instance()->hotUpdate(configJson);
-	}
-	catch (const std::exception &e)
-	{
-		LOG_ERR << fname << "Failed to reload configuration: " << e.what();
-	}
-	catch (...)
-	{
-		LOG_ERR << fname << "Failed to reload configuration with unknown exception";
-	}
-}
-
-void Configuration::handleSignal()
-{
-#if !defined(_WIN32)
-	static struct sigaction hupAction;
-	sigemptyset(&hupAction.sa_mask);
-	hupAction.sa_handler = SigHupHandler;
-	hupAction.sa_flags = SA_RESTART;
-	sigaction(SIGHUP, &hupAction, nullptr);
-
-	// Ignore SIGPIPE so writes to closed sockets return EPIPE instead of killing the daemon.
-	static struct sigaction pipeAction;
-	sigemptyset(&pipeAction.sa_mask);
-	pipeAction.sa_handler = SIG_IGN;
-	sigaction(SIGPIPE, &pipeAction, nullptr);
-#elif defined(SIGHUP)
-	// Nothing delivers SIGHUP on Windows; keep the handler registered for parity.
-	signal(SIGHUP, SigHupHandler);
-#endif
-}
-
-Json::Value Configuration::AsJson()
-{
-	Json::Value result = Json::Value(Json::objectValue);
-
-	std::lock_guard guard(m_hotupdateMutex);
-
-	result[JSON_KEY_BaseConfig] = m_baseConfig->AsJson();
-
-	result[JSON_KEY_REST] = m_rest->AsJson();
-
-	result[JSON_KEY_Labels] = m_label->AsJson();
-
-	result[JSON_KEY_Docker] = m_docker->AsJson();
-
-	result[JSON_KEY_Sandbox] = m_sandbox->AsJson();
-
-	result[JSON_KEY_VERSION] = std::string(__MICRO_VAR__(BUILD_TAG));
-
-	return result;
-}
-
-std::vector<std::shared_ptr<Application>> Configuration::getApps() const
-{
-	std::vector<std::shared_ptr<Application>> apps;
-	apps.reserve(m_apps.size());
-	m_apps.visit_all([&apps](auto &entry) { apps.push_back(entry.second); });
-	return apps;
-}
-
-void Configuration::registerRecoveredApp(const std::shared_ptr<Application> &app)
-{
-	const static char fname[] = "Configuration::registerRecoveredApp() ";
-	std::lock_guard mutationGuard(m_appMutationMutex);
-	const bool systemApp = app->isSystemProtected() || app->getName() == SEPARATE_AGENT_APP_NAME;
-	if (systemApp && app->getNamespace() != "system")
-		throw std::invalid_argument("system application must use namespace system");
-	if (!systemApp && app->getNamespace() == "system")
-		throw std::invalid_argument("namespace system is reserved for system applications");
-	const auto caseConflict = caseInsensitiveNameConflict(app->getName());
-	if (!caseConflict.empty())
-	{
-		LOG_WAR << fname << "Application <" << app->getName() << "> differs from <" << caseConflict
-				<< "> only by letter case; rename one before moving this installation to a case-insensitive filesystem";
-	}
-	std::shared_ptr<Application> existing;
-	m_apps.visit(app->getName(), [&existing](auto &entry) { existing = entry.second; });
-	if (existing && existing->getNamespace() != app->getNamespace())
-	{
-		throw std::invalid_argument(Utility::stringFormat("application <%s> already exists in namespace <%s>",
-														  app->getName().c_str(), existing->getNamespace().c_str()));
-	}
-	if (!m_apps.emplace(app->getName(), app))
-	{
-		LOG_WAR << fname << "Application <" << app->getName() << "> already exists, keep the loaded definition";
-	}
-}
-
-int Configuration::getScheduleInterval()
-{
-	std::lock_guard guard(m_hotupdateMutex);
-	return m_baseConfig->m_scheduleInterval;
-}
-
 std::shared_ptr<JsonDocker> JsonDocker::FromJson(const Json::Value &jsonValue)
 {
 	auto docker = std::make_shared<JsonDocker>();
@@ -313,18 +205,6 @@ Json::Value JsonDocker::AsJson() const
 	result[JSON_KEY_Docker_Enable] = m_enable;
 	result[JSON_KEY_Docker_HostSecurityPolicy] = m_hostSecurityPolicy;
 	return result;
-}
-
-std::string Configuration::getDockerHostSecurityPolicy()
-{
-	std::lock_guard guard(m_hotupdateMutex);
-	return m_docker ? m_docker->m_hostSecurityPolicy : std::string("enforce");
-}
-
-bool Configuration::getDockerEnabled()
-{
-	std::lock_guard guard(m_hotupdateMutex);
-	return m_docker ? m_docker->m_enable : true;
 }
 
 std::shared_ptr<JsonSandbox> JsonSandbox::FromJson(const Json::Value &jsonValue, const JsonSandbox *previous)
@@ -561,90 +441,68 @@ Json::Value Configuration::JsonRest::AsJson() const
 	return result;
 }
 
-bool Configuration::sandboxEnabled() const
+void Configuration::handleSignal()
 {
-	std::lock_guard guard(m_hotupdateMutex);
-	return m_sandbox->m_enable;
+#if !defined(_WIN32)
+	static struct sigaction hupAction;
+	sigemptyset(&hupAction.sa_mask);
+	hupAction.sa_handler = SigHupHandler;
+	hupAction.sa_flags = SA_RESTART;
+	sigaction(SIGHUP, &hupAction, nullptr);
+
+	// Ignore SIGPIPE so writes to closed sockets return EPIPE instead of killing the daemon.
+	static struct sigaction pipeAction;
+	sigemptyset(&pipeAction.sa_mask);
+	pipeAction.sa_handler = SIG_IGN;
+	sigaction(SIGPIPE, &pipeAction, nullptr);
+#elif defined(SIGHUP)
+	// Nothing delivers SIGHUP on Windows; keep the handler registered for parity.
+	signal(SIGHUP, SigHupHandler);
+#endif
 }
 
-const std::string Configuration::getSandboxMode() const
+void Configuration::reloadOnSignal()
 {
-	std::lock_guard guard(m_hotupdateMutex);
-	return m_sandbox->m_mode;
-}
+	if (g_reloadRequested == 0)
+		return;
+	g_reloadRequested = 0;
 
-int Configuration::getRestListenPort()
-{
-	std::lock_guard guard(m_hotupdateMutex);
-	return m_rest->m_restListenPort;
-}
+	const static char fname[] = "Configuration::reloadOnSignal() ";
 
-std::string Configuration::getRestListenAddress()
-{
-	std::lock_guard guard(m_hotupdateMutex);
-	return m_rest->m_restListenAddress;
-}
-
-int Configuration::getTcpApiPort()
-{
-	std::lock_guard guard(m_hotupdateMutex);
-	return m_rest->m_tcpApiPort;
-}
-
-int Configuration::getWebSocketPort()
-{
-	std::lock_guard guard(m_hotupdateMutex);
-	return m_rest->m_webSocketPort;
-}
-
-Json::Value Configuration::serializeApplication(bool returnRuntimeInfo, const std::string &user, bool returnUnPersistApp,
-												const std::string &namespaceName) const
-{
-	auto allApp = getApps();
-	std::vector<std::shared_ptr<Application>> apps;
-	std::copy_if(allApp.begin(), allApp.end(), std::back_inserter(apps),
-				 [&user, returnUnPersistApp, &namespaceName](std::shared_ptr<Application> app)
-				 {
-					 if (app->getNamespace() != namespaceName)
-						 return false;
-					 AuthorizationEngine::Request request;
-					 request.principalId = user;
-					 request.action = "view";
-					 request.resourceType = "apps";
-					 request.namespaceName = app->getNamespace();
-					 request.resourceName = app->getName();
-					 request.ownerPrincipalId = app->getOwnerPrincipalId();
-					 request.legacyPermission = app->getOwnerPermission();
-					 return (AuthorizationEngine::instance().decide(request).allow &&
-							 ((returnUnPersistApp) || (!returnUnPersistApp && app->isPersistAble())) &&
-							 (app->getName() != SEPARATE_AGENT_APP_NAME || namespaceName == "system"));
-				 });
-
-	auto result = Json::Value(Json::arrayValue);
-	if (returnRuntimeInfo)
+	LOG_INF << fname << "Reloading configuration on SIGHUP";
+	try
 	{
-		std::vector<pid_t> roots;
-		for (const auto &app : apps)
-		{
-			const auto pid = app->getpid();
-			if (pid > 1)
-				roots.push_back(pid);
-		}
-		std::list<os::Process> ptree;
-		if (!roots.empty())
-			ptree = os::processes(roots);
-		for (std::size_t i = 0; i < apps.size(); ++i)
-		{
-			result.append(apps[i]->AsJson(returnRuntimeInfo, (void *)(&ptree)));
-		}
+		auto configJson = Utility::yamlToJson(YAML::Load(Configuration::readConfiguration()));
+		Configuration::overrideConfigWithEnv(configJson);
+		instance()->hotUpdate(configJson);
 	}
-	else
+	catch (const std::exception &e)
 	{
-		for (std::size_t i = 0; i < apps.size(); ++i)
-		{
-			result[(Json::ArrayIndex)i] = apps[i]->AsJson(returnRuntimeInfo);
-		}
+		LOG_ERR << fname << "Failed to reload configuration: " << e.what();
 	}
+	catch (...)
+	{
+		LOG_ERR << fname << "Failed to reload configuration with unknown exception";
+	}
+}
+
+Json::Value Configuration::AsJson()
+{
+	Json::Value result = Json::Value(Json::objectValue);
+
+	std::lock_guard guard(m_hotupdateMutex);
+
+	result[JSON_KEY_BaseConfig] = m_baseConfig->AsJson();
+
+	result[JSON_KEY_REST] = m_rest->AsJson();
+
+	result[JSON_KEY_Labels] = m_label->AsJson();
+
+	result[JSON_KEY_Docker] = m_docker->AsJson();
+
+	result[JSON_KEY_Sandbox] = m_sandbox->AsJson();
+
+	result[JSON_KEY_VERSION] = std::string(__MICRO_VAR__(BUILD_TAG));
 
 	return result;
 }
@@ -702,456 +560,6 @@ void Configuration::loadApps(const std::filesystem::path &appDir)
 	{
 		Utility::createDirectory(appDir.string());
 	}
-}
-
-void Configuration::validateRecoveredDependencies() const
-{
-	const static char fname[] = "Configuration::validateRecoveredDependencies() ";
-	std::vector<std::string> failedDefinitions;
-	for (const auto &app : getApps())
-	{
-		const auto &dependsOn = app->dependsOn();
-		if (dependsOn.empty())
-			continue;
-		if (app->isRecurring())
-			LOG_WAR << fname << "depends_on ignored for recurring application <" << app->getName() << ">";
-		for (const auto &depName : dependsOn)
-		{
-			auto dependency = getAppInNamespace(depName, app->getNamespace(), false);
-			if (!dependency && app->getNamespace() == "default")
-			{
-				dependency = getAppInNamespace(depName, "system", false);
-				if (dependency && !dependency->isSystemProtected())
-					dependency.reset();
-			}
-			if (!dependency)
-				LOG_WAR << fname << "Application <" << app->getName() << "> depends on unknown application <" << depName
-						<< ">";
-		}
-		if (dependencyCycleExists(dependsOn, app->getName(), app->getNamespace()))
-		{
-			LOG_ERR << fname << "depends_on cycle detected through application <" << app->getName()
-					<< ">; edit its definition to break the cycle";
-			failedDefinitions.push_back(app->getName());
-		}
-	}
-	if (!failedDefinitions.empty())
-	{
-		throw std::runtime_error(
-			Utility::stringFormat("refusing partial application recovery: %zu definition(s) failed validation; "
-								  "correct or explicitly migrate the definitions reported above before restarting",
-								  failedDefinitions.size()));
-	}
-}
-
-bool Configuration::disableApp(const std::string &appName, const Application *expected)
-{
-	std::shared_ptr<Application> app;
-	{
-		AppMutationLockSentinel lockSentinel("Configuration::disableApp()");
-		std::lock_guard mutationGuard(m_appMutationMutex);
-		lockSentinel.acquired();
-		app = getApp(appName, false);
-		if (expected != nullptr && app.get() != expected)
-		{
-			LOG_DBG << "Ignoring stale disable for application <" << appName << ">";
-			return false;
-		}
-		if (!app)
-			throw NotFoundException("No such application");
-		if (app->isSystemProtected())
-			throw AuthorizationException("system applications cannot be disabled through the application API");
-		app->disable();
-		app->save();
-	}
-	app->stopAllProcesses();
-	return true;
-}
-
-void Configuration::enableApp(const std::string &appName)
-{
-	std::lock_guard mutationGuard(m_appMutationMutex);
-	auto app = getApp(appName);
-	if (app->isSystemProtected())
-		throw AuthorizationException("system applications cannot be changed through the application API");
-	app->enable();
-	app->save();
-}
-
-std::unique_lock<std::recursive_mutex> Configuration::lockAppMutation() const
-{
-	return std::unique_lock<std::recursive_mutex>(m_appMutationMutex);
-}
-
-bool Configuration::isCurrentApp(const std::string &appName, const std::shared_ptr<Application> &expected) const
-{
-	return getApp(appName, false) == expected;
-}
-
-const std::string Configuration::getLogLevel() const
-{
-	std::lock_guard guard(m_hotupdateMutex);
-	return m_baseConfig->m_logLevel;
-}
-
-const std::string Configuration::getDefaultExecUser() const
-{
-	std::lock_guard guard(m_hotupdateMutex);
-	return m_baseConfig->m_defaultExecUser;
-}
-
-bool Configuration::getDisableExecUser() const
-{
-	std::lock_guard guard(m_hotupdateMutex);
-#if !defined(_WIN32)
-	return m_baseConfig->m_disableExecUser || os::getUid() != 0;
-#else
-	return m_baseConfig->m_disableExecUser;
-#endif
-}
-
-const std::string Configuration::getWorkDir() const { return Utility::getWorkDir(); }
-
-const std::string Configuration::getWorkShareDir() const
-{
-	return (fs::path(getWorkDir()) / APPMESH_WORK_SHARE_DIR).string();
-}
-
-const std::string Configuration::getRuntimeDir() const { return (fs::path(getWorkDir()) / APPMESH_RUNTIME_DIR).string(); }
-
-bool Configuration::corsAllowsOrigin(const std::string &origin) const
-{
-	return !getCorsDisabled() && !origin.empty() && getCorsAllowOrigins().count(origin) != 0;
-}
-
-bool Configuration::getSslEnabled() const
-{
-	std::lock_guard guard(m_hotupdateMutex);
-	return m_rest->m_ssl->m_sslEnabled;
-}
-
-bool Configuration::getSslVerifyClient() const
-{
-	std::lock_guard guard(m_hotupdateMutex);
-	return m_rest->m_ssl->m_sslVerifyClient;
-}
-
-bool Configuration::getSslVerifyServer() const
-{
-	std::lock_guard guard(m_hotupdateMutex);
-	return m_rest->m_ssl->m_sslVerifyServer;
-}
-
-std::string Configuration::getSSLCertificateFile() const
-{
-	std::lock_guard guard(m_hotupdateMutex);
-	return m_rest->m_ssl->m_certFile;
-}
-
-std::string Configuration::getSSLCertificateKeyFile() const
-{
-	std::lock_guard guard(m_hotupdateMutex);
-	return m_rest->m_ssl->m_certKeyFile;
-}
-
-std::string Configuration::getSSLCaPath() const
-{
-	std::lock_guard guard(m_hotupdateMutex);
-	return m_rest->m_ssl->m_sslCaPath;
-}
-
-std::string Configuration::getSSLClientCertificateFile() const
-{
-	std::lock_guard guard(m_hotupdateMutex);
-	return m_rest->m_ssl->m_clientCertFile;
-}
-
-std::string Configuration::getSSLClientCertificateKeyFile() const
-{
-	std::lock_guard guard(m_hotupdateMutex);
-	return m_rest->m_ssl->m_clientCertKeyFile;
-}
-
-bool Configuration::getRestEnabled() const
-{
-	std::lock_guard guard(m_hotupdateMutex);
-	return m_rest->m_restEnabled;
-}
-
-bool Configuration::getCorsDisabled() const
-{
-	std::lock_guard guard(m_hotupdateMutex);
-	return m_rest->m_corsDisabled;
-}
-
-bool Configuration::metricsRequireAuth() const
-{
-	std::lock_guard guard(m_hotupdateMutex);
-	return m_rest->m_metricsRequireAuth;
-}
-
-std::set<std::string> Configuration::getCorsAllowOrigins() const
-{
-	std::lock_guard guard(m_hotupdateMutex);
-	return m_rest->m_corsAllowOrigins;
-}
-
-std::string Configuration::getRequestReplayProtection() const
-{
-	std::lock_guard guard(m_hotupdateMutex);
-	return m_rest->m_requestReplayProtection;
-}
-
-std::string Configuration::getRequestSignature() const
-{
-	std::lock_guard guard(m_hotupdateMutex);
-	return m_rest->m_requestSignature;
-}
-
-int Configuration::getRequestReplayWindowSeconds() const
-{
-	std::lock_guard guard(m_hotupdateMutex);
-	return m_rest->m_requestReplayWindowSeconds;
-}
-
-std::set<std::string> Configuration::getCsrfAllowedOrigins() const
-{
-	std::lock_guard guard(m_hotupdateMutex);
-	return m_rest->m_csrfAllowedOrigins;
-}
-
-std::string Configuration::getFileAllowedBaseDir() const
-{
-	std::lock_guard guard(m_hotupdateMutex);
-	if (m_rest->m_fileAllowedBaseDir.empty())
-		return getWorkDir();
-	return m_rest->m_fileAllowedBaseDir;
-}
-
-std::size_t Configuration::getWorkerThreads() const
-{
-	std::lock_guard guard(m_hotupdateMutex);
-	if (m_rest->m_workerThreads > 0)
-		return static_cast<std::size_t>(m_rest->m_workerThreads);
-	return std::max<std::size_t>(
-		static_cast<std::size_t>(MIN_WORKER_THREADS),
-		std::min<std::size_t>(static_cast<std::size_t>(MAX_DEFAULT_WORKER_THREADS), availableCpuCount()));
-}
-
-std::size_t Configuration::getTransportIoThreads() const
-{
-	std::lock_guard guard(m_hotupdateMutex);
-	if (m_rest->m_transportIoThreads > 0)
-		return static_cast<std::size_t>(m_rest->m_transportIoThreads);
-	const std::size_t derived = availableCpuCount() / 4;
-	return std::max<std::size_t>(static_cast<std::size_t>(MIN_TRANSPORT_IO_THREADS),
-								 std::min<std::size_t>(static_cast<std::size_t>(MAX_TRANSPORT_IO_THREADS), derived));
-}
-
-const std::string Configuration::getPosixTimezone() const
-{
-	std::lock_guard guard(m_hotupdateMutex);
-	return m_baseConfig->m_posixTimezone;
-}
-
-bool Configuration::checkOwnerPermission(const std::string &principalId, const std::string &ownerPrincipalId,
-										 int appPermission, bool requestWrite) const
-{
-	AuthorizationEngine::Request request;
-	request.principalId = principalId;
-	request.action = requestWrite ? "edit" : "view";
-	request.resourceType = "apps";
-	request.namespaceName = "default";
-	request.ownerPrincipalId = ownerPrincipalId;
-	request.legacyPermission = appPermission;
-	return AuthorizationEngine::instance().decide(request).allow;
-}
-
-void Configuration::dump()
-{
-	const static char fname[] = "Configuration::dump() ";
-
-	auto configJson = this->AsJson();
-	LOG_DBG << fname << JSON::dump(configJson);
-
-	auto apps = getApps();
-	for (auto &app : apps)
-	{
-		app->dump();
-	}
-}
-
-void Configuration::validateDependencies(const std::shared_ptr<Application> &app, bool persistable) const
-{
-	const auto &dependsOn = app->dependsOn();
-	if (dependsOn.empty())
-		return;
-	if (!persistable)
-		throw std::invalid_argument("depends_on is not supported for on-demand applications");
-	if (app->isRecurring())
-		throw std::invalid_argument("depends_on is only supported for continuously scheduled applications");
-	const auto &namespaceName = app->getNamespace();
-	for (const auto &depName : dependsOn)
-	{
-		auto dependency = getAppInNamespace(depName, namespaceName, false);
-		if (!dependency && namespaceName == "default")
-		{
-			dependency = getAppInNamespace(depName, "system", false);
-			if (dependency && !dependency->isSystemProtected())
-				dependency.reset();
-		}
-		if (!dependency)
-			throw std::invalid_argument("depends_on references unknown application: " + depName);
-	}
-	if (dependencyCycleExists(dependsOn, app->getName(), namespaceName))
-		throw std::invalid_argument("depends_on cycle detected through application: " + app->getName());
-}
-
-bool Configuration::dependencyCycleExists(const std::vector<std::string> &seedDeps, const std::string &targetName,
-										  const std::string &namespaceName) const
-{
-	std::set<std::string> visited(seedDeps.begin(), seedDeps.end());
-	std::vector<std::string> pending(seedDeps.begin(), seedDeps.end());
-	while (!pending.empty())
-	{
-		const auto current = std::move(pending.back());
-		pending.pop_back();
-		if (current == targetName)
-			return true;
-		const auto app = getApp(current, false);
-		if (!app || app->getNamespace() != namespaceName)
-			continue;
-		for (const auto &dep : app->dependsOn())
-		{
-			if (visited.insert(dep).second)
-				pending.push_back(dep);
-		}
-	}
-	return false;
-}
-
-std::shared_ptr<Application> Configuration::addApp(const Json::Value &jsonApp, bool persistable,
-												   const std::shared_ptr<Application> &expectedRegistration,
-												   bool enforceRegistration)
-{
-	const static char fname[] = "Configuration::addApp() ";
-	std::shared_ptr<Application> oldApp;
-	std::shared_ptr<Application> app;
-	{
-		AppMutationLockSentinel lockSentinel("Configuration::addApp()");
-		std::lock_guard mutationGuard(m_appMutationMutex);
-		lockSentinel.acquired();
-		app = parseApp(jsonApp);
-		const bool systemApp = app->isSystemProtected() || app->getName() == SEPARATE_AGENT_APP_NAME;
-		if (systemApp && app->getNamespace() != "system")
-			throw std::invalid_argument("system application must use namespace system");
-		if (!systemApp && app->getNamespace() == "system")
-			throw std::invalid_argument("namespace system is reserved for system applications");
-		const auto caseConflict = caseInsensitiveNameConflict(app->getName());
-		if (!caseConflict.empty())
-			throw ConflictException(
-				"application name conflicts with an existing application that differs only by letter case");
-		if (enforceRegistration)
-		{
-			if (getApp(app->getName(), false) != expectedRegistration)
-			{
-				LOG_DBG << fname << "Ignoring stale add for application <" << app->getName() << ">";
-				return nullptr;
-			}
-		}
-		Security::instance()->principal(app->getOwnerPrincipalId());
-		validateDependencies(app, persistable);
-		oldApp = getApp(app->getName(), false);
-		if (oldApp && oldApp->getNamespace() != app->getNamespace())
-		{
-			LOG_INF << fname << "Cross-namespace application name collision for <" << app->getName() << "> in <"
-					<< oldApp->getNamespace() << ">";
-			throw ConflictException("application name is already in use");
-		}
-		if (persistable && app->isSystemProtected())
-			throw AuthorizationException("system applications can only be loaded from the installed apps directory");
-		if (oldApp && oldApp->isSystemProtected())
-			throw AuthorizationException("system applications cannot be replaced through the application API");
-		if (oldApp)
-		{
-			if (!persistable)
-				throw std::invalid_argument("on-demand application name is already in use");
-			if (app->getName() == SEPARATE_AGENT_APP_NAME)
-			{
-				throw std::invalid_argument("not permited");
-			}
-		}
-
-		if (!persistable)
-		{
-			app->setUnPersistable();
-		}
-		else
-		{
-			app->save();
-		}
-		m_apps.insert_or_assign(app->getName(), app);
-	}
-
-	if (oldApp)
-	{
-		oldApp->destroy();
-		oldApp->releaseStdoutFiles();
-		app->initMetrics(std::move(oldApp));
-	}
-	else
-	{
-		app->initMetrics();
-	}
-
-	app->execute();
-	app->dump();
-	return app;
-}
-
-bool Configuration::removeApp(const std::string &appName, const Application *expected)
-{
-	const static char fname[] = "Configuration::removeApp() ";
-	std::shared_ptr<Application> app;
-	{
-		AppMutationLockSentinel lockSentinel("Configuration::removeApp()");
-		std::lock_guard mutationGuard(m_appMutationMutex);
-		lockSentinel.acquired();
-		if (expected != nullptr && getApp(appName, false).get() != expected)
-		{
-			LOG_DBG << fname << "Ignoring stale remove for application <" << appName << ">";
-			return false;
-		}
-		auto current = getApp(appName, false);
-		if (current && current->isSystemProtected())
-			throw AuthorizationException("system applications cannot be removed through the application API");
-
-		LOG_DBG << fname << "Removing application <" << appName << ">";
-		m_apps.erase_if(appName,
-						[&app](auto &entry)
-						{
-							app = entry.second;
-							return true;
-						});
-		if (app)
-			m_appNameIndexMap.erase(app->eventAppName());
-		if (app)
-			app->remove();
-	}
-	if (auto *context = DaemonContext::instance())
-		context->eventDispatcher().dispatch(
-			appName, AppEventType::APP_REMOVED, {}, app ? app->getNamespace() : std::string(),
-			app ? app->getOwnerPrincipalId() : std::string(), app ? app->getOwnerPermission() : 11, app != nullptr);
-	if (app)
-	{
-		app->destroy();
-		app->clearMetrics();
-		app->removeScratchWorkspace();
-		LOG_DBG << fname << "Removed application <" << appName << ">";
-	}
-	if (auto *context = DaemonContext::instance())
-		context->eventDispatcher().removeByApp(appName);
-	return true;
 }
 
 void Configuration::saveConfigToDisk()
@@ -1355,6 +763,13 @@ void Configuration::hotUpdate(Json::Value &jsonValue)
 	this->dump();
 }
 
+const std::vector<std::string> &Configuration::startupOnlySslKeys()
+{
+	static const std::vector<std::string> keys{JSON_KEY_SSLEnabled, JSON_KEY_SSLCertificateFile,
+											   JSON_KEY_SSLCertificateKeyFile, JSON_KEY_SSLCaPath, JSON_KEY_SSLVerifyClient};
+	return keys;
+}
+
 bool Configuration::overrideConfigWithEnv(Json::Value &jsonConfig, bool reportIgnored)
 {
 	const static char fname[] = "Configuration::overrideConfigWithEnv() ";
@@ -1440,48 +855,6 @@ bool Configuration::overrideConfigWithEnv(Json::Value &jsonConfig, bool reportIg
 	return applyConfig;
 }
 
-bool Configuration::applyEnvConfig(Json::Value &jsonValue, std::string envValue)
-{
-	const static char fname[] = "Configuration::applyEnvConfig() ";
-
-	if (jsonValue.isString() || jsonValue.isNull())
-	{
-		jsonValue = std::move(envValue);
-		return true;
-	}
-	else if (jsonValue.isNumeric())
-	{
-		jsonValue = (std::stoi(envValue));
-		return true;
-	}
-	else if (jsonValue.isBool())
-	{
-		if (Utility::isNumber(envValue))
-		{
-			jsonValue = (std::stoi(envValue) > 0);
-			return true;
-		}
-		else
-		{
-			jsonValue = (envValue == "true");
-			return true;
-		}
-	}
-	else if (jsonValue.isArray())
-	{
-		auto arr = Json::Value(Json::arrayValue);
-		for (const auto &item : Utility::splitString(envValue, ","))
-			arr.append(item);
-		jsonValue = std::move(arr);
-		return true;
-	}
-	else
-	{
-		LOG_WAR << fname << "JSON value type not supported: " << jsonValue.type();
-	}
-	return false;
-}
-
 void Configuration::registerPrometheus()
 {
 	auto allApp = getApps();
@@ -1491,47 +864,192 @@ void Configuration::registerPrometheus()
 
 bool Configuration::prometheusEnabled() const { return m_runtimePrometheusEnabled; }
 
-std::shared_ptr<Application> Configuration::parseApp(const Json::Value &jsonApp)
+std::vector<std::shared_ptr<Application>> Configuration::getApps() const
 {
-	auto app = std::make_shared<Application>();
-	Application::FromJson(app, jsonApp);
-	const auto &namespaceName = app->getNamespace();
-	const bool recovering = GET_JSON_BOOL_VALUE(jsonApp, JSON_KEY_APP_from_recover);
-	if (namespaceName != "default" && namespaceName != "system")
+	std::vector<std::shared_ptr<Application>> apps;
+	apps.reserve(m_apps.size());
+	m_apps.visit_all([&apps](auto &entry) { apps.push_back(entry.second); });
+	return apps;
+}
+
+std::shared_ptr<Application> Configuration::addApp(const Json::Value &jsonApp, bool persistable,
+												   const std::shared_ptr<Application> &expectedRegistration,
+												   bool enforceRegistration)
+{
+	const static char fname[] = "Configuration::addApp() ";
+	std::shared_ptr<Application> oldApp;
+	std::shared_ptr<Application> app;
 	{
-		const bool exists = TenancyStore::instance().namespaceExists(namespaceName);
-		const bool allowed = TenancyStore::instance().namespaceWorkloadsAllowed(namespaceName);
-		if (!exists || !allowed)
+		AppMutationLockSentinel lockSentinel("Configuration::addApp()");
+		std::lock_guard mutationGuard(m_appMutationMutex);
+		lockSentinel.acquired();
+		app = parseApp(jsonApp);
+		const bool systemApp = app->isSystemProtected() || app->getName() == SEPARATE_AGENT_APP_NAME;
+		if (systemApp && app->getNamespace() != "system")
+			throw std::invalid_argument("system application must use namespace system");
+		if (!systemApp && app->getNamespace() == "system")
+			throw std::invalid_argument("namespace system is reserved for system applications");
+		const auto caseConflict = caseInsensitiveNameConflict(app->getName());
+		if (!caseConflict.empty())
+			throw ConflictException(
+				"application name conflicts with an existing application that differs only by letter case");
+		if (enforceRegistration)
 		{
-			if (recovering)
+			if (getApp(app->getName(), false) != expectedRegistration)
 			{
-				LOG_ERR << "Configuration::parseApp() quarantining application <" << app->getName()
-						<< ">: its namespace is absent or waiting for the first owner sync: " << namespaceName;
+				LOG_DBG << fname << "Ignoring stale add for application <" << app->getName() << ">";
 				return nullptr;
 			}
-			if (!exists)
-				throw std::invalid_argument("namespace does not exist: " + namespaceName);
-			throw AuthorizationException("namespace workloads are waiting for the first owner sync");
 		}
-		const auto namespaceDef = TenancyStore::instance().namespaceJson(namespaceName);
-		const auto currentUid = namespaceDef.get("uid", "").asString();
-		const auto legacyUid =
-			Utility::sha256Hex(namespaceName + '\0' + namespaceDef.get("created_at", "").asString()).substr(0, 16);
-		if (recovering && app->getNamespaceUid().empty() && currentUid != legacyUid)
+		Security::instance()->principal(app->getOwnerPrincipalId());
+		validateDependencies(app, persistable);
+		oldApp = getApp(app->getName(), false);
+		if (oldApp && oldApp->getNamespace() != app->getNamespace())
 		{
-			LOG_ERR << "Configuration::parseApp() quarantining legacy application <" << app->getName()
-					<< ">: namespace generation is unknown";
-			return nullptr;
+			LOG_INF << fname << "Cross-namespace application name collision for <" << app->getName() << "> in <"
+					<< oldApp->getNamespace() << ">";
+			throw ConflictException("application name is already in use");
 		}
-		if (recovering && !app->getNamespaceUid().empty() && app->getNamespaceUid() != currentUid)
+		if (persistable && app->isSystemProtected())
+			throw AuthorizationException("system applications can only be loaded from the installed apps directory");
+		if (oldApp && oldApp->isSystemProtected())
+			throw AuthorizationException("system applications cannot be replaced through the application API");
+		if (oldApp)
 		{
-			LOG_ERR << "Configuration::parseApp() quarantining application <" << app->getName()
-					<< ">: namespace was deleted and recreated";
-			return nullptr;
+			if (!persistable)
+				throw std::invalid_argument("on-demand application name is already in use");
+			if (app->getName() == SEPARATE_AGENT_APP_NAME)
+			{
+				throw std::invalid_argument("not permitted");
+			}
 		}
-		app->setNamespaceUid(currentUid);
+
+		if (!persistable)
+		{
+			app->setUnPersistable();
+		}
+		else
+		{
+			app->save();
+		}
+		m_apps.insert_or_assign(app->getName(), app);
 	}
+
+	if (oldApp)
+	{
+		oldApp->destroy();
+		oldApp->releaseStdoutFiles();
+		app->initMetrics(std::move(oldApp));
+	}
+	else
+	{
+		app->initMetrics();
+	}
+
+	app->execute();
+	app->dump();
 	return app;
+}
+
+bool Configuration::removeApp(const std::string &appName, const Application *expected)
+{
+	const static char fname[] = "Configuration::removeApp() ";
+	std::shared_ptr<Application> app;
+	{
+		AppMutationLockSentinel lockSentinel("Configuration::removeApp()");
+		std::lock_guard mutationGuard(m_appMutationMutex);
+		lockSentinel.acquired();
+		if (expected != nullptr && getApp(appName, false).get() != expected)
+		{
+			LOG_DBG << fname << "Ignoring stale remove for application <" << appName << ">";
+			return false;
+		}
+		auto current = getApp(appName, false);
+		if (current && current->isSystemProtected())
+			throw AuthorizationException("system applications cannot be removed through the application API");
+
+		LOG_DBG << fname << "Removing application <" << appName << ">";
+		m_apps.erase_if(appName,
+						[&app](auto &entry)
+						{
+							app = entry.second;
+							return true;
+						});
+		if (app)
+			m_appNameIndexMap.erase(app->eventAppName());
+		if (app)
+			app->remove();
+	}
+	if (auto *context = DaemonContext::instance())
+		context->eventDispatcher().dispatch(
+			appName, AppEventType::APP_REMOVED, {}, app ? app->getNamespace() : std::string(),
+			app ? app->getOwnerPrincipalId() : std::string(), app ? app->getOwnerPermission() : 11, app != nullptr);
+	if (app)
+	{
+		app->destroy();
+		app->clearMetrics();
+		app->removeScratchWorkspace();
+		LOG_DBG << fname << "Removed application <" << appName << ">";
+	}
+	if (auto *context = DaemonContext::instance())
+		context->eventDispatcher().removeByApp(appName);
+	return true;
+}
+
+std::string Configuration::caseInsensitiveNameConflict(const std::string &appName) const
+{
+	const static char fname[] = "Configuration::caseInsensitiveNameConflict() ";
+	const auto normalized = Utility::strTolower(appName);
+	std::string conflict;
+	m_apps.visit_all(
+		[&](auto &entry)
+		{
+			if (conflict.empty() && entry.first != appName && Utility::strTolower(entry.first) == normalized)
+				conflict = entry.first;
+		});
+	if (!conflict.empty())
+		LOG_WAR << fname << "Application <" << appName << "> conflicts with <" << conflict << ">";
+	return conflict;
+}
+
+void Configuration::validateRecoveredDependencies() const
+{
+	const static char fname[] = "Configuration::validateRecoveredDependencies() ";
+	std::vector<std::string> failedDefinitions;
+	for (const auto &app : getApps())
+	{
+		const auto &dependsOn = app->dependsOn();
+		if (dependsOn.empty())
+			continue;
+		if (app->isRecurring())
+			LOG_WAR << fname << "depends_on ignored for recurring application <" << app->getName() << ">";
+		for (const auto &depName : dependsOn)
+		{
+			auto dependency = getAppInNamespace(depName, app->getNamespace(), false);
+			if (!dependency && app->getNamespace() == "default")
+			{
+				dependency = getAppInNamespace(depName, "system", false);
+				if (dependency && !dependency->isSystemProtected())
+					dependency.reset();
+			}
+			if (!dependency)
+				LOG_WAR << fname << "Application <" << app->getName() << "> depends on unknown application <" << depName
+						<< ">";
+		}
+		if (dependencyCycleExists(dependsOn, app->getName(), app->getNamespace()))
+		{
+			LOG_ERR << fname << "depends_on cycle detected through application <" << app->getName()
+					<< ">; edit its definition to break the cycle";
+			failedDefinitions.push_back(app->getName());
+		}
+	}
+	if (!failedDefinitions.empty())
+	{
+		throw std::runtime_error(
+			Utility::stringFormat("refusing partial application recovery: %zu definition(s) failed validation; "
+								  "correct or explicitly migrate the definitions reported above before restarting",
+								  failedDefinitions.size()));
+	}
 }
 
 void Configuration::reconcileTenancyNamespaces()
@@ -1554,22 +1072,6 @@ void Configuration::reconcileTenancyNamespaces()
 		if (removeApp(app->getName(), app.get()))
 			app->removeDefinitionWorkspaces();
 	}
-}
-
-std::string Configuration::caseInsensitiveNameConflict(const std::string &appName) const
-{
-	const static char fname[] = "Configuration::caseInsensitiveNameConflict() ";
-	const auto normalized = Utility::strTolower(appName);
-	std::string conflict;
-	m_apps.visit_all(
-		[&](auto &entry)
-		{
-			if (conflict.empty() && entry.first != appName && Utility::strTolower(entry.first) == normalized)
-				conflict = entry.first;
-		});
-	if (!conflict.empty())
-		LOG_WAR << fname << "Application <" << appName << "> conflicts with <" << conflict << ">";
-	return conflict;
 }
 
 std::shared_ptr<Application> Configuration::getApp(const std::string &appName, bool throwOnNotFound) const
@@ -1722,6 +1224,40 @@ void Configuration::sweepOrphanStdoutFiles()
 	}
 }
 
+bool Configuration::disableApp(const std::string &appName, const Application *expected)
+{
+	std::shared_ptr<Application> app;
+	{
+		AppMutationLockSentinel lockSentinel("Configuration::disableApp()");
+		std::lock_guard mutationGuard(m_appMutationMutex);
+		lockSentinel.acquired();
+		app = getApp(appName, false);
+		if (expected != nullptr && app.get() != expected)
+		{
+			LOG_DBG << "Ignoring stale disable for application <" << appName << ">";
+			return false;
+		}
+		if (!app)
+			throw NotFoundException("No such application");
+		if (app->isSystemProtected())
+			throw AuthorizationException("system applications cannot be disabled through the application API");
+		app->disable();
+		app->save();
+	}
+	app->stopAllProcesses();
+	return true;
+}
+
+void Configuration::enableApp(const std::string &appName)
+{
+	std::lock_guard mutationGuard(m_appMutationMutex);
+	auto app = getApp(appName);
+	if (app->isSystemProtected())
+		throw AuthorizationException("system applications cannot be changed through the application API");
+	app->enable();
+	app->save();
+}
+
 const Json::Value Configuration::getAgentAppJson() const
 {
 	const static char fname[] = "Configuration::getAgentAppJson() ";
@@ -1759,9 +1295,473 @@ const Json::Value Configuration::getAgentAppJson() const
 	return restApp;
 }
 
-const std::vector<std::string> &Configuration::startupOnlySslKeys()
+Json::Value Configuration::serializeApplication(bool returnRuntimeInfo, const std::string &user, bool returnUnPersistApp,
+												const std::string &namespaceName) const
 {
-	static const std::vector<std::string> keys{JSON_KEY_SSLEnabled, JSON_KEY_SSLCertificateFile,
-											   JSON_KEY_SSLCertificateKeyFile, JSON_KEY_SSLCaPath, JSON_KEY_SSLVerifyClient};
-	return keys;
+	auto allApp = getApps();
+	std::vector<std::shared_ptr<Application>> apps;
+	std::copy_if(allApp.begin(), allApp.end(), std::back_inserter(apps),
+				 [&user, returnUnPersistApp, &namespaceName](std::shared_ptr<Application> app)
+				 {
+					 if (app->getNamespace() != namespaceName)
+						 return false;
+					 AuthorizationEngine::Request request;
+					 request.principalId = user;
+					 request.action = "view";
+					 request.resourceType = "apps";
+					 request.namespaceName = app->getNamespace();
+					 request.resourceName = app->getName();
+					 request.ownerPrincipalId = app->getOwnerPrincipalId();
+					 request.legacyPermission = app->getOwnerPermission();
+					 return (AuthorizationEngine::instance().decide(request).allow &&
+							 ((returnUnPersistApp) || (!returnUnPersistApp && app->isPersistAble())) &&
+							 (app->getName() != SEPARATE_AGENT_APP_NAME || namespaceName == "system"));
+				 });
+
+	auto result = Json::Value(Json::arrayValue);
+	if (returnRuntimeInfo)
+	{
+		std::vector<pid_t> roots;
+		for (const auto &app : apps)
+		{
+			const auto pid = app->getpid();
+			if (pid > 1)
+				roots.push_back(pid);
+		}
+		std::list<os::Process> ptree;
+		if (!roots.empty())
+			ptree = os::processes(roots);
+		for (std::size_t i = 0; i < apps.size(); ++i)
+		{
+			result.append(apps[i]->AsJson(returnRuntimeInfo, (void *)(&ptree)));
+		}
+	}
+	else
+	{
+		for (std::size_t i = 0; i < apps.size(); ++i)
+		{
+			result[(Json::ArrayIndex)i] = apps[i]->AsJson(returnRuntimeInfo);
+		}
+	}
+
+	return result;
+}
+
+bool Configuration::checkOwnerPermission(const std::string &principalId, const std::string &ownerPrincipalId,
+										 int appPermission, bool requestWrite) const
+{
+	AuthorizationEngine::Request request;
+	request.principalId = principalId;
+	request.action = requestWrite ? "edit" : "view";
+	request.resourceType = "apps";
+	request.namespaceName = "default";
+	request.ownerPrincipalId = ownerPrincipalId;
+	request.legacyPermission = appPermission;
+	return AuthorizationEngine::instance().decide(request).allow;
+}
+
+int Configuration::getScheduleInterval()
+{
+	std::lock_guard guard(m_hotupdateMutex);
+	return m_baseConfig->m_scheduleInterval;
+}
+
+int Configuration::getRestListenPort()
+{
+	std::lock_guard guard(m_hotupdateMutex);
+	return m_rest->m_restListenPort;
+}
+
+std::string Configuration::getDockerHostSecurityPolicy()
+{
+	std::lock_guard guard(m_hotupdateMutex);
+	return m_docker ? m_docker->m_hostSecurityPolicy : std::string("enforce");
+}
+
+bool Configuration::getDockerEnabled()
+{
+	std::lock_guard guard(m_hotupdateMutex);
+	return m_docker ? m_docker->m_enable : true;
+}
+
+bool Configuration::sandboxEnabled() const
+{
+	std::lock_guard guard(m_hotupdateMutex);
+	return m_sandbox->m_enable;
+}
+
+const std::string Configuration::getSandboxMode() const
+{
+	std::lock_guard guard(m_hotupdateMutex);
+	return m_sandbox->m_mode;
+}
+
+std::string Configuration::getRestListenAddress()
+{
+	std::lock_guard guard(m_hotupdateMutex);
+	return m_rest->m_restListenAddress;
+}
+
+int Configuration::getTcpApiPort()
+{
+	std::lock_guard guard(m_hotupdateMutex);
+	return m_rest->m_tcpApiPort;
+}
+
+int Configuration::getWebSocketPort()
+{
+	std::lock_guard guard(m_hotupdateMutex);
+	return m_rest->m_webSocketPort;
+}
+
+const std::string Configuration::getLogLevel() const
+{
+	std::lock_guard guard(m_hotupdateMutex);
+	return m_baseConfig->m_logLevel;
+}
+
+const std::string Configuration::getDefaultExecUser() const
+{
+	std::lock_guard guard(m_hotupdateMutex);
+	return m_baseConfig->m_defaultExecUser;
+}
+
+bool Configuration::getDisableExecUser() const
+{
+	std::lock_guard guard(m_hotupdateMutex);
+#if !defined(_WIN32)
+	return m_baseConfig->m_disableExecUser || os::getUid() != 0;
+#else
+	return m_baseConfig->m_disableExecUser;
+#endif
+}
+
+const std::string Configuration::getWorkDir() const { return Utility::getWorkDir(); }
+
+const std::string Configuration::getWorkShareDir() const
+{
+	return (fs::path(getWorkDir()) / APPMESH_WORK_SHARE_DIR).string();
+}
+
+const std::string Configuration::getRuntimeDir() const { return (fs::path(getWorkDir()) / APPMESH_RUNTIME_DIR).string(); }
+
+bool Configuration::getSslVerifyClient() const
+{
+	std::lock_guard guard(m_hotupdateMutex);
+	return m_rest->m_ssl->m_sslVerifyClient;
+}
+
+bool Configuration::getSslVerifyServer() const
+{
+	std::lock_guard guard(m_hotupdateMutex);
+	return m_rest->m_ssl->m_sslVerifyServer;
+}
+
+bool Configuration::getSslEnabled() const
+{
+	std::lock_guard guard(m_hotupdateMutex);
+	return m_rest->m_ssl->m_sslEnabled;
+}
+
+std::string Configuration::getSSLCertificateFile() const
+{
+	std::lock_guard guard(m_hotupdateMutex);
+	return m_rest->m_ssl->m_certFile;
+}
+
+std::string Configuration::getSSLCertificateKeyFile() const
+{
+	std::lock_guard guard(m_hotupdateMutex);
+	return m_rest->m_ssl->m_certKeyFile;
+}
+
+std::string Configuration::getSSLCaPath() const
+{
+	std::lock_guard guard(m_hotupdateMutex);
+	return m_rest->m_ssl->m_sslCaPath;
+}
+
+std::string Configuration::getSSLClientCertificateFile() const
+{
+	std::lock_guard guard(m_hotupdateMutex);
+	return m_rest->m_ssl->m_clientCertFile;
+}
+
+std::string Configuration::getSSLClientCertificateKeyFile() const
+{
+	std::lock_guard guard(m_hotupdateMutex);
+	return m_rest->m_ssl->m_clientCertKeyFile;
+}
+
+bool Configuration::getRestEnabled() const
+{
+	std::lock_guard guard(m_hotupdateMutex);
+	return m_rest->m_restEnabled;
+}
+
+bool Configuration::metricsRequireAuth() const
+{
+	std::lock_guard guard(m_hotupdateMutex);
+	return m_rest->m_metricsRequireAuth;
+}
+
+std::set<std::string> Configuration::getCorsAllowOrigins() const
+{
+	std::lock_guard guard(m_hotupdateMutex);
+	return m_rest->m_corsAllowOrigins;
+}
+
+bool Configuration::corsAllowsOrigin(const std::string &origin) const
+{
+	return !getCorsDisabled() && !origin.empty() && getCorsAllowOrigins().count(origin) != 0;
+}
+
+std::string Configuration::getRequestReplayProtection() const
+{
+	std::lock_guard guard(m_hotupdateMutex);
+	return m_rest->m_requestReplayProtection;
+}
+
+std::string Configuration::getRequestSignature() const
+{
+	std::lock_guard guard(m_hotupdateMutex);
+	return m_rest->m_requestSignature;
+}
+
+int Configuration::getRequestReplayWindowSeconds() const
+{
+	std::lock_guard guard(m_hotupdateMutex);
+	return m_rest->m_requestReplayWindowSeconds;
+}
+
+std::set<std::string> Configuration::getCsrfAllowedOrigins() const
+{
+	std::lock_guard guard(m_hotupdateMutex);
+	return m_rest->m_csrfAllowedOrigins;
+}
+
+std::string Configuration::getFileAllowedBaseDir() const
+{
+	std::lock_guard guard(m_hotupdateMutex);
+	if (m_rest->m_fileAllowedBaseDir.empty())
+		return getWorkDir();
+	return m_rest->m_fileAllowedBaseDir;
+}
+
+std::size_t Configuration::getWorkerThreads() const
+{
+	std::lock_guard guard(m_hotupdateMutex);
+	if (m_rest->m_workerThreads > 0)
+		return static_cast<std::size_t>(m_rest->m_workerThreads);
+	return std::max<std::size_t>(
+		static_cast<std::size_t>(MIN_WORKER_THREADS),
+		std::min<std::size_t>(static_cast<std::size_t>(MAX_DEFAULT_WORKER_THREADS), availableCpuCount()));
+}
+
+std::size_t Configuration::getTransportIoThreads() const
+{
+	std::lock_guard guard(m_hotupdateMutex);
+	if (m_rest->m_transportIoThreads > 0)
+		return static_cast<std::size_t>(m_rest->m_transportIoThreads);
+	const std::size_t derived = availableCpuCount() / 4;
+	return std::max<std::size_t>(static_cast<std::size_t>(MIN_TRANSPORT_IO_THREADS),
+								 std::min<std::size_t>(static_cast<std::size_t>(MAX_TRANSPORT_IO_THREADS), derived));
+}
+
+const std::string Configuration::getPosixTimezone() const
+{
+	std::lock_guard guard(m_hotupdateMutex);
+	return m_baseConfig->m_posixTimezone;
+}
+
+void Configuration::dump()
+{
+	const static char fname[] = "Configuration::dump() ";
+
+	auto configJson = this->AsJson();
+	LOG_DBG << fname << JSON::dump(configJson);
+
+	auto apps = getApps();
+	for (auto &app : apps)
+	{
+		app->dump();
+	}
+}
+
+bool Configuration::applyEnvConfig(Json::Value &jsonValue, std::string envValue)
+{
+	const static char fname[] = "Configuration::applyEnvConfig() ";
+
+	if (jsonValue.isString() || jsonValue.isNull())
+	{
+		jsonValue = std::move(envValue);
+		return true;
+	}
+	else if (jsonValue.isNumeric())
+	{
+		jsonValue = (std::stoi(envValue));
+		return true;
+	}
+	else if (jsonValue.isBool())
+	{
+		if (Utility::isNumber(envValue))
+		{
+			jsonValue = (std::stoi(envValue) > 0);
+			return true;
+		}
+		else
+		{
+			jsonValue = (envValue == "true");
+			return true;
+		}
+	}
+	else if (jsonValue.isArray())
+	{
+		auto arr = Json::Value(Json::arrayValue);
+		for (const auto &item : Utility::splitString(envValue, ","))
+			arr.append(item);
+		jsonValue = std::move(arr);
+		return true;
+	}
+	else
+	{
+		LOG_WAR << fname << "JSON value type not supported: " << jsonValue.type();
+	}
+	return false;
+}
+
+std::shared_ptr<Application> Configuration::parseApp(const Json::Value &jsonApp)
+{
+	auto app = std::make_shared<Application>();
+	Application::FromJson(app, jsonApp);
+	const auto &namespaceName = app->getNamespace();
+	const bool recovering = GET_JSON_BOOL_VALUE(jsonApp, JSON_KEY_APP_from_recover);
+	if (namespaceName != "default" && namespaceName != "system")
+	{
+		const bool exists = TenancyStore::instance().namespaceExists(namespaceName);
+		const bool allowed = TenancyStore::instance().namespaceWorkloadsAllowed(namespaceName);
+		if (!exists || !allowed)
+		{
+			if (recovering)
+			{
+				LOG_ERR << "Configuration::parseApp() quarantining application <" << app->getName()
+						<< ">: its namespace is absent or waiting for the first owner sync: " << namespaceName;
+				return nullptr;
+			}
+			if (!exists)
+				throw std::invalid_argument("namespace does not exist: " + namespaceName);
+			throw AuthorizationException("namespace workloads are waiting for the first owner sync");
+		}
+		const auto namespaceDef = TenancyStore::instance().namespaceJson(namespaceName);
+		const auto currentUid = namespaceDef.get("uid", "").asString();
+		const auto legacyUid =
+			Utility::sha256Hex(namespaceName + '\0' + namespaceDef.get("created_at", "").asString()).substr(0, 16);
+		if (recovering && app->getNamespaceUid().empty() && currentUid != legacyUid)
+		{
+			LOG_ERR << "Configuration::parseApp() quarantining legacy application <" << app->getName()
+					<< ">: namespace generation is unknown";
+			return nullptr;
+		}
+		if (recovering && !app->getNamespaceUid().empty() && app->getNamespaceUid() != currentUid)
+		{
+			LOG_ERR << "Configuration::parseApp() quarantining application <" << app->getName()
+					<< ">: namespace was deleted and recreated";
+			return nullptr;
+		}
+		app->setNamespaceUid(currentUid);
+	}
+	return app;
+}
+
+void Configuration::registerRecoveredApp(const std::shared_ptr<Application> &app)
+{
+	const static char fname[] = "Configuration::registerRecoveredApp() ";
+	std::lock_guard mutationGuard(m_appMutationMutex);
+	const bool systemApp = app->isSystemProtected() || app->getName() == SEPARATE_AGENT_APP_NAME;
+	if (systemApp && app->getNamespace() != "system")
+		throw std::invalid_argument("system application must use namespace system");
+	if (!systemApp && app->getNamespace() == "system")
+		throw std::invalid_argument("namespace system is reserved for system applications");
+	const auto caseConflict = caseInsensitiveNameConflict(app->getName());
+	if (!caseConflict.empty())
+	{
+		LOG_WAR << fname << "Application <" << app->getName() << "> differs from <" << caseConflict
+				<< "> only by letter case; rename one before moving this installation to a case-insensitive filesystem";
+	}
+	std::shared_ptr<Application> existing;
+	m_apps.visit(app->getName(), [&existing](auto &entry) { existing = entry.second; });
+	if (existing && existing->getNamespace() != app->getNamespace())
+	{
+		throw std::invalid_argument(Utility::stringFormat("application <%s> already exists in namespace <%s>",
+														  app->getName().c_str(), existing->getNamespace().c_str()));
+	}
+	if (!m_apps.emplace(app->getName(), app))
+	{
+		LOG_WAR << fname << "Application <" << app->getName() << "> already exists, keep the loaded definition";
+	}
+}
+
+void Configuration::validateDependencies(const std::shared_ptr<Application> &app, bool persistable) const
+{
+	const auto &dependsOn = app->dependsOn();
+	if (dependsOn.empty())
+		return;
+	if (!persistable)
+		throw std::invalid_argument("depends_on is not supported for on-demand applications");
+	if (app->isRecurring())
+		throw std::invalid_argument("depends_on is only supported for continuously scheduled applications");
+	const auto &namespaceName = app->getNamespace();
+	for (const auto &depName : dependsOn)
+	{
+		auto dependency = getAppInNamespace(depName, namespaceName, false);
+		if (!dependency && namespaceName == "default")
+		{
+			dependency = getAppInNamespace(depName, "system", false);
+			if (dependency && !dependency->isSystemProtected())
+				dependency.reset();
+		}
+		if (!dependency)
+			throw std::invalid_argument("depends_on references unknown application: " + depName);
+	}
+	if (dependencyCycleExists(dependsOn, app->getName(), namespaceName))
+		throw std::invalid_argument("depends_on cycle detected through application: " + app->getName());
+}
+
+bool Configuration::getCorsDisabled() const
+{
+	std::lock_guard guard(m_hotupdateMutex);
+	return m_rest->m_corsDisabled;
+}
+
+std::unique_lock<std::recursive_mutex> Configuration::lockAppMutation() const
+{
+	return std::unique_lock<std::recursive_mutex>(m_appMutationMutex);
+}
+
+bool Configuration::isCurrentApp(const std::string &appName, const std::shared_ptr<Application> &expected) const
+{
+	return getApp(appName, false) == expected;
+}
+
+bool Configuration::dependencyCycleExists(const std::vector<std::string> &seedDeps, const std::string &targetName,
+										  const std::string &namespaceName) const
+{
+	std::set<std::string> visited(seedDeps.begin(), seedDeps.end());
+	std::vector<std::string> pending(seedDeps.begin(), seedDeps.end());
+	while (!pending.empty())
+	{
+		const auto current = std::move(pending.back());
+		pending.pop_back();
+		if (current == targetName)
+			return true;
+		const auto app = getApp(current, false);
+		if (!app || app->getNamespace() != namespaceName)
+			continue;
+		for (const auto &dep : app->dependsOn())
+		{
+			if (visited.insert(dep).second)
+				pending.push_back(dep);
+		}
+	}
+	return false;
 }

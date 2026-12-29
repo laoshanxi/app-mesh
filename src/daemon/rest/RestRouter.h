@@ -55,11 +55,11 @@ private:
 
 	static std::vector<Segment> parseTemplate(const std::string &pathTemplate);
 	static std::vector<std::string> splitPath(const std::string &path);
-	static std::string decodeParam(const Segment &segment, const std::string &raw, const std::string &clientError);
+	static std::string decodeParam(const std::string &raw, const std::string &clientError);
 
 	/// Match raw path segments against the template; returns the literal-segment score, or -1 on no match.
 	static int matchSegments(const std::vector<Segment> &segments, const std::vector<std::string> &pathSegments);
-	static bool paramsMatch(const Route &route, const std::vector<std::string> &pathSegments, RestPathParams &params);
+	static void collectParams(const Route &route, const std::vector<std::string> &pathSegments, RestPathParams &params);
 
 	const std::vector<Route> *tableFor(const web::http::method &method) const;
 	const Route *findRoute(const web::http::method &method, const std::string &path,

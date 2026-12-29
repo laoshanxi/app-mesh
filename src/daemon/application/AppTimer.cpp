@@ -25,6 +25,32 @@ std::chrono::system_clock::time_point AppTimer::nextTime(const std::chrono::syst
 	return next;
 }
 
+bool AppTimer::isInDailyTimeRange(const std::chrono::system_clock::time_point &target)
+{
+	// 1. Check date range.
+	if (target < m_startTime || target >= m_endTime)
+	{
+		return false;
+	}
+	// 2. Check daily range.
+	if (m_dailyLimit != nullptr)
+	{
+		// Convert target to time-of-day (< 24h).
+		auto now = DateTime::pickDayTimeUtcDuration(target);
+		if (m_dailyLimit->m_startTimeValue < m_dailyLimit->m_endTimeValue)
+		{
+			// start < end: valid window is [start, end).
+			return (now >= m_dailyLimit->m_startTimeValue && now < m_dailyLimit->m_endTimeValue);
+		}
+		else if (m_dailyLimit->m_startTimeValue > m_dailyLimit->m_endTimeValue)
+		{
+			// start > end: valid window wraps midnight; [end, start) is invalid.
+			return !(now >= m_dailyLimit->m_endTimeValue && now < m_dailyLimit->m_startTimeValue);
+		}
+	}
+	return true;
+}
+
 std::chrono::system_clock::time_point AppTimer::adjustDailyTimeRange(std::chrono::system_clock::time_point target)
 {
 	const static char fname[] = "AppTimer::adjustDailyTimeRange() ";
@@ -64,32 +90,6 @@ std::chrono::system_clock::time_point AppTimer::adjustDailyTimeRange(std::chrono
 		}
 	}
 	return target;
-}
-
-bool AppTimer::isInDailyTimeRange(const std::chrono::system_clock::time_point &target)
-{
-	// 1. Check date range.
-	if (target < m_startTime || target >= m_endTime)
-	{
-		return false;
-	}
-	// 2. Check daily range.
-	if (m_dailyLimit != nullptr)
-	{
-		// Convert target to time-of-day (< 24h).
-		auto now = DateTime::pickDayTimeUtcDuration(target);
-		if (m_dailyLimit->m_startTimeValue < m_dailyLimit->m_endTimeValue)
-		{
-			// start < end: valid window is [start, end).
-			return (now >= m_dailyLimit->m_startTimeValue && now < m_dailyLimit->m_endTimeValue);
-		}
-		else if (m_dailyLimit->m_startTimeValue > m_dailyLimit->m_endTimeValue)
-		{
-			// start > end: valid window wraps midnight; [end, start) is invalid.
-			return !(now >= m_dailyLimit->m_endTimeValue && now < m_dailyLimit->m_startTimeValue);
-		}
-	}
-	return true;
 }
 
 std::chrono::system_clock::time_point AppTimer::applyStartBoundary(const std::chrono::system_clock::time_point &target)

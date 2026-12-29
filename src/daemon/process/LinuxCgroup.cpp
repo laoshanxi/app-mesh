@@ -260,63 +260,6 @@ namespace
 #endif
 }
 
-CgroupVersion LinuxCgroup::detectCgroupVersion()
-{
-#if !defined(__linux__)
-	return CgroupVersion::None;
-#else
-
-	if (Utility::isFileExist("/sys/fs/cgroup/cgroup.controllers"))
-	{
-		return CgroupVersion::V2;
-	}
-
-	if (Utility::isDirExist("/sys/fs/cgroup/memory"))
-	{
-		return CgroupVersion::V1;
-	}
-
-	CgroupVersion version = CgroupVersion::None;
-	forEachMountEntry(
-		[&version](const struct mntent *entry)
-		{
-			if (std::string(entry->mnt_type) == "cgroup2")
-				version = CgroupVersion::V2;
-			else if (std::string(entry->mnt_type) == "cgroup")
-				version = CgroupVersion::V1;
-			return version == CgroupVersion::None;
-		});
-	return version;
-#endif
-}
-
-void LinuxCgroup::initializeApplicationCgroups()
-{
-#if defined(__linux__)
-	if (detectCgroupVersion() != CgroupVersion::V2)
-		return;
-	try
-	{
-		LinuxCgroupV2 bootstrap(MIN_MEMORY_LIMIT_BYTES, 0, 1);
-		bootstrap.initializeManagement();
-	}
-	catch (const std::exception &ex)
-	{
-		LOG_WAR << "Cgroup v2 application delegation unavailable: " << ex.what();
-	}
-#endif
-}
-
-bool LinuxCgroup::isApplicationLimitEnforceable()
-{
-#if !defined(__linux__)
-	return false;
-#else
-	const auto version = detectCgroupVersion();
-	return version == CgroupVersion::V1 || (version == CgroupVersion::V2 && LinuxCgroupV2::managementInitialized());
-#endif
-}
-
 std::unique_ptr<LinuxCgroup> LinuxCgroup::create(long long memoryLimitBytes, long long memorySwapBytes, long long cpuShares,
 												 bool swapLimitSpecified)
 {
@@ -351,6 +294,36 @@ std::unique_ptr<LinuxCgroup> LinuxCgroup::create(long long memoryLimitBytes, lon
 #endif
 }
 
+CgroupVersion LinuxCgroup::detectCgroupVersion()
+{
+#if !defined(__linux__)
+	return CgroupVersion::None;
+#else
+
+	if (Utility::isFileExist("/sys/fs/cgroup/cgroup.controllers"))
+	{
+		return CgroupVersion::V2;
+	}
+
+	if (Utility::isDirExist("/sys/fs/cgroup/memory"))
+	{
+		return CgroupVersion::V1;
+	}
+
+	CgroupVersion version = CgroupVersion::None;
+	forEachMountEntry(
+		[&version](const struct mntent *entry)
+		{
+			if (std::string(entry->mnt_type) == "cgroup2")
+				version = CgroupVersion::V2;
+			else if (std::string(entry->mnt_type) == "cgroup")
+				version = CgroupVersion::V1;
+			return version == CgroupVersion::None;
+		});
+	return version;
+#endif
+}
+
 int LinuxCgroup::hostCpuCount()
 {
 #if !defined(__linux__)
@@ -363,6 +336,33 @@ int LinuxCgroup::hostCpuCount()
 		return effective && *effective > 0 ? *effective : 0;
 	}();
 	return count;
+#endif
+}
+
+void LinuxCgroup::initializeApplicationCgroups()
+{
+#if defined(__linux__)
+	if (detectCgroupVersion() != CgroupVersion::V2)
+		return;
+	try
+	{
+		LinuxCgroupV2 bootstrap(MIN_MEMORY_LIMIT_BYTES, 0, 1);
+		bootstrap.initializeManagement();
+	}
+	catch (const std::exception &ex)
+	{
+		LOG_WAR << "Cgroup v2 application delegation unavailable: " << ex.what();
+	}
+#endif
+}
+
+bool LinuxCgroup::isApplicationLimitEnforceable()
+{
+#if !defined(__linux__)
+	return false;
+#else
+	const auto version = detectCgroupVersion();
+	return version == CgroupVersion::V1 || (version == CgroupVersion::V2 && LinuxCgroupV2::managementInitialized());
 #endif
 }
 
@@ -481,81 +481,6 @@ LinuxCgroupV1::LinuxCgroupV1(long long memoryLimitBytes, long long memorySwapByt
 
 LinuxCgroupV1::~LinuxCgroupV1() { cleanup(); }
 
-void LinuxCgroupV1::cleanup()
-{
-	if (!m_enabled)
-		return;
-
-	const static char fname[] = "LinuxCgroupV1::cleanup() ";
-
-	if (!m_cgroupMemoryPath.empty() && Utility::isDirExist(m_cgroupMemoryPath))
-	{
-		std::string forceEmptyFile = m_cgroupMemoryPath + "/memory.force_empty";
-		writeValueToFile(forceEmptyFile, 0);
-		std::error_code ec;
-		if (!fs::remove(m_cgroupMemoryPath, ec) && ec)
-			LOG_WAR << fname << "Failed to remove memory cgroup <" << m_cgroupMemoryPath << ">: " << ec.message();
-	}
-
-	if (!m_cgroupCpuPath.empty() && Utility::isDirExist(m_cgroupCpuPath))
-	{
-		std::error_code ec;
-		if (!fs::remove(m_cgroupCpuPath, ec) && ec)
-			LOG_WAR << fname << "Failed to remove CPU cgroup <" << m_cgroupCpuPath << ">: " << ec.message();
-	}
-}
-
-void LinuxCgroupV1::discoverMountPoints()
-{
-#if defined(__linux__)
-	const static char fname[] = "LinuxCgroupV1::discoverMountPoints() ";
-
-	const bool mountsOpened = forEachMountEntry(
-		[](const struct mntent *entry)
-		{
-			if (std::string(entry->mnt_type) != "cgroup")
-				return true;
-
-			if (hasmntopt(entry, "memory"))
-			{
-				s_memoryRootDir = s_memoryMountRootDir = entry->mnt_dir;
-				LOG_DBG << fname << "Memory cgroup mount: " << s_memoryRootDir;
-			}
-
-			if (hasmntopt(entry, "cpuset"))
-			{
-				s_cpusetRootDir = s_cpusetMountRootDir = entry->mnt_dir;
-				LOG_DBG << fname << "Cpuset cgroup mount: " << s_cpusetRootDir;
-			}
-
-			if (hasmntopt(entry, "cpu"))
-			{
-				s_cpuRootDir = s_cpuMountRootDir = entry->mnt_dir;
-				LOG_DBG << fname << "CPU cgroup mount: " << s_cpuRootDir;
-			}
-			return true;
-		});
-	if (!mountsOpened)
-	{
-		LOG_ERR << fname << "Failed to open /proc/mounts: " << std::strerror(errno);
-		return;
-	}
-
-	const auto memoryCandidate =
-		cgroupCandidatePath(s_memoryRootDir, cgroupMountRoot(s_memoryRootDir, "cgroup"), currentCgroupPath("memory"));
-	if (Utility::isFileExist(memoryCandidate + "/memory.limit_in_bytes"))
-		s_memoryRootDir = memoryCandidate;
-	const auto cpuCandidate =
-		cgroupCandidatePath(s_cpuRootDir, cgroupMountRoot(s_cpuRootDir, "cgroup"), currentCgroupPath("cpu"));
-	if (Utility::isFileExist(cpuCandidate + "/cpu.shares"))
-		s_cpuRootDir = cpuCandidate;
-	const auto cpusetCandidate =
-		cgroupCandidatePath(s_cpusetRootDir, cgroupMountRoot(s_cpusetRootDir, "cgroup"), currentCgroupPath("cpuset"));
-	if (Utility::isFileExist(cpusetCandidate + "/cpuset.cpus"))
-		s_cpusetRootDir = cpusetCandidate;
-#endif
-}
-
 void LinuxCgroupV1::prepareGroup(const std::string &appName, int index)
 {
 	const static char fname[] = "LinuxCgroupV1::prepareGroup() ";
@@ -624,24 +549,6 @@ bool LinuxCgroupV1::attachPid(int pid)
 	for (const auto &path : m_procsPaths)
 		attached = writeValueToFile(path, pid) && attached;
 	return attached;
-}
-
-bool LinuxCgroupV1::applyMemoryLimit(const std::string &cgroupPath)
-{
-	std::string limitFile = cgroupPath + "/memory.limit_in_bytes";
-	return writeValueToFile(limitFile, m_memoryLimitBytes);
-}
-
-bool LinuxCgroupV1::applySwapLimit(const std::string &cgroupPath)
-{
-	std::string swapLimitFile = cgroupPath + "/memory.memsw.limit_in_bytes";
-	return writeValueToFile(swapLimitFile, m_memorySwapBytes);
-}
-
-bool LinuxCgroupV1::applyCpuShares(const std::string &cgroupPath)
-{
-	std::string sharesFile = cgroupPath + "/cpu.shares";
-	return writeValueToFile(sharesFile, m_cpuShares);
 }
 
 std::optional<long long> LinuxCgroupV1::readHostMemoryValue(const std::string &cgroupFileName)
@@ -751,6 +658,99 @@ bool LinuxCgroupV1::isSwapLimitSupported() const { return m_swapLimitSupported; 
 
 bool LinuxCgroupV1::isEnabled() const { return m_enabled; }
 
+void LinuxCgroupV1::discoverMountPoints()
+{
+#if defined(__linux__)
+	const static char fname[] = "LinuxCgroupV1::discoverMountPoints() ";
+
+	const bool mountsOpened = forEachMountEntry(
+		[](const struct mntent *entry)
+		{
+			if (std::string(entry->mnt_type) != "cgroup")
+				return true;
+
+			if (hasmntopt(entry, "memory"))
+			{
+				s_memoryRootDir = s_memoryMountRootDir = entry->mnt_dir;
+				LOG_DBG << fname << "Memory cgroup mount: " << s_memoryRootDir;
+			}
+
+			if (hasmntopt(entry, "cpuset"))
+			{
+				s_cpusetRootDir = s_cpusetMountRootDir = entry->mnt_dir;
+				LOG_DBG << fname << "Cpuset cgroup mount: " << s_cpusetRootDir;
+			}
+
+			if (hasmntopt(entry, "cpu"))
+			{
+				s_cpuRootDir = s_cpuMountRootDir = entry->mnt_dir;
+				LOG_DBG << fname << "CPU cgroup mount: " << s_cpuRootDir;
+			}
+			return true;
+		});
+	if (!mountsOpened)
+	{
+		LOG_ERR << fname << "Failed to open /proc/mounts: " << std::strerror(errno);
+		return;
+	}
+
+	const auto memoryCandidate =
+		cgroupCandidatePath(s_memoryRootDir, cgroupMountRoot(s_memoryRootDir, "cgroup"), currentCgroupPath("memory"));
+	if (Utility::isFileExist(memoryCandidate + "/memory.limit_in_bytes"))
+		s_memoryRootDir = memoryCandidate;
+	const auto cpuCandidate =
+		cgroupCandidatePath(s_cpuRootDir, cgroupMountRoot(s_cpuRootDir, "cgroup"), currentCgroupPath("cpu"));
+	if (Utility::isFileExist(cpuCandidate + "/cpu.shares"))
+		s_cpuRootDir = cpuCandidate;
+	const auto cpusetCandidate =
+		cgroupCandidatePath(s_cpusetRootDir, cgroupMountRoot(s_cpusetRootDir, "cgroup"), currentCgroupPath("cpuset"));
+	if (Utility::isFileExist(cpusetCandidate + "/cpuset.cpus"))
+		s_cpusetRootDir = cpusetCandidate;
+#endif
+}
+
+bool LinuxCgroupV1::applyMemoryLimit(const std::string &cgroupPath)
+{
+	std::string limitFile = cgroupPath + "/memory.limit_in_bytes";
+	return writeValueToFile(limitFile, m_memoryLimitBytes);
+}
+
+bool LinuxCgroupV1::applySwapLimit(const std::string &cgroupPath)
+{
+	std::string swapLimitFile = cgroupPath + "/memory.memsw.limit_in_bytes";
+	return writeValueToFile(swapLimitFile, m_memorySwapBytes);
+}
+
+bool LinuxCgroupV1::applyCpuShares(const std::string &cgroupPath)
+{
+	std::string sharesFile = cgroupPath + "/cpu.shares";
+	return writeValueToFile(sharesFile, m_cpuShares);
+}
+
+void LinuxCgroupV1::cleanup()
+{
+	if (!m_enabled)
+		return;
+
+	const static char fname[] = "LinuxCgroupV1::cleanup() ";
+
+	if (!m_cgroupMemoryPath.empty() && Utility::isDirExist(m_cgroupMemoryPath))
+	{
+		std::string forceEmptyFile = m_cgroupMemoryPath + "/memory.force_empty";
+		writeValueToFile(forceEmptyFile, 0);
+		std::error_code ec;
+		if (!fs::remove(m_cgroupMemoryPath, ec) && ec)
+			LOG_WAR << fname << "Failed to remove memory cgroup <" << m_cgroupMemoryPath << ">: " << ec.message();
+	}
+
+	if (!m_cgroupCpuPath.empty() && Utility::isDirExist(m_cgroupCpuPath))
+	{
+		std::error_code ec;
+		if (!fs::remove(m_cgroupCpuPath, ec) && ec)
+			LOG_WAR << fname << "Failed to remove CPU cgroup <" << m_cgroupCpuPath << ">: " << ec.message();
+	}
+}
+
 std::string LinuxCgroupV2::s_cgroupRootDir;
 std::string LinuxCgroupV2::s_cgroupMountRootDir;
 std::string LinuxCgroupV2::s_cgroupManagementRootDir;
@@ -796,19 +796,74 @@ LinuxCgroupV2::LinuxCgroupV2(long long memoryLimitBytes, long long memorySwapByt
 
 LinuxCgroupV2::~LinuxCgroupV2() { cleanup(); }
 
-void LinuxCgroupV2::cleanup()
+void LinuxCgroupV2::prepareGroup(const std::string &appName, int index)
 {
-	if (!m_enabled || m_cgroupPath.empty())
-		return;
+	const static char fname[] = "LinuxCgroupV2::prepareGroup() ";
 
-	const static char fname[] = "LinuxCgroupV2::cleanup() ";
+	if (!m_enabled)
+		return;
+	if (!isSafeCgroupComponent(appName) || index < 0)
+		throw std::invalid_argument("unsafe cgroup application component");
+
+	initializeManagement();
 	std::lock_guard managementGuard(cgroupV2ManagementMutex);
-	if (Utility::isDirExist(m_cgroupPath))
+	const auto perm = fs::perms::owner_all | fs::perms::group_exec | fs::perms::others_exec;
+
+	m_cgroupPath = (fs::path(s_cgroupManagementRootDir) / (appName + "-" + std::to_string(index))).string();
+
+	if (!Utility::createRecursiveDirectory(m_cgroupPath, perm))
 	{
-		std::error_code ec;
-		if (!fs::remove(m_cgroupPath, ec) && ec)
-			LOG_WAR << fname << "Failed to remove cgroup <" << m_cgroupPath << ">: " << ec.message();
+		LOG_ERR << fname << "Failed to create cgroup directory: " << m_cgroupPath;
+		throw std::runtime_error("failed to create cgroup v2 application directory");
 	}
+
+	if (!enableControllers(m_cgroupPath))
+		throw std::runtime_error("failed to enable cgroup v2 controllers");
+
+	if ((m_memoryLimitBytes > 0 || m_swapLimitSpecified) && !applyMemoryLimit(m_cgroupPath))
+		throw std::runtime_error("failed to apply cgroup v2 memory limits");
+	if (m_cpuShares > 0 && !applyCpuWeight(m_cgroupPath))
+		throw std::runtime_error("failed to apply cgroup v2 CPU weight");
+
+	m_procsPaths.assign({m_cgroupPath + "/cgroup.procs"});
+
+	LOG_DBG << fname << "Prepared cgroup v2 group for app <" << appName << "> index <" << index << ">";
+}
+
+std::vector<std::string> LinuxCgroupV2::procsFilePaths() const { return m_procsPaths; }
+
+bool LinuxCgroupV2::attachPid(int pid)
+{
+	bool attached = !m_procsPaths.empty();
+	for (const auto &path : m_procsPaths)
+		attached = writeValueToFile(path, pid) && attached;
+	return attached;
+}
+
+void LinuxCgroupV2::initializeManagement()
+{
+	const auto perm = fs::perms::owner_all | fs::perms::group_exec | fs::perms::others_exec;
+	std::lock_guard managementGuard(cgroupV2ManagementMutex);
+	if (!s_cgroupManagementRootDir.empty())
+		return;
+	if (s_cgroupRootDir.empty())
+		throw std::runtime_error("cgroup v2 resource root is unavailable");
+	const auto daemonPid = static_cast<int>(os::getpid());
+	const auto daemonLeaf = (fs::path(s_cgroupRootDir) / "appmesh-daemon").string();
+	const auto applicationsRoot = (fs::path(s_cgroupRootDir) / CGROUP_APPMESH_DIR).string();
+	if (!Utility::createRecursiveDirectory(daemonLeaf, perm) || !addProcessToCgroup(daemonLeaf, daemonPid, "cgroup.procs"))
+		throw std::runtime_error("failed to move the daemon into its cgroup v2 leaf");
+	if (!Utility::stdStringTrim(Utility::readFile(s_cgroupRootDir + "/cgroup.procs")).empty())
+		throw std::runtime_error("cgroup v2 resource root contains unmanaged processes");
+	if (!Utility::createRecursiveDirectory(applicationsRoot, perm) || !enableControllers(applicationsRoot))
+		throw std::runtime_error("failed to initialize delegated cgroup v2 controllers");
+	s_cgroupManagementRootDir = applicationsRoot;
+}
+
+bool LinuxCgroupV2::managementInitialized()
+{
+	std::lock_guard managementGuard(cgroupV2ManagementMutex);
+	return !s_cgroupManagementRootDir.empty();
 }
 
 void LinuxCgroupV2::discoverMountPoint()
@@ -851,15 +906,6 @@ void LinuxCgroupV2::discoverMountPoint()
 		s_cgroupRootDir = candidate;
 	LOG_DBG << fname << "Cgroup v2 path: " << s_cgroupRootDir;
 #endif
-}
-
-long long LinuxCgroupV2::sharesToWeight(long long shares)
-{
-	if (shares <= 0)
-		return DEFAULT_CPU_WEIGHT;
-
-	const auto clamped = std::max(2LL, std::min(262144LL, shares));
-	return 1 + ((clamped - 2) * 9999) / 262142;
 }
 
 bool LinuxCgroupV2::enableControllers(const std::string &cgroupPath)
@@ -916,76 +962,6 @@ bool LinuxCgroupV2::enableControllers(const std::string &cgroupPath)
 	return true;
 }
 
-bool LinuxCgroupV2::managementInitialized()
-{
-	std::lock_guard managementGuard(cgroupV2ManagementMutex);
-	return !s_cgroupManagementRootDir.empty();
-}
-
-void LinuxCgroupV2::initializeManagement()
-{
-	const auto perm = fs::perms::owner_all | fs::perms::group_exec | fs::perms::others_exec;
-	std::lock_guard managementGuard(cgroupV2ManagementMutex);
-	if (!s_cgroupManagementRootDir.empty())
-		return;
-	if (s_cgroupRootDir.empty())
-		throw std::runtime_error("cgroup v2 resource root is unavailable");
-	const auto daemonPid = static_cast<int>(os::getpid());
-	const auto daemonLeaf = (fs::path(s_cgroupRootDir) / "appmesh-daemon").string();
-	const auto applicationsRoot = (fs::path(s_cgroupRootDir) / CGROUP_APPMESH_DIR).string();
-	if (!Utility::createRecursiveDirectory(daemonLeaf, perm) || !addProcessToCgroup(daemonLeaf, daemonPid, "cgroup.procs"))
-		throw std::runtime_error("failed to move the daemon into its cgroup v2 leaf");
-	if (!Utility::stdStringTrim(Utility::readFile(s_cgroupRootDir + "/cgroup.procs")).empty())
-		throw std::runtime_error("cgroup v2 resource root contains unmanaged processes");
-	if (!Utility::createRecursiveDirectory(applicationsRoot, perm) || !enableControllers(applicationsRoot))
-		throw std::runtime_error("failed to initialize delegated cgroup v2 controllers");
-	s_cgroupManagementRootDir = applicationsRoot;
-}
-
-void LinuxCgroupV2::prepareGroup(const std::string &appName, int index)
-{
-	const static char fname[] = "LinuxCgroupV2::prepareGroup() ";
-
-	if (!m_enabled)
-		return;
-	if (!isSafeCgroupComponent(appName) || index < 0)
-		throw std::invalid_argument("unsafe cgroup application component");
-
-	initializeManagement();
-	std::lock_guard managementGuard(cgroupV2ManagementMutex);
-	const auto perm = fs::perms::owner_all | fs::perms::group_exec | fs::perms::others_exec;
-
-	m_cgroupPath = (fs::path(s_cgroupManagementRootDir) / (appName + "-" + std::to_string(index))).string();
-
-	if (!Utility::createRecursiveDirectory(m_cgroupPath, perm))
-	{
-		LOG_ERR << fname << "Failed to create cgroup directory: " << m_cgroupPath;
-		throw std::runtime_error("failed to create cgroup v2 application directory");
-	}
-
-	if (!enableControllers(m_cgroupPath))
-		throw std::runtime_error("failed to enable cgroup v2 controllers");
-
-	if ((m_memoryLimitBytes > 0 || m_swapLimitSpecified) && !applyMemoryLimit(m_cgroupPath))
-		throw std::runtime_error("failed to apply cgroup v2 memory limits");
-	if (m_cpuShares > 0 && !applyCpuWeight(m_cgroupPath))
-		throw std::runtime_error("failed to apply cgroup v2 CPU weight");
-
-	m_procsPaths.assign({m_cgroupPath + "/cgroup.procs"});
-
-	LOG_DBG << fname << "Prepared cgroup v2 group for app <" << appName << "> index <" << index << ">";
-}
-
-std::vector<std::string> LinuxCgroupV2::procsFilePaths() const { return m_procsPaths; }
-
-bool LinuxCgroupV2::attachPid(int pid)
-{
-	bool attached = !m_procsPaths.empty();
-	for (const auto &path : m_procsPaths)
-		attached = writeValueToFile(path, pid) && attached;
-	return attached;
-}
-
 bool LinuxCgroupV2::applyMemoryLimit(const std::string &cgroupPath)
 {
 	const static char fname[] = "LinuxCgroupV2::applyMemoryLimit() ";
@@ -1021,6 +997,30 @@ bool LinuxCgroupV2::applyCpuWeight(const std::string &cgroupPath)
 
 	std::string weightFile = cgroupPath + "/cpu.weight";
 	return writeValueToFile(weightFile, weight);
+}
+
+void LinuxCgroupV2::cleanup()
+{
+	if (!m_enabled || m_cgroupPath.empty())
+		return;
+
+	const static char fname[] = "LinuxCgroupV2::cleanup() ";
+	std::lock_guard managementGuard(cgroupV2ManagementMutex);
+	if (Utility::isDirExist(m_cgroupPath))
+	{
+		std::error_code ec;
+		if (!fs::remove(m_cgroupPath, ec) && ec)
+			LOG_WAR << fname << "Failed to remove cgroup <" << m_cgroupPath << ">: " << ec.message();
+	}
+}
+
+long long LinuxCgroupV2::sharesToWeight(long long shares)
+{
+	if (shares <= 0)
+		return DEFAULT_CPU_WEIGHT;
+
+	const auto clamped = std::max(2LL, std::min(262144LL, shares));
+	return 1 + ((clamped - 2) * 9999) / 262142;
 }
 
 static std::string mapV1MemoryNameToV2(const std::string &name)

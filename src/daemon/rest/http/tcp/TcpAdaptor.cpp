@@ -45,8 +45,6 @@ namespace
 	}
 }
 
-TcpAdaptor::~TcpAdaptor() = default;
-
 void TcpAdaptor::initialize(const std::string &host, uint16_t port, const std::string &cert, const std::string &key,
 							const std::string &ca, bool useTLS, int ioThreads)
 {
@@ -121,6 +119,8 @@ void TcpAdaptor::stop()
 		LOG_ERR << fname << "unknown exception while stopping";
 	}
 }
+
+TcpAdaptor::~TcpAdaptor() = default;
 
 void TcpAdaptor::onConnection(const trantor::TcpConnectionPtr &conn)
 {

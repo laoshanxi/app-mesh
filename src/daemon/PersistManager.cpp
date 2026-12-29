@@ -112,35 +112,6 @@ PersistManager::PersistManager() : m_persistedSnapshot(std::make_shared<Snapshot
 
 PersistManager::~PersistManager() {}
 
-std::shared_ptr<Snapshot> PersistManager::captureSnapshot()
-{
-	auto snap = std::make_shared<Snapshot>();
-	auto apps = Configuration::instance()->getApps();
-	for (auto &app : apps)
-	{
-		if (!app->isEnabled() || !app->isPersistAble())
-			continue;
-
-		auto pid = app->getpid();
-		if (auto snapAppIter = m_persistedSnapshot->m_apps.find(app->getName());
-			snapAppIter != m_persistedSnapshot->m_apps.end() && snapAppIter->second.m_pid == pid)
-		{
-			snap->m_apps.insert(std::pair<std::string, AppSnap>(
-				app->getName(), AppSnap(snapAppIter->second.m_pid, snapAppIter->second.m_startTime)));
-		}
-		else
-		{
-			auto stat = os::status(pid);
-			if (stat)
-			{
-				snap->m_apps.insert(std::pair<std::string, AppSnap>(
-					app->getName(), AppSnap(pid, std::chrono::system_clock::to_time_t(stat->getStartTime()))));
-			}
-		}
-	}
-	return snap;
-}
-
 void PersistManager::persistSnapshot()
 {
 	const static char fname[] = "PersistManager::persistSnapshot() ";
@@ -172,4 +143,33 @@ void PersistManager::persistSnapshot()
 	{
 		LOG_WAR << fname << "Failed to persist snapshot with unknown exception";
 	}
+}
+
+std::shared_ptr<Snapshot> PersistManager::captureSnapshot()
+{
+	auto snap = std::make_shared<Snapshot>();
+	auto apps = Configuration::instance()->getApps();
+	for (auto &app : apps)
+	{
+		if (!app->isEnabled() || !app->isPersistAble())
+			continue;
+
+		auto pid = app->getpid();
+		if (auto snapAppIter = m_persistedSnapshot->m_apps.find(app->getName());
+			snapAppIter != m_persistedSnapshot->m_apps.end() && snapAppIter->second.m_pid == pid)
+		{
+			snap->m_apps.insert(std::pair<std::string, AppSnap>(
+				app->getName(), AppSnap(snapAppIter->second.m_pid, snapAppIter->second.m_startTime)));
+		}
+		else
+		{
+			auto stat = os::status(pid);
+			if (stat)
+			{
+				snap->m_apps.insert(std::pair<std::string, AppSnap>(
+					app->getName(), AppSnap(pid, std::chrono::system_clock::to_time_t(stat->getStartTime()))));
+			}
+		}
+	}
+	return snap;
 }

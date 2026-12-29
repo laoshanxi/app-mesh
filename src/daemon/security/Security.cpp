@@ -27,6 +27,14 @@ std::shared_ptr<Security> Security::instance()
 	return m_instance;
 }
 
+Principal Security::authenticateBearerAuthorization(const std::string &authorization)
+{
+	const auto value = Utility::stdStringTrim(authorization);
+	if (value.size() > 8 * 1024)
+		throw std::domain_error("Authorization header is too large");
+	return instance()->authenticate(validatedBearerToken(value));
+}
+
 std::string Security::validatedBearerToken(const std::string &authorization)
 {
 	const auto token = Utility::bearerCredential(authorization);
@@ -35,14 +43,6 @@ std::string Security::validatedBearerToken(const std::string &authorization)
 	if (token.find_first_of(" \t\r\n") != std::string::npos)
 		throw std::domain_error("Bearer token is empty or malformed");
 	return token;
-}
-
-Principal Security::authenticateBearerAuthorization(const std::string &authorization)
-{
-	const auto value = Utility::stdStringTrim(authorization);
-	if (value.size() > 8 * 1024)
-		throw std::domain_error("Authorization header is too large");
-	return instance()->authenticate(validatedBearerToken(value));
 }
 
 void Security::requirePermission(const std::string &principalId, const std::string &permission)

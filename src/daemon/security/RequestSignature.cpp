@@ -19,11 +19,6 @@ namespace
 	}
 }
 
-bool RequestSignature::isNonceShape(const std::string &value)
-{
-	return !value.empty() && value.size() <= 128 && value.find_first_of(" \t\r\n") == std::string::npos;
-}
-
 RequestSignature::Verification RequestSignature::verify(const std::string &method, const std::string &path,
 														const std::string &query, const std::uint8_t *body,
 														std::size_t bodySize, const std::string &keyId,
@@ -127,4 +122,9 @@ std::string RequestSignature::sha256Hex(const void *data, std::size_t size)
 	if (!SecurityCrypto::sha256Hex(data, size, digest))
 		throw std::runtime_error("could not hash request body");
 	return digest;
+}
+
+bool RequestSignature::isNonceShape(const std::string &value)
+{
+	return !value.empty() && value.size() <= 128 && value.find_first_of(" \t\r\n") == std::string::npos;
 }

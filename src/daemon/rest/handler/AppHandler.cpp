@@ -210,16 +210,6 @@ void AppHandler::registerRoutes(RestRouter &router)
 					std::bind(&AppHandler::apiAppUnsubscribe, this, _1, _2));
 }
 
-void AppHandler::apiAppsView(const std::shared_ptr<HttpRequest> &message, const RestPathParams &)
-{
-	const auto tokenUser = permissionCheck(message, "");
-	const auto namespaceName = resolveNamespace(message);
-	requireSystemNamespaceReadAccess(tokenUser, namespaceName);
-	auto response = m_context.configuration()->serializeApplication(true, tokenUser, true, namespaceName);
-	addOwnerDisplayNames(response);
-	message->reply(web::http::status_codes::OK, response);
-}
-
 void AppHandler::apiAppView(const std::shared_ptr<HttpRequest> &message, const RestPathParams &params)
 {
 	const auto principalId = permissionCheck(message, "");
@@ -260,17 +250,14 @@ void AppHandler::apiAppOutputView(const std::shared_ptr<HttpRequest> &message, c
 	delayRequest->init();
 }
 
-void AppHandler::apiHealth(const std::shared_ptr<HttpRequest> &message, const RestPathParams &params)
+void AppHandler::apiAppsView(const std::shared_ptr<HttpRequest> &message, const RestPathParams &)
 {
-	const auto principalId = permissionCheck(message, "");
+	const auto tokenUser = permissionCheck(message, "");
 	const auto namespaceName = resolveNamespace(message);
-	requireSystemNamespaceReadAccess(principalId, namespaceName);
-	const auto &appName = params.at("app");
-	const auto app = m_context.configuration()->getAppInNamespace(appName, namespaceName);
-	checkAppAccessPermission(message, app, "view", principalId);
-	auto health = app->health();
-	auto body = std::to_string(health);
-	message->reply(web::http::status_codes::OK, body);
+	requireSystemNamespaceReadAccess(tokenUser, namespaceName);
+	auto response = m_context.configuration()->serializeApplication(true, tokenUser, true, namespaceName);
+	addOwnerDisplayNames(response);
+	message->reply(web::http::status_codes::OK, response);
 }
 
 void AppHandler::apiAppAdd(const std::shared_ptr<HttpRequest> &message, const RestPathParams &params)
@@ -562,6 +549,151 @@ void AppHandler::apiRun(const std::shared_ptr<HttpRequest> &message, const RestP
 		apiRunAsync(message);
 }
 
+void AppHandler::apiHealth(const std::shared_ptr<HttpRequest> &message, const RestPathParams &params)
+{
+	const auto principalId = permissionCheck(message, "");
+	const auto namespaceName = resolveNamespace(message);
+	requireSystemNamespaceReadAccess(principalId, namespaceName);
+	const auto &appName = params.at("app");
+	const auto app = m_context.configuration()->getAppInNamespace(appName, namespaceName);
+	checkAppAccessPermission(message, app, "view", principalId);
+	auto health = app->health();
+	auto body = std::to_string(health);
+	message->reply(web::http::status_codes::OK, body);
+}
+
+void AppHandler::apiAppInput(const std::shared_ptr<HttpRequest> &message, const RestPathParams &params)
+{
+	const auto principalId = permissionCheck(message, "");
+	const auto namespaceName = resolveNamespace(message);
+	requireSystemNamespaceAdmin(principalId, namespaceName, "application input");
+
+	const auto &appName = params.at("app");
+
+	auto app = m_context.configuration()->getAppInNamespace(appName, namespaceName);
+	checkAppAccessPermission(message, app, "control", principalId);
+	const bool closePipe = Utility::stdStringTrim(message->m_headers.get(HTTP_HEADER_KEY_X_Input_Close)) == "true";
+	const auto processUuid = message->m_query.count(HTTP_QUERY_KEY_process_uuid) != 0
+								 ? message->m_query.at(HTTP_QUERY_KEY_process_uuid)
+								 : std::string();
+	const auto written = app->writeStdin(*message->m_body, closePipe, processUuid);
+	Json::Value result;
+	result["bytes_written"] = (Json::Int64)written;
+	if (closePipe)
+		result["closed"] = true;
+	message->reply(web::http::status_codes::OK, result);
+}
+
+void AppHandler::apiAppSubscribe(const std::shared_ptr<HttpRequest> &message, const RestPathParams &params)
+{
+	REST_INFO_PRINT;
+	const auto userName = permissionCheck(message, "");
+
+	std::string appName = "*";
+	std::string subscriptionNamespace;
+	auto config = m_context.configuration();
+	std::shared_ptr<Application> observed;
+	const auto appParam = params.find("app");
+	if (appParam != params.end())
+	{
+		const auto namespaceName = resolveNamespace(message);
+		requireSystemNamespaceReadAccess(userName, namespaceName);
+		appName = appParam->second;
+		observed = config->getAppInNamespace(appName, namespaceName);
+		checkAppAccessPermission(message, observed, "subscribe", userName);
+		subscriptionNamespace = observed->getNamespace();
+	}
+	else
+	{
+		const auto header = Utility::stdStringTrim(message->m_headers.get(HTTP_HEADER_KEY_X_AppMesh_Namespace));
+		const auto query = message->m_query.count(HTTP_QUERY_KEY_namespace) != 0
+							   ? Utility::stdStringTrim(message->m_query.at(HTTP_QUERY_KEY_namespace))
+							   : std::string();
+		if (!header.empty() || !query.empty())
+		{
+			subscriptionNamespace = resolveNamespaceValue(header, query);
+			requireSystemNamespaceReadAccess(userName, subscriptionNamespace);
+		}
+		else if (principalHasPermission(userName, PERMISSION_KEY_view_all_app))
+		{
+			subscriptionNamespace.clear();
+		}
+		else
+		{
+			subscriptionNamespace = "default";
+		}
+		requireEngineDecision(userName, "subscribe", "apps", subscriptionNamespace, "", "", 11, false);
+	}
+
+	auto events = RestParams(*message).string("events");
+	uint32_t eventMask = parseEventMask(events);
+	if (eventMask == 0)
+	{
+		message->reply(web::http::status_codes::BadRequest, Utility::text2json("No valid event types in: " + events));
+		return;
+	}
+
+	ConnectionKey connKey;
+	DeliveryCallback deliveryCb;
+	if (!buildDeliveryCallback(message, connKey, deliveryCb))
+	{
+		message->reply(web::http::status_codes::MethodNotAllowed,
+					   Utility::text2json("Subscribe requires a persistent connection (TCP or WebSocket)"));
+		return;
+	}
+
+	std::unique_lock<std::recursive_mutex> mutation;
+	if (observed)
+	{
+		mutation = config->lockAppMutation();
+		if (!config->isCurrentApp(appName, observed))
+		{
+			mutation.unlock();
+			message->reply(web::http::status_codes::Conflict);
+			return;
+		}
+	}
+	auto subId = m_context.eventDispatcher().subscribe(appName, eventMask, userName, std::move(deliveryCb), connKey,
+													   subscriptionNamespace);
+	if (mutation.owns_lock())
+		mutation.unlock();
+
+	Json::Value result;
+	result["subscription_id"] = subId;
+	result["app_name"] = appName;
+	Json::Value eventList = Json::Value(Json::arrayValue);
+	for (uint32_t bit = 0x01; bit <= static_cast<uint32_t>(AppEventType::APP_REMOVED); bit <<= 1)
+	{
+		if (eventMask & bit)
+			eventList.append(eventTypeToString(static_cast<AppEventType>(bit)));
+	}
+	result["events"] = eventList;
+	message->reply(web::http::status_codes::OK, result);
+}
+
+void AppHandler::apiAppUnsubscribe(const std::shared_ptr<HttpRequest> &message, const RestPathParams &)
+{
+	REST_INFO_PRINT;
+	const auto userName = permissionCheck(message, "");
+
+	auto subId = RestParams(*message).string("subscription_id");
+	if (subId.empty())
+	{
+		message->reply(web::http::status_codes::BadRequest, Utility::text2json("Missing query parameter: subscription_id"));
+		return;
+	}
+
+	if (m_context.eventDispatcher().unsubscribe(subId, userName))
+	{
+		message->reply(web::http::status_codes::OK, Utility::text2json("unsubscribed"));
+	}
+	else
+	{
+		message->reply(web::http::status_codes::NotFound,
+					   Utility::text2json(std::string("Subscription not found: ") + subId));
+	}
+}
+
 std::shared_ptr<Application> AppHandler::parseAndRegRunApp(const std::shared_ptr<HttpRequest> &message, int &runTimeout,
 														   const std::string &routePermission)
 {
@@ -737,25 +869,6 @@ std::shared_ptr<Application> AppHandler::parseAndRegRunApp(const std::shared_ptr
 	return app;
 }
 
-void AppHandler::apiRunSync(const std::shared_ptr<HttpRequest> &message)
-{
-	int timeout = DEFAULT_RUN_APP_TIMEOUT_SECONDS;
-	auto appObj = parseAndRegRunApp(message, timeout, PERMISSION_KEY_run_app_sync);
-
-	auto asyncRequest = std::make_shared<HttpRequestSyncRun>(message, appObj);
-	HttpRequestAutoCleanup::holdForDisconnect(asyncRequest);
-	asyncRequest->initTimeout(timeout);
-	try
-	{
-		appObj->runSync(timeout, asyncRequest);
-	}
-	catch (...)
-	{
-		asyncRequest->abandonFailedStart();
-		throw;
-	}
-}
-
 void AppHandler::apiRunAsync(const std::shared_ptr<HttpRequest> &message)
 {
 	const static char fname[] = "AppHandler::apiRunAsync() ";
@@ -780,26 +893,23 @@ void AppHandler::apiRunAsync(const std::shared_ptr<HttpRequest> &message)
 	message->reply(web::http::status_codes::OK, result);
 }
 
-void AppHandler::apiAppInput(const std::shared_ptr<HttpRequest> &message, const RestPathParams &params)
+void AppHandler::apiRunSync(const std::shared_ptr<HttpRequest> &message)
 {
-	const auto principalId = permissionCheck(message, "");
-	const auto namespaceName = resolveNamespace(message);
-	requireSystemNamespaceAdmin(principalId, namespaceName, "application input");
+	int timeout = DEFAULT_RUN_APP_TIMEOUT_SECONDS;
+	auto appObj = parseAndRegRunApp(message, timeout, PERMISSION_KEY_run_app_sync);
 
-	const auto &appName = params.at("app");
-
-	auto app = m_context.configuration()->getAppInNamespace(appName, namespaceName);
-	checkAppAccessPermission(message, app, "control", principalId);
-	const bool closePipe = Utility::stdStringTrim(message->m_headers.get(HTTP_HEADER_KEY_X_Input_Close)) == "true";
-	const auto processUuid = message->m_query.count(HTTP_QUERY_KEY_process_uuid) != 0
-								 ? message->m_query.at(HTTP_QUERY_KEY_process_uuid)
-								 : std::string();
-	const auto written = app->writeStdin(*message->m_body, closePipe, processUuid);
-	Json::Value result;
-	result["bytes_written"] = (Json::Int64)written;
-	if (closePipe)
-		result["closed"] = true;
-	message->reply(web::http::status_codes::OK, result);
+	auto asyncRequest = std::make_shared<HttpRequestSyncRun>(message, appObj);
+	HttpRequestAutoCleanup::holdForDisconnect(asyncRequest);
+	asyncRequest->initTimeout(timeout);
+	try
+	{
+		appObj->runSync(timeout, asyncRequest);
+	}
+	catch (...)
+	{
+		asyncRequest->abandonFailedStart();
+		throw;
+	}
 }
 
 bool AppHandler::buildDeliveryCallback(const std::shared_ptr<HttpRequest> &message, ConnectionKey &connKey,
@@ -844,114 +954,4 @@ bool AppHandler::buildDeliveryCallback(const std::shared_ptr<HttpRequest> &messa
 		return true;
 	}
 	return false;
-}
-
-void AppHandler::apiAppSubscribe(const std::shared_ptr<HttpRequest> &message, const RestPathParams &params)
-{
-	REST_INFO_PRINT;
-	const auto userName = permissionCheck(message, "");
-
-	std::string appName = "*";
-	std::string subscriptionNamespace;
-	auto config = m_context.configuration();
-	std::shared_ptr<Application> observed;
-	const auto appParam = params.find("app");
-	if (appParam != params.end())
-	{
-		const auto namespaceName = resolveNamespace(message);
-		requireSystemNamespaceReadAccess(userName, namespaceName);
-		appName = appParam->second;
-		observed = config->getAppInNamespace(appName, namespaceName);
-		checkAppAccessPermission(message, observed, "subscribe", userName);
-		subscriptionNamespace = observed->getNamespace();
-	}
-	else
-	{
-		const auto header = Utility::stdStringTrim(message->m_headers.get(HTTP_HEADER_KEY_X_AppMesh_Namespace));
-		const auto query = message->m_query.count(HTTP_QUERY_KEY_namespace) != 0
-							   ? Utility::stdStringTrim(message->m_query.at(HTTP_QUERY_KEY_namespace))
-							   : std::string();
-		if (!header.empty() || !query.empty())
-		{
-			subscriptionNamespace = resolveNamespaceValue(header, query);
-			requireSystemNamespaceReadAccess(userName, subscriptionNamespace);
-		}
-		else if (principalHasPermission(userName, PERMISSION_KEY_view_all_app))
-		{
-			subscriptionNamespace.clear();
-		}
-		else
-		{
-			subscriptionNamespace = "default";
-		}
-		requireEngineDecision(userName, "subscribe", "apps", subscriptionNamespace, "", "", 11, false);
-	}
-
-	auto events = RestParams(*message).string("events");
-	uint32_t eventMask = parseEventMask(events);
-	if (eventMask == 0)
-	{
-		message->reply(web::http::status_codes::BadRequest, Utility::text2json("No valid event types in: " + events));
-		return;
-	}
-
-	ConnectionKey connKey;
-	DeliveryCallback deliveryCb;
-	if (!buildDeliveryCallback(message, connKey, deliveryCb))
-	{
-		message->reply(web::http::status_codes::MethodNotAllowed,
-					   Utility::text2json("Subscribe requires a persistent connection (TCP or WebSocket)"));
-		return;
-	}
-
-	std::unique_lock<std::recursive_mutex> mutation;
-	if (observed)
-	{
-		mutation = config->lockAppMutation();
-		if (!config->isCurrentApp(appName, observed))
-		{
-			mutation.unlock();
-			message->reply(web::http::status_codes::Conflict);
-			return;
-		}
-	}
-	auto subId = m_context.eventDispatcher().subscribe(appName, eventMask, userName, std::move(deliveryCb), connKey,
-													   subscriptionNamespace);
-	if (mutation.owns_lock())
-		mutation.unlock();
-
-	Json::Value result;
-	result["subscription_id"] = subId;
-	result["app_name"] = appName;
-	Json::Value eventList = Json::Value(Json::arrayValue);
-	for (uint32_t bit = 0x01; bit <= static_cast<uint32_t>(AppEventType::APP_REMOVED); bit <<= 1)
-	{
-		if (eventMask & bit)
-			eventList.append(eventTypeToString(static_cast<AppEventType>(bit)));
-	}
-	result["events"] = eventList;
-	message->reply(web::http::status_codes::OK, result);
-}
-
-void AppHandler::apiAppUnsubscribe(const std::shared_ptr<HttpRequest> &message, const RestPathParams &)
-{
-	REST_INFO_PRINT;
-	const auto userName = permissionCheck(message, "");
-
-	auto subId = RestParams(*message).string("subscription_id");
-	if (subId.empty())
-	{
-		message->reply(web::http::status_codes::BadRequest, Utility::text2json("Missing query parameter: subscription_id"));
-		return;
-	}
-
-	if (m_context.eventDispatcher().unsubscribe(subId, userName))
-	{
-		message->reply(web::http::status_codes::OK, Utility::text2json("unsubscribed"));
-	}
-	else
-	{
-		message->reply(web::http::status_codes::NotFound,
-					   Utility::text2json(std::string("Subscription not found: ") + subId));
-	}
 }

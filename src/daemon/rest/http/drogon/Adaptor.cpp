@@ -587,18 +587,6 @@ void DrogonAdaptor::start()
 	LOG_INF << fname << "Drogon service started";
 }
 
-bool DrogonAdaptor::waitForLoopState(bool running, int timeoutMs)
-{
-	const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeoutMs);
-	while (drogon::app().getLoop()->isRunning() != running)
-	{
-		if (std::chrono::steady_clock::now() >= deadline)
-			return false;
-		std::this_thread::sleep_for(std::chrono::milliseconds(APP_LOOP_POLL_MS));
-	}
-	return true;
-}
-
 void DrogonAdaptor::stop()
 {
 	const static char fname[] = "DrogonAdaptor::stop() ";
@@ -632,6 +620,82 @@ void DrogonAdaptor::stop()
 	}
 
 	LOG_INF << fname << "Drogon service stopped.";
+}
+
+void DrogonAdaptor::onWsOpen(const drogon::HttpRequestPtr &req, const drogon::WebSocketConnectionPtr &conn)
+{
+	const static char fname[] = "DrogonAdaptor::onWsOpen() ";
+
+	auto session = std::make_shared<dgn::WsSession>();
+	session->numericId = m_nextConnId.fetch_add(1);
+	session->connId = "appmesh-ws-" + std::to_string(session->numericId);
+	session->peerAddress = conn->peerAddr().toIp();
+
+	const auto &attrs = req->attributes();
+	if (attrs->find("principalId"))
+		session->principalId = attrs->get<std::string>("principalId");
+
+	{
+		std::lock_guard lock(m_connMutex);
+		if (m_connections.size() >= MAX_WS_CONNECTIONS)
+		{
+			LOG_WAR << fname << "connection limit reached (" << MAX_WS_CONNECTIONS << "), rejecting connection";
+			conn->shutdown(static_cast<drogon::CloseCode>(1013), "connection limit reached");
+			return;
+		}
+		conn->setContext(session);
+		m_connections[session->connId] = conn;
+	}
+
+	LOG_DBG << fname << "New WebSocket connection: " << session->connId;
+}
+
+void DrogonAdaptor::onWsMessage(const drogon::WebSocketConnectionPtr &conn, std::string &&message,
+								drogon::WebSocketMessageType type)
+{
+	if (type != drogon::WebSocketMessageType::Text && type != drogon::WebSocketMessageType::Binary)
+		return;
+	if (message.empty())
+		return;
+
+	if (!conn->hasContext())
+		return;
+	auto session = conn->getContext<dgn::WsSession>();
+	if (!session)
+		return;
+
+	auto replyCtx = createWebSocketReplyContext(conn, session);
+	DaemonContext::instance()->worker().queueWsRequest(std::move(message), std::move(replyCtx));
+}
+
+void DrogonAdaptor::onWsClose(const drogon::WebSocketConnectionPtr &conn)
+{
+	const static char fname[] = "DrogonAdaptor::onWsClose() ";
+
+	std::string connId;
+	uint64_t numericId = 0;
+	if (conn->hasContext())
+	{
+		auto session = conn->getContext<dgn::WsSession>();
+		if (session)
+		{
+			connId = session->connId;
+			numericId = session->numericId;
+		}
+	}
+	if (connId.empty())
+		return;
+
+	{
+		std::lock_guard lock(m_connMutex);
+		m_connections.erase(connId);
+	}
+	if (numericId > 0)
+	{
+		DaemonContext::instance()->eventDispatcher().removeByConnection(ConnectionKey::wss(numericId));
+	}
+
+	LOG_DBG << fname << "Connection " << connId << " closed";
 }
 
 void DrogonAdaptor::setupRoutes()
@@ -795,52 +859,16 @@ void DrogonAdaptor::setupRoutes()
 		});
 }
 
-std::shared_ptr<WSS::ReplyContext> DrogonAdaptor::createHttpReplyContext(drogon::AdviceCallback &&callback)
+bool DrogonAdaptor::waitForLoopState(bool running, int timeoutMs)
 {
-	auto cb = std::make_shared<drogon::AdviceCallback>(std::move(callback));
-	return std::make_shared<WSS::ReplyContext>(
-		WSS::ReplyContext::ProtocolType::Http,
-		[cb = std::move(cb)](std::string &&data, const std::string &status, const WSS::ReplyContext::Headers &headers,
-							 const std::string &contentType, bool, bool)
-		{
-			// drogon queues the write to the owning IO loop; a disconnected client's response is discarded.
-			auto resp = drogon::HttpResponse::newHttpResponse();
-			int code = 0;
-			const auto parsed = std::from_chars(status.data(), status.data() + status.size(), code);
-			if (parsed.ec != std::errc() || code < 100)
-				code = drogon::k500InternalServerError;
-			resp->setStatusCode(static_cast<drogon::HttpStatusCode>(code));
-			for (const auto &[k, v] : headers)
-				resp->addHeader(k, v);
-			if (!contentType.empty())
-				resp->setContentTypeString(contentType);
-			resp->setBody(std::move(data));
-			(*cb)(resp);
-		});
-}
-
-std::shared_ptr<WSS::ReplyContext> DrogonAdaptor::createWebSocketReplyContext(const drogon::WebSocketConnectionPtr &conn,
-																			  const std::shared_ptr<dgn::WsSession> &session)
-{
-	auto ctx = std::make_shared<WSS::ReplyContext>(
-		[conn](const Response &response, bool, bool isBinary)
-		{
-			// WebSocketConnectionPtr is a shared_ptr and send() is thread-safe; a dead connection is skipped.
-			if (conn && conn->connected())
-			{
-				conn->send(response.serialize(),
-						   isBinary ? drogon::WebSocketMessageType::Binary : drogon::WebSocketMessageType::Text);
-			}
-		},
-		session ? session->connId : std::string(), session ? session->numericId : 0,
-		session ? session->peerAddress : std::string(), session ? session->principalId : std::string());
-	ctx->setAbortHook(
-		[conn]()
-		{
-			if (conn && conn->connected())
-				conn->shutdown(drogon::CloseCode::kProtocolError, "undecodable request");
-		});
-	return ctx;
+	const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeoutMs);
+	while (drogon::app().getLoop()->isRunning() != running)
+	{
+		if (std::chrono::steady_clock::now() >= deadline)
+			return false;
+		std::this_thread::sleep_for(std::chrono::milliseconds(APP_LOOP_POLL_MS));
+	}
+	return true;
 }
 
 void DrogonAdaptor::handleHttpRequest(const drogon::HttpRequestPtr &req, drogon::RequestStreamPtr &&stream,
@@ -1539,78 +1567,50 @@ void DrogonAdaptor::handleTaskStream(const drogon::HttpRequestPtr &req, drogon::
 						req->getOriginalPath(), std::move(replyCtx), {{HTTP_HEADER_KEY_X_AppMesh_Sse_Stream, sink->id()}});
 }
 
-void DrogonAdaptor::onWsOpen(const drogon::HttpRequestPtr &req, const drogon::WebSocketConnectionPtr &conn)
+std::shared_ptr<WSS::ReplyContext> DrogonAdaptor::createHttpReplyContext(drogon::AdviceCallback &&callback)
 {
-	const static char fname[] = "DrogonAdaptor::onWsOpen() ";
-
-	auto session = std::make_shared<dgn::WsSession>();
-	session->numericId = m_nextConnId.fetch_add(1);
-	session->connId = "appmesh-ws-" + std::to_string(session->numericId);
-	session->peerAddress = conn->peerAddr().toIp();
-
-	const auto &attrs = req->attributes();
-	if (attrs->find("principalId"))
-		session->principalId = attrs->get<std::string>("principalId");
-
-	{
-		std::lock_guard lock(m_connMutex);
-		if (m_connections.size() >= MAX_WS_CONNECTIONS)
+	auto cb = std::make_shared<drogon::AdviceCallback>(std::move(callback));
+	return std::make_shared<WSS::ReplyContext>(
+		WSS::ReplyContext::ProtocolType::Http,
+		[cb = std::move(cb)](std::string &&data, const std::string &status, const WSS::ReplyContext::Headers &headers,
+							 const std::string &contentType, bool, bool)
 		{
-			LOG_WAR << fname << "connection limit reached (" << MAX_WS_CONNECTIONS << "), rejecting connection";
-			conn->shutdown(static_cast<drogon::CloseCode>(1013), "connection limit reached");
-			return;
-		}
-		conn->setContext(session);
-		m_connections[session->connId] = conn;
-	}
-
-	LOG_DBG << fname << "New WebSocket connection: " << session->connId;
+			// drogon queues the write to the owning IO loop; a disconnected client's response is discarded.
+			auto resp = drogon::HttpResponse::newHttpResponse();
+			int code = 0;
+			const auto parsed = std::from_chars(status.data(), status.data() + status.size(), code);
+			if (parsed.ec != std::errc() || code < 100)
+				code = drogon::k500InternalServerError;
+			resp->setStatusCode(static_cast<drogon::HttpStatusCode>(code));
+			for (const auto &[k, v] : headers)
+				resp->addHeader(k, v);
+			if (!contentType.empty())
+				resp->setContentTypeString(contentType);
+			resp->setBody(std::move(data));
+			(*cb)(resp);
+		});
 }
 
-void DrogonAdaptor::onWsMessage(const drogon::WebSocketConnectionPtr &conn, std::string &&message,
-								drogon::WebSocketMessageType type)
+std::shared_ptr<WSS::ReplyContext> DrogonAdaptor::createWebSocketReplyContext(const drogon::WebSocketConnectionPtr &conn,
+																			  const std::shared_ptr<dgn::WsSession> &session)
 {
-	if (type != drogon::WebSocketMessageType::Text && type != drogon::WebSocketMessageType::Binary)
-		return;
-	if (message.empty())
-		return;
-
-	if (!conn->hasContext())
-		return;
-	auto session = conn->getContext<dgn::WsSession>();
-	if (!session)
-		return;
-
-	auto replyCtx = createWebSocketReplyContext(conn, session);
-	DaemonContext::instance()->worker().queueWsRequest(std::move(message), std::move(replyCtx));
-}
-
-void DrogonAdaptor::onWsClose(const drogon::WebSocketConnectionPtr &conn)
-{
-	const static char fname[] = "DrogonAdaptor::onWsClose() ";
-
-	std::string connId;
-	uint64_t numericId = 0;
-	if (conn->hasContext())
-	{
-		auto session = conn->getContext<dgn::WsSession>();
-		if (session)
+	auto ctx = std::make_shared<WSS::ReplyContext>(
+		[conn](const Response &response, bool, bool isBinary)
 		{
-			connId = session->connId;
-			numericId = session->numericId;
-		}
-	}
-	if (connId.empty())
-		return;
-
-	{
-		std::lock_guard lock(m_connMutex);
-		m_connections.erase(connId);
-	}
-	if (numericId > 0)
-	{
-		DaemonContext::instance()->eventDispatcher().removeByConnection(ConnectionKey::wss(numericId));
-	}
-
-	LOG_DBG << fname << "Connection " << connId << " closed";
+			// WebSocketConnectionPtr is a shared_ptr and send() is thread-safe; a dead connection is skipped.
+			if (conn && conn->connected())
+			{
+				conn->send(response.serialize(),
+						   isBinary ? drogon::WebSocketMessageType::Binary : drogon::WebSocketMessageType::Text);
+			}
+		},
+		session ? session->connId : std::string(), session ? session->numericId : 0,
+		session ? session->peerAddress : std::string(), session ? session->principalId : std::string());
+	ctx->setAbortHook(
+		[conn]()
+		{
+			if (conn && conn->connected())
+				conn->shutdown(drogon::CloseCode::kProtocolError, "undecodable request");
+		});
+	return ctx;
 }

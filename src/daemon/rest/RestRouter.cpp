@@ -107,7 +107,7 @@ void RestRouter::dispatch(const std::shared_ptr<HttpRequest> &message) const
 		if (!route->permission.empty())
 			m_permissionChecker(message, route->permission);
 		RestPathParams params;
-		paramsMatch(*route, pathSegments, params);
+		collectParams(*route, pathSegments, params);
 		route->handler(message, params);
 	}
 	catch (const NotFoundException &e)
@@ -261,7 +261,7 @@ std::vector<std::string> RestRouter::splitPath(const std::string &path)
 	return segments;
 }
 
-std::string RestRouter::decodeParam(const Segment &segment, const std::string &raw, const std::string &clientError)
+std::string RestRouter::decodeParam(const std::string &raw, const std::string &clientError)
 {
 	auto decoded = Utility::stdStringTrim(Utility::decodeURIComponent(raw));
 	if (decoded.empty())
@@ -295,15 +295,14 @@ int RestRouter::matchSegments(const std::vector<Segment> &segments, const std::v
 	return score;
 }
 
-bool RestRouter::paramsMatch(const Route &route, const std::vector<std::string> &pathSegments, RestPathParams &params)
+void RestRouter::collectParams(const Route &route, const std::vector<std::string> &pathSegments, RestPathParams &params)
 {
 	for (size_t i = 0; i < route.segments.size(); ++i)
 	{
 		const auto &segment = route.segments[i];
 		if (segment.isParam)
-			params[segment.paramName] = decodeParam(segment, pathSegments[i], route.clientError);
+			params[segment.paramName] = decodeParam(pathSegments[i], route.clientError);
 	}
-	return true;
 }
 
 const std::vector<RestRouter::Route> *RestRouter::tableFor(const web::http::method &method) const

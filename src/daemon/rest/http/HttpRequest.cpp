@@ -185,32 +185,10 @@ void HttpRequest::verifyHMAC() const
 	}
 }
 
-bool HttpRequest::isPersistentClientTransport() const
+void HttpRequest::setReplyMetricCallback(std::function<void(int)> callback)
 {
-	return m_wsReplyContext && m_wsReplyContext->getProtocolType() == WSS::ReplyContext::ProtocolType::Framed;
+	m_replyMetric = std::make_shared<HttpReplyMetricState>(std::move(callback));
 }
-
-bool HttpRequest::isLoopbackPeer(const std::string &addr)
-{
-	unsigned char bytes[16] = {};
-	if (addr.find(':') != std::string::npos)
-	{
-		if (::inet_pton(AF_INET6, addr.c_str(), bytes) != 1)
-			return false;
-		static const unsigned char ipv6Loopback[16] = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1};
-		static const unsigned char v4Mapped[12] = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0xff};
-		if (std::memcmp(bytes, ipv6Loopback, sizeof(ipv6Loopback)) == 0)
-			return true;
-		return std::memcmp(bytes, v4Mapped, sizeof(v4Mapped)) == 0 && bytes[12] == 127;
-	}
-
-	in_addr v4 = {};
-	if (::inet_pton(AF_INET, addr.c_str(), &v4) != 1)
-		return false;
-	return (ntohl(v4.s_addr) & 0xff000000U) == 0x7f000000U;
-}
-
-bool HttpRequest::isManagedPrivateTransport() const { return isLoopbackPeer(m_remote_address); }
 
 bool HttpRequest::reply(const std::string &requestUri, const std::string &uuid, const std::vector<std::uint8_t> &body,
 						const std::map<std::string, std::string> &headers, const web::http::status_code &status,
@@ -257,11 +235,31 @@ bool HttpRequest::reply(const std::string &requestUri, const std::string &uuid, 
 	return false;
 }
 
-void HttpRequest::bindTransportPrincipal(std::string principalId) { m_transportPrincipalId = std::move(principalId); }
-
-void HttpRequest::setReplyMetricCallback(std::function<void(int)> callback)
+bool HttpRequest::isPersistentClientTransport() const
 {
-	m_replyMetric = std::make_shared<HttpReplyMetricState>(std::move(callback));
+	return m_wsReplyContext && m_wsReplyContext->getProtocolType() == WSS::ReplyContext::ProtocolType::Framed;
+}
+
+bool HttpRequest::isManagedPrivateTransport() const { return isLoopbackPeer(m_remote_address); }
+
+bool HttpRequest::isLoopbackPeer(const std::string &addr)
+{
+	unsigned char bytes[16] = {};
+	if (addr.find(':') != std::string::npos)
+	{
+		if (::inet_pton(AF_INET6, addr.c_str(), bytes) != 1)
+			return false;
+		static const unsigned char ipv6Loopback[16] = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1};
+		static const unsigned char v4Mapped[12] = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0xff};
+		if (std::memcmp(bytes, ipv6Loopback, sizeof(ipv6Loopback)) == 0)
+			return true;
+		return std::memcmp(bytes, v4Mapped, sizeof(v4Mapped)) == 0 && bytes[12] == 127;
+	}
+
+	in_addr v4 = {};
+	if (::inet_pton(AF_INET, addr.c_str(), &v4) != 1)
+		return false;
+	return (ntohl(v4.s_addr) & 0xff000000U) == 0x7f000000U;
 }
 
 void HttpRequest::notifyReply(int status) const
@@ -269,6 +267,8 @@ void HttpRequest::notifyReply(int status) const
 	if (m_replyMetric)
 		m_replyMetric->notify(status);
 }
+
+void HttpRequest::bindTransportPrincipal(std::string principalId) { m_transportPrincipalId = std::move(principalId); }
 
 namespace
 {
@@ -856,12 +856,6 @@ std::tuple<int, std::string> TaskRequest::taskStatus()
 	return result;
 }
 
-void TaskRequest::verifyProcessKeyLocked(const std::string &processKey) const
-{
-	if (processKey.empty() || !Utility::secureCompare(processKey, m_processKey))
-		throw std::runtime_error("Process key mismatch");
-}
-
 std::shared_ptr<HttpRequestWithTimeout>
 TaskRequest::releaseRepliedRequestLocked(std::shared_ptr<HttpRequestWithTimeout> &request)
 {
@@ -874,4 +868,10 @@ TaskRequest::releaseRepliedRequestLocked(std::shared_ptr<HttpRequestWithTimeout>
 		return std::move(request);
 	}
 	return {};
+}
+
+void TaskRequest::verifyProcessKeyLocked(const std::string &processKey) const
+{
+	if (processKey.empty() || !Utility::secureCompare(processKey, m_processKey))
+		throw std::runtime_error("Process key mismatch");
 }

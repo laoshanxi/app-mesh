@@ -18,6 +18,37 @@ namespace
 	}
 }
 
+AuthorizationEngine &AuthorizationEngine::instance()
+{
+	static AuthorizationEngine engine;
+	return engine;
+}
+
+AuthorizationDecision AuthorizationEngine::decide(const Request &request) const
+{
+	std::lock_guard<std::recursive_mutex> guard(ReplicationSnapshot::mutex());
+	return decideWithPolicy(request, snapshot());
+}
+
+Json::Value AuthorizationEngine::explain(const Request &request) const
+{
+	const auto policy = snapshot();
+	const auto decision = decideWithPolicy(request, policy);
+	Json::Value result;
+	result["allow"] = decision.allow;
+	result["reason"] = decision.reason;
+	result["revision"] = Json::UInt64(decision.revision);
+	result["effective_actions"] = Json::Value(Json::arrayValue);
+	for (const auto &action : actionsForResource(request.resourceType))
+	{
+		Request probe = request;
+		probe.action = action;
+		if (decideWithPolicy(probe, policy).allow)
+			result["effective_actions"].append(action);
+	}
+	return result;
+}
+
 const std::vector<std::string> &AuthorizationEngine::actionsForResource(const std::string &resourceType)
 {
 	static const std::vector<std::string> apps{"view", "output", "subscribe", "run", "task", "control", "edit", "delete"};
@@ -34,10 +65,22 @@ bool AuthorizationEngine::isReadAction(const std::string &action)
 
 bool AuthorizationEngine::isLegacyReadAction(const std::string &action) { return isReadAction(action); }
 
-AuthorizationEngine &AuthorizationEngine::instance()
+AuthorizationEngine::SubjectContext AuthorizationEngine::resolveSubjectContext(
+	const std::string &principalId,
+	const std::function<std::shared_ptr<AuthorizationPrincipal>(const std::string &)> &principalLookup,
+	const std::function<std::set<std::string>(const std::string &)> &permissionsLookup)
 {
-	static AuthorizationEngine engine;
-	return engine;
+	SubjectContext resolved;
+	resolved.active = false;
+	if (principalId.empty())
+		return resolved;
+	const auto principal = principalLookup ? principalLookup(principalId) : nullptr;
+	if (!principal || !principal->active())
+		return resolved;
+	if (permissionsLookup)
+		resolved.permissions = permissionsLookup(principalId);
+	resolved.active = true;
+	return resolved;
 }
 
 std::shared_ptr<const AuthorizationEngine::CompiledSnapshot> AuthorizationEngine::snapshot() const
@@ -147,30 +190,6 @@ std::shared_ptr<const AuthorizationEngine::CompiledSnapshot> AuthorizationEngine
 		m_cachedGeneration = generation;
 	}
 	return built;
-}
-
-AuthorizationEngine::SubjectContext AuthorizationEngine::resolveSubjectContext(
-	const std::string &principalId,
-	const std::function<std::shared_ptr<AuthorizationPrincipal>(const std::string &)> &principalLookup,
-	const std::function<std::set<std::string>(const std::string &)> &permissionsLookup)
-{
-	SubjectContext resolved;
-	resolved.active = false;
-	if (principalId.empty())
-		return resolved;
-	const auto principal = principalLookup ? principalLookup(principalId) : nullptr;
-	if (!principal || !principal->active())
-		return resolved;
-	if (permissionsLookup)
-		resolved.permissions = permissionsLookup(principalId);
-	resolved.active = true;
-	return resolved;
-}
-
-AuthorizationDecision AuthorizationEngine::decide(const Request &request) const
-{
-	std::lock_guard<std::recursive_mutex> guard(ReplicationSnapshot::mutex());
-	return decideWithPolicy(request, snapshot());
 }
 
 AuthorizationDecision AuthorizationEngine::decideWithPolicy(const Request &request,
@@ -371,23 +390,4 @@ AuthorizationDecision AuthorizationEngine::decideWithPolicy(const Request &reque
 
 	decision.reason = "default_deny";
 	return decision;
-}
-
-Json::Value AuthorizationEngine::explain(const Request &request) const
-{
-	const auto policy = snapshot();
-	const auto decision = decideWithPolicy(request, policy);
-	Json::Value result;
-	result["allow"] = decision.allow;
-	result["reason"] = decision.reason;
-	result["revision"] = Json::UInt64(decision.revision);
-	result["effective_actions"] = Json::Value(Json::arrayValue);
-	for (const auto &action : actionsForResource(request.resourceType))
-	{
-		Request probe = request;
-		probe.action = action;
-		if (decideWithPolicy(probe, policy).allow)
-			result["effective_actions"].append(action);
-	}
-	return result;
 }

@@ -30,62 +30,6 @@ bool FileTransferHandler::onFrameReceived(const std::string &data, int clientId)
 	return false;
 }
 
-void FileTransferHandler::recvNextUploadChunk(const std::string &data, int clientId)
-{
-	const static char fname[] = "FileTransferHandler::recvNextUploadChunk() ";
-
-	if (!m_pendingUpload)
-		return;
-
-	if (!data.empty())
-	{
-		if (data.size() > MAX_UPLOAD_SIZE - m_pendingUpload->m_bytesWritten)
-		{
-			LOG_ERR << fname << "Upload exceeds size limit | ClientID=" << clientId
-					<< " | FilePath=" << m_pendingUpload->m_filePath;
-			m_pendingUpload.reset();
-			m_uploadDraining = true;
-			sendUploadAck(web::http::status_codes::RequestEntityTooLarge, "Upload exceeds size limit");
-			return;
-		}
-		m_pendingUpload->m_bytesWritten += data.size();
-		m_pendingUpload->m_file.write(data.data(), static_cast<std::streamsize>(data.size()));
-		if (!m_pendingUpload->m_file.good())
-		{
-			LOG_ERR << fname << "File write operation failed during upload | ClientID=" << clientId
-					<< " | FilePath=" << m_pendingUpload->m_filePath;
-			m_pendingUpload.reset();
-			m_uploadDraining = true;
-			sendUploadAck(web::http::status_codes::InternalError, "File write error");
-		}
-	}
-	else
-	{
-		const auto dst = m_pendingUpload->m_filePath;
-		const auto result = m_pendingUpload->commit();
-		if (result == FileUploadInfo::CommitResult::Committed)
-		{
-			Utility::applyFilePermission(dst, m_pendingUpload->m_requestHeaders, m_pendingUpload->fd());
-			LOG_INF << fname << "File upload completed successfully | ClientID=" << clientId << " | Destination=" << dst;
-			m_pendingUpload.reset();
-			sendUploadAck(web::http::status_codes::OK, "Success");
-		}
-		else if (result == FileUploadInfo::CommitResult::AlreadyExists)
-		{
-			LOG_WAR << fname << "Concurrent upload already created the destination | ClientID=" << clientId
-					<< " | Destination=" << dst;
-			m_pendingUpload.reset();
-			sendUploadAck(web::http::status_codes::Conflict, "File already exists");
-		}
-		else
-		{
-			LOG_ERR << fname << "Failed to commit uploaded file | ClientID=" << clientId << " | Destination=" << dst;
-			m_pendingUpload.reset();
-			sendUploadAck(web::http::status_codes::InternalError, "Failed to commit uploaded file");
-		}
-	}
-}
-
 void FileTransferHandler::prepareTransfer(Response &resp, int clientId, const std::string &requestMethod,
 										  FrameSender ackSender)
 {
@@ -276,6 +220,62 @@ void FileTransferHandler::startDownload(const trantor::TcpConnectionPtr &conn, i
 		});
 
 	LOG_INF << fname << "Download stream armed | ClientID=" << clientId;
+}
+
+void FileTransferHandler::recvNextUploadChunk(const std::string &data, int clientId)
+{
+	const static char fname[] = "FileTransferHandler::recvNextUploadChunk() ";
+
+	if (!m_pendingUpload)
+		return;
+
+	if (!data.empty())
+	{
+		if (data.size() > MAX_UPLOAD_SIZE - m_pendingUpload->m_bytesWritten)
+		{
+			LOG_ERR << fname << "Upload exceeds size limit | ClientID=" << clientId
+					<< " | FilePath=" << m_pendingUpload->m_filePath;
+			m_pendingUpload.reset();
+			m_uploadDraining = true;
+			sendUploadAck(web::http::status_codes::RequestEntityTooLarge, "Upload exceeds size limit");
+			return;
+		}
+		m_pendingUpload->m_bytesWritten += data.size();
+		m_pendingUpload->m_file.write(data.data(), static_cast<std::streamsize>(data.size()));
+		if (!m_pendingUpload->m_file.good())
+		{
+			LOG_ERR << fname << "File write operation failed during upload | ClientID=" << clientId
+					<< " | FilePath=" << m_pendingUpload->m_filePath;
+			m_pendingUpload.reset();
+			m_uploadDraining = true;
+			sendUploadAck(web::http::status_codes::InternalError, "File write error");
+		}
+	}
+	else
+	{
+		const auto dst = m_pendingUpload->m_filePath;
+		const auto result = m_pendingUpload->commit();
+		if (result == FileUploadInfo::CommitResult::Committed)
+		{
+			Utility::applyFilePermission(dst, m_pendingUpload->m_requestHeaders, m_pendingUpload->fd());
+			LOG_INF << fname << "File upload completed successfully | ClientID=" << clientId << " | Destination=" << dst;
+			m_pendingUpload.reset();
+			sendUploadAck(web::http::status_codes::OK, "Success");
+		}
+		else if (result == FileUploadInfo::CommitResult::AlreadyExists)
+		{
+			LOG_WAR << fname << "Concurrent upload already created the destination | ClientID=" << clientId
+					<< " | Destination=" << dst;
+			m_pendingUpload.reset();
+			sendUploadAck(web::http::status_codes::Conflict, "File already exists");
+		}
+		else
+		{
+			LOG_ERR << fname << "Failed to commit uploaded file | ClientID=" << clientId << " | Destination=" << dst;
+			m_pendingUpload.reset();
+			sendUploadAck(web::http::status_codes::InternalError, "Failed to commit uploaded file");
+		}
+	}
 }
 
 void FileTransferHandler::sendUploadAck(web::http::status_code status, const std::string &reason)

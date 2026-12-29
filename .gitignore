@@ -312,4 +312,5 @@ Testing/
 .claude/skills/*
 !.claude/skills/verify-appmesh/
 !.claude/skills/formal-verify-workflow-dag/
+!.claude/skills/sort-cpp-functions/
 llm-agent-workspace/

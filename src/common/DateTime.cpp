@@ -61,24 +61,6 @@ std::string MachineTimeZone::getStdZoneAbbrev()
 	return s_zoneAbbrev;
 }
 
-DateTime::TimeZonePtr DateTime::getLocalPosixZone()
-{
-	std::call_once(s_localZoneInitFlag,
-				   []() { s_localPosixZone = boost::local_time::time_zone_ptr(new MachineTimeZone()); });
-	return s_localPosixZone;
-}
-
-DateTime::TimeZonePtr DateTime::getOutputPosixZone()
-{
-	std::lock_guard lock(s_outputZoneMutex);
-	if (!s_outputPosixZone)
-	{
-		s_outputPosixZone = getLocalPosixZone();
-	}
-	return s_outputPosixZone;
-}
-
-
 std::string DateTime::getLocalZoneUtcOffset()
 {
 	const static char fname[] = "DateTime::getLocalZoneUtcOffset() ";
@@ -131,32 +113,23 @@ DateTime::TimeZonePtr DateTime::initOutputFormatPosixZone(const std::string &pos
 	return s_outputPosixZone;
 }
 
-std::string DateTime::getISO8601TimeZone(const std::string &strTime) noexcept
+
+std::string DateTime::reducePosixZone(const std::string &strTime)
 {
-	if (strTime.empty())
+	const auto tzPos = strTime.find_last_of("+-");
+	if (tzPos == std::string::npos)
 	{
-		return {};
+		return strTime;
 	}
 
-	if (const char last = strTime.back(); last == 'Z' || last == 'z')
+	std::string result = strTime;
+	while (result.length() >= 3 && Utility::endWith(result, ":00"))
 	{
-		return std::string(1, last);
+		if (result.length() - 3 <= tzPos + 1)
+			break;
+		result.resize(result.length() - 3);
 	}
-
-	for (auto it = strTime.rbegin(); it != strTime.rend(); ++it)
-	{
-		const char ch = *it;
-		if (ch == '+' || ch == '-')
-		{
-			const auto pos = static_cast<size_t>(std::distance(it, strTime.rend()) - 1);
-			return strTime.substr(pos);
-		}
-		if (ch == ' ' || ch == 'T')
-		{
-			return {};
-		}
-	}
-	return {};
+	return result;
 }
 
 std::chrono::system_clock::time_point DateTime::parseISO8601DateTime(const std::string &strTime,
@@ -218,30 +191,69 @@ std::chrono::system_clock::time_point DateTime::parseISO8601DateTime(const std::
 	}
 }
 
-std::string DateTime::formatISO8601Time(const TimePoint &time) { return formatLocalTime(time, ISO8601FORMAT_OUT); }
-
-std::string DateTime::formatRFC3339Time(const TimePoint &time)
+std::string DateTime::getISO8601TimeZone(const std::string &strTime) noexcept
 {
-	try
+	if (strTime.empty())
 	{
-		std::ostringstream oss;
-		oss.exceptions(std::ios_base::failbit);
-
-		auto *facet = new boost::posix_time::time_facet(RFC3339FORMAT);
-		oss.imbue(std::locale(std::locale::classic(), facet));
-
-		const auto us = std::chrono::duration_cast<std::chrono::microseconds>(time.time_since_epoch());
-		const auto ptime = boost::posix_time::ptime(boost::gregorian::date(1970, 1, 1)) + boost::posix_time::microseconds(us.count());
-		oss << ptime;
-
-		return oss.str();
-	}
-	catch (const std::exception &e)
-	{
-		LOG_ERR << "DateTime::formatRFC3339Time() Failed to format RFC3339 time: " << e.what();
 		return {};
 	}
+
+	if (const char last = strTime.back(); last == 'Z' || last == 'z')
+	{
+		return std::string(1, last);
+	}
+
+	for (auto it = strTime.rbegin(); it != strTime.rend(); ++it)
+	{
+		const char ch = *it;
+		if (ch == '+' || ch == '-')
+		{
+			const auto pos = static_cast<size_t>(std::distance(it, strTime.rend()) - 1);
+			return strTime.substr(pos);
+		}
+		if (ch == ' ' || ch == 'T')
+		{
+			return {};
+		}
+	}
+	return {};
 }
+
+boost::posix_time::time_duration DateTime::parseDayTimeUtcDuration(const std::string &strTime)
+{
+	constexpr const char *fname = "DateTime::parseDayTimeUtcDuration() ";
+
+	std::string timeStr = strTime;
+	const std::string posixTimezone = getISO8601TimeZone(timeStr);
+
+	if (!posixTimezone.empty())
+	{
+		timeStr = timeStr.substr(0, timeStr.length() - posixTimezone.length());
+	}
+
+	const auto start = timeStr.find_first_not_of(" \t");
+	const auto end = timeStr.find_last_not_of(" \t");
+	if (start != std::string::npos)
+	{
+		timeStr = timeStr.substr(start, end - start + 1);
+	}
+
+	const auto duration = boost::posix_time::duration_from_string(timeStr);
+
+	std::ostringstream fakeDateStream;
+	fakeDateStream << "2000-01-01T" << std::setfill('0') << std::setw(2) << duration.hours() << ":" << std::setfill('0')
+				   << std::setw(2) << duration.minutes() << ":" << std::setfill('0') << std::setw(2) << duration.seconds();
+
+	const auto timePoint = parseISO8601DateTime(fakeDateStream.str(), posixTimezone);
+	const auto result = pickDayTimeUtcDuration(timePoint);
+
+	LOG_DBG << fname << "Parsed <" << strTime << "> with zone <" << posixTimezone << "> to <" << formatISO8601Time(timePoint)
+			<< "> with duration: " << result;
+
+	return result;
+}
+
+std::string DateTime::formatISO8601Time(const TimePoint &time) { return formatLocalTime(time, ISO8601FORMAT_OUT); }
 
 std::string DateTime::formatLocalTime(const TimePoint &time, const char *fmt)
 {
@@ -298,6 +310,29 @@ std::string DateTime::formatLocalTime(const TimePoint &time, const char *fmt)
 	}
 }
 
+std::string DateTime::formatRFC3339Time(const TimePoint &time)
+{
+	try
+	{
+		std::ostringstream oss;
+		oss.exceptions(std::ios_base::failbit);
+
+		auto *facet = new boost::posix_time::time_facet(RFC3339FORMAT);
+		oss.imbue(std::locale(std::locale::classic(), facet));
+
+		const auto us = std::chrono::duration_cast<std::chrono::microseconds>(time.time_since_epoch());
+		const auto ptime = boost::posix_time::ptime(boost::gregorian::date(1970, 1, 1)) + boost::posix_time::microseconds(us.count());
+		oss << ptime;
+
+		return oss.str();
+	}
+	catch (const std::exception &e)
+	{
+		LOG_ERR << "DateTime::formatRFC3339Time() Failed to format RFC3339 time: " << e.what();
+		return {};
+	}
+}
+
 boost::posix_time::time_duration DateTime::pickDayTimeUtcDuration(const TimePoint &time) noexcept
 {
 	try
@@ -311,54 +346,19 @@ boost::posix_time::time_duration DateTime::pickDayTimeUtcDuration(const TimePoin
 	}
 }
 
-boost::posix_time::time_duration DateTime::parseDayTimeUtcDuration(const std::string &strTime)
+DateTime::TimeZonePtr DateTime::getOutputPosixZone()
 {
-	constexpr const char *fname = "DateTime::parseDayTimeUtcDuration() ";
-
-	std::string timeStr = strTime;
-	const std::string posixTimezone = getISO8601TimeZone(timeStr);
-
-	if (!posixTimezone.empty())
+	std::lock_guard lock(s_outputZoneMutex);
+	if (!s_outputPosixZone)
 	{
-		timeStr = timeStr.substr(0, timeStr.length() - posixTimezone.length());
+		s_outputPosixZone = getLocalPosixZone();
 	}
-
-	const auto start = timeStr.find_first_not_of(" \t");
-	const auto end = timeStr.find_last_not_of(" \t");
-	if (start != std::string::npos)
-	{
-		timeStr = timeStr.substr(start, end - start + 1);
-	}
-
-	const auto duration = boost::posix_time::duration_from_string(timeStr);
-
-	std::ostringstream fakeDateStream;
-	fakeDateStream << "2000-01-01T" << std::setfill('0') << std::setw(2) << duration.hours() << ":" << std::setfill('0')
-				   << std::setw(2) << duration.minutes() << ":" << std::setfill('0') << std::setw(2) << duration.seconds();
-
-	const auto timePoint = parseISO8601DateTime(fakeDateStream.str(), posixTimezone);
-	const auto result = pickDayTimeUtcDuration(timePoint);
-
-	LOG_DBG << fname << "Parsed <" << strTime << "> with zone <" << posixTimezone << "> to <" << formatISO8601Time(timePoint)
-			<< "> with duration: " << result;
-
-	return result;
+	return s_outputPosixZone;
 }
 
-std::string DateTime::reducePosixZone(const std::string &strTime)
+DateTime::TimeZonePtr DateTime::getLocalPosixZone()
 {
-	const auto tzPos = strTime.find_last_of("+-");
-	if (tzPos == std::string::npos)
-	{
-		return strTime;
-	}
-
-	std::string result = strTime;
-	while (result.length() >= 3 && Utility::endWith(result, ":00"))
-	{
-		if (result.length() - 3 <= tzPos + 1)
-			break;
-		result.resize(result.length() - 3);
-	}
-	return result;
+	std::call_once(s_localZoneInitFlag,
+				   []() { s_localPosixZone = boost::local_time::time_zone_ptr(new MachineTimeZone()); });
+	return s_localPosixZone;
 }

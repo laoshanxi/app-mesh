@@ -80,6 +80,8 @@ std::string DurationParse::compose(int time, bool weekMode)
 	return composedDuration;
 }
 
+int DurationParse::extractInt(const std::string &str) { return std::stoi(str.substr(0, str.length() - 1)); }
+
 int DurationParse::parsePart(const std::string &mode, const std::string &regexPart)
 {
 	const static char fname[] = "DurationParse::parsePart ";
@@ -155,5 +157,3 @@ void DurationParse::composePart(const std::string &mode, int &totalTime, std::st
 
 	composedDuration += result;
 }
-
-int DurationParse::extractInt(const std::string &str) { return std::stoi(str.substr(0, str.length() - 1)); }

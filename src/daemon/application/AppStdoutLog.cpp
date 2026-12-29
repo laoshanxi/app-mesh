@@ -18,8 +18,6 @@ AppLogFile::~AppLogFile()
 		Utility::removeFile(getFileName());
 }
 
-void AppLogFile::detachFile() { m_ownsFile = false; }
-
 void AppLogFile::increaseIndex()
 {
 	const static char fname[] = "AppLogFile::increaseIndex() ";
@@ -43,6 +41,8 @@ void AppLogFile::increaseIndex()
 
 const std::string AppLogFile::getFileName() const { return logFileName(m_fileName, m_index); }
 
+void AppLogFile::detachFile() { m_ownsFile = false; }
+
 LogFileQueue::LogFileQueue(const std::string &baseFileName, int queueSize)
 	: m_baseFileName(baseFileName), m_queueSize(queueSize + 1)
 {
@@ -61,14 +61,6 @@ LogFileQueue::~LogFileQueue()
 	{
 		AppLogFile autoDeleteFile(m_baseFileName, i);
 	}
-}
-
-void LogFileQueue::detachFiles()
-{
-	std::lock_guard guard(m_mutex);
-	for (auto &file : m_fileQueue)
-		file->detachFile();
-	m_sweepFiles = false;
 }
 
 void LogFileQueue::enqueue()
@@ -108,4 +100,12 @@ const std::string LogFileQueue::getFileName(int index)
 	}
 	throw NotFoundException(
 		Utility::stringFormat("no such index <%d> of stdout log file for <%s>", index, m_baseFileName.c_str()));
+}
+
+void LogFileQueue::detachFiles()
+{
+	std::lock_guard guard(m_mutex);
+	for (auto &file : m_fileQueue)
+		file->detachFile();
+	m_sweepFiles = false;
 }

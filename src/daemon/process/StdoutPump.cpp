@@ -195,8 +195,6 @@ private:
 	std::atomic<bool> m_stopped{false};
 };
 
-void StopStdoutPumpPoller() { PumpPoller::instance().shutdown(); }
-
 StdoutPump::StdoutPump(std::string appName, int pipeReadFd, int diskWriteFd, std::shared_ptr<std::mutex> diskMutex,
 					   std::string stdoutFile, size_t maxBytes)
 	: m_appName(std::move(appName)), m_pipeReadFd(pipeReadFd), m_diskWrite(diskWriteFd), m_diskMutex(std::move(diskMutex)),
@@ -315,18 +313,6 @@ void StdoutPump::handleReadable()
 	}
 }
 
-void StdoutPump::accumulate(size_t length)
-{
-	teeToDisk(m_readBuf.data(), length);
-	if (m_batch.empty())
-	{
-		m_batchStart = m_acceptedBytes.load(std::memory_order_relaxed);
-		m_batchSince = std::chrono::steady_clock::now();
-	}
-	m_batch.append(m_readBuf.data(), length);
-	m_acceptedBytes.fetch_add(static_cast<long>(length), std::memory_order_acq_rel);
-}
-
 void StdoutPump::flushIdle()
 {
 	if (m_stopped.load(std::memory_order_acquire) || m_batch.empty())
@@ -368,6 +354,18 @@ void StdoutPump::teeToDisk(const char *data, size_t length)
 		written += static_cast<size_t>(w);
 	}
 	m_diskWritten += written;
+}
+
+void StdoutPump::accumulate(size_t length)
+{
+	teeToDisk(m_readBuf.data(), length);
+	if (m_batch.empty())
+	{
+		m_batchStart = m_acceptedBytes.load(std::memory_order_relaxed);
+		m_batchSince = std::chrono::steady_clock::now();
+	}
+	m_batch.append(m_readBuf.data(), length);
+	m_acceptedBytes.fetch_add(static_cast<long>(length), std::memory_order_acq_rel);
 }
 
 void StdoutPump::flushBatch(bool flushAll)
@@ -417,5 +415,7 @@ void StdoutPump::dispatchPayload(long start, std::string &&payload)
 		LOG_WAR << fname << "dispatch failed for app=" << m_appName << ": " << e.what();
 	}
 }
+
+void StopStdoutPumpPoller() { PumpPoller::instance().shutdown(); }
 
 #endif

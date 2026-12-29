@@ -221,13 +221,13 @@ std::vector<AuthReplication::AcceptedToken> VaultClient::listReplicationTokens(c
 	return tokens;
 }
 
-std::string VaultClient::loginAppRole(const Config &config, const std::string &roleId, const std::string &secretId)
-{
-	return loginAppRoleWithLease(config, roleId, secretId).first;
-}
-
 std::string VaultClient::readReplicationToken(const Config &config, const std::string &label)
 {
 	auto cred = resolveAccessToken(config);
 	return readReplicationTokenWithCredential(config, cred, label);
+}
+
+std::string VaultClient::loginAppRole(const Config &config, const std::string &roleId, const std::string &secretId)
+{
+	return loginAppRoleWithLease(config, roleId, secretId).first;
 }

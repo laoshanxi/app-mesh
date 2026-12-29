@@ -121,6 +121,25 @@ private:
 	const std::size_t m_intervalMilliseconds;
 };
 
+long TimerHandler::registerTimer(std::size_t delayMilliseconds, std::size_t intervalMilliseconds, const std::string &from,
+								 const TimerCallback &handler)
+{
+	return TIMER_MANAGER::instance()->registerTimer(delayMilliseconds, intervalMilliseconds, from, shared_from_this(),
+													handler);
+}
+
+long TimerHandler::registerTimer(std::atomic_long &timerId, std::size_t delayMilliseconds, std::size_t intervalMilliseconds,
+								 const std::string &from, const TimerCallback &handler)
+{
+	return TIMER_MANAGER::instance()->registerTimer(timerId, delayMilliseconds, intervalMilliseconds, from,
+													shared_from_this(), handler);
+}
+
+bool TimerHandler::cancelTimer(std::atomic_long &timerId) noexcept
+{
+	return TIMER_MANAGER::instance()->cancelTimer(timerId);
+}
+
 TimerManager::TimerManager() : m_workGuard(boost::asio::make_work_guard(m_ioContext))
 {
 	const static char fname[] = "TimerManager::TimerManager() ";
@@ -157,26 +176,6 @@ TimerManager::~TimerManager()
 	remainingTimers.clear();
 }
 
-long TimerManager::allocateTimerToken() noexcept
-{
-	std::lock_guard registryGuard(m_timerRegistryMutex);
-	if (!isValidTimerId(m_nextTimerToken))
-		return INVALID_TIMER_ID;
-
-	const long timerToken = m_nextTimerToken;
-	m_nextTimerToken = (m_nextTimerToken == std::numeric_limits<long>::max()) ? INVALID_TIMER_ID : m_nextTimerToken + 1;
-	return timerToken;
-}
-
-void TimerManager::releaseTimerToken(long timerToken) noexcept
-{
-	if (!isValidTimerId(timerToken))
-		return;
-
-	std::lock_guard registryGuard(m_timerRegistryMutex);
-	m_timerRegistry.erase(timerToken);
-}
-
 long TimerManager::registerTimer(std::size_t delayMilliseconds, std::size_t intervalMilliseconds, const std::string &from,
 								 std::shared_ptr<TimerHandler> timerObj, const TimerCallback &handler)
 {
@@ -193,6 +192,55 @@ long TimerManager::registerTimer(std::atomic_long &timerId, std::size_t delayMil
 		cancelTimer(previousId);
 	return registerTimerImpl(&timerId, delayMilliseconds, intervalMilliseconds, from, std::move(timerObj), handler);
 }
+
+long TimerManager::registerTimer(std::size_t delayMilliseconds, std::size_t intervalMilliseconds, const std::string &from,
+								 const TimerCallback &handler)
+{
+	return this->registerTimer(delayMilliseconds, intervalMilliseconds, from, nullptr, handler);
+}
+
+bool TimerManager::cancelTimer(long timerToken) noexcept
+{
+	const static char fname[] = "TimerManager::cancelTimer() ";
+
+	if (!isValidTimerId(timerToken))
+		return false;
+
+	std::shared_ptr<TimerState> timer;
+	{
+		std::lock_guard registryGuard(m_timerRegistryMutex);
+		const auto registered = m_timerRegistry.find(timerToken);
+		if (registered == m_timerRegistry.end())
+		{
+			LOG_DBG << fname << "timer token <" << timerToken << "> already released";
+			return false;
+		}
+		timer = registered->second;
+		m_timerRegistry.erase(registered);
+	}
+
+	try
+	{
+		boost::asio::post(m_ioContext, [timer = std::move(timer)]() { timer->cancel(); });
+	}
+	catch (...)
+	{
+		std::lock_guard registryGuard(m_timerRegistryMutex);
+		m_timerRegistry[timerToken] = std::move(timer);
+		LOG_ERR << fname << "timer token <" << timerToken << "> cancel post failed";
+		return false;
+	}
+	LOG_DBG << fname << "timer token <" << timerToken << "> canceled";
+	return true;
+}
+
+bool TimerManager::cancelTimer(std::atomic_long &timerId) noexcept
+{
+	std::lock_guard idGuard(m_timerIdMutex);
+	long thisId = timerId.exchange(INVALID_TIMER_ID);
+	return isValidTimerId(thisId) && cancelTimer(thisId);
+}
+
 
 long TimerManager::registerTimerImpl(std::atomic_long *ownerTimerId, std::size_t delayMilliseconds,
 									 std::size_t intervalMilliseconds, const std::string &from,
@@ -247,70 +295,22 @@ long TimerManager::registerTimerImpl(std::atomic_long *ownerTimerId, std::size_t
 	return INVALID_TIMER_ID;
 }
 
-long TimerManager::registerTimer(std::size_t delayMilliseconds, std::size_t intervalMilliseconds, const std::string &from,
-								 const TimerCallback &handler)
+long TimerManager::allocateTimerToken() noexcept
 {
-	return this->registerTimer(delayMilliseconds, intervalMilliseconds, from, nullptr, handler);
+	std::lock_guard registryGuard(m_timerRegistryMutex);
+	if (!isValidTimerId(m_nextTimerToken))
+		return INVALID_TIMER_ID;
+
+	const long timerToken = m_nextTimerToken;
+	m_nextTimerToken = (m_nextTimerToken == std::numeric_limits<long>::max()) ? INVALID_TIMER_ID : m_nextTimerToken + 1;
+	return timerToken;
 }
 
-bool TimerManager::cancelTimer(long timerToken) noexcept
+void TimerManager::releaseTimerToken(long timerToken) noexcept
 {
-	const static char fname[] = "TimerManager::cancelTimer() ";
-
 	if (!isValidTimerId(timerToken))
-		return false;
+		return;
 
-	std::shared_ptr<TimerState> timer;
-	{
-		std::lock_guard registryGuard(m_timerRegistryMutex);
-		const auto registered = m_timerRegistry.find(timerToken);
-		if (registered == m_timerRegistry.end())
-		{
-			LOG_DBG << fname << "timer token <" << timerToken << "> already released";
-			return false;
-		}
-		timer = registered->second;
-		m_timerRegistry.erase(registered);
-	}
-
-	try
-	{
-		boost::asio::post(m_ioContext, [timer = std::move(timer)]() { timer->cancel(); });
-	}
-	catch (...)
-	{
-		std::lock_guard registryGuard(m_timerRegistryMutex);
-		m_timerRegistry[timerToken] = std::move(timer);
-		LOG_ERR << fname << "timer token <" << timerToken << "> cancel post failed";
-		return false;
-	}
-	LOG_DBG << fname << "timer token <" << timerToken << "> canceled";
-	return true;
-}
-
-bool TimerManager::cancelTimer(std::atomic_long &timerId) noexcept
-{
-	std::lock_guard idGuard(m_timerIdMutex);
-	long thisId = timerId.exchange(INVALID_TIMER_ID);
-	return isValidTimerId(thisId) && cancelTimer(thisId);
-}
-
-
-long TimerHandler::registerTimer(std::size_t delayMilliseconds, std::size_t intervalMilliseconds, const std::string &from,
-								 const TimerCallback &handler)
-{
-	return TIMER_MANAGER::instance()->registerTimer(delayMilliseconds, intervalMilliseconds, from, shared_from_this(),
-													handler);
-}
-
-long TimerHandler::registerTimer(std::atomic_long &timerId, std::size_t delayMilliseconds, std::size_t intervalMilliseconds,
-								 const std::string &from, const TimerCallback &handler)
-{
-	return TIMER_MANAGER::instance()->registerTimer(timerId, delayMilliseconds, intervalMilliseconds, from,
-													shared_from_this(), handler);
-}
-
-bool TimerHandler::cancelTimer(std::atomic_long &timerId) noexcept
-{
-	return TIMER_MANAGER::instance()->cancelTimer(timerId);
+	std::lock_guard registryGuard(m_timerRegistryMutex);
+	m_timerRegistry.erase(timerToken);
 }

@@ -3,6 +3,48 @@
 
 AppBehavior::AppBehavior() : m_exitEvent(AppBehavior::Action::STANDBY) {}
 
+std::string AppBehavior::action2str(AppBehavior::Action action)
+{
+	switch (action)
+	{
+	case Action::STANDBY:
+		return JSON_KEY_APP_behavior_standby;
+	case Action::RESTART:
+		return JSON_KEY_APP_behavior_restart;
+	case Action::KEEPALIVE:
+		return JSON_KEY_APP_behavior_keepalive;
+	case Action::REMOVE:
+		return JSON_KEY_APP_behavior_remove;
+	default:
+		return JSON_KEY_APP_behavior_standby;
+	}
+}
+
+AppBehavior::Action AppBehavior::str2action(const std::string &actionStr)
+{
+	const static char fname[] = "AppBehavior::str2action() ";
+
+	if (Utility::strTolower(actionStr) == JSON_KEY_APP_behavior_standby)
+	{
+		return AppBehavior::Action::STANDBY;
+	}
+	else if (Utility::strTolower(actionStr) == JSON_KEY_APP_behavior_restart)
+	{
+		return AppBehavior::Action::RESTART;
+	}
+	else if (Utility::strTolower(actionStr) == JSON_KEY_APP_behavior_keepalive)
+	{
+		return AppBehavior::Action::KEEPALIVE;
+	}
+	else if (Utility::strTolower(actionStr) == JSON_KEY_APP_behavior_remove)
+	{
+		return AppBehavior::Action::REMOVE;
+	}
+	LOG_WAR << fname << "Invalid behavior action <" << actionStr << ">";
+	throw std::invalid_argument("invalid behavior action <" + actionStr +
+								">: expected standby, restart, keepalive, or remove");
+}
+
 void AppBehavior::behaviorInit(Json::Value config)
 {
 	const static char fname[] = "AppBehavior::behaviorInit() ";
@@ -55,48 +97,6 @@ Json::Value AppBehavior::behaviorAsJson()
 		result[JSON_KEY_APP_behavior_exit_code_actions] = std::move(controls);
 	}
 	return result;
-}
-
-std::string AppBehavior::action2str(AppBehavior::Action action)
-{
-	switch (action)
-	{
-	case Action::STANDBY:
-		return JSON_KEY_APP_behavior_standby;
-	case Action::RESTART:
-		return JSON_KEY_APP_behavior_restart;
-	case Action::KEEPALIVE:
-		return JSON_KEY_APP_behavior_keepalive;
-	case Action::REMOVE:
-		return JSON_KEY_APP_behavior_remove;
-	default:
-		return JSON_KEY_APP_behavior_standby;
-	}
-}
-
-AppBehavior::Action AppBehavior::str2action(const std::string &actionStr)
-{
-	const static char fname[] = "AppBehavior::str2action() ";
-
-	if (Utility::strTolower(actionStr) == JSON_KEY_APP_behavior_standby)
-	{
-		return AppBehavior::Action::STANDBY;
-	}
-	else if (Utility::strTolower(actionStr) == JSON_KEY_APP_behavior_restart)
-	{
-		return AppBehavior::Action::RESTART;
-	}
-	else if (Utility::strTolower(actionStr) == JSON_KEY_APP_behavior_keepalive)
-	{
-		return AppBehavior::Action::KEEPALIVE;
-	}
-	else if (Utility::strTolower(actionStr) == JSON_KEY_APP_behavior_remove)
-	{
-		return AppBehavior::Action::REMOVE;
-	}
-	LOG_WAR << fname << "Invalid behavior action <" << actionStr << ">";
-	throw std::invalid_argument("invalid behavior action <" + actionStr +
-								">: expected standby, restart, keepalive, or remove");
 }
 
 AppBehavior::Action AppBehavior::exitAction(int code)

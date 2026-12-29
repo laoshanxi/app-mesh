@@ -26,15 +26,6 @@ void FdFileStream::attach(int fd)
 	m_good = fd >= 0;
 }
 
-void FdFileStream::close()
-{
-	if (m_fd >= 0)
-	{
-		::close(m_fd);
-		m_fd = -1;
-	}
-}
-
 std::streamsize FdFileStream::read(char *buf, std::size_t size)
 {
 	std::streamsize total = 0;
@@ -78,6 +69,15 @@ void FdFileStream::write(const char *buf, std::size_t size)
 			continue;
 		m_good = false;
 		break;
+	}
+}
+
+void FdFileStream::close()
+{
+	if (m_fd >= 0)
+	{
+		::close(m_fd);
+		m_fd = -1;
 	}
 }
 

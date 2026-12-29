@@ -16,13 +16,6 @@ HealthCheckTask::~HealthCheckTask()
 		m_worker.join();
 }
 
-void HealthCheckTask::start()
-{
-	if (m_worker.joinable())
-		return;
-	m_worker = std::thread(&HealthCheckTask::run, this);
-}
-
 void HealthCheckTask::doHealthCheck()
 {
 	const static char fname[] = "HealthCheckTask::doHealthCheck() ";
@@ -90,6 +83,13 @@ void HealthCheckTask::doHealthCheck()
 			LOG_WAR << fname << "Health check for <" << app->getName() << "> got unknown exception";
 		}
 	}
+}
+
+void HealthCheckTask::start()
+{
+	if (m_worker.joinable())
+		return;
+	m_worker = std::thread(&HealthCheckTask::run, this);
 }
 
 void HealthCheckTask::run()

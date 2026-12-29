@@ -17,13 +17,13 @@ const std::string &Principal::issuer() const { return m_issuer; }
 const std::string &Principal::subject() const { return m_subject; }
 Principal::Kind Principal::kind() const { return m_kind; }
 
-void Principal::displayName(std::string value) { m_displayName = std::move(value); }
-void Principal::email(std::string value) { m_email = std::move(value); }
-void Principal::connectorId(std::string value) { m_connectorId = std::move(value); }
-
 const std::string &Principal::displayName() const { return m_displayName; }
 const std::string &Principal::email() const { return m_email; }
 const std::string &Principal::connectorId() const { return m_connectorId; }
+
+void Principal::displayName(std::string value) { m_displayName = std::move(value); }
+void Principal::email(std::string value) { m_email = std::move(value); }
+void Principal::connectorId(std::string value) { m_connectorId = std::move(value); }
 
 Json::Value Principal::asJson() const
 {
