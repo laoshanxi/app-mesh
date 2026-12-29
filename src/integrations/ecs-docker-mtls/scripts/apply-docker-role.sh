@@ -38,7 +38,9 @@ try:
 except OSError as error:
     raise SystemExit("cannot read " + path + ": " + (error.strerror or str(error)))
 
-content_lines = [line for line in lines if line.strip() and not line.lstrip().startswith("#")]
+content_lines = [
+    line for line in lines if line.strip() and not line.lstrip().startswith("#") and line.strip() not in ("---", "...")
+]
 if not content_lines or content_lines[0].strip() != "Authorization:":
     raise SystemExit("authorization policy has no Authorization root: " + path)
 if "  principals:" not in lines:

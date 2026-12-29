@@ -445,6 +445,8 @@ void AppHandler::apiAppAdd(const std::shared_ptr<HttpRequest> &message, const Re
 			if (!startError.empty())
 			{
 				config->disableApp(appName, app.get());
+				if (!observed && config->removeApp(appName, app.get()))
+					app->removeDefinitionWorkspaces();
 				throw std::invalid_argument(startError);
 			}
 			result = app->AsJson(true);
