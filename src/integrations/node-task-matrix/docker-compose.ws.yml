@@ -15,14 +15,24 @@ services:
       - |
         exec("""import socket,threading
         def pipe(a,b):
-          while True:
-            d=a.recv(65536)
-            if not d: break
-            b.sendall(d)
+          try:
+            while True:
+              d=a.recv(65536)
+              if not d: break
+              b.sendall(d)
+          except OSError:
+            pass
+          finally:
+            try: b.shutdown(socket.SHUT_WR)
+            except OSError: pass
         s=socket.socket();s.setsockopt(socket.SOL_SOCKET,socket.SO_REUSEADDR,1)
         s.bind(('0.0.0.0',6063));s.listen(64)
         while True:
-          c,_=s.accept();u=socket.create_connection(('appmesh',6063))
+          c,_=s.accept()
+          try:
+            u=socket.create_connection(('appmesh',6063),timeout=10);u.settimeout(None)
+          except OSError:
+            c.close();continue
           threading.Thread(target=pipe,args=(c,u),daemon=True).start()
           threading.Thread(target=pipe,args=(u,c),daemon=True).start()
         """)

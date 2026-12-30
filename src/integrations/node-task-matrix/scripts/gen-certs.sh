@@ -138,7 +138,8 @@ for spec in "${NODES[@]}"; do
     [[ "${spec}" == *=* ]] || { echo "node must use name=san1,san2: ${spec}" >&2; exit 2; }
     name=${spec%%=*}
     sans=${spec#*=}
-    [[ "${name}" =~ ^[A-Za-z0-9._-]+$ ]] || { echo "invalid node name: ${name}" >&2; exit 2; }
+    # "." and ".." pass the regex but escape nodes/ (keys would land in the CA root)
+    [[ "${name}" =~ ^[A-Za-z0-9._-]+$ && "${name}" != "." && "${name}" != ".." ]] || { echo "invalid node name: ${name}" >&2; exit 2; }
     normalized=""
     [[ -n "${sans//[[:space:],]/}" ]] || { echo "node must specify at least one SAN: ${spec}" >&2; exit 2; }
     IFS=',' read -ra entries <<< "${sans}"

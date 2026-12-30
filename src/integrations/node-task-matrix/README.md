@@ -131,7 +131,7 @@ appmesh-auth.sh service-client-secret appmesh-container-agent                  #
 
 Every task carries a `metadata` JSON object. The control side attaches it at registration (`--metadata '{"task_id":"T-1001","job":"..."}'`; batch actions attach `task/type/mode/control` automatically) and reads it back with `status` or `list`.
 
-- The daemon persists `metadata` with the application and returns it to every principal that may view the application. The body limit is 4 MiB.
+- The daemon persists `metadata` with the application and returns it to every principal that may view the application. The body limit is 4 MiB. The control side passes the metadata JSON as a command argument, so the shell argument limit applies first.
 - For native applications the daemon also feeds `metadata` to the process as stdin. Treat it as non-secret and do not combine it with `stdin: pipe` (the daemon rejects that combination).
 - For Docker applications `metadata` doubles as the container definition (`HostConfig` lives there); the task fields coexist with it.
 
@@ -286,7 +286,6 @@ See `java-control/control.properties.example`. Key points:
 
 ```bash
 cd src/integrations/node-task-matrix/java-control
-(cd ../../../sdk/java && mvn -q -DskipTests install)   # once, if SDK 3.2.10 is not published
 mvn -q package dependency:copy-dependencies -DincludeScope=runtime -DoutputDirectory=target/lib
 ```
 

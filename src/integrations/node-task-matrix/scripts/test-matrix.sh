@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Functional and load battery for the 4 deployment scenarios, driven by the
+# Functional and load battery for the 5 deployment scenarios, driven by the
 # Java control side. usage: test-matrix.sh <control.properties> [node ...]
 set -uo pipefail
 CFG=${1:?usage: test-matrix.sh <control.properties> [node ...]}

@@ -20,8 +20,10 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Properties;
+import java.util.Set;
 import java.util.TreeSet;
 import java.util.concurrent.ConcurrentLinkedQueue;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -39,6 +41,10 @@ import org.json.JSONObject;
 public final class AppControl {
     private static final String IMAGES = "/appmesh/docker/images";
     private static final String PYTHON_IMAGE = "python:3.12-alpine";
+    private static final Set<String> ACTIONS = Set.of("permissions", "resources", "list", "status", "health",
+            "register", "update", "register-native", "start", "stop", "restart", "delete", "kill", "watch", "logs",
+            "result", "run", "run-native", "delete-many", "images", "image-inspect", "image-pull", "image-remove",
+            "batch-run", "register-many");
 
     private static final class Node {
         final String name;
@@ -218,6 +224,10 @@ public final class AppControl {
         }
 
         String action = positional.get(0);
+        if (!ACTIONS.contains(action)) {
+            usage();
+            return 2;
+        }
         String[] rest = positional.subList(1, positional.size()).toArray(new String[0]);
         int readTimeoutMs = Integer.parseInt(props.getProperty("http.read_timeout_ms", "3700000"));
         if (onlyNode != null) {
@@ -279,6 +289,11 @@ public final class AppControl {
 
     private static TokenProvider tokenProvider(Node node) throws Exception {
         if (node.anonymous) {
+            if (!isBlank(node.tokenFile) || !isBlank(node.clientId) || !isBlank(node.secretFile)) {
+                throw new IllegalArgumentException("node." + node.name + ".anonymous=true conflicts with"
+                        + " node." + node.name + ".token_file/.client_id/.secret_file;"
+                        + " anonymous nodes must not configure credentials");
+            }
             // Anonymous node: requests carry no Authorization header and the
             // engine maps them to its REST.AnonymousRoles principal.
             return null;
@@ -760,6 +775,7 @@ public final class AppControl {
         int reconnects = 0;
         AtomicInteger received = new AtomicInteger();
         CountDownLatch untilHit = new CountDownLatch(1);
+        boolean subscribedOnce = false;
         while (System.currentTimeMillis() < deadline && untilHit.getCount() > 0) {
             AppMeshClientWSS wss = buildWssClient(node, provider);
             // The demuxer reports a dead channel with a synthetic event; a REST
@@ -782,6 +798,7 @@ public final class AppControl {
                         untilHit.countDown();
                     }
                 });
+                subscribedOnce = true;
                 System.out.println("subscribed to " + appName + " events=" + events);
                 while (System.currentTimeMillis() < deadline && untilHit.getCount() > 0) {
                     if (untilHit.await(1, TimeUnit.SECONDS)) {
@@ -792,6 +809,15 @@ public final class AppControl {
                         System.out.println("connection lost, reconnecting");
                         break;
                     }
+                }
+            } catch (AppMeshHttpException e) {
+                if (e.getStatusCode() >= 400 && e.getStatusCode() < 500) {
+                    // Deterministic server rejection: fail fast, not a flash cut.
+                    throw e;
+                }
+                if (System.currentTimeMillis() < deadline && untilHit.getCount() > 0) {
+                    reconnects++;
+                    System.out.println("connection lost (" + e.getMessage() + "), reconnecting");
                 }
             } catch (Exception e) {
                 if (System.currentTimeMillis() < deadline && untilHit.getCount() > 0) {
@@ -805,6 +831,9 @@ public final class AppControl {
                 break;
             }
             Thread.sleep(1000);
+        }
+        if (!subscribedOnce) {
+            throw new IOException("watch never established a connection to " + node.wsHost + ":" + node.wsPort);
         }
         System.out.println("watch app=" + appName + " events=" + received.get() + " reconnects=" + reconnects);
         if (until != null && untilHit.getCount() > 0) {
@@ -992,19 +1021,20 @@ public final class AppControl {
      */
     private static int fleetDispatch(List<Node> nodes, int readTimeoutMs, String action, String[] args)
             throws Exception {
-        String countOption = "register-many".equals(action) ? "--count" : "--tasks";
         int defaultCount = "register-many".equals(action) ? 10 : 20;
         int requested = defaultCount;
         List<String> rest = new ArrayList<>();
         for (int i = 0; i < args.length; i++) {
-            if (countOption.equals(args[i])) {
-                requested = parsePositiveInt(requireValue(args, ++i, countOption), countOption);
+            if ("--tasks".equals(args[i]) || "--count".equals(args[i])) {
+                String flag = args[i];
+                requested = parsePositiveInt(requireValue(args, ++i, flag), flag);
             } else {
                 rest.add(args[i]);
             }
         }
         String[] passThrough = rest.toArray(new String[0]);
-        List<AppMeshClient> clients = new ArrayList<>();
+        // Batch pool threads append their per-thread client to this list.
+        List<AppMeshClient> clients = new CopyOnWriteArrayList<>();
         List<NodeCapacity> capacities = new ArrayList<>();
         boolean failed = false;
         try {
@@ -1304,7 +1334,7 @@ public final class AppControl {
             });
         }
         pool.shutdown();
-        if (!pool.awaitTermination(300L, TimeUnit.SECONDS)) {
+        if (!pool.awaitTermination((long) count * readTimeoutMs / 1000L / concurrency + 60L, TimeUnit.SECONDS)) {
             pool.shutdownNow();
             throw new IOException("register-many timed out");
         }
@@ -1593,7 +1623,7 @@ public final class AppControl {
     private static void usage() {
         System.err.println("usage: AppControl --config control.properties [--node <name>] "
                 + "{permissions|resources|list|status <app>|health <app>"
-                + "|register <app> <image> <command> [options]|register-native <app> <command> [options]"
+                + "|register|update <app> <image> <command> [options]|register-native <app> <command> [options]"
                 + "|start <app>|stop <app>|restart <app>|delete <app>|kill <app>"
                 + "|logs <app> [--follow [seconds]]|result <app>"
                 + "|run <image> <command> [--timeout s] [--metadata json]"
