@@ -825,6 +825,18 @@ void AppMeshDaemon::initializeRestService()
 	}
 	const bool listenV6 = listenIp.find(':') != std::string::npos;
 
+	const auto anonymousRoles = config->anonymousRoles();
+	if (!anonymousRoles.empty())
+	{
+		LOG_WAR << fname << "Anonymous access is enabled (REST.AnonymousRoles): unauthenticated requests act as the "
+						   "principal <system:anonymous> holding roles "
+				<< JSON::dump(JSON::toJsonArray(anonymousRoles)) << "; anyone who can reach the listener holds these roles";
+		if (listenIp != "::1" && !Utility::startWith(listenIp, "127."))
+			LOG_WAR << fname << "The REST listener <" << listenIp
+					<< "> is not loopback: every reachable host can act as <system:anonymous>; bind "
+					   "REST.RestListenAddress to a loopback interface or remove REST.AnonymousRoles";
+	}
+
 	if (config->getTcpApiPort())
 	{
 		const trantor::InetAddress tcpAddr(listenIp, static_cast<uint16_t>(config->getTcpApiPort()), listenV6);
@@ -1084,6 +1096,12 @@ void AppMeshDaemon::startStartupApplications()
 void AppMeshDaemon::prewarmAuthentication()
 {
 	const static char fname[] = "AppMeshDaemon::prewarmAuthentication() ";
+	if (!Configuration::instance()->anonymousRoles().empty())
+	{
+		LOG_WAR << fname << "Anonymous access is enabled (REST.AnonymousRoles): skipping the OIDC readiness gate, "
+						   "unauthenticated requests are served as <system:anonymous>";
+		return;
+	}
 	const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(120);
 	std::string lastError;
 	while (!QuitHandler::instance()->shouldExit())

@@ -11,7 +11,7 @@ if _ENV is not None:
     _VALUE = {"false": False, "0": False, "no": False, "true": True, "1": True, "yes": True}.get(_ENV.lower(), _ENV)
     _ORIG = AppMeshClient._resolve_ssl_verify.__func__
 
-    def _resolve(cls, ssl_verify):
-        return _VALUE if ssl_verify is None else _ORIG(cls, ssl_verify)
+    def _resolve(cls, ssl_verify, plain_transport=False):
+        return _VALUE if ssl_verify is None else _ORIG(cls, ssl_verify, plain_transport=plain_transport)
 
     AppMeshClient._resolve_ssl_verify = classmethod(_resolve)

@@ -190,6 +190,18 @@ std::string RestBase::permissionCheck(const std::shared_ptr<HttpRequest> &messag
 		return message->transportPrincipalId();
 	}
 
+	if (!message->m_headers.count(HTTP_HEADER_JWT_Authorization))
+	{
+		const auto anonymous = Security::anonymousPrincipalId();
+		if (!anonymous.empty())
+		{
+			Security::requirePermission(anonymous, permission);
+			LOG_DBG << fname << "Authentication successful for client: " << message->m_remote_address
+					<< ", principal: " << anonymous << ", permission: " << (permission.empty() ? "none" : permission);
+			return anonymous;
+		}
+	}
+
 	const auto token = getBearerToken(message);
 	if (token.compare(0, std::char_traits<char>::length(InternalCapability::PREFIX), InternalCapability::PREFIX) == 0)
 	{

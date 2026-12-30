@@ -608,6 +608,8 @@ processes must re-authenticate after the access token expires.
 
 `app-view` lists and reads the applications the share bits allow: those owned by the caller and those shared with other users. `app-view-all` sees every application regardless of ownership and implies `app-view`; grant it to monitoring or maintenance identities that need cluster-wide visibility.
 
+Requests without a credential get the roles configured in `REST.AnonymousRoles` (see [Anonymous access](Security.md#anonymous-access) in the Security guide).
+
 ### Ports
 
 [Ports.md](../deploy/Ports.md) is the port specification. The identity listeners are:

@@ -86,6 +86,7 @@ public:
 	void validateReplicatedPolicy(const Json::Value &root) const;
 
 	static const std::string &systemPrincipalId();
+	static const std::string &anonymousPrincipalId();
 	static bool migrateLegacyAdministratorPolicy(Json::Value &root);
 
 private:

@@ -88,6 +88,10 @@ void ConfigHandler::apiBasicConfigSet(const std::shared_ptr<HttpRequest> &messag
 												" is startup-only: set it in config.yaml and restart the daemon");
 			}
 		}
+		const Json::Value rest = json.get(JSON_KEY_REST, Json::Value());
+		if (rest.isMember(JSON_KEY_AnonymousRoles) &&
+			rest[JSON_KEY_AnonymousRoles] != current[JSON_KEY_REST][JSON_KEY_AnonymousRoles])
+			throw std::invalid_argument("REST.AnonymousRoles is startup-only: set it in config.yaml and restart the daemon");
 	}
 	m_context.configuration()->hotUpdateAndSave(json);
 

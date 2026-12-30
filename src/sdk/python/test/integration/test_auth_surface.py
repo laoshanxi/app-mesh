@@ -160,6 +160,7 @@ class TestPublicDiscoveryContract(AuthSurfaceTestBase):
         self.assertIn("authorization_code_pkce", flows)
         self.assertIn("device_code", flows)
         self.assertIn("audience:server:client_id:" + self.auth_config["audience"], self.auth_config["scopes"])
+        self.assertIs(False, self.auth_config.get("anonymous_access"), "anonymous_access off in the default auth mode")
 
     def test_accepted_token_claims_follow_advertised_issuer(self):
         claims = _jwt_payload_claims(self.bearer)

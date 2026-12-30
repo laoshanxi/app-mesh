@@ -19,6 +19,7 @@
 namespace
 {
 	const std::string SYSTEM_PRINCIPAL_ID = "system:appmesh";
+	const std::string ANONYMOUS_PRINCIPAL_ID = "system:anonymous";
 	const char *BUILTIN_AUTH_MODE = "builtin";
 	const char *EXTERNAL_AUTH_MODE = "external";
 	const char *AUTH_STACK_CONFIG_FILE = "auth-stack.yaml";
@@ -267,6 +268,28 @@ void AuthorizationStore::init()
 		}
 	}
 	initializeFirstAdminEnrollment();
+
+	const auto anonymousRoles = Configuration::instance()->anonymousRoles();
+	if (!anonymousRoles.empty() && resolveAuthRole() == "follower")
+		throw std::invalid_argument(
+			"REST.AnonymousRoles cannot be enabled on a follower node; unauthenticated access is not replicated");
+	{
+		std::lock_guard<std::recursive_mutex> snapshotGuard(ReplicationSnapshot::mutex());
+		std::lock_guard guard(m_mutex);
+		m_principals.erase(ANONYMOUS_PRINCIPAL_ID); // stale disk copies lose; the config below decides
+		if (!anonymousRoles.empty())
+		{
+			validateRoles(anonymousRoles);
+			auto anonymous = std::make_shared<AuthorizationPrincipal>(ANONYMOUS_PRINCIPAL_ID, Principal::Kind::System,
+																	  "appmesh-internal", "anonymous");
+			Json::Value policy;
+			policy["roles"] = JSON::toJsonArray(anonymousRoles);
+			anonymous->updatePolicy(policy);
+			m_principals[ANONYMOUS_PRINCIPAL_ID] = std::move(anonymous);
+			LOG_INF << fname << "seeded anonymous principal <" << ANONYMOUS_PRINCIPAL_ID << "> with roles "
+					<< JSON::dump(JSON::toJsonArray(anonymousRoles));
+		}
+	}
 }
 
 std::shared_ptr<AuthorizationPrincipal> AuthorizationStore::resolve(const Principal &principal)
@@ -458,6 +481,10 @@ void AuthorizationStore::updatePrincipal(const std::string &principalId, const J
 	std::lock_guard guard(m_mutex);
 	if (principalId == SYSTEM_PRINCIPAL_ID)
 		throw AuthorizationException("the App Mesh system principal cannot be changed through the authorization API");
+	if (principalId == ANONYMOUS_PRINCIPAL_ID)
+		throw AuthorizationException(
+			"the anonymous principal is derived from REST.AnonymousRoles and cannot be changed through the "
+			"authorization API");
 	requireWritablePolicyLocked();
 
 	mergeDiskPolicyLocked();
@@ -533,6 +560,8 @@ void AuthorizationStore::deletePrincipal(const std::string &principalId)
 	std::lock_guard guard(m_mutex);
 	if (principalId == SYSTEM_PRINCIPAL_ID)
 		throw AuthorizationException("the App Mesh system principal cannot be deleted");
+	if (principalId == ANONYMOUS_PRINCIPAL_ID)
+		throw AuthorizationException("the anonymous principal is derived from REST.AnonymousRoles and cannot be deleted");
 	requireWritablePolicyLocked();
 	mergeDiskPolicyLocked();
 	auto found = m_principals.find(principalId);
@@ -680,6 +709,9 @@ Json::Value AuthorizationStore::issueApiKey(const std::string &principalId)
 	if (principalId == SYSTEM_PRINCIPAL_ID)
 		throw AuthorizationException("API keys are not issued for the App Mesh system principal; sign requests with a "
 									 "user or service principal's key");
+	if (principalId == ANONYMOUS_PRINCIPAL_ID)
+		throw AuthorizationException(
+			"API keys are not issued for the anonymous principal; anonymous requests authenticate without a key");
 	std::lock_guard<std::recursive_mutex> snapshotGuard(ReplicationSnapshot::mutex());
 	std::lock_guard guard(m_mutex);
 	requireWritablePolicyLocked();
@@ -848,6 +880,8 @@ void AuthorizationStore::validateReplicatedPolicy(const Json::Value &root) const
 }
 
 const std::string &AuthorizationStore::systemPrincipalId() { return SYSTEM_PRINCIPAL_ID; }
+
+const std::string &AuthorizationStore::anonymousPrincipalId() { return ANONYMOUS_PRINCIPAL_ID; }
 
 bool AuthorizationStore::migrateLegacyAdministratorPolicy(Json::Value &root)
 {
@@ -1174,7 +1208,10 @@ void AuthorizationStore::saveLocked() const
 	authorization["first_admin_subject"] = m_firstAdminSubject;
 	authorization["first_admin_enrolled"] = m_firstAdminEnrolled;
 	authorization["roles"] = rolesJson();
-	authorization["principals"] = principalsJson();
+	Json::Value principals = principalsJson();
+	// Boot-seeded from REST.AnonymousRoles; runtime state, never policy.
+	principals.removeMember(ANONYMOUS_PRINCIPAL_ID);
+	authorization["principals"] = std::move(principals);
 	Json::Value apiKeys(Json::objectValue);
 	for (const auto &[keyId, key] : m_apiKeys)
 	{

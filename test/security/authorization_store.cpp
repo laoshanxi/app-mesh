@@ -543,3 +543,120 @@ TEST_CASE("legacy built-in administrator upgrade is explicit and does not expand
 	reduced["Authorization"]["roles"]["appmesh-admin"].append(PERMISSION_KEY_app_manage_all);
 	REQUIRE_FALSE(AuthorizationStore::migrateLegacyAdministratorPolicy(reduced));
 }
+
+TEST_CASE("anonymous access seeds system:anonymous from REST.AnonymousRoles without persisting it",
+		  "[security][authorization]")
+{
+	ConfigGuard guard;
+
+	const char *roleEnv = std::getenv("APPMESH_AUTH_ROLE");
+	const char *fromEnv = std::getenv("APPMESH_AUTH_REPLICATION_FROM");
+	unsetenv("APPMESH_AUTH_REPLICATION_FROM");
+	setenv("APPMESH_AUTH_ROLE", "standalone", 1);
+
+	const auto policyFile = Utility::getWorkConfigFilePath(APPMESH_AUTHORIZATION_CONFIG_FILE);
+	const auto writePolicyFile = [&policyFile](const bool withAnonymous = false)
+	{
+		Json::Value root;
+		root["Authorization"]["provisioning"] = "explicit-or-minimal";
+		root["Authorization"]["first_admin_role"] = "appmesh-admin";
+		root["Authorization"]["roles"]["appmesh-admin"] = Json::Value(Json::arrayValue);
+		root["Authorization"]["roles"]["appmesh-viewer"] = Json::Value(Json::arrayValue);
+		root["Authorization"]["roles"]["appmesh-viewer"].append("app-view");
+		root["Authorization"]["principals"]["system:appmesh"]["kind"] = "system";
+		root["Authorization"]["principals"]["system:appmesh"]["issuer"] = "appmesh-internal";
+		root["Authorization"]["principals"]["system:appmesh"]["subject"] = "appmesh";
+		if (withAnonymous)
+		{
+			root["Authorization"]["principals"]["system:anonymous"]["kind"] = "system";
+			root["Authorization"]["principals"]["system:anonymous"]["issuer"] = "appmesh-internal";
+			root["Authorization"]["principals"]["system:anonymous"]["subject"] = "anonymous";
+			root["Authorization"]["principals"]["system:anonymous"]["roles"].append("appmesh-admin");
+		}
+		Utility::createDirectory(fs::path(policyFile).parent_path().string());
+		std::ofstream out(policyFile, std::ios::binary | std::ios::trunc);
+		REQUIRE(out);
+		out << Utility::jsonToYaml(root);
+	};
+	writePolicyFile();
+
+	const auto anonymousId = AuthorizationStore::anonymousPrincipalId();
+	const auto bootWithAnonymousRole = [](const char *role)
+	{
+		Json::Value boot;
+		boot["REST"]["AnonymousRoles"] = Json::Value(Json::arrayValue);
+		boot["REST"]["AnonymousRoles"][0] = role;
+		Configuration::instance(Configuration::FromJson(boot));
+	};
+
+	SECTION("non-empty roles seed the principal, resolve permissions, and stay off disk")
+	{
+		bootWithAnonymousRole("appmesh-viewer");
+		AuthorizationStore store;
+		store.init();
+		const auto anonymous = store.get(anonymousId);
+		REQUIRE(anonymous->kind() == Principal::Kind::System);
+		REQUIRE(anonymous->roles().count("appmesh-viewer") == 1);
+		REQUIRE(store.permissions(anonymousId).count("app-view") == 1);
+		REQUIRE(readFile(policyFile).find(anonymousId) == std::string::npos);
+	}
+
+	SECTION("empty roles leave no anonymous principal")
+	{
+		Configuration::instance(std::make_shared<Configuration>());
+		AuthorizationStore store;
+		store.init();
+		REQUIRE_THROWS_AS(store.get(anonymousId), NotFoundException);
+		REQUIRE(readFile(policyFile).find(anonymousId) == std::string::npos);
+	}
+
+	SECTION("a policy save during anonymous mode leaves no disk copy")
+	{
+		bootWithAnonymousRole("appmesh-viewer");
+		AuthorizationStore store;
+		store.init();
+		Json::Value permissions(Json::arrayValue);
+		permissions.append("app-view");
+		store.updateRole("appmesh-viewer", permissions);
+		REQUIRE(readFile(policyFile).find(anonymousId) == std::string::npos);
+	}
+
+	SECTION("a stale disk copy is dropped on boot")
+	{
+		writePolicyFile(true);
+		Configuration::instance(std::make_shared<Configuration>());
+		AuthorizationStore store;
+		store.init();
+		REQUIRE_THROWS_AS(store.get(anonymousId), NotFoundException);
+	}
+
+	SECTION("an unknown role fails the boot")
+	{
+		bootWithAnonymousRole("appmesh-no-such-role");
+		AuthorizationStore store;
+		REQUIRE_THROWS_AS(store.init(), std::invalid_argument);
+	}
+
+	SECTION("a follower node refuses anonymous access")
+	{
+		setenv("APPMESH_AUTH_ROLE", "follower", 1);
+		bootWithAnonymousRole("appmesh-viewer");
+		AuthorizationStore store;
+		REQUIRE_THROWS_AS(store.init(), std::invalid_argument);
+	}
+
+	roleEnv == nullptr ? unsetenv("APPMESH_AUTH_ROLE") : setenv("APPMESH_AUTH_ROLE", roleEnv, 1);
+	fromEnv == nullptr ? unsetenv("APPMESH_AUTH_REPLICATION_FROM") : setenv("APPMESH_AUTH_REPLICATION_FROM", fromEnv, 1);
+	Utility::removeFile(policyFile);
+	Configuration::instance(std::make_shared<Configuration>());
+}
+
+TEST_CASE("the anonymous principal is read-only through the authorization API", "[security][authorization]")
+{
+	ConfigGuard guard;
+	AuthorizationStore store;
+	const auto anonymousId = AuthorizationStore::anonymousPrincipalId();
+	REQUIRE_THROWS_AS(store.updatePrincipal(anonymousId, Json::Value(Json::objectValue)), AuthorizationException);
+	REQUIRE_THROWS_AS(store.deletePrincipal(anonymousId), AuthorizationException);
+	REQUIRE_THROWS_AS(store.issueApiKey(anonymousId), AuthorizationException);
+}

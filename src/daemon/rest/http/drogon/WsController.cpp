@@ -127,7 +127,12 @@ namespace dgn
 	{
 		const auto trimmed = Utility::stdStringTrim(authorization);
 		if (trimmed.empty())
+		{
+			const auto anonymous = Security::anonymousPrincipalId();
+			if (!anonymous.empty())
+				return anonymous;
 			throw std::domain_error("Authentication required");
+		}
 		if (trimmed.size() > MAX_JWT_TOKEN_LENGTH)
 			throw std::domain_error("Authorization header is too large");
 		const auto bearer = Security::validatedBearerToken(trimmed);

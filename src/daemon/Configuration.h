@@ -83,6 +83,8 @@ public:
 		// CORS origins echoed in Access-Control-Allow-Origin; empty sends none (UI is same-origin).
 		std::set<std::string> m_corsAllowOrigins;
 		std::set<std::string> m_csrfAllowedOrigins; // CSRF: Origins allowed for cookie-auth state-changing requests
+		// Roles granted to unauthenticated requests via system:anonymous; empty enforces auth; startup-only.
+		std::set<std::string> m_anonymousRoles;
 		// Hardening modes (off | audit | enforce); window bounds nonce memory and skew (10..3600s).
 		std::string m_requestReplayProtection;
 		std::string m_requestSignature;
@@ -198,6 +200,7 @@ public:
 	std::string getRequestSignature() const;
 	int getRequestReplayWindowSeconds() const;
 	std::set<std::string> getCsrfAllowedOrigins() const;
+	std::set<std::string> anonymousRoles() const;
 	std::string getFileAllowedBaseDir() const;
 	/// Effective worker threads: configured value or CPU-derived capped default when 0.
 	std::size_t getWorkerThreads() const;

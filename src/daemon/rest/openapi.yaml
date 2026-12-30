@@ -7,7 +7,8 @@ info:
     App Mesh is an OAuth 2.0 protected resource. It trusts one configured issuer.
     This API never accepts usernames, passwords, MFA codes, or upstream IdP
     tokens. Bearer credentials are OIDC access tokens or node-local App Mesh
-    access tokens issued by the administrator command.
+    access tokens issued by the administrator command. When anonymous access is
+    enabled, requests without credentials are accepted.
 servers:
   - url: https://127.0.0.1:6060
 
@@ -1916,6 +1917,10 @@ components:
           default: true
           description: Whether the deployment issues refresh tokens
             (offline_access). False means sessions end at access-token expiry.
+        anonymous_access:
+          type: boolean
+          description: True when requests without credentials are accepted as the
+            principal system:anonymous and authorized against REST.AnonymousRoles.
         first_admin_enrollment:
           $ref: "#/components/schemas/FirstAdminEnrollment"
     FirstAdminEnrollment:

@@ -4,6 +4,7 @@
 #include <cctype>
 
 #include "../../common/Utility.h"
+#include "../Configuration.h"
 #include "AccessTokenStore.h"
 #include "SecurityOidc.h"
 
@@ -86,4 +87,9 @@ void Security::requirePermission(const std::string &principalId, const std::stri
 		LOG_WAR << fname << "principal <" << principalId << "> lacks required permission <" << permission << ">";
 		throw AuthorizationException("Permission denied");
 	}
+}
+
+std::string Security::anonymousPrincipalId()
+{
+	return Configuration::instance()->anonymousRoles().empty() ? std::string{} : AuthorizationStore::anonymousPrincipalId();
 }

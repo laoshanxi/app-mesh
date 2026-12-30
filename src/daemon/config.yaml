@@ -78,6 +78,16 @@ REST:
   # e.g. CsrfAllowedOrigins: ["https://ui.example.com", "https://admin.example.com"]
   CsrfAllowedOrigins: []
 
+  # Anonymous access: roles granted to requests without credentials. When set,
+  # unauthenticated requests are mapped to the built-in principal
+  # system:anonymous and hold exactly these roles. Empty (the default) keeps
+  # authentication mandatory. Set ONLY for a trusted internal network: anyone
+  # who can reach the listener then holds these roles. Startup-only: changes
+  # require a daemon restart (also via APPMESH_REST_AnonymousRoles, comma
+  # separated).
+  # e.g. AnonymousRoles: ["appmesh-admin"]
+  AnonymousRoles: []
+
   # Request replay protection: nonce dedup for authenticated requests.
   # off     - no replay checks
   # audit   - log detected replays, do not reject

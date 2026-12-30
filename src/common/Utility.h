@@ -347,6 +347,7 @@ private:
 #define JSON_KEY_CorsAllowOrigins "CorsAllowOrigins"
 #define JSON_KEY_MetricsRequireAuth "MetricsRequireAuth"
 #define JSON_KEY_CsrfAllowedOrigins "CsrfAllowedOrigins"
+#define JSON_KEY_AnonymousRoles "AnonymousRoles"
 #define JSON_KEY_RequestReplayProtection "RequestReplayProtection"
 #define JSON_KEY_RequestSignature "RequestSignature"
 #define JSON_KEY_RequestReplayWindowSeconds "RequestReplayWindowSeconds"

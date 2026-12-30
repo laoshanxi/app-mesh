@@ -46,13 +46,16 @@ mint_token() {
 }
 
 start_daemon() {
-    local name="$1" base="${2:-7000}"
+    local name="$1" base="${2:-7000}" anon="${3:-}"
     local rest=$((base)) tcp=$((base + 2)) wss=$((base + 3)) ca token
+    local -a anon_args=()
+    [ -n "${anon}" ] && anon_args+=(-e "APPMESH_REST_AnonymousRoles=appmesh-admin")
     if ! docker inspect "${name}" >/dev/null 2>&1; then
         docker run -d --name "${name}" --hostname appmesh-master \
             -p "127.0.0.1:${rest}:6060" -p "127.0.0.1:${tcp}:6062" \
             -p "127.0.0.1:${wss}:6063" \
             -e APPMESH_AUTH_GUEST=on \
+            ${anon_args[@]+"${anon_args[@]}"} \
             "${IMAGE}" >/dev/null \
             || die "cannot start ${name} from ${IMAGE}"
     elif [ "$(docker inspect -f '{{.State.Running}}' "${name}")" != "true" ]; then
@@ -70,6 +73,7 @@ start_daemon() {
         echo "export APPMESH_TEST_WSS_PORT=${wss}"
         echo "export APPMESH_TEST_SSL_VERIFY=${ca}"
         echo "export APPMESH_TEST_ACCESS_TOKEN=${token}"
+        [ -n "${anon}" ] && echo "export APPMESH_TEST_ANONYMOUS=1"
         echo "export APPMESH_IT_CONTAINER=${name}"
     } > "$(env_file "${name}")"
     echo "ready: source $(env_file "${name}")   # container ${name}, REST=${rest} TCP=${tcp} WSS=${wss}"
@@ -94,6 +98,10 @@ run_tests() {
     [ -r "${envf}" ] || die "no env ${envf} — run 'start ${name}' first"
     # shellcheck disable=SC1090
     source "${envf}"
+    local anon_test="src/sdk/python/test/integration/test_anonymous_access.py"
+    if [ "${APPMESH_TEST_ANONYMOUS:-}" = "1" ] && ! printf '%s\n' "$@" | grep -qxF "${anon_test}"; then
+        set -- "$@" "${anon_test}"
+    fi
     local rc=0
     for f in "$@"; do
         [ -f "${f}" ] || die "test file not found: ${f}"
@@ -104,11 +112,12 @@ run_tests() {
 
 [ $# -ge 1 ] || usage
 case "$1" in
-    start)     [ $# -ge 2 ] || usage; start_daemon "$2" "${3:-7000}" ;;
-    stop)      [ $# -ge 2 ] || usage; stop_daemon "$2" ;;
-    stop-all)  stop_all ;;
-    run)       shift; NAME=appmesh-it-default
-               [ "${1:-}" = "--name" ] && { NAME="$2"; shift 2; }
-               [ $# -ge 1 ] || usage; run_tests "${NAME#appmesh-it-}" "$@" ;;
-    *)         usage ;;
+    start)           [ $# -ge 2 ] || usage; start_daemon "$2" "${3:-7000}" ;;
+    start-anonymous) [ $# -ge 2 ] || usage; start_daemon "$2" "${3:-7000}" anonymous ;;
+    stop)            [ $# -ge 2 ] || usage; stop_daemon "$2" ;;
+    stop-all)        stop_all ;;
+    run)             shift; NAME=appmesh-it-default
+                     [ "${1:-}" = "--name" ] && { NAME="$2"; shift 2; }
+                     [ $# -ge 1 ] || usage; run_tests "${NAME#appmesh-it-}" "$@" ;;
+    *)               usage ;;
 esac

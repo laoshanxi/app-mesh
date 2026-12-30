@@ -45,6 +45,77 @@ TEST_CASE("CorsAllowOrigins defaults to empty and hot-reloads", "[security][conf
 	Configuration::instance(std::make_shared<Configuration>());
 }
 
+TEST_CASE("AnonymousRoles default to empty and are startup-only", "[security][config]")
+{
+	Configuration::instance(std::make_shared<Configuration>());
+	SECTION("default keeps authentication mandatory and the config view echoes the key")
+	{
+		REQUIRE(Configuration::instance()->anonymousRoles().empty());
+		REQUIRE(Configuration::instance()->AsJson()["REST"]["AnonymousRoles"].isArray());
+	}
+	SECTION("the boot configuration parses the role list and skips non-string entries")
+	{
+		Json::Value roles(Json::arrayValue);
+		roles.append("appmesh-viewer");
+		roles.append("");
+		roles.append(42);
+		roles.append("appmesh-admin");
+		Json::Value root;
+		root["REST"]["AnonymousRoles"] = roles;
+		const auto parsed = Configuration::FromJson(root)->anonymousRoles();
+		REQUIRE(parsed.size() == 2);
+		REQUIRE(parsed.count("appmesh-viewer") == 1);
+		REQUIRE(parsed.count("appmesh-admin") == 1);
+	}
+	SECTION("a hot update keeps the running roles instead of applying the change")
+	{
+		Json::Value boot;
+		boot["REST"]["AnonymousRoles"] = Json::Value(Json::arrayValue);
+		boot["REST"]["AnonymousRoles"][0] = "appmesh-viewer";
+		Configuration::instance(Configuration::FromJson(boot));
+
+		Json::Value update;
+		update["REST"]["AnonymousRoles"] = Json::Value(Json::arrayValue);
+		update["REST"]["AnonymousRoles"][0] = "appmesh-admin";
+		Configuration::instance()->hotUpdate(update);
+		const auto running = Configuration::instance()->anonymousRoles();
+		REQUIRE(running.size() == 1);
+		REQUIRE(running.count("appmesh-viewer") == 1);
+	}
+	Configuration::instance(std::make_shared<Configuration>());
+}
+
+TEST_CASE("AnonymousRoles can be overridden from the environment as a comma list", "[security][config]")
+{
+	struct EnvGuard
+	{
+		~EnvGuard() { ::unsetenv("APPMESH_REST_AnonymousRoles"); }
+	} guard;
+	::setenv("APPMESH_REST_AnonymousRoles", "appmesh-viewer,appmesh-admin", 1);
+
+	Json::Value root;
+	root["REST"]["AnonymousRoles"] = Json::Value(Json::arrayValue);
+	REQUIRE(Configuration::overrideConfigWithEnv(root));
+	const auto roles = Configuration::FromJson(root)->anonymousRoles();
+	REQUIRE(roles.size() == 2);
+	REQUIRE(roles.count("appmesh-viewer") == 1);
+	REQUIRE(roles.count("appmesh-admin") == 1);
+}
+
+TEST_CASE("AnonymousRoles environment override requires the array key in the configuration", "[security][config]")
+{
+	struct EnvGuard
+	{
+		~EnvGuard() { ::unsetenv("APPMESH_REST_AnonymousRoles"); }
+	} guard;
+	::setenv("APPMESH_REST_AnonymousRoles", "appmesh-viewer", 1);
+
+	Json::Value root;
+	root["REST"]["CorsAllowOrigins"] = Json::Value(Json::arrayValue);
+	REQUIRE(Configuration::overrideConfigWithEnv(root));
+	REQUIRE(Configuration::FromJson(root)->anonymousRoles().empty());
+}
+
 TEST_CASE("TLS verification defaults to on and listener SSL paths are startup-only", "[security][config]")
 {
 	SECTION("an absent key verifies outgoing server certificates")

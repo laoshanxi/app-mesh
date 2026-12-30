@@ -1,4 +1,5 @@
 #include "SecurityOidc.h"
+#include "../Configuration.h"
 #include "AccessTokenStore.h"
 #include "ReplicationSnapshot.h"
 #include "SecretProtector.h"
@@ -73,6 +74,7 @@ Json::Value SecurityOidc::authConfig() const
 {
 	auto config = m_verifier.publicConfig();
 	config["first_admin_enrollment"] = m_authorization.firstAdminEnrollment();
+	config["anonymous_access"] = !Configuration::instance()->anonymousRoles().empty();
 	return config;
 }
 Json::Value SecurityOidc::protectedResourceMetadata() const { return m_verifier.protectedResourceMetadata(); }

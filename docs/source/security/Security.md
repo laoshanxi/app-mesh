@@ -229,6 +229,9 @@ Anonymous forwarding is limited to these discovery requests:
 - `GET /.well-known/oauth-protected-resource`;
 - `GET /appmesh/auth/config`.
 
+The [anonymous access](#anonymous-access) mode does not extend this list. A
+forwarded request outside these paths still requires a bearer.
+
 HTTP, TCP, and WSS can forward normal request methods. HTTP supports one response for each request. Forwarded subscriptions require TCP or WSS because events need a persistent connection.
 
 ## Internal proofs
@@ -298,6 +301,84 @@ The daemon compares signatures in constant time. A request that fails verificati
 - The signed surface is the canonical string only: method, path, query, body hash, timestamp, nonce. Request headers are not signed — `X-File-Path`, `X-File-Overwrite`, the file mode, user, and group headers, and `X-Target-Host` can be rewritten by a TLS-terminating proxy without breaking the signature. Signatures protect the request line and body, not header-based routing decisions.
 - `sortedQuery` joins decoded `key=value` pairs with `&` and does not re-encode, so two distinct raw query strings can share one canonical form (`a=1%26b%3D2` and `a=1&b=2` both canonicalize to `a=1&b=2`). Query consumers in this API are switches and filters; treat the query layer as replay-safe but not tamper-proof against a rewriting proxy.
 - A deployment that terminates TLS at a proxy should enable `RequestSignature` in `enforce` mode. The signature then survives the proxy hop.
+
+## Anonymous access
+
+Anonymous access serves clients that send no `Authorization` header. The
+intended use is a trusted intranet. The mode is off by default. App Mesh then
+requires a valid bearer on every protected request.
+
+### Configuration
+
+`REST.AnonymousRoles` in `config.yaml` controls the mode. The value is a list
+of role names:
+
+```yaml
+# config.yaml
+REST:
+  AnonymousRoles: ["appmesh-admin"]
+```
+
+- An empty list (the default) keeps authentication mandatory.
+- A non-empty list enables the mode. `["appmesh-admin"]` opens the whole API
+  to the intranet. `["appmesh-viewer"]` limits anonymous callers to
+  view-only permissions.
+- The environment variable `APPMESH_REST_AnonymousRoles` overrides the list
+  with a comma-separated value, for example `appmesh-viewer`. The override
+  works only when `config.yaml` already defines `AnonymousRoles` as an array
+  key (`AnonymousRoles: []`).
+
+The setting is startup-only. SIGHUP and a configuration `PUT` do not reload
+the key. Restart the daemon after a change.
+
+### Request decision
+
+The Engine applies these rules:
+
+1. A request without an `Authorization` header authenticates as the anonymous
+   principal `system:anonymous`. The principal holds the configured roles.
+2. A request with an invalid or expired bearer gets `401`. The Engine does not
+   fall back to the anonymous principal.
+3. A request with a valid bearer authenticates as the principal of that
+   token.
+
+RBAC works as usual for the anonymous principal. Roles resolve to
+permissions, namespace rules apply, and resource-level decisions are
+unchanged. A deployment can therefore serve clients with tokens and clients
+without tokens at the same time.
+
+### Transports
+
+- The Engine decides each HTTP (6060) and TCP (6062) request separately.
+- The Engine decides a WSS (6063) connection at the WebSocket upgrade. The
+  connection keeps one identity for its lifetime.
+- A forwarded request still requires a bearer. The `host-forward` gateway
+  path is unchanged.
+- A local `ampt_` token is still rejected on WSS.
+
+### The anonymous principal
+
+The configuration seeds the `system:anonymous` principal of kind `System` at
+startup. The REST API cannot update or delete this principal. The REST API
+cannot issue an API key for it. The configuration is the only source of truth;
+a later boot re-seeds the principal from `REST.AnonymousRoles`.
+
+### Startup behavior and side effects
+
+- The Engine skips the startup readiness gate for OpenID Connect discovery and
+  signing keys. The authentication service can be absent at startup. The
+  Engine fetches discovery data and signing keys when the first token arrives.
+- The startup log prints a WARNING banner. The wording is stronger when a
+  listener binds a non-loopback address.
+- `GET /appmesh/auth/config` adds the boolean field `anonymous_access` to its
+  public response. See [Public authentication
+  endpoints](#public-authentication-endpoints).
+- `REST.MetricsRequireAuth` is independent of this mode. Metrics
+  authentication behaves as before.
+
+Anyone who can reach a listener acts with the configured roles. Do not enable
+anonymous access on an untrusted network. Limit the mode to a trusted
+intranet. Prefer a read-only role over an administrator role.
 
 ## Public authentication endpoints
 

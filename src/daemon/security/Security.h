@@ -63,6 +63,8 @@ public:
 	/// Callback that revalidates a local access token per delivery; empty unless the header carries one.
 	static std::function<bool()> accessTokenRevalidator(const std::string &authorization);
 	static void requirePermission(const std::string &principalId, const std::string &permission);
+	/// Principal ID bound to credential-less requests when anonymous access is enabled; empty otherwise.
+	static std::string anonymousPrincipalId();
 
 private:
 	Security(const Security &) = delete;

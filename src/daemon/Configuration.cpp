@@ -361,6 +361,14 @@ std::shared_ptr<Configuration::JsonRest> Configuration::JsonRest::FromJson(const
 				rest->m_csrfAllowedOrigins.insert(origin.asString());
 		}
 	}
+	if (HAS_JSON_FIELD(jsonValue, JSON_KEY_AnonymousRoles) && jsonValue[JSON_KEY_AnonymousRoles].isArray())
+	{
+		for (const auto &role : jsonValue[JSON_KEY_AnonymousRoles])
+		{
+			if (role.isString() && !role.asString().empty())
+				rest->m_anonymousRoles.insert(role.asString());
+		}
+	}
 	rest->m_fileAllowedBaseDir = GET_JSON_STR_VALUE(jsonValue, JSON_KEY_FileAllowedBaseDir);
 	const auto normalizeMode = [&jsonValue](const char *key, std::string &field)
 	{
@@ -432,6 +440,7 @@ Json::Value Configuration::JsonRest::AsJson() const
 	result[JSON_KEY_MetricsRequireAuth] = (m_metricsRequireAuth);
 	result[JSON_KEY_CorsAllowOrigins] = JSON::toJsonArray(m_corsAllowOrigins);
 	result[JSON_KEY_CsrfAllowedOrigins] = JSON::toJsonArray(m_csrfAllowedOrigins);
+	result[JSON_KEY_AnonymousRoles] = JSON::toJsonArray(m_anonymousRoles);
 	result[JSON_KEY_FileAllowedBaseDir] = std::string(m_fileAllowedBaseDir);
 	result[JSON_KEY_RequestReplayProtection] = std::string(m_requestReplayProtection);
 	result[JSON_KEY_RequestSignature] = std::string(m_requestSignature);
@@ -714,6 +723,9 @@ void Configuration::hotUpdate(Json::Value &jsonValue)
 				SET_COMPARE(this->m_rest->m_corsAllowOrigins, newConfig->m_rest->m_corsAllowOrigins);
 			if (HAS_JSON_FIELD(rest, JSON_KEY_CsrfAllowedOrigins))
 				SET_COMPARE(this->m_rest->m_csrfAllowedOrigins, newConfig->m_rest->m_csrfAllowedOrigins);
+			if (HAS_JSON_FIELD(rest, JSON_KEY_AnonymousRoles) &&
+				newConfig->m_rest->m_anonymousRoles != this->m_rest->m_anonymousRoles)
+				LOG_WAR << fname << "REST.AnonymousRoles is startup-only: the reload is ignored, restart the daemon";
 			if (HAS_JSON_FIELD(rest, JSON_KEY_RequestReplayProtection))
 				SET_COMPARE(this->m_rest->m_requestReplayProtection, newConfig->m_rest->m_requestReplayProtection);
 			if (HAS_JSON_FIELD(rest, JSON_KEY_RequestSignature))
@@ -1539,6 +1551,12 @@ std::set<std::string> Configuration::getCsrfAllowedOrigins() const
 {
 	std::lock_guard guard(m_hotupdateMutex);
 	return m_rest->m_csrfAllowedOrigins;
+}
+
+std::set<std::string> Configuration::anonymousRoles() const
+{
+	std::lock_guard guard(m_hotupdateMutex);
+	return m_rest->m_anonymousRoles;
 }
 
 std::string Configuration::getFileAllowedBaseDir() const
