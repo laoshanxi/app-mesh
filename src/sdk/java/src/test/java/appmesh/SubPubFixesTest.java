@@ -55,12 +55,19 @@ public class SubPubFixesTest {
     }
 
     private static HttpURLConnection fakeConnection(int status) throws IOException {
+        return fakeConnection(status, null);
+    }
+
+    private static HttpURLConnection fakeConnection(int status, String wwwAuthenticate) throws IOException {
         return new HttpURLConnection(new URL("http://appmesh.test")) {
             @Override public void disconnect() {}
             @Override public boolean usingProxy() { return false; }
             @Override public void connect() {}
             @Override public int getResponseCode() { return status; }
             @Override public java.io.InputStream getInputStream() { return body(""); }
+            @Override public String getHeaderField(String name) {
+                return "WWW-Authenticate".equalsIgnoreCase(name) ? wwwAuthenticate : null;
+            }
         };
     }
 
@@ -211,6 +218,8 @@ public class SubPubFixesTest {
     private static class ScriptedTCPClient extends AppMeshClientTCP {
         final List<String> tokens = new ArrayList<>();
         final List<Integer> statuses = new ArrayList<>();
+        // WWW-Authenticate value returned on the first (401) response, or null for none.
+        String challenge401;
         int calls;
 
         ScriptedTCPClient() {
@@ -224,7 +233,7 @@ public class SubPubFixesTest {
             tokens.add(tokenOverride);
             int status = statuses.size() >= calls ? statuses.get(calls - 1) : 200;
             try {
-                return fakeConnection(status);
+                return fakeConnection(status, calls == 1 ? challenge401 : null);
             } catch (IOException e) {
                 throw new RuntimeException(e);
             }
@@ -298,9 +307,41 @@ public class SubPubFixesTest {
         assertEquals(1, client.calls, "an explicit Authorization header must disable the retry");
     }
 
+    @Test
+    public void testTCPSigned401WithoutChallengeDoesNotRefresh() throws IOException {
+        ScriptedTCPClient client = new ScriptedTCPClient();
+        FakeRefreshProvider provider = new FakeRefreshProvider("stale-token");
+        client.setTokenProvider(provider);
+        client.setRequestSignature("key-id", "secret");
+        client.statuses.add(HttpURLConnection.HTTP_UNAUTHORIZED);
+
+        HttpURLConnection conn = client.request("GET", "/appmesh/apps/test", null, null, null);
+        assertEquals(HttpURLConnection.HTTP_UNAUTHORIZED, conn.getResponseCode());
+        assertEquals(1, client.calls, "a signature failure must not replay");
+        assertEquals(0, provider.refreshCount, "no refresh without an invalid_token challenge");
+    }
+
+    @Test
+    public void testTCPSigned401WithChallengeRefreshes() throws IOException {
+        ScriptedTCPClient client = new ScriptedTCPClient();
+        FakeRefreshProvider provider = new FakeRefreshProvider("stale-token");
+        client.setTokenProvider(provider);
+        client.setRequestSignature("key-id", "secret");
+        client.challenge401 = "Bearer realm=\"appmesh\", error=\"invalid_token\"";
+        client.statuses.add(HttpURLConnection.HTTP_UNAUTHORIZED);
+        client.statuses.add(HttpURLConnection.HTTP_OK);
+
+        HttpURLConnection conn = client.request("GET", "/appmesh/apps/test", null, null, null);
+        assertEquals(HttpURLConnection.HTTP_OK, conn.getResponseCode());
+        assertEquals(1, provider.refreshCount, "a bearer-pinned 401 still refreshes once");
+        assertEquals("fresh-token", client.tokens.get(1));
+    }
+
 
     private static class ScriptedWSSClient extends AppMeshClientWSS {
         final List<String> tokens = new ArrayList<>();
+        // WWW-Authenticate value returned on the first (401) response, or null for none.
+        String challenge401;
         int calls;
 
         ScriptedWSSClient() {
@@ -314,7 +355,7 @@ public class SubPubFixesTest {
             tokens.add(tokenOverride);
             int status = calls == 1 ? HttpURLConnection.HTTP_UNAUTHORIZED : HttpURLConnection.HTTP_OK;
             try {
-                return fakeConnection(status);
+                return fakeConnection(status, calls == 1 ? challenge401 : null);
             } catch (IOException e) {
                 throw new RuntimeException(e);
             }
@@ -331,6 +372,34 @@ public class SubPubFixesTest {
         assertEquals(HttpURLConnection.HTTP_OK, conn.getResponseCode());
         assertEquals(2, client.calls);
         assertEquals(1, provider.refreshCount);
+        assertEquals("fresh-token", client.tokens.get(1));
+    }
+
+    @Test
+    public void testWSSSigned401WithoutChallengeDoesNotRefresh() throws IOException {
+        ScriptedWSSClient client = new ScriptedWSSClient();
+        FakeRefreshProvider provider = new FakeRefreshProvider("stale-token");
+        client.setTokenProvider(provider);
+        client.setRequestSignature("key-id", "secret");
+
+        HttpURLConnection conn = client.request("GET", "/appmesh/apps/test", null, null, null);
+        assertEquals(HttpURLConnection.HTTP_UNAUTHORIZED, conn.getResponseCode());
+        assertEquals(1, client.calls, "a signature failure must not replay");
+        assertEquals(0, provider.refreshCount, "no refresh without an invalid_token challenge");
+    }
+
+    @Test
+    public void testWSSSigned401WithChallengeRefreshes() throws IOException {
+        ScriptedWSSClient client = new ScriptedWSSClient();
+        FakeRefreshProvider provider = new FakeRefreshProvider("stale-token");
+        client.setTokenProvider(provider);
+        client.setRequestSignature("key-id", "secret");
+        client.challenge401 = "Bearer realm=\"appmesh\", error=\"invalid_token\"";
+
+        HttpURLConnection conn = client.request("GET", "/appmesh/apps/test", null, null, null);
+        assertEquals(HttpURLConnection.HTTP_OK, conn.getResponseCode());
+        assertEquals(2, client.calls);
+        assertEquals(1, provider.refreshCount, "a bearer-pinned 401 still refreshes once");
         assertEquals("fresh-token", client.tokens.get(1));
     }
 

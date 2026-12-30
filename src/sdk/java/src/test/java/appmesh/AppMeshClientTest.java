@@ -9,6 +9,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.IOException;
 import java.io.OutputStream;
+import java.net.HttpURLConnection;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -121,11 +122,16 @@ public class AppMeshClientTest {
     }
 
     private HttpServer startTokenServer(String validToken, AtomicInteger requestCount) throws IOException {
-        return startTokenServer(validToken, requestCount, null);
+        return startTokenServer(validToken, requestCount, null, false);
     }
 
     private HttpServer startTokenServer(String validToken, AtomicInteger requestCount, List<String> authSeen)
             throws IOException {
+        return startTokenServer(validToken, requestCount, authSeen, false);
+    }
+
+    private HttpServer startTokenServer(String validToken, AtomicInteger requestCount, List<String> authSeen,
+            boolean challengeOn401) throws IOException {
         HttpServer http = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         http.createContext("/appmesh/", exchange -> {
             requestCount.incrementAndGet();
@@ -133,6 +139,10 @@ public class AppMeshClientTest {
             if (authSeen != null) authSeen.add(auth);
             boolean ok = ("Bearer " + validToken).equals(auth);
             byte[] body = (ok ? "{}" : "unauthorized").getBytes(StandardCharsets.UTF_8);
+            if (!ok && challengeOn401) {
+                exchange.getResponseHeaders().set("WWW-Authenticate",
+                        "Bearer realm=\"appmesh\", error=\"invalid_token\"");
+            }
             exchange.sendResponseHeaders(ok ? 200 : 401, body.length);
             try (OutputStream os = exchange.getResponseBody()) {
                 os.write(body);
@@ -207,6 +217,72 @@ public class AppMeshClientTest {
 
         assertThrows(IOException.class, () -> client.getConfig());
         assertEquals(1, provider.refreshCalls.get());
+        assertEquals(2, requestCount.get());
+    }
+
+    @Test
+    public void testSigned401WithoutChallengeDoesNotRefresh() throws IOException {
+        AtomicInteger requestCount = new AtomicInteger();
+        server = startTokenServer("fresh-token", requestCount);
+        FakeRefreshProvider provider = new FakeRefreshProvider("stale-token");
+        client = new AppMeshClient.Builder()
+                .baseURL("http://127.0.0.1:" + server.getAddress().getPort())
+                .tokenProvider(provider)
+                .requestSignature("key-id", "secret")
+                .build();
+
+        assertThrows(IOException.class, () -> client.getConfig());
+        assertEquals(0, provider.refreshCalls.get(), "a signature failure must not spend the refresh token");
+        assertEquals(1, requestCount.get(), "no replay without an invalid_token challenge");
+    }
+
+    @Test
+    public void testSigned401WithInvalidTokenChallengeRefreshes() throws IOException {
+        AtomicInteger requestCount = new AtomicInteger();
+        server = startTokenServer("fresh-token", requestCount, null, true);
+        FakeRefreshProvider provider = new FakeRefreshProvider("stale-token");
+        client = new AppMeshClient.Builder()
+                .baseURL("http://127.0.0.1:" + server.getAddress().getPort())
+                .tokenProvider(provider)
+                .requestSignature("key-id", "secret")
+                .build();
+
+        assertNotNull(client.getConfig());
+        assertEquals(1, provider.refreshCalls.get(), "a bearer-pinned 401 still refreshes once");
+        assertEquals(2, requestCount.get());
+    }
+
+    @Test
+    public void testSseSigned401WithoutChallengeDoesNotRefresh() throws IOException {
+        AtomicInteger requestCount = new AtomicInteger();
+        server = startTokenServer("fresh-token", requestCount);
+        FakeRefreshProvider provider = new FakeRefreshProvider("stale-token");
+        client = new AppMeshClient.Builder()
+                .baseURL("http://127.0.0.1:" + server.getAddress().getPort())
+                .tokenProvider(provider)
+                .requestSignature("key-id", "secret")
+                .build();
+
+        assertThrows(IOException.class, () -> client.sseRequest("GET", "/appmesh/app/demo/stdout", null, null));
+        assertEquals(0, provider.refreshCalls.get(), "a signature failure must not spend the refresh token");
+        assertEquals(1, requestCount.get(), "no replay without an invalid_token challenge");
+    }
+
+    @Test
+    public void testSseSigned401WithInvalidTokenChallengeRefreshes() throws IOException {
+        AtomicInteger requestCount = new AtomicInteger();
+        server = startTokenServer("fresh-token", requestCount, null, true);
+        FakeRefreshProvider provider = new FakeRefreshProvider("stale-token");
+        client = new AppMeshClient.Builder()
+                .baseURL("http://127.0.0.1:" + server.getAddress().getPort())
+                .tokenProvider(provider)
+                .requestSignature("key-id", "secret")
+                .build();
+
+        HttpURLConnection conn = client.sseRequest("GET", "/appmesh/app/demo/stdout", null, null);
+        assertEquals(200, conn.getResponseCode());
+        conn.disconnect();
+        assertEquals(1, provider.refreshCalls.get(), "a bearer-pinned 401 still refreshes once");
         assertEquals(2, requestCount.get());
     }
 

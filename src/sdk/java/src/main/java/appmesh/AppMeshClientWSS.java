@@ -216,7 +216,8 @@ public class AppMeshClientWSS extends AppMeshClient {
         String sentToken = provider == null ? null : provider.getAccessToken();
         HttpURLConnection connection = doRequest(method, path, body, headers, params, sentToken);
         if (provider == null || !provider.canRefresh()
-                || connection.getResponseCode() != HttpURLConnection.HTTP_UNAUTHORIZED) {
+                || connection.getResponseCode() != HttpURLConnection.HTTP_UNAUTHORIZED
+                || !shouldRetryUnauthorized(isRequestSignatureEnabled(), connection)) {
             return connection;
         }
         String newToken = provider.refreshAccessToken(sentToken);

@@ -540,7 +540,8 @@ public class AppMeshClient implements Closeable {
         String sentToken = provider == null ? null : provider.getAccessToken();
         HttpURLConnection connection = openSseConnection(method, path, body, params, sentToken);
         if (provider != null && provider.canRefresh() && isReplayable(body)
-                && connection.getResponseCode() == HttpURLConnection.HTTP_UNAUTHORIZED) {
+                && connection.getResponseCode() == HttpURLConnection.HTTP_UNAUTHORIZED
+                && shouldRetryUnauthorized(isRequestSignatureEnabled(), connection)) {
             String newToken = provider.refreshAccessToken(sentToken);
             connection.disconnect();
             if (newToken == null || newToken.trim().isEmpty()) {
@@ -1914,7 +1915,8 @@ public class AppMeshClient implements Closeable {
      * <p>When the attached {@link TokenProvider} can refresh and the request body is
      * replayable (null, {@link String}, {@code byte[]}, or {@link JSONObject}), a single
      * HTTP 401 triggers one {@link TokenProvider#refreshAccessToken(String)} and one retry
-     * with the new token. A second 401 throws an {@link IOException}.
+     * with the new token — for a signed request only when the 401 carries an
+     * {@code invalid_token} challenge. A second 401 throws an {@link IOException}.
      */
     public HttpURLConnection request(String method, String path, Object body, Map<String, String> headers,
             Map<String, String> params) throws IOException {
@@ -1923,7 +1925,8 @@ public class AppMeshClient implements Closeable {
 
         HttpURLConnection connection = openRequest(method, path, body, headers, params, sentToken);
         if (provider == null || !provider.canRefresh() || !isReplayable(body)
-                || connection.getResponseCode() != HttpURLConnection.HTTP_UNAUTHORIZED) {
+                || connection.getResponseCode() != HttpURLConnection.HTTP_UNAUTHORIZED
+                || !shouldRetryUnauthorized(isRequestSignatureEnabled(), connection)) {
             return connection;
         }
 
@@ -1952,6 +1955,20 @@ public class AppMeshClient implements Closeable {
             }
         }
         return false;
+    }
+
+    /**
+     * Whether a 401 justifies spending the provider's single-use refresh: an unsigned
+     * request's 401 is a bearer problem, but a signed request rejected without an
+     * {@code invalid_token} WWW-Authenticate challenge is a signature failure —
+     * refreshing there burns the session without fixing the request.
+     */
+    protected static boolean shouldRetryUnauthorized(boolean signed, HttpURLConnection connection) {
+        if (!signed) {
+            return true;
+        }
+        String challenge = connection.getHeaderField("WWW-Authenticate");
+        return challenge != null && challenge.contains("invalid_token");
     }
 
     /** Streaming bodies cannot be assumed replayable after a 401 response. */
