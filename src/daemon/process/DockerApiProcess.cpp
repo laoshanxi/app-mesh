@@ -349,7 +349,7 @@ namespace
 																   "Init",
 																   "CpuShares",
 																   "Memory",
-																   "NanoCpus",
+																   "NanoCPUs",
 																   "CgroupParent",
 																   "BlkioWeight",
 																   "BlkioWeightDevice",
@@ -899,6 +899,11 @@ int DockerApiProcess::returnValue() const
 		return DOCKER_COMMAND_ERROR;
 	}
 	return AppProcess::returnValue();
+}
+
+bool DockerApiProcess::oomKilled() const
+{
+	return m_oomKilled.load(std::memory_order_acquire);
 }
 
 const std::string DockerApiProcess::getOutputMsg(long *position, int maxSize, bool readLine)
@@ -1498,6 +1503,9 @@ std::optional<Json::Value> DockerApiProcess::inspectState(const std::string &idO
 	}
 	if (!HAS_JSON_FIELD(state, "exitCode") || !state["exitCode"].isIntegral())
 		state["exitCode"] = DOCKER_COMMAND_ERROR;
+	// Stamp the OOM flag before callers remove the container; only a positive report sticks.
+	if (HAS_JSON_FIELD(state, "OOMKilled") && state["OOMKilled"].isBool() && state["OOMKilled"].asBool())
+		m_oomKilled.store(true, std::memory_order_release);
 	return state;
 }
 

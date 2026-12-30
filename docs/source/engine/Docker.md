@@ -80,6 +80,13 @@ To run one container on demand, open **Compute → Run App**, select **Docker im
 | `resource_limit.cpu` | Fractional CPU cores (e.g. `0.5`), mapped to `NanoCPUs` | `--cpus` |
 | `metadata` | A full Docker create-request body merged into the container definition | anything Docker supports |
 
+The `resource_limit` fields apply on both run paths. Containers map
+`memory_mb` to `Memory`, `memory_virt_mb` to `MemorySwap`, `cpu_shares` to
+`CpuShares`, and `cpu` to `NanoCPUs`. Native applications map the same
+fields to cgroup limits: `memory_mb` to `memory.max`, `memory_virt_mb` to
+the swap limit, `cpu_shares` to the CPU weight, and `cpu` to the CPU quota
+(`cpu.max` on cgroup v2, the CFS quota on cgroup v1).
+
 `metadata` is the power channel: any field of the Docker Engine
 `POST /containers/create` body (for example `User`, `Entrypoint`, `Labels`,
 or any `HostConfig` key such as `PortBindings`, `Binds`, `Memory`, devices or
@@ -250,7 +257,11 @@ with `docker_image` runs its command in a container of that image.
   from the container, not rotated files).
 - `resource_limit` maps to `Memory` / `MemorySwap` / `CpuShares` / `NanoCPUs`
   (`resource_limit.cpu`, fractional cores); for other knobs use
-  `metadata.HostConfig`.
+  `metadata.HostConfig`. Without `memory_virt_mb`, a container gets
+  `MemorySwap` = 2 × `Memory`. It may then swap up to its memory cap again.
+  Without `memory_virt_mb`, a native application has no swap cap beyond the
+  daemon cgroup. Set `memory_virt_mb` equal to `memory_mb` to disable swap
+  on both paths.
 - `Docker.HostSecurityPolicy` (daemon config, hot-reloaded): `enforce`
   (default, reject) / `audit` (log) / `off` for high-risk container settings:
   privileged, host or shared PID/IPC/network/UTS/cgroup namespaces, device

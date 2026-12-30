@@ -53,6 +53,8 @@ public:
 	pid_t getpid() const override;
 	std::string containerId() const override;
 	int returnValue() const override;
+	/// True once the engine reported this container as OOM killed.
+	bool oomKilled() const override;
 	/// Get stdout from the agent's log projection, or from this run's archive once the container is gone.
 	const std::string getOutputMsg(long *position = nullptr, int maxSize = APP_STD_OUT_VIEW_DEFAULT_SIZE,
 								   bool readLine = false) override;
@@ -98,6 +100,7 @@ private:
 	// Set right after attach(): the host PID is observable.
 	std::atomic_bool m_hostPidVisible{false};
 	mutable std::atomic_bool m_containerRunning{false};
+	mutable std::atomic_bool m_oomKilled{false};
 	// Last backend poll time in steady ms; bounds how long fresh markers suppress the poll.
 	mutable std::atomic<int64_t> m_lastBackendPollMs{0};
 	std::atomic_bool m_pullInFlight{false};

@@ -24,9 +24,9 @@ class LinuxCgroup
 public:
 	virtual ~LinuxCgroup() = default;
 
-	/// Create a cgroup; memoryLimitBytes 0 = no limit, memorySwapBytes swap-only with explicit zero disabling swap.
+	/// Create a cgroup; memoryLimitBytes 0 = no limit, memorySwapBytes swap-only with explicit zero disabling swap, cpuCores 0 = no CPU quota.
 	static std::unique_ptr<LinuxCgroup> create(long long memoryLimitBytes, long long memorySwapBytes, long long cpuShares,
-											   bool swapLimitSpecified = false);
+											   bool swapLimitSpecified = false, double cpuCores = 0.0);
 	static CgroupVersion detectCgroupVersion();
 	/// Logical CPUs this process may actually use (cgroup cpuset/quota aware); 0 when undetermined.
 	static int hostCpuCount();
@@ -52,21 +52,29 @@ public:
 	virtual std::optional<double> readHostCpuQuotaCores() = 0;
 	virtual bool isSwapLimitSupported() const = 0;
 	virtual bool isEnabled() const = 0;
+	/// OOM kill count of this leaf (memory.events / memory.oom_control); no value when unavailable.
+	virtual std::optional<long long> readOomKillCount() = 0;
 
 protected:
 	LinuxCgroup() = default;
 
 	static bool writeValueToFile(const std::string &filePath, long long value);
+	static bool writeStringToFile(const std::string &filePath, const std::string &value);
 	/// Value read from the file, or no value on I/O/parse failure.
 	static std::optional<long long> readValueFromFile(const std::string &filePath);
+	/// Scan the "oom_kill <n>" field of memory.events / memory.oom_control; no value when absent or unparseable.
+	static std::optional<long long> readOomKillCountFromFile(const std::string &filePath);
 	static bool addProcessToCgroup(const std::string &cgroupPath, int pid, const std::string &procsFileName);
+	/// Process-group kill misses setsid escapees; SIGKILL leftovers in the retired leaf, then remove it (EBUSY retry).
+	static void killResidualsAndRemove(const std::string &leafPath, const char *procsFileName, const char *killFileName = nullptr);
+	static int sweepResidualLeavesIn(const std::string &root, const char *procsFileName, const char *killFileName = nullptr);
 };
 
 class LinuxCgroupV1 : public LinuxCgroup
 {
 public:
 	LinuxCgroupV1(long long memoryLimitBytes, long long memorySwapBytes, long long cpuShares,
-				  bool swapLimitSpecified = false);
+				  bool swapLimitSpecified = false, double cpuCores = 0.0);
 	~LinuxCgroupV1() override;
 
 	void prepareGroup(const std::string &appName, int index) override;
@@ -80,18 +88,23 @@ public:
 	std::optional<double> readHostCpuQuotaCores() override;
 	bool isSwapLimitSupported() const override;
 	bool isEnabled() const override;
+	std::optional<long long> readOomKillCount() override;
+	/// Kill residual application leaves left from a previous run (startup sweep).
+	void sweepResidualLeaves();
 
 private:
 	void discoverMountPoints();
 	bool applyMemoryLimit(const std::string &cgroupPath);
 	bool applySwapLimit(const std::string &cgroupPath);
 	bool applyCpuShares(const std::string &cgroupPath);
+	bool applyCpuQuota(const std::string &cgroupPath);
 	void cleanup();
 
 	long long m_memoryLimitBytes;
 	long long m_memorySwapBytes;
 	bool m_swapLimitSpecified;
 	long long m_cpuShares;
+	double m_cpuCores;
 
 	std::vector<std::string> m_procsPaths;
 	std::string m_cgroupMemoryPath;
@@ -111,7 +124,7 @@ class LinuxCgroupV2 : public LinuxCgroup
 {
 public:
 	LinuxCgroupV2(long long memoryLimitBytes, long long memorySwapBytes, long long cpuShares,
-				  bool swapLimitSpecified = false);
+				  bool swapLimitSpecified = false, double cpuCores = 0.0);
 	~LinuxCgroupV2() override;
 
 	void prepareGroup(const std::string &appName, int index) override;
@@ -125,6 +138,9 @@ public:
 	std::optional<double> readHostCpuQuotaCores() override;
 	bool isSwapLimitSupported() const override;
 	bool isEnabled() const override;
+	std::optional<long long> readOomKillCount() override;
+	/// Kill residual application leaves left from a previous run (startup sweep).
+	void sweepResidualLeaves();
 	void initializeManagement();
 	/// True once the delegated v2 application root exists (startup init done).
 	static bool managementInitialized();
@@ -136,6 +152,7 @@ private:
 	bool applyMemoryLimit(const std::string &cgroupPath);
 	/// Set CPU weight (replaces cpu.shares in v2).
 	bool applyCpuWeight(const std::string &cgroupPath);
+	bool applyCpuQuota(const std::string &cgroupPath);
 	void cleanup();
 	/// Convert v1 CPU shares (2-262144) to v2 weight (1-10000).
 	static long long sharesToWeight(long long shares);
@@ -144,6 +161,7 @@ private:
 	long long m_memorySwapBytes;
 	bool m_swapLimitSpecified;
 	long long m_cpuShares;
+	double m_cpuCores;
 
 	std::vector<std::string> m_procsPaths;
 	std::string m_cgroupPath;
@@ -172,6 +190,7 @@ public:
 	std::optional<double> readHostCpuQuotaCores() override;
 	bool isSwapLimitSupported() const override;
 	bool isEnabled() const override;
+	std::optional<long long> readOomKillCount() override;
 
 private:
 	bool m_limitsRequested;

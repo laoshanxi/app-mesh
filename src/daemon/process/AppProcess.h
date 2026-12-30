@@ -54,6 +54,8 @@ public:
 
 	virtual pid_t getpid() const;
 	virtual int returnValue() const;
+	/// True when the last run was killed by the OOM killer (cgroup counter or backend report).
+	virtual bool oomKilled() const;
 	const std::string &getUuid() const;
 	const std::string &getKey() const;
 	const std::string startError() const;
@@ -152,6 +154,7 @@ private:
 	std::uint64_t m_processStartToken;
 	bool m_recovered;
 	std::atomic<int> m_returnValue;
+	std::atomic<bool> m_oomKilled;
 
 	struct Lifecycle;
 	std::unique_ptr<Lifecycle> m_lifecycle;

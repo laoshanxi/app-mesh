@@ -1,9 +1,10 @@
 #include "ResourceLimitation.h"
 #include "../common/Utility.h"
+#include <cmath>
 #include <stdexcept>
 
 ResourceLimitation::ResourceLimitation()
-	: m_memoryMb(0), m_memoryVirtMb(0), m_memoryVirtSpecified(false), m_cpuShares(0), m_cpuCores(0), m_index(0)
+	: m_memoryMb(0), m_memoryVirtMb(0), m_memoryVirtSpecified(false), m_cpuShares(0), m_cpuCores(0)
 {
 }
 
@@ -54,6 +55,14 @@ std::shared_ptr<ResourceLimitation> ResourceLimitation::FromJson(const Json::Val
 											"; see the Application schema in the REST API documentation");
 		}
 		result = std::make_shared<ResourceLimitation>();
+		const auto isFractional = [&jsonObj](const std::string &key)
+		{
+			const Json::Value &value = jsonObj[key];
+			return value.isNumeric() && value.isDouble() && value.asDouble() != std::floor(value.asDouble());
+		};
+		if (isFractional(JSON_KEY_RESOURCE_LIMITATION_memory_mb) || isFractional(JSON_KEY_RESOURCE_LIMITATION_memory_virt_mb) ||
+			isFractional(JSON_KEY_RESOURCE_LIMITATION_cpu_shares))
+			throw std::invalid_argument("resource limits memory_mb, memory_virt_mb and cpu_shares must be integers");
 		result->m_memoryMb = GET_JSON_INT_VALUE(jsonObj, JSON_KEY_RESOURCE_LIMITATION_memory_mb);
 		result->m_memoryVirtMb = GET_JSON_INT_VALUE(jsonObj, JSON_KEY_RESOURCE_LIMITATION_memory_virt_mb);
 		result->m_memoryVirtSpecified = jsonObj.isMember(JSON_KEY_RESOURCE_LIMITATION_memory_virt_mb);

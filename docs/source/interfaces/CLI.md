@@ -243,7 +243,7 @@ appm restart -a myweb
 appm run -I alpine:latest -c "sh -c 'echo hi; exit 3'"
 ```
 
-`--cpu-cores` sets the fractional CPU core limit. Container applications map it to Docker NanoCPUs. Use `-z` for encrypted registry credentials: `APP_DOCKER_REGISTRY_SERVER`, `APP_DOCKER_REGISTRY_USER`, and `APP_DOCKER_REGISTRY_PASSWORD`.
+`--cpu-cores` sets the fractional CPU core limit. Container applications map it to Docker NanoCPUs. Native applications enforce it as a cgroup CPU quota. Use `-z` for encrypted registry credentials: `APP_DOCKER_REGISTRY_SERVER`, `APP_DOCKER_REGISTRY_USER`, and `APP_DOCKER_REGISTRY_PASSWORD`.
 
 An on-demand Docker run starts a container from an image that already exists on the node. It does not pull the image. When `--app` names an existing application, the run copies that application and does not accept Docker options. For container fields and lifecycle behavior, see [Docker Applications](../engine/Docker.md).
 

@@ -24,5 +24,4 @@ public:
 	double m_cpuCores;
 
 	std::string m_name;
-	int m_index;
 };

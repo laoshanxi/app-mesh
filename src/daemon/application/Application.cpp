@@ -2374,6 +2374,8 @@ void Application::recordProcessExit(int code, bool naturalExit, AppProcess *repo
 		const auto error = reporter->startError();
 		exitError = error.empty() ? Utility::stringFormat("exited with return code: %d", code)
 								  : Utility::stringFormat("exited with return code: %d, msg: %s", code, error.c_str());
+		if (reporter->oomKilled())
+			exitError += " (OOM kill)";
 	}
 
 	const auto now = std::chrono::system_clock::now();

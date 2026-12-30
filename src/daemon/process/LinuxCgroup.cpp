@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cerrno>
+#include <chrono>
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
@@ -16,8 +17,10 @@
 
 #if defined(__linux__)
 #include <mntent.h>
+#include <signal.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#include <thread>
 #endif
 
 #include "../../common/Utility.h"
@@ -31,6 +34,7 @@ namespace
 	std::mutex cgroupV2ManagementMutex;
 #if defined(__linux__)
 	constexpr long long MIN_MEMORY_LIMIT_BYTES = 4 * 1024 * 1024;
+	constexpr long long MIN_CPU_QUOTA_US = 1000; // kernel minimum CFS quota
 	std::once_flag cgroupV1MountOnce;
 	std::once_flag cgroupV2MountOnce;
 #endif
@@ -261,11 +265,11 @@ namespace
 }
 
 std::unique_ptr<LinuxCgroup> LinuxCgroup::create(long long memoryLimitBytes, long long memorySwapBytes, long long cpuShares,
-												 bool swapLimitSpecified)
+												 bool swapLimitSpecified, double cpuCores)
 {
 	const static char fname[] = "LinuxCgroup::create() ";
 
-	if (memoryLimitBytes <= 0 && !swapLimitSpecified && cpuShares <= 0)
+	if (memoryLimitBytes <= 0 && !swapLimitSpecified && cpuShares <= 0 && cpuCores <= 0)
 	{
 		LOG_DBG << fname << "No cgroup limits requested, using null handler";
 		return std::make_unique<LinuxCgroupNull>();
@@ -281,11 +285,11 @@ std::unique_ptr<LinuxCgroup> LinuxCgroup::create(long long memoryLimitBytes, lon
 	{
 	case CgroupVersion::V2:
 		LOG_DBG << fname << "Detected cgroup v2, creating V2 handler";
-		return std::make_unique<LinuxCgroupV2>(memoryLimitBytes, memorySwapBytes, cpuShares, swapLimitSpecified);
+		return std::make_unique<LinuxCgroupV2>(memoryLimitBytes, memorySwapBytes, cpuShares, swapLimitSpecified, cpuCores);
 
 	case CgroupVersion::V1:
 		LOG_DBG << fname << "Detected cgroup v1, creating V1 handler";
-		return std::make_unique<LinuxCgroupV1>(memoryLimitBytes, memorySwapBytes, cpuShares, swapLimitSpecified);
+		return std::make_unique<LinuxCgroupV1>(memoryLimitBytes, memorySwapBytes, cpuShares, swapLimitSpecified, cpuCores);
 
 	default:
 		LOG_WAR << fname << "No cgroup support detected";
@@ -342,16 +346,25 @@ int LinuxCgroup::hostCpuCount()
 void LinuxCgroup::initializeApplicationCgroups()
 {
 #if defined(__linux__)
-	if (detectCgroupVersion() != CgroupVersion::V2)
-		return;
-	try
+	const auto version = detectCgroupVersion();
+
+	if (version == CgroupVersion::V2)
 	{
-		LinuxCgroupV2 bootstrap(MIN_MEMORY_LIMIT_BYTES, 0, 1);
-		bootstrap.initializeManagement();
+		try
+		{
+			LinuxCgroupV2 bootstrap(MIN_MEMORY_LIMIT_BYTES, 0, 1);
+			bootstrap.initializeManagement();
+			bootstrap.sweepResidualLeaves();
+		}
+		catch (const std::exception &ex)
+		{
+			LOG_WAR << "Cgroup v2 application delegation unavailable: " << ex.what();
+		}
 	}
-	catch (const std::exception &ex)
+	else if (version == CgroupVersion::V1)
 	{
-		LOG_WAR << "Cgroup v2 application delegation unavailable: " << ex.what();
+		LinuxCgroupV1 bootstrap(MIN_MEMORY_LIMIT_BYTES, 0, 0);
+		bootstrap.sweepResidualLeaves();
 	}
 #endif
 }
@@ -377,6 +390,28 @@ bool LinuxCgroup::writeValueToFile(const std::string &filePath, long long value)
 	}
 
 	const bool written = fprintf(fp, "%lld", value) >= 0 && fflush(fp) == 0;
+	const int closeResult = fclose(fp);
+	if (!written || closeResult != 0)
+	{
+		LOG_ERR << fname << "Failed to write <" << value << "> to file <" << filePath << ">: " << std::strerror(errno);
+		return false;
+	}
+
+	LOG_DBG << fname << "Wrote <" << value << "> to file <" << filePath << ">";
+	return true;
+}
+
+bool LinuxCgroup::writeStringToFile(const std::string &filePath, const std::string &value)
+{
+	const static char fname[] = "LinuxCgroup::writeStringToFile() ";
+	FILE *fp = fopen(filePath.c_str(), "w");
+	if (!fp)
+	{
+		LOG_ERR << fname << "Failed to open file <" << filePath << ">: " << std::strerror(errno);
+		return false;
+	}
+
+	const bool written = fprintf(fp, "%s", value.c_str()) >= 0 && fflush(fp) == 0;
 	const int closeResult = fclose(fp);
 	if (!written || closeResult != 0)
 	{
@@ -419,10 +454,92 @@ std::optional<long long> LinuxCgroup::readValueFromFile(const std::string &fileP
 	return value;
 }
 
+std::optional<long long> LinuxCgroup::readOomKillCountFromFile(const std::string &filePath)
+{
+	std::ifstream input(filePath);
+	if (!input.is_open())
+		return std::nullopt;
+
+	std::string field;
+	while (input >> field)
+	{
+		if (field != "oom_kill")
+			continue;
+		long long value = 0;
+		if (input >> value)
+			return value;
+		break;
+	}
+	return std::nullopt;
+}
+
 bool LinuxCgroup::addProcessToCgroup(const std::string &cgroupPath, int pid, const std::string &procsFileName)
 {
 	std::string procsFile = cgroupPath + "/" + procsFileName;
 	return writeValueToFile(procsFile, pid);
+}
+
+void LinuxCgroup::killResidualsAndRemove(const std::string &leafPath, const char *procsFileName, const char *killFileName)
+{
+#if defined(__linux__)
+	const static char fname[] = "LinuxCgroup::killResidualsAndRemove() ";
+
+	if (killFileName)
+	{
+		// best effort: older kernels lack cgroup.kill
+		const std::string killFile = leafPath + "/" + killFileName;
+		if (Utility::isFileExist(killFile))
+			writeValueToFile(killFile, 1);
+	}
+
+	std::istringstream stream(Utility::readFile(leafPath + "/" + procsFileName));
+	int pid = 0;
+	while (stream >> pid)
+	{
+		if (::kill(pid, SIGKILL) == 0)
+			LOG_WAR << fname << "Killed residual process <" << pid << "> in cgroup leaf <" << leafPath << ">";
+	}
+
+	std::error_code ec;
+	bool removed = false;
+	for (int attempt = 0; attempt < 10; ++attempt)
+	{
+		removed = fs::remove(leafPath, ec);
+		if (removed || ec != std::errc::device_or_resource_busy)
+			break;
+		std::this_thread::sleep_for(std::chrono::milliseconds(100));
+	}
+	if (!removed && ec)
+		LOG_WAR << fname << "Failed to remove cgroup <" << leafPath << ">: " << ec.message();
+#else
+	(void)leafPath;
+	(void)procsFileName;
+	(void)killFileName;
+#endif
+}
+
+int LinuxCgroup::sweepResidualLeavesIn(const std::string &root, const char *procsFileName, const char *killFileName)
+{
+#if defined(__linux__)
+	if (root.empty() || !Utility::isDirExist(root))
+		return 0;
+
+	int swept = 0;
+	std::error_code ec;
+	for (const auto &entry : fs::directory_iterator(root, ec))
+	{
+		if (!entry.is_directory(ec))
+			continue;
+		killResidualsAndRemove(entry.path().string(), procsFileName, killFileName);
+		swept++;
+	}
+	return swept;
+#else
+	(void)root;
+	(void)procsFileName;
+	(void)killFileName;
+	return 0;
+#endif
 }
 
 std::string LinuxCgroupV1::s_memoryRootDir;
@@ -433,9 +550,9 @@ std::string LinuxCgroupV1::s_cpuMountRootDir;
 std::string LinuxCgroupV1::s_cpusetMountRootDir;
 
 LinuxCgroupV1::LinuxCgroupV1(long long memoryLimitBytes, long long memorySwapBytes, long long cpuShares,
-							 bool swapLimitSpecified)
+							 bool swapLimitSpecified, double cpuCores)
 	: m_memoryLimitBytes(memoryLimitBytes), m_memorySwapBytes(memorySwapBytes), m_swapLimitSpecified(swapLimitSpecified),
-	  m_cpuShares(cpuShares), m_enabled(false), m_swapLimitSupported(true)
+	  m_cpuShares(cpuShares), m_cpuCores(cpuCores), m_enabled(false), m_swapLimitSupported(true)
 {
 #if defined(__linux__)
 	const static char fname[] = "LinuxCgroupV1::LinuxCgroupV1() ";
@@ -456,7 +573,7 @@ LinuxCgroupV1::LinuxCgroupV1(long long memoryLimitBytes, long long memorySwapByt
 		m_memorySwapBytes += m_memoryLimitBytes;
 	}
 
-	m_enabled = (m_memoryLimitBytes > 0 || m_swapLimitSpecified || m_cpuShares > 0);
+	m_enabled = (m_memoryLimitBytes > 0 || m_swapLimitSpecified || m_cpuShares > 0 || m_cpuCores > 0);
 
 	if (m_enabled)
 	{
@@ -520,13 +637,16 @@ void LinuxCgroupV1::prepareGroup(const std::string &appName, int index)
 		}
 	}
 
-	if (m_cpuShares > 0)
+	if (m_cpuShares > 0 || m_cpuCores > 0)
 	{
 		if (s_cpuRootDir.empty())
 			applied = false;
 		else if (Utility::createRecursiveDirectory(m_cgroupCpuPath, perm))
 		{
-			applied = applyCpuShares(m_cgroupCpuPath) && applied;
+			if (m_cpuShares > 0)
+				applied = applyCpuShares(m_cgroupCpuPath) && applied;
+			if (m_cpuCores > 0)
+				applied = applyCpuQuota(m_cgroupCpuPath) && applied;
 			m_procsPaths.push_back(m_cgroupCpuPath + "/tasks");
 		}
 		else
@@ -658,6 +778,26 @@ bool LinuxCgroupV1::isSwapLimitSupported() const { return m_swapLimitSupported; 
 
 bool LinuxCgroupV1::isEnabled() const { return m_enabled; }
 
+std::optional<long long> LinuxCgroupV1::readOomKillCount()
+{
+	if (m_cgroupMemoryPath.empty())
+		return std::nullopt;
+	return readOomKillCountFromFile(m_cgroupMemoryPath + "/memory.oom_control");
+}
+
+void LinuxCgroupV1::sweepResidualLeaves()
+{
+	const static char fname[] = "LinuxCgroupV1::sweepResidualLeaves() ";
+
+	int swept = 0;
+	if (!s_memoryRootDir.empty())
+		swept += sweepResidualLeavesIn((fs::path(s_memoryRootDir) / CGROUP_APPMESH_DIR).string(), "tasks");
+	if (!s_cpuRootDir.empty())
+		swept += sweepResidualLeavesIn((fs::path(s_cpuRootDir) / CGROUP_APPMESH_DIR).string(), "tasks");
+
+	LOG_DBG << fname << "Swept <" << swept << "> residual application cgroup leaf(s)";
+}
+
 void LinuxCgroupV1::discoverMountPoints()
 {
 #if defined(__linux__)
@@ -727,28 +867,39 @@ bool LinuxCgroupV1::applyCpuShares(const std::string &cgroupPath)
 	return writeValueToFile(sharesFile, m_cpuShares);
 }
 
+bool LinuxCgroupV1::applyCpuQuota(const std::string &cgroupPath)
+{
+#if !defined(__linux__)
+	(void)cgroupPath;
+	return false;
+#else
+	const static char fname[] = "LinuxCgroupV1::applyCpuQuota() ";
+
+	const long long requested = std::llround(m_cpuCores * 100000.0);
+	const long long quota = std::max(MIN_CPU_QUOTA_US, requested);
+	if (quota != requested)
+		LOG_WAR << fname << "CPU quota <" << requested << "> below minimum, increased to <" << MIN_CPU_QUOTA_US << "> us";
+
+	if (!writeValueToFile(cgroupPath + "/cpu.cfs_period_us", 100000))
+		return false;
+	return writeValueToFile(cgroupPath + "/cpu.cfs_quota_us", quota);
+#endif
+}
+
 void LinuxCgroupV1::cleanup()
 {
 	if (!m_enabled)
 		return;
 
-	const static char fname[] = "LinuxCgroupV1::cleanup() ";
-
 	if (!m_cgroupMemoryPath.empty() && Utility::isDirExist(m_cgroupMemoryPath))
 	{
 		std::string forceEmptyFile = m_cgroupMemoryPath + "/memory.force_empty";
 		writeValueToFile(forceEmptyFile, 0);
-		std::error_code ec;
-		if (!fs::remove(m_cgroupMemoryPath, ec) && ec)
-			LOG_WAR << fname << "Failed to remove memory cgroup <" << m_cgroupMemoryPath << ">: " << ec.message();
+		killResidualsAndRemove(m_cgroupMemoryPath, "tasks");
 	}
 
 	if (!m_cgroupCpuPath.empty() && Utility::isDirExist(m_cgroupCpuPath))
-	{
-		std::error_code ec;
-		if (!fs::remove(m_cgroupCpuPath, ec) && ec)
-			LOG_WAR << fname << "Failed to remove CPU cgroup <" << m_cgroupCpuPath << ">: " << ec.message();
-	}
+		killResidualsAndRemove(m_cgroupCpuPath, "tasks");
 }
 
 std::string LinuxCgroupV2::s_cgroupRootDir;
@@ -756,9 +907,9 @@ std::string LinuxCgroupV2::s_cgroupMountRootDir;
 std::string LinuxCgroupV2::s_cgroupManagementRootDir;
 
 LinuxCgroupV2::LinuxCgroupV2(long long memoryLimitBytes, long long memorySwapBytes, long long cpuShares,
-							 bool swapLimitSpecified)
+							 bool swapLimitSpecified, double cpuCores)
 	: m_memoryLimitBytes(memoryLimitBytes), m_memorySwapBytes(memorySwapBytes), m_swapLimitSpecified(swapLimitSpecified),
-	  m_cpuShares(cpuShares), m_enabled(false), m_swapLimitSupported(true)
+	  m_cpuShares(cpuShares), m_cpuCores(cpuCores), m_enabled(false), m_swapLimitSupported(true)
 {
 #if defined(__linux__)
 	const static char fname[] = "LinuxCgroupV2::LinuxCgroupV2() ";
@@ -770,7 +921,7 @@ LinuxCgroupV2::LinuxCgroupV2(long long memoryLimitBytes, long long memorySwapByt
 		m_memoryLimitBytes = MIN_MEMORY_LIMIT_BYTES;
 	}
 
-	m_enabled = (m_memoryLimitBytes > 0 || m_swapLimitSpecified || m_cpuShares > 0);
+	m_enabled = (m_memoryLimitBytes > 0 || m_swapLimitSpecified || m_cpuShares > 0 || m_cpuCores > 0);
 
 	if (m_enabled)
 	{
@@ -824,6 +975,8 @@ void LinuxCgroupV2::prepareGroup(const std::string &appName, int index)
 		throw std::runtime_error("failed to apply cgroup v2 memory limits");
 	if (m_cpuShares > 0 && !applyCpuWeight(m_cgroupPath))
 		throw std::runtime_error("failed to apply cgroup v2 CPU weight");
+	if (m_cpuCores > 0 && !applyCpuQuota(m_cgroupPath))
+		throw std::runtime_error("failed to apply cgroup v2 CPU quota");
 
 	m_procsPaths.assign({m_cgroupPath + "/cgroup.procs"});
 
@@ -936,7 +1089,7 @@ bool LinuxCgroupV2::enableControllers(const std::string &cgroupPath)
 				return false;
 			requested += "+memory ";
 		}
-		if (m_cpuShares > 0)
+		if (m_cpuShares > 0 || m_cpuCores > 0)
 		{
 			if (!hasWhitespaceToken(controllers, "cpu"))
 				return false;
@@ -955,7 +1108,7 @@ bool LinuxCgroupV2::enableControllers(const std::string &cgroupPath)
 		const auto enabled = Utility::readFile(parentPath + "/cgroup.subtree_control");
 		if ((m_memoryLimitBytes > 0 || m_swapLimitSpecified) && !hasWhitespaceToken(enabled, "memory"))
 			return false;
-		if (m_cpuShares > 0 && !hasWhitespaceToken(enabled, "cpu"))
+		if ((m_cpuShares > 0 || m_cpuCores > 0) && !hasWhitespaceToken(enabled, "cpu"))
 			return false;
 	}
 
@@ -999,19 +1152,31 @@ bool LinuxCgroupV2::applyCpuWeight(const std::string &cgroupPath)
 	return writeValueToFile(weightFile, weight);
 }
 
+bool LinuxCgroupV2::applyCpuQuota(const std::string &cgroupPath)
+{
+#if !defined(__linux__)
+	(void)cgroupPath;
+	return false;
+#else
+	const static char fname[] = "LinuxCgroupV2::applyCpuQuota() ";
+
+	const long long requested = std::llround(m_cpuCores * 100000.0);
+	const long long quota = std::max(MIN_CPU_QUOTA_US, requested);
+	if (quota != requested)
+		LOG_WAR << fname << "CPU quota <" << requested << "> below minimum, increased to <" << MIN_CPU_QUOTA_US << "> us";
+
+	return writeStringToFile(cgroupPath + "/cpu.max", std::to_string(quota) + " 100000");
+#endif
+}
+
 void LinuxCgroupV2::cleanup()
 {
 	if (!m_enabled || m_cgroupPath.empty())
 		return;
 
-	const static char fname[] = "LinuxCgroupV2::cleanup() ";
 	std::lock_guard managementGuard(cgroupV2ManagementMutex);
 	if (Utility::isDirExist(m_cgroupPath))
-	{
-		std::error_code ec;
-		if (!fs::remove(m_cgroupPath, ec) && ec)
-			LOG_WAR << fname << "Failed to remove cgroup <" << m_cgroupPath << ">: " << ec.message();
-	}
+		killResidualsAndRemove(m_cgroupPath, "cgroup.procs", "cgroup.kill");
 }
 
 long long LinuxCgroupV2::sharesToWeight(long long shares)
@@ -1154,6 +1319,24 @@ bool LinuxCgroupV2::isSwapLimitSupported() const { return m_swapLimitSupported; 
 
 bool LinuxCgroupV2::isEnabled() const { return m_enabled; }
 
+std::optional<long long> LinuxCgroupV2::readOomKillCount()
+{
+	if (m_cgroupPath.empty())
+		return std::nullopt;
+	return readOomKillCountFromFile(m_cgroupPath + "/memory.events");
+}
+
+void LinuxCgroupV2::sweepResidualLeaves()
+{
+	const static char fname[] = "LinuxCgroupV2::sweepResidualLeaves() ";
+	std::lock_guard managementGuard(cgroupV2ManagementMutex);
+	if (s_cgroupManagementRootDir.empty())
+		return;
+
+	const int swept = sweepResidualLeavesIn(s_cgroupManagementRootDir, "cgroup.procs", "cgroup.kill");
+	LOG_DBG << fname << "Swept <" << swept << "> residual application cgroup leaf(s)";
+}
+
 void LinuxCgroupNull::prepareGroup(const std::string &appName, int index)
 {
 	(void)appName;
@@ -1193,3 +1376,5 @@ std::optional<double> LinuxCgroupNull::readHostCpuQuotaCores() { return std::nul
 bool LinuxCgroupNull::isSwapLimitSupported() const { return false; }
 
 bool LinuxCgroupNull::isEnabled() const { return false; }
+
+std::optional<long long> LinuxCgroupNull::readOomKillCount() { return std::nullopt; }

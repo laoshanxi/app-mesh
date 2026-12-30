@@ -2172,7 +2172,7 @@ components:
             memory_mb: { type: integer, description: Physical memory cap in megabytes. }
             memory_virt_mb: { type: integer, description: Virtual memory cap in megabytes. }
             cpu_shares: { type: integer, description: Relative CPU weight. }
-            cpu: { type: number, description: CPU core limit (fractional); container applications map it to NanoCPUs. }
+            cpu: { type: number, description: CPU core limit (fractional); container applications map it to NanoCPUs, native applications enforce it as a cgroup CPU quota. }
         stdout_backup_count:
           type: integer
           description: >-

@@ -491,12 +491,13 @@ func handleImageEnsure(w http.ResponseWriter, r *http.Request) {
 }
 
 type inspectState struct {
-	ID       string            `json:"id"`
-	Pid      int               `json:"pid"`
-	Running  bool              `json:"running"`
-	ExitCode int               `json:"exitCode"`
-	Health   string            `json:"health,omitempty"`
-	Labels   map[string]string `json:"labels,omitempty"`
+	ID        string            `json:"id"`
+	Pid       int               `json:"pid"`
+	Running   bool              `json:"running"`
+	ExitCode  int               `json:"exitCode"`
+	OOMKilled bool              `json:"OOMKilled"`
+	Health    string            `json:"health,omitempty"`
+	Labels    map[string]string `json:"labels,omitempty"`
 }
 
 func projectInspect(insp container.InspectResponse) inspectState {
@@ -505,6 +506,7 @@ func projectInspect(insp container.InspectResponse) inspectState {
 		state.Pid = insp.State.Pid
 		state.Running = insp.State.Running
 		state.ExitCode = insp.State.ExitCode
+		state.OOMKilled = insp.State.OOMKilled
 		if insp.State.Health != nil {
 			state.Health = string(insp.State.Health.Status)
 		}

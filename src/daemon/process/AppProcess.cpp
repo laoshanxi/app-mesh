@@ -42,6 +42,8 @@ namespace bp2 = boost::process::v2;
 
 namespace
 {
+	std::atomic<int> s_cgroupLeafIndex{0};
+
 #if !defined(_WIN32)
 	std::pair<int, int> createStdoutPipe()
 	{
@@ -217,7 +219,7 @@ AppProcess::AppProcess(std::weak_ptr<Application> owner)
 #endif
 	  m_lastProcCpuTime(0), m_lastCpuSampleTime(), m_lastMetricProcCpuTime(0), m_lastMetricCpuSampleTime(),
 	  m_uuid(Utility::shortID()), m_key(generatePassword(10, true, true, true, false)), m_pid(INVALID_PID),
-	  m_lastPid(INVALID_PID), m_processStartToken(0), m_recovered(false), m_returnValue(-1),
+	  m_lastPid(INVALID_PID), m_processStartToken(0), m_recovered(false), m_returnValue(-1), m_oomKilled(false),
 	  m_lifecycle(std::make_unique<Lifecycle>())
 {
 	const static char fname[] = "AppProcess::AppProcess() ";
@@ -332,6 +334,8 @@ pid_t AppProcess::wait(std::chrono::milliseconds timeout, int *status)
 pid_t AppProcess::getpid() const { return m_pid.load(); }
 
 int AppProcess::returnValue() const { return m_returnValue.load(); }
+
+bool AppProcess::oomKilled() const { return m_oomKilled.load(); }
 
 const std::string &AppProcess::getUuid() const { return m_uuid; }
 
@@ -638,7 +642,7 @@ pid_t AppProcess::startImpl(std::string cmd, std::string user, std::string workD
 
 	std::vector<std::string> cgroupProcsPaths;
 #if defined(__linux__)
-	if (limit && (limit->m_memoryMb > 0 || limit->m_memoryVirtSpecified || limit->m_cpuShares > 0))
+	if (limit && (limit->m_memoryMb > 0 || limit->m_memoryVirtSpecified || limit->m_cpuShares > 0 || limit->m_cpuCores > 0))
 	{
 		auto mbToBytes = [](long long mb) -> long long { return mb > 0 ? mb * 1024LL * 1024LL : 0; };
 		const long long swapMb =
@@ -646,8 +650,8 @@ pid_t AppProcess::startImpl(std::string cmd, std::string user, std::string workD
 		try
 		{
 			m_cgroup = LinuxCgroup::create(mbToBytes(limit->m_memoryMb), mbToBytes(swapMb), limit->m_cpuShares,
-										   limit->m_memoryVirtSpecified);
-			m_cgroup->prepareGroup(limit->m_name, ++(limit->m_index));
+										   limit->m_memoryVirtSpecified, limit->m_cpuCores);
+			m_cgroup->prepareGroup(limit->m_name, ++s_cgroupLeafIndex);
 			cgroupProcsPaths = m_cgroup->procsFilePaths();
 		}
 		catch (const std::exception &ex)
@@ -895,6 +899,7 @@ void AppProcess::onExit(int exitCode)
 		{
 			m_returnValue.store(exitCode, std::memory_order_relaxed);
 			m_pid.store(INVALID_PID, std::memory_order_relaxed);
+			m_oomKilled.store(m_cgroup && m_cgroup->readOomKillCount().value_or(0) > 0);
 			m_lifecycle->exitPhase.store(Lifecycle::ExitPhase::Observed, std::memory_order_release);
 		}
 		else if (phase != Lifecycle::ExitPhase::Observed)
@@ -1201,6 +1206,7 @@ long AppProcess::cleanupResources()
 		std::lock_guard guard(m_stdinWriteMutex);
 		m_stdinWriteHandler.reset();
 	}
+	m_cgroup.reset();
 	Utility::removeFile(stdinFileName);
 	return dispatchedBytes;
 }
