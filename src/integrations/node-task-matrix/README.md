@@ -15,7 +15,7 @@ Five App Mesh nodes run five deployment scenarios. One Java control side drives 
 Design rules:
 
 - Each task is one App. The control side registers, identifies, and kills tasks through the App model.
-- Every request carries a Bearer token. The engine never disables authentication. A node without TLS (scenario 4) still requires a token; the transport security belongs to the gateway in front of it.
+- Every request carries a Bearer token. A node without TLS (scenario 4) still requires a token; the transport security belongs to the gateway in front of it. One exception exists: the anonymous variant of scenario 5 (section 5) maps headerless requests to a role-bearing principal instead of issuing credentials.
 - The engine stays generic. There is no node-level "Docker only" switch. A node without a Docker endpoint rejects Docker applications at registration time.
 - Native nodes never mount the Docker socket and have no Docker group.
 
@@ -122,6 +122,8 @@ appmesh-auth.sh service-client-secret appmesh-container-agent                  #
 ```
 
 `<token-id>` is the hex id from `issue` stderr (or the second field of `ampt_<id>_<secret>`), not the label. Tokens are node-local and stored as SHA-256 hashes (`<WorkDir>/auth/tokens/`, mode 0600).
+
+**Anonymous variant (scenario 5 option)**: `ANONYMOUS_ROLES=task-operator` in `.env` (engine key `REST.AnonymousRoles`) maps requests without an `Authorization` header to the built-in principal `system:anonymous`, which holds exactly that role. The role must already exist in `authorization.yaml` when the node starts with the option (`apply-role.sh`). The control side then needs no credential: set `node.ecs5.anonymous=true` and omit `token_file` and `client_id`. REST calls, one-shot runs, and WSS through the gateway all work headerless; a request with an invalid bearer still returns 401. Enable this only on a trusted network: every host that reaches the listener holds the role.
 
 ## 6. Task Model
 
@@ -271,7 +273,7 @@ docker exec ecs5 /opt/appmesh/script/appmesh-auth.sh \
   service-client-secret appmesh-container-agent > /opt/appmesh-control/secrets/ecs5-client.secret
 ```
 
-Copy each artifact to the control side (owner: the Java user, mode 0600).
+Copy each artifact to the control side (owner: the Java user, mode 0600). An anonymous scenario 5 node skips this step and section 7.4 stays required: the anonymous principal holds the role that `apply-role.sh` defines.
 
 ### 7.6 Control-Side Configuration and Build
 

@@ -44,3 +44,14 @@ node.ecs5.ws_port=6063
 # Only for https nodes. Export machine credentials from each node to secrets/.
 # node.ecs1.client_id=appmesh-container-agent
 # node.ecs1.secret_file=/opt/appmesh-control/secrets/ecs1-container-agent-client
+
+# Anonymous variant of scenario 5: the node runs with ANONYMOUS_ROLES=task-operator
+# (REST.AnonymousRoles), so the control side needs no credential at all. WSS
+# works the same way: the handshake maps the headerless connection to the
+# anonymous principal.
+# node.ecs5.url=https://10.0.0.15:6060
+# node.ecs5.mode=native
+# node.ecs5.anonymous=true
+# node.ecs5.cert=
+# node.ecs5.key=
+# node.ecs5.ws_port=6063

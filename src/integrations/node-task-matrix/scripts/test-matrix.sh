@@ -52,6 +52,14 @@ expect_output() {
 
 is_native() { [ "$1" = "ecs3" ] || [ "$1" = "ecs4" ] || [ "$1" = "ecs5" ]; }
 
+# Group D names specific nodes; a single-node run skips their cases.
+selected() {
+    for node in ${NODES}; do
+        [ "$1" = "${node}" ] && return 0
+    done
+    return 1
+}
+
 echo "=== A. functional lifecycle per scenario ==="
 for node in ${NODES}; do
     if is_native "${node}"; then
@@ -127,30 +135,36 @@ if [ "${MIXED_RC}" -eq 0 ]; then ok "B/mixed all nodes exit 0"; else bad "B/mixe
 
 echo "=== C. permission negatives ==="
 for node in ecs3 ecs4 ecs5; do
-    if is_native "${node}"; then
+    if is_native "${node}" && selected "${node}"; then
         expect_fail "C/${node} docker image API denied" --node "${node}" images
     fi
 done
 for node in ecs1 ecs2; do
-    if ! is_native "${node}"; then
+    if ! is_native "${node}" && selected "${node}"; then
         expect_fail "C/${node} native register denied" --node "${node}" register-native "neg-${node}" "echo hi"
     fi
 done
 
 echo "=== D. task metadata, kill, results, cgroup guard ==="
-expect_ok     "D/ecs3 register-native with metadata" --node ecs3 register-native "md-ecs3" "sleep 300" --metadata '{"task_id":"MD-1","job":"matrix"}'
-expect_output "D/ecs3 metadata read back" "MD-1" --node ecs3 status md-ecs3
-expect_ok     "D/ecs3 kill (SIGKILL + remove)" --node ecs3 kill md-ecs3
-expect_fail   "D/ecs3 killed app is gone" --node ecs3 status md-ecs3
-expect_ok     "D/ecs1 register container with metadata" --node ecs1 register "md-ecs1" alpine:latest "sleep 300" --metadata '{"task_id":"MD-2"}'
-expect_output "D/ecs1 metadata read back" "MD-2" --node ecs1 status md-ecs1
-expect_ok     "D/ecs1 kill container task" --node ecs1 kill md-ecs1
-expect_fail   "D/ecs3 cgroup limit rejected without delegation" --node ecs3 register-native "cg-ecs3" "sleep 60" --memory-mb 64 --cpu-shares 512
-expect_ok     "D/ecs3 register task exiting 7" --node ecs3 register-native "rc-ecs3" 'echo rc-marker; exit 7' --metadata '{"task_id":"RC-7"}'
-sleep 3
-expect_output "D/ecs3 result exit code 7"     "exit=7" --node ecs3 result rc-ecs3
-expect_output "D/ecs3 result log output"      "rc-marker" --node ecs3 result rc-ecs3
-expect_ok     "D/ecs3 delete exited task" --node ecs3 delete rc-ecs3
+if selected ecs3; then
+    expect_ok     "D/ecs3 register-native with metadata" --node ecs3 register-native "md-ecs3" "sleep 300" --metadata '{"task_id":"MD-1","job":"matrix"}'
+    expect_output "D/ecs3 metadata read back" "MD-1" --node ecs3 status md-ecs3
+    expect_ok     "D/ecs3 kill (SIGKILL + remove)" --node ecs3 kill md-ecs3
+    expect_fail   "D/ecs3 killed app is gone" --node ecs3 status md-ecs3
+fi
+if selected ecs1; then
+    expect_ok     "D/ecs1 register container with metadata" --node ecs1 register "md-ecs1" alpine:latest "sleep 300" --metadata '{"task_id":"MD-2"}'
+    expect_output "D/ecs1 metadata read back" "MD-2" --node ecs1 status md-ecs1
+    expect_ok     "D/ecs1 kill container task" --node ecs1 kill md-ecs1
+fi
+if selected ecs3; then
+    expect_fail   "D/ecs3 cgroup limit rejected without delegation" --node ecs3 register-native "cg-ecs3" "sleep 60" --memory-mb 64 --cpu-shares 512
+    expect_ok     "D/ecs3 register task exiting 7" --node ecs3 register-native "rc-ecs3" 'echo rc-marker; exit 7' --metadata '{"task_id":"RC-7"}'
+    sleep 3
+    expect_output "D/ecs3 result exit code 7"     "exit=7" --node ecs3 result rc-ecs3
+    expect_output "D/ecs3 result log output"      "rc-marker" --node ecs3 result rc-ecs3
+    expect_ok     "D/ecs3 delete exited task" --node ecs3 delete rc-ecs3
+fi
 
 echo "=== D. WSS gateway flash cut (ecs5) ==="
 if docker inspect ecs5-gateway >/dev/null 2>&1 && grep -q 'node.ecs5.url' "${CFG}"; then

@@ -20,6 +20,9 @@ services:
       APPMESH_REST_SSL_SSLClientCertificateFile: "ssl/client.pem"
       APPMESH_REST_SSL_SSLClientCertificateKeyFile: "ssl/client-key.pem"
       APPMESH_REST_PrometheusExporterListenPort: "0"
+      # Anonymous access (scenario 5 option): roles for requests without a
+      # token; empty (default) keeps authentication mandatory.
+      APPMESH_REST_AnonymousRoles: "${ANONYMOUS_ROLES:-}"
       APPMESH_AUTH_REFRESH_TOKEN: "false"
       APPMESH_ADMIN_PASSWORD_FILE: /run/secrets/admin-password
       LD_LIBRARY_PATH: /opt/appmesh/lib

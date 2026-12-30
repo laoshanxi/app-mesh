@@ -51,9 +51,11 @@ public final class AppControl {
         final boolean nativeMode;
         final String wsHost;
         final Integer wsPort;
+        final boolean anonymous;
 
         Node(String name, String url, String clientId, String secretFile, String tokenFile,
-                String ca, String cert, String key, boolean nativeMode, String wsHost, Integer wsPort) {
+                String ca, String cert, String key, boolean nativeMode, String wsHost, Integer wsPort,
+                boolean anonymous) {
             this.name = name;
             this.url = url;
             this.clientId = clientId;
@@ -65,6 +67,7 @@ public final class AppControl {
             this.nativeMode = nativeMode;
             this.wsHost = wsHost;
             this.wsPort = wsPort;
+            this.anonymous = anonymous;
         }
 
         boolean secure() {
@@ -189,7 +192,8 @@ public final class AppControl {
             nodes.add(new Node(name, url, props.getProperty("node." + name + ".client_id"),
                     props.getProperty("node." + name + ".secret_file"),
                     props.getProperty("node." + name + ".token_file"), ca, cert, key,
-                    "native".equals(mode), wsHost, wsPort));
+                    "native".equals(mode), wsHost, wsPort,
+                    Boolean.parseBoolean(props.getProperty("node." + name + ".anonymous", "false").trim())));
         }
 
         String action = positional.get(0);
@@ -249,6 +253,11 @@ public final class AppControl {
     }
 
     private static TokenProvider tokenProvider(Node node) throws Exception {
+        if (node.anonymous) {
+            // Anonymous node: requests carry no Authorization header and the
+            // engine maps them to its REST.AnonymousRoles principal.
+            return null;
+        }
         if (node.tokenFile != null && !node.tokenFile.isEmpty()) {
             return new FileTokenProvider(node.tokenFile);
         }
@@ -257,8 +266,8 @@ public final class AppControl {
                     + ": client_credentials needs https; use token_file for plain HTTP");
         }
         if (node.clientId == null || node.clientId.trim().isEmpty()) {
-            throw new IllegalArgumentException(
-                    "missing config property: node." + node.name + ".client_id (or token_file)");
+            throw new IllegalArgumentException("missing config property: node." + node.name
+                    + ".client_id (or token_file, or anonymous=true)");
         }
         if (node.secretFile == null || node.secretFile.trim().isEmpty()) {
             throw new IllegalArgumentException("missing config property: node." + node.name + ".secret_file");
