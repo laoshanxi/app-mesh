@@ -340,6 +340,17 @@ Options include `--port --volume --network --env --secret-env --health-cmd --des
 | Long-running fleet | `register-many --count 30 --seconds 300` |
 | Delete fleet | `delete-many --prefix load` |
 
+- `--tasks` and `--count` set the total across all nodes in scope, not the count per node. `--node` scopes the fleet to one node, and that node receives the full count.
+- Every dispatch measures each node before it sends tasks. The control side calls `GET /appmesh/resources` (permission `host-resource-view`) and computes `free_mem_mb` from `mem_available_bytes`, and `cpu_headroom` as `cpu_effective_processors − load.1min`, clamped at 0. The node score is `free_mem_mb × cpu_headroom`.
+- The total is split across nodes in proportion to the score, largest remainder first:
+
+```text
+dispatch batch-run: total=100 nodes=2 (split by free memory x cpu headroom)
+  ecs1 free_mem_mb=7580 cpu_headroom=1.62 score=12280 tasks=70
+  ecs3 free_mem_mb=6100 cpu_headroom=0.85 score=5185 tasks=30
+```
+
+- A node with score 0 receives no task. When every node is saturated, the split is even. A probe failure excludes the node and the total splits across the rest; the action fails only when no node answers or a dispatch on an allocated node fails.
 - Docker nodes run one container per task (`--image`, default `alpine:latest`; `--type python` defaults to `python:3.12-alpine`; the image is pulled on demand).
 - Native nodes run `echo <marker>` or `python3 -c "print('<marker>')"` per task.
 - Every task is named `<prefix>-<n>` and carries metadata (`task/type/mode/control`).
@@ -362,7 +373,7 @@ Options include `--port --volume --network --env --secret-env --health-cmd --des
 `scripts/test-matrix.sh <control.properties> [node ...]` prints one PASS/FAIL line per case:
 
 - **A. Functional lifecycle** per scenario: register/register-native, status, health, logs marker check, stop/start/restart, delete, one-shot runs, environment propagation, periodic `--interval` task, and the scope negatives (native app on a Docker node returns 403; Docker app on a native node returns 400).
-- **B. Batch load**: 50 container one-shots per Docker node and 100 python one-shots per native node (concurrency 8, `--cleanup`), `register-many` 30 per node with health checks and a mid-life restart, `delete-many`, and a mixed concurrent burst on all five nodes.
+- **B. Batch load**: 50 container one-shots per Docker node and 100 python one-shots per native node (concurrency 8, `--cleanup`), `register-many` 30 per node with health checks and a mid-life restart, `delete-many`, a mixed concurrent burst on all five nodes, and a fleet dispatch case: one `batch-run` without `--node` splits the total across nodes by free resources (verifies the `dispatch` allocation table).
 - **C. Permission negatives**: native-node tokens call `GET /appmesh/docker/images` and receive 403; the Docker-node token cannot register native applications.
 - **D. Metadata, kill, results, cgroup, WSS**: metadata round-trip on native and Docker nodes, kill removes the task, `result` returns the exit code (7) and the log output of a self-exited task, the cgroup guard rejects limits without delegation (400), and the WSS flash-cut case: subscribe, restart the gateway, reconnect, receive EXIT with `exit_code=9` after `stop`.
 

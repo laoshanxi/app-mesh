@@ -133,6 +133,10 @@ for node in ${NODES}; do
 done
 if [ "${MIXED_RC}" -eq 0 ]; then ok "B/mixed all nodes exit 0"; else bad "B/mixed all nodes exit 0" "one node batch failed"; fi
 
+# Fleet dispatch: without --node the total splits across nodes by free memory and CPU.
+expect_output "B/fleet batch-run split by free resources" "dispatch batch-run: total=6 nodes=" \
+    batch-run --tasks 6 --concurrency 2 --type shell --cleanup
+
 echo "=== C. permission negatives ==="
 for node in ecs3 ecs4 ecs5; do
     if is_native "${node}" && selected "${node}"; then

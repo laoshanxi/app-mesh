@@ -14,6 +14,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Paths;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
@@ -104,6 +105,26 @@ public final class AppControl {
             if (errors.size() < 5) {
                 errors.add(message);
             }
+        }
+    }
+
+    private static final class NodeCapacity {
+        final Node node;
+        final TokenProvider provider;
+        final AppMeshClient client;
+        final long freeMemMb;
+        final double cpuHeadroom;
+        final double score;
+        int share;
+
+        NodeCapacity(Node node, TokenProvider provider, AppMeshClient client, long freeMemMb,
+                double cpuHeadroom) {
+            this.node = node;
+            this.provider = provider;
+            this.client = client;
+            this.freeMemMb = freeMemMb;
+            this.cpuHeadroom = cpuHeadroom;
+            this.score = freeMemMb * cpuHeadroom;
         }
     }
 
@@ -209,6 +230,10 @@ public final class AppControl {
                 throw new IllegalArgumentException("unknown node: " + selected);
             }
             nodes.removeIf(node -> !node.name.equals(selected));
+        }
+
+        if ("batch-run".equals(action) || "register-many".equals(action)) {
+            return fleetDispatch(nodes, readTimeoutMs, action, rest);
         }
 
         boolean failed = false;
@@ -394,12 +419,6 @@ public final class AppControl {
                 break;
             case "run-native":
                 runNativeOnce(client, args);
-                break;
-            case "batch-run":
-                batchRun(client, node, provider, readTimeoutMs, extraClients, args);
-                break;
-            case "register-many":
-                registerMany(client, node, provider, readTimeoutMs, extraClients, args);
                 break;
             case "delete-many":
                 deleteMany(client, args);
@@ -967,9 +986,123 @@ public final class AppControl {
         okJson(client, "POST", IMAGES + "/pull", body, null);
     }
 
+    /**
+     * Splits a batch total across all nodes by live free resources: each node is
+     * scored free_mem_mb x cpu_headroom and receives its proportional share.
+     */
+    private static int fleetDispatch(List<Node> nodes, int readTimeoutMs, String action, String[] args)
+            throws Exception {
+        String countOption = "register-many".equals(action) ? "--count" : "--tasks";
+        int defaultCount = "register-many".equals(action) ? 10 : 20;
+        int requested = defaultCount;
+        List<String> rest = new ArrayList<>();
+        for (int i = 0; i < args.length; i++) {
+            if (countOption.equals(args[i])) {
+                requested = parsePositiveInt(requireValue(args, ++i, countOption), countOption);
+            } else {
+                rest.add(args[i]);
+            }
+        }
+        String[] passThrough = rest.toArray(new String[0]);
+        List<AppMeshClient> clients = new ArrayList<>();
+        List<NodeCapacity> capacities = new ArrayList<>();
+        boolean failed = false;
+        try {
+            for (Node node : nodes) {
+                try {
+                    TokenProvider provider = tokenProvider(node);
+                    AppMeshClient client = buildClient(node, provider, readTimeoutMs);
+                    clients.add(client);
+                    capacities.add(probeNode(node, client, provider));
+                } catch (Exception e) {
+                    // An unreachable node is excluded, not fatal: the rest carry the total.
+                    System.err.println("[" + node.name + "] resource probe failed, node excluded: "
+                            + e.getMessage());
+                }
+            }
+            if (capacities.isEmpty()) {
+                throw new IOException("no node answered the resource probe");
+            }
+            allocateShares(action, capacities, requested);
+            for (NodeCapacity capacity : capacities) {
+                System.out.println("== " + capacity.node.name + " (" + capacity.node.url + ", mode="
+                        + (capacity.node.nativeMode ? "native" : "docker") + ") ==");
+                if (capacity.share == 0) {
+                    System.out.println("(no tasks allocated)");
+                    continue;
+                }
+                try {
+                    if ("register-many".equals(action)) {
+                        registerMany(capacity.client, capacity.node, capacity.provider, readTimeoutMs,
+                                clients, capacity.share, passThrough);
+                    } else {
+                        batchRun(capacity.client, capacity.node, capacity.provider, readTimeoutMs,
+                                clients, capacity.share, passThrough);
+                    }
+                } catch (Exception e) {
+                    failed = true;
+                    System.err.println("[" + capacity.node.name + "] " + e.getMessage());
+                }
+            }
+        } finally {
+            for (AppMeshClient client : clients) {
+                client.close();
+            }
+        }
+        return failed ? 1 : 0;
+    }
+
+    private static NodeCapacity probeNode(Node node, AppMeshClient client, TokenProvider provider)
+            throws IOException {
+        JSONObject res = client.getHostResources();
+        long freeMemMb = res.optLong("mem_available_bytes", 0) / (1024L * 1024L);
+        double cpus = res.optLong("cpu_effective_processors", res.optLong("cpu_cores", 0));
+        JSONObject load = res.optJSONObject("load");
+        double load1 = load == null ? 0.0 : load.optDouble("1min", 0.0);
+        return new NodeCapacity(node, provider, client, freeMemMb, Math.max(0.0, cpus - load1));
+    }
+
+    /**
+     * Largest-remainder split in proportion to each score; an all-saturated
+     * fleet (every score 0) falls back to an even split.
+     */
+    private static void allocateShares(String action, List<NodeCapacity> capacities, int total) {
+        double sum = 0;
+        for (NodeCapacity capacity : capacities) {
+            sum += capacity.score;
+        }
+        final double scoreSum = sum;
+        if (scoreSum <= 0) {
+            int base = total / capacities.size();
+            int extra = total % capacities.size();
+            for (int i = 0; i < capacities.size(); i++) {
+                capacities.get(i).share = base + (i < extra ? 1 : 0);
+            }
+        } else {
+            int assigned = 0;
+            for (NodeCapacity capacity : capacities) {
+                capacity.share = (int) Math.floor(total * capacity.score / scoreSum);
+                assigned += capacity.share;
+            }
+            List<NodeCapacity> byRemainder = new ArrayList<>(capacities);
+            byRemainder.sort(Comparator.comparingDouble(
+                    (NodeCapacity c) -> total * c.score / scoreSum - c.share).reversed());
+            for (int i = 0; i < total - assigned; i++) {
+                byRemainder.get(i).share++;
+            }
+        }
+        System.out.printf(Locale.ROOT,
+                "dispatch %s: total=%d nodes=%d (split by free memory x cpu headroom)%n",
+                action, total, capacities.size());
+        for (NodeCapacity capacity : capacities) {
+            System.out.printf(Locale.ROOT, "  %s free_mem_mb=%d cpu_headroom=%.2f score=%.0f tasks=%d%n",
+                    capacity.node.name, capacity.freeMemMb, capacity.cpuHeadroom, capacity.score,
+                    capacity.share);
+        }
+    }
+
     private static void batchRun(AppMeshClient client, Node node, TokenProvider provider, int readTimeoutMs,
-            List<AppMeshClient> extraClients, String[] args) throws Exception {
-        int tasks = 20;
+            List<AppMeshClient> extraClients, int tasks, String[] args) throws Exception {
         int concurrency = 4;
         int timeout = 120;
         String type = "shell";
@@ -978,9 +1111,6 @@ public final class AppControl {
         boolean cleanup = false;
         for (int i = 0; i < args.length; i++) {
             switch (args[i]) {
-                case "--tasks":
-                    tasks = parsePositiveInt(requireValue(args, ++i, "--tasks"), "--tasks");
-                    break;
                 case "--concurrency":
                     concurrency = parsePositiveInt(requireValue(args, ++i, "--concurrency"), "--concurrency");
                     break;
@@ -1088,8 +1218,7 @@ public final class AppControl {
     }
 
     private static void registerMany(AppMeshClient client, Node node, TokenProvider provider, int readTimeoutMs,
-            List<AppMeshClient> extraClients, String[] args) throws Exception {
-        int count = 10;
+            List<AppMeshClient> extraClients, int count, String[] args) throws Exception {
         int concurrency = 4;
         int seconds = 600;
         String type = "shell";
@@ -1097,9 +1226,6 @@ public final class AppControl {
         String prefix = "load";
         for (int i = 0; i < args.length; i++) {
             switch (args[i]) {
-                case "--count":
-                    count = parsePositiveInt(requireValue(args, ++i, "--count"), "--count");
-                    break;
                 case "--concurrency":
                     concurrency = parsePositiveInt(requireValue(args, ++i, "--concurrency"), "--concurrency");
                     break;
@@ -1485,6 +1611,8 @@ public final class AppControl {
                 + " --restart always|no --no-start --registry-server S --registry-user U --registry-password-file F");
         System.err.println("register-native options: --env --secret-env --health-cmd --description --metadata json"
                 + " --interval seconds --memory-mb MB (cgroup) --cpu-shares N (cgroup) --restart always|no --no-start");
+        System.err.println("batch-run/register-many: --tasks/--count is the total across all nodes, "
+                + "split by each node's free memory and CPU before every dispatch.");
         System.err.println("kill: DELETE the App; native processes get SIGKILL immediately, docker stops gracefully.");
     }
 }
