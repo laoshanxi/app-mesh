@@ -1,0 +1,46 @@
+# Control-side configuration. Copy to control.properties and adjust paths.
+# tls.* are defaults for every https node; a per-node property overrides them,
+# and an explicitly empty value opts out (one-way TLS needs the CA only).
+tls.ca=/opt/appmesh-control/certs/ca.pem
+tls.cert=/opt/appmesh-control/certs/client.pem
+tls.key=/opt/appmesh-control/certs/client-key.pem
+http.read_timeout_ms=3700000
+
+# Scenario 1 (ecs1): container tasks over mTLS - uses the tls.* defaults.
+node.ecs1.url=https://10.0.0.11:6060
+node.ecs1.token_file=/opt/appmesh-control/tokens/ecs1.token
+
+# Scenario 2 (ecs2): container tasks over one-way TLS - no client certificate.
+node.ecs2.url=https://10.0.0.12:6060
+node.ecs2.token_file=/opt/appmesh-control/tokens/ecs2.token
+node.ecs2.cert=
+node.ecs2.key=
+
+# Scenario 3 (ecs3): native command tasks over mTLS.
+node.ecs3.url=https://10.0.0.13:6060
+node.ecs3.token_file=/opt/appmesh-control/tokens/ecs3.token
+node.ecs3.mode=native
+
+# Scenario 4 (ecs4): native command tasks over plain HTTP behind an enterprise
+# microservice gateway. No certificates; the token still authorizes requests.
+node.ecs4.url=http://10.0.0.14:6060
+node.ecs4.token_file=/opt/appmesh-control/tokens/ecs4.token
+node.ecs4.mode=native
+
+# Scenario 5 (ecs5): native command tasks, events over WSS through a gateway
+# proxy (docker-compose.ws.yml publishes the daemon 6063). WSS rejects
+# administrator-issued ampt_ tokens, so this node uses a client_credentials
+# machine credential exported on the node:
+#   <node> appmesh-auth.sh service-client-secret appmesh-container-agent
+node.ecs5.url=https://10.0.0.15:6060
+node.ecs5.mode=native
+node.ecs5.client_id=appmesh-container-agent
+node.ecs5.secret_file=/opt/appmesh-control/secrets/ecs5-client.secret
+node.ecs5.cert=
+node.ecs5.key=
+node.ecs5.ws_port=6063
+
+# Optional fallback: client_credentials short token (30-minute auto-renewal).
+# Only for https nodes. Export machine credentials from each node to secrets/.
+# node.ecs1.client_id=appmesh-container-agent
+# node.ecs1.secret_file=/opt/appmesh-control/secrets/ecs1-container-agent-client

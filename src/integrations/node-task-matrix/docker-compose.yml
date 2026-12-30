@@ -7,10 +7,11 @@ services:
     hostname: ${NODE_NAME:-appmesh}
     restart: always
     environment:
-      # mTLS on every App Mesh listener (agent 6060, engine 6062/6063).
-      APPMESH_REST_SSL_VerifyClient: "true"
-      APPMESH_REST_SSL_VerifyServer: "true"
-      APPMESH_REST_SSL_SSLEnabled: "true"
+      # TLS mode per scenario: mTLS (VERIFY_CLIENT=true), one-way TLS
+      # (VERIFY_CLIENT=false), plain HTTP (SSL_ENABLED=false, certs unused).
+      APPMESH_REST_SSL_SSLEnabled: "${SSL_ENABLED:-true}"
+      APPMESH_REST_SSL_VerifyClient: "${VERIFY_CLIENT:-true}"
+      APPMESH_REST_SSL_VerifyServer: "${VERIFY_SERVER:-true}"
       # Only 6060 is published; 6062/6063 stay internal.
       APPMESH_REST_RestListenAddress: "0.0.0.0"
       APPMESH_REST_SSL_SSLCertificateFile: "ssl/server.pem"

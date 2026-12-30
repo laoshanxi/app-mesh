@@ -1,12 +1,37 @@
 #!/usr/bin/env bash
 set -euo pipefail
-CONTAINER=${1:?usage: apply-docker-role.sh <container-name>}
+# Binds the docker-operator or task-operator role to the built-in
+# appmesh-container-agent principal.
+#   apply-role.sh <container-name> docker|task     (container nodes)
+#   apply-role.sh --file <authorization.yaml> docker|task   (native nodes)
+USAGE="usage: apply-role.sh <container-name> docker|task | --file <authorization.yaml> docker|task"
 
-IMAGE=$(docker inspect -f '{{.Config.Image}}' "${CONTAINER}")
-WORK_DIR=$(docker inspect -f '{{range .Mounts}}{{if eq .Destination "/opt/appmesh/work"}}{{.Source}}{{end}}{{end}}' "${CONTAINER}")
-[[ -n "${IMAGE}" && -n "${WORK_DIR}" ]] || {
-    echo "cannot resolve image or /opt/appmesh/work mount for ${CONTAINER}" >&2
-    exit 1
+MODE=container
+TARGET=""
+PROFILE=""
+if [[ "${1:-}" == "--file" ]]; then
+    MODE=file
+    [[ $# -ge 4 ]] || { echo "${USAGE}" >&2; exit 2; }
+    TARGET=$2
+    PROFILE=$3
+else
+    [[ $# -ge 2 ]] || { echo "${USAGE}" >&2; exit 2; }
+    TARGET=$1
+    PROFILE=$2
+fi
+[[ "${PROFILE}" == "docker" || "${PROFILE}" == "task" ]] || {
+    echo "profile must be docker or task: ${PROFILE}" >&2
+    exit 2
+}
+
+EDITOR_ARGS=("${PROFILE}-operator")
+[[ "${MODE}" == "file" ]] || {
+    IMAGE=$(docker inspect -f '{{.Config.Image}}' "${TARGET}")
+    WORK_DIR=$(docker inspect -f '{{range .Mounts}}{{if eq .Destination "/opt/appmesh/work"}}{{.Source}}{{end}}{{end}}' "${TARGET}")
+    [[ -n "${IMAGE}" && -n "${WORK_DIR}" ]] || {
+        echo "cannot resolve image or /opt/appmesh/work mount for ${TARGET}" >&2
+        exit 1
+    }
 }
 
 STOPPED=0
@@ -14,24 +39,53 @@ cleanup() {
     local rc=$?
     trap - EXIT
     if [[ "${STOPPED}" -eq 1 ]]; then
-        if ! docker start "${CONTAINER}" >/dev/null; then
-            echo "failed to restart ${CONTAINER}" >&2
-            if [[ ${rc} -eq 0 ]]; then
-                rc=1
-            fi
+        if [[ "${MODE}" == "container" ]]; then
+            docker start "${TARGET}" >/dev/null || rc=1
+        else
+            systemctl start appmesh >/dev/null || rc=1
         fi
     fi
     exit "${rc}"
 }
 trap cleanup EXIT
 
+# The policy file is rewritten by the daemon on exit, so it must be edited
+# while the service is stopped.
+stop_service() {
+    if [[ "${MODE}" == "container" ]]; then
+        docker stop "${TARGET}" >/dev/null
+    else
+        systemctl stop appmesh >/dev/null
+    fi
+    STOPPED=1
+}
+
+start_service() {
+    if [[ "${MODE}" == "container" ]]; then
+        docker start "${TARGET}" >/dev/null
+    else
+        systemctl start appmesh >/dev/null
+    fi
+    STOPPED=0
+}
+
+# Reads the python editor from stdin; arguments follow the interpreter dash.
 run_editor() {
-    docker run --rm -i -u 482 -v "${WORK_DIR}:/work" --entrypoint python3 "${IMAGE}" - "$@" <<'PY'
+    if [[ "${MODE}" == "container" ]]; then
+        docker run --rm -i -u 482 -v "${WORK_DIR}:/work" --entrypoint python3 "${IMAGE}" - "$@"
+    else
+        python3 - "$@"
+    fi
+}
+
+editor() {
+    run_editor "${EDITOR_ARGS[@]}" "$@" <<'PY'
 import os
 import sys
 
-path = "/work/config/authorization.yaml"
-check_only = "--check" in sys.argv[1:]
+role_name = sys.argv[1]
+path = sys.argv[2]
+check_only = "--check" in sys.argv[3:]
 try:
     with open(path, "r", encoding="utf-8") as handle:
         lines = handle.read().splitlines()
@@ -46,22 +100,35 @@ if not content_lines or content_lines[0].strip() != "Authorization:":
 if "  principals:" not in lines:
     raise SystemExit("principals section not found in " + path)
 
-role_name = "docker-operator"
-permissions = [
-    "app-reg",
-    "app-control",
-    "app-delete",
-    "app-run-sync",
-    "app-view",
-    "app-output-view",
-    "docker-image-view",
-    "docker-image-pull",
-    "docker-image-delete",
-    "host-resource-view",
-]
+# docker-operator manages containers and images; task-operator runs native
+# commands only. No docker-image-* permission keeps a principal Docker-unscoped.
+profiles = {
+    "docker-operator": [
+        "app-reg",
+        "app-control",
+        "app-delete",
+        "app-run-sync",
+        "app-view",
+        "app-output-view",
+        "docker-image-view",
+        "docker-image-pull",
+        "docker-image-delete",
+        "host-resource-view",
+    ],
+    "task-operator": [
+        "app-reg",
+        "app-control",
+        "app-delete",
+        "app-run-sync",
+        "app-view",
+        "app-output-view",
+        "host-resource-view",
+    ],
+}
+permissions = profiles[role_name]
 subject = "ChdhcHBtZXNoLWNvbnRhaW5lci1hZ2VudA"
 
-# Locate the roles section and replace or append docker-operator.
+# Locate the roles section and replace or append the role.
 roles_start = next((i for i, line in enumerate(lines) if line == "  roles:"), None)
 if roles_start is None:
     raise SystemExit("roles section not found in " + path)
@@ -85,7 +152,7 @@ else:
     lines[roles_end:roles_end] = block
 
 # Locate the appmesh-container-agent principal by its immutable subject and
-# replace its role binding with docker-operator.
+# replace its role binding.
 subject_index = None
 for i, line in enumerate(lines):
     if line == "      subject: " + subject:
@@ -140,17 +207,25 @@ except OSError as error:
     except OSError:
         pass
     raise SystemExit("cannot write " + path + ": " + (error.strerror or str(error)))
-print("docker-operator role bound to appmesh-container-agent")
+print(role_name + " role bound to appmesh-container-agent")
 PY
 }
 
-run_editor --check
+if [[ "${MODE}" == "container" ]]; then
+    POLICY=/work/config/authorization.yaml
+else
+    POLICY=${TARGET}
+    [[ -f "${POLICY}" ]] || { echo "no such file: ${POLICY}" >&2; exit 1; }
+fi
 
-docker stop "${CONTAINER}" >/dev/null
-STOPPED=1
+editor "${POLICY}" --check
 
-run_editor
+stop_service
+editor "${POLICY}"
+start_service
 
-docker start "${CONTAINER}" >/dev/null
-STOPPED=0
-echo "started ${CONTAINER}; wait for the REST listener to become ready"
+if [[ "${MODE}" == "container" ]]; then
+    echo "started ${TARGET}; wait for the REST listener to become ready"
+else
+    echo "started appmesh; wait for the REST listener to become ready"
+fi

@@ -1,0 +1,43 @@
+# Native-task node (scenario 3 mTLS / scenario 4 plain HTTP).
+# Same as docker-compose.yml but without the Docker socket: applications run as
+# native processes (shell, python) child to the daemon, not containers.
+name: ${COMPOSE_PROJECT_NAME:-appmesh-node}
+
+services:
+  appmesh:
+    image: ${APPMESH_IMAGE:-laoshanxi/appmesh:latest}
+    container_name: ${NODE_NAME:-appmesh}
+    hostname: ${NODE_NAME:-appmesh}
+    restart: always
+    environment:
+      # TLS mode per scenario: mTLS (VERIFY_CLIENT=true), one-way TLS
+      # (VERIFY_CLIENT=false), plain HTTP (SSL_ENABLED=false, certs unused).
+      APPMESH_REST_SSL_SSLEnabled: "${SSL_ENABLED:-true}"
+      APPMESH_REST_SSL_VerifyClient: "${VERIFY_CLIENT:-true}"
+      APPMESH_REST_SSL_VerifyServer: "${VERIFY_SERVER:-true}"
+      # Only 6060 is published; 6062/6063 stay internal.
+      APPMESH_REST_RestListenAddress: "0.0.0.0"
+      APPMESH_REST_SSL_SSLCertificateFile: "ssl/server.pem"
+      APPMESH_REST_SSL_SSLCertificateKeyFile: "ssl/server-key.pem"
+      APPMESH_REST_SSL_SSLCaPath: "ssl/ca.pem"
+      APPMESH_REST_SSL_SSLClientCertificateFile: "ssl/client.pem"
+      APPMESH_REST_SSL_SSLClientCertificateKeyFile: "ssl/client-key.pem"
+      APPMESH_REST_PrometheusExporterListenPort: "0"
+      APPMESH_AUTH_REFRESH_TOKEN: "false"
+      APPMESH_ADMIN_PASSWORD_FILE: /run/secrets/admin-password
+      LD_LIBRARY_PATH: /opt/appmesh/lib
+    ports:
+      - "${LISTEN_BIND:-0.0.0.0}:${PUBLIC_PORT:-6060}:6060"
+    volumes:
+      - ./work:/opt/appmesh/work
+      - ./work/ssl:/opt/appmesh/work/ssl
+      - ./secrets/admin-password:/run/secrets/admin-password:ro
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"
