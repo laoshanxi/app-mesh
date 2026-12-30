@@ -127,10 +127,8 @@ std::string ClusterNodes::sanitizeHost(const std::string &value)
 
 int ClusterNodes::parsePort(const std::string &value)
 {
-	long long port = 0;
-	if (!parseDigits(Utility::stdStringTrim(value), port) || port < 1 || port > 65535)
-		return 0;
-	return static_cast<int>(port);
+	const auto port = Utility::parsePort(Utility::stdStringTrim(value));
+	return port.value_or(0);
 }
 
 int ClusterNodes::parseInterval(const std::string &value)

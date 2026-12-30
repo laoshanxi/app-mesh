@@ -45,7 +45,8 @@ public:
 	/// Schedule-interval fallback for a recovered definition whose interval no longer parses.
 	static constexpr int DEFAULT_START_INTERVAL_SECONDS = 7 * 24 * 3600;
 
-	Application();
+	/// startHeld keeps the schedule dormant until releaseStart() (same-name replacement in Configuration::addApp).
+	explicit Application(bool startHeld = false);
 	virtual ~Application();
 
 	const std::string &getName() const;
@@ -76,11 +77,8 @@ public:
 	/// Starts health_check_cmd of a native application; a refused probe carries the reason.
 	std::shared_ptr<AppProcess> startHealthCheck();
 	bool isEnabled() const;
-	/// True while a run is starting, running, or stopping.
-	bool hasActiveRun() const;
-	/// True when the last start attempt failed with a permanent policy rejection.
-	bool lastStartRejected() const;
-	const std::string getLastError() const noexcept(false);
+	/// Error of the last start attempt when it failed with a permanent policy rejection; empty otherwise.
+	std::string startRejectionError() const;
 	bool isSystemProtected() const;
 	int startupPhase() const;
 	const std::vector<std::string> &dependsOn() const;
@@ -103,13 +101,8 @@ public:
 
 	bool available(const std::chrono::system_clock::time_point &now = std::chrono::system_clock::now());
 	bool attach(int pid);
-	/// Run one maintenance tick; startError receives the error when a start was permanently rejected.
-	void execute(void *ptree = nullptr, bool refreshMetrics = false, std::string *startError = nullptr);
+	void execute(void *ptree = nullptr, bool refreshMetrics = false);
 	void enable();
-	/// Suspends scheduling while a same-name replacement is being torn down; status is unchanged.
-	void holdStart();
-	/// Re-arms the schedule after holdStart(); no-op unless enabled.
-	void releaseStart();
 	/// Flips the status to DISABLED and suspends scheduling; callers stop the runs.
 	void disable();
 	/// Stops the current and buffer runs; idempotent.
@@ -154,6 +147,7 @@ public:
 private:
 	friend class AppProcess;
 	friend class HttpRequestOutputView;
+	friend class Configuration;
 
 	STATUS getStatus() const;
 	std::string getYamlPath();
@@ -165,8 +159,10 @@ private:
 	using RunCompletionSubscription = std::uint64_t;
 	static constexpr RunCompletionSubscription INVALID_RUN_COMPLETION_SUBSCRIPTION = 0;
 
+	/// Re-arms the schedule after construction with startHeld; no-op unless enabled.
+	void releaseStart();
 	// Lifecycle convergence (scheduler thread)
-	void maintainRuntime(const std::chrono::system_clock::time_point &now, std::string *startError = nullptr);
+	void maintainRuntime(const std::chrono::system_clock::time_point &now);
 	// Fills `unmet` with dependencies that are disabled, not running, or unhealthy.
 	bool unmetDependencies(std::vector<std::string> &unmet) const;
 	bool refreshDependencyGate();
@@ -179,14 +175,14 @@ private:
 	void applyExitPolicy();
 
 	std::string startRun(bool onDemand, int timeoutSeconds, const std::shared_ptr<HttpRequest> &completionRequest = nullptr,
-						 std::uint64_t lifecycleGeneration = 0, std::string *startError = nullptr);
+						 std::uint64_t lifecycleGeneration = 0);
 	std::shared_ptr<AppProcess> createProcess(const std::string &dockerImage, const std::string &appName,
 											  const std::string &workingDir);
 	// Merge docker_ports/volumes/network into a Docker create request body copy.
 	void compileDockerContainerFields(Json::Value &createBody) const;
 	void terminate(std::shared_ptr<AppProcess> process);
 	void onStartAccepted(const std::string &runId, pid_t pid);
-	void recordStartFailure(const std::string &runId, const std::string &error, bool onDemand);
+	void recordStartFailure(const std::string &runId, const std::string &error, bool onDemand, bool permanent = false);
 	// Natural exits latch restart only when reporter is the current run.
 	void recordProcessExit(int code, bool naturalExit, AppProcess *reporter, long stdoutDispatchedBytes);
 	void completeRun(const std::string &runId);
@@ -226,6 +222,7 @@ private:
 	std::string sudoLoginUser() const;
 
 	void setLastError(const std::string &error) noexcept(false);
+	const std::string getLastError() const noexcept(false);
 	void setUnavailableError() noexcept(false);
 
 	enum class Kind
@@ -302,7 +299,6 @@ private:
 	// Per-spawn PSK proof for managed system processes (Agent/Workflow); replaced per spawn, under lock.
 	std::shared_ptr<HMACVerifier> m_processProof;
 	std::atomic_bool m_health;
-	std::atomic_bool m_startRejected{false};
 	std::atomic<STATUS> m_status;
 	mutable std::mutex m_saveMutex; // Serialise concurrent save() on same app yaml.
 

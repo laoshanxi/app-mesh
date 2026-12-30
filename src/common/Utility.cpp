@@ -68,6 +68,22 @@ bool Utility::isNumber(const std::string &str)
 	return std::all_of(s.begin() + start, s.end(), ::isdigit);
 }
 
+std::optional<int> Utility::parsePort(const std::string &text)
+{
+	if (text.empty() || text.size() > 5)
+		return std::nullopt;
+	int port = 0;
+	for (const char ch : text)
+	{
+		if (ch < '0' || ch > '9')
+			return std::nullopt;
+		port = port * 10 + (ch - '0');
+	}
+	if (port < 1 || port > 65535)
+		return std::nullopt;
+	return port;
+}
+
 bool Utility::isDouble(const std::string &str)
 {
 	std::string s = str;

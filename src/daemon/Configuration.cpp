@@ -874,17 +874,16 @@ std::vector<std::shared_ptr<Application>> Configuration::getApps() const
 
 std::shared_ptr<Application> Configuration::addApp(const Json::Value &jsonApp, bool persistable,
 												   const std::shared_ptr<Application> &expectedRegistration,
-												   bool enforceRegistration, std::string *startError)
+												   bool enforceRegistration)
 {
 	const static char fname[] = "Configuration::addApp() ";
 	std::shared_ptr<Application> oldApp;
 	std::shared_ptr<Application> app;
-	bool heldStart = false;
 	{
 		AppMutationLockSentinel lockSentinel("Configuration::addApp()");
 		std::lock_guard mutationGuard(m_appMutationMutex);
 		lockSentinel.acquired();
-		app = parseApp(jsonApp);
+		app = parseApp(jsonApp, true);
 		const bool systemApp = app->isSystemProtected() || app->getName() == SEPARATE_AGENT_APP_NAME;
 		if (systemApp && app->getNamespace() != "system")
 			throw std::invalid_argument("system application must use namespace system");
@@ -933,11 +932,6 @@ std::shared_ptr<Application> Configuration::addApp(const Json::Value &jsonApp, b
 		{
 			app->save();
 		}
-		if (app->isEnabled())
-		{
-			app->holdStart();
-			heldStart = true;
-		}
 		m_apps.insert_or_assign(app->getName(), app);
 	}
 
@@ -952,9 +946,8 @@ std::shared_ptr<Application> Configuration::addApp(const Json::Value &jsonApp, b
 		app->initMetrics();
 	}
 
-	if (heldStart)
-		app->releaseStart();
-	app->execute(nullptr, false, startError);
+	app->releaseStart();
+	app->execute(nullptr, false);
 	app->dump();
 	return app;
 }
@@ -1638,9 +1631,9 @@ bool Configuration::applyEnvConfig(Json::Value &jsonValue, std::string envValue)
 	return false;
 }
 
-std::shared_ptr<Application> Configuration::parseApp(const Json::Value &jsonApp)
+std::shared_ptr<Application> Configuration::parseApp(const Json::Value &jsonApp, bool startHeld)
 {
-	auto app = std::make_shared<Application>();
+	auto app = std::make_shared<Application>(startHeld);
 	Application::FromJson(app, jsonApp);
 	const auto &namespaceName = app->getNamespace();
 	const bool recovering = GET_JSON_BOOL_VALUE(jsonApp, JSON_KEY_APP_from_recover);

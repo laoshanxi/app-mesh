@@ -4,6 +4,7 @@
 #include <cctype>
 
 #include "../../common/Utility.h"
+#include "AccessTokenStore.h"
 #include "SecurityOidc.h"
 
 std::shared_ptr<Security> Security::m_instance = nullptr;
@@ -43,6 +44,35 @@ std::string Security::validatedBearerToken(const std::string &authorization)
 	if (token.find_first_of(" \t\r\n") != std::string::npos)
 		throw std::domain_error("Bearer token is empty or malformed");
 	return token;
+}
+
+std::function<bool()> Security::accessTokenRevalidator(const std::string &authorization)
+{
+	const auto trimmed = Utility::stdStringTrim(authorization);
+	if (trimmed.empty())
+		return {};
+	try
+	{
+		const auto bearer = validatedBearerToken(trimmed);
+		if (!AccessTokenStore::isAccessToken(bearer))
+			return {};
+		return [bearer]()
+		{
+			try
+			{
+				instance()->authenticate(bearer);
+				return true;
+			}
+			catch (...)
+			{
+				return false;
+			}
+		};
+	}
+	catch (...)
+	{
+		return {};
+	}
 }
 
 void Security::requirePermission(const std::string &principalId, const std::string &permission)

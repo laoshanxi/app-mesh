@@ -130,7 +130,7 @@ public:
 	/// Register or replace an app; with enforceRegistration, nullptr on stale add; slow work runs unlocked.
 	std::shared_ptr<Application> addApp(const Json::Value &jsonApp, bool persistable = true,
 										const std::shared_ptr<Application> &expectedRegistration = {},
-										bool enforceRegistration = false, std::string *startError = nullptr);
+										bool enforceRegistration = false);
 	/// Remove an app; false when `expected` is stale. Map update is atomic; persistence and destroy run unlocked.
 	bool removeApp(const std::string &appName, const Application *expected = nullptr);
 	/// Existing name matching `appName` case-insensitively but not exactly, or empty.
@@ -212,7 +212,7 @@ private:
 	friend class TenancyHandler;
 	friend class AuthorizationStore;
 	static bool applyEnvConfig(Json::Value &jsonValue, std::string envValue);
-	std::shared_ptr<Application> parseApp(const Json::Value &jsonApp);
+	std::shared_ptr<Application> parseApp(const Json::Value &jsonApp, bool startHeld = false);
 	/// Register a recovered app without REST-path validation.
 	void registerRecoveredApp(const std::shared_ptr<Application> &app);
 	/// Reject non-converging depends_on: on-demand, recurring, unknown names, cycles.

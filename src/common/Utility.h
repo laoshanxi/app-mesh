@@ -206,6 +206,8 @@ public:
 
 	static bool isNumber(const std::string &str);
 	static bool isDouble(const std::string &str);
+	/// Strict decimal port 1-65535; empty on failure.
+	static std::optional<int> parsePort(const std::string &text);
 	static std::string stdStringTrim(const std::string &str);
 	static std::string stdStringTrim(const std::string &str, char trimChar, bool leftTrim = true, bool rightTrim = true);
 	static std::string stdStringTrim(const std::string &str, const std::string &trimChars, bool leftTrim = true,

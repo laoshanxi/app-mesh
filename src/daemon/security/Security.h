@@ -1,5 +1,6 @@
 #pragma once
 
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <set>
@@ -59,6 +60,8 @@ public:
 	static Principal authenticateBearerAuthorization(const std::string &authorization);
 	/// Validated bearer token of an Authorization header; throws shared scheme/shape errors.
 	static std::string validatedBearerToken(const std::string &authorization);
+	/// Callback that revalidates a local access token per delivery; empty unless the header carries one.
+	static std::function<bool()> accessTokenRevalidator(const std::string &authorization);
 	static void requirePermission(const std::string &principalId, const std::string &permission);
 
 private:

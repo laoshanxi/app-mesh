@@ -48,17 +48,6 @@ namespace
 		fs::remove(fs::path(path).parent_path(), ec);
 	}
 
-	bool isValidPortNumber(const std::string &text)
-	{
-		if (text.empty() || text.size() > 5)
-			return false;
-		for (const char ch : text)
-			if (ch < '0' || ch > '9')
-				return false;
-		const auto port = std::stoi(text);
-		return port >= 1 && port <= 65535;
-	}
-
 	SandboxMode principalSandboxMode(const std::string &principalId, SandboxMode nodeDefault, bool &explicitMode)
 	{
 		explicitMode = false;
@@ -116,7 +105,7 @@ namespace
 			if (proto != "tcp" && proto != "udp" && proto != "sctp")
 				throw std::invalid_argument("docker_ports entry <" + spec + "> has an unknown protocol <" + proto + ">");
 		}
-		if (!isValidPortNumber(parsed.hostPort) || !isValidPortNumber(containerPort))
+		if (!Utility::parsePort(parsed.hostPort) || !Utility::parsePort(containerPort))
 			throw std::invalid_argument("docker_ports entry <" + spec + "> must carry numeric ports between 1 and 65535");
 	}
 }
@@ -157,6 +146,7 @@ struct Application::Runtime
 		std::optional<std::chrono::system_clock::time_point> exitTime;
 		std::optional<std::chrono::system_clock::time_point> nextLaunch;
 		bool restartEvaluationPending = false;
+		std::optional<std::string> startRejectedError;
 		std::uint64_t lifecycleGeneration = 0;
 		ScheduleIntent scheduleIntent = ScheduleIntent::NeedsPlan;
 		SandboxMode sandbox = SandboxMode::Off;
@@ -197,6 +187,15 @@ struct Application::Runtime
 
 	bool needsSchedulePlan() const { return load().scheduleIntent == Run::ScheduleIntent::NeedsPlan; }
 
+	void clearStartRejection()
+	{
+		update(
+			[](Run &state)
+			{
+				state.startRejectedError.reset();
+			});
+	}
+
 	bool consumeRestartEvaluation()
 	{
 		bool consumed = false;
@@ -221,7 +220,7 @@ struct Application::Runtime
 	RestartBackoff restartBackoff;
 };
 
-Application::Application()
+Application::Application(bool startHeld)
 	: m_kind(Kind::Managed), m_namespace("default"), m_startupPhase(DEFAULT_STARTUP_PHASE), m_ownerPermission(0),
 	  m_metadata(EMPTY_STR_JSON), m_shellApp(false), m_sessionLogin(false), m_stdoutCacheNum(0),
 	  m_startTime(AppTimer::TIME_UNSET), m_endTime(std::chrono::system_clock::time_point::max()), m_startInterval(0),
@@ -232,6 +231,8 @@ Application::Application()
 	const static char fname[] = "Application::Application() ";
 	m_metrics->owner = this;
 	LOG_DBG << fname << "Entered.";
+	if (startHeld)
+		m_runtime->suspendSchedule();
 }
 
 Application::~Application()
@@ -368,14 +369,11 @@ std::shared_ptr<AppProcess> Application::startHealthCheck()
 
 bool Application::isEnabled() const { return (m_status.load() == STATUS::ENABLED); }
 
-bool Application::hasActiveRun() const
+std::string Application::startRejectionError() const
 {
-	const auto phase = m_runtime->load().phase;
-	return phase == Runtime::Run::Phase::Starting || phase == Runtime::Run::Phase::Running ||
-		   phase == Runtime::Run::Phase::StopRequested;
+	const auto run = m_runtime->load();
+	return run.startRejectedError.value_or(std::string());
 }
-
-bool Application::lastStartRejected() const { return m_startRejected.load(std::memory_order_acquire); }
 
 bool Application::isSystemProtected() const { return m_kind == Kind::System || m_kind == Kind::SystemAgent; }
 
@@ -1297,6 +1295,7 @@ bool Application::attach(int pid)
 				r.exitTime.reset();
 				r.nextLaunch.reset();
 				r.restartEvaluationPending = false;
+				r.startRejectedError.reset();
 				r.lifecycleGeneration = m_runtime->lifecycleGeneration;
 				r.scheduleIntent = live ? Runtime::Run::ScheduleIntent::Dormant : Runtime::Run::ScheduleIntent::NeedsPlan;
 				r.sandbox = attachedSandboxMode;
@@ -1317,9 +1316,9 @@ bool Application::attach(int pid)
 	return live;
 }
 
-void Application::execute(void *ptree, bool refreshMetrics, std::string *startError)
+void Application::execute(void *ptree, bool refreshMetrics)
 {
-	maintainRuntime(std::chrono::system_clock::now(), startError);
+	maintainRuntime(std::chrono::system_clock::now());
 	collectMetrics(ptree, refreshMetrics);
 }
 
@@ -1333,6 +1332,7 @@ void Application::enable()
 		{
 			++m_runtime->lifecycleGeneration;
 			m_runtime->requireSchedulePlan();
+			m_runtime->clearStartRejection();
 			changed = true;
 		}
 		else if (m_status.load() == STATUS::ENABLED)
@@ -1344,6 +1344,7 @@ void Application::enable()
 			if (active)
 				return;
 			m_runtime->requireSchedulePlan();
+			m_runtime->clearStartRejection();
 		}
 		else
 		{
@@ -1351,7 +1352,6 @@ void Application::enable()
 		}
 	}
 	setLastError({});
-	m_startRejected.store(false, std::memory_order_release);
 	if (!changed)
 		return;
 	Json::Value statusPayload;
@@ -1361,12 +1361,6 @@ void Application::enable()
 		context->eventDispatcher().dispatch(m_name, AppEventType::STATUS_CHANGE, statusPayload, m_namespace,
 											m_ownerPrincipalId, getOwnerPermission(), true);
 	syncStateMetrics();
-}
-
-void Application::holdStart()
-{
-	std::lock_guard lifecycleGuard(m_runtime->lifecycleMutex);
-	m_runtime->suspendSchedule();
 }
 
 void Application::releaseStart()
@@ -1387,6 +1381,7 @@ void Application::disable()
 			return;
 		++m_runtime->lifecycleGeneration;
 		m_runtime->suspendSchedule();
+		m_runtime->clearStartRejection();
 	}
 
 	LOG_INF << fname << "Application <" << m_name << "> disabled.";
@@ -1493,9 +1488,6 @@ std::tuple<std::string, bool, int> Application::getOutput(long &position, long m
 		throw NotFoundException("No corresponding process running or the given process uuid is wrong");
 	}
 
-	if (index < 0 || index >= m_stdoutFileQueue->size())
-		throw NotFoundException(
-			Utility::stringFormat("no such index <%d> of stdout log file for application <%s>", index, m_name.c_str()));
 	auto file = m_stdoutFileQueue->getFileName(index);
 	return std::make_tuple(Utility::readFileCpp(file, &position, maxSize), finished, exitCode);
 }
@@ -1718,7 +1710,7 @@ void Application::removeOwnedYamlFile(const std::string &path)
 	Utility::removeFile(path);
 }
 
-void Application::maintainRuntime(const std::chrono::system_clock::time_point &now, std::string *startError)
+void Application::maintainRuntime(const std::chrono::system_clock::time_point &now)
 {
 	const auto needsPolledExitReport = [](const std::shared_ptr<AppProcess> &process)
 	{
@@ -1781,7 +1773,7 @@ void Application::maintainRuntime(const std::chrono::system_clock::time_point &n
 		lifecycleGeneration = dependenciesReady ? consumeScheduledStart(now) : 0;
 	}
 	if (lifecycleGeneration != 0)
-		startRun(false, 0, nullptr, lifecycleGeneration, startError);
+		startRun(false, 0, nullptr, lifecycleGeneration);
 }
 
 bool Application::unmetDependencies(std::vector<std::string> &unmet) const
@@ -1979,7 +1971,7 @@ void Application::applyExitPolicy()
 }
 
 std::string Application::startRun(bool onDemand, int timeoutSeconds, const std::shared_ptr<HttpRequest> &completionRequest,
-								  std::uint64_t lifecycleGeneration, std::string *startError)
+								  std::uint64_t lifecycleGeneration)
 {
 	const static char fname[] = "Application::startRun() ";
 	if (onDemand && !isOneShot())
@@ -2052,6 +2044,7 @@ std::string Application::startRun(bool onDemand, int timeoutSeconds, const std::
 				run.returnCode = INVALID_RETURN_CODE;
 				run.exitTime.reset();
 				run.restartEvaluationPending = false;
+				run.startRejectedError.reset();
 				run.lifecycleGeneration = onDemand ? 0 : lifecycleGeneration;
 				run.sandbox = sandbox.mode;
 			});
@@ -2117,7 +2110,6 @@ std::string Application::startRun(bool onDemand, int timeoutSeconds, const std::
 		{
 			unsubscribeRunCompletion(completionSubscription);
 			process->resolveStart(false, INVALID_PID);
-			m_startRejected.store(false, std::memory_order_release);
 			recordStartFailure(runId, reason, onDemand);
 			if (onDemand)
 				throw std::invalid_argument(reason);
@@ -2131,7 +2123,6 @@ std::string Application::startRun(bool onDemand, int timeoutSeconds, const std::
 		{
 			unsubscribeRunCompletion(completionSubscription);
 			process->resolveStart(false, INVALID_PID);
-			m_startRejected.store(false, std::memory_order_release);
 			recordStartFailure(runId, "failed to prepare the process proof shared memory", onDemand);
 			if (onDemand)
 				throw std::invalid_argument("Start process failed");
@@ -2156,10 +2147,7 @@ std::string Application::startRun(bool onDemand, int timeoutSeconds, const std::
 		if (result.error.empty())
 			result.error = "failed to start process";
 		unsubscribeRunCompletion(completionSubscription);
-		m_startRejected.store(result.permanent, std::memory_order_release);
-		recordStartFailure(runId, result.error, onDemand);
-		if (startError && result.permanent)
-			*startError = result.error;
+		recordStartFailure(runId, result.error, onDemand, result.permanent);
 	}
 	else if (timeoutSeconds > 0)
 	{
@@ -2318,7 +2306,6 @@ void Application::onStartAccepted(const std::string &runId, pid_t pid)
 			request->interrupt();
 
 	setLastError({});
-	m_startRejected.store(false, std::memory_order_release);
 	{
 		const auto metrics = m_metrics;
 		std::lock_guard guard(metrics->mutex);
@@ -2335,7 +2322,7 @@ void Application::onStartAccepted(const std::string &runId, pid_t pid)
 											m_ownerPrincipalId, getOwnerPermission(), true);
 }
 
-void Application::recordStartFailure(const std::string &runId, const std::string &error, bool onDemand)
+void Application::recordStartFailure(const std::string &runId, const std::string &error, bool onDemand, bool permanent)
 {
 	const auto now = std::chrono::system_clock::now();
 	bool currentRun = false;
@@ -2349,6 +2336,8 @@ void Application::recordStartFailure(const std::string &runId, const std::string
 			run.phase = Runtime::Run::Phase::Completed;
 			run.exitTime = now;
 			run.restartEvaluationPending = false;
+			if (permanent)
+				run.startRejectedError = error;
 			currentRun = true;
 		});
 	if (!currentRun)

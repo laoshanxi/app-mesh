@@ -10,7 +10,6 @@
 #include "../../../common/json.h"
 #include "../../Configuration.h"
 #include "../../application/Application.h"
-#include "../../security/AccessTokenStore.h"
 #include "../../security/AuthorizationEngine.h"
 #include "../../security/SecretProtector.h"
 #include "../../security/Security.h"
@@ -95,33 +94,16 @@ namespace
 		return keys;
 	}
 
-	std::function<bool()> subscriptionTokenValidator(const std::shared_ptr<HttpRequest> &message)
+	void rejectFailedStart(Configuration &config, const std::string &appName,
+						   const std::shared_ptr<Application> &app, bool removeNew)
 	{
-		const auto authorization = Utility::stdStringTrim(message->m_headers.get(HTTP_HEADER_JWT_Authorization));
-		if (authorization.empty())
-			return {};
-		try
-		{
-			const auto bearer = Security::validatedBearerToken(authorization);
-			if (!AccessTokenStore::isAccessToken(bearer))
-				return {};
-			return [bearer]()
-			{
-				try
-				{
-					Security::instance()->authenticate(bearer);
-					return true;
-				}
-				catch (...)
-				{
-					return false;
-				}
-			};
-		}
-		catch (...)
-		{
-			return {};
-		}
+		const auto startError = app->startRejectionError();
+		if (startError.empty())
+			return;
+		config.disableApp(appName, app.get());
+		if (removeNew && config.removeApp(appName, app.get()))
+			app->removeDefinitionWorkspaces();
+		throw std::invalid_argument(startError);
 	}
 
 	std::string unknownApplicationFields(const Json::Value &jsonApp)
@@ -418,7 +400,7 @@ void AppHandler::apiAppAdd(const std::shared_ptr<HttpRequest> &message, const Re
 				if (buildDeliveryCallback(message, connKey, deliveryCb))
 					subId = m_context.eventDispatcher().subscribe(appName, eventMask, tokenUser, std::move(deliveryCb),
 																  connKey, namespaceName, "subscribe", {},
-																  subscriptionTokenValidator(message));
+																  Security::accessTokenRevalidator(message->m_headers.get(HTTP_HEADER_JWT_Authorization)));
 			}
 		}
 		if (stale)
@@ -428,8 +410,7 @@ void AppHandler::apiAppAdd(const std::shared_ptr<HttpRequest> &message, const Re
 		}
 		else
 		{
-			std::string startError;
-			auto app = config->addApp(jsonApp, true, observed, true, &startError);
+			auto app = config->addApp(jsonApp, true, observed, true);
 			if (!app)
 			{
 				if (!subId.empty())
@@ -437,18 +418,7 @@ void AppHandler::apiAppAdd(const std::shared_ptr<HttpRequest> &message, const Re
 				message->reply(web::http::status_codes::Conflict, Utility::text2json("application name is already in use"));
 				return;
 			}
-			if (startError.empty() && app->isEnabled() && !app->hasActiveRun() && app->lastStartRejected())
-			{
-				const auto lastError = app->getLastError();
-				startError = lastError.empty() ? "application start rejected" : lastError;
-			}
-			if (!startError.empty())
-			{
-				config->disableApp(appName, app.get());
-				if (!observed && config->removeApp(appName, app.get()))
-					app->removeDefinitionWorkspaces();
-				throw std::invalid_argument(startError);
-			}
+			rejectFailedStart(*config, appName, app, !observed);
 			result = app->AsJson(true);
 		}
 		if (!subId.empty())
@@ -495,18 +465,8 @@ void AppHandler::apiAppEnable(const std::shared_ptr<HttpRequest> &message, const
 		message->reply(web::http::status_codes::Conflict);
 		return;
 	}
-	std::string startError;
-	app->execute(nullptr, false, &startError);
-	if (startError.empty() && app->isEnabled() && !app->hasActiveRun() && app->lastStartRejected())
-	{
-		const auto lastError = app->getLastError();
-		startError = lastError.empty() ? "application start rejected" : lastError;
-	}
-	if (!startError.empty())
-	{
-		config->disableApp(appName, app.get());
-		throw std::invalid_argument(startError);
-	}
+	app->execute(nullptr, false);
+	rejectFailedStart(*config, appName, app, false);
 	auto result = app->AsJson(true);
 	addOwnerDisplayName(result);
 	message->reply(web::http::status_codes::OK, result);
@@ -710,7 +670,7 @@ void AppHandler::apiAppSubscribe(const std::shared_ptr<HttpRequest> &message, co
 	}
 	auto subId = m_context.eventDispatcher().subscribe(appName, eventMask, userName, std::move(deliveryCb), connKey,
 													   subscriptionNamespace, "subscribe", {},
-													   subscriptionTokenValidator(message));
+													   Security::accessTokenRevalidator(message->m_headers.get(HTTP_HEADER_JWT_Authorization)));
 	if (mutation.owns_lock())
 		mutation.unlock();
 

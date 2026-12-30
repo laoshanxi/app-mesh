@@ -477,17 +477,6 @@ std::vector<std::string> dockerHostSecurityFindings(Json::Value &createBody, con
 		}
 		return &hostConfig[key];
 	};
-	const auto isValidPortNumber = [](const std::string &text)
-	{
-		if (text.empty() || text.size() > 5)
-			return false;
-		for (const char ch : text)
-			if (ch < '0' || ch > '9')
-				return false;
-		const auto port = std::stoi(text);
-		return port >= 1 && port <= 65535;
-	};
-
 	if (typedBool("Privileged"))
 		findings.push_back("privileged container");
 	const auto pidMode = Utility::strTolower(typedString("PidMode"));
@@ -646,7 +635,7 @@ std::vector<std::string> dockerHostSecurityFindings(Json::Value &createBody, con
 				const auto hostPort = entry.isMember("HostPort") && entry["HostPort"].isString()
 										  ? Utility::stdStringTrim(entry["HostPort"].asString())
 										  : std::string();
-				if (!isValidPortNumber(hostPort))
+				if (!Utility::parsePort(hostPort))
 					findings.push_back("port binding <" + containerPort + "> requires an explicit host port");
 			}
 		}
