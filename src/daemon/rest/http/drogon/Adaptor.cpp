@@ -1594,11 +1594,12 @@ std::shared_ptr<WSS::ReplyContext> DrogonAdaptor::createHttpReplyContext(drogon:
 std::shared_ptr<WSS::ReplyContext> DrogonAdaptor::createWebSocketReplyContext(const drogon::WebSocketConnectionPtr &conn,
 																			  const std::shared_ptr<dgn::WsSession> &session)
 {
+	const std::weak_ptr<drogon::WebSocketConnection> weakConn = conn;
 	auto ctx = std::make_shared<WSS::ReplyContext>(
-		[conn](const Response &response, bool, bool isBinary)
+		[weakConn](const Response &response, bool, bool isBinary)
 		{
-			// WebSocketConnectionPtr is a shared_ptr and send() is thread-safe; a dead connection is skipped.
-			if (conn && conn->connected())
+			// send() is thread-safe; a dead connection is skipped.
+			if (auto conn = weakConn.lock(); conn && conn->connected())
 			{
 				conn->send(response.serialize(),
 						   isBinary ? drogon::WebSocketMessageType::Binary : drogon::WebSocketMessageType::Text);
@@ -1607,9 +1608,9 @@ std::shared_ptr<WSS::ReplyContext> DrogonAdaptor::createWebSocketReplyContext(co
 		session ? session->connId : std::string(), session ? session->numericId : 0,
 		session ? session->peerAddress : std::string(), session ? session->principalId : std::string());
 	ctx->setAbortHook(
-		[conn]()
+		[weakConn]()
 		{
-			if (conn && conn->connected())
+			if (auto conn = weakConn.lock(); conn && conn->connected())
 				conn->shutdown(drogon::CloseCode::kProtocolError, "undecodable request");
 		});
 	return ctx;

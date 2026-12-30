@@ -246,12 +246,14 @@ void TcpAdaptor::dispatch(const trantor::TcpConnectionPtr &conn, const std::shar
 
 	try
 	{
+		const std::weak_ptr<trantor::TcpConnection> weakConn = conn;
 		auto replyCtx = std::make_shared<WSS::ReplyContext>(
-			[conn, session](const Response &response, bool, bool)
+			[weakConn, session](const Response &response, bool, bool)
 			{
 				const static char fname[] = "TcpAdaptor::dispatch() ";
 				try
 				{
+					auto conn = weakConn.lock();
 					if (!conn || !conn->connected())
 						return;
 					sendFramedResponse(conn, response);
@@ -272,8 +274,9 @@ void TcpAdaptor::dispatch(const trantor::TcpConnectionPtr &conn, const std::shar
 			session->peerAddress);
 
 		replyCtx->setAbortHook(
-			[conn]()
+			[weakConn]()
 			{
+				auto conn = weakConn.lock();
 				if (!conn)
 					return;
 				if (auto *loop = conn->getLoop())
