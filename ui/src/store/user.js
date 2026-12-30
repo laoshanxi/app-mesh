@@ -2,7 +2,7 @@ import { defineStore } from 'pinia'
 import { ref } from 'vue'
 import { setUser, getUser, removeUser } from '@/utils/auth'
 import { getClient, clearClient } from '@/utils/appmeshClient'
-import { hasSession, clearSession, ensureFreshToken } from '@/utils/oidc'
+import { hasSession, clearSession, ensureFreshToken, anonymousAccessEnabled } from '@/utils/oidc'
 import { resetRouter } from '@/router'
 
 const persistedUser = getUser()
@@ -33,9 +33,13 @@ export const useUserStore = defineStore('user', () => {
 
   async function getInfo() {
     if (!hasSession()) {
-      return Promise.reject(new Error('No active session'))
+      // Anonymous deployments accept token-less requests; anything else needs a session.
+      if (!(await anonymousAccessEnabled())) {
+        return Promise.reject(new Error('No active session'))
+      }
+    } else {
+      await ensureFreshToken()
     }
-    await ensureFreshToken()
     const principal = await getClient().getCurrentPrincipal()
     if (!principal) {
       return Promise.reject(new Error('Verification failed, please Login again.'))

@@ -120,6 +120,12 @@ export function getAccessToken() {
   return tokens?.access_token || null;
 }
 
+/** True when the server accepts requests without credentials as system:anonymous. */
+export async function anonymousAccessEnabled() {
+  const cfg = await getAuthConfig();
+  return cfg?.anonymous_access === true;
+}
+
 /** Whether a token is stored (API call vs. go to login). */
 export function hasSession() {
   return !!tokens?.access_token;

@@ -23,6 +23,16 @@
       >
         Sign in with SSO
       </el-button>
+
+      <template v-if="anonymousAccess">
+        <div class="login-divider"><span>or</span></div>
+        <el-button
+          native-type="button" class="login-btn login-btn-ghost"
+          @click.prevent="anonymousLogin"
+        >
+          Access anonymously
+        </el-button>
+      </template>
     </el-form>
   </div>
 </template>
@@ -41,6 +51,7 @@ export default {
       redirect: undefined,
       authConfigError: false,
       authConfigLoading: false,
+      anonymousAccess: false,
     };
   },
   watch: {
@@ -62,8 +73,9 @@ export default {
   methods: {
     loadAuthConfig() {
       this.authConfigLoading = true;
-      getAuthConfig().then(() => {
+      getAuthConfig().then((config) => {
         this.authConfigError = false;
+        this.anonymousAccess = config?.anonymous_access === true;
       }).catch(() => {
         this.authConfigError = true;
       }).finally(() => {
@@ -81,6 +93,19 @@ export default {
         this.loading = false;
         ElMessage({
           message: error.message || 'Login failed',
+          type: 'error',
+          duration: 5000
+        });
+      }
+    },
+
+    async anonymousLogin() {
+      try {
+        await useUserStore().handleLoginSuccess();
+        this.$router.push({ path: this.redirect || "/" });
+      } catch (error) {
+        ElMessage({
+          message: error.message || 'Anonymous access failed',
           type: 'error',
           duration: 5000
         });
