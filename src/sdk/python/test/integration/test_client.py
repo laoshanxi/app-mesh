@@ -157,6 +157,14 @@ class TestWSS(
     def _create_client(self):
         return AppMeshClientWSS(wss_address=("127.0.0.1", _WSS_REST_PORT))
 
+    def test_02_auth_config(self):
+        """WSS upgrades require a bearer, so discovery runs on an authenticated session."""
+        config.attach_test_bearer(self.client)
+        advertised = self.client.get_auth_config()
+        self.assertIn("issuer", advertised)
+        self.assertIn("audience", advertised)
+        self.assertIn("public_client_id", advertised)
+
     def test_17_forward_to(self):
         """A forwarded request reaches the peer over the daemon's own transport.
 
