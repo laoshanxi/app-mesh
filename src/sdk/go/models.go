@@ -82,7 +82,7 @@ type Application struct {
 	// app starts (continuously scheduled apps only).
 	DependsOn []string `json:"depends_on,omitempty"`
 	// Enabled is nil-able so an unset value is omitted: the daemon then keeps its
-	// default (a registered application starts enabled), like the other SDKs.
+	// default (a registered application starts enabled).
 	Enabled *bool `json:"enabled,omitempty"`
 	// StdoutBackupCount is the rotation retention: how many rotated stdout files to keep (see StdoutFileCount).
 	StdoutBackupCount *int             `json:"stdout_backup_count"`

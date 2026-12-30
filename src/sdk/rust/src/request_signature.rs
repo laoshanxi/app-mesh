@@ -69,8 +69,8 @@ impl std::fmt::Debug for RequestSigner {
 impl RequestSigner {
     /// Create a signer for `key_id` with the secret issued by
     /// `POST /appmesh/security/apikeys` (returned exactly once). An empty key
-    /// id or secret is rejected here (same wording as the sibling SDKs) instead
-    /// of producing a signer whose every request would 401.
+    /// id or secret is rejected here instead of producing a signer whose
+    /// every request would 401.
     pub fn new(key_id: impl Into<String>, secret: impl Into<String>) -> Result<Self, AppMeshError> {
         let key_id = key_id.into();
         let secret = secret.into();
@@ -246,8 +246,8 @@ pub fn canonical_signing_path(path: &str) -> &str {
 
 /// Percent-only wire encoding of the query (space → `%20`, never `+`): the
 /// daemon decodes `%XX` but keeps a literal `+` untouched, so the daemon-visible
-/// decoded values must equal the values that were signed. Mirrors the Python
-/// SDK's `request_signature.encode_query`. Returns `None` for an empty query.
+/// decoded values must equal the values that were signed. Returns `None` for
+/// an empty query.
 pub fn encode_query(query: &HashMap<String, String>) -> Option<String> {
     if query.is_empty() {
         return None;

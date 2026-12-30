@@ -97,8 +97,7 @@ impl TCPRequester {
                 return Err(AppMeshError::ConnectionError("Socket connection broken".into()));
             }
             // A receive error (framing/IO) leaves the stream desynchronized; close
-            // so the next request reconnects instead of writing into a garbage
-            // stream (the Python SDK closes on any receive error too).
+            // so the next request reconnects instead of writing into a garbage stream.
             Err(e) => {
                 transport.close();
                 return Err(e.into());
@@ -123,7 +122,7 @@ impl Requester for TCPRequester {
         let req_uuid = Uuid::new_v4().to_string();
 
         // Register the pending request BEFORE sending so the demuxer read loop
-        // cannot drop the response before a receiver exists (Go/Java SDK ordering).
+        // cannot drop the response before a receiver exists.
         let demuxer_opt = self.demuxer.lock().unwrap_or_else(|e| e.into_inner()).clone();
         let active_demuxer = demuxer_opt.filter(|d| d.is_running());
         let rx = match &active_demuxer {

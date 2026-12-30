@@ -334,7 +334,7 @@ const EVENT_TYPE_DISCONNECTED = '__disconnected__'
  * Routes incoming messages to either pending request promises (by UUID) or
  * event subscription callbacks. Replaces the broken dual-reader pattern.
  * Events are dispatched to subscription callbacks synchronously from the single
- * read loop, in arrival order (matches the other SDK demuxers).
+ * read loop, in arrival order.
  */
 class MessageDemuxer {
   // Bound the pre-registration event buffer (atomic-subscribe race window) so a
@@ -912,7 +912,7 @@ class AppMeshClientTCP extends AppMeshClient {
       }
 
       if (applyAttrs && process.platform !== 'win32') {
-        // Mode is sent as a decimal string (matches the HTTP transport and Python SDK)
+        // Mode is sent as a decimal string (matches the HTTP transport)
         if (response.headers[HTTP_HEADER_KEY_X_FILE_MODE]) {
           const mode = parseInt(response.headers[HTTP_HEADER_KEY_X_FILE_MODE], 10)
           if (Number.isInteger(mode) && mode >= 0 && mode <= 0o777) {

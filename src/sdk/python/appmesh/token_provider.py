@@ -39,7 +39,7 @@ if TYPE_CHECKING:
     from .client_http import AppMeshClient
 
 # Refresh margin: renew once 10% of the access TTL has burned, floored at
-# MIN_REFRESH_MARGIN_SECONDS — mirrors MIN_REFRESH_MARGIN_* in the sibling SDKs.
+# MIN_REFRESH_MARGIN_SECONDS.
 MIN_REFRESH_MARGIN_SECONDS = 30.0
 _REFRESH_MARGIN_LIFETIME_RATIO = 0.1
 

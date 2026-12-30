@@ -325,9 +325,8 @@ pub enum DevicePoll {
 pub trait TokenProvider: Send + Sync {
     async fn access_token(&self) -> Result<String>;
     /// Whether the provider holds a grant that can mint a fresh access token
-    /// after the Engine rejects the current one (Python SDK parity:
-    /// `TokenProvider.can_refresh`). Providers without a grant keep the
-    /// `false` default and a 401 is reported to the caller unchanged.
+    /// after the Engine rejects the current one. Providers without a grant
+    /// keep the `false` default and a 401 is reported to the caller unchanged.
     fn can_refresh(&self) -> bool {
         false
     }

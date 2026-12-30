@@ -32,7 +32,7 @@ from .token_provider import StaticAccessTokenProvider, TokenProvider
 
 logger = logging.getLogger(__name__)
 
-# SSE stream routes sign the empty-body hash, the same exemption set as the JS SDK.
+# SSE stream routes sign the empty-body hash.
 _EMPTY_BODY_EXEMPT_STREAM_RE = re.compile(r"^/appmesh/apps/[^/]+/(output|task)/stream$")
 
 
@@ -418,8 +418,8 @@ class AppMeshClient:
 
         ``body`` is the already-JSON-normalized body (str/bytes) or the raw
         caller value. A callable body (a streamed upload) is accepted only on
-        the empty-body exempt paths (streamed file routes and SSE streams, the
-        JS SDK's ``isEmptyBodyExemptPath`` set) where it signs the empty-string
+        the empty-body exempt paths (streamed file routes and SSE streams)
+        where it signs the empty-string
         hash; anywhere else a lazily produced body cannot be hashed, so it is
         rejected here instead of sending a request the daemon is bound to 401.
         """

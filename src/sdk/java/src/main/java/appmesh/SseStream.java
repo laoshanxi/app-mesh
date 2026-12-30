@@ -20,8 +20,7 @@ import org.json.JSONObject;
  * ({@code followOutput}, {@code runTaskStream}, {@code runAppStream}). Read chunks with
  * {@link #nextChunk()} (null once ended); the terminal marker stays available through
  * {@link #getEnd()} after a thrown exception: reason {@code timeout} throws
- * {@link SocketTimeoutException}, reason {@code error} throws {@link IOException}
- * (Python SDK mapping).
+ * {@link SocketTimeoutException}, reason {@code error} throws {@link IOException}.
  *
  * <p>The {@link Iterator} bridge wraps checked exceptions in {@link UncheckedIOException};
  * always {@link #close()} an abandoned stream.

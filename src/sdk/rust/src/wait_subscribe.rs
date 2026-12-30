@@ -32,7 +32,7 @@ use crate::subscribe::EventCallback;
 
 /// Terminal outcome observed by the event callback. Typed (not sentinel exit
 /// codes like -1/-2) so real negative exit codes can never be confused with app
-/// removal or transport failure — mirrors the Go SDK's typed errors.
+/// removal or transport failure.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum WaitDone {
     Exit(i32),
@@ -152,10 +152,9 @@ async fn finish(
     result: Option<WaitDone>,
 ) -> Result<Option<i32>, AppMeshError> {
     // On Disconnected the demuxer is stopped, so skip unsubscribe (it could never
-    // get a response — matches the Go SDK). Delete the run app only on a real,
-    // parseable exit: on timeout/disconnect it may still be running; on REMOVED it
-    // is already gone; on a missing exit_code the failure must surface, and the
-    // Python SDK skips the delete there too.
+    // get a response). Delete the run app only on a real, parseable exit: on
+    // timeout/disconnect it may still be running; on REMOVED it is already gone;
+    // on a missing exit_code the failure must surface, so no delete there either.
     if result != Some(WaitDone::Disconnected) {
         let _ = client.unsubscribe(subscription_id).await;
         if let Some(base_id) = base_subscription_id {

@@ -24,7 +24,6 @@ import org.json.JSONObject;
  *
  * <p>This solves the multiplexing problem where background event delivery
  * and request-response traffic share a single transport connection.
- * Matches the Go SDK {@code MessageDemuxer} pattern.
  */
 public class MessageDemuxer {
     private static final Logger LOGGER = Logger.getLogger(MessageDemuxer.class.getName());

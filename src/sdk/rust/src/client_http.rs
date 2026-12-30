@@ -487,8 +487,8 @@ impl AppMeshClient {
     }
 
     /// Push a fresh provider-managed bearer to the requester, if a provider is
-    /// attached. Mirrors the Python SDK's `_ensure_demuxer`, which consults the
-    /// provider before the WSS upgrade instead of reusing the last stored token.
+    /// attached. The provider is consulted before the WSS upgrade instead of
+    /// reusing the last stored token.
     async fn refresh_requester_token(&self) -> Result<()> {
         self.prepare_bearer().await.map(|_| ())
     }
@@ -522,8 +522,8 @@ impl AppMeshClient {
         // Keep the first response available so a static/non-refreshable provider still
         // reports the Engine's 401. The body is a borrowed byte slice that the requester
         // copies per send, so every request here is replayable; the retry gate is the
-        // provider's refresh grant (Python SDK parity: refresh once after a 401 when
-        // the request body can be re-sent). The rejected token is passed along so the
+        // provider's refresh grant: refresh once after a 401 when the request
+        // body can be re-sent. The rejected token is passed along so the
         // provider can coalesce racing refreshes instead of issuing a second grant.
         // A signed request only spends the single-use refresh token when the server
         // pins the 401 on the bearer (should_refresh_on_unauthorized).
@@ -973,7 +973,7 @@ impl AppMeshClient {
     }
 
     /// Add or update an application, subscribing to events atomically and wiring a
-    /// local event callback (matching the Python SDK's `register_app(callback=...)`).
+    /// local event callback.
     ///
     /// The daemon creates the subscription before starting the app, so events (e.g.
     /// START on a fast app) can be pushed before the add-app response returns; the
@@ -1100,7 +1100,7 @@ impl AppMeshClient {
     ///
     /// Also unregisters the event callback from the demuxer (if active) — only
     /// after the server confirmed, so a failed DELETE keeps the callback able
-    /// to receive events (Python SDK order).
+    /// to receive events.
     pub async fn unsubscribe(&self, subscription_id: &str) -> Result<bool> {
         let mut query = HashMap::new();
         query.insert("subscription_id".to_string(), subscription_id.to_string());
@@ -1421,7 +1421,7 @@ impl AppMeshClient {
             }
 
             // Transport error or timeout: the app may still be running, so do not
-            // delete it (matches the Go SDK, which removes the app only on a real exit).
+            // delete it — the app is removed only on a real exit.
             // A 404 is different: the daemon purges the run registration shortly
             // after exit, which must surface as AppRemoved, not a caller-side timeout.
             if app_out.status_code == StatusCode::NOT_FOUND.as_u16() {
@@ -1449,7 +1449,7 @@ impl AppMeshClient {
                 &format!("/appmesh/apps/{}/task", encode_path_segment(name)),
                 Some(&body_bytes),
                 // openapi types the task body as application/octet-stream; the
-                // payload is JSON bytes sent unlabeled, matching the other SDKs.
+                // payload is JSON bytes sent unlabeled.
                 None,
                 Some(query),
                 true,
@@ -1599,8 +1599,7 @@ impl AppMeshClient {
 // -- Streaming (SSE) ---------------------------------------------------------
 
 /// Task payload bytes: a bare string is the payload itself — the daemon
-/// delivers the body as-is (Python/JS SDKs send strings raw); any other JSON
-/// value is sent as JSON.
+/// delivers the body as-is; any other JSON value is sent as JSON.
 pub(crate) fn task_body_bytes(data: Value) -> Result<Vec<u8>> {
     match data {
         Value::String(text) => Ok(text.into_bytes()),

@@ -64,7 +64,7 @@ func (s *tokenState) getAccessToken() string {
 // refreshRejectedToken performs the single 401 refresh: the provider replaces
 // the rejected token. Concurrent 401s are serialized; when another request
 // already rotated the token while waiting, that token is reused instead of
-// refreshing twice (provider-side locking is still expected, as in the Python SDK).
+// refreshing twice (provider-side locking is still expected).
 func (s *tokenState) refreshRejectedToken(provider TokenProvider, rejectedToken string) (string, error) {
 	s.refreshMu.Lock()
 	newToken, err := provider.AccessToken()
@@ -119,7 +119,7 @@ func (h *HTTPRequester) Send(method string, apiPath string, queries url.Values, 
 //
 // When a refresh-capable TokenProvider is attached and the caller did not set an
 // explicit Authorization header, a 401 triggers exactly one RefreshAccessToken
-// call and one request replay (mirroring the Python SDK); a second 401 is
+// call and one request replay; a second 401 is
 // returned like any other status and surfaced by the client as an *APIError.
 func (h *HTTPRequester) SendContext(ctx context.Context, method string, apiPath string, queries url.Values,
 	headers map[string]string, body io.Reader) (int, []byte, http.Header, error) {
@@ -427,7 +427,7 @@ func (t *TCPRequester) Send(method, apiPath string, queries url.Values, headers 
 //
 // When a refresh-capable TokenProvider is attached and the caller did not set an
 // explicit Authorization header, a 401 triggers exactly one refresh and replay
-// (mirroring the Python SDK and the HTTP requester).
+// (same as the HTTP requester).
 func (t *TCPRequester) SendContext(ctx context.Context, method, apiPath string, queries url.Values,
 	headers map[string]string, body io.Reader) (int, []byte, http.Header, error) {
 	u := t.baseURL
@@ -741,8 +741,8 @@ type WSSRequester struct {
 // ensureConnected (re)establishes the WebSocket before a request is sent.
 // A live session is kept across token rotations (the upgrade pinned its
 // principal; closing it would kill the demuxer reader and every active
-// subscription — the refreshed bearer applies on the next natural reconnect,
-// mirroring the Python SDK). A session established WITHOUT a bearer pins no
+// subscription — the refreshed bearer applies on the next natural reconnect).
+// A session established WITHOUT a bearer pins no
 // principal, so it is rebuilt once a token becomes available.
 func (w *WSSRequester) ensureConnected() error {
 	token := w.getAccessToken()
@@ -785,7 +785,7 @@ func (w *WSSRequester) Send(method string, apiPath string, queries url.Values, h
 //
 // When a refresh-capable TokenProvider is attached and the caller did not set an
 // explicit Authorization header, a 401 triggers exactly one refresh and replay
-// (mirroring the Python SDK and the HTTP requester).
+// (same as the HTTP requester).
 func (w *WSSRequester) SendContext(ctx context.Context, method string, apiPath string, queries url.Values,
 	headers map[string]string, body io.Reader) (int, []byte, http.Header, error) {
 	u := w.baseURL

@@ -244,8 +244,7 @@ func (d *MessageDemuxer) readLoop() {
 			return
 		}
 		if len(data) == 0 {
-			// Zero-length frame: not a message, keep reading (the Python SDK
-			// treats falsy reads the same way).
+			// Zero-length frame: not a message, keep reading.
 			continue
 		}
 
@@ -427,8 +426,8 @@ func (r *AppMeshClient) UnsubscribeContext(ctx context.Context, subscriptionID s
 }
 
 // RegisterEventCallback attaches a callback to an existing subscription ID —
-// primarily the SubscriptionID returned by RegisterApp with subscribe events (atomic
-// register_app(subscribe_events), mirroring the Python SDK's register_app(callback=...)).
+// primarily the SubscriptionID returned by RegisterApp with subscribe events
+// (atomic registration plus event subscription).
 // Events the daemon pushed before registration are held by the demuxer's bounded
 // pre-registration buffer and flushed to the callback in arrival order, ahead of
 // any later live event, so none are lost. Requires a subscription-capable

@@ -19,8 +19,8 @@ use crate::models::AppEvent;
 use crate::wire_messages::ResponseMessage;
 
 /// Callback invoked for each received event. Events for a subscription are
-/// delivered serially in arrival order on a dedicated dispatch task (matching the
-/// other SDK demuxers), so a slow callback never blocks the reader loop or other subs.
+/// delivered serially in arrival order on a dedicated dispatch task, so a
+/// slow callback never blocks the reader loop or other subs.
 pub type EventCallback = Arc<dyn Fn(AppEvent) + Send + Sync>;
 
 /// Trait abstracting the transport read side so the demuxer works with both
@@ -241,15 +241,15 @@ impl MessageDemuxer {
                         }
                         Err(e) => {
                             // A frame that fails msgpack decoding means the stream is
-                            // corrupted. Stop and wake every waiter (Python parity)
-                            // rather than leaving the matching waiter hung forever.
+                            // corrupted. Stop and wake every waiter rather than
+                            // leaving the matching waiter hung forever.
                             error!("MessageDemuxer: failed to deserialize message: {}", e);
                             break;
                         }
                     }
                 }
                 Ok(Some(_)) => {
-                    // Empty frame: not a message, keep reading (Python parity).
+                    // Empty frame: not a message, keep reading.
                     continue;
                 }
                 Ok(None) => {

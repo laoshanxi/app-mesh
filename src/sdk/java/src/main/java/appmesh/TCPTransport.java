@@ -27,7 +27,7 @@ public class TCPTransport implements AutoCloseable {
     private final Object readLock = new Object();
     private final Object writeLock = new Object();
 
-    // Must match C++ service and Python implementation
+    // Wire framing constants; must match the daemon's TCP frame adaptor.
     public static final int TCP_MESSAGE_HEADER_LENGTH = 8;
     public static final int TCP_MESSAGE_MAGIC = 0x07C707F8;
     public static final int TCP_MAX_BLOCK_SIZE = 1024 * 1024 * 1024;
@@ -189,7 +189,7 @@ public class TCPTransport implements AutoCloseable {
                 if (length == 0) {
                     // Zero-length frame: the file-transfer EOF signal. Return an
                     // empty array so demuxer readers can skip it as a non-message
-                    // (Python parity) instead of mistaking it for a closed socket.
+                    // instead of mistaking it for a closed socket.
                     return new byte[0];
                 }
 

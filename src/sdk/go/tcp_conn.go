@@ -97,9 +97,9 @@ func (r *TCPConnection) ReadMessage() ([]byte, error) {
 	bodySize, err := r.readHeader()
 	if err != nil {
 		// A framing or hard IO error leaves the stream desynchronized; close so
-		// later sends fail fast instead of writing into a garbage stream (the
-		// Python SDK closes on any receive error too). A read-deadline expiry
-		// (ReadMessageContext) is not fatal — the connection is still healthy.
+		// later sends fail fast instead of writing into a garbage stream. A
+		// read-deadline expiry (ReadMessageContext) is not fatal — the
+		// connection is still healthy.
 		r.closeOnFatalRead(err)
 		return nil, fmt.Errorf("failed to read header: %w", err)
 	}

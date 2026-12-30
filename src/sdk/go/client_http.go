@@ -197,8 +197,8 @@ func (r *AppMeshClient) withNamespace(headers map[string]string) map[string]stri
 
 // SetTokenProvider attaches a provider that supplies and refreshes access
 // tokens. The provider wins over any token set with SetToken; a later SetToken
-// replaces it with a static, non-refreshing token (mirroring the Python SDK's
-// set_bearer_token). On the HTTP transport a 401 then triggers exactly one
+// replaces it with a static, non-refreshing token. On the HTTP transport a
+// 401 then triggers exactly one
 // RefreshAccessToken call and request replay.
 func (r *AppMeshClient) SetTokenProvider(provider TokenProvider) {
 	r.req.setTokenProvider(provider)
@@ -567,8 +567,8 @@ func (r *AppMeshClient) RunTaskContext(ctx context.Context, appName string, payl
 // CancelTask cancels a running task for the specified application.
 // It returns (true, nil) when a task existed and was cancelled (200). It returns
 // (false, nil) when no task was pending (208 Already Reported) or the application
-// does not exist (404) — neither is an error, matching the Python SDK. Any other
-// non-200 status is reported as an APIError.
+// does not exist (404) — neither is an error. Any other non-200 status is
+// reported as an APIError.
 func (r *AppMeshClient) CancelTask(appName string) (bool, error) {
 	if appName == "" {
 		return false, fmt.Errorf("application name is required")
@@ -718,7 +718,7 @@ func (r *AppMeshClient) RunAppWithContext(ctx context.Context, app Application, 
 
 // RunAppChecked runs an application synchronously like RunApp, but reports
 // whether the exit code is authoritative: ok is true when the server returned a
-// X-Exit-Code header (matching the Python SDK, where a missing header yields None).
+// X-Exit-Code header; a missing header yields a not-ok result.
 func (r *AppMeshClient) RunAppChecked(app Application, maxTime int, lifecycle int) (exitCode int, stdout string,
 	ok bool, err error) {
 	return r.RunAppCheckedContext(context.Background(), app, maxTime, lifecycle, SyncRunOptions{})

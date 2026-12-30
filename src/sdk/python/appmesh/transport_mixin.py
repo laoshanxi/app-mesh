@@ -176,7 +176,7 @@ class TransportClientMixin:
                     k.lower() == "content-type" for k in appmesh_request.headers
                 ):
                     # JSON bodies carry their type unless the caller set one
-                    # (mirrors the HTTP transport and the other SDKs).
+                    # (mirrors the HTTP transport).
                     appmesh_request.headers["Content-Type"] = "application/json"
 
             if self._request_signature_enabled():
