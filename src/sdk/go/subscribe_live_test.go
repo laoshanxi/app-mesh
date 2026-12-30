@@ -98,10 +98,9 @@ func TestLiveTCPFileTransferGuard(t *testing.T) {
 
 func TestLiveWSSWaitForRun(t *testing.T) {
 	bearer := requireBearerToken(t)
-	client, err := NewWSSClient(Option{InsecureSkipVerify: true})
+	client, err := NewWSSClient(Option{InsecureSkipVerify: true, JWTToken: bearer})
 	require.NoError(t, err)
 	defer client.Close()
-	client.SetToken(bearer)
 
 	shell := true
 	run, err := client.RunAppNowait(Application{

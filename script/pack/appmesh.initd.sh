@@ -180,6 +180,9 @@ start_service() {
                 done
             fi
             nohup runuser "${runuser_args[@]}" -- "$PROG" </dev/null >/dev/null 2>&1 &
+        elif [ "$(uname)" = "Darwin" ]; then
+            # macOS su has no -s option; arguments after the login go to its shell.
+            APPMESH_INIT_PROG="$PROG" nohup su -m "$APPMESH_DAEMON_EXEC_USER" -c 'exec "$APPMESH_INIT_PROG"' </dev/null >/dev/null 2>&1 &
         else
             APPMESH_INIT_PROG="$PROG" nohup su -m -s /bin/sh "$APPMESH_DAEMON_EXEC_USER" -c 'exec "$APPMESH_INIT_PROG"' </dev/null >/dev/null 2>&1 &
         fi
