@@ -3,11 +3,14 @@ package appmesh;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
+import java.io.OutputStream;
 import java.net.HttpURLConnection;
+import java.net.InetSocketAddress;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
@@ -19,7 +22,10 @@ import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
+
+import com.sun.net.httpserver.HttpServer;
 
 import org.json.JSONObject;
 import org.junit.jupiter.api.Test;
@@ -66,6 +72,41 @@ public class SubscribeTest {
         OrderingClient subscribeClient = new OrderingClient();
         subscribeClient.subscribe("test", new String[] { "START" }, null);
         assertEquals(Arrays.asList("demuxer", "request"), subscribeClient.actions);
+    }
+
+    @Test
+    public void testPlainHttpSubscribeFailsFastWithoutRequest() throws IOException {
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        AtomicInteger requests = new AtomicInteger();
+        server.createContext("/", exchange -> {
+            requests.incrementAndGet();
+            byte[] bytes = "{\"name\":\"test\"}".getBytes(StandardCharsets.UTF_8);
+            exchange.sendResponseHeaders(HttpURLConnection.HTTP_OK, bytes.length);
+            try (OutputStream os = exchange.getResponseBody()) {
+                os.write(bytes);
+            }
+        });
+        server.start();
+        try (AppMeshClient client = new AppMeshClient.Builder()
+                .baseURL("http://127.0.0.1:" + server.getAddress().getPort())
+                .jwtToken("plain-token")
+                .build()) {
+            UnsupportedOperationException e = assertThrows(UnsupportedOperationException.class,
+                    () -> client.subscribe("test", "START"));
+            assertTrue(e.getMessage().contains("TCP or WebSocket transport"));
+            assertEquals(0, requests.get(), "subscribe must fail before any request is sent");
+
+            e = assertThrows(UnsupportedOperationException.class,
+                    () -> client.registerApp("test", new JSONObject().put("name", "test"), "START"));
+            assertTrue(e.getMessage().contains("TCP or WebSocket transport"));
+            assertEquals(0, requests.get(), "registerApp(subscribeEvents) must fail before any request is sent");
+
+            JSONObject added = client.registerApp("test", new JSONObject().put("name", "test"));
+            assertEquals(1, requests.get(), "registerApp without subscribeEvents must still work over HTTP");
+            assertEquals("test", added.getString("name"));
+        } finally {
+            server.stop(0);
+        }
     }
 
     @Test

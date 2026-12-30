@@ -64,8 +64,6 @@ public class AppMeshClient implements Closeable {
     private static final String ACCEPT_HEADER = "Accept";
     private static final String JSON_CONTENT_TYPE = "application/json";
 
-    // The daemon answers a sync run with one output page and keeps the run only for a
-    // short retention once that page is full.
     /** Maximum size of one sync-run output page, in bytes (visible for tests). */
     static final int SYNC_RUN_OUTPUT_PAGE_BYTES = 5 * 1024 * 1024;
     /** Seconds a truncated sync-run instance stays readable before the daemon removes it. */
@@ -78,7 +76,6 @@ public class AppMeshClient implements Closeable {
     private final AtomicReference<TokenProvider> tokenProvider = new AtomicReference<>(null);
     private volatile String forwardTo;
     private volatile String namespace;
-    // Opt-in HMAC request signer (REST.RequestSignature hardening); null when disabled.
     private volatile RequestSigner requestSigner;
 
     // Per-instance SSL (avoids modifying JVM global defaults)
@@ -86,7 +83,6 @@ public class AppMeshClient implements Closeable {
     private final boolean disableHostnameVerification;
     private final boolean plainTransport;
 
-    // Timeout settings
     private final int connectTimeoutMs;
     private final int readTimeoutMs;
 
@@ -261,7 +257,7 @@ public class AppMeshClient implements Closeable {
             return this;
         }
 
-        /** Initialize with an existing JWT token (no server verification). */
+        /** Use an existing JWT access token as-is; it is never validated or refreshed. */
         public Builder jwtToken(String jwtToken) {
             this.jwtToken = jwtToken;
             return this;
@@ -319,6 +315,7 @@ public class AppMeshClient implements Closeable {
         }
     }
 
+    /** Receives an output chunk and its byte position in the output stream. */
     @FunctionalInterface
     public interface OutputHandler {
         void handle(String data, long position);
@@ -418,12 +415,12 @@ public class AppMeshClient implements Closeable {
 
     // -------- Bearer authentication --------
 
-    /** Attach a refresh-capable provider to this bearer-only Engine client. */
+    /** Attach a provider that supplies and auto-refreshes the Bearer token. */
     public void setTokenProvider(TokenProvider provider) {
         this.tokenProvider.set(Objects.requireNonNull(provider, "tokenProvider cannot be null"));
     }
 
-    /** Return the provider currently attached to this Engine client, or null. */
+    /** Return the provider currently attached to this client, or null. */
     public TokenProvider getTokenProvider() {
         return this.tokenProvider.get();
     }
@@ -438,7 +435,7 @@ public class AppMeshClient implements Closeable {
         }
     }
 
-    /** Remove the locally attached bearer without contacting Engine or the authentication service. */
+    /** Remove the locally attached bearer token; no server call is made. */
     public void clearBearerToken() {
         this.tokenProvider.set(null);
     }
@@ -493,9 +490,8 @@ public class AppMeshClient implements Closeable {
     }
 
     /**
-     * Attach the four signature headers to a raw connection with no query and no bound
-     * body — used by the streamed file endpoints, which sign the empty-string hash
-     * (documented exemption: the file content is not bound into the signature).
+     * Attach the four signature headers to a raw connection with no query and no body.
+     * Used by the streamed file endpoints: the file content is not bound into the signature.
      */
     protected void applyRequestSignature(HttpURLConnection connection, String method, String path) {
         RequestSigner signer = this.requestSigner;
@@ -518,7 +514,7 @@ public class AppMeshClient implements Closeable {
     }
 
     /** Base URL the SSE side channel dials; framed transports switch to the agent
-     * REST listener for a forwarded stream (the engine listener refuses it). */
+     * REST listener for a forwarded stream (the service listener refuses it). */
     protected String sseRequestBaseURL() {
         return directRequestBaseURL();
     }
@@ -530,9 +526,8 @@ public class AppMeshClient implements Closeable {
 
     /**
      * Transport hook: open an SSE stream and return the connected HttpURLConnection
-     * (HTTP 200, InputStream still streaming). Plain HTTP by design: SSE frames cannot
-     * ride a framed (TCP/WSS) transport, so every transport dials the daemon's REST
-     * listener directly (the WSS file data side-channel shape).
+     * (HTTP 200, InputStream still streaming). SSE frames cannot ride a framed
+     * (TCP/WSS) transport, so this always dials the REST listener over HTTP(S).
      */
     protected HttpURLConnection sseRequest(String method, String path, Object body, Map<String, String> params)
             throws IOException {
@@ -558,8 +553,8 @@ public class AppMeshClient implements Closeable {
         return connection;
     }
 
-    /** Forwarding hint for a failed stream, or null when none applies: 400 = the engine
-     * listener refuses X-Target-Host on stream routes; 404/405 = the target names a port without them. */
+    /** Forwarding hint for a failed stream, or null when none applies: 400 = the server
+     * refuses X-Target-Host on stream routes; 404/405 = the target port has no stream routes. */
     private String streamForwardingHint(int status) {
         String target = this.forwardTo;
         if (target == null || target.isEmpty()) {
@@ -620,7 +615,7 @@ public class AppMeshClient implements Closeable {
         return connection;
     }
 
-    /** Return Engine's public OAuth/OIDC configuration. */
+    /** Return the server's public OAuth/OIDC configuration. */
     public JSONObject getAuthConfig() throws IOException {
         return new JSONObject(Utils.readResponse(request("GET", "/appmesh/auth/config", null, null, null)));
     }
@@ -739,7 +734,7 @@ public class AppMeshClient implements Closeable {
      *
      * <p>When {@code subscribeEvents} is non-null, a subscription is created before the app starts,
      * ensuring no events are missed. The response includes {@code subscription_id} when active.
-     * Requires TCP or WebSocket transport; ignored over HTTP.
+     * Requires TCP or WebSocket transport; throws UnsupportedOperationException over HTTP.
      *
      * @param subscribeEvents event types: "START", "EXIT", "STDOUT", "ALL", etc.
      */
@@ -756,7 +751,7 @@ public class AppMeshClient implements Closeable {
 
     /**
      * Subscribe to real-time events for a specific app (or all apps if appName is "*" or null).
-     * Requires TCP or WebSocket transport.
+     * Requires TCP or WebSocket transport; throws UnsupportedOperationException over HTTP.
      *
      * @param appName application name, or null/"*" for all apps
      * @param events  event types to subscribe, e.g. "START", "EXIT", "STDOUT"
@@ -1290,16 +1285,15 @@ public class AppMeshClient implements Closeable {
     /**
      * Download a remote file to local disk.
      *
-     * <p>Plain-HTTP transport: GET answers the file bytes; the agent proxy serves the same
-     * route from local disk. {@code applyFileAttributes} applies returned POSIX metadata
-     * best-effort.
+     * <p>{@code applyFileAttributes} applies the returned POSIX metadata
+     * (permissions, ownership, timestamps) best-effort.
      */
     public boolean downloadFile(String filePath, String localFile, boolean applyFileAttributes) throws IOException {
         Map<String, String> headers = new HashMap<>(commonHeaders());
         headers.put(X_FILE_PATH_HEADER, encodeURIComponent(filePath));
 
         HttpURLConnection conn = request("GET", "/appmesh/files", null, headers, null);
-        // A JSON reply without Content-Disposition is a legacy placeholder, not content.
+        // A JSON reply without Content-Disposition is a legacy placeholder, not file content.
         String contentType = conn.getContentType() == null ? "" : conn.getContentType().toLowerCase();
         if (conn.getResponseCode() == HttpURLConnection.HTTP_OK && contentType.contains("json")
                 && conn.getHeaderField("Content-Disposition") == null) {
@@ -1364,9 +1358,6 @@ public class AppMeshClient implements Closeable {
     /**
      * Upload a local file to the remote server.
      *
-     * <p>Plain-HTTP transport: POST streams the raw file bytes as the body; the agent
-     * proxy accepts the same route.
-     *
      * <p>When {@code preservePermissions} is true, local file metadata is sent in headers so the
      * server can recreate permissions and ownership when supported.
      */
@@ -1376,9 +1367,6 @@ public class AppMeshClient implements Closeable {
 
     /**
      * Upload a local file to the remote server.
-     *
-     * <p>Plain-HTTP transport: POST streams the raw file bytes as the body; the agent
-     * proxy accepts the same route.
      *
      * <p>When {@code preservePermissions} is true, local file metadata is sent in headers so the
      * server can recreate permissions and ownership when supported. When {@code overwrite} is
@@ -1484,19 +1472,19 @@ public class AppMeshClient implements Closeable {
 
     // -------- Principal authorization --------
 
-    /** List Engine authorization overlays keyed by immutable principal ID. */
+    /** List server-side authorization overlays keyed by immutable principal ID. */
     public JSONObject listPrincipals() throws IOException {
         return new JSONObject(Utils.readResponse(request("GET", "/appmesh/principals", null, null, null)));
     }
 
-    /** Update an Engine authorization overlay; this never changes IdP account data. */
+    /** Update a server-side authorization overlay; this never changes IdP account data. */
     public boolean updatePrincipal(String principalId, JSONObject policy) throws IOException {
         HttpURLConnection conn =
                 request("PATCH", "/appmesh/principals/" + encodeURIComponent(principalId), policy, null, null);
         return ensureOk("updatePrincipal", conn);
     }
 
-    /** Delete only the Engine authorization overlay for a principal. */
+    /** Delete only the server-side authorization overlay for a principal. */
     public boolean deletePrincipal(String principalId) throws IOException {
         HttpURLConnection conn =
                 request("DELETE", "/appmesh/principals/" + encodeURIComponent(principalId), null, null, null);
@@ -1786,9 +1774,10 @@ public class AppMeshClient implements Closeable {
 
     /**
      * Transport hook: ensure the message demuxer is running.
-     * No-op for transports without demuxing (plain HTTP).
+     * Plain HTTP has no event demuxing, so subscribing fails fast.
      */
     protected void ensureDemuxer() throws IOException {
+        throw new UnsupportedOperationException("subscribe requires TCP or WebSocket transport");
     }
 
     /** Ensure the response is HTTP 200, otherwise throw an exception carrying status and error body. */

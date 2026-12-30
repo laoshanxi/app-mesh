@@ -98,15 +98,15 @@ type WorkflowSecretValue struct {
 	Value string `json:"value"`
 }
 
-// ProtectWorkflowSecretsContext encrypts plaintext workflow secret values with
-// the daemon's node master key; the engine never reads the key file.
+// ProtectWorkflowSecretsContext encrypts plaintext workflow secret values
+// server-side under the node master key.
 func (r *AppMeshClient) ProtectWorkflowSecretsContext(ctx context.Context, workflow string,
 	values []WorkflowSecretValue) ([]WorkflowSecretValue, error) {
 	return r.workflowSecretsContext(ctx, "protect", workflow, values)
 }
 
-// UnprotectWorkflowSecretsContext decrypts workflow secret values bound to the
-// workflow name and key by the daemon.
+// UnprotectWorkflowSecretsContext decrypts workflow secret values; the server
+// binds decryption to the workflow name.
 func (r *AppMeshClient) UnprotectWorkflowSecretsContext(ctx context.Context, workflow string,
 	values []WorkflowSecretValue) ([]WorkflowSecretValue, error) {
 	return r.workflowSecretsContext(ctx, "unprotect", workflow, values)

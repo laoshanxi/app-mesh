@@ -13,11 +13,11 @@ import AppMeshClient, {
 import { canonicalQuery } from './request_signature.js'
 
 const TCP_BLOCK_SIZE = 16 * 1024 - 128
-const TCP_MESSAGE_MAGIC = 0x07C707F8 // must match TCP_MESSAGE_MAGIC in src/common/Utility.h
+const TCP_MESSAGE_MAGIC = 0x07C707F8 // frame magic both sides of the wire must agree on
 const TCP_MESSAGE_HEADER_LENGTH = 8 // 4-byte magic + 4-byte body length, big-endian
 const TCP_MAX_BLOCK_SIZE = 1024 * 1024 * 1024
 
-/** Case-insensitive header lookup (the daemon's header case is not contractual). */
+/** Case-insensitive header lookup (header case is not contractual on the wire). */
 const _headerValue = (headers, name) => {
   if (!headers) return undefined
   if (headers[name] !== undefined) return headers[name]
@@ -114,7 +114,7 @@ class TCPTransport {
 
   /**
    * Send a message over the socket, framed as 4-byte magic + 4-byte length header
-   * (big-endian), matching the daemon wire protocol.
+   * (big-endian), per the server's framing protocol.
    * @param {Buffer|Array} data - Data to send (empty array signals EOF: magic + zero length)
    */
   sendMessage (data) {
@@ -138,7 +138,7 @@ class TCPTransport {
    * Receive a message framed as 4-byte magic + 4-byte length header (big-endian).
    * @returns {Promise<Buffer|null>} Received data, empty Buffer for EOF signal, or null when
    * the connection closed
-   * @throws {Error} If the header magic number does not match the daemon protocol
+   * @throws {Error} If the header magic number does not match the protocol
    */
   async receiveMessage () {
     if (!this.connected()) {
@@ -189,11 +189,9 @@ class TCPTransport {
    * Read a chunk from the socket.
    *
    * A single set of listeners stays attached for the socket's lifetime and this
-   * method just takes from an internal queue. Attaching/detaching a 'data'
-   * listener per read pauses the socket between reads; the pause churn
-   * deadlocks with the daemon's backpressure-aware file streaming on fast
-   * local transfers (both sides end up waiting: the kernel queues drain, the
-   * daemon waits for window space, and the paused socket never resumes).
+   * method takes from an internal queue. Attaching a 'data' listener per read
+   * pauses the socket between reads and deadlocks the server's backpressure-aware
+   * file streaming on fast local transfers.
    * @private
    */
   _readChunk () {
@@ -257,7 +255,7 @@ class RequestMessage {
    * Serialize message to msgpack format
    */
   serialize () {
-    // Coerce header/query values to strings; the daemon expects map<string,string>.
+    // Header/query maps are wire-typed string maps; coerce values.
     const strMap = (o) => Object.fromEntries(Object.entries(o || {}).map(([k, v]) => [k, String(v)]))
     const data = {
       uuid: this.uuid,
@@ -332,13 +330,12 @@ const EVENT_TYPE_DISCONNECTED = '__disconnected__'
 
 /**
  * Routes incoming messages to either pending request promises (by UUID) or
- * event subscription callbacks. Replaces the broken dual-reader pattern.
- * Events are dispatched to subscription callbacks synchronously from the single
- * read loop, in arrival order.
+ * event subscription callbacks. Events are dispatched to subscription callbacks
+ * synchronously from the single read loop, in arrival order.
  */
 class MessageDemuxer {
-  // Bound the pre-registration event buffer (atomic-subscribe race window) so a
-  // subscription whose callback never registers cannot grow memory without limit.
+  // Bounds the pre-registration event buffer (atomic-subscribe race window) so
+  // never-registered subscriptions cannot grow memory without limit.
   static _MAX_BUFFERED_SUBS = 64
   static _MAX_BUFFERED_EVENTS_PER_SUB = 1000
 
@@ -346,10 +343,8 @@ class MessageDemuxer {
     this._transport = transport
     this._pending = new Map()
     this._eventCallbacks = new Map()
-    // Events that arrive between server-side subscription and the client
-    // registering its callback (e.g. atomic registerApp(subscribe_events) on a fast
-    // app, whose output is pushed before registerApp returns). Held per subId and
-    // flushed on registerEventCallback so no events are lost.
+    // Events arriving between server-side subscription and callback registration
+    // (e.g. atomic registerApp on a fast app); flushed on registerEventCallback.
     this._eventBuffers = new Map()
     this._running = false
   }
@@ -365,14 +360,13 @@ class MessageDemuxer {
     // stop — don't broadcast a second synthetic DISCONNECTED event.
     if (!this._running) return
     this._running = false
-    // Broadcast a synthetic disconnect event to all registered event callbacks
-    // so long-running waits can unblock cleanly.
+    // Synthetic disconnect lets long-running waits (waitForRun) unblock cleanly.
     this._broadcastDisconnect()
     for (const [, entry] of this._pending) {
       entry.reject(new TransportDisconnectedError('connection lost while waiting for response'))
     }
     this._pending.clear()
-    this._eventBuffers.clear() // drop events buffered for never-registered subs
+    this._eventBuffers.clear()
   }
 
   registerRequest (uuid) {
@@ -387,9 +381,8 @@ class MessageDemuxer {
 
   registerEventCallback (subId, callback) {
     this._eventCallbacks.set(subId, callback)
-    // Flush events that arrived before this callback registered (atomic-subscribe
-    // race). Buffered events precede later live events: this runs synchronously at
-    // register time, before any subsequent live event for subId can be dispatched.
+    // Flush the pre-registration buffer synchronously: buffered events stay
+    // ordered before any later live event for subId can be dispatched.
     const buffered = this._eventBuffers.get(subId)
     if (buffered) {
       this._eventBuffers.delete(subId)
@@ -463,7 +456,7 @@ class MessageDemuxer {
     let buf = this._eventBuffers.get(subId)
     if (!buf) {
       if (this._eventBuffers.size >= MessageDemuxer._MAX_BUFFERED_SUBS) {
-        return // cap distinct unregistered subs to bound memory
+        return
       }
       buf = []
       this._eventBuffers.set(subId, buf)
@@ -497,15 +490,15 @@ class AppMeshClientTCP extends AppMeshClient {
    * @param {Object|false|null} [sslConfig=null] - TLS config; same tri-state as AppMeshClient
    * (null=default CA, object=custom ca/cert/key, false=insecure).
    * @param {Array<string, number>|{host: string, port: number}} [tcpAddress=['127.0.0.1', 6062]] - TCP server address
-   * @param {number} [restPort=6063] - REST port of the same daemon for the streaming side channel
+   * @param {number} [restPort=6063] - REST port of the same server for the streaming side channel
    * (followOutput / runTaskStream / runAppStream) for local streams; also honored as a `restPort` key on the
    * `{host, port}` address object
    * @param {number} [agentPort=6060] - Agent REST port on the same host for the streaming side channel when
    * `forwardingHost` is set (the engine listener does not stream through node forwarding, the agent relays it);
    * also honored as an `agentPort` key on the `{host, port}` address object
    * @param {Object|string} [options={}] - Optional `{ namespace, plainTransport }` (or a namespace
-   * string). `plainTransport: true` dials plaintext TCP and uses `http://` side channels for a daemon
-   * with `REST.SSL.SSLEnabled=false` (TLS terminated upstream).
+   * string). `plainTransport: true` dials plaintext TCP and uses `http://` side channels for a server
+   * with TLS terminated upstream.
    */
   constructor (sslConfig = null, tcpAddress = ['127.0.0.1', 6062], restPort = null, agentPort = null, options = {}) {
     if (_isAddressObject(sslConfig)) {
@@ -524,15 +517,15 @@ class AppMeshClientTCP extends AppMeshClient {
     this.tcpTransport = new TCPTransport(tcpAddress, sslConfig, plainTransport)
     this._demuxer = null
     this._demuxerEnablePromise = null
-    // Upgrading from a legacy direct read to the demuxer must not put two
-    // readers on one socket; these track the transition and in-flight reads.
+    // Tracks in-flight direct reads so the demuxer upgrade never puts two
+    // readers on one socket.
     this._demuxerStarting = false
     this._directReads = 0
     this._directReadWaiters = []
-    // The SSE side channel (_sseRequest) dials the daemon's REST listener on the same host.
+    // The SSE side channel (_sseRequest) dials the server's REST listener on the same host.
     this._restHost = tcpAddress[0]
     this._restPort = restPort ?? 6063
-    // A forwarded stream dials the agent REST listener instead (see _ensureRestChannel).
+    // A forwarded stream dials the agent REST listener instead (see _ensureAgentChannel).
     this._agentPort = agentPort ?? 6060
     this._restChannelClient = null
     this._agentChannelClient = null
@@ -624,10 +617,9 @@ class AppMeshClientTCP extends AppMeshClient {
       }
     }
 
-    // Opt-in request signature (REST.RequestSignature hardening): the frame
-    // carries the four headers; the hash covers the exact frame body (the
-    // streamed file endpoints sign the empty-string hash). Signed exactly as
-    // framed: method and URI as sent, query map values as decoded on the daemon side.
+    // Opt-in request signature: the frame carries the four signature headers; the
+    // hash covers the exact frame body (streamed file endpoints sign the empty
+    // hash), method/URI as framed, query canonicalized as the server decodes it.
     if (this._requestSigner) {
       await this._requestSigner.attach(
         request.headers, request.httpMethod, request.requestUri,
@@ -646,9 +638,9 @@ class AppMeshClientTCP extends AppMeshClient {
       }
       response = new ResponseMessage().deserialize(respData)
     } else if (this._demuxer && this._demuxer._running) {
-      // Live demuxer: route response by UUID. A stopped demuxer can never resolve
-      // waiters, so fall back to the direct read below. Contract S7: register the
-      // waiter BEFORE writing request bytes so a fast response can't be dropped.
+      // Live demuxer: route by UUID; a stopped demuxer can never resolve waiters,
+      // so fall back to the direct read. The waiter registers BEFORE the write so
+      // a fast response cannot be dropped.
       const respPromise = this._demuxer.registerRequest(request.uuid)
       try {
         transport.sendMessage(serialized)
@@ -659,15 +651,15 @@ class AppMeshClientTCP extends AppMeshClient {
       }
       response = await respPromise
     } else {
-      // An upgrade claimed the read side while this request was being built;
-      // nothing has been sent yet, so rebuild behind the upgrade (fresh token
-      // and signature) and route by UUID instead of opening a second reader.
+      // The upgrade claimed the read side while this request was being built and
+      // nothing was sent: rebuild behind it (fresh token and signature) instead
+      // of opening a second reader.
       if (this._demuxerStarting) {
         await this._demuxerEnablePromise
         return this._request(method, path, body, options)
       }
-      // Legacy synchronous mode: read directly. Track the read so a concurrent
-      // subscribe waits for this response before starting the demuxer.
+      // Direct-read mode: track the read so a concurrent subscribe waits for
+      // this response before starting the demuxer.
       this._directReads++
       try {
         transport.sendMessage(serialized)
@@ -687,22 +679,25 @@ class AppMeshClientTCP extends AppMeshClient {
       status: response.httpStatus,
       statusText: this._getStatusText(response.httpStatus),
       headers: response.headers,
-      // The daemon puts the MIME type in body_msg_type, not a header; expose it like axios's.
+      // The server puts the MIME type in body_msg_type, not a header; expose it like axios's contentType.
       contentType: response.bodyMsgType || (ctKey ? response.headers[ctKey] : undefined),
       data: this._decodeBody(response, options),
       config: options
     }
 
-    // Mirror the HTTP transport: one refresh-and-retry after a 401 when the
-    // attached provider can refresh. TCP bodies are serialized Buffers built
-    // from the caller's body, so every request is replayable here.
+    // One refresh-and-retry after a 401 when the provider can refresh, matching
+    // the HTTP transport: TCP bodies are serialized buffers, so replayable.
     const callerManagesAuth = !!(options.headers && Object.keys(options.headers).some(
       (key) => key.toLowerCase() === 'authorization'))
     if (result.status === 401 && !options.__appmeshRetried && !callerManagesAuth) {
       const provider = this._tokenProvider
       const canRefresh = provider &&
         (typeof provider.canRefresh === 'function' ? await provider.canRefresh() : !!provider.canRefresh)
-      if (canRefresh && typeof provider.refreshAccessToken === 'function') {
+      // A signed request's 401 is terminal unless the challenge blames the bearer
+      // (invalid_token): the one-use refresh token must not fund a signature rejection.
+      const bearerBlamed = !this._requestSigner ||
+        String(_headerValue(result.headers, 'WWW-Authenticate') || '').includes('invalid_token')
+      if (canRefresh && bearerBlamed && typeof provider.refreshAccessToken === 'function') {
         const newToken = await provider.refreshAccessToken(token || null)
         if (typeof newToken === 'string' && newToken.trim()) {
           return this._requestOnTransport(ephemeralTransport, method, path, body, { ...options, __appmeshRetried: true })
@@ -738,14 +733,13 @@ class AppMeshClientTCP extends AppMeshClient {
 
     const headers = response.headers || {}
     const ctKey = Object.keys(headers).find(k => k.toLowerCase() === 'content-type')
-    // Daemon replies carry the MIME type in body_msg_type; forwarded responses expose
-    // it as the Content-Type header. Either source decides the body kind.
+    // Framed replies carry the MIME type in body_msg_type; forwarded responses
+    // expose it as the Content-Type header. Either source decides the body kind.
     const mime = String(response.bodyMsgType || (ctKey ? headers[ctKey] : '')).toLowerCase()
 
     const text = data.toString(ENCODING_UTF8)
-    // Task replies are typed application/octet-stream but carry text output; binary
-    // callers pass responseType 'arraybuffer'/'stream' (handled above), so octet-stream
-    // here decodes as UTF-8 text like text/*.
+    // Task replies are typed application/octet-stream but carry text output;
+    // binary callers pass responseType 'arraybuffer'/'stream' (handled above).
     if (responseType === 'text' || mime.startsWith('text/') || mime.includes('application/octet-stream')) {
       return text
     }
@@ -922,8 +916,8 @@ class AppMeshClientTCP extends AppMeshClient {
           }
         }
         if (response.headers[HTTP_HEADER_KEY_X_FILE_USER] && response.headers[HTTP_HEADER_KEY_X_FILE_GROUP]) {
-          // The daemon sends user/group *names* (os::fileStat); resolve them to
-          // numeric uid/gid locally before chown, same as the HTTP transport.
+          // The server sends user/group *names*; resolve them to numeric uid/gid
+          // locally before chown, same as the HTTP transport.
           const uid = await _resolveUid(response.headers[HTTP_HEADER_KEY_X_FILE_USER])
           const gid = await _resolveGid(response.headers[HTTP_HEADER_KEY_X_FILE_GROUP])
           if (uid !== null && gid !== null) {
@@ -974,9 +968,8 @@ class AppMeshClientTCP extends AppMeshClient {
     if (applyAttrs) {
       const stats = fs.statSync(localFile)
       headers[HTTP_HEADER_KEY_X_FILE_MODE] = (stats.mode & 0o777).toString()
-      // Send user/group names when resolvable; the daemon also accepts
-      // all-digit values (Utility::applyFilePermission -> os::chown ->
-      // getUidByName numeric fallback), so fall back to numeric ids.
+      // Send user/group names when resolvable; the server also accepts
+      // all-digit values, so fall back to numeric ids.
       const username = await _resolveUserName(stats.uid)
       const groupName = await _resolveGroupName(stats.gid)
       headers[HTTP_HEADER_KEY_X_FILE_USER] = username || String(stats.uid)
@@ -1049,7 +1042,7 @@ class AppMeshClientTCP extends AppMeshClient {
   /**
    * Subscribe to app events over TCP.
    *
-   * Resolves when the daemon acknowledges the subscription; it does not wait
+   * Resolves when the server acknowledges the subscription; it does not wait
    * for the first event. Later events are delivered to `callback`.
    *
    * @param {string} appName - Application name, or "*" for all apps.
@@ -1081,7 +1074,7 @@ class AppMeshClientTCP extends AppMeshClient {
   }
 
   /**
-   * Unsubscribe from app events. Idempotent: the daemon drops a subscription
+   * Unsubscribe from app events. Idempotent: the server drops a subscription
    * itself when its app is removed, so an unknown id (HTTP 404) is not an error.
    *
    * @param {string} subscriptionId - The subscription ID to remove.
@@ -1136,7 +1129,7 @@ class AppMeshClientTCP extends AppMeshClient {
   }
 
   /**
-   * Resolve when no legacy direct read owns the socket.
+   * Resolve when no direct read owns the socket.
    * @private
    */
   _waitForDirectReads () {
@@ -1145,7 +1138,7 @@ class AppMeshClientTCP extends AppMeshClient {
   }
 
   /**
-   * Account for a finished legacy direct read and wake a waiting upgrade.
+   * Account for a finished direct read and wake a waiting upgrade.
    * @private
    */
   _releaseDirectRead () {
@@ -1178,8 +1171,8 @@ class AppMeshClientTCP extends AppMeshClient {
         if (!this.tcpTransport.connected()) {
           await this.tcpTransport.connect()
         }
-        // A legacy direct read consumes frames itself; starting the demuxer now
-        // would race it and can strand either response forever.
+        // A direct read consumes frames itself; starting the demuxer now would
+        // race it and can strand either response forever.
         await this._waitForDirectReads()
         if (!this._demuxer || !this._demuxer._running) {
           this._demuxer = new MessageDemuxer(this.tcpTransport)
@@ -1197,10 +1190,10 @@ class AppMeshClientTCP extends AppMeshClient {
   }
 
   /**
-   * Strip the engine-generated `_<index>` suffix from a run instance name.
+   * Strip the server-generated `_<index>` suffix from a run instance name.
    *
-   * `Configuration::generateRunAppName` appends `_<index>` to the base name; a
-   * base name may itself end in `_<digits>`, so only the last group goes.
+   * The server appends `_<index>` to the base name; a base name may itself end
+   * in `_<digits>`, so only the last group goes.
    * @param {string} instanceName - Run instance name (`<base>_<N>`)
    * @returns {string|null} The candidate base name, or null when there is no
    *   trailing `_<digits>` group.
@@ -1216,7 +1209,7 @@ class AppMeshClientTCP extends AppMeshClient {
    * Resolve the topic PROCESS_START/PROCESS_EXIT are published under for this run.
    *
    * A run of an existing registration publishes its process events under the base
-   * application's name; an ad-hoc run keeps the instance name. The daemon is asked
+   * application's name; an ad-hoc run keeps the instance name. The server is asked
    * instead of trusting the name shape: null when the candidate has no live
    * registration behind it (or equals the instance name).
    * @param {string} candidate - Candidate base name
@@ -1236,13 +1229,13 @@ class AppMeshClientTCP extends AppMeshClient {
   /**
    * Wait for an async run to finish over TCP, streaming incremental output.
    *
-   * Topic contract (docs/source/engine/AppManagement.md, "Lifecycle events"):
-   * PROCESS_START/PROCESS_EXIT of an on-demand run instance are published under
-   * its base application's name, while STDOUT and REMOVED keep the `<base>_N`
-   * instance name. The wait therefore subscribes the instance name plus — when
-   * the run targets a registered application — the base name for START/EXIT.
+   * Topic contract: PROCESS_START/PROCESS_EXIT of an on-demand run instance are
+   * published under its base application's name, while STDOUT and REMOVED keep
+   * the `<base>_N` instance name. The wait therefore subscribes the instance
+   * name plus — when the run targets a registered application — the base name
+   * for START/EXIT.
    *
-   * EXIT association: the EXIT payload carries `pid` but no process identity, and
+   * EXIT attribution: the EXIT payload carries `pid` but no process identity, and
    * the base topic is shared by concurrent sibling runs. START events carry `pid`
    * + `process_uuid` — the wait binds its own pid from the START matching the
    * run's procUid and accepts only an EXIT whose pid matches. An unattributable
@@ -1254,7 +1247,7 @@ class AppMeshClientTCP extends AppMeshClient {
    * @param {number} [timeout=0] - Max wait time in seconds (0 = unlimited)
    * @returns {Promise<number|null>} Exit code, or null on timeout
    * @throws {AppRemovedError} If the app was removed before its exit was observed.
-   * @throws {TransportDisconnectedError} If the transport disconnected while waiting, or the daemon delivered
+   * @throws {TransportDisconnectedError} If the transport disconnected while waiting, or the server delivered
    * an unparseable exit code.
    */
   async waitForRun (run, stdoutHandler, timeout = 0) {
@@ -1262,7 +1255,7 @@ class AppMeshClientTCP extends AppMeshClient {
 
     let exitCode = null
     let failure = null
-    let disconnected = false // transport died — skip unsubscribe cleanup (SDKContract cleanup policy)
+    let disconnected = false // transport died — skip unsubscribe cleanup (see finally below)
     let deliveredUntil = 0
     let done = false
     let boundPid = null

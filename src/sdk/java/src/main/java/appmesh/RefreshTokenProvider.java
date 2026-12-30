@@ -3,10 +3,15 @@ package appmesh;
 import java.io.IOException;
 import java.io.OutputStream;
 import java.net.HttpURLConnection;
+import java.net.InetAddress;
 import java.net.URI;
 import java.net.URISyntaxException;
 import java.net.URLEncoder;
+import java.net.UnknownHostException;
 import java.nio.charset.StandardCharsets;
+import java.util.Locale;
+import java.util.function.Function;
+import java.util.regex.Pattern;
 
 import org.json.JSONException;
 import org.json.JSONObject;
@@ -17,12 +22,12 @@ import org.json.JSONObject;
  * <p>The provider refreshes the access token with the OAuth 2.0
  * {@code refresh_token} grant against the given token endpoint: proactively when
  * the current token is near expiry (only when a lifetime is known), and reactively
- * when the Engine rejects a token with HTTP 401. A rotated refresh token returned
+ * when the server rejects a token with HTTP 401. A rotated refresh token returned
  * by the endpoint replaces the stored one; a response without a refresh token
  * keeps the previous one. An {@code invalid_grant} error clears both tokens.
  *
  * <p>The token endpoint must use HTTPS, or plain HTTP only for loopback hosts
- * (127.0.0.1, localhost, ::1). Tokens are never logged.
+ * unless the {@code APPMESH_AUTH_ALLOW_HTTP} opt-in is set. Tokens are never logged.
  */
 public class RefreshTokenProvider implements TokenProvider {
     public static final String DEFAULT_CLIENT_ID = "appmesh-cli";
@@ -30,6 +35,7 @@ public class RefreshTokenProvider implements TokenProvider {
     private static final long MIN_REFRESH_MARGIN_MS = 30_000;
     private static final int CONNECT_TIMEOUT_MS = 30_000;
     private static final int READ_TIMEOUT_MS = 30_000;
+    private static final Pattern IPV4_LITERAL = Pattern.compile("\\d{1,3}(\\.\\d{1,3}){3}");
 
     private final String tokenUrl;
     private final String clientId;
@@ -47,7 +53,8 @@ public class RefreshTokenProvider implements TokenProvider {
     /**
      * Create a provider for an access token / refresh token pair.
      *
-     * @param tokenUrl         absolute token endpoint URL (https, or http on loopback)
+     * @param tokenUrl         absolute token endpoint URL (https, or http for loopback
+     *                         hosts or when APPMESH_AUTH_ALLOW_HTTP is set)
      * @param clientId         OAuth client id sent with the refresh grant
      * @param accessToken      current access token
      * @param refreshToken     refresh token used to replace the access token
@@ -56,7 +63,7 @@ public class RefreshTokenProvider implements TokenProvider {
      */
     public RefreshTokenProvider(String tokenUrl, String clientId, String accessToken, String refreshToken,
             long expiresInSeconds) {
-        this.tokenUrl = validateTokenUrl(tokenUrl);
+        this.tokenUrl = validateTokenUrl(tokenUrl, System::getenv);
         if (clientId == null || clientId.trim().isEmpty()) {
             throw new IllegalArgumentException("clientId must be a non-empty string");
         }
@@ -72,7 +79,7 @@ public class RefreshTokenProvider implements TokenProvider {
         installExpiry(expiresInSeconds);
     }
 
-    private static String validateTokenUrl(String tokenUrl) {
+    static String validateTokenUrl(String tokenUrl, Function<String, String> getenv) {
         if (tokenUrl == null || tokenUrl.trim().isEmpty()) {
             throw new IllegalArgumentException("tokenUrl is required");
         }
@@ -88,16 +95,41 @@ public class RefreshTokenProvider implements TokenProvider {
         if ("https".equalsIgnoreCase(scheme) && host != null) {
             return value;
         }
-        if ("http".equalsIgnoreCase(scheme) && host != null && isLoopbackHost(host)) {
+        // APPMESH_AUTH_ALLOW_HTTP is an operator opt-in allowing plain HTTP token
+        // endpoints on trusted networks (e.g. local test issuers).
+        if ("http".equalsIgnoreCase(scheme) && host != null
+                && (isLoopbackHost(host) || envAllowsPlainHttp(getenv))) {
             return value;
         }
         throw new IllegalArgumentException(
-                "tokenUrl must use https, or http only for loopback hosts (127.0.0.1, localhost, ::1)");
+                "tokenUrl must use https, or http only for loopback hosts (127.0.0.1, localhost, ::1)"
+                        + "; set APPMESH_AUTH_ALLOW_HTTP to allow plain HTTP on a trusted network");
+    }
+
+    private static boolean envAllowsPlainHttp(Function<String, String> getenv) {
+        String value = getenv.apply("APPMESH_AUTH_ALLOW_HTTP");
+        if (value == null) {
+            return false;
+        }
+        String normalized = value.trim().toLowerCase(Locale.ROOT);
+        return !normalized.isEmpty() && !"0".equals(normalized)
+                && !"false".equals(normalized) && !"no".equals(normalized);
     }
 
     private static boolean isLoopbackHost(String host) {
-        return "localhost".equalsIgnoreCase(host) || "127.0.0.1".equals(host)
-                || "::1".equals(host) || "[::1]".equals(host);
+        if ("localhost".equalsIgnoreCase(host)) {
+            return true;
+        }
+        String literal = host.startsWith("[") && host.endsWith("]")
+                ? host.substring(1, host.length() - 1) : host;
+        if (!literal.contains(":") && !IPV4_LITERAL.matcher(literal).matches()) {
+            return false; // not an IP literal; hostnames must not trigger DNS resolution
+        }
+        try {
+            return InetAddress.getByName(literal).isLoopbackAddress();
+        } catch (UnknownHostException e) {
+            return false;
+        }
     }
 
     private void installExpiry(long expiresInSeconds) {

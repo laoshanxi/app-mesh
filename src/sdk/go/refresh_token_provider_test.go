@@ -45,6 +45,33 @@ func TestNewRefreshTokenProviderURLPolicy(t *testing.T) {
 	assert.Nil(t, provider)
 }
 
+func TestRefreshTokenProviderPlainHTTPOptIn(t *testing.T) {
+	cfg := func() RefreshTokenConfig {
+		return RefreshTokenConfig{TokenURL: "http://example.com/auth/token", AccessToken: "a1", RefreshToken: "r1"}
+	}
+
+	// Unset and falsy values stay fail-closed for a non-loopback host.
+	for _, value := range []string{"", "0", "false", "NO", "  "} {
+		t.Setenv("APPMESH_AUTH_ALLOW_HTTP", value)
+		provider, err := NewRefreshTokenProvider(cfg())
+		require.Error(t, err, "APPMESH_AUTH_ALLOW_HTTP=%q must keep plain http rejected", value)
+		assert.Nil(t, provider)
+	}
+
+	for _, value := range []string{"1", "yes", "TRUE", " on "} {
+		t.Setenv("APPMESH_AUTH_ALLOW_HTTP", value)
+		provider, err := NewRefreshTokenProvider(cfg())
+		require.NoError(t, err, "APPMESH_AUTH_ALLOW_HTTP=%q must allow plain http", value)
+		require.NotNil(t, provider)
+	}
+
+	t.Setenv("APPMESH_AUTH_ALLOW_HTTP", "")
+	provider, err := NewRefreshTokenProvider(RefreshTokenConfig{TokenURL: "http://127.0.0.1:6060/auth/token",
+		AccessToken: "a1", RefreshToken: "r1"})
+	require.NoError(t, err, "loopback stays allowed regardless of the env var")
+	require.NotNil(t, provider)
+}
+
 func TestRefreshTokenProviderProactiveRefresh(t *testing.T) {
 	var grants int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

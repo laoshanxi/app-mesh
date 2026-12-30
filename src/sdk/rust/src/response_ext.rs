@@ -33,7 +33,6 @@ impl ResponseExt for http::Response<Bytes> {
     }
 
     fn text(&self) -> Result<String, AppMeshError> {
-        // Always UTF-8 (ADR 0010 C2): no local code page conversion.
         Ok(String::from_utf8_lossy(self.body()).into_owned())
     }
 

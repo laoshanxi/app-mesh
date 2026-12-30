@@ -58,10 +58,9 @@ func (r *WorkerHTTPContext) getRuntimeEnv() (key, appName string, err error) {
 }
 
 // FetchTask fetches task data (payload) for the current application process.
-// It retries transient failures until success with a fixed 100ms floor per attempt
-// (SDKContract.md).
-// It returns ErrProcessSuperseded when the server responds 412 (this process
-// instance has been replaced), and ErrWorkerRejected for a permanent HTTP 400.
+// It retries transient failures until success with a fixed 100ms floor per
+// attempt. It returns ErrProcessSuperseded when the server responds 412 (this
+// process instance has been replaced), and ErrWorkerRejected for a permanent HTTP 400.
 func (r *WorkerHTTPContext) FetchTask() (string, error) {
 	return r.FetchTaskContext(context.Background())
 }
@@ -78,7 +77,7 @@ func (r *WorkerHTTPContext) FetchTaskContext(ctx context.Context) (string, error
 	headers := map[string]string{headerProcessKey: key}
 
 	// Fixed 100ms floor per attempt: sleep only the remainder if the attempt
-	// finished early; otherwise retry immediately. No backoff (SDKContract.md).
+	// finished early; otherwise retry immediately, with no backoff.
 	const retryFloor = 100 * time.Millisecond
 
 	for {

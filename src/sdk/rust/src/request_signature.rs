@@ -1,7 +1,6 @@
 //! HMAC-SHA256 request signing (anti-tamper layer).
 //!
-//! Mirrors the daemon's `src/daemon/security/RequestSignature.cpp` byte-for-byte;
-//! the canonical string is, per `docs/source/Security.md` ("Request replay
+//! The canonical string is, per `docs/source/Security.md` ("Request replay
 //! protection and signatures"):
 //!
 //! ```text
@@ -12,7 +11,7 @@
 //! - `path`: the request path without the query, exactly as sent (not
 //!   percent-decoded). The WSS data-channel file routes sign the route WITHOUT
 //!   the trailing `/ws` — the suffix selects the transfer channel, not the
-//!   signed resource (daemon `canonicalFileRoute`).
+//!   signed resource.
 //! - `sortedQuery`: decoded `key=value` pairs joined with `&`, sorted by key
 //!   then value; an empty query is an empty string.
 //! - `sha256hex(body)`: lowercase hex SHA-256 of the raw body bytes; a request
@@ -88,16 +87,14 @@ impl RequestSigner {
         &self.key_id
     }
 
-    /// HMAC-SHA256 over `canonical` with the key secret, lowercase hex
-    /// (same construction as the daemon's `RequestSignature::sign`).
+    /// HMAC-SHA256 over `canonical` with the key secret, lowercase hex.
     pub fn sign(&self, canonical: &str) -> String {
         let key = Key::new(hmac::HMAC_SHA256, self.secret.as_bytes());
         let tag = hmac::sign(&key, canonical.as_bytes());
         hex_encode(tag.as_ref())
     }
 
-    /// Constant-time verification of a lowercase-hex signature over
-    /// `canonical` (mirrors the daemon's `Utility::secureCompare` check).
+    /// Constant-time verification of a lowercase-hex signature over `canonical`.
     pub fn verify(&self, canonical: &str, signature_hex: &str) -> bool {
         let Some(signature) = hex_decode(signature_hex) else { return false };
         let key = Key::new(hmac::HMAC_SHA256, self.secret.as_bytes());
@@ -169,8 +166,7 @@ impl RequestSigner {
 }
 
 /// Signed-query form of the canonical string: decoded `k=v` pairs joined with
-/// `&`, sorted by key then value. Byte-wise ordering, like the daemon's
-/// `RequestSignature::canonicalQuery`.
+/// `&`, sorted byte-wise by key then value.
 pub fn canonical_query(query: &HashMap<String, String>) -> String {
     let mut pairs: Vec<(&String, &String)> = query.iter().collect();
     pairs.sort_by(|a, b| a.0.cmp(b.0).then_with(|| a.1.cmp(b.1)));
@@ -218,9 +214,8 @@ pub fn sha256_hex(data: &[u8]) -> String {
     hex_encode(&Sha256::digest(data))
 }
 
-/// The streamed file endpoints sign the empty string in place of the body
-/// hash. The set matches the daemon's file-hardening routes (including the
-/// WSS HTTPS side-channel variant); method selects the operation.
+/// The streamed file endpoints (`/appmesh/files` and its `/ws` HTTPS
+/// side-channel variant) sign the empty string in place of the body hash.
 pub fn is_file_endpoint(path: &str) -> bool {
     matches!(path, "/appmesh/files" | "/appmesh/files/ws")
 }
@@ -232,11 +227,10 @@ pub fn is_stream_endpoint(path: &str) -> bool {
     path.starts_with("/appmesh/apps/") && (path.ends_with("/output/stream") || path.ends_with("/task/stream"))
 }
 
-/// The canonical path the daemon signs: the trailing "/ws" of the WSS HTTPS
+/// The signed path on the wire: the trailing "/ws" of the WSS HTTPS
 /// data-channel file routes selects the transfer channel, not the signed
-/// resource, so it is dropped (the daemon's
-/// `RequestHardening::canonicalFileRoute`; docs/source/Security.md, "Request
-/// replay protection and signatures"). Every other path passes through.
+/// resource, so it is dropped (docs/source/Security.md, "Request replay
+/// protection and signatures"). Every other path passes through.
 pub fn canonical_signing_path(path: &str) -> &str {
     match path {
         "/appmesh/files/ws" => "/appmesh/files",
@@ -265,9 +259,7 @@ pub fn encode_query(query: &HashMap<String, String>) -> Option<String> {
 }
 
 /// Append `value` percent-encoded, keeping only unreserved characters
-/// (letters, digits and `-._~`) literal — the exact set Python's
-/// `urllib.parse.quote(safe='')` keeps. Uppercase hex digits, like Python's
-/// `quote` and Go's `url.QueryEscape`.
+/// (letters, digits and `-._~`) literal; hex digits are uppercase.
 fn percent_encode_into(out: &mut String, value: &str) {
     const HEX: &[u8; 16] = b"0123456789ABCDEF";
     for &byte in value.as_bytes() {
@@ -328,8 +320,7 @@ fn hex_encode(bytes: &[u8]) -> String {
 }
 
 /// Decode lowercase-or-uppercase hex; `None` on odd length or non-hex input.
-// Not is_multiple_of: that needs Rust 1.87 and this crate declares no MSRV
-// (same reasoning as the existing allow in client_http.rs).
+// Not is_multiple_of: that needs Rust 1.87 and this crate declares no MSRV.
 #[allow(clippy::manual_is_multiple_of)]
 fn hex_decode(value: &str) -> Option<Vec<u8>> {
     if value.is_empty() || value.len() % 2 != 0 {

@@ -602,3 +602,79 @@ func TestLowLevelEmptyCAPathUsesAutoDiscoveryAndSentinelSkips(t *testing.T) {
 	require.NoError(t, err)
 	assert.True(t, conf.InsecureSkipVerify)
 }
+
+// A signed request's 401 must not spend the single-use refresh token unless the
+// response carries a WWW-Authenticate challenge blaming the bearer
+// (shouldRefreshOnUnauthorized).
+func TestSignedRequest401RefreshGate(t *testing.T) {
+	newSignedClient := func(t *testing.T, serverURL string) (*AppMeshClient, *fakeRefreshProvider) {
+		t.Helper()
+		provider := &fakeRefreshProvider{token: "stale-token"}
+		client, err := NewHTTPClient(Option{AppMeshURI: serverURL, TokenProvider: provider,
+			RequestSignatureKeyID: "key-1", RequestSignatureSecret: "secret-1"})
+		require.NoError(t, err)
+		return client, provider
+	}
+
+	t.Run("invalid_token challenge refreshes once and replays", func(t *testing.T) {
+		var mu sync.Mutex
+		var authHeaders []string
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			mu.Lock()
+			authHeaders = append(authHeaders, r.Header.Get("Authorization"))
+			mu.Unlock()
+			w.Header().Set("WWW-Authenticate", `Bearer error="invalid_token"`)
+			w.WriteHeader(http.StatusUnauthorized)
+		}))
+		defer server.Close()
+
+		client, provider := newSignedClient(t, server.URL)
+		defer client.Close()
+
+		_, err := client.SetLogLevel("DEBUG")
+		require.Error(t, err)
+		var apiErr *APIError
+		require.ErrorAs(t, err, &apiErr)
+		assert.Equal(t, http.StatusUnauthorized, apiErr.StatusCode, "a second 401 must surface")
+
+		provider.mu.Lock()
+		defer provider.mu.Unlock()
+		assert.Equal(t, 1, provider.refreshCount, "the challenge must allow exactly one refresh")
+		assert.Equal(t, []string{"stale-token"}, provider.rejected)
+
+		mu.Lock()
+		defer mu.Unlock()
+		require.Len(t, authHeaders, 2)
+		assert.Equal(t, "Bearer stale-token", authHeaders[0])
+		assert.Equal(t, "Bearer fresh-token", authHeaders[1], "the replay must carry the refreshed bearer")
+	})
+
+	t.Run("missing challenge keeps the refresh token unspent", func(t *testing.T) {
+		var mu sync.Mutex
+		requests := 0
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			mu.Lock()
+			requests++
+			mu.Unlock()
+			w.WriteHeader(http.StatusUnauthorized)
+		}))
+		defer server.Close()
+
+		client, provider := newSignedClient(t, server.URL)
+		defer client.Close()
+
+		_, err := client.SetLogLevel("DEBUG")
+		require.Error(t, err)
+		var apiErr *APIError
+		require.ErrorAs(t, err, &apiErr)
+		assert.Equal(t, http.StatusUnauthorized, apiErr.StatusCode)
+
+		provider.mu.Lock()
+		defer provider.mu.Unlock()
+		assert.Equal(t, 0, provider.refreshCount, "a bare 401 on a signed request must not trigger a refresh")
+
+		mu.Lock()
+		defer mu.Unlock()
+		assert.Equal(t, 1, requests, "without a challenge the request must not be replayed")
+	})
+}

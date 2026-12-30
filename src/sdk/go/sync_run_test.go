@@ -19,7 +19,7 @@ import (
 type scriptedRequester struct {
 	responses []scriptedResponse
 	sent      []scriptedRequest
-	ctxErrAt int
+	ctxErrAt  int
 }
 
 type scriptedResponse struct {
@@ -423,4 +423,36 @@ func TestRunAppTruncatedOverHTTPTransport(t *testing.T) {
 	require.Len(t, calls, 3)
 	assert.Equal(t, fmt.Sprintf("GET /appmesh/apps/run-abc/output?stdout_position=%d", len(page)), calls[1])
 	assert.Equal(t, "DELETE /appmesh/apps/run-abc", calls[2])
+}
+
+// A zero lifecycle stays off the wire so the daemon applies its post-exit grace
+// window; an explicit lifecycle is sent as-is.
+func TestRunAppLifecycleQueryOmittedWhenZero(t *testing.T) {
+	client, fake := newFakeClient(http.StatusOK, `{"name":"app-123","process_uuid":"proc-1"}`)
+	_, err := client.RunAppNowait(Application{Name: "app1"}, 60, 0)
+	require.NoError(t, err)
+	require.Len(t, fake.sent, 1)
+	assert.Equal(t, "60", fake.sent[0].queries["timeout"])
+	_, present := fake.sent[0].queries["lifecycle"]
+	assert.False(t, present, "a zero lifecycle must stay off the async run query")
+
+	client, fake = newFakeClient(http.StatusOK, `{"name":"app-123","process_uuid":"proc-1"}`)
+	_, err = client.RunAppNowait(Application{Name: "app1"}, 60, 300)
+	require.NoError(t, err)
+	require.Len(t, fake.sent, 1)
+	assert.Equal(t, "300", fake.sent[0].queries["lifecycle"])
+
+	client, fake = newFakeClient(http.StatusOK, "out")
+	_, _, err = client.RunApp(Application{Name: "app1"}, 60, 0)
+	require.NoError(t, err)
+	require.Len(t, fake.sent, 1)
+	assert.Equal(t, "1", fake.sent[0].queries["sync"])
+	_, present = fake.sent[0].queries["lifecycle"]
+	assert.False(t, present, "a zero lifecycle must stay off the sync run query")
+
+	client, fake = newFakeClient(http.StatusOK, "out")
+	_, _, _, err = client.RunAppChecked(Application{Name: "app1"}, 60, 300)
+	require.NoError(t, err)
+	require.Len(t, fake.sent, 1)
+	assert.Equal(t, "300", fake.sent[0].queries["lifecycle"])
 }

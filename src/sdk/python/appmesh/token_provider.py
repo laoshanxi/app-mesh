@@ -270,9 +270,8 @@ class OAuthClient(TokenProvider):
     @staticmethod
     def _env_allows_plain_http() -> bool:
         """The ``APPMESH_AUTH_ALLOW_HTTP`` opt-in for a plain-HTTP authentication
-        service on a trusted network, with the same semantics as the Rust CLI:
-        any value except empty/``0``/``false``/``no`` enables it; unset stays
-        fail-closed."""
+        service on a trusted network: any value except empty/``0``/``false``/``no``
+        enables it; unset stays fail-closed."""
         value = os.environ.get("APPMESH_AUTH_ALLOW_HTTP")
         return value is not None and value.strip().lower() not in ("", "0", "false", "no")
 

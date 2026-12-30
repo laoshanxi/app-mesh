@@ -45,6 +45,12 @@ class TransportClientMixin:
 
     _demuxer: Optional[MessageDemuxer] = None
 
+    # Legacy direct reads (requests that predate the demuxer) register under a
+    # per-instance condition so _ensure_demuxer drains them before a reader starts.
+    _legacy_reads = 0
+    _legacy_reads_cond: Optional[threading.Condition] = None
+    _legacy_reads_cond_lock = threading.Lock()
+
     supports_events = True
 
     def _convert_bytes(self, body) -> bytes:
@@ -112,9 +118,8 @@ class TransportClientMixin:
         )
         provider = None if caller_manages_auth else self._token_provider
         rejected_token = None
-        # Snapshot for the 401 gate below (same rule as the HTTP transport): a
-        # signed request only refreshes when the server pins the blame on the
-        # bearer (see AppMeshClient._should_retry_unauthorized).
+        # Snapshot for the 401 gate below (same rule as the HTTP transport): a signed
+        # request only refreshes when the server pins the blame on the bearer.
         signing = self._request_signature_enabled()
         use_demuxer = transport is None
 
@@ -161,9 +166,8 @@ class TransportClientMixin:
             target_host = self.forward_to
             if target_host:
                 appmesh_request.headers[self._HTTP_HEADER_KEY_X_TARGET_HOST] = target_host
-                # WSS authenticates the gateway during upgrade. A forwarded
-                # request is a new hop, so the target must also receive and
-                # validate the current bearer. TCP already follows this rule.
+                # WSS authenticates the gateway during upgrade; a forwarded request
+                # is a new hop, so the target must also receive the current bearer.
                 if token:
                     appmesh_request.headers[self._HTTP_HEADER_KEY_AUTH] = f"Bearer {token}"
             if header:
@@ -180,10 +184,8 @@ class TransportClientMixin:
                     appmesh_request.headers["Content-Type"] = "application/json"
 
             if self._request_signature_enabled():
-                # Signature headers ride in the framed header map; the framed
-                # message uuid serves as the nonce (Security.md, "Signature
-                # format"). Applied after the uuid, headers, query and body are
-                # final and before serialization, with a fresh uuid per attempt.
+                # Signature headers ride in the framed header map; the framed message
+                # uuid is the nonce (Security.md). Signed after all fields are final.
                 key_id, secret = self._api_credentials or ("", "")
                 appmesh_request.headers.update(
                     request_signature.signed_headers(
@@ -198,18 +200,25 @@ class TransportClientMixin:
                 )
 
             data = appmesh_request.serialize()
-            if use_demuxer and self._demuxer and self._demuxer._running:
-                appmesh_resp = self._demuxer.send_and_receive(appmesh_request.uuid, data)
-                if not appmesh_resp:
-                    active_transport.close()
-                    raise AppMeshConnectionError(f"{self._transport_name} connection lost while waiting for response")
-            else:
-                active_transport.send_message(data)
-                resp_data = active_transport.receive_message()
-                if not resp_data:
-                    active_transport.close()
-                    raise AppMeshConnectionError(f"{self._transport_name} connection broken")
-                appmesh_resp = ResponseMessage.from_bytes(resp_data)
+            # Claiming a direct read and checking the demuxer is one atomic step, so a
+            # concurrent _ensure_demuxer() drains the claim before starting the reader.
+            direct_read = use_demuxer and self._begin_direct_read()
+            try:
+                if use_demuxer and not direct_read:
+                    appmesh_resp = self._demuxer.send_and_receive(appmesh_request.uuid, data)
+                    if not appmesh_resp:
+                        active_transport.close()
+                        raise AppMeshConnectionError(f"{self._transport_name} connection lost while waiting for response")
+                else:
+                    active_transport.send_message(data)
+                    resp_data = active_transport.receive_message()
+                    if not resp_data:
+                        active_transport.close()
+                        raise AppMeshConnectionError(f"{self._transport_name} connection broken")
+                    appmesh_resp = ResponseMessage.from_bytes(resp_data)
+            finally:
+                if direct_read:
+                    self._end_direct_read()
 
             response = requests.Response()
             response.status_code = appmesh_resp.http_status
@@ -272,9 +281,8 @@ class TransportClientMixin:
         token = self._get_bearer_token()
         if token:
             headers[self._HTTP_HEADER_KEY_AUTH] = f"Bearer {token}"
-        # Same empty-body hash exemption as the streamed file side channels.
-        # The signature covers method, path, query and the empty body hash, never the
-        # target host: the same signed headers are valid on either listener.
+        # Same empty-body hash exemption as the streamed file side channels. The
+        # signature never covers the target host, so it is valid on either listener.
         self._append_signature_headers(headers, method.value.replace("_STREAM", ""), path, query)
         url = _parse.urljoin(self.base_url, path)
         if self.forward_to:
@@ -316,10 +324,8 @@ class TransportClientMixin:
         Reuses the base ``register_app`` for the HTTP round-trip + ``subscription_id`` parsing,
         then registers ``callback`` against the local demuxer keyed by the new subscription.
         """
-        # The daemon creates the subscription before starting the app, so START can be
-        # pushed before the register_app response on the same connection. Give the demuxer
-        # ownership of the read side before sending the request; otherwise the synchronous
-        # request path can consume that event frame as if it were the response.
+        # The daemon creates the subscription before starting the app, so an event can
+        # race the response: the demuxer must own the read side before sending.
         if subscribe_events:
             self._ensure_demuxer()
         result_app = super().register_app(app, subscribe_events=subscribe_events)
@@ -339,9 +345,8 @@ class TransportClientMixin:
         Returns:
             SubscriptionResult with subscription_id, app_name, and events.
         """
-        # Once the server installs the subscription, an event may race its response.
-        # Start the sole socket reader first so request replies and pushed events are
-        # always separated by UUID/URI rather than by arrival order.
+        # Once the server installs the subscription, an event may race its response:
+        # start the sole socket reader first so replies and events separate by UUID/URI.
         self._ensure_demuxer()
 
         path = "/appmesh/apps/subscribe"
@@ -384,6 +389,34 @@ class TransportClientMixin:
         if self._demuxer:
             self._demuxer.unregister_event_callback(subscription_id)
 
+    def _begin_direct_read(self) -> bool:
+        """Claim a legacy direct read on the main connection.
+
+        Returns False when the demuxer already owns the read side; otherwise the
+        read is registered so a concurrent demuxer start waits for it to finish."""
+        barrier = self._get_reads_barrier()
+        with barrier:
+            if self._demuxer and self._demuxer._running:
+                return False
+            self._legacy_reads += 1
+            return True
+
+    def _end_direct_read(self) -> None:
+        """Release a claim from _begin_direct_read and wake a waiting demuxer start."""
+        barrier = self._get_reads_barrier()
+        with barrier:
+            self._legacy_reads -= 1
+            if not self._legacy_reads:
+                barrier.notify_all()
+
+    def _get_reads_barrier(self) -> threading.Condition:
+        """The per-instance direct-read barrier, created on first use."""
+        if self._legacy_reads_cond is None:
+            with TransportClientMixin._legacy_reads_cond_lock:
+                if self._legacy_reads_cond is None:
+                    self._legacy_reads_cond = threading.Condition()
+        return self._legacy_reads_cond
+
     def _ensure_demuxer(self) -> None:
         """Start the message demuxer if not already running."""
         if self._demuxer and self._demuxer._running:
@@ -395,14 +428,20 @@ class TransportClientMixin:
         if not transport.connected():
             transport.connect()
         self._demuxer = MessageDemuxer(transport)
-        self._demuxer.start()
+        # Hold the barrier across start(): after the last direct read drains, no new
+        # one can register until the reader thread owns the connection.
+        barrier = self._get_reads_barrier()
+        with barrier:
+            while self._legacy_reads:
+                barrier.wait()
+            self._demuxer.start()
 
     @staticmethod
     def _run_base_candidate(instance_name: str) -> Optional[str]:
         """Strip the engine-generated ``_<index>`` suffix from a run instance name.
 
-        ``Configuration::generateRunAppName`` appends ``_<index>`` to the base name;
-        a base name may itself end in ``_<digits>``, so only the last group goes.
+        The daemon appends ``_<index>`` to the base run name; a base name may
+        itself end in ``_<digits>``, so only the last group goes.
         """
         idx = instance_name.rfind("_")
         if idx <= 0:
@@ -432,9 +471,9 @@ class TransportClientMixin:
         Subscribes the run instance name for ``STDOUT``/``REMOVED`` (plus
         ``START``/``EXIT``, which an ad-hoc run publishes there) and — when the run
         targets a registered application — the base application's name for
-        ``START``/``EXIT``: per docs/source/engine/AppManagement.md ("Lifecycle
-        events"), the process events of an on-demand run instance are published
-        under its base application's name while stdout keeps the instance name.
+        ``START``/``EXIT``: the process events of an on-demand run instance are
+        published under its base application's name while stdout keeps the
+        instance name.
 
         EXIT association: the payload carries ``pid`` but no process identity, and
         the base topic is shared by concurrent sibling runs. ``START`` events carry
@@ -542,8 +581,8 @@ class TransportClientMixin:
                     done.set()
                 else:
                     # Not attributable to this instance (no pid binding yet, or a
-                    # sibling's EXIT on the shared base topic): never wake on it
-                    # directly — confirm against our pinned output first.
+                    # sibling's EXIT on the shared base topic): confirm against
+                    # our pinned output before waking.
                     threading.Thread(target=probe_output, daemon=True).start()
             elif event.event_type == "REMOVED":
                 if exit_code is None and failure is None:
@@ -555,10 +594,9 @@ class TransportClientMixin:
                     failure = AppMeshConnectionError(f"transport disconnected while waiting for '{run.app_name}' to exit")
                 done.set()
 
-        # Instance-name surface; the base-name surface is added below when the run
-        # targets a registered application (best-effort: a failed base subscription
-        # is logged, and a vanished base cascades a REMOVED under the instance name,
-        # so the wait cannot hang silently).
+        # Base-name surface is added below when the run targets a registered
+        # application (best-effort: a vanished base cascades a REMOVED under
+        # the instance name, so the wait cannot hang silently).
         sub = self.subscribe(run.app_name, ["STDOUT", "START", "EXIT", "REMOVED"], callback=on_event)
         base_subscription_id = None
         candidate = self._run_base_candidate(run.app_name)

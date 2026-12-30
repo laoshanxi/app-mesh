@@ -21,7 +21,7 @@ import org.json.JSONObject;
 public class AppMeshWorker {
     private static final Logger LOGGER = Logger.getLogger(AppMeshWorker.class.getName());
     private static final long RETRY_DELAY_MS = 100;
-    // Wire header the daemon stamps on worker tasks (see X-AppMesh-Process-Key).
+    // Process capability header; the value comes from the APP_MESH_PROCESS_KEY env var.
     private static final String X_APPMESH_PROCESS_KEY_HEADER = "X-AppMesh-Process-Key";
 
     protected final AppMeshClient client;
@@ -29,7 +29,7 @@ public class AppMeshWorker {
 
     /** Create a worker-side helper with the default HTTP client. */
     public AppMeshWorker() {
-        // The worker uses its Engine-injected process capability and is not an OAuth client.
+        // The worker uses its service-injected process capability and is not an OAuth client.
         this(new AppMeshClient.Builder().build());
     }
 

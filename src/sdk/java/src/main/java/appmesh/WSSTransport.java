@@ -28,8 +28,8 @@ import org.java_websocket.protocols.Protocol;
  */
 public class WSSTransport implements AutoCloseable {
 
-    /** Maximum message size: 100 MB */
-    public static final int WSS_MAX_BLOCK_SIZE = 100 * 1024 * 1024;
+    /** Inbound frame cap: clears the daemon's 128 MiB forward-stream ceiling with headroom. */
+    public static final int WSS_MAX_BLOCK_SIZE = 160 * 1024 * 1024;
     /** Default connect timeout in seconds */
     public static final int WSS_CONNECT_TIMEOUT = 30;
 
@@ -73,9 +73,12 @@ public class WSSTransport implements AutoCloseable {
         this.port = port;
         this.sslSocketFactory = sslSocketFactory;
         this.plainTransport = plainTransport;
+        // Draft's maxFrameSize arms a per-frame receive limit: an oversized inbound frame
+        // fails the connection (close code 1009) instead of buffering unbounded payload.
         this.draft = new Draft_6455(
                 Collections.<IExtension>emptyList(),
-                Collections.<IProtocol>singletonList(new Protocol("appmesh-ws")));
+                Collections.<IProtocol>singletonList(new Protocol("appmesh-ws")),
+                WSS_MAX_BLOCK_SIZE);
     }
 
     /**
@@ -231,24 +234,22 @@ public class WSSTransport implements AutoCloseable {
         return data;
     }
 
-    /**
-     * Return the WebSocket URI representation (ws:// for plaintext, wss:// for TLS).
-     */
     @Override
     public String toString() {
         return (plainTransport ? "ws://" : "wss://") + host + ":" + port;
     }
 
     /**
-     * Get the host.
+     * Draft carrying the negotiated WebSocket config; visible for tests in the same package.
      */
+    Draft_6455 getDraft() {
+        return draft;
+    }
+
     public String getHost() {
         return host;
     }
 
-    /**
-     * Get the port.
-     */
     public int getPort() {
         return port;
     }

@@ -21,23 +21,20 @@ import javax.crypto.spec.SecretKeySpec;
 /**
  * Opt-in HMAC-SHA256 request signer (anti-tamper layer on top of the bearer).
  *
- * <p>Mirrors the daemon verifier in {@code src/daemon/security/RequestSignature.{h,cpp}}
- * byte-for-byte. The canonical string is:
+ * <p>The canonical string is:
  *
  * <pre>METHOD + "\n" + path + "\n" + sortedQuery + "\n" + sha256hex(body) + "\n" + timestamp + "\n" + nonce</pre>
  *
  * <ul>
  *   <li>path: the request path without the query, exactly as sent (not percent-decoded).
  *       The WSS data-channel file routes sign the route WITHOUT the trailing
- *       {@code /ws} — the suffix selects the transfer channel, not the signed resource
- *       (daemon {@code canonicalFileRoute});</li>
+ *       {@code /ws} — the suffix selects the transfer channel, not the signed resource;</li>
  *   <li>sortedQuery: decoded {@code key=value} pairs joined with {@code &}, sorted by key then
  *       value, empty string when there is no query ({@code %XX}-decoding only — {@code +} stays
- *       literal, matching the daemon);</li>
+ *       literal);</li>
  *   <li>body hash: lowercase hex SHA-256 of the raw body bytes; no body hashes the empty string;</li>
  *   <li>streamed file endpoints ({@code /appmesh/files}: download, upload and delete share the
- *       route) sign the empty-string body hash (documented exemption: the file content is not
- *       bound).</li>
+ *       route) sign the empty-string body hash — the file content is not bound.</li>
  * </ul>
  *
  * <p>The secret is never logged and never exposed through a getter or {@link #toString()}.
@@ -53,7 +50,7 @@ public final class RequestSigner {
     public static final String SIGNATURE_HEADER = "X-Signature";
 
     /** Streamed file routes: the signature binds method/path/query/timestamp/nonce, not the bytes.
-     * The exact daemon set — subpaths are not exempt. */
+     * Exact paths only — subpaths are not exempt. */
     private static final Set<String> EMPTY_BODY_EXEMPT_PATHS = Set.of(
         "/appmesh/files"
     );
@@ -130,11 +127,9 @@ public final class RequestSigner {
     }
 
     /**
-     * The canonical path the daemon signs: the trailing {@code /ws} of the WSS HTTPS
-     * data-channel file routes selects the transfer channel, not the signed resource,
-     * so it is dropped (daemon {@code RequestHardening::canonicalFileRoute};
-     * docs/source/Security.md, "Request replay protection and signatures"). Every
-     * other path passes through unchanged.
+     * The canonical signing path: the trailing {@code /ws} of the WSS HTTPS
+     * data-channel file routes selects the transfer channel, not the signed
+     * resource, so it is dropped. Every other path passes through unchanged.
      */
     public static String canonicalSigningPath(String path) {
         if ("/appmesh/files/ws".equals(path)) {
@@ -172,13 +167,11 @@ public final class RequestSigner {
 
     /**
      * Canonical query built from the encoded query string exactly as it goes on the wire
-     * (HTTP transport). Mirrors the daemon parser loop: split on {@code &}, split each pair
-     * at the first {@code =}, decode each component with {@code %XX}-only decoding
-     * ({@code +} stays literal, a malformed escape keeps the whole raw component), dedup
-     * decoded-key-first-wins (daemon {@code std::map::emplace}), then sort. An empty
-     * segment ({@code a=1&&b=2}) inserts {@code ("", "")} and the canonical output keeps
-     * its {@code =}; a trailing {@code &} adds no segment (the daemon loop ends at its
-     * bounds).
+     * (HTTP transport). Splits on {@code &}, splits each pair at the first {@code =},
+     * decodes each component with {@code %XX}-only decoding ({@code +} stays literal, a
+     * malformed escape keeps the whole raw component), dedups decoded-key-first-wins,
+     * then sorts. An empty segment ({@code a=1&&b=2}) inserts {@code ("", "")} and the
+     * canonical output keeps its {@code =}; a trailing {@code &} adds no segment.
      */
     public static String canonicalQueryFromEncoded(String encodedQuery) {
         if (encodedQuery == null || encodedQuery.isEmpty()) {
@@ -201,7 +194,7 @@ public final class RequestSigner {
         return canonicalQuery(decoded);
     }
 
-    /** {@code %XX}-only decode; a malformed escape keeps the whole raw value (daemon behavior). */
+    /** {@code %XX}-only decode; a malformed escape keeps the whole raw value. */
     private static String percentDecode(String value) {
         if (value.indexOf('%') < 0) {
             return value;
@@ -211,7 +204,6 @@ public final class RequestSigner {
             char c = value.charAt(i);
             if (c == '%') {
                 if (i + 2 >= value.length() || !isHexDigit(value.charAt(i + 1)) || !isHexDigit(value.charAt(i + 2))) {
-                    // Malformed escape: the daemon keeps the raw value verbatim.
                     return value;
                 }
                 bytes.write((Character.digit(value.charAt(i + 1), 16) << 4) | Character.digit(value.charAt(i + 2), 16));

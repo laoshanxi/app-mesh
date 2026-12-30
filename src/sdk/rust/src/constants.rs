@@ -25,8 +25,7 @@ pub const HTTP_HEADER_KEY_X_SUBSCRIPTION_ID: &str = "X-Subscription-Id";
 pub const HTTP_HEADER_KEY_X_APPMESH_NAMESPACE: &str = "X-AppMesh-Namespace";
 
 // HMAC request signature headers (docs/source/Security.md,
-// "Request replay protection and signatures"); names match the daemon's
-// HTTP_HEADER_KEY_X_* definitions.
+// "Request replay protection and signatures").
 pub const HTTP_HEADER_KEY_X_REQUEST_KEY: &str = "X-Request-Key";
 pub const HTTP_HEADER_KEY_X_TIMESTAMP: &str = "X-Timestamp";
 pub const HTTP_HEADER_KEY_X_NONCE: &str = "X-Nonce";

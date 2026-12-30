@@ -385,6 +385,39 @@ public class AppMeshClientTest {
     }
 
     @Test
+    public void testRefreshTokenProviderPlainHttpEnvOptIn() {
+        // The real-env assertions pin the default; skip when the operator opted this host in.
+        Assumptions.assumeTrue(System.getenv("APPMESH_AUTH_ALLOW_HTTP") == null);
+        // Default (env unset): plain HTTP stays loopback-only.
+        assertThrows(IllegalArgumentException.class,
+                () -> new RefreshTokenProvider("http://192.168.1.10/auth/token", "a", "r", 0));
+        assertThrows(IllegalArgumentException.class,
+                () -> RefreshTokenProvider.validateTokenUrl("http://192.168.1.10/auth/token", k -> null));
+
+        // APPMESH_AUTH_ALLOW_HTTP set: any non-empty value except 0/false/no opts plain HTTP in.
+        assertEquals("http://192.168.1.10:6060/auth/token",
+                RefreshTokenProvider.validateTokenUrl("http://192.168.1.10:6060/auth/token", k -> "1"));
+        assertEquals("http://192.168.1.10:6060/auth/token",
+                RefreshTokenProvider.validateTokenUrl("http://192.168.1.10:6060/auth/token", k -> " yes "));
+        assertEquals("http://192.168.1.10:6060/auth/token",
+                RefreshTokenProvider.validateTokenUrl("http://192.168.1.10:6060/auth/token", k -> "TRUE"));
+        assertEquals("http://192.168.1.10:6060/auth/token",
+                RefreshTokenProvider.validateTokenUrl("http://192.168.1.10:6060/auth/token", k -> "NOPE"));
+
+        // Falsy values keep the fail-closed default.
+        for (String value : new String[] { "", "  ", "0", "false", "FALSE", "no", "No" }) {
+            assertThrows(IllegalArgumentException.class,
+                    () -> RefreshTokenProvider.validateTokenUrl("http://192.168.1.10/auth/token", k -> value),
+                    "env value '" + value + "' must not enable plain HTTP");
+        }
+
+        // Loopback semantics: the whole 127/8 range is loopback, other addresses are not.
+        new RefreshTokenProvider("http://127.0.0.2:6060/auth/token", "a", "r", 0);
+        assertThrows(IllegalArgumentException.class,
+                () -> RefreshTokenProvider.validateTokenUrl("http://[::2]/auth/token", k -> null));
+    }
+
+    @Test
     public void testRefreshTokenProviderProactiveRefreshNearExpiry() throws IOException {
         MockTokenEndpoint endpoint = new MockTokenEndpoint(
                 "{\"access_token\":\"fresh-token\",\"expires_in\":3600}");

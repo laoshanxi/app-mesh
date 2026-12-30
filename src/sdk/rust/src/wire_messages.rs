@@ -37,13 +37,11 @@ impl RequestMessage {
         Self::default()
     }
 
-    /// Serialize to MessagePack format with struct-as-map encoding
-    /// This matches Python's msgpack.packb(self.__dict__, use_bin_type=True)
+    /// Serialize to MessagePack as a map with string keys (not a positional
+    /// struct array), so the framing stays stable as fields are added.
     pub fn serialize(&self) -> Result<Vec<u8>, rmp_serde::encode::Error> {
         let mut buf = Vec::new();
         {
-            // Use struct_map mode to serialize as a map with string keys
-            // This matches Python's dictionary serialization
             let mut serializer = rmp_serde::Serializer::new(&mut buf).with_struct_map();
             use serde::Serialize;
             Serialize::serialize(self, &mut serializer)?;

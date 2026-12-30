@@ -71,7 +71,6 @@ func (w *WSSConnection) Connect(u *url.URL, sslClientCert, sslClientCertKey, ssl
 		},
 	}
 
-	// Ensure scheme is wss:// or ws:// depending on tls config
 	ensureWScheme(u)
 
 	headers := http.Header{}
@@ -83,7 +82,7 @@ func (w *WSSConnection) Connect(u *url.URL, sslClientCert, sslClientCertKey, ssl
 	conn, _, err := websocket.Dial(ctx, u.String(), &websocket.DialOptions{
 		HTTPClient: &http.Client{Transport: transport},
 		HTTPHeader: headers,
-		// Request sub-protocol used by the server
+		// Sub-protocol the server requires.
 		Subprotocols: []string{"appmesh-ws"},
 	})
 	if err != nil {

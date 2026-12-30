@@ -3,19 +3,19 @@ package appmesh;
 import java.io.IOException;
 
 /**
- * Provide a usable access token to an App Mesh Engine client.
+ * Provide a usable access token to an App Mesh client.
  *
- * <p>Providers own token acquisition and refresh. Engine clients consume only the
+ * <p>Providers own token acquisition and refresh. Clients consume only the
  * resulting access token and never receive passwords, refresh tokens, or OAuth
  * authorization responses.
  *
  * <p>{@link #getAccessToken()} may refresh proactively when the current token is near
- * expiry. {@link #refreshAccessToken(String)} is called at most once after the Engine
+ * expiry. {@link #refreshAccessToken(String)} is called at most once after the server
  * rejects a provider-managed token with HTTP 401. Implementations should use
  * {@code rejectedToken} to avoid duplicate refreshes when requests race.
  *
  * <p>Providers keep refresh credentials private; only an access token crosses
- * this boundary into the Engine client.
+ * this boundary into the client.
  */
 public interface TokenProvider {
 

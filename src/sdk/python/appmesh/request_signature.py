@@ -2,16 +2,15 @@
 protection and signatures").
 
 The signature is an integrity layer on top of bearer authentication, produced
-with a per-principal API key; it does not replace the bearer token. This module
-mirrors the daemon's ``src/daemon/security/RequestSignature.cpp`` byte-for-byte:
+with a per-principal API key; it does not replace the bearer token. The daemon
+verifies this exact canonical form:
 
     stringToSign = METHOD + "\\n" + path + "\\n" + sortedQuery + "\\n"
                    + sha256hex(body) + "\\n" + timestamp + "\\n" + nonce
 
 - path: the request path without the query, exactly as sent (not percent-decoded).
   The WSS data-channel file route signs the route WITHOUT the trailing "/ws"
-  (the suffix selects the transfer channel, not the signed resource — the
-  daemon's ``RequestHardening::canonicalFileRoute``)
+  (the suffix selects the transfer channel, not the signed resource)
 - sortedQuery: decoded ``key=value`` pairs joined with '&', sorted by key then
   value; an empty query is an empty string
 - sha256hex(body): lowercase hex SHA-256 of the raw body bytes; no body hashes
@@ -49,11 +48,8 @@ HEADER_TIMESTAMP = "X-Timestamp"
 HEADER_NONCE = "X-Nonce"
 HEADER_SIGNATURE = "X-Signature"
 
-# Streamed file endpoints: their body crosses the wire as a stream (or a socket
-# side channel), so they sign the empty-string body hash instead of the file
-# content. Documented exemption; same list the daemon enforces hardening on.
-# Download (GET), upload (POST), and delete (DELETE) share the single
-# "/appmesh/files" route; the "/ws" data-channel variant canonicalizes to it.
+# Streamed file endpoints: the body crosses the wire as a stream, so these
+# routes sign the empty-string body hash instead of the file content.
 FILE_ENDPOINT_EMPTY_HASH_PATHS = frozenset(
     {
         "/appmesh/files",
@@ -61,10 +57,8 @@ FILE_ENDPOINT_EMPTY_HASH_PATHS = frozenset(
     }
 )
 
-# The WSS HTTPS data-channel route carries a "/ws" suffix that selects the
-# transfer channel, not the signed resource: the daemon's
-# RequestHardening::canonicalFileRoute signs it without the trailing
-# "/ws" (docs/source/security/Security.md, "Request replay protection and signatures").
+# The "/ws" suffix selects the WSS data channel, not the signed resource, so
+# the canonical signing path drops it (see Security.md, signature format).
 FILE_ENDPOINT_WS_SIGNING_PATHS = {
     "/appmesh/files/ws": "/appmesh/files",
 }
@@ -84,7 +78,7 @@ def sha256_hex(data: Union[str, bytes, bytearray, memoryview]) -> str:
 
 def canonical_query(query: Optional[Mapping[str, str]]) -> str:
     """Join the decoded query parameters as ``k=v`` pairs with ``&``, sorted by
-    key then value — the exact form of ``RequestSignature::canonicalQuery``.
+    key then value — the exact canonical query form the daemon signs.
     An empty/absent query yields an empty string."""
     if not query:
         return ""
@@ -95,11 +89,9 @@ def canonical_query(query: Optional[Mapping[str, str]]) -> str:
 def canonical_signing_path(path: str) -> str:
     """Return the path the daemon signs for ``path``.
 
-    The trailing "/ws" of the WSS HTTPS data-channel file route selects the
-    transfer channel, not the signed resource, so the canonical signing path
-    drops it — the exact rule of the daemon's
-    ``RequestHardening::canonicalFileRoute``. Every other path passes through
-    unchanged."""
+    The trailing "/ws" of the WSS data-channel file route selects the transfer
+    channel, not the signed resource, so the canonical signing path drops it.
+    Every other path passes through unchanged."""
     return FILE_ENDPOINT_WS_SIGNING_PATHS.get(path, path)
 
 
@@ -160,7 +152,7 @@ def signed_headers(
         path: request path without the query, exactly as sent (still
             percent-encoded; never decoded here). The WSS data-channel file
             route ("/appmesh/files/ws") is signed under the
-            route without the trailing "/ws" (daemon canonicalFileRoute).
+            route without the trailing "/ws".
         query: decoded query parameter values.
         body: raw body bytes; ``None`` and the streamed file endpoints
             (FILE_ENDPOINT_EMPTY_HASH_PATHS) sign the empty-string hash.

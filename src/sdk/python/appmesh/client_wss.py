@@ -145,10 +145,9 @@ class AppMeshClientWSS(TransportClientMixin, AppMeshClient):
         """
         if not local_file:
             local_file = Path(remote_file).name
-        # No control-channel precheck: the /ws side channel runs the identical
-        # daemon handler (auth, jail validation, 404, file-attribute headers),
-        # so a preflight GET only re-read the whole file on a forwarded download
-        # and delivered it as one giant discarded WS message.
+        # No control-channel precheck: the /ws side channel applies the identical
+        # checks (auth, jail validation, 404), so a preflight GET would only
+        # re-read the whole file.
         token = self._get_bearer_token()
         if not token:
             raise ValueError("File transfer requires a bearer token")
@@ -165,8 +164,7 @@ class AppMeshClientWSS(TransportClientMixin, AppMeshClient):
             header[AppMeshClient._HTTP_HEADER_KEY_X_TARGET_HOST] = self.forward_to
         path = "/appmesh/files/ws"
         # The /ws file endpoints enforce the same request-signature hardening as
-        # every other route; sign the side-channel request too (empty-body hash,
-        # the streamed file content is exempt by design).
+        # every other route; the streamed file content is exempt (empty-body hash).
         self._append_signature_headers(header, "GET", path)
         rest_url = parse.urljoin(self.base_url, path)
         r = self.session.get(url=rest_url, stream=True, timeout=self.request_timeout, headers=header,
@@ -216,7 +214,6 @@ class AppMeshClientWSS(TransportClientMixin, AppMeshClient):
         if not local_path.exists():
             raise FileNotFoundError(f"Local file not found: {local_file}")
 
-        # Upload file with http
         path = "/appmesh/files/ws"
         header = {
             AppMeshClient._HTTP_HEADER_KEY_AUTH: f"Bearer {token}",

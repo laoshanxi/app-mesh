@@ -1,5 +1,4 @@
 package appmesh
 
-// SDKVersion is the Go SDK version. The release convention bumps it
-// whenever the SDK changes.
-const SDKVersion = "3.2.6"
+// SDKVersion is the Go SDK version, bumped with each release.
+const SDKVersion = "3.2.7"

@@ -35,10 +35,9 @@ pub(crate) trait MessageReader: Send + Sync {
 const MAX_BUFFERED_SUBS: usize = 64;
 const MAX_BUFFERED_EVENTS_PER_SUB: usize = 1000;
 
-/// State protected together by a single mutex so the dispatch-channel map and
-/// the pre-registration event buffer stay consistent (events buffered while a
-/// callback is absent are flushed atomically on registration, preserving order
-/// vs. concurrent live events).
+/// State protected by one mutex so the dispatch map and pre-registration buffers stay
+/// consistent: buffered events are flushed under the same lock that publishes the sender,
+/// preserving order against concurrent live events.
 struct EventState {
     /// Per-subscription dispatch channels: one worker task per sub_id drains its
     /// channel and invokes the callback, so buffered flushes, live events, and the
@@ -73,7 +72,7 @@ impl MessageDemuxer {
     /// Start the background read loop.  No-op if already running.
     pub(crate) fn start(&self, reader: Arc<dyn MessageReader>) {
         if self.running.swap(true, Ordering::SeqCst) {
-            return; // already running
+            return;
         }
 
         let (stop_tx, stop_rx) = watch::channel(false);
@@ -95,8 +94,7 @@ impl MessageDemuxer {
             return;
         }
 
-        // Broadcast a synthetic disconnect event to all registered event
-        // callbacks so long-running waits can unblock cleanly, and discard any
+        // Broadcast a synthetic disconnect so long-running waits unblock cleanly, and drop
         // events buffered for never-registered subs so nothing leaks.
         Self::broadcast_disconnect(&self.event_state);
 
@@ -104,9 +102,8 @@ impl MessageDemuxer {
             let _ = tx.send(true);
         }
 
-        // Drop all pending senders so waiters get a RecvError. stop() may run
-        // outside a tokio runtime (e.g. from Drop): spawn when possible, else clear inline — with no runtime
-        // nothing holds the async lock.
+        // Drop all pending senders so waiters get a RecvError. stop() may run outside a
+        // tokio runtime (e.g. from Drop): spawn when possible, else clear inline.
         let pending = self.pending.clone();
         if let Ok(handle) = tokio::runtime::Handle::try_current() {
             handle.spawn(async move {
@@ -125,10 +122,8 @@ impl MessageDemuxer {
     pub async fn register_request(&self, uuid: &str) -> oneshot::Receiver<ResponseMessage> {
         let (tx, rx) = oneshot::channel();
         let mut map = self.pending.lock().await;
-        // Re-check `running` under the pending lock: stop()/read-loop exit flip it
-        // false BEFORE clearing the map, so any clear after a true reading must wait
-        // on this lock and will drop our sender (waking the waiter). Inserting after
-        // the clear would strand the sender forever and hang the waiter.
+        // Re-check `running` under the pending lock: stop() flips it false before clearing the
+        // map, so an insert after that clear would strand our sender and hang the waiter.
         if self.running.load(Ordering::SeqCst) {
             map.insert(uuid.to_string(), tx);
         }
@@ -148,8 +143,8 @@ impl MessageDemuxer {
 
         tokio::spawn(async move {
             while let Some(event) = rx.recv().await {
-                // Isolate callback panics (e.g. print! on a closed stdout pipe) so
-                // later events — including EXIT and DISCONNECTED — are still delivered.
+                // Isolate callback panics so later events — including EXIT and
+                // DISCONNECTED — are still delivered.
                 let call = std::panic::AssertUnwindSafe(|| callback(event));
                 if std::panic::catch_unwind(call).is_err() {
                     error!("event callback panicked; continuing event dispatch");
@@ -240,9 +235,8 @@ impl MessageDemuxer {
                             }
                         }
                         Err(e) => {
-                            // A frame that fails msgpack decoding means the stream is
-                            // corrupted. Stop and wake every waiter rather than
-                            // leaving the matching waiter hung forever.
+                            // An undecodable frame means the stream is corrupted: stop and
+                            // wake every waiter rather than leaving the match hung forever.
                             error!("MessageDemuxer: failed to deserialize message: {}", e);
                             break;
                         }
@@ -295,9 +289,8 @@ impl MessageDemuxer {
             debug!("MessageDemuxer: event matched sub_id={}", sub_id);
             let _ = sender.send(event);
         } else if !sub_id.is_empty() {
-            // Race: event arrived before its callback registered (e.g. atomic
-            // register_app(subscribe_events) on a fast app). Buffer it (bounded) so
-            // register_event_callback can flush it instead of dropping it.
+            // Race: the event arrived before its callback registered (atomic subscribe).
+            // Buffer it (bounded) so register_event_callback can flush it instead of dropping it.
             Self::buffer_event(&mut state, &sub_id, event);
         } else {
             warn!("MessageDemuxer: event dropped, empty sub_id");
@@ -311,13 +304,13 @@ impl MessageDemuxer {
             None => {
                 if state.buffers.len() >= MAX_BUFFERED_SUBS {
                     debug!("MessageDemuxer: event sub_id={} dropped, buffer cap reached", sub_id);
-                    return; // cap distinct unregistered subs to bound memory
+                    return;
                 }
                 state.buffers.entry(sub_id.to_string()).or_default()
             }
         };
         if buf.len() >= MAX_BUFFERED_EVENTS_PER_SUB {
-            buf.pop_front(); // drop-oldest
+            buf.pop_front();
         }
         buf.push_back(event);
     }

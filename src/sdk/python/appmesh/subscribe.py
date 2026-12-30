@@ -17,8 +17,7 @@ logger = logging.getLogger(__name__)
 EVENT_URI = "/appmesh/event"
 
 # Synthetic event_type pushed to every registered callback when the demuxer
-# stops or the underlying transport disconnects. Lets long-running waits
-# (e.g. wait_for_run) unblock instead of hanging forever.
+# stops or the transport disconnects, so long waits unblock instead of hanging.
 EVENT_TYPE_DISCONNECTED = "__disconnected__"
 
 
@@ -62,10 +61,8 @@ class MessageDemuxer:
         self._pending: Dict[str, threading.Event] = {}
         self._pending_responses: Dict[str, Optional[ResponseMessage]] = {}
         self._event_callbacks: Dict[str, EventCallback] = {}
-        # Events that arrive between server-side subscription and the client
-        # registering its callback (e.g. atomic register_app(subscribe_events) on a fast
-        # app, whose output is pushed before register_app returns). Held per sub_id and
-        # flushed on register_event_callback so no events are lost.
+        # Events arriving between server-side subscription and callback
+        # registration (atomic subscribe race); flushed on register_event_callback.
         self._event_buffers: Dict[str, "deque[AppEvent]"] = {}
         self._reader_thread: Optional[threading.Thread] = None
         self._running = False
@@ -126,13 +123,14 @@ class MessageDemuxer:
             self._pending[uuid] = evt
             self._pending_responses[uuid] = None
 
-        self._transport.send_message(data)
-
-        evt.wait(timeout=timeout)
-
-        with self._lock:
-            self._pending.pop(uuid, None)
-            resp = self._pending_responses.pop(uuid, None)
+        try:
+            self._transport.send_message(data)
+            evt.wait(timeout=timeout)
+        finally:
+            # A failed send must still release the pending entries or they leak.
+            with self._lock:
+                self._pending.pop(uuid, None)
+                resp = self._pending_responses.pop(uuid, None)
 
         return resp
 

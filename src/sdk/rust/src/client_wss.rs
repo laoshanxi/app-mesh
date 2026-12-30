@@ -21,6 +21,7 @@ use std::fs::File;
 use std::io::Write;
 use std::path::Path;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use tokio::sync::Mutex;
 use uuid::Uuid;
 
@@ -49,14 +50,17 @@ impl MessageReader for WSSMessageReader {
 
 /// WSS-based requester implementation.
 ///
-/// Uses `tokio::sync::watch` for token updates so that `handle_token_update`
-/// (called from a synchronous trait method) never silently drops a token.
+/// Token storage uses a blocking lock because `handle_token_update` is a
+/// synchronous trait method and cannot await an async primitive.
 pub struct WSSRequester {
     transport: Arc<Mutex<WSSTransport>>,
     reader_handle: Arc<Mutex<Option<crate::wss_transport::SplitStream>>>,
     token: Arc<std::sync::RwLock<Option<String>>>,
     forward_to: std::sync::Mutex<Option<String>>,
     demuxer: std::sync::Mutex<Option<Arc<MessageDemuxer>>>,
+    /// Direct reads started before the demuxer upgrade; `enable_demuxer` waits
+    /// for these to drain so its reader cannot consume an in-flight response.
+    in_flight_direct_reads: AtomicUsize,
     /// Shared with [`AppMeshClientWSS`] so one setter covers both the framed
     /// control messages and the HTTPS file side channel.
     signer: Arc<std::sync::RwLock<Option<RequestSigner>>>,
@@ -81,6 +85,7 @@ impl WSSRequester {
             token: Arc::new(std::sync::RwLock::new(None)),
             forward_to: std::sync::Mutex::new(None),
             demuxer: std::sync::Mutex::new(None),
+            in_flight_direct_reads: AtomicUsize::new(0),
             signer: Arc::new(std::sync::RwLock::new(None)),
         })
     }
@@ -101,14 +106,24 @@ impl Requester for WSSRequester {
 
         // Register the pending request BEFORE sending so the demuxer read loop
         // cannot drop the response before a receiver exists.
-        let demuxer_opt = self.demuxer.lock().unwrap_or_else(|e| e.into_inner()).clone();
-        let active_demuxer = demuxer_opt.filter(|d| d.is_running());
+        let active_demuxer = {
+            let guard = self.demuxer.lock().unwrap_or_else(|e| e.into_inner());
+            let active = guard.as_ref().filter(|d| d.is_running()).cloned();
+            if active.is_none() {
+                // Count the roundtrip while the upgrade decision is still open:
+                // enable_demuxer drains this before spawning its reader.
+                self.in_flight_direct_reads.fetch_add(1, Ordering::SeqCst);
+            }
+            active
+        };
+        // The legacy path crosses await points: the slot must be released even
+        // if the caller cancels the request mid-roundtrip.
+        let _direct_read = if active_demuxer.is_none() { Some(DirectReadGuard(self)) } else { None };
         let rx = match &active_demuxer {
             Some(demuxer) => Some(demuxer.register_request(&req_uuid).await),
             None => None,
         };
 
-        // Build and send the request message.
         let send_result: Result<(), AppMeshError> = async {
             let mut transport = self.transport.lock().await;
 
@@ -127,10 +142,8 @@ impl Requester for WSSRequester {
 
             if let Some(fwd) = self.forward_to.lock().unwrap_or_else(|e| e.into_inner()).clone() {
                 req.headers.insert(HTTP_HEADER_KEY_FORWARDING_HOST.into(), fwd);
-                // The gateway authenticates the WSS upgrade, but the forwarded
-                // target receives a new TCP request and must validate the bearer
-                // independently. The gateway also checks that this bearer resolves
-                // to the principal pinned on the WebSocket session.
+                // The forwarded target receives a fresh request and validates the bearer itself;
+                // the gateway also checks it matches the principal pinned on this session.
                 if let Some(token) = self.token.read().unwrap_or_else(|e| e.into_inner()).clone() {
                     req.headers
                         .insert(HTTP_HEADER_JWT_AUTHORIZATION.into(), format!("{}{}", HTTP_HEADER_AUTH_BEARER, token));
@@ -225,7 +238,6 @@ impl Requester for WSSRequester {
     }
 
     fn close(&self) {
-        // Stop the demuxer first
         if let Some(ref d) = *self.demuxer.lock().unwrap_or_else(|e| e.into_inner()) {
             d.stop();
         }
@@ -246,16 +258,27 @@ impl Requester for WSSRequester {
                 transport.connect().await?;
             }
         }
-        let mut guard = self.demuxer.lock().unwrap_or_else(|e| e.into_inner());
-        if guard.as_ref().map(|d| d.is_running()).unwrap_or(false) {
-            return Ok(()); // already enabled
+        loop {
+            {
+                let mut guard = self.demuxer.lock().unwrap_or_else(|e| e.into_inner());
+                if guard.as_ref().map(|d| d.is_running()).unwrap_or(false) {
+                    return Ok(());
+                }
+                // Direct reads register under this guard, so once the counter is
+                // empty here no new one can start and be stolen by the reader.
+                if self.in_flight_direct_reads.load(Ordering::SeqCst) == 0 {
+                    let demuxer = Arc::new(MessageDemuxer::new());
+                    // Use the split reader handle — reads are independent from sends (no lock contention)
+                    let reader = Arc::new(WSSMessageReader { reader: Arc::clone(&self.reader_handle) });
+                    demuxer.start(reader);
+                    *guard = Some(demuxer);
+                    return Ok(());
+                }
+            }
+            // The guard is out of scope here: a std MutexGuard must not be held
+            // across an await (async_trait futures must stay Send).
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
         }
-        let demuxer = Arc::new(MessageDemuxer::new());
-        // Use the split reader handle — reads are independent from sends (no lock contention)
-        let reader = Arc::new(WSSMessageReader { reader: Arc::clone(&self.reader_handle) });
-        demuxer.start(reader);
-        *guard = Some(demuxer);
-        Ok(())
     }
 
     fn get_demuxer(&self) -> Option<Arc<MessageDemuxer>> {
@@ -264,6 +287,15 @@ impl Requester for WSSRequester {
 
     fn supports_demuxer(&self) -> bool {
         true
+    }
+}
+
+/// Releases the drain slot when the direct read ends, including cancellation.
+struct DirectReadGuard<'a>(&'a WSSRequester);
+
+impl Drop for DirectReadGuard<'_> {
+    fn drop(&mut self) {
+        self.0.in_flight_direct_reads.fetch_sub(1, Ordering::SeqCst);
     }
 }
 
@@ -467,7 +499,7 @@ impl AppMeshClientWSS {
             local_file
         };
         // No control-GET preflight: the /ws side channel runs the identical daemon
-        // handler, so a preflight only re-read the whole file into a discarded WS message.
+        // handler, so a preflight would only re-read the file into a discarded message.
         let auth_token = self.client.get_access_token().ok_or_else(|| AppMeshError::RequestFailed {
             status: StatusCode::UNAUTHORIZED,
             message: "File transfer requires a bearer token".into(),
@@ -537,7 +569,9 @@ impl AppMeshClientWSS {
         Ok(())
     }
 
-    /// on the daemon; a missing file fails with 404.
+    /// Delete a remote file over the WSS control channel. The same path
+    /// validation as upload/download applies on the daemon; a missing file
+    /// fails with 404.
     pub async fn delete_file(&self, remote_file: &str) -> Result<(), AppMeshError> {
         let mut headers = HashMap::new();
         headers.insert(HTTP_HEADER_KEY_X_FILE_PATH.into(), encode_file_path(remote_file));

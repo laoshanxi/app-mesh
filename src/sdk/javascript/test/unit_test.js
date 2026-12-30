@@ -93,6 +93,12 @@ function startMockServer () {
       authRequests.push(req.headers.authorization || null)
       res.writeHead(401, { 'Content-Type': 'application/json' })
       res.end('{"message": "Unauthorized"}')
+    } else if (req.url === '/appmesh/401-scope') {
+      res.writeHead(401, {
+        'Content-Type': 'application/json',
+        'WWW-Authenticate': 'Bearer error="insufficient_scope"'
+      })
+      res.end('{"message": "Forbidden"}')
     } else if (req.url === '/oauth/token') {
       let body = ''
       req.on('data', chunk => { body += chunk })
@@ -289,7 +295,7 @@ await assert('TCP transport reads the token from the provider', async () => {
   }
 })
 
-function makeUnauthorizedThenOkTcpClient () {
+function makeUnauthorizedThenOkTcpClient (unauthorizedHeaders) {
   const client = new AppMeshClientTCP(false)
   const sent = []
   const statuses = [401, 200]
@@ -297,14 +303,17 @@ function makeUnauthorizedThenOkTcpClient () {
     connected: () => true,
     connect: async () => {},
     sendMessage: data => { sent.push(data) },
-    receiveMessage: async () => msgpack.encode({
-      uuid: 'resp-1',
-      request_uri: '/appmesh/apps/t',
-      http_status: statuses.shift() ?? 200,
-      body_msg_type: 'application/json',
-      headers: {},
-      body: Buffer.from('{}')
-    })
+    receiveMessage: async () => {
+      const status = statuses.shift() ?? 200
+      return msgpack.encode({
+        uuid: 'resp-1',
+        request_uri: '/appmesh/apps/t',
+        http_status: status,
+        body_msg_type: 'application/json',
+        headers: status === 401 ? (unauthorizedHeaders || {}) : {},
+        body: Buffer.from('{}')
+      })
+    }
   }
   return { client, sent }
 }
@@ -353,6 +362,35 @@ await assert('RefreshTokenProvider rejects non-loopback http and accepts https w
   new RefreshTokenProvider({ tokenUrl: 'http://127.0.0.1:1/token', refreshToken: 'r' })
   new RefreshTokenProvider({ tokenUrl: 'http://localhost/token', refreshToken: 'r' })
   new RefreshTokenProvider({ tokenUrl: 'http://[::1]:1/token', refreshToken: 'r' })
+})
+
+await assert('APPMESH_AUTH_ALLOW_HTTP opts in to a non-loopback plain http token URL', async () => {
+  const prev = process.env.APPMESH_AUTH_ALLOW_HTTP
+  try {
+    for (const value of ['1', 'true', 'yes']) {
+      process.env.APPMESH_AUTH_ALLOW_HTTP = value
+      new RefreshTokenProvider({ tokenUrl: 'http://192.168.1.10/token', refreshToken: 'r' })
+    }
+  } finally {
+    if (prev === undefined) delete process.env.APPMESH_AUTH_ALLOW_HTTP; else process.env.APPMESH_AUTH_ALLOW_HTTP = prev
+  }
+})
+
+await assert('APPMESH_AUTH_ALLOW_HTTP unset, empty, 0, false, or no stays fail-closed', async () => {
+  const prev = process.env.APPMESH_AUTH_ALLOW_HTTP
+  try {
+    delete process.env.APPMESH_AUTH_ALLOW_HTTP
+    for (const value of [undefined, '', '0', 'false', 'no']) {
+      if (value !== undefined) process.env.APPMESH_AUTH_ALLOW_HTTP = value
+      let threw = false
+      try {
+        new RefreshTokenProvider({ tokenUrl: 'http://192.168.1.10/token', refreshToken: 'r' })
+      } catch (error) { threw = error instanceof TypeError }
+      if (!threw) throw new Error(`expected TypeError with APPMESH_AUTH_ALLOW_HTTP=${JSON.stringify(value)}`)
+    }
+  } finally {
+    if (prev === undefined) delete process.env.APPMESH_AUTH_ALLOW_HTTP; else process.env.APPMESH_AUTH_ALLOW_HTTP = prev
+  }
 })
 
 await assert('RefreshTokenProvider proactively refreshes near expiry and single-flights concurrent calls', async () => {
@@ -1015,6 +1053,20 @@ await assert('signed 401 without an invalid_token challenge never burns the refr
   if (calls.length !== 0) throw new Error(`refreshAccessToken must not run, got ${calls.length} call(s)`)
 })
 
+await assert('signed 401 with a non-invalid_token challenge never burns the refresh token', async () => {
+  const calls = []
+  const client = new AppMeshClient(baseURL, null, makeRefreshableProvider(calls))
+  client.enableRequestSignature(SIG_KEY_ID, SIG_SECRET)
+  let status = null
+  try {
+    await client.request('get', '/appmesh/401-scope')
+  } catch (error) {
+    status = error.statusCode ?? null
+  }
+  if (status !== 401) throw new Error(`expected the 401 to surface, got ${JSON.stringify(status)}`)
+  if (calls.length !== 0) throw new Error(`refreshAccessToken must not run, got ${calls.length} call(s)`)
+})
+
 await assert('streamed file upload signs the empty-body hash (documented exemption)', async () => {
   const localFile = join(tmpdir(), `appmesh-sign-upload-${process.pid}.txt`)
   writeFileSync(localFile, 'file content bytes')
@@ -1055,7 +1107,7 @@ await assert('TCP frame carries the four headers and verifies', async () => {
 })
 
 await assert('TCP 401 retry re-signs with a fresh nonce', async () => {
-  const { client, sent } = makeUnauthorizedThenOkTcpClient()
+  const { client, sent } = makeUnauthorizedThenOkTcpClient({ 'WWW-Authenticate': 'Bearer error="invalid_token"' })
   client.setTokenProvider(makeRefreshableProvider([]))
   client.enableRequestSignature(SIG_KEY_ID, SIG_SECRET)
   const response = await client._request('get', '/appmesh/apps/t')
@@ -1076,6 +1128,56 @@ await assert('TCP 401 retry re-signs with a fresh nonce', async () => {
   if (frames[0].headers['X-Nonce'] === frames[1].headers['X-Nonce']) {
     throw new Error('the retry must carry a fresh nonce')
   }
+})
+
+await assert('TCP signed 401 without an invalid_token challenge never burns the refresh token', async () => {
+  const calls = []
+  const { client, sent } = makeUnauthorizedThenOkTcpClient({})
+  client.setTokenProvider(makeRefreshableProvider(calls))
+  client.enableRequestSignature(SIG_KEY_ID, SIG_SECRET)
+  await expectAppMeshError(client._request('get', '/appmesh/apps/t'), { statusCode: 401 })
+  if (calls.length !== 0) throw new Error(`refreshAccessToken must not run, got ${calls.length} call(s)`)
+  if (sent.length !== 1) throw new Error(`expected exactly one request (no retry), got ${sent.length}`)
+})
+
+await assert('TCP signed 401 with a non-invalid_token challenge never burns the refresh token', async () => {
+  const calls = []
+  const { client, sent } = makeUnauthorizedThenOkTcpClient({ 'WWW-Authenticate': 'Bearer error="insufficient_scope"' })
+  client.setTokenProvider(makeRefreshableProvider(calls))
+  client.enableRequestSignature(SIG_KEY_ID, SIG_SECRET)
+  await expectAppMeshError(client._request('get', '/appmesh/apps/t'), { statusCode: 401 })
+  if (calls.length !== 0) throw new Error(`refreshAccessToken must not run, got ${calls.length} call(s)`)
+  if (sent.length !== 1) throw new Error(`expected exactly one request (no retry), got ${sent.length}`)
+})
+
+await assert('TCP signed 401 with an invalid_token challenge refreshes once and retries', async () => {
+  const calls = []
+  const { client, sent } = makeUnauthorizedThenOkTcpClient({ 'WWW-Authenticate': 'Bearer error="invalid_token"' })
+  client.setTokenProvider(makeRefreshableProvider(calls))
+  client.enableRequestSignature(SIG_KEY_ID, SIG_SECRET)
+  const response = await client._request('get', '/appmesh/apps/t')
+  if (response.status !== 200) throw new Error(`expected retried request to succeed, got status ${response.status}`)
+  if (calls.length !== 1) throw new Error(`expected refreshAccessToken exactly once, got ${calls.length}`)
+  if (sent.length !== 2) throw new Error(`expected original + one retry, got ${sent.length}`)
+  const retry = msgpack.decode(sent[1])
+  if (retry.headers.Authorization !== 'Bearer new-token') {
+    throw new Error(`expected Bearer new-token on retry, got ${JSON.stringify(retry.headers.Authorization)}`)
+  }
+  const frames = sent.map(data => msgpack.decode(data))
+  if (frames[0].headers['X-Nonce'] === frames[1].headers['X-Nonce']) {
+    throw new Error('the retry must carry a fresh nonce')
+  }
+})
+
+await assert('TCP signed 401 honors a lowercase www-authenticate challenge header', async () => {
+  const calls = []
+  const { client, sent } = makeUnauthorizedThenOkTcpClient({ 'www-authenticate': 'Bearer error="invalid_token"' })
+  client.setTokenProvider(makeRefreshableProvider(calls))
+  client.enableRequestSignature(SIG_KEY_ID, SIG_SECRET)
+  const response = await client._request('get', '/appmesh/apps/t')
+  if (response.status !== 200) throw new Error(`expected retried request to succeed, got status ${response.status}`)
+  if (calls.length !== 1) throw new Error(`expected refreshAccessToken exactly once, got ${calls.length}`)
+  if (sent.length !== 2) throw new Error(`expected original + one retry, got ${sent.length}`)
 })
 
 await assert('enableRequestSignature validates keyId and secret', () => {

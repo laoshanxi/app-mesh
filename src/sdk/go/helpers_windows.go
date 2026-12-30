@@ -34,8 +34,8 @@ func ApplyFileAttributes(filePath string, headers http.Header) error {
 	if err != nil {
 		return err
 	}
-	// Decimal permission bits (493 = 0755), same convention as the daemon and
-	// the unix implementation. Out-of-range values are ignored, never masked.
+	// Decimal permission bits (493 = 0755). Out-of-range values are ignored,
+	// never masked (masking would widen access).
 	if modeVal > 0o777 {
 		logf("file mode %q is not a decimal value in 0..511; leaving attributes unchanged", modeStr)
 		return nil

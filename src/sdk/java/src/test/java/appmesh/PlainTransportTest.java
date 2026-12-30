@@ -19,12 +19,14 @@ import java.net.HttpURLConnection;
 import java.net.InetAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
+import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.util.Base64;
 import java.util.HashMap;
 import java.util.Locale;
 import java.util.concurrent.atomic.AtomicReference;
+import org.java_websocket.exceptions.LimitExceededException;
 import org.junit.jupiter.api.Test;
 import org.msgpack.jackson.dataformat.MessagePackFactory;
 
@@ -269,6 +271,26 @@ public class PlainTransportTest {
     public void testWSSTransportTLSRemainsDefault() {
         try (WSSTransport transport = new WSSTransport("node.example", 6063)) {
             assertEquals("wss://node.example:6063", transport.toString());
+        }
+    }
+
+    @Test
+    public void testWSSReceiveLimitWiredToMaxBlockSize() {
+        assertEquals(160 * 1024 * 1024, WSSTransport.WSS_MAX_BLOCK_SIZE);
+        try (WSSTransport transport = new WSSTransport("node.example", 6063)) {
+            assertEquals(WSSTransport.WSS_MAX_BLOCK_SIZE, transport.getDraft().getMaxFrameSize(),
+                    "the receive cap must arm the library's per-frame limit");
+        }
+    }
+
+    @Test
+    public void testWSSOversizedFrameHeaderRejectedWithoutBuffering() {
+        try (WSSTransport transport = new WSSTransport("node.example", 6063)) {
+            // Server-frame header (FIN + binary, 64-bit length) declaring an over-limit payload
+            ByteBuffer header = ByteBuffer.allocate(10);
+            header.put((byte) 0x82).put((byte) 0x7F).putLong((long) WSSTransport.WSS_MAX_BLOCK_SIZE + 1);
+            header.flip();
+            assertThrows(LimitExceededException.class, () -> transport.getDraft().translateFrame(header));
         }
     }
 }

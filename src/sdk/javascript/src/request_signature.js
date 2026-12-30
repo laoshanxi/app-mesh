@@ -1,18 +1,17 @@
 // request_signature.js - opt-in HMAC-SHA256 request signing (anti-tamper layer)
 //
-// Mirrors the daemon verifier in src/daemon/security/RequestSignature.{h,cpp}
-// byte-for-byte. The canonical string is:
+// Canonical string, built byte-for-byte the same way the server builds it:
 //   METHOD + "\n" + path + "\n" + sortedQuery + "\n" + sha256hex(body) + "\n" + timestamp + "\n" + nonce
 // - path: the request path without the query, exactly as sent (not
 //   percent-decoded). The WSS data-channel file routes sign the route WITHOUT
 //   the trailing "/ws" (the suffix selects the transfer channel, not the
-//   signed resource — daemon RequestHardening::canonicalFileRoute)
+//   signed resource — see canonicalSigningPath)
 // - sortedQuery: decoded k=v pairs joined with '&', sorted by key then value, empty
 //   string when there is no query (%XX-decoding only; '+' stays literal)
 // - body: lowercase hex SHA-256 of the raw body bytes; no body hashes the empty string
 // - streamed endpoints (the file routes GET/POST/DELETE /appmesh/files and the
-//   SSE output|task streams) sign the empty-string body hash (documented
-//   exemption: the streamed content is not bound)
+//   SSE output|task streams) sign the empty-string body hash: the streamed
+//   content itself is not bound by the signature
 //
 // The secret is never logged and never exposed through a getter or toString().
 // Node.js only: signing uses node:crypto (no npm dependencies).
@@ -21,9 +20,8 @@ let _crypto = null
 
 async function nodeCrypto () {
   if (_crypto) return _crypto
-  // The specifier is indirect and webpackIgnore keeps the browser bundle from
-  // trying to resolve the Node builtin; the import only runs where signing is
-  // used (Node.js).
+  // Indirect specifier + webpackIgnore keeps browser bundles from trying to
+  // resolve the Node builtin; the import only runs where signing is used (Node.js).
   const specifier = 'node:crypto'
   const mod = await import(/* webpackIgnore: true */ specifier)
   _crypto = mod.default && mod.default.createHmac ? mod.default : mod
@@ -31,15 +29,15 @@ async function nodeCrypto () {
 }
 
 /** Streamed file routes: the signature binds method/path/query/timestamp/nonce, not the bytes.
- * The exact daemon set (RequestHardening::canonicalFileRoute) — subpaths are not exempt.
- * GET (download), POST (upload) and DELETE share the single /appmesh/files route. */
+ * Only the exact route /appmesh/files is exempt — subpaths are not.
+ * GET (download), POST (upload) and DELETE share the single route. */
 const EMPTY_BODY_EXEMPT_PATHS = new Set(['/appmesh/files'])
 
-/** SSE stream routes (/appmesh/apps/{name}/output|task/stream): the daemon's SSE hardening
- * check ignores the request body, so these sign the empty-string hash (docs/source/Streaming.md). */
+/** SSE stream routes (/appmesh/apps/{name}/output|task/stream): the server ignores the
+ * request body for these streams, so they sign the empty-string hash. */
 const EMPTY_BODY_EXEMPT_STREAM_RE = /^\/appmesh\/apps\/[^/]+\/(output|task)\/stream$/
 
-/** Header names (must match HTTP_HEADER_KEY_* in src/common/Utility.h). */
+/** Header names of the signature envelope; the server requires exactly these. */
 export const REQUEST_SIGNATURE_HEADERS = Object.freeze({
   KEY_ID: 'X-Request-Key',
   TIMESTAMP: 'X-Timestamp',
@@ -55,10 +53,9 @@ export function isEmptyBodyExemptPath (path) {
 }
 
 /**
- * The canonical path the daemon signs: the trailing "/ws" of the WSS HTTPS
- * data-channel file routes selects the transfer channel, not the signed
- * resource, so it is dropped (daemon RequestHardening::canonicalFileRoute;
- * docs/source/Security.md, "Request replay protection and signatures").
+ * The canonical path the server signs: on the WSS data-channel file route,
+ * the trailing "/ws" selects the transfer channel, not the signed resource,
+ * so it is dropped ("/appmesh/files/ws" signs as "/appmesh/files").
  * Every other path passes through unchanged.
  */
 export function canonicalSigningPath (path) {
@@ -122,7 +119,7 @@ export class RequestSigner {
     headers[REQUEST_SIGNATURE_HEADERS.SIGNATURE] = await this.sign(canonical)
   }
 
-  /** A random per-request nonce (hex; the daemon accepts up to 128 chars, no whitespace). */
+  /** A random per-request nonce (hex; the server accepts up to 128 chars, no whitespace). */
   async randomNonce () {
     const crypto = await nodeCrypto()
     return crypto.randomBytes(16).toString('hex')
@@ -176,7 +173,7 @@ export function canonicalQuery (params) {
   const pairs = Object.entries(params)
     .filter(([, v]) => v !== null && v !== undefined)
     .map(([k, v]) => [String(k), String(v)])
-  // Order by UTF-8 bytes, matching the daemon (not UTF-16 code units).
+  // UTF-8 byte order, not UTF-16 code units, to match the server's sort.
   pairs.sort((a, b) => {
     const byKey = Buffer.compare(Buffer.from(a[0], 'utf8'), Buffer.from(b[0], 'utf8'))
     return byKey !== 0 ? byKey : Buffer.compare(Buffer.from(a[1], 'utf8'), Buffer.from(b[1], 'utf8'))
@@ -186,12 +183,11 @@ export function canonicalQuery (params) {
 
 /**
  * Canonical query built from the encoded query string exactly as it goes on the
- * wire (HTTP transport). Mirrors the daemon parser loop: split on '&', split
- * each pair at the first '=', decode each component with %XX-only decoding
- * ('+' stays literal, a malformed escape keeps the whole raw component), then
- * dedup decoded-key-first-wins (daemon std::map::emplace) and sort. An empty
- * segment (e.g. "a=1&&b=2") inserts ("", "") and the canonical output keeps
- * its "="; a trailing '&' adds no segment (the daemon loop ends at its bounds).
+ * wire (HTTP transport). Decoding matches the server: split on '&', split each
+ * pair at the first '=', %XX-only decoding ('+' stays literal, a malformed
+ * escape keeps the whole raw component), dedup decoded-key-first-wins, sort.
+ * An empty segment (e.g. "a=1&&b=2") inserts ("", "") and the canonical output
+ * keeps its "="; a trailing '&' adds no segment.
  */
 export function canonicalQueryFromEncoded (encodedQuery) {
   if (!encodedQuery) return ''
@@ -204,8 +200,8 @@ export function canonicalQueryFromEncoded (encodedQuery) {
     const eq = pair.indexOf('=')
     const key = eq < 0 ? pair : pair.slice(0, eq)
     const value = eq < 0 ? '' : pair.slice(eq + 1)
-    // Decode first, then dedup: the daemon decodes each component and emplaces,
-    // so the first value for a DECODED key wins (e.g. "a=1&a%61=2" keeps "a=1").
+    // Dedup after decoding: the first value for a decoded key wins
+    // (e.g. "a=1&a%61=2" keeps "a=1").
     const decodedKey = percentDecode(key)
     if (!Object.prototype.hasOwnProperty.call(decoded, decodedKey)) {
       decoded[decodedKey] = percentDecode(value)
@@ -214,8 +210,7 @@ export function canonicalQueryFromEncoded (encodedQuery) {
     pos = amp + 1
   }
   const decodedPairs = Object.entries(decoded)
-  // Order by UTF-8 bytes, matching the daemon (not UTF-16 code units: a
-  // non-BMP character sorts before U+E000..U+FFFF in UTF-16, after it in UTF-8).
+  // UTF-8 byte order, not UTF-16 code units (non-BMP characters sort differently).
   decodedPairs.sort((a, b) => {
     const byKey = Buffer.compare(Buffer.from(a[0], 'utf8'), Buffer.from(b[0], 'utf8'))
     return byKey !== 0 ? byKey : Buffer.compare(Buffer.from(a[1], 'utf8'), Buffer.from(b[1], 'utf8'))
@@ -223,7 +218,7 @@ export function canonicalQueryFromEncoded (encodedQuery) {
   return decodedPairs.map(([k, v]) => `${k}=${v}`).join('&')
 }
 
-/** %XX-only decode; a malformed escape keeps the whole raw value (daemon behavior). */
+/** %XX-only decode; a malformed escape keeps the whole raw value verbatim. */
 function percentDecode (value) {
   if (!value.includes('%')) return value
   const bytes = []
@@ -234,7 +229,6 @@ function percentDecode (value) {
       const lo = value.charCodeAt(i + 2)
       const hex = (h) => (h >= 0x30 && h <= 0x39) || (h >= 0x41 && h <= 0x46) || (h >= 0x61 && h <= 0x66)
       if (!hex(hi) || !hex(lo)) {
-        // Malformed escape: the daemon keeps the raw value verbatim.
         return value
       }
       bytes.push(parseInt(value.slice(i + 1, i + 3), 16))
@@ -252,9 +246,9 @@ function percentDecode (value) {
 
 /**
  * Pure percent-encoded query serialization used when signing is enabled, so the
- * query on the wire decodes back (daemon-side, %XX-only) to exactly the values
- * the signature was computed from. null/undefined parameters are skipped
- * (matching axios's default serializer).
+ * query on the wire decodes back (%XX-only) to exactly the values the signature
+ * was computed from. null/undefined parameters are skipped (matching axios's
+ * default serializer).
  */
 export function serializeQueryPurePercent (params) {
   if (!params) return ''

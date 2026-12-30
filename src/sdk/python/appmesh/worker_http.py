@@ -25,7 +25,7 @@ class AppMeshWorker:
     Despite running inside the managed application, this is a client-side task-loop helper:
     it polls the daemon for task payloads and returns results.
 
-    Build-in runtime environment variables required:
+    Built-in runtime environment variables required:
       - APP_MESH_PROCESS_KEY
       - APP_MESH_APPLICATION_NAME
 

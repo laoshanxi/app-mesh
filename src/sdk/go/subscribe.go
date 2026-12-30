@@ -30,9 +30,8 @@ const (
 	EventURI = "/appmesh/event"
 
 	// EventTypeDisconnected is a synthetic event_type pushed to every registered
-	// callback when the demuxer stops or the underlying transport disconnects.
-	// This lets long-running waits (e.g. wait_for_run) unblock instead of
-	// hanging forever.
+	// callback when the demuxer stops or the underlying transport disconnects, so
+	// long-running waits unblock instead of hanging forever.
 	EventTypeDisconnected = "__disconnected__"
 )
 
@@ -57,18 +56,18 @@ type MessageDemuxer struct {
 	mu       sync.Mutex
 	pending  map[string]chan *Response
 	eventCBs map[string]EventCallback
-	// Events that arrive between server-side subscription and the client
-	// registering its callback (e.g. atomic register_app(subscribe_events) on a fast
-	// app, whose output is pushed before register_app returns). Held per subID and
-	// flushed on registerEventCallback so no events are lost.
+	// Events that arrive between server-side subscription and callback
+	// registration (an atomic register_app with subscribe_events can push output
+	// before its response returns). Held per subID and flushed on
+	// registerEventCallback so no events are lost.
 	eventBufs map[string][]AppEvent
 	started   bool
 	stopCh    chan struct{}
 	readMsg   func() ([]byte, error)
 
-	// Unbounded dispatch queue (slice + cond): enqueue never blocks, so a slow
-	// callback can never stall the socket reader (SDKContract rule). Memory is
-	// bounded upstream by the pre-registration buffer caps and event volume.
+	// Unbounded dispatch queue: enqueue never blocks, so a slow callback can
+	// never stall the socket reader. Memory is bounded by the pre-registration
+	// buffer caps.
 	qMu   sync.Mutex
 	qCond *sync.Cond
 	queue []dispatchTask

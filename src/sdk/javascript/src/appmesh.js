@@ -23,8 +23,8 @@ const CONSTANTS = Object.freeze({
   HTTP_USER_AGENT_HEADER_NAME: "User-Agent",
   HTTP_USER_AGENT: "appmesh/javascript",
   DEFAULT_RUN_APP_TIMEOUT_SECONDS: "P2D",
-  // A sync-run reply of this size is a full page; the daemon keeps that run for
-  // SYNC_RUN_TRUNCATED_RETENTION_SECONDS so the client can read the rest.
+  // A sync-run reply of this size is a full page; the server keeps that run
+  // readable for SYNC_RUN_TRUNCATED_RETENTION_SECONDS so the client can page the rest.
   SYNC_RUN_OUTPUT_PAGE_BYTES: 5 * 1024 * 1024,
   SYNC_RUN_TRUNCATED_RETENTION_SECONDS: 600,
   HTTP_HEADER_KEY_AUTH: "Authorization",
@@ -52,13 +52,12 @@ const ENV = Object.freeze({
 const _ABSOLUTE_URL_RE = /^([a-z][a-z\d+\-.]*:)?\/\//i;
 
 /**
- * The encoded request path exactly as axios puts it on the wire: axios combines
- * baseURL + url by concatenation (core/buildFullPath.js + helpers/combineURLs.js
- * — a baseURL path PREFIX stays in the path), then the Node adapter parses the
- * result with `new URL(fullPath)` and sends `parsed.pathname`. Signing this
- * value (instead of the caller-supplied raw url) makes the signed path the wire
- * path: a space or non-ASCII character is percent-encoded on the wire and in
- * the signature alike, and a baseURL path prefix is included.
+ * The encoded request path exactly as axios puts it on the wire: baseURL + url
+ * are concatenated (a baseURL path prefix stays in the path), then the Node
+ * adapter sends the parsed pathname. Signing this value (instead of the
+ * caller-supplied raw url) makes the signed path the wire path: a space or
+ * non-ASCII character is percent-encoded on the wire and in the signature
+ * alike, and a baseURL path prefix is included.
  * @private
  */
 function _wireRequestPath(baseURL, url) {
@@ -84,7 +83,8 @@ function _wireRequestPath(baseURL, url) {
 }
 
 /**
- * Custom error for AppMesh with enhanced debugging
+ * Base error for all App Mesh client failures; carries `statusCode`,
+ * `responseData` and a machine-readable `errorCode`.
  */
 class AppMeshError extends Error {
   /**
@@ -105,8 +105,8 @@ class AppMeshError extends Error {
 }
 
 /**
- * App removed before its async-run exit was observed. Typed replacement for the
- * old -1 sentinel, keeping real (possibly negative) exit codes unambiguous.
+ * App removed before its async-run exit was observed. Distinct from a process
+ * exit code, which may legitimately be negative.
  */
 class AppRemovedError extends AppMeshError {
   /** @param {string} message - Error message */
@@ -117,8 +117,8 @@ class AppRemovedError extends AppMeshError {
 }
 
 /**
- * Transport disconnected while waiting for an async run, or the daemon delivered
- * an unparseable exit code. Typed replacement for the old -2 sentinel exit code.
+ * Transport disconnected while waiting for an async run, or the server
+ * delivered an unparseable exit code.
  */
 class TransportDisconnectedError extends AppMeshError {
   /** @param {string} message - Error message */
@@ -128,7 +128,7 @@ class TransportDisconnectedError extends AppMeshError {
   }
 }
 
-/** The daemon rejected a request, or a stream ended with reason 'error' (Python AppMeshRequestError). */
+/** The server rejected a request, or a stream ended with reason 'error'. */
 class AppMeshRequestError extends AppMeshError {
   /**
    * @param {string} message - Error message
@@ -140,7 +140,7 @@ class AppMeshRequestError extends AppMeshError {
   }
 }
 
-/** A call or stream exceeded its overall timeout (Python AppMeshTimeoutError). */
+/** A call or stream exceeded its overall timeout. */
 class AppMeshTimeoutError extends AppMeshError {
   /** @param {string} message - Error message */
   constructor(message) {
@@ -149,7 +149,6 @@ class AppMeshTimeoutError extends AppMeshError {
   }
 }
 
-// Default output handler
 const defaultOutputHandler = (output, position) => {
   if (ENV.isNode) {
     process.stdout.write(output);
@@ -270,9 +269,8 @@ function _transformResponseJson(data, headers, status) {
     return data;
   }
   const contentType = String(_getHeader(headers, "content-type") || "").toLowerCase();
-  // Parse strictly only when the server declared JSON. Every other body stays a
-  // string: task replies are typed application/octet-stream and stdout is
-  // text/plain, and both may merely look like JSON.
+  // Parse strictly only when the server declared JSON; every other body stays a
+  // string (task replies are octet-stream, stdout is text/plain — both may look like JSON).
   if (!contentType.includes("json")) {
     return data;
   }
@@ -409,7 +407,7 @@ function _resolveSslOptions(sslConfig, fsMod = _fs) {
   return opts;
 }
 
-/** Terminal marker of a stream: the async generator's return value (Python StreamEnd counterpart). */
+/** Terminal marker of a stream: the async generator's return value. */
 class StreamEnd {
   /**
    * @param {string} reason - exit | removed | timeout | eof | final | disconnected | error | closed
@@ -563,9 +561,8 @@ class AppMeshClient {
         if (_getHeader(config.headers, CONSTANTS.HTTP_HEADER_KEY_X_NAMESPACE) !== undefined) {
           delete common[CONSTANTS.HTTP_HEADER_KEY_X_NAMESPACE];
         }
-        // Fresh per-request nonce for daemon replay protection (enforce by
-        // default), including every refresh retry. A signed request already
-        // carries the nonce it signed.
+        // Fresh per-request nonce for server-side replay protection (on by
+        // default), retries included. A signed request already carries the nonce it signed.
         if (_getHeader(config.headers, 'X-Signature') === undefined) {
           common['X-Nonce'] = await randomNonceHex();
         }
@@ -662,7 +659,7 @@ class AppMeshClient {
    * The path is signed exactly as axios puts it on the wire (`_wireRequestPath`:
    * percent-encoded, baseURL path prefix included) and the canonical query is
    * derived from the exact wire query: signing forces a pure percent-encoded
-   * params serialization so the daemon's %-only decode yields exactly the
+   * params serialization so the server's %-only decode yields exactly the
    * signed values. The body is serialized the way axios will put it on the
    * wire. The streamed file endpoints sign the empty-string hash (the WSS
    * data-channel "/ws" routes sign the stripped route, canonicalSigningPath).
@@ -673,8 +670,8 @@ class AppMeshClient {
     if (!signer || !config) return;
 
     // Sign the wire path, not the caller's raw url: axios re-quotes the path
-    // (space → %20) and keeps the baseURL path prefix, so the daemon verifies
-    // a different path than the raw one whenever either differs.
+    // (space → %20) and keeps the baseURL path prefix, so the raw url would
+    // verify against a different string than the one sent.
     const path = _wireRequestPath(config.baseURL || this._client.defaults.baseURL || this.baseURL, config.url);
     let canonicalQuery = '';
     if (config.params && typeof config.params === 'object' && Object.keys(config.params).length > 0) {
@@ -748,10 +745,8 @@ class AppMeshClient {
     if (!canRefresh || typeof provider.refreshAccessToken !== 'function' || !_isReplayableBody(config.data)) {
       return response;
     }
-    // A signed request's 401 is terminal unless the server pins the blame on
-    // the bearer (WWW-Authenticate ... invalid_token): refresh tokens are
-    // single-use, so force-refreshing on a signature rejection would burn the
-    // session without fixing the request.
+    // A signed request's 401 is terminal unless the challenge blames the bearer
+    // (WWW-Authenticate: invalid_token) — refresh tokens are single-use.
     if (this._requestSigner) {
       const headers = response.headers || {};
       const challenge = typeof headers.get === 'function'
@@ -775,8 +770,8 @@ class AppMeshClient {
     } else {
       config.headers = { ...config.headers, [CONSTANTS.HTTP_HEADER_KEY_AUTH]: authorization };
     }
-    // The retry is a new request: it needs a fresh signature (a replayed nonce
-    // would be rejected by the daemon's replay protection).
+    // The retry is a new request: fresh signature, since a replayed nonce is
+    // rejected by the server's replay protection.
     if (this._requestSigner) {
       await this._applyRequestSignature(config);
     }
@@ -821,7 +816,7 @@ class AppMeshClient {
   /**
    * Check app health status
    * @param {string} name - App name
-   * @returns {boolean} True if healthy; false only when the daemon's health verdict says unhealthy
+   * @returns {boolean} True if healthy; false only when the server's health verdict says unhealthy
    * @throws {AppMeshError} On auth/missing-app/server errors (non-200) or network/transport failure
    */
   async checkAppHealth(name) {
@@ -842,7 +837,7 @@ class AppMeshClient {
    *   session_login: false,
    *   description: "",
    *   metadata: "",
-   *   stdin: "none",         // "pipe" keeps the daemon-side write end open so sendInput() can drive the process
+   *   stdin: "none",         // "pipe" keeps the server-side write end open so sendInput() can drive the process
    *   working_dir: "",
    *   enabled: 1,
    *   docker_image: "",
@@ -862,13 +857,13 @@ class AppMeshClient {
    *   env: {},
    *   secret_env: {},
    *   pid: null,
-   *   resource_limit: { cpu_shares: 1024, cpu: 1.5, memory_mb: 512, memory_virt_mb: 512 }, // cpu = fractional cores; omit unset limits — the daemon treats explicit null/0 as "specified"
+   *   resource_limit: { cpu_shares: 1024, cpu: 1.5, memory_mb: 512, memory_virt_mb: 512 }, // cpu = fractional cores; omit unset limits — the server treats explicit null/0 as "specified"
    *   behavior: { exit: "standby", exit_code_actions: { "0": "keepalive" } }
    * };
    * await client.registerApp("ping", appConfig);
    */
   async registerApp(name, appJson) {
-    // The daemon requires the name in the body as well as the path; inject it
+    // The server requires the name in the body as well as the path; inject it
     // so a config without a name field (as in the example above) still registers.
     const response = await this._request("put", `/appmesh/apps/${name}`, { ...appJson, name });
     return response.data;
@@ -931,7 +926,7 @@ class AppMeshClient {
     };
 
     const response = await this._request("get", `/appmesh/apps/${app_name}/output`, null, { params });
-    // axios lowercases header names; the TCP transport keeps the daemon's exact case
+    // axios lowercases header names; the TCP transport keeps the server's exact case
     const outPositionHeader = _getHeader(response.headers, CONSTANTS.HTTP_HEADER_KEY_X_OUTPUT_POSITION);
     const exitCodeHeader = _getHeader(response.headers, CONSTANTS.HTTP_HEADER_KEY_X_EXIT_CODE);
     const outPosition = outPositionHeader ? parseInt(outPositionHeader, 10) : null;
@@ -948,7 +943,7 @@ class AppMeshClient {
    * @param {Function} [stdoutHandler=defaultOutputHandler] - Stdout handler callback(data, position)
    * @param {number|string} [maxTime] - Max runtime
    * @param {number|string|null} [lifecycle=null] - Retention window for the temporary run app;
-   * omitted leaves the daemon's post-exit grace in charge of cleanup
+   * omitted leaves the server's post-exit grace in charge of cleanup
    * @param {number|null} [maxOutputBytes=null] - Ceiling on the total output in bytes
    * (`null`: unlimited). Exceeding it rejects; the run instance is then left in place.
    * @returns {Promise<number|null>} Exit code parsed from `X-Exit-Code`, or `null` when absent
@@ -958,7 +953,7 @@ class AppMeshClient {
     lifecycle = null, maxOutputBytes = null) {
     const params = {
       timeout: parseDuration(maxTime),
-      // Blocking variant of the shared run endpoint: without it the daemon answers
+      // Blocking variant of the shared run endpoint: without it the server answers
       // immediately with the process uuid (runAppNowait).
       sync: 1
     };
@@ -972,13 +967,13 @@ class AppMeshClient {
     let exitCode = null;
 
     if (response.status === 200) {
-      // axios lowercases header names; the TCP transport keeps the daemon's exact case
+      // axios lowercases header names; the TCP transport keeps the server's exact case
       const exitCodeHeader = _getHeader(response.headers, CONSTANTS.HTTP_HEADER_KEY_X_EXIT_CODE);
       if (exitCodeHeader) {
         exitCode = parseInt(exitCodeHeader, 10);
       }
-      // A full page keeps the run instance alive for the client to page the rest.
-      // Older daemons send neither header: the reply is the whole output.
+      // A full page keeps the run instance alive for the client to page the rest;
+      // a server that sends neither header means the reply is the whole output.
       const runName = _getHeader(response.headers, CONSTANTS.HTTP_HEADER_KEY_X_APP_NAME);
       const truncated = _getHeader(response.headers, CONSTANTS.HTTP_HEADER_KEY_X_OUTPUT_TRUNCATED);
       if (runName && String(truncated) === "1") {
@@ -1038,7 +1033,7 @@ class AppMeshClient {
         }
       }
     } finally {
-      // Best effort: the daemon removes the run when the retention ends.
+      // Best effort: the server removes the run when the retention ends.
       if (complete) {
         try {
           await this.deleteApp(runName);
@@ -1055,7 +1050,7 @@ class AppMeshClient {
    * @param {Object} app - App config
    * @param {string|number} [maxTime] - Max runtime
    * @param {string|number|null} [lifecycle=null] - Retention window for the temporary run app;
-   * omitted leaves the daemon's post-exit grace in charge of cleanup
+   * omitted leaves the server's post-exit grace in charge of cleanup
    * @returns {AppRun} Running app handle that also snapshots the current forwarding host
    */
   async runAppNowait(app, maxTime = CONSTANTS.DEFAULT_RUN_APP_TIMEOUT_SECONDS, lifecycle = null) {
@@ -1237,10 +1232,10 @@ class AppMeshClient {
    * runAppNowait() + followOutput() + deleteApp(): stdout chunks are yielded as produced,
    * unlike the fully-buffered runApp() that answers only after completion.
    *
-   * @param {Object|string} app - App config, or a shell command string (runs with `shell: true`, daemon-generated name)
+   * @param {Object|string} app - App config, or a shell command string (runs with `shell: true`, server-generated name)
    * @param {string|number} [maxTime] - Maximum runtime for the remote process (seconds or ISO 8601 duration)
    * @param {string|number|null} [lifecycle=null] - Retention window for the temporary run app
-   * (seconds or ISO 8601 duration); omitted leaves the daemon's post-exit grace in charge of cleanup
+   * (seconds or ISO 8601 duration); omitted leaves the server's post-exit grace in charge of cleanup
    * @returns {AsyncGenerator<string>} Yields each stdout chunk; the return value is the run's
    *   {@link StreamEnd} (`exitCode` on a natural exit). The temporary app is always deleted on exit.
    * @throws {AppMeshRequestError} The stream ended with an error
@@ -1273,7 +1268,7 @@ class AppMeshClient {
   /**
    * Inject bytes into the stdin of a running application.
    *
-   * The app must be registered with `stdin: "pipe"`: the daemon holds the write end
+   * The app must be registered with `stdin: "pipe"`: the server holds the write end
    * open, making the process conversational (REPL) while followOutput() reads its output.
    *
    * @param {string} appName - Name of the target application
@@ -1324,7 +1319,7 @@ class AppMeshClient {
     // A streamed body cannot be read twice, so error details stay header-level in Node.
     const errDetail = ENV.isNode ? "" : response.data;
 
-    // A JSON reply without Content-Disposition is a legacy placeholder, not content.
+    // A JSON reply without Content-Disposition is a placeholder, not file content.
     if (response.status === 200 && !response.headers?.["content-disposition"] &&
         String(response.headers?.["content-type"] ?? "").toLowerCase().includes("json")) {
       if (ENV.isNode) response.data.destroy();
@@ -1446,7 +1441,7 @@ class AppMeshClient {
     if (response.status !== 200 && response.status !== 201) {
       throw new AppMeshError(`Failed to upload file: ${filePath}`, response.status, response.data);
     }
-    // A 200 JSON status reply means a legacy daemon stored nothing.
+    // A 200 JSON status reply means the server stored nothing (unsupported surface).
     const contentType = String(response.headers?.["content-type"] ?? "").toLowerCase();
     if (response.status === 200 && contentType.includes("json") &&
         response.data && typeof response.data === "object" && "message" in response.data) {
@@ -1592,7 +1587,7 @@ class AppMeshClient {
   }
 
   /**
-   * Build a canonical namespace resource path.
+   * DELETE a namespace-scoped resource path; resolves false when it does not exist (404).
    * @private
    */
   async _tenantDelete(path, options = {}) {
@@ -1976,8 +1971,8 @@ class AppMeshClient {
 }
 
 /**
- * Class representing output from an AppMesh application
- * Immutable after creation
+ * Output of an app output query: HTTP status, output text, next read
+ * position (`outPosition`) and exit code when available.
  */
 class AppOutput {
   /**
@@ -1995,8 +1990,8 @@ class AppOutput {
 }
 
 /**
- * Class representing a running AppMesh application
- * Handles async operation results
+ * Handle to an async run started by runAppNowait(); supports waiting for
+ * completion and forwarding-host-scoped calls.
  */
 class AppRun {
   /**
@@ -2020,10 +2015,9 @@ class AppRun {
   }
 
   /**
-   * Context manager for forward host override to self._client.
-   * Note: this temporarily mutates the shared client's forwardingHost for the duration of the
-   * callback — do not run concurrent requests on the same client that rely on a different
-   * forwarding host.
+   * Run `callback` with the shared client's forwardingHost temporarily set to
+   * the host saved on this run. Do not run concurrent requests on the same
+   * client that rely on a different forwarding host.
    * @param {function} callback - Function to execute within the forward host context
    * @returns {Promise<*>} Result of the callback function
    */
@@ -2041,7 +2035,8 @@ class AppRun {
    * Wait for an async run to finish while restoring the saved forwarding host.
    * @param {function} [stdoutHandler=defaultOutputHandler] - Stdout handler callback(data, position)
    * @param {number} [timeout=0] - Wait max timeout seconds and return if not finished, 0 means wait until finished
-   * @returns {Promise<number|null>} Return exit code if process finished, return null for timeout or exception
+   * @returns {Promise<number|null>} Exit code when the process finished, `null` on timeout
+   * @throws {AppMeshError} If polling the app output fails
    */
   async wait(stdoutHandler = defaultOutputHandler, timeout = 0) {
     return this.withForwardingHost(() =>

@@ -27,7 +27,7 @@ type AppMeshClient struct {
 	namespace        atomic.String
 }
 
-// Option for NewHttpClient
+// Option configures NewHTTPClient.
 type Option struct {
 	AppMeshURI string // URI of the App Mesh server; use "https://127.0.0.1:6060" for HTTP or "127.0.0.1:6062" for TCP.
 	// The target host to which all requests will be forwarded; with this set, AppMeshURI will act as a proxy to
@@ -55,7 +55,7 @@ type Option struct {
 	// InsecureSkipVerify disables server certificate verification (testing only).
 	InsecureSkipVerify bool
 
-	// PlainTransport dials the TCP frame port without TLS (daemon SSL.SSLEnabled=false).
+	// PlainTransport dials the TCP frame port without TLS (for servers running with TLS disabled).
 	PlainTransport bool
 
 	JWTToken string // Access token set directly without a network call.
@@ -197,9 +197,8 @@ func (r *AppMeshClient) withNamespace(headers map[string]string) map[string]stri
 
 // SetTokenProvider attaches a provider that supplies and refreshes access
 // tokens. The provider wins over any token set with SetToken; a later SetToken
-// replaces it with a static, non-refreshing token. On the HTTP transport a
-// 401 then triggers exactly one
-// RefreshAccessToken call and request replay.
+// replaces it with a static, non-refreshing token. A 401 then triggers exactly
+// one RefreshAccessToken call and request replay.
 func (r *AppMeshClient) SetTokenProvider(provider TokenProvider) {
 	r.req.setTokenProvider(provider)
 }
@@ -511,8 +510,8 @@ func (r *AppMeshClient) RegisterApp(app Application, subscribeEvents ...string) 
 
 	var params url.Values
 	if len(subscribeEvents) > 0 {
-		// START may be pushed before the add-app response. Give the demuxer
-		// ownership of the persistent connection before sending the atomic request.
+		// START may be pushed before the add-app response, so the demuxer must own
+		// the persistent connection before the atomic subscribe request goes out.
 		sub, ok := r.req.(subscribableRequester)
 		if !ok {
 			return nil, fmt.Errorf("add app with subscribe events: %w", ErrSubscriptionNotSupported)
@@ -607,7 +606,10 @@ func (r *AppMeshClient) runAppNowait(ctx context.Context, app Application, maxTi
 	}
 	q := url.Values{}
 	q.Set("timeout", fmt.Sprintf("%d", maxTime))
-	q.Set("lifecycle", fmt.Sprintf("%d", lifecycle))
+	// lifecycle=0 stays off the wire so the daemon applies its post-exit grace window.
+	if lifecycle > 0 {
+		q.Set("lifecycle", fmt.Sprintf("%d", lifecycle))
+	}
 	code, raw, _, err := r.req.SendContext(ctx, http.MethodPost, "/appmesh/apps/run", q,
 		withJSONContentType(r.withNamespace(nil), appJson), bytes.NewBuffer(appJson))
 	if err != nil {
@@ -650,9 +652,9 @@ func (r *AppMeshClient) WaitContext(ctx context.Context, asyncRun *AppRun, stdou
 		return 0, fmt.Errorf("invalid async run object")
 	}
 
-	// Poll the node the run was started on (captured at RunAppNowait) via a per-request
-	// X-Target-Host override; an empty ForwardTo explicitly disables forwarding for
-	// these requests regardless of the client-wide setting.
+	// Poll the node captured at RunAppNowait via a per-request X-Target-Host
+	// override; an empty ForwardTo disables forwarding regardless of the
+	// client-wide setting.
 	forwardHeaders := Headers{headerTargetHost: asyncRun.ForwardTo}
 
 	lastPos := int64(0)
@@ -736,7 +738,10 @@ func (r *AppMeshClient) RunAppCheckedContext(ctx context.Context, app Applicatio
 	}
 	q := url.Values{}
 	q.Set("timeout", fmt.Sprintf("%d", maxTime))
-	q.Set("lifecycle", fmt.Sprintf("%d", lifecycle))
+	// lifecycle=0 stays off the wire so the daemon applies its post-exit grace window.
+	if lifecycle > 0 {
+		q.Set("lifecycle", fmt.Sprintf("%d", lifecycle))
+	}
 	q.Set("sync", "1")
 	code, raw, hdr, err := r.post("/appmesh/apps/run", q, nil, appJson)
 	if err != nil {
@@ -867,7 +872,7 @@ func (r *AppMeshClient) UploadFile(localFile, remoteFile string, applyFileAttrib
 	if code != http.StatusOK && code != http.StatusCreated {
 		return newAPIError("upload", code, string(raw))
 	}
-	// A 200 JSON status reply means a legacy daemon stored nothing.
+	// A 200 with a JSON body is a legacy server status reply: nothing was stored.
 	if code == http.StatusOK && strings.Contains(strings.ToLower(respHdr.Get("Content-Type")), "json") &&
 		strings.Contains(string(raw), "\"message\"") {
 		return fmt.Errorf("file upload is not supported by this server surface (legacy reply without storage)")
@@ -1093,7 +1098,6 @@ func (r *AppMeshClient) ListPermissions() ([]string, error) {
 }
 
 // ListRoles retrieves all roles with their permission definitions.
-// The returned map has role names as keys and slices of permission strings as values.
 func (r *AppMeshClient) ListRoles() (map[string][]string, error) {
 	code, raw, _, err := r.get("/appmesh/roles", nil, nil)
 	if err != nil {
@@ -1179,7 +1183,7 @@ func (r *AppMeshClient) DeleteLabel(labelName string) (bool, error) {
 	return true, nil
 }
 
-// Close the client and release resources.
+// Close releases the underlying transport resources.
 func (r *AppMeshClient) Close() {
 	r.req.Close()
 }

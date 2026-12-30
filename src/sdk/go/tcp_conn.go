@@ -1,4 +1,5 @@
-// Package appmesh provides TCP communication functionality.
+// Package appmesh is the Go client SDK for the App Mesh REST API over HTTP,
+// TCP, and WebSocket transports.
 package appmesh
 
 import (
@@ -46,7 +47,7 @@ func (r *TCPConnection) currentConn() net.Conn {
 	return r.conn
 }
 
-// ConnectPlain dials the frame port without TLS (daemon SSL.SSLEnabled=false).
+// ConnectPlain dials the frame port without TLS (for servers running with TLS disabled).
 func (r *TCPConnection) ConnectPlain(tcpAddr net.Addr) error {
 	dialer := net.Dialer{Timeout: tcpConnectTimeoutSeconds * time.Second, KeepAlive: 30 * time.Second}
 	conn, err := dialer.Dial("tcp", tcpAddr.String())
@@ -97,9 +98,8 @@ func (r *TCPConnection) ReadMessage() ([]byte, error) {
 	bodySize, err := r.readHeader()
 	if err != nil {
 		// A framing or hard IO error leaves the stream desynchronized; close so
-		// later sends fail fast instead of writing into a garbage stream. A
-		// read-deadline expiry (ReadMessageContext) is not fatal — the
-		// connection is still healthy.
+		// later sends fail fast. A read-deadline expiry (ReadMessageContext) is
+		// not fatal — the connection is still healthy.
 		r.closeOnFatalRead(err)
 		return nil, fmt.Errorf("failed to read header: %w", err)
 	}

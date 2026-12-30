@@ -22,11 +22,12 @@ const (
 	restPathFiles = "/appmesh/files"
 
 	defaultRESTPort = 6063
-	// when Option.AgentPort is unset.
+	// Used when Option.AgentPort is unset.
 	defaultAgentPort = 6060
 )
 
-// AppMeshClientTCP interacts with the TCP server using REST API requests via a socket.
+// AppMeshClientTCP talks to the server over a framed TCP transport using the
+// standard App Mesh client API.
 type AppMeshClientTCP struct {
 	*AppMeshClient
 	tcpReq *TCPRequester
@@ -127,7 +128,7 @@ func (c *AppMeshClientTCP) DownloadFileContext(ctx context.Context, remoteFile, 
 		localFile = filepath.Base(remoteFile)
 	}
 
-	// Encode: the daemon percent-decodes X-File-Path once, so a raw %2F/%2E would resolve elsewhere.
+	// The server percent-decodes X-File-Path once, so a raw %2F/%2E would resolve elsewhere.
 	headers := map[string]string{
 		headerFilePath:       escapeRemoteFilePath(remoteFile),
 		headerRecvFileSocket: "true",

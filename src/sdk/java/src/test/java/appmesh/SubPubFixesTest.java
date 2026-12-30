@@ -2,6 +2,8 @@ package appmesh;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -15,7 +17,11 @@ import java.io.File;
 import java.io.IOException;
 import java.math.BigInteger;
 import java.net.HttpURLConnection;
+import java.net.InetAddress;
+import java.net.ServerSocket;
+import java.net.Socket;
 import java.net.URL;
+import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -31,12 +37,22 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import javax.net.ssl.KeyManagerFactory;
 import javax.net.ssl.SSLContext;
 import javax.net.ssl.SSLServerSocket;
 import javax.net.ssl.SSLSocket;
+
+import org.java_websocket.WebSocket;
+import org.java_websocket.drafts.Draft;
+import org.java_websocket.drafts.Draft_6455;
+import org.java_websocket.extensions.IExtension;
+import org.java_websocket.handshake.ClientHandshake;
+import org.java_websocket.protocols.IProtocol;
+import org.java_websocket.protocols.Protocol;
+import org.java_websocket.server.WebSocketServer;
 
 import org.bouncycastle.asn1.x500.X500Name;
 import org.bouncycastle.cert.jcajce.JcaX509CertificateConverter;
@@ -214,6 +230,248 @@ public class SubPubFixesTest {
         }
     }
 
+
+    private static int reserveFreePort() throws IOException {
+        try (ServerSocket probe = new ServerSocket(0, 50, InetAddress.getByName("127.0.0.1"))) {
+            return probe.getLocalPort();
+        }
+    }
+
+    /**
+     * Event frame sent ahead of the gated legacy response: the legacy loop skips it and,
+     * unfixed, re-arms its receive behind the demuxer reader, which then swallows the response.
+     */
+    private static ResponseMessage eventFrame() throws IOException {
+        ResponseMessage event = new ResponseMessage();
+        event.requestUri = MessageDemuxer.EVENT_URI;
+        event.httpStatus = HttpURLConnection.HTTP_OK;
+        event.body = "{}".getBytes(StandardCharsets.UTF_8);
+        return event;
+    }
+
+    @Test
+    public void testLegacyReadDeliveredWhenDemuxerStartsMidFlightTCP() throws Exception {
+        ObjectMapper msgpack = new ObjectMapper(new MessagePackFactory());
+        CountDownLatch requestSeen = new CountDownLatch(1);
+        CountDownLatch respondNow = new CountDownLatch(1);
+        AtomicReference<Throwable> serverError = new AtomicReference<>();
+        try (ServerSocket server = new ServerSocket(0, 50, InetAddress.getByName("127.0.0.1"))) {
+            Thread serverThread = new Thread(() -> {
+                try (Socket socket = server.accept()) {
+                    socket.setSoTimeout(10000);
+                    DataInputStream in = new DataInputStream(socket.getInputStream());
+                    DataOutputStream out = new DataOutputStream(socket.getOutputStream());
+                    byte[] first = readTcpFrame(in);
+                    requestSeen.countDown();
+                    // Hold the legacy response until the demuxer enable has raced the in-flight read.
+                    assertTrue(respondNow.await(10, TimeUnit.SECONDS), "respond gate never opened");
+                    writeTcpFrame(out, eventFrame().serialize());
+                    ResponseMessage resp = new ResponseMessage();
+                    resp.uuid = msgpack.readValue(first, RequestMessage.class).uuid;
+                    resp.httpStatus = HttpURLConnection.HTTP_OK;
+                    resp.body = "legacy-ok".getBytes(StandardCharsets.UTF_8);
+                    writeTcpFrame(out, resp.serialize());
+                    byte[] second = readTcpFrame(in);
+                    RequestMessage req = msgpack.readValue(second, RequestMessage.class);
+                    resp = new ResponseMessage();
+                    resp.uuid = req.uuid;
+                    resp.requestUri = req.requestUri;
+                    resp.httpStatus = HttpURLConnection.HTTP_OK;
+                    resp.body = "demuxed-ok".getBytes(StandardCharsets.UTF_8);
+                    writeTcpFrame(out, resp.serialize());
+                } catch (Throwable e) {
+                    serverError.set(e);
+                }
+            });
+            serverThread.setDaemon(true);
+            serverThread.start();
+
+            try (AppMeshClientTCP client = new AppMeshClientTCP.Builder()
+                    .host("127.0.0.1")
+                    .port(server.getLocalPort())
+                    .plainTransport(true)
+                    .jwtToken("legacy-demux-tok")
+                    .build()) {
+                AtomicReference<HttpURLConnection> legacyConn = new AtomicReference<>();
+                AtomicReference<Throwable> legacyError = new AtomicReference<>();
+                Thread legacyThread = new Thread(() -> {
+                    try {
+                        legacyConn.set(client.request("GET", "/appmesh/legacy-ping", null, null, null));
+                    } catch (Throwable e) {
+                        legacyError.set(e);
+                    }
+                });
+                legacyThread.setDaemon(true);
+                legacyThread.start();
+                assertTrue(requestSeen.await(10, TimeUnit.SECONDS), "fake daemon never saw the legacy request");
+
+                AtomicReference<Throwable> enableError = new AtomicReference<>();
+                Thread enableThread = new Thread(() -> {
+                    try {
+                        client.enableDemuxer();
+                    } catch (Throwable e) {
+                        enableError.set(e);
+                    }
+                });
+                enableThread.setDaemon(true);
+                enableThread.start();
+                // Give the enable path time to reach its barrier (or start a reader unfixed).
+                Thread.sleep(300);
+
+                respondNow.countDown();
+                legacyThread.join(TimeUnit.SECONDS.toMillis(10));
+                assertFalse(legacyThread.isAlive(), "legacy read never got its response");
+                assertNull(legacyError.get(), "legacy read failed: " + legacyError.get());
+                assertNotNull(legacyConn.get());
+                assertEquals(HttpURLConnection.HTTP_OK, legacyConn.get().getResponseCode());
+                assertEquals("legacy-ok",
+                        new String(Utils.readAllBytes(legacyConn.get().getInputStream()), StandardCharsets.UTF_8));
+
+                enableThread.join(TimeUnit.SECONDS.toMillis(10));
+                assertFalse(enableThread.isAlive(), "enableDemuxer never completed");
+                assertNull(enableError.get(), "enableDemuxer failed: " + enableError.get());
+                assertTrue(client.getDemuxer().isRunning());
+
+                HttpURLConnection demuxed = client.request("GET", "/appmesh/demuxed-ping", null, null, null);
+                assertEquals(HttpURLConnection.HTTP_OK, demuxed.getResponseCode());
+                assertEquals("demuxed-ok",
+                        new String(Utils.readAllBytes(demuxed.getInputStream()), StandardCharsets.UTF_8));
+            }
+            serverThread.join(TimeUnit.SECONDS.toMillis(10));
+            assertFalse(serverThread.isAlive(), "fake daemon did not finish");
+            assertNull(serverError.get(), "fake daemon failed: " + serverError.get());
+        }
+    }
+
+    /** Fake WSS daemon that answers each request, holding the first (legacy) one behind a gate. */
+    private static final class ScriptedDemuxerWSServer extends WebSocketServer {
+        final ObjectMapper msgpack = new ObjectMapper(new MessagePackFactory());
+        final CountDownLatch requestSeen = new CountDownLatch(1);
+        final CountDownLatch respondNow = new CountDownLatch(1);
+        final CountDownLatch started = new CountDownLatch(1);
+        final AtomicReference<WebSocket> conn = new AtomicReference<>();
+        final AtomicReference<Throwable> error = new AtomicReference<>();
+        boolean firstRequestSeen;
+
+        ScriptedDemuxerWSServer(int port) {
+            super(new java.net.InetSocketAddress(port),
+                    Collections.<Draft>singletonList(new Draft_6455(
+                            Collections.<IExtension>emptyList(),
+                            Collections.<IProtocol>singletonList(new Protocol("appmesh-ws")))));
+        }
+
+        @Override
+        public void onOpen(WebSocket c, ClientHandshake handshake) {
+            conn.set(c);
+        }
+
+        @Override
+        public void onClose(WebSocket c, int code, String reason, boolean remote) {
+        }
+
+        @Override
+        public void onStart() {
+            started.countDown();
+        }
+
+        @Override
+        public void onError(WebSocket c, Exception e) {
+            error.set(e);
+        }
+
+        @Override
+        public void onMessage(WebSocket c, String message) {
+        }
+
+        @Override
+        public void onMessage(WebSocket c, ByteBuffer message) {
+            try {
+                byte[] buf = new byte[message.remaining()];
+                message.get(buf);
+                RequestMessage req = msgpack.readValue(buf, RequestMessage.class);
+                boolean first = !firstRequestSeen;
+                firstRequestSeen = true;
+                if (first) {
+                    requestSeen.countDown();
+                    assertTrue(respondNow.await(10, TimeUnit.SECONDS), "respond gate never opened");
+                    c.send(ByteBuffer.wrap(eventFrame().serialize()));
+                }
+                ResponseMessage resp = new ResponseMessage();
+                resp.uuid = req.uuid;
+                resp.requestUri = req.requestUri;
+                resp.httpStatus = HttpURLConnection.HTTP_OK;
+                resp.body = (first ? "legacy-ok" : "demuxed-ok").getBytes(StandardCharsets.UTF_8);
+                c.send(ByteBuffer.wrap(resp.serialize()));
+            } catch (Throwable e) {
+                error.set(e);
+            }
+        }
+    }
+
+    @Test
+    public void testLegacyReadDeliveredWhenDemuxerStartsMidFlightWSS() throws Exception {
+        ScriptedDemuxerWSServer server = new ScriptedDemuxerWSServer(reserveFreePort());
+        server.start();
+        assertTrue(server.started.await(10, TimeUnit.SECONDS), "fake WSS daemon never started");
+        AppMeshClientWSS client = new AppMeshClientWSS.Builder()
+                .host("127.0.0.1")
+                .port(server.getPort())
+                .plainTransport(true)
+                .jwtToken("legacy-demux-wss-tok")
+                .build();
+        try {
+            AtomicReference<HttpURLConnection> legacyConn = new AtomicReference<>();
+            AtomicReference<Throwable> legacyError = new AtomicReference<>();
+            Thread legacyThread = new Thread(() -> {
+                try {
+                    legacyConn.set(client.request("GET", "/appmesh/legacy-ping", null, null, null));
+                } catch (Throwable e) {
+                    legacyError.set(e);
+                }
+            });
+            legacyThread.setDaemon(true);
+            legacyThread.start();
+            assertTrue(server.requestSeen.await(10, TimeUnit.SECONDS), "fake daemon never saw the legacy request");
+
+            AtomicReference<Throwable> enableError = new AtomicReference<>();
+            Thread enableThread = new Thread(() -> {
+                try {
+                    client.enableDemuxer();
+                } catch (Throwable e) {
+                    enableError.set(e);
+                }
+            });
+            enableThread.setDaemon(true);
+            enableThread.start();
+            // Give the enable path time to reach its barrier (or start a reader unfixed).
+            Thread.sleep(300);
+
+            server.respondNow.countDown();
+            legacyThread.join(TimeUnit.SECONDS.toMillis(10));
+            assertFalse(legacyThread.isAlive(), "legacy read never got its response");
+            assertNull(legacyError.get(), "legacy read failed: " + legacyError.get());
+            assertNotNull(legacyConn.get());
+            assertEquals(HttpURLConnection.HTTP_OK, legacyConn.get().getResponseCode());
+            assertEquals("legacy-ok",
+                    new String(Utils.readAllBytes(legacyConn.get().getInputStream()), StandardCharsets.UTF_8));
+
+            enableThread.join(TimeUnit.SECONDS.toMillis(10));
+            assertFalse(enableThread.isAlive(), "enableDemuxer never completed");
+            assertNull(enableError.get(), "enableDemuxer failed: " + enableError.get());
+            assertTrue(client.getDemuxer().isRunning());
+
+            HttpURLConnection demuxed = client.request("GET", "/appmesh/demuxed-ping", null, null, null);
+            assertEquals(HttpURLConnection.HTTP_OK, demuxed.getResponseCode());
+            assertEquals("demuxed-ok",
+                    new String(Utils.readAllBytes(demuxed.getInputStream()), StandardCharsets.UTF_8));
+            assertNull(server.error.get(), "fake WSS daemon failed: " + server.error.get());
+        } finally {
+            // Stop the server first: dropping the connection enqueues the EOF sentinel that
+            // unblocks a stuck legacy read (holding the transport monitor) before teardown.
+            server.stop();
+            client.close();
+        }
+    }
 
     private static class ScriptedTCPClient extends AppMeshClientTCP {
         final List<String> tokens = new ArrayList<>();

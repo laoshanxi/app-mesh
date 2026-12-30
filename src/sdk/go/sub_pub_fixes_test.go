@@ -329,6 +329,114 @@ func TestTCPRequester401RefreshRetry(t *testing.T) {
 	assert.Equal(t, "Bearer fresh-token", authHeaders[1], "the replay must carry the refreshed bearer")
 }
 
+// Regression: enableDemuxer while a legacy direct read is between send and recv.
+// The demuxer reader must let the legacy read drain instead of consuming its
+// response frame (an unregistered UUID would be dropped, hanging the caller).
+func TestEnableDemuxerWaitsForInFlightLegacyRead(t *testing.T) {
+	client, server := net.Pipe()
+	defer server.Close()
+
+	conn := NewTCPConnection()
+	conn.muConn.Lock()
+	conn.conn = client
+	conn.muConn.Unlock()
+	req := &TCPRequester{TCPConnection: conn, baseURL: url.URL{Scheme: "https", Host: "pipe.local:6062"}}
+	defer req.Close()
+
+	// The server reads the request header, then pauses before the body: the
+	// legacy send stays blocked and its read has not taken the socket yet, so
+	// the upgrade runs in exactly the window the reader must not win.
+	releaseBody := make(chan struct{})
+	sawHeader := make(chan struct{})
+	serverErr := make(chan error, 1)
+	serveOne := func(body []byte, seq string) error {
+		var sent Request
+		if err := msgpack.Unmarshal(body, &sent); err != nil {
+			return err
+		}
+		resp := &Response{UUID: sent.UUID, RequestURI: sent.RequestURI, HTTPStatus: http.StatusOK,
+			Body: []byte(seq), Headers: map[string]string{}, BodyMsgType: "application/json"}
+		buf, err := resp.Serialize()
+		if err != nil {
+			return err
+		}
+		writePipeFrame(server, buf)
+		return nil
+	}
+	go func() {
+		var header [8]byte
+		if _, err := io.ReadFull(server, header[:]); err != nil {
+			serverErr <- err
+			return
+		}
+		reqBody := make([]byte, binary.BigEndian.Uint32(header[4:]))
+		close(sawHeader)
+		<-releaseBody
+		if _, err := io.ReadFull(server, reqBody); err != nil {
+			serverErr <- err
+			return
+		}
+		if err := serveOne(reqBody, `{"seq":1}`); err != nil {
+			serverErr <- err
+			return
+		}
+		frame := readPipeFrame(server)
+		if frame == nil {
+			serverErr <- fmt.Errorf("server: connection closed before the second request")
+			return
+		}
+		if err := serveOne(frame, `{"seq":2}`); err != nil {
+			serverErr <- err
+			return
+		}
+		serverErr <- nil
+	}()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	type sendResult struct {
+		status int
+		body   []byte
+		err    error
+	}
+	legacyRes := make(chan sendResult, 1)
+	go func() {
+		status, body, _, err := req.SendContext(ctx, http.MethodGet, "/appmesh/apps/legacy", nil, nil, nil)
+		legacyRes <- sendResult{status, body, err}
+	}()
+
+	select {
+	case <-sawHeader:
+	case err := <-serverErr:
+		t.Fatalf("server failed before the legacy request was sent: %v", err)
+	case <-time.After(2 * time.Second):
+		t.Fatal("legacy request never reached the server")
+	}
+
+	req.enableDemuxer()
+	require.True(t, req.getDemuxer().isRunning())
+	close(releaseBody)
+
+	var legacy sendResult
+	select {
+	case legacy = <-legacyRes:
+	case <-time.After(5 * time.Second):
+		t.Fatal("legacy request hung: the demuxer reader consumed its response frame")
+	}
+	require.NoError(t, legacy.err, "the legacy read in flight during enableDemuxer must still get its response")
+	assert.Equal(t, http.StatusOK, legacy.status)
+	assert.Equal(t, `{"seq":1}`, string(legacy.body), "the legacy read must get its own response")
+
+	status, body, _, err := req.SendContext(ctx, http.MethodGet, "/appmesh/apps/demux", nil, nil, nil)
+	require.NoError(t, err, "requests after the upgrade must work through the demuxer")
+	assert.Equal(t, http.StatusOK, status)
+	assert.Equal(t, `{"seq":2}`, string(body))
+
+	if err := <-serverErr; err != nil {
+		t.Fatalf("server failed: %v", err)
+	}
+}
+
 func TestWSSRequesterKeepsLiveSessionOnTokenRotation(t *testing.T) {
 	var connections int32
 	srv := newWSEchoServer(t, &connections)
@@ -356,4 +464,96 @@ func TestWSSRequesterKeepsLiveSessionOnTokenRotation(t *testing.T) {
 	assert.Equal(t, http.StatusOK, status)
 	assert.Equal(t, int32(1), atomic.LoadInt32(&connections), "token rotation must not re-dial a live session")
 	assert.Equal(t, 0, provider.refreshCount)
+}
+
+// Framed-transport variant of the signed-401 gate: the WWW-Authenticate challenge
+// travels in the Response headers map, and only an invalid_token challenge may
+// spend the single-use refresh token.
+func TestTCPRequesterSigned401RefreshGate(t *testing.T) {
+	newSignedFramedPair := func(t *testing.T) (*TCPRequester, net.Conn, *fakeRefreshProvider) {
+		t.Helper()
+		client, server := net.Pipe()
+		_ = server.SetDeadline(time.Now().Add(10 * time.Second))
+		_ = client.SetDeadline(time.Now().Add(10 * time.Second))
+
+		conn := NewTCPConnection()
+		conn.muConn.Lock()
+		conn.conn = client
+		conn.muConn.Unlock()
+
+		req := &TCPRequester{TCPConnection: conn, baseURL: url.URL{Scheme: "https", Host: "pipe.local:6062"}}
+		signer, err := newRequestSigner("key-1", "secret-1")
+		require.NoError(t, err)
+		req.setRequestSigner(signer)
+		provider := &fakeRefreshProvider{token: "stale-token"}
+		req.setTokenProvider(provider)
+		return req, server, provider
+	}
+
+	serveFrames := func(t *testing.T, server net.Conn, responses []*Response, authHeaders *[]string) {
+		t.Helper()
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			for _, want := range responses {
+				frame := readPipeFrame(server)
+				if frame == nil {
+					return
+				}
+				var sent Request
+				if err := msgpack.Unmarshal(frame, &sent); err == nil {
+					*authHeaders = append(*authHeaders, sent.Headers["Authorization"])
+				}
+				want.UUID = sent.UUID
+				buf, err := want.Serialize()
+				if err != nil {
+					return
+				}
+				writePipeFrame(server, buf)
+			}
+		}()
+		t.Cleanup(func() { <-done })
+	}
+
+	t.Run("invalid_token challenge refreshes once and replays", func(t *testing.T) {
+		req, server, provider := newSignedFramedPair(t)
+		defer server.Close()
+
+		var authHeaders []string
+		responses := []*Response{
+			{RequestURI: "/appmesh/apps/test", HTTPStatus: http.StatusUnauthorized, Body: []byte("{}"),
+				Headers:     map[string]string{"WWW-Authenticate": `Bearer error="invalid_token"`},
+				BodyMsgType: "application/json"},
+			{RequestURI: "/appmesh/apps/test", HTTPStatus: http.StatusOK, Body: []byte("{}"),
+				Headers: map[string]string{}, BodyMsgType: "application/json"},
+		}
+		serveFrames(t, server, responses, &authHeaders)
+
+		status, _, _, err := req.Send(http.MethodGet, "/appmesh/apps/test", nil, nil, nil)
+		require.NoError(t, err)
+		assert.Equal(t, http.StatusOK, status)
+		assert.Equal(t, 1, provider.refreshCount, "the challenge must allow exactly one refresh")
+
+		require.Len(t, authHeaders, 2)
+		assert.Equal(t, "Bearer stale-token", authHeaders[0])
+		assert.Equal(t, "Bearer fresh-token", authHeaders[1], "the replay must carry the refreshed bearer")
+	})
+
+	t.Run("missing challenge keeps the refresh token unspent", func(t *testing.T) {
+		req, server, provider := newSignedFramedPair(t)
+		defer server.Close()
+
+		var authHeaders []string
+		responses := []*Response{
+			{RequestURI: "/appmesh/apps/test", HTTPStatus: http.StatusUnauthorized, Body: []byte("{}"),
+				Headers: map[string]string{}, BodyMsgType: "application/json"},
+		}
+		serveFrames(t, server, responses, &authHeaders)
+
+		status, _, _, err := req.Send(http.MethodGet, "/appmesh/apps/test", nil, nil, nil)
+		require.NoError(t, err)
+		assert.Equal(t, http.StatusUnauthorized, status, "a bare 401 on a signed request must surface as-is")
+		assert.Equal(t, 0, provider.refreshCount, "a bare 401 on a signed request must not trigger a refresh")
+		assert.Len(t, authHeaders, 1, "without a challenge the request must not be replayed")
+	})
 }

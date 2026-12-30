@@ -151,10 +151,8 @@ async fn finish(
     base_subscription_id: Option<&str>,
     result: Option<WaitDone>,
 ) -> Result<Option<i32>, AppMeshError> {
-    // On Disconnected the demuxer is stopped, so skip unsubscribe (it could never
-    // get a response). Delete the run app only on a real, parseable exit: on
-    // timeout/disconnect it may still be running; on REMOVED it is already gone;
-    // on a missing exit_code the failure must surface, so no delete there either.
+    // Disconnected skips unsubscribe (the demuxer is stopped). The run app is deleted only on a
+    // real parseable exit: on timeout it may still run, on REMOVED it is gone, a missing exit_code must surface.
     if result != Some(WaitDone::Disconnected) {
         let _ = client.unsubscribe(subscription_id).await;
         if let Some(base_id) = base_subscription_id {
@@ -188,7 +186,6 @@ pub(crate) async fn run_and_wait_subscribe(
     stdout_handler: OutputHandler,
     timeout: i32,
 ) -> Result<(AppRun, Option<i32>), AppMeshError> {
-    // Run the app, then subscribe with the generated instance name.
     let app_run = client.run_app_nowait(app, max_time, lifecycle).await?;
 
     // The requested name is the base/event name exactly when the run copied an
@@ -241,13 +238,12 @@ async fn run_event_base(client: &AppMeshClient, candidate: &str, instance: &str)
     }
     match client.get_app(candidate).await {
         Ok(_) => Some(candidate.to_string()),
-        // removes the instance, which the instance-name subscription still reports).
         Err(_) => None,
     }
 }
 
-/// Strip the engine-generated `_<index>` suffix from a run instance name
-/// (`Configuration::generateRunAppName` appends `_<index>` to the base name).
+/// Strip the engine-generated `_<index>` suffix from a run instance name to
+/// recover the base application name.
 fn run_base_candidate(instance: &str) -> Option<String> {
     let idx = instance.rfind('_')?;
     let suffix = &instance[idx + 1..];

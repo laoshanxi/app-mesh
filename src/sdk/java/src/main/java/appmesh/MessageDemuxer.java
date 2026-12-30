@@ -20,10 +20,8 @@ import org.json.JSONObject;
 
 /**
  * Routes incoming messages from a transport connection to either pending
- * request waiters (by UUID) or registered event subscription callbacks.
- *
- * <p>This solves the multiplexing problem where background event delivery
- * and request-response traffic share a single transport connection.
+ * request waiters (by UUID) or registered event subscription callbacks;
+ * both traffic types share the single connection.
  */
 public class MessageDemuxer {
     private static final Logger LOGGER = Logger.getLogger(MessageDemuxer.class.getName());
@@ -32,7 +30,7 @@ public class MessageDemuxer {
     /**
      * Synthetic event_type pushed to every registered callback when the demuxer
      * stops or the underlying transport disconnects. Lets long-running waits
-     * (e.g. wait_for_run) unblock instead of hanging forever.
+     * (e.g. {@code waitForRun}) unblock instead of hanging forever.
      */
     public static final String EVENT_TYPE_DISCONNECTED = "__disconnected__";
 
@@ -249,10 +247,12 @@ public class MessageDemuxer {
     }
 
     /**
-     * Register a callback for events with the given subscription ID.
+     * Register a callback for events with the given subscription ID. Any events
+     * buffered before registration are flushed to it first.
      *
      * @param subscriptionId the subscription ID returned by the subscribe API
-     * @param callback       invoked on a daemon thread for each matching event
+     * @param callback       invoked on a single background thread per subscription,
+     *                       in arrival order
      */
     public void registerEventCallback(String subscriptionId, EventCallback callback) {
         synchronized (eventLock) {

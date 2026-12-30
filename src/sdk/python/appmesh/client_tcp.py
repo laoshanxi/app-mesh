@@ -98,9 +98,9 @@ class AppMeshClientTCP(TransportClientMixin, AppMeshClient):
         )
         self._transport_client_addr = socket.gethostname()
         self._transport_name = "Socket"
-        # The SSE side channel (_sse_request) dials the daemon's native listener (the
-        # WSS port) on the same host; deployments with shifted ports pass rest_port. A
-        # forwarded stream dials the agent REST listener instead (it relays X-Target-Host).
+        # The SSE side channel dials the engine's native listener (WSS port) on the
+        # same host; a forwarded stream dials the agent REST listener instead, which
+        # relays X-Target-Host.
         host = tcp_address[0]
         scheme = "http" if plain_transport else "https"
         self._agent_base_url = f"{scheme}://{host}:{agent_port}"

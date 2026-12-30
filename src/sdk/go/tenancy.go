@@ -215,7 +215,7 @@ func (r *AppMeshClient) DeleteNamespaceBinding(namespace, bindingID string) (boo
 	return r.deleteResource("delete binding", namespacePath(namespace, "bindings", bindingID), nil)
 }
 
-// GetEffectiveBindings explains effective permissions for a subject and resource.
+// EffectiveNamespaceBindings explains effective permissions for a subject and resource.
 func (r *AppMeshClient) EffectiveNamespaceBindings(namespace, subject, resource string) (map[string]interface{}, error) {
 	if strings.TrimSpace(namespace) == "" {
 		return nil, fmt.Errorf("namespace is required")

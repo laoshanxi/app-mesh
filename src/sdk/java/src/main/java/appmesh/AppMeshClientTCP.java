@@ -157,7 +157,7 @@ public class AppMeshClientTCP extends AppMeshClient {
             return this;
         }
 
-        /** Initialize with an existing JWT token (no server verification). */
+        /** Use an existing JWT access token as-is; it is never validated or refreshed. */
         public Builder jwtToken(String jwtToken) {
             base.jwtToken(jwtToken);
             return this;
@@ -203,8 +203,8 @@ public class AppMeshClientTCP extends AppMeshClient {
 
     /**
      * SSE side channel base URL: the framed TCP transport cannot carry a chunked event
-     * stream, so the streaming APIs dial the daemon's plain REST listener directly
-     * (default 6063, override with {@code Builder.restPort}; the file-transfer side-channel shape).
+     * stream, so the streaming APIs dial the REST listener directly
+     * (default 6063, override with {@code Builder.restPort}).
      */
     @Override
     protected String directRequestBaseURL() {
@@ -212,7 +212,7 @@ public class AppMeshClientTCP extends AppMeshClient {
     }
 
     /** A forwarded side channel dials the agent REST listener ({@code Builder.agentPort});
-     * the engine listener behind {@code restPort} refuses those streams. */
+     * the service listener behind {@code restPort} refuses those streams. */
     @Override
     protected String sseRequestBaseURL() {
         String target = getForwardTo();
@@ -350,44 +350,38 @@ public class AppMeshClientTCP extends AppMeshClient {
             RequestMessage req = buildRequestMessage(method, path, body, headers, params, tokenOverride);
             byte[] data = req.serialize();
 
-            ResponseMessage resp;
+            ResponseMessage resp = null;
             if (demuxer != null && demuxer.isRunning()) {
-                demuxer.registerPending(req.uuid);
-                try {
-                    // Re-check after register: racing stop()'s pending.clear() would leave the latch never counted down
-                    if (!demuxer.isRunning()) {
-                        throw new TransportDisconnectedException("connection lost before request was sent");
-                    }
-                    tcpTransport.sendMessage(data);
-                    resp = demuxer.waitForResponse(req.uuid);
-                    if (resp == null) {
-                        throw new TransportDisconnectedException("connection lost while waiting for response");
-                    }
-                } finally {
-                    demuxer.unregisterPending(req.uuid);
-                }
+                resp = demuxerExchange(demuxer, req, data);
             } else {
+                boolean demuxerStarted = false;
                 synchronized (tcpTransport) {
-                    tcpTransport.sendMessage(data);
-                    while (true) {
-                        byte[] respBuf = tcpTransport.receiveMessage();
-                        if (respBuf == null || respBuf.length == 0) {
-                            tcpTransport.close();
-                            throw new IOException("EOF from transport");
+                    // ensureDemuxer starts its reader under this monitor: re-check and route
+                    // through the demuxer instead of letting its reader drain this response.
+                    demuxerStarted = demuxer != null && demuxer.isRunning();
+                    if (!demuxerStarted) {
+                        tcpTransport.sendMessage(data);
+                        while (true) {
+                            byte[] respBuf = tcpTransport.receiveMessage();
+                            if (respBuf == null || respBuf.length == 0) {
+                                tcpTransport.close();
+                                throw new IOException("EOF from transport");
+                            }
+                            resp = ResponseMessage.deserialize(respBuf);
+                            if (MessageDemuxer.EVENT_URI.equals(resp.requestUri)) {
+                                continue;
+                            }
+                            break;
                         }
-                        resp = ResponseMessage.deserialize(respBuf);
-                        if (MessageDemuxer.EVENT_URI.equals(resp.requestUri)) {
-                            continue;
-                        }
-                        break;
                     }
                 }
-                if (!req.uuid.equals(resp.uuid)) {
+                if (demuxerStarted) {
+                    resp = demuxerExchange(demuxer, req, data);
+                } else if (!req.uuid.equals(resp.uuid)) {
                     throw new IOException("Response UUID mismatch: expected " + req.uuid + ", got " + resp.uuid);
                 }
             }
 
-            // Build a lightweight HttpURLConnection wrapper
             URL fake = new java.net.URI("http", null, "appmesh.local", -1, path, null, null).toURL();
             return new TransportHttpURLConnection(fake, resp);
 
@@ -395,6 +389,27 @@ public class AppMeshClientTCP extends AppMeshClient {
             throw e;
         } catch (Exception e) {
             throw new IOException("TCP transport error", e);
+        }
+    }
+
+    /**
+     * Send over the demuxer connection and wait for the response matched by UUID.
+     */
+    private ResponseMessage demuxerExchange(MessageDemuxer demuxer, RequestMessage req, byte[] data) throws IOException {
+        demuxer.registerPending(req.uuid);
+        try {
+            // Re-check after register: racing stop()'s pending.clear() would leave the latch never counted down
+            if (!demuxer.isRunning()) {
+                throw new TransportDisconnectedException("connection lost before request was sent");
+            }
+            tcpTransport.sendMessage(data);
+            ResponseMessage resp = demuxer.waitForResponse(req.uuid);
+            if (resp == null) {
+                throw new TransportDisconnectedException("connection lost while waiting for response");
+            }
+            return resp;
+        } finally {
+            demuxer.unregisterPending(req.uuid);
         }
     }
 
@@ -588,8 +603,12 @@ public class AppMeshClientTCP extends AppMeshClient {
         } catch (IOException e) {
             LOGGER.log(Level.WARNING, "Failed to clear TCP read timeout for demuxer", e);
         }
-        demuxer = new MessageDemuxer(() -> tcpTransport.receiveMessage());
-        demuxer.start();
+        // Start the reader under the transport monitor the legacy send+read holds, so an
+        // in-flight legacy read drains its own response before the reader can consume it.
+        synchronized (tcpTransport) {
+            demuxer = new MessageDemuxer(() -> tcpTransport.receiveMessage());
+            demuxer.start();
+        }
     }
 
     /**

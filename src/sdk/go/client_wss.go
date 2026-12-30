@@ -119,8 +119,8 @@ func (c *AppMeshClientWSS) DownloadFileContext(ctx context.Context, remoteFile, 
 		localFile = filepath.Base(remoteFile)
 	}
 
-	// No control-channel preflight: the /ws side channel runs the identical daemon
-	// handler, so a preflight only re-read the whole file into a discarded WS message.
+	// No control-channel preflight: the /ws side channel runs the same handler, so
+	// a preflight would only re-read the whole file into a discarded WS message.
 	accessToken := c.wssReq.getAccessToken()
 	if accessToken == "" {
 		return fmt.Errorf("file transfer requires a bearer token")

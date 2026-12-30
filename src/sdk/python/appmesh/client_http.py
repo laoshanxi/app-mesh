@@ -389,8 +389,8 @@ class AppMeshClient:
 
         Once enabled, every request from this client carries the
         ``X-Request-Key``/``X-Timestamp``/``X-Nonce``/``X-Signature`` headers
-        over an HMAC-SHA256 of the canonical request string, mirroring the
-        daemon's ``RequestSignature`` verification. The key pair comes from
+        over an HMAC-SHA256 of the canonical request string, which the daemon
+        verifies per request. The key pair comes from
         ``POST /appmesh/security/apikeys``; the secret is kept in memory only
         and never logged. The signature is an integrity layer on top of the
         bearer token, not a replacement for it.
@@ -1047,12 +1047,12 @@ class AppMeshClient:
         raise TypeError(f"Invalid timeout type: {timeout}")
 
     def run_task(self, app_name: str, payload: str, timeout: int = 300) -> str:
-        """Client send an invocation message to a running App Mesh application and wait for result.
+        """Send an invocation to a running application and wait for its result.
 
         Args:
             app_name: Name of the target application (as registered in App Mesh).
             payload: Payload to deliver to the application. Typically a string.
-            timeout: Maximum time in seconds to wait for a response from the application. Defaults to 300 seconds.
+            timeout: Maximum seconds to wait for the application's response. Defaults to 300.
 
         Returns:
             str: The HTTP response body returned by the remote application/service.
@@ -1515,18 +1515,14 @@ class AppMeshClient:
             body = json.dumps(body, allow_nan=False)
             base_headers.setdefault("Content-Type", "application/json")
 
-        # Signed requests carry a percent-only encoded query: the daemon decodes
-        # %XX but keeps '+' literal, so urllib.parse.quote (never quote_plus)
-        # must build the wire form — the daemon-visible decoded values must
-        # equal the values that were signed. Unsigned requests keep the
-        # library-default (dict) encoding.
+        # Signed queries use percent-only encoding (quote, never quote_plus):
+        # the daemon keeps '+' literal, so the wire form must match what was signed.
         params = query
         signing = self._request_signature_enabled()
         if signing:
             params = request_signature.encode_query(query)
-            # Prepare with requests itself and sign the prepared URL's path:
-            # requests repairs the URL on send, so a separately derived wire
-            # path can drift and the daemon would verify a different path.
+            # Sign the path of the URL requests itself prepares: it repairs the
+            # URL on send, so a separately derived wire path can drift.
             wire_method = "GET" if method is AppMeshClient._Method.GET_STREAM else method.value
             if method is AppMeshClient._Method.POST_STREAM:
                 wire_method = "POST"
@@ -1555,9 +1551,8 @@ class AppMeshClient:
                 # callers that do not enable request signing.
                 headers.setdefault("X-Nonce", uuid.uuid4().hex)
                 if signing:
-                    # Fresh timestamp and nonce per attempt: a retried request
-                    # must not reuse a nonce the daemon may have already seen.
-                    # The wire path (not the caller's raw path) is signed.
+                    # Fresh nonce per attempt: a retry must not reuse a nonce the
+                    # daemon may have seen. The wire path, not the raw path, is signed.
                     headers.update(self._signature_headers(method, wire_path, query, body))
 
                 request_kwargs = {
@@ -1579,8 +1574,7 @@ class AppMeshClient:
                     elif method == AppMeshClient._Method.POST_STREAM:
                         resp = self.session.post(params=params, data=payload, stream=True, **request_kwargs)
                     elif method == AppMeshClient._Method.DELETE:
-                        # params is passed like on every other method so a signed
-                        # DELETE+query matches the wire (the signature covers it).
+                        # params goes on every method: a signed DELETE+query must cover it.
                         resp = self.session.delete(params=params, **request_kwargs)
                     elif method == AppMeshClient._Method.PUT:
                         resp = self.session.put(params=params, data=payload, **request_kwargs)

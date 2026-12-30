@@ -15,7 +15,7 @@ import (
 	"go.uber.org/atomic"
 )
 
-// Requester defines the interface for making HTTP requests.
+// Requester sends REST requests over a client transport (HTTP, TCP, or WebSocket).
 type Requester interface {
 	Send(method string, apiPath string, queries url.Values, headers map[string]string, body io.Reader) (int, []byte,
 		http.Header, error)
@@ -61,10 +61,9 @@ func (s *tokenState) getAccessToken() string {
 	return s.token.Load()
 }
 
-// refreshRejectedToken performs the single 401 refresh: the provider replaces
-// the rejected token. Concurrent 401s are serialized; when another request
-// already rotated the token while waiting, that token is reused instead of
-// refreshing twice (provider-side locking is still expected).
+// refreshRejectedToken serializes concurrent 401 refreshes: if another request
+// already rotated the token while this one waited, the rotated token is reused
+// instead of refreshing again.
 func (s *tokenState) refreshRejectedToken(provider TokenProvider, rejectedToken string) (string, error) {
 	s.refreshMu.Lock()
 	newToken, err := provider.AccessToken()
@@ -115,12 +114,10 @@ func (h *HTTPRequester) Send(method string, apiPath string, queries url.Values, 
 	return h.SendContext(context.Background(), method, apiPath, queries, headers, body)
 }
 
-// SendContext performs the REST request with the provided context controlling cancellation.
-//
-// When a refresh-capable TokenProvider is attached and the caller did not set an
-// explicit Authorization header, a 401 triggers exactly one RefreshAccessToken
-// call and one request replay; a second 401 is
-// returned like any other status and surfaced by the client as an *APIError.
+// SendContext performs the REST request; ctx cancels it. With a refresh-capable
+// TokenProvider attached and no caller-set Authorization header, a 401 triggers
+// exactly one token refresh and request replay; a second 401 is returned like
+// any other status and surfaces as an *APIError.
 func (h *HTTPRequester) SendContext(ctx context.Context, method string, apiPath string, queries url.Values,
 	headers map[string]string, body io.Reader) (int, []byte, http.Header, error) {
 	_, callerAuth := headers[headerAuthorization]
@@ -135,13 +132,12 @@ func (h *HTTPRequester) SendContext(ctx context.Context, method string, apiPath 
 			return 0, nil, nil, err
 		}
 	}
-	// Snapshot for the 401 gate below: a signed request only refreshes when the
-	// server pins the blame on the bearer (shouldRefreshOnUnauthorized).
+	// Snapshot: a signed request refreshes on 401 only when the server pins the
+	// failure on the bearer (shouldRefreshOnUnauthorized).
 	signed := h.getRequestSigner() != nil
 
-	// Buffer the body only when a 401 refresh-retry may replay it. Streaming
-	// bodies (e.g. the file-upload pipe) are not replayable and keep the
-	// single-attempt path.
+	// Buffer the body only when a 401 refresh-retry may replay it; streaming
+	// bodies (e.g. the file-upload pipe) are not replayable and retry nothing.
 	var bodyBytes []byte
 	replayable := false
 	if refreshable {
@@ -300,19 +296,17 @@ func (h *HTTPRequester) doContext(ctx context.Context, method string, apiPath st
 
 func (h *HTTPRequester) buildRequest(ctx context.Context, method string, apiPath string, queries url.Values,
 	headers map[string]string, body io.Reader, token string) (*http.Request, error) {
-	// Snapshot the signer once: the query encoding below and the signing step
-	// at the end must observe the same toggle state — reading it twice could
-	// pair a percent-only encoded query from one state with a signature (or its
-	// absence) from another under a concurrent toggle.
+	// Snapshot the signer once: query encoding and signing below must observe
+	// the same toggle state under a concurrent signing toggle.
 	signer := h.getRequestSigner()
 
 	u := h.baseURL
 	u.Path = path.Join(u.Path, apiPath)
 	if queries != nil {
 		if signer != nil {
-			// The daemon percent-decodes the query with '+' kept literal, so a
-			// signed request must never rely on '+'-for-space: the decoded
-			// values the daemon verifies must equal the values signed below.
+			// The server percent-decodes the query with '+' kept literal, so a
+			// signed request must not rely on '+'-for-space: the decoded values
+			// the server verifies must equal the values signed here.
 			u.RawQuery = encodeQueryPercentOnly(queries)
 		} else {
 			u.RawQuery = queries.Encode()
@@ -330,10 +324,10 @@ func (h *HTTPRequester) buildRequest(ctx context.Context, method string, apiPath
 		}
 	}
 
-	// Set forwarding header. A caller-supplied X-Target-Host header overrides the
-	// client-wide forward target for this request only ("" disables forwarding).
-	// Sent as given: a bare host is resolved to the server's own service port; the
-	// client-side port may be a host-side mapping that does not exist on the target.
+	// A caller-supplied X-Target-Host overrides the client-wide forward target
+	// for this request only ("" disables forwarding). Sent as given: a bare host
+	// is resolved to the server's own service port (a client-side port may not
+	// exist on the target).
 	forwardingHost, forwardOverridden := headers[headerTargetHost]
 	if !forwardOverridden {
 		forwardingHost = h.forwardingHost.Load()
@@ -350,8 +344,8 @@ func (h *HTTPRequester) buildRequest(ctx context.Context, method string, apiPath
 		}
 		req.Header.Set(k, v)
 	}
-	// Fresh per-request nonce for the daemon's replay protection (enforce by
-	// default), even when request signing is not enabled.
+	// Fresh per-request nonce for server-side replay protection, sent even when
+	// request signing is disabled.
 	if req.Header.Get(headerNonce) == "" {
 		req.Header.Set(headerNonce, newRequestNonce())
 	}
@@ -377,8 +371,8 @@ func waitDemuxResponse(ctx context.Context, ch chan *Response, demux *MessageDem
 		}
 		return resp, nil
 	case <-demux.stopCh:
-		// The register may have raced with stop() (landed in the fresh pending
-		// map), so ch is never closed; drain a response delivered just before.
+		// A register may race with stop() and land in the fresh pending map,
+		// leaving ch open forever; drain a response delivered just before the stop.
 		select {
 		case resp, ok := <-ch:
 			if ok && resp != nil {
@@ -392,7 +386,7 @@ func waitDemuxResponse(ctx context.Context, ch chan *Response, demux *MessageDem
 	}
 }
 
-// TCPRequester handles TCP requests.
+// TCPRequester performs REST-like requests over a persistent TCP framing connection.
 type TCPRequester struct {
 	*TCPConnection
 	baseURL url.URL
@@ -401,6 +395,9 @@ type TCPRequester struct {
 	psk       []byte
 	demuxerMu sync.Mutex
 	demuxer   *MessageDemuxer
+	// legacyReads counts in-flight legacy direct reads; the demuxer reader must
+	// let them drain first (their replies are unregistered and would be dropped).
+	legacyReads sync.WaitGroup
 
 	connectAddr      net.Addr
 	plainTransport   bool
@@ -409,8 +406,8 @@ type TCPRequester struct {
 	sslCAFile        string
 
 	restBase url.URL
-	// agentBase is the agent REST listener (Option.AgentPort) a forwarded SSE side
-	// channel dials: the engine listener does not relay X-Target-Host on streams.
+	// agentBase is the agent REST listener (Option.AgentPort) that forwarded SSE
+	// side channels dial: the main listener does not relay X-Target-Host on streams.
 	agentBase url.URL
 }
 
@@ -420,14 +417,11 @@ func (t *TCPRequester) Send(method, apiPath string, queries url.Values, headers 
 	return t.SendContext(context.Background(), method, apiPath, queries, headers, body)
 }
 
-// SendContext performs the REST-like request over TCP with the provided context.
-// The context cancels the send and, when the demuxer is active (EnableConcurrency/
-// Subscribe), the response wait. In legacy synchronous mode the blocking read is
-// not cancelable; use Close() to abort.
-//
-// When a refresh-capable TokenProvider is attached and the caller did not set an
-// explicit Authorization header, a 401 triggers exactly one refresh and replay
-// (same as the HTTP requester).
+// SendContext performs the REST-like request over TCP; ctx cancels the send and,
+// when the demuxer is active (EnableConcurrency/Subscribe), the response wait.
+// In legacy synchronous mode the blocking read is not cancelable; use Close() to
+// abort. With a refresh-capable TokenProvider attached and no caller-set
+// Authorization header, a 401 triggers exactly one refresh and request replay.
 func (t *TCPRequester) SendContext(ctx context.Context, method, apiPath string, queries url.Values,
 	headers map[string]string, body io.Reader) (int, []byte, http.Header, error) {
 	u := t.baseURL
@@ -436,8 +430,7 @@ func (t *TCPRequester) SendContext(ctx context.Context, method, apiPath string, 
 		u.RawQuery = queries.Encode()
 	}
 
-	// Buffer the body only when a 401 refresh-retry may replay it (TCP bodies are
-	// small; the file-upload path sends no body here).
+	// Buffer the body only when a 401 refresh-retry may replay it.
 	_, callerAuth := headers[headerAuthorization]
 	provider := t.getTokenProvider()
 	refreshable := provider != nil && provider.CanRefresh() && !callerAuth
@@ -485,7 +478,7 @@ func hydrateFramedRequest(data *Request, req *http.Request, clientAddress string
 	}
 
 	// The upload arm is (POST, /appmesh/files): GET and DELETE share the path,
-	// so the arm must be selected by the method too.
+	// so the method selects the arm.
 	isUploadArm := data.HTTPMethod == http.MethodPost && data.RequestURI == restPathFiles
 	if !isUploadArm && req.Body != nil {
 		bodyBytes, err := io.ReadAll(req.Body)
@@ -602,9 +595,9 @@ func (t *TCPRequester) sendWithRetry(ctx context.Context, method string, u url.U
 		wasConnected := t.TCPConnection.Connected()
 		resp, err := t.request(req)
 		if err != nil {
-			// The daemon idle-closes pooled connections; the transport closes
-			// itself on the first I/O error, so a connection that was live and
-			// is now closed was stale. Replay idempotent requests once.
+			// The server idle-closes pooled connections and the transport closes
+			// itself on the first I/O error, so a connection live before and dead
+			// after the send was stale: replay idempotent requests once.
 			if !transportRetried && wasConnected && !t.TCPConnection.Connected() &&
 				replayableRequest(req.Context(), method, body, bodyBytes) {
 				transportRetried = true
@@ -658,17 +651,21 @@ func (t *TCPRequester) request(req *http.Request) (*Response, error) {
 		return nil, err
 	}
 
-	return sendFramedRequest(req.Context(), t.getDemuxer(), data.UUID, buf, t.SendMessage,
+	demux, legacyDone := t.resolveRequestRoute()
+	if legacyDone != nil {
+		defer legacyDone()
+	}
+
+	return sendFramedRequest(req.Context(), demux, data.UUID, buf, t.SendMessage,
 		func() ([]byte, error) { return t.ReadMessageContext(req.Context()) })
 }
 
 func (t *TCPRequester) enableDemuxer() {
 	t.demuxerMu.Lock()
 	defer t.demuxerMu.Unlock()
-	// Replace a stopped demuxer rather than keeping it. stop() (any readLoop error, e.g. a
-	// daemon restart) leaves the object in place but not running, and every later request
-	// would then silently fall back to the uncancelable legacy read path for the lifetime
-	// of the process.
+	// Replace a stopped demuxer instead of keeping it: after stop() (any readLoop
+	// error, e.g. a server restart) every later request would silently fall back
+	// to the uncancelable legacy read path for the life of the process.
 	if t.demuxer != nil && t.demuxer.isRunning() {
 		return
 	}
@@ -676,7 +673,7 @@ func (t *TCPRequester) enableDemuxer() {
 		logf("enableDemuxer: connect failed: %v", err)
 		return
 	}
-	t.demuxer = newMessageDemuxer(t.TCPConnection.ReadMessage)
+	t.demuxer = newMessageDemuxer(t.gatedRead)
 	t.demuxer.start()
 }
 
@@ -697,6 +694,25 @@ func (t *TCPRequester) getDemuxer() *MessageDemuxer {
 	t.demuxerMu.Lock()
 	defer t.demuxerMu.Unlock()
 	return t.demuxer
+}
+
+// resolveRequestRoute returns the running demuxer for this request, or counts
+// it as an in-flight legacy direct read so the demuxer reader waits for it.
+func (t *TCPRequester) resolveRequestRoute() (*MessageDemuxer, func()) {
+	t.demuxerMu.Lock()
+	defer t.demuxerMu.Unlock()
+	if t.demuxer != nil && t.demuxer.isRunning() {
+		return t.demuxer, nil
+	}
+	t.legacyReads.Add(1)
+	return nil, t.legacyReads.Done
+}
+
+// gatedRead keeps the demuxer reader from consuming frames while legacy direct
+// reads resolved before the upgrade are still between send and recv.
+func (t *TCPRequester) gatedRead() ([]byte, error) {
+	t.legacyReads.Wait()
+	return t.TCPConnection.ReadMessage()
 }
 
 func (t *TCPRequester) newEphemeralRequester() *TCPRequester {
@@ -726,9 +742,12 @@ type WSSRequester struct {
 	baseURL url.URL
 
 	tokenState
-	psk            []byte
-	demuxerMu      sync.Mutex
-	demuxer        *MessageDemuxer
+	psk       []byte
+	demuxerMu sync.Mutex
+	demuxer   *MessageDemuxer
+	// legacyReads counts in-flight legacy direct reads; the demuxer reader must
+	// let them drain first (their replies are unregistered and would be dropped).
+	legacyReads    sync.WaitGroup
 	connectMu      sync.Mutex
 	connectedToken string
 	sslClientCert  string
@@ -739,16 +758,14 @@ type WSSRequester struct {
 }
 
 // ensureConnected (re)establishes the WebSocket before a request is sent.
-// A live session is kept across token rotations (the upgrade pinned its
-// principal; closing it would kill the demuxer reader and every active
-// subscription — the refreshed bearer applies on the next natural reconnect).
-// A session established WITHOUT a bearer pins no
-// principal, so it is rebuilt once a token becomes available.
+// A live session survives token rotations (the upgrade pinned its principal;
+// closing it would kill the demuxer reader and every active subscription), so
+// the refreshed bearer applies on the next natural reconnect. A session
+// established without a bearer is rebuilt once a token becomes available.
 func (w *WSSRequester) ensureConnected() error {
 	token := w.getAccessToken()
-	// Snapshot demuxer state before taking connectMu: enableDemuxer holds
-	// demuxerMu while calling into here (connectMu), so connectMu must never
-	// wait on demuxerMu in return.
+	// Snapshot demuxer state before connectMu: enableDemuxer holds demuxerMu
+	// while calling in here (connectMu), so connectMu must never wait on demuxerMu.
 	demuxerActive := false
 	if d := w.getDemuxer(); d != nil && d.isRunning() {
 		demuxerActive = true
@@ -759,9 +776,9 @@ func (w *WSSRequester) ensureConnected() error {
 		if w.connectedToken != "" || token == "" || demuxerActive {
 			return nil
 		}
-		// Anonymous session, bearer now available: upgrade it. A running demuxer
-		// (checked above) defers the upgrade to the next natural reconnect —
-		// closing its socket would broadcast a spurious disconnect to every
+		// Anonymous session with a bearer now available: rebuild it. A running
+		// demuxer (checked above) defers this to the next natural reconnect —
+		// closing the socket would broadcast a spurious disconnect to every
 		// active subscription.
 		w.WSSConnection.Close()
 	}
@@ -778,14 +795,11 @@ func (w *WSSRequester) Send(method string, apiPath string, queries url.Values, h
 	return w.SendContext(context.Background(), method, apiPath, queries, headers, body)
 }
 
-// SendContext performs the request over WSS with the provided context.
-// The context cancels the send and, when the demuxer is active (EnableConcurrency/
-// Subscribe), the response wait. In legacy synchronous mode the blocking read is
-// not cancelable; use Close() to abort.
-//
-// When a refresh-capable TokenProvider is attached and the caller did not set an
-// explicit Authorization header, a 401 triggers exactly one refresh and replay
-// (same as the HTTP requester).
+// SendContext performs the request over WSS; ctx cancels the send and, when the
+// demuxer is active (EnableConcurrency/Subscribe), the response wait. In legacy
+// synchronous mode the blocking read is not cancelable; use Close() to abort.
+// With a refresh-capable TokenProvider attached and no caller-set Authorization
+// header, a 401 triggers exactly one refresh and request replay.
 func (w *WSSRequester) SendContext(ctx context.Context, method string, apiPath string, queries url.Values,
 	headers map[string]string, body io.Reader) (int, []byte, http.Header, error) {
 	u := w.baseURL
@@ -905,7 +919,12 @@ func (w *WSSRequester) request(req *http.Request) (*Response, error) {
 		return nil, err
 	}
 
-	return sendFramedRequest(req.Context(), w.getDemuxer(), data.UUID, buf, w.SendMessage, w.ReadMessage)
+	demux, legacyDone := w.resolveRequestRoute()
+	if legacyDone != nil {
+		defer legacyDone()
+	}
+
+	return sendFramedRequest(req.Context(), demux, data.UUID, buf, w.SendMessage, w.ReadMessage)
 }
 
 func (w *WSSRequester) enableDemuxer() {
@@ -916,11 +935,9 @@ func (w *WSSRequester) enableDemuxer() {
 	}
 	w.demuxerMu.Unlock()
 
-	// Connect WITHOUT holding demuxerMu: ensureConnected snapshots demuxer state
-	// (getDemuxer takes demuxerMu) and the sync.Mutex is not reentrant.
-	// Connect before starting the reader so the demuxer reads a live socket from
-	// its first frame (a reader started against an unconnected transport would
-	// error out immediately and broadcast a spurious disconnect).
+	// Connect WITHOUT holding demuxerMu: ensureConnected takes demuxerMu via
+	// getDemuxer and sync.Mutex is not reentrant. Connect before starting the
+	// reader so the demuxer's first frames read a live socket.
 	if err := w.ensureConnected(); err != nil {
 		logf("enableDemuxer: connect failed: %v", err)
 		return
@@ -928,12 +945,11 @@ func (w *WSSRequester) enableDemuxer() {
 
 	w.demuxerMu.Lock()
 	defer w.demuxerMu.Unlock()
-	// Re-check: another enableDemuxer may have won the race while the lock was
-	// released during the connect.
+	// Re-check: another enableDemuxer may have connected while the lock was released.
 	if w.demuxer != nil && w.demuxer.isRunning() {
 		return
 	}
-	w.demuxer = newMessageDemuxer(w.WSSConnection.ReadMessage)
+	w.demuxer = newMessageDemuxer(w.gatedRead)
 	w.demuxer.start()
 }
 
@@ -941,4 +957,23 @@ func (w *WSSRequester) getDemuxer() *MessageDemuxer {
 	w.demuxerMu.Lock()
 	defer w.demuxerMu.Unlock()
 	return w.demuxer
+}
+
+// resolveRequestRoute returns the running demuxer for this request, or counts
+// it as an in-flight legacy direct read so the demuxer reader waits for it.
+func (w *WSSRequester) resolveRequestRoute() (*MessageDemuxer, func()) {
+	w.demuxerMu.Lock()
+	defer w.demuxerMu.Unlock()
+	if w.demuxer != nil && w.demuxer.isRunning() {
+		return w.demuxer, nil
+	}
+	w.legacyReads.Add(1)
+	return nil, w.legacyReads.Done
+}
+
+// gatedRead keeps the demuxer reader from consuming frames while legacy direct
+// reads resolved before the upgrade are still between send and recv.
+func (w *WSSRequester) gatedRead() ([]byte, error) {
+	w.legacyReads.Wait()
+	return w.WSSConnection.ReadMessage()
 }

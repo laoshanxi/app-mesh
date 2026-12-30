@@ -3,12 +3,15 @@
 Pure unit tests: they stub the transport and never touch a daemon.
 """
 import os
+import queue
 import sys
 import threading
 import time
 import unittest
 from unittest import TestCase
 from unittest.mock import patch
+
+import msgpack
 
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..")))
 
@@ -167,6 +170,141 @@ class TestSubscribeConformance(TestCase):
         finally:
             demuxer.stop()
 
+    def test_s8_send_failure_releases_pending_entries(self):
+        """Conformance: S8 — a transport send failure releases the pending entry
+        registered before the send, otherwise each failed request leaks a waiter."""
+        from appmesh.exceptions import AppMeshConnectionError
+        from appmesh.subscribe import MessageDemuxer
+
+        class BrokenSendTransport:
+            """send_message always fails; the reader idles so only the request side runs."""
+
+            def send_message(self, data):
+                raise AppMeshConnectionError("socket closed during send")
+
+            def receive_message(self):
+                time.sleep(0.05)
+                return None
+
+        demuxer = MessageDemuxer(BrokenSendTransport())
+        demuxer.start()
+        try:
+            with self.assertRaises(AppMeshConnectionError):
+                demuxer.send_and_receive("req-leak", b"request-bytes", timeout=5)
+            self.assertEqual({}, demuxer._pending, "failed send must not leave a pending waiter")
+            self.assertEqual({}, demuxer._pending_responses, "failed send must not leave a pending response slot")
+        finally:
+            demuxer.stop()
+
+    class GatedTransport:
+        """Answers every request with a 200 for its own uuid; the first receive blocks
+        until released so the test controls when the legacy direct read completes."""
+
+        def __init__(self):
+            self._responses = queue.Queue()
+            self.sent = threading.Event()
+            self.release_first = threading.Event()
+            self.receive_count = 0
+            self.closed = False
+
+        def set_bearer_token(self, token):
+            pass
+
+        def connected(self):
+            return not self.closed
+
+        def connect(self):
+            pass
+
+        def send_message(self, data):
+            req = msgpack.unpackb(data, raw=False)
+            if req["request_uri"].endswith("/subscribe"):
+                body = b'{"subscription_id":"sub-1","app_name":"demo","events":["START"]}'
+            else:
+                body = b'{"name":"legacy-app"}'
+            resp = {
+                "uuid": req["uuid"],
+                "request_uri": req["request_uri"],
+                "http_status": 200,
+                "body_msg_type": "application/json",
+                "body": body,
+                "headers": {},
+            }
+            self._responses.put(msgpack.packb(resp))
+            self.sent.set()
+
+        def receive_message(self):
+            self.receive_count += 1
+            if self.receive_count == 1:
+                self.release_first.wait(10)
+            try:
+                return self._responses.get(timeout=0.5)
+            except queue.Empty:
+                from appmesh.exceptions import AppMeshTimeoutError
+
+                raise AppMeshTimeoutError("no scripted response") from None
+
+        def close(self):
+            self.closed = True
+
+        def __str__(self):
+            return "tcp://gated"
+
+    def test_demuxer_start_waits_for_in_flight_direct_read(self):
+        """A subscribe starting while a legacy request is still reading must not let the
+        new reader thread consume that request's response: the direct read registers
+        itself and _ensure_demuxer drains it before starting the reader."""
+        from appmesh.client_tcp import AppMeshClientTCP
+
+        transport = self.GatedTransport()
+        client = AppMeshClientTCP(ssl_verify=False, plain_transport=True, bearer_token="tok")
+        client.tcp_transport = transport
+
+        legacy_done = threading.Event()
+        legacy_result = {}
+
+        def do_legacy_read():
+            try:
+                legacy_result["app"] = client.get_app("legacy-app")
+            except Exception as e:  # pylint: disable=broad-exception-caught
+                legacy_result["error"] = e
+            finally:
+                legacy_done.set()
+
+        reader = threading.Thread(target=do_legacy_read, daemon=True)
+        reader.start()
+        self.assertTrue(transport.sent.wait(5), "legacy request must have been sent")
+
+        sub_done = threading.Event()
+        sub_result = {}
+
+        def do_subscribe():
+            try:
+                sub_result["result"] = client.subscribe("demo", ["START"])
+            except Exception as e:  # pylint: disable=broad-exception-caught
+                sub_result["error"] = e
+            finally:
+                sub_done.set()
+
+        subscriber = threading.Thread(target=do_subscribe, daemon=True)
+        subscriber.start()
+        # The subscribe thread parks in _ensure_demuxer with the demuxer assigned but
+        # not started while the legacy read holds the barrier.
+        deadline = time.time() + 5
+        while time.time() < deadline and not (client._demuxer and not client._demuxer._running):
+            time.sleep(0.01)
+        self.assertIsNotNone(client._demuxer, "subscribe must have created the demuxer")
+        self.assertFalse(client._demuxer._running, "reader must not start before the direct read drains")
+
+        transport.release_first.set()
+        self.assertTrue(legacy_done.wait(10))
+        self.assertNotIn("error", legacy_result, f"legacy read failed: {legacy_result.get('error')}")
+        self.assertEqual("legacy-app", legacy_result["app"].name)
+        self.assertTrue(sub_done.wait(10))
+        self.assertNotIn("error", sub_result, f"subscribe failed: {sub_result.get('error')}")
+        self.assertEqual("sub-1", sub_result["result"].subscription_id)
+        self.assertTrue(client._demuxer._running, "reader starts once the direct read drained")
+
     def test_atomic_add_starts_demuxer_before_request(self):
         """The reader must own the connection before atomic register_app can emit START."""
         from types import SimpleNamespace
@@ -228,6 +366,10 @@ class TestSubscribeConformance(TestCase):
                 self._running = True
 
         client = SimpleNamespace(_transport=FakeTransport(), _demuxer=SimpleNamespace(_running=False))
+        # _ensure_demuxer drains the direct-read barrier before starting the reader.
+        client._legacy_reads = 0
+        client._legacy_reads_cond = threading.Condition()
+        client._get_reads_barrier = lambda: client._legacy_reads_cond
         with patch("appmesh.transport_mixin.MessageDemuxer", FakeDemuxer):
             TransportClientMixin._ensure_demuxer(client)
 

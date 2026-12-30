@@ -5,16 +5,14 @@ if (typeof window !== 'undefined' && typeof window.document !== 'undefined') {
 
 import AppMeshClient, { AppMeshError } from './appmesh.js'
 
-// Wire header the daemon stamps on worker tasks (X-AppMesh-Process-Key); module-private.
+// Wire header authenticating worker task requests; the value is the process key
+// the App Mesh service issued to this process (APP_MESH_PROCESS_KEY).
 const _HTTP_HEADER_KEY_X_APPMESH_PROCESS_KEY = 'X-AppMesh-Process-Key'
 
 /**
- * Error thrown when the daemon reports HTTP 412: this process key was superseded
+ * Error thrown when the server reports HTTP 412: this process key was superseded
  * by a newer process instance and the caller should stop serving.
- *
- * Subclasses AppMeshError with `statusCode` fixed to 412, so existing catch-based
- * callers keep working. Counterpart of Python `AppMeshProcessSupersededError`,
- * Go `ErrProcessSuperseded` and Rust `AppMeshError::ProcessSuperseded`.
+ * Subclasses AppMeshError with `statusCode` fixed to 412.
  */
 class ProcessSupersededError extends AppMeshError {
   /**
@@ -43,9 +41,9 @@ function _isTcpAddressObject (value) {
 }
 
 /**
- * Internal sentinel: AppMeshWorkerTCP passes this as `options.client` to tell the base
- * constructor to skip building a default HTTP client (the TCP client is created lazily
- * by _ensureClient()). Callers passing `client: null`/`undefined` still get the default.
+ * Internal sentinel: AppMeshWorkerTCP passes this as `options.client` so the base
+ * constructor skips building a default HTTP client (the TCP client is created
+ * lazily by _ensureClient()). `client: null`/`undefined` still get the default.
  * @private
  */
 const _DEFER_CLIENT = Symbol('appmesh.deferClient')
@@ -53,7 +51,7 @@ const _DEFER_CLIENT = Symbol('appmesh.deferClient')
 /**
  * Worker SDK for App Mesh application interacting with the local App Mesh REST service over HTTPS.
  *
- * Build-in runtime environment variables required:
+ * Built-in runtime environment variables required:
  *   - APP_MESH_PROCESS_KEY
  *   - APP_MESH_APPLICATION_NAME
  *
@@ -151,19 +149,18 @@ class AppMeshWorker {
   }
 
   /**
-   * Fetch task data in the currently running App Mesh application process.
+   * Fetch the task payload an invoking client pushed to this application process.
    *
-   * Used by App Mesh application process to obtain the payload from App Mesh service
-   * that a client pushed to it. This method retries transient failures indefinitely
-   * until successful or cancelled via {@link AppMeshWorker#stop}; HTTP 400/412 stop
-   * the loop. Cancellation resolves `null`.
+   * Retries transient failures indefinitely until successful or cancelled via
+   * {@link AppMeshWorker#stop}; HTTP 400/412 stop the loop. Cancellation resolves
+   * `null`.
    *
    * @async
    * @returns {Promise<string|Buffer|null>} The raw payload bytes/body provided by the
    *   invoking client, or `null` when the fetch loop was cancelled via stop()
-   * @throws {ProcessSupersededError} The daemon reported HTTP 412 — this process key was
+   * @throws {ProcessSupersededError} The server reported HTTP 412 — this process key was
    *   superseded by a newer process instance.
-   * @throws {WorkerRejectedError} The daemon reported a permanent HTTP 400; an app entry
+   * @throws {WorkerRejectedError} The server reported a permanent HTTP 400; an app entry
    *   point should stop serving and exit.
    */
   async fetchTask() {
@@ -221,15 +218,13 @@ class AppMeshWorker {
   }
 
   /**
-   * Return the result of a server-side invocation back to the original client.
-   *
-   * Used by App Mesh application process to post the result to App Mesh service
-   * after processing payload data so the invoking client can retrieve it.
+   * Post the result of a task invocation back to the server so the invoking
+   * client can retrieve it.
    *
    * @async
-   * @param {string|Buffer} result - Result payload to be delivered back to the client as-is
+   * @param {string|Buffer} result - Result payload delivered to the client as-is
    * @returns {Promise<void>}
-   * @throws {Error} If the task return fails
+   * @throws {Error} If the result delivery fails
    */
   async sendTaskResult(result) {
     const { processKey, appName } = this._getRuntimeEnv()
@@ -290,8 +285,8 @@ class AppMeshWorker {
 /**
  * Worker SDK for interacting with the local App Mesh service over TCP (TLS).
  *
- * This class extends AppMeshWorker to use TCP transport instead of HTTP.
- * Requires the AppMeshClientTCP implementation.
+ * This class extends AppMeshWorker to use TCP transport instead of HTTP; the
+ * TCP client is created lazily on first use.
  *
  * @extends AppMeshWorker
  *
@@ -366,7 +361,7 @@ class AppMeshWorkerTCP extends AppMeshWorker {
   }
 
   /**
-   * Fetch task data (overrides parent to ensure TCP client is initialized)
+   * Fetch task data; the TCP connection is established lazily on first call.
    */
   async fetchTask() {
     await this._ensureClient()
@@ -374,7 +369,7 @@ class AppMeshWorkerTCP extends AppMeshWorker {
   }
 
   /**
-   * Return task result (overrides parent to ensure TCP client is initialized)
+   * Post the task result; the TCP connection is established lazily on first call.
    */
   async sendTaskResult(result) {
     await this._ensureClient()
@@ -382,7 +377,7 @@ class AppMeshWorkerTCP extends AppMeshWorker {
   }
 
   /**
-   * Push a task partial (overrides parent to ensure TCP client is initialized)
+   * Push a task partial; the TCP connection is established lazily on first call.
    */
   async sendTaskPartial(partial) {
     await this._ensureClient()
@@ -391,7 +386,6 @@ class AppMeshWorkerTCP extends AppMeshWorker {
 
   /**
    * Close the TCP connection and release resources.
-   * Should be called when done using the server.
    */
   close () {
     if (this._client && typeof this._client.close === 'function') {
@@ -401,8 +395,8 @@ class AppMeshWorkerTCP extends AppMeshWorker {
 }
 
 /**
- * Context manager helper for AppMeshWorker
- * Provides automatic resource cleanup
+ * Run `callback` with a worker created by `serverFactory`, always closing the
+ * worker afterwards.
  *
  * @param {Function} serverFactory - Function that creates a worker instance
  * @param {Function} callback - Async function to execute with the worker

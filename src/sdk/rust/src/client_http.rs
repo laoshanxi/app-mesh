@@ -91,7 +91,6 @@ impl HTTPRequester {
         })
     }
 
-    /// Convert reqwest::Response to http::Response<Bytes>
     async fn to_http_response(resp: reqwest::Response) -> Result<http::Response<Bytes>> {
         let status = resp.status();
         let headers = resp.headers().clone();
@@ -117,13 +116,11 @@ impl HTTPRequester {
                 .or_insert_with(|| format!("{}{}", HTTP_HEADER_AUTH_BEARER, token));
         }
 
-        // client-side port may be a host-side mapping that does not exist on the target.
         if let Some(forward_to) = self.forward_to.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
             headers.insert(HTTP_HEADER_KEY_FORWARDING_HOST.to_string(), forward_to.clone());
         }
-        // Fresh per-request nonce for the daemon's replay protection (enforce by
-        // default), even when request signing is not enabled. An explicit signer
-        // rewrites the same header with the nonce it signs.
+        // Fresh per-request nonce for the daemon's replay protection, even when request
+        // signing is off; an explicit signer rewrites the same header with the nonce it signs.
         headers.entry(HTTP_HEADER_KEY_X_NONCE.to_string()).or_insert_with(new_nonce);
     }
 
@@ -162,7 +159,6 @@ impl HTTPRequester {
     }
 
     /// Execute a request and return the raw `reqwest::Response` without buffering the body.
-    // Private two-caller helper; the shapes mirror the Requester::send signature.
     #[allow(clippy::too_many_arguments)]
     async fn execute(
         &self,
@@ -191,11 +187,9 @@ impl HTTPRequester {
         fail_on_error: bool,
         signed_body_sha256: Option<String>,
     ) -> Result<reqwest::Response> {
-        // Signed requests carry a percent-only encoded query on the wire
-        // (space → %20, never '+'): reqwest's `.query()` form-encodes a space
-        // as '+', which the daemon keeps literal, so the daemon-visible decoded
-        // values would differ from the signed ones. Unsigned requests keep the
-        // library-default `.query()` serialization untouched.
+        // Signed requests percent-encode the query themselves (space → %20, never '+'):
+        // reqwest's `.query()` form-encodes, and the daemon keeps a '+' literal, so the
+        // values it decodes would differ from the signed ones. Unsigned requests are untouched.
         let signing = signed_body_sha256.is_some();
         // Sign the exact URL reqwest sends: the url crate normalizes escapes, and
         // `Url::join` would drop a base path prefix from the signed path.
@@ -519,14 +513,9 @@ impl AppMeshClient {
             return self.req.send(method, path, body, headers, query, fail_on_error).await;
         };
 
-        // Keep the first response available so a static/non-refreshable provider still
-        // reports the Engine's 401. The body is a borrowed byte slice that the requester
-        // copies per send, so every request here is replayable; the retry gate is the
-        // provider's refresh grant: refresh once after a 401 when the request
-        // body can be re-sent. The rejected token is passed along so the
-        // provider can coalesce racing refreshes instead of issuing a second grant.
-        // A signed request only spends the single-use refresh token when the server
-        // pins the 401 on the bearer (should_refresh_on_unauthorized).
+        // First pass runs with fail_on_error=false so a static provider still surfaces the Engine's 401.
+        // On a bearer-attributed 401, refresh once (passing the rejected token so the provider can
+        // coalesce racing refreshes) and replay the request; bodies are copied per send, so replay is safe.
         let signed = self.req.request_signer().is_some();
         let response = self.req.send(method.clone(), path, body, headers.clone(), query.clone(), false).await?;
         let www_authenticate = response.headers().get("WWW-Authenticate").and_then(|v| v.to_str().ok());
@@ -990,10 +979,8 @@ impl AppMeshClient {
         let body_bytes = serde_json::to_vec(app)?;
         if subscribe_events.is_some() {
             if self.req.supports_demuxer() {
-                // START may arrive before the add-app response on a persistent
-                // connection, so the demuxer must own the read side first. The
-                // provider-managed bearer is pushed first so a WSS upgrade (when
-                // not yet connected) authenticates with a fresh token.
+                // START may arrive before the add-app response, so the demuxer must own the read
+                // side first; the bearer is refreshed first so a WSS upgrade authenticates freshly.
                 self.refresh_requester_token().await?;
                 self.req.enable_demuxer().await?;
             } else {
@@ -1074,10 +1061,9 @@ impl AppMeshClient {
             q.insert("events".to_string(), e.join(","));
             q
         });
-        // Enable the demuxer before the request even when no callback was supplied:
-        // otherwise an event racing the response can be consumed by the direct reader.
-        // A provider-managed bearer is pushed first so the WSS upgrade (when the
-        // transport is not yet connected) authenticates with a fresh token.
+        // The demuxer is enabled before the request even without a callback: an event racing
+        // the response would otherwise be consumed by the direct reader. The bearer is pushed
+        // first so a WSS upgrade authenticates with a fresh token.
         self.refresh_requester_token().await?;
         self.req.enable_demuxer().await?;
 
@@ -1184,9 +1170,8 @@ impl AppMeshClient {
             HTTP_QUERY_KEY_SYNC => "1",
             HTTP_QUERY_KEY_TIMEOUT => max_time,
         };
-        // A lifecycle value <= 0 means "none declared": the key stays out of the
-        // request so the daemon's exit grace governs the run instance instead of
-        // an armed removal hold (the daemon treats a present key as declared).
+        // lifecycle <= 0 omits the key: the daemon treats a present key as a declared
+        // lifecycle and arms a removal hold instead of its default exit grace.
         if lifecycle > 0 {
             query.insert(HTTP_QUERY_KEY_LIFECYCLE.to_string(), lifecycle.to_string());
         }
@@ -1248,7 +1233,7 @@ impl AppMeshClient {
             None => content.len() as i64,
         };
         let mut position = position;
-        // Exactly at the ceiling is accepted; the check must precede the "complete" exit.
+        // Exactly at the ceiling is accepted.
         fn check_ceiling(len: usize, max_output_bytes: Option<u64>, run_name: &str) -> Result<()> {
             match max_output_bytes {
                 Some(max) if len as u64 > max => Err(AppMeshError::OutputLimitExceeded {
@@ -1414,16 +1399,13 @@ impl AppMeshClient {
                 }
             }
 
-            // Real completion: clean up the temp run app.
             if app_out.exit_code.is_some() {
                 let _ = self.delete_app(&run.app_name).await;
                 return Ok(app_out.exit_code);
             }
 
-            // Transport error or timeout: the app may still be running, so do not
-            // delete it — the app is removed only on a real exit.
-            // A 404 is different: the daemon purges the run registration shortly
-            // after exit, which must surface as AppRemoved, not a caller-side timeout.
+            // A 404 surfaces as AppRemoved, not a caller-side timeout: the daemon purges the
+            // run registration shortly after exit. Other transport errors leave the run in place.
             if app_out.status_code == StatusCode::NOT_FOUND.as_u16() {
                 return Err(AppMeshError::AppRemoved);
             }
@@ -1448,8 +1430,7 @@ impl AppMeshClient {
                 Method::POST,
                 &format!("/appmesh/apps/{}/task", encode_path_segment(name)),
                 Some(&body_bytes),
-                // openapi types the task body as application/octet-stream; the
-                // payload is JSON bytes sent unlabeled.
+                // Sent without a Content-Type label: the task route treats the body as opaque bytes.
                 None,
                 Some(query),
                 true,
@@ -1470,7 +1451,7 @@ impl AppMeshClient {
         }
     }
 
-    /// Query map of the output stream route (Python `follow_output`).
+    /// Query map of the output stream route.
     pub(crate) fn output_stream_query(
         stdout_position: i64,
         process_uuid: &str,
@@ -1607,8 +1588,8 @@ pub(crate) fn task_body_bytes(data: Value) -> Result<Vec<u8>> {
     }
 }
 
-/// Terminal marker of a server-sent-events stream (the `end` frame; the value
-/// a Python generator returns as `StreamEnd`). See docs/source/Streaming.md.
+/// Terminal marker of a server-sent-events stream (the `end` frame).
+/// See docs/source/Streaming.md.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct StreamEnd {
     /// exit | removed | timeout | eof | final | disconnected | error | closed (peer cut the stream).
@@ -1626,7 +1607,7 @@ pub struct StreamEnd {
 }
 
 impl StreamEnd {
-    /// Build the marker from an `end` frame payload (Python `end_from_payload`).
+    /// Build the marker from an `end` frame payload.
     fn from_payload(payload: &Value, result: Option<String>) -> Self {
         Self {
             reason: payload.get("reason").and_then(Value::as_str).unwrap_or("closed").to_string(),
@@ -1638,8 +1619,7 @@ impl StreamEnd {
         }
     }
 
-    /// Turn an error/timeout terminal reason into the matching error
-    /// (Python `raise_on_error_end`); the natural ends pass.
+    /// Turn an error/timeout terminal reason into the matching error; the natural ends pass.
     fn check(&self) -> Result<()> {
         match self.reason.as_str() {
             "error" => {
@@ -1669,8 +1649,7 @@ pub(crate) enum SseKind {
 }
 
 /// Incremental `text/event-stream` frame parser: a blank line dispatches a
-/// frame, `event:`/`data:` lines set its fields, `:` lines are heartbeats
-/// (Python `iter_sse_events`).
+/// frame, `event:`/`data:` lines set its fields, `:` lines are heartbeats.
 struct SseParser {
     event: String,
     data: Vec<u8>,
@@ -1700,13 +1679,13 @@ impl SseParser {
             return Ok(Some((event, payload)));
         }
         if line.starts_with(':') {
-            return Ok(None); // heartbeat comment (": ping")
+            return Ok(None);
         }
         if let Some(value) = line.strip_prefix("event:") {
             self.event = value.trim().to_string();
         } else if let Some(value) = line.strip_prefix("data:") {
             if self.has_data {
-                self.data.push(b'\n'); // multi-line data joins with a newline
+                self.data.push(b'\n');
             }
             self.data.extend_from_slice(value.trim_start().as_bytes());
             self.has_data = true;
@@ -1752,7 +1731,6 @@ impl SseStream {
             return Ok(None);
         }
         loop {
-            // Dispatch every complete line already buffered before reading more.
             while let Some(line) = pop_line(&mut self.pending) {
                 if let Some((event, payload)) = self.parser.feed_line(&line)? {
                     if let Some(chunk) = self.dispatch(&event, payload)? {
@@ -1767,7 +1745,7 @@ impl SseStream {
             match self.resp.chunk().await? {
                 Some(chunk) => self.pending.extend_from_slice(&chunk),
                 None => {
-                    // Peer closed without a terminal end frame (Python "closed").
+                    // Peer closed without a terminal end frame: surface as a "closed" end.
                     self.terminal = Some(StreamEnd { reason: "closed".into(), ..Default::default() });
                     return Ok(None);
                 }
@@ -1833,8 +1811,8 @@ impl RunStream {
     /// Next stdout chunk; `None` once the run finished (see [`Self::end`]).
     pub async fn next(&mut self) -> Result<Option<String>> {
         let item = self.stream.next().await;
-        // The run ends on the terminal frame or a stream error alike: the
-        // temporary app must not outlive the stream (Python deletes in `finally`).
+        // The temporary app must not outlive the stream: clean up on both the
+        // terminal frame and a stream error.
         if item.is_err() || matches!(item, Ok(None)) {
             self.cleanup().await;
         }
@@ -1938,8 +1916,8 @@ pub(crate) fn sse_base_url<'a>(
 
 /// Open a `text/event-stream` request over a direct HTTPS connection: the
 /// framed transports cannot carry a chunked stream, so TCP/WSS clients
-/// redirect here (same side-channel shape as their file transfers;
-/// Python `_sse_request`). Stream endpoints sign the empty-string body hash.
+/// redirect here (the same side-channel shape as their file transfers).
+/// Stream endpoints sign the empty-string body hash.
 ///
 /// With `forward_to` set the request goes to `agent_base_url` with `X-Target-Host`;
 /// without it the engine listener (`base_url`) serves the stream locally. The same
@@ -2111,7 +2089,6 @@ impl AppMeshClient {
     /// Download a remote file (`preserve_permissions` applies returned POSIX
     /// metadata best-effort; empty `local_file` defaults to the remote basename).
     pub async fn download_file(&self, remote_file: &str, local_file: &str, preserve_permissions: bool) -> Result<()> {
-        // Empty local_file: derive the local path from the remote file's basename.
         let local_file = if local_file.is_empty() {
             Path::new(remote_file).file_name().and_then(|n| n.to_str()).unwrap_or(remote_file)
         } else {
@@ -2299,11 +2276,9 @@ impl AppMeshClient {
     /// Parse a timeout value that can be either integer seconds or an ISO 8601
     /// duration string (e.g., `"P1W"`, `"P2DT12H"`).
     pub fn parse_duration(timeout: &str) -> Result<i32> {
-        // Try integer first
         if let Ok(secs) = timeout.parse::<i32>() {
             return Ok(secs);
         }
-        // Try ISO 8601
         let dur = iso8601_duration::Duration::parse(timeout)
             .map_err(|e| AppMeshError::ConfigurationError(format!("Invalid duration '{}': {:?}", timeout, e)))?;
         // Approximate conversion (months ≈ 30 days, years ≈ 365 days)

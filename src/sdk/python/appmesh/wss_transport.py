@@ -9,7 +9,8 @@ from typing import Optional, Union, Tuple
 from .exceptions import AppMeshConnectionError, AppMeshTimeoutError
 
 try:
-    from websocket import create_connection, WebSocketException, WebSocketTimeoutException
+    from websocket import WebSocket, create_connection, WebSocketException, WebSocketTimeoutException
+    from websocket._abnf import frame_buffer
 except ImportError as exc:
     raise ImportError(
         "websocket-client library is required for WSS support. Install it with: pip install websocket-client"
@@ -19,7 +20,9 @@ except ImportError as exc:
 class WSSTransport:
     """WebSocket Secure (WSS) Transport layer with TLS support using synchronous websocket-client library."""
 
-    WSS_MAX_BLOCK_SIZE = 100 * 1024 * 1024
+    # 160 MiB clears the daemon's 128 MiB forward-stream ceiling with headroom and
+    # bounds how much a hostile peer can make the client buffer.
+    WSS_MAX_BLOCK_SIZE = 160 * 1024 * 1024
     WSS_CONNECT_TIMEOUT = 30
     WSS_MESSAGE_TIMEOUT = 60
 
@@ -44,10 +47,6 @@ class WSSTransport:
                 - tuple: (cert_path, key_path)
             plain_transport: Dial ws:// without TLS (daemon
                 SSL.SSLEnabled=false behind a gateway); TLS stays the default.
-
-        Note:
-            This implementation uses synchronous blocking sockets for WebSocket connections.
-            No threading or asyncio is involved for simplicity and reliability.
         """
         self.address = address
         self.ssl_verify = ssl_verify
@@ -100,6 +99,7 @@ class WSSTransport:
                 self._websocket = create_connection(
                     uri,
                     timeout=self._connect_timeout,
+                    class_=_BoundedWebSocket,
                     subprotocols=["appmesh-ws"],
                     sslopt=None,
                     header=[f"Authorization: Bearer {self._bearer_token}"] if self._bearer_token else [],
@@ -138,6 +138,7 @@ class WSSTransport:
             self._websocket = create_connection(
                 uri,
                 timeout=self._connect_timeout,
+                class_=_BoundedWebSocket,
                 subprotocols=["appmesh-ws"],
                 sslopt=sslopt if sslopt else None,
                 header=headers,
@@ -196,8 +197,8 @@ class WSSTransport:
                 signal; an empty list or ``None`` is also accepted for compatibility.
 
         Note:
-            WebSocket handles message framing automatically,
-            so we don't need to add a length header. Just send msgpack-serialized data directly.
+            The WebSocket layer frames messages itself; no length header is
+            added (unlike TCPTransport).
         """
         if not self._websocket:
             raise AppMeshConnectionError("Cannot send message: not connected")
@@ -250,3 +251,26 @@ class WSSTransport:
         except Exception as e:  # pylint: disable=broad-exception-caught
             self.close()
             raise AppMeshConnectionError(f"Error receiving message: {e}") from e
+
+
+class _BoundedFrameBuffer(frame_buffer):
+    """Frame reader that rejects oversized declared lengths before the payload is read."""
+
+    def __init__(self, recv_fn, skip_utf8_validation: bool, max_payload: int):
+        super().__init__(recv_fn, skip_utf8_validation)
+        self._max_payload = max_payload
+
+    def recv_length(self) -> None:
+        super().recv_length()
+        if self.length > self._max_payload:
+            raise AppMeshConnectionError(f"Message size {self.length} exceeds maximum {self._max_payload}")
+
+
+class _BoundedWebSocket(WebSocket):
+    """WebSocket using _BoundedFrameBuffer (websocket-client has no receive size cap)."""
+
+    def __init__(self, **options):
+        super().__init__(**options)
+        self.frame_buffer = _BoundedFrameBuffer(
+            self._recv, options.get("skip_utf8_validation", False), WSSTransport.WSS_MAX_BLOCK_SIZE
+        )

@@ -200,7 +200,16 @@ func TestMessageDemuxerLogsDroppedMalformedMessages(t *testing.T) {
 
 type fakeWaitRequester struct {
 	demuxer *MessageDemuxer
+	mu      sync.Mutex
 	actions []string
+}
+
+// record is safe for concurrent callers: WaitForRun's output probe runs on its
+// own goroutine alongside the waiter's setup requests.
+func (f *fakeWaitRequester) record(action string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.actions = append(f.actions, action)
 }
 
 func (f *fakeWaitRequester) Send(method string, apiPath string, queries url.Values, headers map[string]string,
@@ -210,7 +219,7 @@ func (f *fakeWaitRequester) Send(method string, apiPath string, queries url.Valu
 
 func (f *fakeWaitRequester) SendContext(ctx context.Context, method string, apiPath string, queries url.Values,
 	headers map[string]string, body io.Reader) (int, []byte, http.Header, error) {
-	f.actions = append(f.actions, "request")
+	f.record("request")
 	switch {
 	case method == http.MethodPut && strings.HasPrefix(apiPath, "/appmesh/apps/"):
 		return http.StatusOK, []byte(`{"name":"atomic-app","subscription_id":"sub-add"}`), http.Header{}, nil
@@ -231,10 +240,16 @@ func (f *fakeWaitRequester) getTokenProvider() TokenProvider { return nil }
 func (f *fakeWaitRequester) setForwardTo(string)             {}
 func (f *fakeWaitRequester) getForwardTo() string            { return "" }
 func (f *fakeWaitRequester) setRequestSigner(*requestSigner) {}
-func (f *fakeWaitRequester) enableDemuxer()                  { f.actions = append(f.actions, "demuxer") }
+func (f *fakeWaitRequester) enableDemuxer()                  { f.record("demuxer") }
 func (f *fakeWaitRequester) getDemuxer() *MessageDemuxer     { return f.demuxer }
 
 func newWaitHarness() (*AppMeshClient, chan []byte) {
+	demuxer, msgCh := newWaitDemuxer()
+	return &AppMeshClient{req: &fakeWaitRequester{demuxer: demuxer}}, msgCh
+}
+
+// newWaitDemuxer returns a started demuxer fed from the returned channel.
+func newWaitDemuxer() (*MessageDemuxer, chan []byte) {
 	msgCh := make(chan []byte, 10)
 	readFn := func() ([]byte, error) {
 		data, ok := <-msgCh
@@ -245,13 +260,18 @@ func newWaitHarness() (*AppMeshClient, chan []byte) {
 	}
 	demuxer := newMessageDemuxer(readFn)
 	demuxer.start()
-	return &AppMeshClient{req: &fakeWaitRequester{demuxer: demuxer}}, msgCh
+	return demuxer, msgCh
 }
 
 func pushEvent(t *testing.T, msgCh chan []byte, subID string, eventType string, data string) {
 	t.Helper()
-	body := fmt.Sprintf(`{"subscription_id":"%s","event_type":"%s","app_name":"waitapp","timestamp":0,`+
-		`"sequence":1,"data":%s}`, subID, eventType, data)
+	pushTopicEvent(t, msgCh, subID, "waitapp", eventType, data)
+}
+
+func pushTopicEvent(t *testing.T, msgCh chan []byte, subID string, appName string, eventType string, data string) {
+	t.Helper()
+	body := fmt.Sprintf(`{"subscription_id":"%s","event_type":"%s","app_name":"%s","timestamp":0,`+
+		`"sequence":1,"data":%s}`, subID, eventType, appName, data)
 	resp := &Response{
 		UUID:        "evt-" + eventType,
 		RequestURI:  EventURI,
@@ -290,6 +310,86 @@ func TestWaitForRunDisconnectUnblocks(t *testing.T) {
 	require.ErrorIs(t, err, ErrTransportDisconnected)
 	assert.Nil(t, code)
 	assert.Less(t, time.Since(start), 10*time.Second, "disconnect must unblock the wait, not run into the timeout")
+}
+
+// fakeRegisteredRunRequester answers the registeredRunBase probe so WaitForRun
+// also subscribes the base application topic of the run instance.
+type fakeRegisteredRunRequester struct {
+	fakeWaitRequester
+}
+
+func (f *fakeRegisteredRunRequester) SendContext(ctx context.Context, method string, apiPath string,
+	queries url.Values, headers map[string]string, body io.Reader) (int, []byte, http.Header, error) {
+	if method == http.MethodGet && apiPath == "/appmesh/apps/waitapp" {
+		return http.StatusOK, []byte(`{"name":"waitapp"}`), http.Header{}, nil
+	}
+	return f.fakeWaitRequester.SendContext(ctx, method, apiPath, queries, headers, body)
+}
+
+func newRegisteredRunHarness() (*AppMeshClient, chan []byte) {
+	demuxer, msgCh := newWaitDemuxer()
+	return &AppMeshClient{req: &fakeRegisteredRunRequester{
+		fakeWaitRequester: fakeWaitRequester{demuxer: demuxer}}}, msgCh
+}
+
+// Base-topic EXIT association: the START matching the run's ProcUid binds the pid,
+// and only the bound pid's EXIT on the shared base topic resolves the wait.
+func TestWaitForRunBaseTopicExitBinding(t *testing.T) {
+	const procUid = "proc-reg-1"
+
+	cases := []struct {
+		name         string
+		timeout      time.Duration
+		events       [][3]string // base-topic app name, event type, JSON data
+		wantCode     int
+		wantResolved bool
+	}{
+		{
+			name:    "matching START binds the pid whose EXIT resolves",
+			timeout: 5 * time.Second,
+			events: [][3]string{
+				{"waitapp", "START", `{"pid":4242,"process_uuid":"proc-reg-1"}`},
+				{"waitapp", "EXIT", `{"pid":9999,"exit_code":5}`},
+				{"waitapp", "EXIT", `{"pid":4242,"exit_code":7}`},
+			},
+			wantCode:     7,
+			wantResolved: true,
+		},
+		{
+			name:    "a sibling EXIT with an unbound pid never resolves",
+			timeout: 300 * time.Millisecond,
+			events: [][3]string{
+				{"waitapp", "START", `{"pid":4242,"process_uuid":"proc-reg-1"}`},
+				{"waitapp", "EXIT", `{"pid":9999,"exit_code":5}`},
+			},
+		},
+		{
+			name:    "without a binding START a base EXIT only probes output",
+			timeout: 300 * time.Millisecond,
+			events: [][3]string{
+				{"waitapp", "EXIT", `{"pid":4242,"exit_code":3}`},
+			},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			client, msgCh := newRegisteredRunHarness()
+			for _, event := range tc.events {
+				pushTopicEvent(t, msgCh, "sub-wait", event[0], event[1], event[2])
+			}
+
+			code, err := client.WaitForRun(context.Background(), &AppRun{AppName: "waitapp_1", ProcUid: procUid},
+				nil, tc.timeout)
+			require.NoError(t, err)
+			if !tc.wantResolved {
+				assert.Nil(t, code, "an unattributed base EXIT must not resolve the wait")
+				return
+			}
+			require.NotNil(t, code)
+			assert.Equal(t, tc.wantCode, *code)
+		})
+	}
 }
 
 func TestSubscribeOptionPath(t *testing.T) {

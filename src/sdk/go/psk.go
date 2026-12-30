@@ -14,8 +14,7 @@ import (
 	"github.com/edsrzf/mmap-go"
 )
 
-// Managed-process proof wire layout, mirrored from the Engine's
-// src/daemon/security/SharedMemory.h.
+// Shared-memory layout of the managed-process proof handshake with the Engine.
 const (
 	// EnvPSKShmName carries the absolute path of the shared memory segment that
 	// holds the pre-shared key, from the Engine to a managed system process it

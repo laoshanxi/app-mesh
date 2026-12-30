@@ -1,6 +1,5 @@
 //
 // Access-token provider contract and implementations for App Mesh SDK clients.
-// This module is the SDK's single token-management abstraction.
 //
 // Providers own token acquisition and refresh. Engine clients consume only the
 // resulting access token and never receive passwords, refresh tokens, or OAuth
@@ -39,7 +38,6 @@ class StaticAccessTokenProvider {
     return token.trim();
   }
 
-  /** Return the current access token. */
   async getAccessToken() {
     return this._token;
   }
@@ -49,7 +47,6 @@ class StaticAccessTokenProvider {
     return false;
   }
 
-  /** Forget the in-memory token. */
   clear() {
     this._token = null;
   }
@@ -59,9 +56,16 @@ class StaticAccessTokenProvider {
 const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '::1', '[::1]']);
 const MIN_REFRESH_MARGIN_MS = 30000;
 
+// APPMESH_AUTH_ALLOW_HTTP is the operator opt-in for a plain-HTTP token endpoint on a
+// trusted network (e.g. a local test issuer); any value except empty/0/false/no enables it.
+function _envAllowsPlainHttp() {
+  const value = (typeof process !== 'undefined' && process.env) ? process.env.APPMESH_AUTH_ALLOW_HTTP : undefined;
+  return value != null && !['', '0', 'false', 'no'].includes(value.trim().toLowerCase());
+}
+
 /**
  * Validate the token endpoint URL: https is always allowed; http is allowed
- * only for loopback hosts (local development and tests).
+ * for loopback hosts, or anywhere when APPMESH_AUTH_ALLOW_HTTP is set.
  * @param {string} tokenUrl - Token endpoint URL
  * @returns {string} The validated URL
  * @throws {TypeError} If the URL is invalid or uses insecure transport
@@ -76,10 +80,10 @@ function validateTokenUrl(tokenUrl) {
   if (url.protocol === 'https:') {
     return tokenUrl;
   }
-  if (url.protocol === 'http:' && LOOPBACK_HOSTS.has(url.hostname.toLowerCase())) {
+  if (url.protocol === 'http:' && (LOOPBACK_HOSTS.has(url.hostname.toLowerCase()) || _envAllowsPlainHttp())) {
     return tokenUrl;
   }
-  throw new TypeError('tokenUrl must use https, or http only for loopback hosts (127.0.0.1, localhost, ::1)');
+  throw new TypeError('tokenUrl must use https, or http for loopback hosts only (set APPMESH_AUTH_ALLOW_HTTP to allow plain http)');
 }
 
 /**
@@ -89,13 +93,13 @@ function validateTokenUrl(tokenUrl) {
 class RefreshTokenProvider {
   /**
    * @param {Object} options
-   * @param {string} options.tokenUrl - Token endpoint URL (https, or http on loopback only)
+   * @param {string} options.tokenUrl - Token endpoint URL (https; http on loopback, or anywhere with APPMESH_AUTH_ALLOW_HTTP)
    * @param {string} [options.clientId='appmesh-cli'] - OAuth2 client id sent with the grant
    * @param {string} [options.accessToken] - Current access token
    * @param {string} [options.refreshToken] - Refresh token used to obtain new access tokens
    * @param {number} [options.expiresIn=0] - Access token lifetime in seconds; 0/unknown means refresh only on 401
    * @param {Object} [options.httpClient] - Axios instance override (TLS configuration, tests)
-   * @throws {TypeError} If tokenUrl is not https and not a loopback http URL
+   * @throws {TypeError} If tokenUrl is not https and plain http is not allowed (loopback or APPMESH_AUTH_ALLOW_HTTP)
    */
   constructor({ tokenUrl, clientId = 'appmesh-cli', accessToken, refreshToken, expiresIn = 0, httpClient } = {}) {
     this._tokenUrl = validateTokenUrl(tokenUrl);
@@ -127,7 +131,6 @@ class RefreshTokenProvider {
     return this._accessToken;
   }
 
-  /** A refresh is possible while a refresh token is stored. */
   canRefresh() {
     return !!this._refreshToken;
   }

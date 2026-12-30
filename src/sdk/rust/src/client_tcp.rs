@@ -7,7 +7,7 @@ use std::collections::HashMap;
 use std::fs::File;
 use std::io::{Read, Write};
 use std::path::Path;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 use uuid::Uuid;
 
 use crate::client_http::{
@@ -38,9 +38,8 @@ struct TCPMessageReader {
 impl MessageReader for TCPMessageReader {
     async fn read_message(&self) -> Result<Option<Vec<u8>>> {
         loop {
-            // Bound each blocking TLS read so the transport mutex is released
-            // regularly; the writer can then send requests while this reader owns
-            // response/event routing. TCPTransport retains partial frames.
+            // Bound each blocking TLS read so the transport mutex is released regularly and
+            // the writer can interleave sends; TCPTransport retains any partial frame.
             let transport = Arc::clone(&self.transport);
             let polled = tokio::task::spawn_blocking(move || {
                 let mut t = transport.lock().unwrap_or_else(|e| e.into_inner());
@@ -64,6 +63,10 @@ pub struct TCPRequester {
     token: Arc<Mutex<Option<String>>>,
     forward_to: Arc<Mutex<Option<String>>>,
     demuxer: Mutex<Option<Arc<MessageDemuxer>>>,
+    /// Direct reads started before the demuxer upgrade; `enable_demuxer` waits
+    /// for these to drain so its reader cannot consume an in-flight response.
+    in_flight_direct_reads: Mutex<usize>,
+    direct_reads_drained: Condvar,
     signer: std::sync::RwLock<Option<RequestSigner>>,
 }
 
@@ -75,6 +78,8 @@ impl TCPRequester {
             token: Arc::new(Mutex::new(None)),
             forward_to: Arc::new(Mutex::new(None)),
             demuxer: Mutex::new(None),
+            in_flight_direct_reads: Mutex::new(0),
+            direct_reads_drained: Condvar::new(),
             signer: std::sync::RwLock::new(None),
         }
     }
@@ -106,6 +111,13 @@ impl TCPRequester {
 
         ResponseMessage::deserialize(&resp_data).map_err(|e| AppMeshError::SerializationError(e.to_string()))
     }
+
+    /// Record a direct read finishing and wake a demuxer upgrade waiting on it.
+    fn direct_read_finished(&self) {
+        let mut in_flight = self.in_flight_direct_reads.lock().unwrap_or_else(|e| e.into_inner());
+        *in_flight -= 1;
+        self.direct_reads_drained.notify_one();
+    }
 }
 
 #[async_trait]
@@ -123,8 +135,16 @@ impl Requester for TCPRequester {
 
         // Register the pending request BEFORE sending so the demuxer read loop
         // cannot drop the response before a receiver exists.
-        let demuxer_opt = self.demuxer.lock().unwrap_or_else(|e| e.into_inner()).clone();
-        let active_demuxer = demuxer_opt.filter(|d| d.is_running());
+        let active_demuxer = {
+            let guard = self.demuxer.lock().unwrap_or_else(|e| e.into_inner());
+            let active = guard.as_ref().filter(|d| d.is_running()).cloned();
+            if active.is_none() {
+                // Count the roundtrip while the upgrade decision is still open:
+                // enable_demuxer drains this before spawning its reader.
+                *self.in_flight_direct_reads.lock().unwrap_or_else(|e| e.into_inner()) += 1;
+            }
+            active
+        };
         let rx = match &active_demuxer {
             Some(demuxer) => Some(demuxer.register_request(&req_uuid).await),
             None => None,
@@ -183,6 +203,8 @@ impl Requester for TCPRequester {
             Err(e) => {
                 if let Some(ref demuxer) = active_demuxer {
                     demuxer.unregister_request(&req_uuid).await;
+                } else {
+                    self.direct_read_finished();
                 }
                 return Err(e);
             }
@@ -197,7 +219,9 @@ impl Requester for TCPRequester {
                 }
             }
         } else {
-            self.read_response_direct()?
+            let resp = self.read_response_direct();
+            self.direct_read_finished();
+            resp?
         };
 
         let status = StatusCode::from_u16(resp.http_status as u16).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
@@ -250,6 +274,12 @@ impl Requester for TCPRequester {
         let mut guard = self.demuxer.lock().unwrap_or_else(|e| e.into_inner());
         if guard.as_ref().map(|d| d.is_running()).unwrap_or(false) {
             return Ok(());
+        }
+        // Hold the demuxer guard while draining: direct reads register under it,
+        // so none can start (and be stolen) after this wait succeeds.
+        let mut in_flight = self.in_flight_direct_reads.lock().unwrap_or_else(|e| e.into_inner());
+        while *in_flight > 0 {
+            in_flight = self.direct_reads_drained.wait(in_flight).unwrap_or_else(|e| e.into_inner());
         }
         let demuxer = Arc::new(MessageDemuxer::new());
         let reader = Arc::new(TCPMessageReader { transport: Arc::clone(&self.tcp_transport) });
@@ -360,7 +390,6 @@ impl AppMeshClientTCP {
     ///
     /// An empty `local_file` defaults to the basename of `remote_file`.
     pub async fn download_file(&self, remote_file: &str, local_file: &str, preserve_permissions: bool) -> Result<()> {
-        // Empty local_file: derive the local path from the remote file's basename.
         let local_file = if local_file.is_empty() {
             Path::new(remote_file).file_name().and_then(|n| n.to_str()).unwrap_or(remote_file)
         } else {
@@ -635,6 +664,7 @@ impl Drop for AppMeshClientTCP {
 mod tests {
     use super::*;
     use crate::ClientBuilderTCP;
+    use crate::tls_config::SslVerify;
     use byteorder::{BigEndian, ReadBytesExt, WriteBytesExt};
     use std::net::TcpListener;
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -780,5 +810,47 @@ mod tests {
         assert_eq!(conns.load(Ordering::SeqCst), 3);
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // Multi-thread runtime: the upgrade interleaves with a legacy roundtrip the
+    // way it does in production tasks, which a current-thread test cannot do.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn enable_demuxer_waits_for_in_flight_direct_reads() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            // Hold the connection open; no responses are needed.
+            let _conn = listener.accept();
+        });
+
+        let mut transport = TCPTransport::new(("127.0.0.1".to_string(), port), SslVerify::True, None, true);
+        transport.connect().unwrap();
+        let requester = Arc::new(TCPRequester::with_shared_transport(Arc::new(Mutex::new(transport))));
+
+        // Simulate a legacy roundtrip mid-flight: the upgrade must park until
+        // the slot drains instead of spawning a reader that steals the response.
+        *requester.in_flight_direct_reads.lock().unwrap() = 1;
+        let enable = tokio::spawn({
+            let requester = Arc::clone(&requester);
+            async move { requester.enable_demuxer().await }
+        });
+
+        // Parked enable holds the demuxer guard while waiting on the condvar.
+        let mut parked = false;
+        for _ in 0..1000 {
+            if requester.demuxer.try_lock().is_err() {
+                parked = true;
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+        // Release the drain slot before asserting: a failing assert must not
+        // leave the runtime shutdown blocked on the parked enable task.
+        *requester.in_flight_direct_reads.lock().unwrap() = 0;
+        requester.direct_reads_drained.notify_one();
+
+        assert!(parked, "enable_demuxer did not reach the drain wait");
+        tokio::time::timeout(std::time::Duration::from_secs(2), enable).await.unwrap().unwrap().unwrap();
+        assert!(requester.get_demuxer().map(|d| d.is_running()).unwrap_or(false));
     }
 }

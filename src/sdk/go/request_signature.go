@@ -20,8 +20,7 @@ import (
 // Opt-in HMAC request signing (docs/source/Security.md, "Request replay
 // protection and signatures"). The signature is an integrity layer on top of
 // bearer authentication, produced with a per-principal API key; it does not
-// replace the bearer token. Mirrors the daemon's
-// src/daemon/security/RequestSignature.cpp byte-for-byte.
+// replace the bearer token.
 const (
 	headerRequestKey = "X-Request-Key"
 	headerTimestamp  = "X-Timestamp"
@@ -31,11 +30,9 @@ const (
 
 // emptyBodySignedPaths are the streamed file endpoints: their body crosses the
 // wire as a stream (or a socket side channel), so they sign the empty-string
-// body hash instead of the file content. Documented exemption, same list the
-// daemon enforces hardening on. GET, POST and DELETE share the one canonical
-// file route and all sign the empty-body hash (daemon isFileRoute matches the
-// path regardless of the method). SSE stream endpoints match by suffix instead
-// (isEmptyBodySignedPath).
+// body hash instead of the file content. GET, POST and DELETE share the one
+// canonical file route and all sign the empty-body hash regardless of method.
+// SSE stream endpoints match by suffix instead (isEmptyBodySignedPath).
 var emptyBodySignedPaths = map[string]bool{
 	"/appmesh/files": true,
 }
@@ -81,15 +78,14 @@ func signCanonical(secret []byte, canonical string) string {
 	return hex.EncodeToString(mac.Sum(nil))
 }
 
-// canonicalRequestString mirrors RequestSignature::canonicalString byte-for-byte:
+// canonicalRequestString is the signed canonical form on the wire:
 // METHOD + "\n" + path + "\n" + sortedQuery + "\n" + bodySha256Hex + "\n" + timestamp + "\n" + nonce
 func canonicalRequestString(method, path, sortedQuery, bodySha256Hex, timestamp, nonce string) string {
 	return method + "\n" + path + "\n" + sortedQuery + "\n" + bodySha256Hex + "\n" + timestamp + "\n" + nonce
 }
 
 // canonicalQuery joins the decoded query parameters as "k=v" pairs with '&',
-// sorted by key then value — the exact form of RequestSignature::canonicalQuery.
-// A repeated key keeps only its first value, mirroring the daemon's query map.
+// sorted by key then value. A repeated key keeps only its first value.
 func canonicalQuery(query map[string]string) string {
 	pairs := make([][2]string, 0, len(query))
 	for key, value := range query {
@@ -113,8 +109,8 @@ func canonicalQuery(query map[string]string) string {
 	return b.String()
 }
 
-// canonicalQueryValues adapts url.Values to the daemon's first-value-per-key
-// query map (decoded values).
+// canonicalQueryValues adapts url.Values to a first-value-per-key map of
+// decoded query values.
 func canonicalQueryValues(query url.Values) map[string]string {
 	m := make(map[string]string, len(query))
 	for key, values := range query {
@@ -126,9 +122,8 @@ func canonicalQueryValues(query url.Values) map[string]string {
 }
 
 // encodeQueryPercentOnly encodes query like url.Values.Encode but escapes a
-// space as %20 instead of '+'. The daemon percent-decodes the query with '+'
-// kept literal, so a signed request must never rely on '+'-for-space: the
-// daemon-visible decoded values must equal the values the client signed.
+// space as %20 instead of '+': the server percent-decodes the query with '+'
+// kept literal, so the values the server decodes must equal the values signed.
 func encodeQueryPercentOnly(query url.Values) string {
 	if len(query) == 0 {
 		return ""
@@ -153,10 +148,9 @@ func encodeQueryPercentOnly(query url.Values) string {
 	return b.String()
 }
 
-// canonicalSigningPath returns the path the daemon signs: the trailing "/ws"
+// canonicalSigningPath returns the path that gets signed: the trailing "/ws"
 // of the WSS HTTPS data-channel file route selects the transfer channel, not
-// the signed resource, so it is dropped (the daemon's
-// RequestHardening::canonicalFileRoute; docs/source/Security.md, "Request
+// the signed resource, so it is dropped (docs/source/Security.md, "Request
 // replay protection and signatures"). Every other path passes through.
 func canonicalSigningPath(path string) string {
 	if path == "/appmesh/files/ws" {
@@ -201,14 +195,13 @@ func newRequestNonce() string {
 }
 
 // signHTTPRequest attaches the four signature headers to a plain HTTP request.
-// query carries the decoded parameter values the daemon will see (the caller
+// query carries the decoded parameter values the server will see (the caller
 // must have encoded the wire query with encodeQueryPercentOnly). The request
 // path is taken exactly as sent (still percent-encoded), not decoded — except
 // the WSS data-channel "/ws" routes, which sign the route without the trailing
-// "/ws" (canonicalSigningPath, mirroring the daemon). The body is consumed to
-// compute its hash and replaced with an equivalent reader; the streamed file
-// and SSE endpoints keep their body untouched and sign the empty-string hash
-// instead.
+// "/ws" (canonicalSigningPath). The body is consumed to compute its hash and
+// replaced with an equivalent reader; the streamed file and SSE endpoints keep
+// their body untouched and sign the empty-string hash instead.
 func signHTTPRequest(req *http.Request, query url.Values, signer *requestSigner) error {
 	if signer == nil {
 		return nil

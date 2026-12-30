@@ -20,9 +20,8 @@ import org.json.JSONObject;
  * subscription took effect, deduplicates by byte offset, and waits for the process
  * to finish or the connection to drop.
  *
- * <p>Topic contract (docs/source/engine/AppManagement.md, "Lifecycle events"):
- * {@code PROCESS_START}/{@code PROCESS_EXIT} of an on-demand run instance are
- * published under its <b>base application's name</b>, while STDOUT and
+ * <p>Topic contract: {@code PROCESS_START}/{@code PROCESS_EXIT} of an on-demand run
+ * instance are published under its <b>base application's name</b>, while STDOUT and
  * registration-scoped events (REMOVED) keep the {@code <base>_N} instance name.
  * For an ad-hoc run the instance name is also the event name.
  *
@@ -53,10 +52,9 @@ final class AsyncRunWaiter {
     }
 
     /**
-     * Strip the engine-generated {@code _<index>} suffix from a run instance name.
+     * Strip the {@code _<index>} suffix from a run instance name.
      *
-     * <p>{@code Configuration::generateRunAppName} appends {@code _<index>} to the
-     * base name; a base name may itself end in {@code _<digits>}, so only the last
+     * <p>A base name may itself end in {@code _<digits>}, so only the last
      * group goes. Returns {@code null} when there is no trailing group.
      */
     private static String runBaseCandidate(String instanceName) {

@@ -23,7 +23,7 @@ import java.util.UUID;
 public class AppMeshClientWSS extends AppMeshClient {
     private static final int WSS_BLOCK_SIZE = 64 * 1024;
     private static final String HTTP_USER_AGENT_WSS = "appmesh/java/wss";
-    private static final int FILE_TRANSFER_TIMEOUT = 120000; // 120 seconds
+    private static final int FILE_TRANSFER_TIMEOUT = 120000;
     /** Agent REST listener port; a forwarded SSE side channel relays through it. */
     private static final int DEFAULT_AGENT_PORT = 6060;
 
@@ -97,7 +97,7 @@ public class AppMeshClientWSS extends AppMeshClient {
 
         /**
          * Agent REST listener port a forwarded SSE side channel dials instead of the
-         * engine listener (which refuses X-Target-Host on stream routes). Defaults to 6060.
+         * service listener (which refuses X-Target-Host on stream routes). Defaults to 6060.
          */
         public Builder agentPort(int agentPort) {
             this.agentPort = agentPort;
@@ -136,7 +136,7 @@ public class AppMeshClientWSS extends AppMeshClient {
             return this;
         }
 
-        /** Initialize with an existing JWT token (no server verification). */
+        /** Use an existing JWT access token as-is; it is never validated or refreshed. */
         public Builder jwtToken(String jwtToken) {
             base.jwtToken(jwtToken);
             return this;
@@ -198,7 +198,7 @@ public class AppMeshClientWSS extends AppMeshClient {
     }
 
     /** A forwarded side channel dials the agent REST listener ({@code Builder.agentPort});
-     * the engine listener behind the WSS port refuses those streams. */
+     * the service listener behind the WSS port refuses those streams. */
     @Override
     protected String sseRequestBaseURL() {
         String target = getForwardTo();
@@ -271,39 +271,34 @@ public class AppMeshClientWSS extends AppMeshClient {
 
             byte[] data = req.serialize();
 
-            ResponseMessage resp;
+            ResponseMessage resp = null;
             if (demuxer != null && demuxer.isRunning()) {
-                demuxer.registerPending(req.uuid);
-                try {
-                    // Re-check after register: racing stop()'s pending.clear() would leave the latch never counted down
-                    if (!demuxer.isRunning()) {
-                        throw new TransportDisconnectedException("connection lost before request was sent");
-                    }
-                    wssTransport.sendMessage(data);
-                    resp = demuxer.waitForResponse(req.uuid);
-                    if (resp == null) {
-                        throw new TransportDisconnectedException("connection lost while waiting for response");
-                    }
-                } finally {
-                    demuxer.unregisterPending(req.uuid);
-                }
+                resp = demuxerExchange(demuxer, req, data);
             } else {
+                boolean demuxerStarted = false;
                 synchronized (wssTransport) {
-                    wssTransport.sendMessage(data);
-                    while (true) {
-                        byte[] respBuf = wssTransport.receiveMessage();
-                        if (respBuf == null || respBuf.length == 0) {
-                            wssTransport.close();
-                            throw new IOException("WebSocket connection broken");
+                    // ensureDemuxer starts its reader under this monitor: re-check and route
+                    // through the demuxer instead of letting its reader drain this response.
+                    demuxerStarted = demuxer != null && demuxer.isRunning();
+                    if (!demuxerStarted) {
+                        wssTransport.sendMessage(data);
+                        while (true) {
+                            byte[] respBuf = wssTransport.receiveMessage();
+                            if (respBuf == null || respBuf.length == 0) {
+                                wssTransport.close();
+                                throw new IOException("WebSocket connection broken");
+                            }
+                            resp = ResponseMessage.deserialize(respBuf);
+                            if (MessageDemuxer.EVENT_URI.equals(resp.requestUri)) {
+                                continue;
+                            }
+                            break;
                         }
-                        resp = ResponseMessage.deserialize(respBuf);
-                        if (MessageDemuxer.EVENT_URI.equals(resp.requestUri)) {
-                            continue;
-                        }
-                        break;
                     }
                 }
-                if (!req.uuid.equals(resp.uuid)) {
+                if (demuxerStarted) {
+                    resp = demuxerExchange(demuxer, req, data);
+                } else if (!req.uuid.equals(resp.uuid)) {
                     throw new IOException("Response UUID mismatch: expected " + req.uuid + ", got " + resp.uuid);
                 }
             }
@@ -316,6 +311,27 @@ public class AppMeshClientWSS extends AppMeshClient {
             throw e;
         } catch (Exception e) {
             throw new IOException("WSS transport error: " + e.getMessage(), e);
+        }
+    }
+
+    /**
+     * Send over the demuxer connection and wait for the response matched by UUID.
+     */
+    private ResponseMessage demuxerExchange(MessageDemuxer demuxer, RequestMessage req, byte[] data) throws IOException {
+        demuxer.registerPending(req.uuid);
+        try {
+            // Re-check after register: racing stop()'s pending.clear() would leave the latch never counted down
+            if (!demuxer.isRunning()) {
+                throw new TransportDisconnectedException("connection lost before request was sent");
+            }
+            wssTransport.sendMessage(data);
+            ResponseMessage resp = demuxer.waitForResponse(req.uuid);
+            if (resp == null) {
+                throw new TransportDisconnectedException("connection lost while waiting for response");
+            }
+            return resp;
+        } finally {
+            demuxer.unregisterPending(req.uuid);
         }
     }
 
@@ -384,7 +400,8 @@ public class AppMeshClientWSS extends AppMeshClient {
         }
         conn.setConnectTimeout(FILE_TRANSFER_TIMEOUT);
         conn.setReadTimeout(FILE_TRANSFER_TIMEOUT);
-        // Streamed file download: sign the empty-string body hash (documented exemption).
+        // Streamed file download: sign the empty-string body hash; the file content is
+        // not bound into the signature.
         applyRequestSignature(conn, "GET", "/appmesh/files/ws");
 
         int responseCode = conn.getResponseCode();
@@ -542,8 +559,12 @@ public class AppMeshClientWSS extends AppMeshClient {
                 throw new IOException("Failed to connect WSS transport for event demuxer", e);
             }
         }
-        demuxer = new MessageDemuxer(() -> wssTransport.receiveMessage());
-        demuxer.start();
+        // Start the reader under the transport monitor the legacy send+read holds, so an
+        // in-flight legacy read drains its own response before the reader can consume it.
+        synchronized (wssTransport) {
+            demuxer = new MessageDemuxer(() -> wssTransport.receiveMessage());
+            demuxer.start();
+        }
     }
 
     /**
@@ -587,18 +608,12 @@ public class AppMeshClientWSS extends AppMeshClient {
         super.close();
     }
 
-    /**
-     * Create a REST connection reusing the base client's SSL configuration.
-     */
     private HttpURLConnection createSecureConnection(URL url) throws IOException {
         HttpURLConnection conn = (HttpURLConnection) url.openConnection();
         applySSL(conn);
         return conn;
     }
 
-    /**
-     * Convert body to bytes.
-     */
     private byte[] convertToBytes(Object body) {
         if (body == null) {
             return new byte[0];
@@ -612,9 +627,6 @@ public class AppMeshClientWSS extends AppMeshClient {
         return body.toString().getBytes(StandardCharsets.UTF_8);
     }
 
-    /**
-     * Read error stream content for better error messages.
-     */
     private String readErrorStream(HttpURLConnection conn) {
         try (InputStream errorStream = conn.getErrorStream()) {
             if (errorStream == null) {

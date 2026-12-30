@@ -351,12 +351,10 @@ public class Utils {
     }
 
 
-    /** Generate a multipart form boundary string. */
     static String generateBoundary() {
         return "----WebKitFormBoundary" + Long.toHexString(System.currentTimeMillis());
     }
 
-    /** Write a file as multipart/form-data to the output stream. */
     static void writeMultipartFormData(OutputStream output, String boundary, File file) throws IOException {
         String lineFeed = "\r\n";
         String fileName = file.getName();
@@ -378,10 +376,7 @@ public class Utils {
         output.write(("--" + boundary + "--" + lineFeed).getBytes());
     }
 
-    /**
-     * Read the error stream from an HTTP connection.
-     * Returns empty string if the error stream is null.
-     */
+    /** Read the error stream body; empty string when absent or unreadable. */
     static String readErrorResponse(HttpURLConnection conn) {
         try {
             InputStream errorStream = conn.getErrorStream();

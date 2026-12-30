@@ -252,7 +252,7 @@ pub struct Application {
     /// `owner_principal_id`; the daemon ignores this mutable value in requests.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub owner_display_name: Option<String>,
-    /// Present only in daemon responses (omitted by `AsJson` when unset).
+    /// Present only in daemon responses.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub execution_user: Option<String>,
     /// True only for daemon-managed system applications.
@@ -306,8 +306,10 @@ pub struct Application {
 }
 
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
 /// One subscribed application event (status change, output, exit).
+/// The daemon omits keys on some event types; missing fields deserialize as defaults.
+#[serde(default)]
 pub struct AppEvent {
     pub subscription_id: String,
     pub event_type: String,
@@ -478,7 +480,7 @@ impl ApplicationBuilder {
     }
 
     /// Set RBAC permission (encoded as `others_permission * 10 + group_permission`:
-    /// ones digit = group, tens digit = others — matches the daemon's `checkOwnerPermission`).
+    /// ones digit = group, tens digit = others).
     pub fn permission(mut self, group: Permission, others: Permission) -> Self {
         self.app.permission = Some(others as u32 * 10 + group as u32);
         self
@@ -558,6 +560,28 @@ mod tests {
         let action: ExitAction = serde_json::from_str("\"deferred\"").unwrap();
         assert_eq!(action, ExitAction::Unknown("deferred".to_string()));
         assert_eq!(serde_json::to_string(&action).unwrap(), "\"deferred\"");
+    }
+
+    #[test]
+    fn app_event_missing_fields_deserialize_with_defaults() {
+        // The daemon does not emit every key on every event type; a missing
+        // field must fall back to its default instead of dropping the event.
+        let event: AppEvent = serde_json::from_str(r#"{"subscription_id":"sub-1","event_type":"OUTPUT"}"#).unwrap();
+        assert_eq!(event.subscription_id, "sub-1");
+        assert_eq!(event.event_type, "OUTPUT");
+        assert_eq!(event.app_name, "");
+        assert_eq!(event.timestamp, 0);
+        assert_eq!(event.sequence, 0);
+        assert_eq!(event.data, serde_json::Value::Null);
+
+        let empty: AppEvent = serde_json::from_str("{}").unwrap();
+        assert_eq!(empty, AppEvent::default());
+    }
+
+    #[test]
+    fn app_event_non_object_still_fails() {
+        assert!(serde_json::from_str::<AppEvent>("[1,2,3]").is_err());
+        assert!(serde_json::from_str::<AppEvent>("\"junk\"").is_err());
     }
 
     #[test]

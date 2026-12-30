@@ -7,6 +7,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"os"
 	"strings"
 	"sync"
 	"time"
@@ -17,7 +18,8 @@ const defaultRefreshClientID = "appmesh-cli"
 // RefreshTokenConfig carries the OAuth2 inputs for a RefreshTokenProvider.
 type RefreshTokenConfig struct {
 	// TokenURL is the token endpoint, e.g. https://host:6060/auth/token. It
-	// must use https, or http only on a loopback host (127.0.0.1, localhost, ::1).
+	// must use https, or http only on a loopback host (127.0.0.1, localhost, ::1)
+	// or when the APPMESH_AUTH_ALLOW_HTTP environment variable opts in.
 	TokenURL string
 	// ClientID is the OAuth client; defaults to "appmesh-cli" when empty.
 	ClientID string
@@ -64,8 +66,9 @@ func NewRefreshTokenProvider(cfg RefreshTokenConfig) (*RefreshTokenProvider, err
 	switch parsed.Scheme {
 	case "https":
 	case "http":
-		if !isLoopbackHost(parsed.Hostname()) {
-			return nil, fmt.Errorf("token URL over http is only allowed on loopback hosts, got host %q", parsed.Hostname())
+		if !isLoopbackHost(parsed.Hostname()) && !envAllowsPlainHTTP() {
+			return nil, fmt.Errorf("token URL over http is only allowed on loopback hosts or with the "+
+				"APPMESH_AUTH_ALLOW_HTTP opt-in, got host %q", parsed.Hostname())
 		}
 	default:
 		return nil, fmt.Errorf("token URL must use https (or http on a loopback host), got scheme %q", parsed.Scheme)
@@ -102,6 +105,17 @@ func isLoopbackHost(host string) bool {
 	}
 	ip := net.ParseIP(host)
 	return ip != nil && ip.IsLoopback()
+}
+
+// envAllowsPlainHTTP reports the APPMESH_AUTH_ALLOW_HTTP operator opt-in that
+// enables a plain-HTTP token endpoint on a trusted network (e.g. a local test issuer).
+func envAllowsPlainHTTP() bool {
+	switch strings.ToLower(strings.TrimSpace(os.Getenv("APPMESH_AUTH_ALLOW_HTTP"))) {
+	case "", "0", "false", "no":
+		return false
+	default:
+		return true
+	}
 }
 
 // AccessToken returns the current access token, refreshing proactively when
@@ -219,7 +233,7 @@ func (p *RefreshTokenProvider) refreshLocked() (string, error) {
 	}
 	p.accessToken = grant.AccessToken
 	// Rotation: only a returned refresh token replaces the stored one; its
-	// absence keeps the old one valid (Dex rotation with reuseInterval).
+	// absence keeps the old one valid.
 	if grant.RefreshToken != "" {
 		p.refreshToken = grant.RefreshToken
 	}

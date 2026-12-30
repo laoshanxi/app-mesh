@@ -166,8 +166,9 @@ public class TCPTransport implements AutoCloseable {
 
     /**
      * Receives a framed message.
-     * 
-     * @return byte array of body, or null if EOF/Empty frame (length 0).
+     *
+     * @return body bytes, or an empty array for a zero-length frame (the file-transfer
+     *         EOF signal)
      */
     public byte[] receiveMessage() throws IOException {
         synchronized (readLock) {

@@ -64,7 +64,6 @@ func init() {
 
 // Application represents the application configuration and status.
 type Application struct {
-	// Main definition
 	Name             string  `json:"name"`
 	OwnerPrincipalID *string `json:"owner_principal_id,omitempty"`
 	// OwnerDisplayName is response-only presentation data; authorization uses OwnerPrincipalID.
@@ -91,7 +90,7 @@ type Application struct {
 	// launch file; "pipe" keeps the write end open for SendInput.
 	Stdin *string `json:"stdin,omitempty"`
 
-	// Time
+	// Time fields are Unix seconds.
 	ValidFrom     *int64 `json:"start_time"`
 	ValidUntil    *int64 `json:"end_time"`
 	LastStartTime *int64 `json:"last_start_time"`
@@ -101,13 +100,12 @@ type Application struct {
 
 	StopGracePeriod *string   `json:"stop_grace_period"`
 	Behavior        *Behavior `json:"behavior"`
-	// Short running definition
 	// Interval schedules the app periodically: integer seconds or a duration string.
 	Interval *string `json:"interval"`
 	// CronSchedule schedules the app with a cron expression string.
 	CronSchedule *string `json:"cron_schedule"`
 
-	// Runtime attributes
+	// Runtime attributes reported by the server (response-only).
 	Pid *int `json:"pid"`
 	// ProcessUser is the OS user name of the process; distinct from the owning principal.
 	ProcessUser *string `json:"pid_user"`
@@ -126,7 +124,7 @@ type Application struct {
 	// MemoryUsage is the process tree RSS in bytes (JSON tag "memory" is wire-fixed).
 	MemoryUsage *int `json:"memory"`
 	// UUID identifies a run-application process.
-	UUID *string `json:"process_uuid,omitempty"` // For run application
+	UUID *string `json:"process_uuid,omitempty"`
 	// StdoutFileCount is the read-only count of rotated output files; the configured retention is StdoutBackupCount.
 	StdoutFileCount *int `json:"stdout_file_count"`
 
@@ -226,8 +224,8 @@ type UploadOptions struct {
 	Overwrite bool
 }
 
-// applyUploadOptions maps upload options onto the wire headers. The last
-// occurrence of an option wins, matching variadic override semantics.
+// applyUploadOptions maps upload options onto the wire headers; any
+// Overwrite=true among the variadic opts turns it on.
 func applyUploadOptions(headers map[string]string, opts []UploadOptions) {
 	for _, opt := range opts {
 		if opt.Overwrite {

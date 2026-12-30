@@ -36,7 +36,6 @@ pub use oauth::{
     StaticAccessTokenProvider, TokenProvider, TokenSet, TokenSetProviderOptions, DEFAULT_OAUTH_SCOPE, DEFAULT_OAUTH_SCOPES,
 };
 pub use request_signature::RequestSigner;
-// Canonical worker names.
 pub use constants::{EVENT_TYPE_DISCONNECTED, SYNC_RUN_OUTPUT_PAGE_BYTES, SYNC_RUN_TRUNCATED_RETENTION_SECONDS};
 pub use subscribe::EventCallback;
 pub use worker_http::AppMeshWorker;

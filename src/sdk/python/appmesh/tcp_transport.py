@@ -18,9 +18,8 @@ logger = logging.getLogger(__name__)
 class TCPTransport:
     """TCP Transport layer with TLS support."""
 
-    # Message framing header: two big-endian unsigned 32-bit integers
-    # (magic number 0x07C707F8 followed by body length), 8 bytes total.
-    # Must match the C++ service implementation.
+    # Wire framing: every frame is an 8-byte header (magic 0x07C707F8, then the
+    # body length, both big-endian uint32) followed by the body bytes.
     TCP_MESSAGE_HEADER_LENGTH = 8
     TCP_MESSAGE_MAGIC = 0x07C707F8
     TCP_MAX_BLOCK_SIZE = 1024 * 1024 * 1024
@@ -209,8 +208,8 @@ class TCPTransport:
         Receive a message with prefixed header.
 
         Returns:
-            Message data, or ``b""`` for a zero-length EOF frame (earlier releases
-            returned ``None``; both are falsy).
+            Message data, or ``b""`` for a zero-length EOF frame (falsy, so callers
+            can treat it as end-of-stream).
         """
         sock = self._socket
         if not sock:
