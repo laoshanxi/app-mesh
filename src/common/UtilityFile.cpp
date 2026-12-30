@@ -352,13 +352,19 @@ bool Utility::createDirectory(const std::string &path, fs::perms perms)
 	if (!isDirExist(path))
 	{
 		const fs::path directoryPath = fs::path(path);
-		if (!fs::create_directories(directoryPath))
+		std::error_code ec;
+		// A concurrent creator may win the race; an existing directory is success.
+		const bool created = fs::create_directories(directoryPath, ec);
+		if (ec)
 		{
-			LOG_ERR << fname << "Failed to create directory <" << path << "> with error: " << last_error_msg();
+			LOG_ERR << fname << "Failed to create directory <" << path << "> with error: " << ec.message();
 			return false;
 		}
-		LOG_DBG << fname << "Created directory <" << path << ">";
-		fs::permissions(directoryPath, perms);
+		if (created)
+		{
+			LOG_DBG << fname << "Created directory <" << path << ">";
+			fs::permissions(directoryPath, perms);
+		}
 	}
 	return true;
 }
