@@ -11,7 +11,7 @@ TARGET=""
 PROFILE=""
 if [[ "${1:-}" == "--file" ]]; then
     MODE=file
-    [[ $# -ge 4 ]] || { echo "${USAGE}" >&2; exit 2; }
+    [[ $# -ge 3 ]] || { echo "${USAGE}" >&2; exit 2; }
     TARGET=$2
     PROFILE=$3
 else
@@ -35,6 +35,7 @@ EDITOR_ARGS=("${PROFILE}-operator")
 }
 
 STOPPED=0
+MANAGED=0
 cleanup() {
     local rc=$?
     trap - EXIT
@@ -49,21 +50,31 @@ cleanup() {
 }
 trap cleanup EXIT
 
+# File mode also serves hosts without the appmesh.service unit (local validation).
+systemd_unit_present() {
+    command -v systemctl >/dev/null 2>&1 &&
+        systemctl list-unit-files appmesh.service --no-legend 2>/dev/null | grep -q .
+}
+
 # The policy file is rewritten by the daemon on exit, so it must be edited
 # while the service is stopped.
 stop_service() {
     if [[ "${MODE}" == "container" ]]; then
         docker stop "${TARGET}" >/dev/null
-    else
+    elif systemd_unit_present; then
         systemctl stop appmesh >/dev/null
+    else
+        echo "warn: no appmesh.service unit found; the daemon may be running and overwrite this edit" >&2
+        return 0
     fi
     STOPPED=1
+    MANAGED=1
 }
 
 start_service() {
     if [[ "${MODE}" == "container" ]]; then
         docker start "${TARGET}" >/dev/null
-    else
+    elif systemd_unit_present; then
         systemctl start appmesh >/dev/null
     fi
     STOPPED=0
@@ -197,9 +208,15 @@ if check_only:
 
 temporary = path + ".tmp"
 try:
+    policy_stat = os.stat(path)
     with open(temporary, "w", encoding="utf-8") as handle:
         handle.write("\n".join(lines) + "\n")
     os.chmod(temporary, 0o600)
+    # Keep the file owner (a root-run editor must not take the daemon user's policy away).
+    try:
+        os.chown(temporary, policy_stat.st_uid, policy_stat.st_gid)
+    except OSError:
+        pass
     os.replace(temporary, path)
 except OSError as error:
     try:
@@ -224,8 +241,10 @@ stop_service
 editor "${POLICY}"
 start_service
 
-if [[ "${MODE}" == "container" ]]; then
-    echo "started ${TARGET}; wait for the REST listener to become ready"
-else
-    echo "started appmesh; wait for the REST listener to become ready"
+if [[ "${MANAGED}" -eq 1 ]]; then
+    if [[ "${MODE}" == "container" ]]; then
+        echo "started ${TARGET}; wait for the REST listener to become ready"
+    else
+        echo "started appmesh; wait for the REST listener to become ready"
+    fi
 fi

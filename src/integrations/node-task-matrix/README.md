@@ -1,6 +1,6 @@
 # Node Task Matrix: App Mesh Multi-Scenario Deployment and Control
 
-Five App Mesh nodes run five deployment scenarios. One Java control side drives all of them: task lifecycle, task metadata, kill control, resource limits, image management, and batch load.
+Six App Mesh nodes run six deployment scenarios. One Java control side drives all of them: task lifecycle, task metadata, kill control, resource limits, image management, and batch load.
 
 ## 1. Scenario Matrix
 
@@ -11,31 +11,34 @@ Five App Mesh nodes run five deployment scenarios. One Java control side drives 
 | 3 | ecs3 | Native (systemd) | Native command (shell, python) | mTLS | `ampt_` token, `task-operator` |
 | 4 | ecs4 | Native (systemd) | Native command (shell, python) | Plain HTTP behind an enterprise gateway | `ampt_` token, `task-operator` |
 | 5 | ecs5 | Native (systemd) | Native command (shell, python) | One-way TLS | `client_credentials` token, `task-operator` |
+| 6 | ecs6 | Portable bundle in `/data`, non-root | Native command (python scripts in `/data/scripts`) | Plain HTTP, no authentication | anonymous `system:anonymous`, `task-operator` |
 
 Design rules:
 
 - Each task is one App. The control side registers, identifies, and kills tasks through the App model.
-- Every request carries a Bearer token. A node without TLS (scenario 4) still requires a token; the transport security belongs to the gateway in front of it. One exception exists: the anonymous variant of scenario 5 (section 5) maps headerless requests to a role-bearing principal instead of issuing credentials.
+- Every request carries a Bearer token. A node without TLS (scenario 4) still requires a token; the transport security belongs to the gateway in front of it. Two exceptions exist: the anonymous variant of scenario 5, and scenario 6 (section 5). Both map headerless requests to a role-bearing principal instead of issuing credentials.
 - The engine stays generic. There is no node-level "Docker only" switch. A node without a Docker endpoint rejects Docker applications at registration time.
 - Native nodes never mount the Docker socket and have no Docker group.
+- Scenario 6 ships the runtime and the task scripts as one self-owned directory tree. The daemon and every task run as the same non-root user; only the systemd unit install needs root.
 
 ## 2. Topology
 
 ```text
-            Control side (Java, per-node TLS + per-node token)
-             │          │          │          │          │
-   https://ecs1    https://ecs2   https://ecs3  http://ecs4   https://ecs5
-        mTLS          TLS            mTLS        plain(gw)      TLS
-             │          │          │          │          │
-    ┌────────▼───┐ ┌────▼─────┐ ┌──▼───────┐ ┌─▼──────┐ ┌─▼──────────┐
-    │ ecs1 ctr   │ │ ecs2 ctr │ │ ecs3 nat │ │ecs4 nat│ │ ecs5 native│
-    │ docker.sock│ │docker.sock│ │ no Docker│ │no Dock │ │ no Docker  │
-    │ :6060      │ │ :6060    │ │ :6060    │ │ :6060  │ │ :6060      │
-    └────────────┘ └──────────┘ └──────────┘ └────────┘ └────────────┘
+         Control side (Java, per-node TLS + per-node token or anonymous)
+            │             │             │             │             │             │
+      https://ecs1  https://ecs2  https://ecs3   http://ecs4  https://ecs5  http://ecs6
+          mTLS           TLS          mTLS        plain(gw)        TLS         plain(anon)
+            │             │             │             │             │             │
+      ┌─────▼─────┐ ┌─────▼─────┐ ┌─────▼─────┐ ┌─────▼─────┐ ┌─────▼─────┐ ┌─────▼─────┐
+      │ ecs1 ctr  │ │ ecs2 ctr  │ │ ecs3 nat  │ │ ecs4 nat  │ │ ecs5 nat  │ │ ecs6 nat  │
+      │docker.sock│ │docker.sock│ │ no Docker │ │ no Docker │ │ no Docker │ │ no Docker │
+      │ :6060     │ │ :6060     │ │ :6060     │ │ :6060     │ │ :6060     │ │ /data:6060│
+      └───────────┘ └───────────┘ └───────────┘ └───────────┘ └───────────┘ └───────────┘
 ```
 
 - Scenario 1, 2 nodes manage Docker containers through the mounted Docker socket.
-- Scenario 3, 4, 5 nodes run native applications as child processes of the daemon.
+- Scenario 3, 4, 5, 6 nodes run native applications as child processes of the daemon.
+- Scenario 6 runs from a portable directory as a non-root user; its headerless requests act as the anonymous principal.
 - Every node is standalone with its own built-in authentication service (Dex, loopback only).
 
 ## 3. Ports
@@ -58,7 +61,7 @@ The compose files expose the TLS mode through `.env`:
 |---|---|---|---|
 | 1, 3 (mTLS) | true (default) | true (default) | ca/server/client, five files |
 | 2, 5 (TLS) | true (default) | **false** | Server side only; the control side needs only the CA |
-| 4 (plain) | **false** | ignored | None. The daemon ignores all certificate paths and serves plaintext |
+| 4, 6 (plain) | **false** | ignored | None. The daemon ignores all certificate paths and serves plaintext |
 
 ```bash
 ./scripts/gen-certs.sh --out ./certs \
@@ -70,7 +73,7 @@ The compose files expose the TLS mode through `.env`:
 ```
 
 - The server certificate SAN must contain the address the control side uses. Add `127.0.0.1,localhost` for local validation.
-- Scenario 4 needs no certificate.
+- Scenarios 4 and 6 need no certificate.
 - Keep `ca-key.pem` offline. Private keys are mode 0600, certificates 0644.
 
 ## 5. Identity and Least Privilege
@@ -89,7 +92,7 @@ Both operator roles bind the built-in service principal `appmesh-container-agent
 | `docker-image-view` / `docker-image-pull` / `docker-image-delete` | Image list, pull, remove |
 | `host-resource-view` | `GET /appmesh/resources` |
 
-**`task-operator`** (scenario 3, 4, 5) - 7 permissions: `app-reg`, `app-control`, `app-delete`, `app-run-sync`, `app-view`, `app-output-view`, `host-resource-view`. No `docker-image-*` permission keeps the principal outside the Docker scope, so it registers native command applications.
+**`task-operator`** (scenario 3, 4, 5, 6) - 7 permissions: `app-reg`, `app-control`, `app-delete`, `app-run-sync`, `app-view`, `app-output-view`, `host-resource-view`. No `docker-image-*` permission keeps the principal outside the Docker scope, so it registers native command applications.
 
 Neither role holds any administrative permission. Each role manages only the applications it registers (owner model).
 
@@ -104,6 +107,7 @@ Neither role holds any administrative permission. Each role manages only the app
 |---|---|---|
 | 1-4 | Administrator-issued local token `ampt_<id>_<secret>` | Set by the administrator (for example 30d) |
 | 5 | Dex `client_credentials` JWT | 30 minutes, auto-renewed by the control side |
+| 6 | None. Headerless requests act as `system:anonymous` | n/a |
 
 Scenario 5 uses the machine credential flow instead of a long-lived token: the control side exchanges the client credential for a short-lived JWT and renews it before expiry. Token commands on the node:
 
@@ -119,7 +123,7 @@ appmesh-auth.sh service-client-secret appmesh-container-agent                  #
 
 `<token-id>` is the hex id from `issue` stderr (or the second field of `ampt_<id>_<secret>`), not the label. Tokens are node-local and stored as SHA-256 hashes (`<WorkDir>/auth/tokens/`, mode 0600).
 
-**Anonymous variant (scenario 5 option)**: `ANONYMOUS_ROLES=task-operator` in `.env` (engine key `REST.AnonymousRoles`) maps requests without an `Authorization` header to the built-in principal `system:anonymous`, which holds exactly that role. The role must already exist in `authorization.yaml` when the node starts with the option (`apply-role.sh`). The control side then needs no credential: set `node.ecs5.anonymous=true` and omit `token_file` and `client_id`. REST calls and one-shot runs work headerless; a request with an invalid bearer still returns 401. Enable this only on a trusted network: every host that reaches the listener holds the role.
+**Anonymous access (scenario 5 option, scenario 6 default)**: `ANONYMOUS_ROLES=task-operator` (compose `.env`; `APPMESH_REST_AnonymousRoles` in `appmesh.default` on native nodes; engine key `REST.AnonymousRoles`) maps requests without an `Authorization` header to the built-in principal `system:anonymous`, which holds exactly that role. The role must already exist in `authorization.yaml` when the node starts with the option (`apply-role.sh`). The control side then needs no credential: set `node.<name>.anonymous=true` and omit `token_file` and `client_id`. REST calls and one-shot runs work headerless; a request with an invalid bearer still returns 401. Enable this only on a trusted network: every host that reaches the listener holds the role.
 
 ## 6. Task Model
 
@@ -161,6 +165,8 @@ Termination actions:
 - `--env` and `--secret-env` set the environment; `--secret-env` is stored encrypted.
 - `--interval seconds` re-runs the command periodically; the App stays the single task definition.
 - `health_check_cmd` runs as a process on the node. A native task without a health command is healthy while it runs.
+- Scenario 6 runs every task as the daemon user (for example `admin`): user switching needs root, and without root the daemon cannot set up the cgroup delegation of 6.4.
+- Scenario 6 keeps its task scripts next to the runtime: `/data/appmesh` holds the runtime tree, `/data/scripts` holds the scripts. Tasks reference them by absolute path (`python3 /data/scripts/job.py`).
 
 ### 6.4 Resource Limits (cgroups)
 
@@ -181,7 +187,10 @@ Termination actions:
 ### 7.1 Prerequisites
 
 - ecs1, ecs2: Linux with Docker and the compose plugin.
-- ecs3-ecs5: Linux with systemd (native install). A container without the Docker socket can stand in for local validation.
+- ecs3-ecs5: Linux with systemd (native install).
+- ecs6: any Linux directory writable by a non-root user; the pack step needs Docker to copy the runtime out of the image.
+- ecs6 host: create the daemon user before packing (`useradd -r admin`), and install python3 for the apply-role editor and the task scripts.
+- A container without the Docker socket can stand in for local validation.
 - Control side: JDK 11+ and Maven.
 
 ### 7.2 Container Nodes (ecs1, ecs2)
@@ -222,7 +231,6 @@ sudo tee /opt/appmesh/appmesh.default >/dev/null <<'EOF'
 APPMESH_REST_SSL_SSLEnabled=true
 APPMESH_REST_SSL_VerifyClient=true
 APPMESH_REST_RestListenAddress=0.0.0.0
-APPMESH_ADMIN_PASSWORD_FILE=/opt/appmesh/secrets/admin-password
 EOF
 
 # ecs5 (TLS): VerifyClient=false.
@@ -231,12 +239,13 @@ EOF
 sudo tee /opt/appmesh/appmesh.default >/dev/null <<'EOF'
 APPMESH_REST_SSL_SSLEnabled=false
 APPMESH_REST_RestListenAddress=0.0.0.0
-APPMESH_ADMIN_PASSWORD_FILE=/opt/appmesh/secrets/admin-password
 EOF
 
-printf 'strong-admin-password\n' | sudo tee /opt/appmesh/secrets/admin-password >/dev/null
-sudo chmod 600 /opt/appmesh/secrets/admin-password
 sudo systemctl enable --now appmesh
+# APPMESH_ADMIN_PASSWORD_FILE belongs to the container entrypoint only; native
+# installs seed the administrator credential through appmesh-auth.sh.
+printf 'strong-admin-password\n' | sudo /opt/appmesh/script/appmesh-auth.sh set-initial-password
+sudo systemctl restart appmesh
 ```
 
 Local validation stand-in: copy `docker-compose.native.yml` as `docker-compose.yml`, set `NODE_NAME` and `PUBLIC_PORT`, and run `docker compose up -d`.
@@ -272,11 +281,31 @@ See `java-control/control.properties.example`. Key points:
 - `tls.*` are defaults for every https node; `node.<name>.ca/.cert/.key` override them; an explicitly empty value opts out of the client certificate (scenarios 2, 5).
 - `node.<name>.mode=native` makes the batch actions generate native command payloads.
 - Scenario 4 uses `http://` without certificates; `client_credentials` requires https, so plain nodes must use `token_file`.
+- Scenario 6 uses `http://` with `node.<name>.anonymous=true` and no credential.
 
 ```bash
 cd src/integrations/node-task-matrix/java-control
 mvn -q package dependency:copy-dependencies -DincludeScope=runtime -DoutputDirectory=target/lib
 ```
+
+### 7.7 Portable Bundle Node (ecs6)
+
+Scenario 6 copies the runtime out of the CI-published App Mesh image into a self-owned directory tree instead of installing a package. The runtime lives in `/data/appmesh`, the task scripts in `/data/scripts`, and the daemon runs as a non-root user. Pull the image, copy the `scripts` and `python-tasks` directories to the node, then:
+
+```bash
+sudo ./scripts/pack-case6.sh --dest /data --user admin
+sudo systemctl enable --now appmesh                      # first boot creates work/
+printf 'strong-admin-password\n' | sudo -u admin /data/appmesh/script/appmesh-auth.sh set-initial-password
+sudo ./scripts/apply-role.sh --file /data/appmesh/work/config/authorization.yaml task
+sudo -u admin sed -i 's/^#APPMESH_REST_AnonymousRoles=/APPMESH_REST_AnonymousRoles=/' /data/appmesh/appmesh.default
+sudo systemctl restart appmesh                           # anonymous access goes live here
+```
+
+- `pack-case6.sh` copies `/opt/appmesh` out of the image with `docker create` + `docker cp` (`--image`, default `laoshanxi/appmesh:latest`; pull the version you want first), writes `appmesh.default` (plain HTTP, work dir under `/data`, anonymous switch off), installs the `appmesh.service` unit with `User=admin`, and chowns the tree to that user.
+- The anonymous role must exist before the daemon starts with `APPMESH_REST_AnonymousRoles`; the commented switch in `appmesh.default` keeps that ordering explicit.
+- Non-root removes two capabilities: the daemon cannot set up the cgroup delegation of 6.4 (limits answer 400), and tasks always run as the daemon user.
+- The control side starts the co-located scripts by absolute path: `register-native job "python3 /data/scripts/job.py"` (8.3).
+- Local validation stand-in: run `scripts/pack-case6.sh --dest ./bundle --user <uid>`, then `docker compose -f docker-compose.case6.yml up -d` with `NODE_NAME=ecs6`, `PUBLIC_PORT=16065`, and `CASE6_UID/CASE6_GID` set to the bundle owner. After the first boot run `apply-role.sh --file ./bundle/appmesh/work/config/authorization.yaml task`, then set `ANONYMOUS_ROLES=task-operator` and run `docker compose -f docker-compose.case6.yml up -d` again.
 
 ## 8. Java Control-Side Usage
 
@@ -308,13 +337,14 @@ Every action runs on all configured nodes unless `--node` selects one. A failure
 
 Options include `--port --volume --network --env --secret-env --health-cmd --description --metadata --memory-mb --cpus --restart --no-start --registry-*`.
 
-### 8.3 Native Tasks (scenario 3-5)
+### 8.3 Native Tasks (scenario 3-6)
 
 | Task | Command |
 |---|---|
 | Register | `register-native worker "python3 -u job.py" --metadata '{"task_id":"T-1"}'` |
 | Environment | `register-native probe 'echo marker=$M; sleep 300' --env M=ok` |
 | Periodic | `register-native tick "echo tick" --interval 2` |
+| Bundled script (scenario 6) | `register-native job "python3 /data/scripts/job.py"` |
 | cgroup limits | `register-native job "..." --memory-mb 512 --cpu-shares 1024` |
 | Kill | `kill <app>` |
 | Task result | `result <app>` (exit code plus log output; exit code needs the task to self-exit) |
@@ -353,9 +383,10 @@ dispatch batch-run: total=100 nodes=2 (split by free memory x cpu headroom)
 `scripts/test-matrix.sh <control.properties> [node ...]` prints one PASS/FAIL line per case:
 
 - **A. Functional lifecycle** per scenario: register/register-native, status, health, logs marker check, stop/start/restart, delete, one-shot runs, environment propagation, periodic `--interval` task, and the scope negatives (native app on a Docker node returns 403; Docker app on a native node returns 400).
-- **B. Batch load**: 50 container one-shots per Docker node and 100 python one-shots per native node (concurrency 8, `--cleanup`), `register-many` 30 per node with health checks and a mid-life restart, `delete-many`, a mixed concurrent burst on all five nodes, and a fleet dispatch case: one `batch-run` without `--node` splits the total across nodes by free resources (verifies the `dispatch` allocation table).
+- **B. Batch load**: 50 container one-shots per Docker node and 100 python one-shots per native node (concurrency 8, `--cleanup`), `register-many` 30 per node with health checks and a mid-life restart, `delete-many`, a mixed concurrent burst on all six nodes, and a fleet dispatch case: one `batch-run` without `--node` splits the total across nodes by free resources (verifies the `dispatch` allocation table).
 - **C. Permission negatives**: native-node tokens call `GET /appmesh/docker/images` and receive 403; the Docker-node token cannot register native applications.
 - **D. Metadata, kill, results, cgroup**: metadata round-trip on native and Docker nodes, kill removes the task, `result` returns the exit code (7) and the log output of a self-exited task, and the cgroup guard rejects limits without delegation (400).
+- **Scenario 6 specifics on ecs6**: `permissions` reports the `system:anonymous` principal, and the `/data/scripts` tasks run as bundled scripts (one-shot marker, long-running worker, kill).
 
 Transport negatives (curl, local ports):
 
@@ -366,11 +397,15 @@ curl -s -o /dev/null -w '%{http_code}\n' --cacert ca.pem https://127.0.0.1:16060
 curl -s -o /dev/null -w '%{http_code}\n' --cacert ca.pem https://127.0.0.1:16060/appmesh/apps
 # Plain node: http answers 401, https fails
 curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:16063/appmesh/apps
+# ecs6 plain anonymous: headerless lists applications (200), an invalid bearer answers 401
+curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:16065/appmesh/apps
+curl -s -o /dev/null -w '%{http_code}\n' -H 'Authorization: Bearer ampt_bogus' http://127.0.0.1:16065/appmesh/apps
 ```
 
 ## 10. Operations
 
 - **Token rotation/revocation**: `access-token replace/revoke <token-id>`. The control side re-reads `token_file` after a 401 or a file change. Machine credentials rotate by changing the secret and updating `secret_file`.
 - **Certificate rotation** (scenario 1-3, 5): replace `work/ssl` (private keys 0600), restart the node, replace the control-side certificates.
+- **Scenario 6**: holds no certificates and no tokens, so rotation does not apply. A version upgrade pulls the new image, re-runs `pack-case6.sh --force`, and restarts the service; `work/` and `appmesh.default` keep their state.
 - **Transport change**: adjust `.env` (`VERIFY_CLIENT`, `SSL_ENABLED`) or `/opt/appmesh/appmesh.default` and restart.
 - **One-shot run residue**: a run keeps its App record and container for 60 seconds after exit (`RUN_INSTANCE_EXIT_GRACE_SECONDS`) so the client can fetch the output; then it removes itself. Under sustained high-rate load use `batch-run --cleanup`.

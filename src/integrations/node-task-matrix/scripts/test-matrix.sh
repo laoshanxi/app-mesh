@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
-# Functional and load battery for the 5 deployment scenarios, driven by the
+# Functional and load battery for the 6 deployment scenarios, driven by the
 # Java control side. usage: test-matrix.sh <control.properties> [node ...]
 set -uo pipefail
 CFG=${1:?usage: test-matrix.sh <control.properties> [node ...]}
 shift || true
-NODES=${*:-ecs1 ecs2 ecs3 ecs4 ecs5}
+NODES=${*:-ecs1 ecs2 ecs3 ecs4 ecs5 ecs6}
 JAVA_BIN=${JAVA_BIN:-java}
 HERE=$(cd "$(dirname "$0")" && pwd)
 CP="${HERE}/../java-control/target/classes:${HERE}/../java-control/target/lib/*"
@@ -50,7 +50,7 @@ expect_output() {
     fi
 }
 
-is_native() { [ "$1" = "ecs3" ] || [ "$1" = "ecs4" ] || [ "$1" = "ecs5" ]; }
+is_native() { [ "$1" = "ecs3" ] || [ "$1" = "ecs4" ] || [ "$1" = "ecs5" ] || [ "$1" = "ecs6" ]; }
 
 # Group D names specific nodes; a single-node run skips their cases.
 selected() {
@@ -138,7 +138,7 @@ expect_output "B/fleet batch-run split by free resources" "dispatch batch-run: t
     batch-run --tasks 6 --concurrency 2 --type shell --cleanup
 
 echo "=== C. permission negatives ==="
-for node in ecs3 ecs4 ecs5; do
+for node in ecs3 ecs4 ecs5 ecs6; do
     if is_native "${node}" && selected "${node}"; then
         expect_fail "C/${node} docker image API denied" --node "${node}" images
     fi
@@ -168,6 +168,14 @@ if selected ecs3; then
     expect_output "D/ecs3 result exit code 7"     "exit=7" --node ecs3 result rc-ecs3
     expect_output "D/ecs3 result log output"      "rc-marker" --node ecs3 result rc-ecs3
     expect_ok     "D/ecs3 delete exited task" --node ecs3 delete rc-ecs3
+fi
+# Case-6 specifics: anonymous principal and the co-located /data/scripts tasks.
+if selected ecs6; then
+    expect_output "D/ecs6 anonymous principal"   "system:anonymous" --node ecs6 permissions
+    expect_output "D/ecs6 bundled script one-shot" "case6-job-ok" --node ecs6 run-native "python3 /data/scripts/job.py"
+    expect_ok     "D/ecs6 register bundled worker" --node ecs6 register-native "worker-ecs6" "python3 /data/scripts/worker.py"
+    expect_output "D/ecs6 bundled worker logs"   "case6-worker-started" --node ecs6 logs worker-ecs6
+    expect_ok     "D/ecs6 kill bundled worker"   --node ecs6 kill worker-ecs6
 fi
 
 echo

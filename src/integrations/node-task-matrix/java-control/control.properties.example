@@ -49,3 +49,10 @@ node.ecs5.key=
 # node.ecs5.anonymous=true
 # node.ecs5.cert=
 # node.ecs5.key=
+
+# Scenario 6 (ecs6): portable bundle in /data run as a non-root user; native
+# tasks execute the python scripts co-located in /data/scripts. Plain HTTP and
+# anonymous by design (trusted network only): no certificates, no credential.
+node.ecs6.url=http://10.0.0.16:6060
+node.ecs6.mode=native
+node.ecs6.anonymous=true
