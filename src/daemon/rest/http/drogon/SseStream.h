@@ -31,10 +31,15 @@ public:
 	/// Optional authorization check on each heartbeat; returning false closes the stream.
 	void setOnHeartbeat(std::function<bool()> onHeartbeat);
 
+	/// One-shot hook fired when the response stream attaches; call before that can happen.
+	void setOnAttached(std::function<void()> onAttached);
+
 	/// Start the heartbeat timer; call once after construction.
 	void startTimers();
 	/// Take ownership of the drogon response stream and flush buffered frames.
 	void attachStream(drogon::ResponseStreamPtr stream);
+	/// True once the response stream attached and frames go to the socket.
+	bool attached() const;
 
 	bool sendEvent(const std::string &eventName, const std::string &dataJson) override;
 	bool sendComment(const std::string &text) override;
@@ -56,8 +61,10 @@ private:
 	std::size_t m_pendingBytes{0};
 	std::string m_outBuf;
 	bool m_closed{false};
+	bool m_overflow{false};
 	std::function<void()> m_onClosed;
 	std::function<bool()> m_onHeartbeat;
+	std::function<void()> m_onAttached;
 	std::atomic_long m_heartbeatTimerId{INVALID_TIMER_ID};
 	std::atomic_long m_flushTimerId{INVALID_TIMER_ID};
 };

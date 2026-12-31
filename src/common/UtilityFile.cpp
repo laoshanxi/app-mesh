@@ -654,6 +654,14 @@ std::string Utility::readFileCpp(const std::string &path, long *position, long m
 			result.resize(readSize);
 			fileStream.read(&result[0], readSize);
 			result.resize(fileStream.gcount());
+			// A full page can split a multibyte UTF-8 sequence; leave the tail bytes for the next
+			// page so sanitization never discards them.
+			if (maxSize > 0 && position && result.size() == static_cast<size_t>(maxSize))
+				if (const size_t tail = Utility::utf8IncompleteTailBytes(result); tail > 0)
+				{
+					result.resize(result.size() - tail);
+					fileStream.seekg(-static_cast<std::streamoff>(tail), std::ios::cur);
+				}
 		}
 	}
 	else

@@ -1325,6 +1325,8 @@ void DrogonAdaptor::handleOutputStream(const drogon::HttpRequestPtr &req, drogon
 		std::string subId;
 		long cursor{0};
 		bool ended{false};
+		bool backfilled{false};
+		int staleSizeTicks{0};
 	};
 	const auto state = std::make_shared<FollowState>();
 	state->sink = sink;
@@ -1363,7 +1365,7 @@ void DrogonAdaptor::handleOutputStream(const drogon::HttpRequestPtr &req, drogon
 		if (rawAdvance <= 0)
 			rawAdvance = static_cast<long>(output.size());
 		if (start + rawAdvance <= state->cursor)
-			return true;
+			return true; // fully covered by an earlier delivery
 		auto text = output;
 		if (start < state->cursor && rawAdvance == static_cast<long>(output.size()))
 		{
@@ -1387,11 +1389,17 @@ void DrogonAdaptor::handleOutputStream(const drogon::HttpRequestPtr &req, drogon
 	sink->setOnClosed([endFollow]() { endFollow("disconnected", {}); });
 
 	setSseHeartbeatCheck(sink, req->getHeader(web::http::header_names::authorization), streamPrincipalId,
-						 [app, streamPrincipalId, streamNamespace]()
+						 [weakState, endFollow, app, streamPrincipalId, streamNamespace]()
 						 {
 							 const auto current = findStreamApp(app->getName(), streamNamespace);
-							 return current == app &&
-									streamAccessAllowed(streamPrincipalId, current, "output", streamNamespace);
+							 if (current != app)
+							 {
+								 // The registered app was replaced under this follow; emit the terminal
+								 // frame before the heartbeat tears the sink down.
+								 endFollow("app-changed", {});
+								 return false;
+							 }
+							 return streamAccessAllowed(streamPrincipalId, current, "output", streamNamespace);
 						 });
 	const auto subId = DaemonContext::instance()->eventDispatcher().subscribe(
 		appName,
@@ -1400,6 +1408,13 @@ void DrogonAdaptor::handleOutputStream(const drogon::HttpRequestPtr &req, drogon
 		streamPrincipalId,
 		[state, deliverStdout, endFollow](const EventEnvelope &envelope) -> bool
 		{
+			// Until the replay reaches the file tail, STDOUT/EXIT frames would leapfrog the
+			// backlog; the replay re-reads [cursor, EOF], so skipping them loses nothing.
+			{
+				std::lock_guard lock(state->mutex);
+				if (!state->backfilled && (envelope.eventType == "STDOUT" || envelope.eventType == "EXIT"))
+					return true;
+			}
 			if (envelope.eventType == "STDOUT")
 			{
 				try
@@ -1413,7 +1428,7 @@ void DrogonAdaptor::handleOutputStream(const drogon::HttpRequestPtr &req, drogon
 				}
 				catch (const std::exception &)
 				{
-					return true;
+					return true; // a malformed frame must not kill the stream
 				}
 			}
 			if (envelope.eventType == "EXIT")
@@ -1436,7 +1451,9 @@ void DrogonAdaptor::handleOutputStream(const drogon::HttpRequestPtr &req, drogon
 							break;
 						if (!deliverStdout(chunkStart, output, pos - chunkStart))
 							return false;
-						if (pos - chunkStart < 256 * 1024)
+						// Zero advance means EOF; a full page can advance less than the request when
+						// a split UTF-8 tail was deferred to the next read.
+						if (pos - chunkStart <= 0)
 							break;
 					}
 				}
@@ -1487,48 +1504,87 @@ void DrogonAdaptor::handleOutputStream(const drogon::HttpRequestPtr &req, drogon
 												 });
 	}
 
-	try
+	// Replay is attach-paced: drogon attaches only after this handler returns, and a synchronous
+	// replay here would overflow the sink's pre-attach pending buffer on large backlogs.
+	sink->setOnAttached([weakState, endFollow, deliverStdout, app, follow, processUuid]()
 	{
-		bool finished = false;
-		int exitCode = 0;
-		for (;;)
-		{
-			const auto chunkStart = position;
-			std::string output;
-			std::tie(output, finished, exitCode) = app->getOutput(position, 256 * 1024, processUuid, 0, 0);
-			const auto rawAdvance = position - chunkStart;
-			if (!output.empty() && !deliverStdout(chunkStart, output, rawAdvance))
+		TIMER_MANAGER::instance()->registerTimer(
+			50, 50, "sse-output-backfill",
+			[weakState, endFollow, deliverStdout, app, follow, processUuid]()
 			{
-				endFollow("disconnected", {});
-				return;
-			}
-			{
-				std::lock_guard lock(state->mutex);
-				if (state->ended)
-					return;
-			}
-			if (finished)
-			{
-				Json::Value extra;
-				extra["exit_code"] = exitCode;
-				endFollow("exit", extra);
-				return;
-			}
-			if (rawAdvance < 256 * 1024)
-			{
-				if (!follow)
-					endFollow("eof", {});
-				return;
-			}
-		}
-	}
-	catch (const std::exception &e)
-	{
-		LOG_WAR << fname << "backfill failed for app <" << appName << ">: " << e.what();
-		Json::Value extra;
-		extra["message"] = e.what();
-		endFollow("error", extra);
-	}
+				const auto state = weakState.lock();
+				if (!state)
+					return false;
+				try
+				{
+					for (int page = 0; page < 32; ++page)
+					{
+						long pos = 0;
+						{
+							std::lock_guard lock(state->mutex);
+							if (state->ended)
+								return false;
+							pos = state->cursor;
+						}
+						// finished is not per-page — keep draining until a zero-advance page.
+						const auto chunkStart = pos;
+						std::string output;
+						bool finished = false;
+						int exitCode = 0;
+						std::tie(output, finished, exitCode) = app->getOutput(pos, 256 * 1024, processUuid, 0, 0);
+						const auto rawAdvance = pos - chunkStart;
+						// Unconditional so a page sanitized down to empty still advances the cursor
+						// (deliverStdout drops zero-advance calls silently).
+						if (!deliverStdout(chunkStart, output, rawAdvance))
+						{
+							endFollow("disconnected", {});
+							return false;
+						}
+						{
+							std::lock_guard lock(state->mutex);
+							if (state->ended)
+								return false;
+							state->staleSizeTicks = 0;
+							// Zero advance is EOF (a full page may advance less than requested when a
+							// split UTF-8 tail is deferred to the next read): caught up.
+							if (rawAdvance > 0)
+								continue;
+							state->backfilled = true;
+						}
+						if (finished)
+						{
+							Json::Value extra;
+							extra["exit_code"] = exitCode;
+							endFollow("exit", extra);
+						}
+						else if (!follow)
+							endFollow("eof", {});
+						return false;
+					}
+					return true;
+				}
+				catch (const std::invalid_argument &)
+				{
+					// A writer appending on another thread can expose a stale file size for a
+					// moment, which reads as cursor > size; retry briefly before declaring an error.
+					std::lock_guard lock(state->mutex);
+					if (++state->staleSizeTicks < 5)
+						return true;
+					Json::Value extra;
+					extra["message"] = "output file position became invalid";
+					endFollow("error", extra);
+					return false;
+				}
+				catch (const std::exception &e)
+				{
+					LOG_WAR << "SSE output replay failed for app <" << app->getName() << ">: " << e.what();
+					Json::Value extra;
+					extra["message"] = e.what();
+					endFollow("error", extra);
+					return false;
+				}
+			});
+	});
 }
 
 void DrogonAdaptor::handleTaskStream(const drogon::HttpRequestPtr &req, drogon::RequestStreamPtr &&stream,

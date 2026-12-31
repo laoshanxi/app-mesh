@@ -51,6 +51,12 @@ void SseStream::setOnHeartbeat(std::function<bool()> onHeartbeat)
 	m_onHeartbeat = std::move(onHeartbeat);
 }
 
+void SseStream::setOnAttached(std::function<void()> onAttached)
+{
+	std::lock_guard lock(m_mutex);
+	m_onAttached = std::move(onAttached);
+}
+
 void SseStream::startTimers()
 {
 	if (m_heartbeatMs > 0)
@@ -73,29 +79,45 @@ void SseStream::startTimers()
 
 void SseStream::attachStream(drogon::ResponseStreamPtr stream)
 {
-	std::lock_guard lock(m_mutex);
-	if (!stream)
-		return;
-	if (m_closed)
+	std::function<void()> hook;
 	{
+		std::lock_guard lock(m_mutex);
+		if (!stream)
+			return;
+		if (m_closed)
+		{
+			m_stream = std::move(stream);
+			for (const auto &frame : m_pending)
+				m_outBuf += frame;
+			m_pending.clear();
+			m_pendingBytes = 0;
+			flushOutLocked();
+			m_outBuf.clear();
+			m_stream->close();
+			m_stream.reset();
+			return;
+		}
 		m_stream = std::move(stream);
 		for (const auto &frame : m_pending)
 			m_outBuf += frame;
 		m_pending.clear();
 		m_pendingBytes = 0;
-		flushOutLocked();
-		m_outBuf.clear();
-		m_stream->close();
-		m_stream.reset();
-		return;
+		if (!flushOutLocked() || m_overflow)
+		{
+			closeLocked();
+			hook = std::exchange(m_onClosed, nullptr);
+		}
+		else
+			hook = std::exchange(m_onAttached, nullptr);
 	}
-	m_stream = std::move(stream);
-	for (const auto &frame : m_pending)
-		m_outBuf += frame;
-	m_pending.clear();
-	m_pendingBytes = 0;
-	if (!flushOutLocked())
-		closeLocked();
+	if (hook)
+		hook();
+}
+
+bool SseStream::attached() const
+{
+	std::lock_guard lock(m_mutex);
+	return m_stream && !m_closed;
 }
 
 bool SseStream::sendEvent(const std::string &eventName, const std::string &dataJson)
@@ -150,15 +172,20 @@ bool SseStream::isOpen() const
 
 bool SseStream::sendFrameLocked(const std::string &frame)
 {
-	if (m_closed)
+	if (m_closed || m_overflow)
 		return false;
 	if (!m_stream)
 	{
 		if (m_pendingBytes + frame.size() > MAX_PENDING_FRAMES_BYTES)
 		{
-			const static char fname[] = "SseStream::sendFrameLocked() ";
-			LOG_WAR << fname << "pending frame buffer overflow, closing stream <" << m_id << ">";
-			closeLocked();
+			// Still unattached: end with an explicit marker instead of dropping the backlog silently.
+			std::string terminal;
+			appendEventFrame(terminal, "end", R"({"reason":"overflow"})");
+			m_pendingBytes += terminal.size();
+			m_pending.push_back(std::move(terminal));
+			m_overflow = true;
+			LOG_WAR << "SseStream::sendFrameLocked() pending frame buffer overflow before attach, ending stream <"
+					<< m_id << ">";
 			return false;
 		}
 		m_pendingBytes += frame.size();
