@@ -145,6 +145,11 @@ void SecurityHandler::apiPrincipalUpdate(const std::shared_ptr<HttpRequest> &mes
 	if (const auto unknown = unknownPrincipalFields(definition); !unknown.empty())
 		throw std::invalid_argument("unknown principal field(s): " + unknown +
 									"; see the PrincipalPolicy schema in the REST API documentation");
+#if !defined(_WIN32)
+	// App registration rejects a root exec user at spawn time; reject the misconfiguration at its source.
+	if (definition.isMember("execution_user") && definition["execution_user"].asString() == "root")
+		throw std::invalid_argument("execution_user <root> resolves to root (uid=0), which is not permitted");
+#endif
 	m_context.security()->updatePrincipal(principalId, definition);
 	message->reply(web::http::status_codes::OK, m_context.security()->principal(principalId)->asJson());
 }

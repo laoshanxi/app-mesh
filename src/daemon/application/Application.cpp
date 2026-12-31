@@ -288,16 +288,23 @@ SandboxMode Application::effectiveSandboxMode() const
 	{
 		// The node default degrades to off where the sandbox cannot apply (no Landlock, or a root
 		// daemon without a non-root execution user); an explicit Principal mode still fails closed.
-		if (LandlockPolicy::detectAbi() <= 0)
-			return SandboxMode::Off;
+		const bool landlockMissing = LandlockPolicy::detectAbi() <= 0;
+		bool execUserBlocksSandbox = false;
 #if !defined(_WIN32)
-		if (os::getUid() == 0)
+		if (!landlockMissing && os::getUid() == 0)
 		{
 			const auto execUser = getExecUser();
-			if (execUser.empty() || execUser == "root")
-				return SandboxMode::Off;
+			execUserBlocksSandbox = execUser.empty() || execUser == "root";
 		}
 #endif
+		if (landlockMissing || execUserBlocksSandbox)
+		{
+			if (!m_sandboxDegradeWarned.exchange(true))
+				LOG_WAR << "Application::effectiveSandboxMode() application <" << m_name << "> sandbox mode <"
+						<< sandboxModeName(mode) << "> degrades to off: "
+						<< (landlockMissing ? "Landlock is not available" : "root daemon has no non-root execution_user");
+			return SandboxMode::Off;
+		}
 	}
 	return mode;
 }
@@ -352,19 +359,13 @@ std::optional<int> Application::probeContainerHealth()
 
 std::shared_ptr<AppProcess> Application::startHealthCheck()
 {
-	// The health probe of a native application: a sandboxed app is probed under its own user and sandbox.
+	// The health probe runs as the application's execution identity (exec user + working dir), sandboxed or not.
 	auto proc = std::make_shared<AppProcess>(std::weak_ptr<Application>());
 	SandboxSpec sandbox;
 	sandbox.mode = effectiveSandboxMode();
-	std::string user = getExecUser(), workDir = m_workdir, reason;
+	std::string user = getExecUser(), workDir = Utility::expandPathTokens(m_workdir), reason;
 	std::map<std::string, std::string> envMap;
-	if (sandbox.mode == SandboxMode::Off)
-	{
-		// Unsandboxed probes run as the daemon user in the default directory.
-		user.clear();
-		workDir.clear();
-	}
-	else
+	if (sandbox.mode != SandboxMode::Off)
 	{
 		workDir = sandboxWorkdir();
 		reason = createSandboxWorkspace(workDir);
@@ -459,6 +460,12 @@ void Application::FromJson(const std::shared_ptr<Application> &app, const Json::
 	// Engine-injected marker for on-demand run instances; REST validation (unknownApplicationFields) keeps clients from setting it.
 	app->m_runBaseApp = GET_JSON_STR_VALUE(jsonObj, JSON_KEY_APP_run_base);
 	app->m_executionUser = Utility::stdStringTrim(GET_JSON_STR_VALUE(jsonObj, JSON_KEY_APP_execution_user));
+#if !defined(_WIN32)
+	// REST-supplied "root" skips AppProcess's uid resolution and runs as the daemon; the daemon-internal
+	// osUser fallback inside getExecUser() is a different path and must keep working.
+	if (!fromRecover && app->m_executionUser == "root")
+		throw std::invalid_argument("exec_user <root> resolves to root (uid=0), which is not permitted");
+#endif
 	if (GET_JSON_BOOL_VALUE(jsonObj, JSON_KEY_APP_system))
 	{
 		app->m_kind = Kind::System;
@@ -2307,8 +2314,8 @@ std::shared_ptr<AppProcess> Application::createProcess(const std::string &docker
 										   !Utility::isFileExist(m_shellAppFile->getShellFileName())))
 	{
 		m_shellAppFile.reset();
-		m_shellAppFile =
-			std::make_shared<ShellAppFileGen>(appName, m_commandLine, getExecUser(), m_sessionLogin, workingDir);
+			m_shellAppFile = std::make_shared<ShellAppFileGen>(appName, m_commandLine, getExecUser(), m_sessionLogin,
+															   workingDir, principalWorkspaceDir(m_ownerPrincipalId));
 	}
 
 	if (!dockerImage.empty())
@@ -2759,9 +2766,7 @@ std::string Application::effectiveWorkdir() const
 
 std::string Application::principalWorkspaceDir(const std::string &principalId)
 {
-	// The hash keeps Principal-ID separators out of the path.
-	const auto principalDir = Utility::sha256Hex(principalId).substr(0, 16);
-	return (fs::path(Configuration::instance()->getWorkDir()) / APPMESH_WORKSPACES_DIR / principalDir).string();
+	return Utility::principalWorkspaceDir(principalId);
 }
 
 std::string Application::ensureWorkspaceOwner(const std::string &workdir, const std::string &execUser)

@@ -25,6 +25,8 @@ public:
 private:
 	void apiFileDownload(const std::shared_ptr<HttpRequest> &message, const RestPathParams &params);
 	void apiFileUpload(const std::shared_ptr<HttpRequest> &message, const RestPathParams &params);
+	/// Upload body shared by the bearer flow and the ticket redeem, which supplies its ticket's principal.
+	void apiFileUploadAs(const std::shared_ptr<HttpRequest> &message, const std::string &principalId);
 	/// Issue a single-use signed upload ticket for the requested target path.
 	void apiFileUploadUrl(const std::shared_ptr<HttpRequest> &message, const RestPathParams &params);
 	/// Redeem the ticket in lieu of the bearer, then run the plain upload flow.

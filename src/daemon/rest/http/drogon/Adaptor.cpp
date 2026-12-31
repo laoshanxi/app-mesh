@@ -150,31 +150,44 @@ namespace
 		callback(resp);
 	}
 
-	// Bearer gate for the exact-route file endpoints: replies and returns false on failure,
-	// so the caller just bails out.
-	bool authorizeFileRoute(const drogon::HttpRequestPtr &req, const drogon::AdviceCallback &callback,
-							const std::string &permission)
+	// Bearer gate for the exact-route file endpoints: replies (401/403) and returns nullopt on
+	// failure; the authenticated principal scopes the file jail to its own workspace.
+	std::optional<std::string> authorizeFileRoute(const drogon::HttpRequestPtr &req, const drogon::AdviceCallback &callback,
+												  const std::string &permission)
 	{
 		try
 		{
-			authorize(req->getHeader(web::http::header_names::authorization), permission);
+			return authorize(req->getHeader(web::http::header_names::authorization), permission);
 		}
 		catch (const AuthorizationException &)
 		{
 			callback(plainResponse(drogon::k403Forbidden, "Permission denied"));
-			return false;
+			return std::nullopt;
 		}
 		catch (...)
 		{
 			replyUnauthorized(callback);
+			return std::nullopt;
+		}
+	}
+
+	// Jail half of the file-path prologue, scoped to principalWorkspaceDir: replies 403, false to bail out.
+	bool rejectFilePath(const drogon::AdviceCallback &callback, const std::string &filePath,
+						const std::string &principalWorkspaceDir)
+	{
+		if (!Utility::validateFilePath(filePath, Configuration::instance()->getFileAllowedBaseDir(), principalWorkspaceDir))
+		{
+			callback(plainResponse(
+				drogon::k403Forbidden,
+				Utility::filePathNotAllowedMessage(Configuration::instance()->getFileAllowedBaseDir(), principalWorkspaceDir)));
 			return false;
 		}
 		return true;
 	}
 
-	// Shared X-File-Path prologue of the native file endpoints: replies (400/403) and returns
-	// empty when the header is missing or the path fails the jail; the same gate the worker face applies.
-	std::optional<std::string> requiredFilePath(const drogon::HttpRequestPtr &req, const drogon::AdviceCallback &callback)
+	// X-File-Path prologue answering 400 only; the jail check is separate so a redeeming ticket can
+	// scope it to the ticket's principal instead of the bearer's.
+	std::optional<std::string> requiredFilePathHeader(const drogon::HttpRequestPtr &req, const drogon::AdviceCallback &callback)
 	{
 		const auto &filePathHeader = req->getHeader(HTTP_HEADER_KEY_file_path);
 		if (filePathHeader.empty())
@@ -188,12 +201,17 @@ namespace
 			callback(plainResponse(drogon::k400BadRequest, "File path or filename is too long"));
 			return std::nullopt;
 		}
-		if (!Utility::validateFilePath(filePath, Configuration::instance()->getFileAllowedBaseDir()))
-		{
-			callback(plainResponse(drogon::k403Forbidden,
-								   Utility::filePathNotAllowedMessage(Configuration::instance()->getFileAllowedBaseDir())));
+		return filePath;
+	}
+
+	// Shared X-File-Path prologue of the native file endpoints: replies (400/403) and returns
+	// empty when the header is missing or the path fails the jail; the same gate the worker face applies.
+	std::optional<std::string> requiredFilePath(const drogon::HttpRequestPtr &req, const drogon::AdviceCallback &callback,
+												const std::string &principalWorkspaceDir)
+	{
+		const auto filePath = requiredFilePathHeader(req, callback);
+		if (!filePath || !rejectFilePath(callback, *filePath, principalWorkspaceDir))
 			return std::nullopt;
-		}
 		return filePath;
 	}
 
@@ -1036,12 +1054,14 @@ void DrogonAdaptor::handleDownload(const drogon::HttpRequestPtr &req, drogon::Ad
 		return;
 	}
 
-	if (!authorizeFileRoute(req, callback, PERMISSION_KEY_file_download))
+	const auto principal = authorizeFileRoute(req, callback, PERMISSION_KEY_file_download);
+	if (!principal)
 		return;
 	if (!enforceRouteHardening(req, callback, true))
 		return;
 
-	const auto requiredPath = requiredFilePath(req, callback);
+	const auto jailWorkspace = Utility::principalWorkspaceDir(*principal);
+	const auto requiredPath = requiredFilePath(req, callback, jailWorkspace);
 	if (!requiredPath)
 		return;
 	const auto &filePathStr = *requiredPath;
@@ -1082,13 +1102,14 @@ void DrogonAdaptor::handleDownload(const drogon::HttpRequestPtr &req, drogon::Ad
 	std::string resolvedPath;
 	bool jailRejected = false;
 	const int fd = Utility::openFileWithinJail(filePathStr, false, Configuration::instance()->getFileAllowedBaseDir(),
-											   resolvedPath, &jailRejected);
+											   jailWorkspace, resolvedPath, &jailRejected);
 	if (fd < 0)
 	{
 		LOG_ERR << fname << (jailRejected ? "resolved path escaped the jail: " : "cannot open file: ") << filePathStr;
 		callback(plainResponse(jailRejected ? drogon::k403Forbidden : drogon::k500InternalServerError,
 							   jailRejected
-								   ? Utility::filePathNotAllowedMessage(Configuration::instance()->getFileAllowedBaseDir())
+								   ? Utility::filePathNotAllowedMessage(Configuration::instance()->getFileAllowedBaseDir(),
+																		jailWorkspace)
 								   : "Cannot open file for reading"));
 		return;
 	}
@@ -1141,24 +1162,32 @@ void DrogonAdaptor::handleUpload(const drogon::HttpRequestPtr &req, drogon::Requ
 
 	// Ticket redeem authenticates the ticket in lieu of the bearer below; the bearer gate stays
 	// on the plain upload route.
-	if (!ticketRedeem && !authorizeFileRoute(req, callback, PERMISSION_KEY_file_upload))
-		return;
+	std::optional<std::string> principal;
+	if (!ticketRedeem)
+	{
+		principal = authorizeFileRoute(req, callback, PERMISSION_KEY_file_upload);
+		if (!principal)
+			return;
+	}
 	if (!enforceRouteHardening(req, callback, true))
 		return;
 
-	const auto requiredPath = requiredFilePath(req, callback);
+	const auto requiredPath = requiredFilePathHeader(req, callback);
 	if (!requiredPath)
 		return;
 	const auto &fullPath = *requiredPath;
 	const bool overwrite = req->getHeader(HTTP_HEADER_KEY_file_overwrite) == "true";
 
+	// The ticket's principal scopes the jail below; issue time already gated the same path with it.
+	std::string jailWorkspace;
 	if (ticketRedeem)
 	{
 		// Verifies signature, lifetime, the (path, overwrite) binding and consumes the jti
 		// atomically; a rejection is an authentication failure.
 		try
 		{
-			UploadTicket::instance().redeem(req->getHeader(UPLOAD_TICKET_HTTP_HEADER), fullPath, overwrite);
+			const auto claims = UploadTicket::instance().redeem(req->getHeader(UPLOAD_TICKET_HTTP_HEADER), fullPath, overwrite);
+			jailWorkspace = Utility::principalWorkspaceDir(claims.principalId);
 		}
 		catch (const std::domain_error &e)
 		{
@@ -1166,6 +1195,12 @@ void DrogonAdaptor::handleUpload(const drogon::HttpRequestPtr &req, drogon::Requ
 			return;
 		}
 	}
+	else
+	{
+		jailWorkspace = Utility::principalWorkspaceDir(*principal);
+	}
+	if (!rejectFilePath(callback, fullPath, jailWorkspace))
+		return;
 
 	std::filesystem::path filePath(fullPath);
 	{
@@ -1233,14 +1268,15 @@ void DrogonAdaptor::handleUpload(const drogon::HttpRequestPtr &req, drogon::Requ
 		return;
 	}
 	auto upload = std::make_shared<FileUploadInfo>(fullPath, tempPath, attrHeaders, overwrite,
-												   Configuration::instance()->getFileAllowedBaseDir());
+												   Configuration::instance()->getFileAllowedBaseDir(), jailWorkspace);
 	if (upload->m_rejected)
 	{
 		// The fd check saw the resolved temp location leave the jail: a component was swapped
 		// between validation and open.
 		LOG_ERR << fname << "Resolved upload path escaped the jail: " << fullPath;
 		callback(plainResponse(drogon::k403Forbidden,
-							   Utility::filePathNotAllowedMessage(Configuration::instance()->getFileAllowedBaseDir())));
+							   Utility::filePathNotAllowedMessage(Configuration::instance()->getFileAllowedBaseDir(),
+																  jailWorkspace)));
 		return;
 	}
 	if (!upload->m_file.is_open())
@@ -1324,25 +1360,29 @@ void DrogonAdaptor::handleFileDelete(const drogon::HttpRequestPtr &req, drogon::
 		return;
 	}
 
-	if (!authorizeFileRoute(req, callback, PERMISSION_KEY_file_delete))
+	const auto principal = authorizeFileRoute(req, callback, PERMISSION_KEY_file_delete);
+	if (!principal)
 		return;
 	if (!enforceRouteHardening(req, callback, true))
 		return;
 
-	const auto requiredPath = requiredFilePath(req, callback);
+	const auto jailWorkspace = Utility::principalWorkspaceDir(*principal);
+	const auto requiredPath = requiredFilePath(req, callback, jailWorkspace);
 	if (!requiredPath)
 		return;
 	const auto &fullPath = *requiredPath;
 	// Pin-then-verify: unlinkat targets the dirfd-pinned parent re-verified against the jail, so
 	// a symlink swap cannot steer the delete outside the jail.
 	std::string resolvedPath;
-	switch (Utility::unlinkFileWithinJail(fullPath, Configuration::instance()->getFileAllowedBaseDir(), resolvedPath))
+	switch (Utility::unlinkFileWithinJail(fullPath, Configuration::instance()->getFileAllowedBaseDir(), jailWorkspace,
+										  resolvedPath))
 	{
 	case Utility::JailUnlinkStatus::Removed:
 		break;
 	case Utility::JailUnlinkStatus::Rejected:
 		callback(plainResponse(drogon::k403Forbidden,
-							   Utility::filePathNotAllowedMessage(Configuration::instance()->getFileAllowedBaseDir())));
+							   Utility::filePathNotAllowedMessage(Configuration::instance()->getFileAllowedBaseDir(),
+																  jailWorkspace)));
 		return;
 	case Utility::JailUnlinkStatus::NotFound:
 		// Missing leaf or a (never-deletable) directory; a symlink leaf lands in Rejected.

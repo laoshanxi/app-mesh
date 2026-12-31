@@ -115,7 +115,8 @@ std::string FileUploadInfo::makeTempPath(const std::string &uploadFilePath)
 }
 
 FileUploadInfo::FileUploadInfo(const std::string &uploadFilePath, const std::string &tempFilePath,
-							   const HttpHeaderMap &requestHeaders, bool overwrite, const std::string &allowedBaseDir)
+							   const HttpHeaderMap &requestHeaders, bool overwrite, const std::string &allowedBaseDir,
+							   const std::string &principalWorkspaceDir)
 	: m_filePath(uploadFilePath), m_tempPath(tempFilePath), m_requestHeaders(requestHeaders), m_overwrite(overwrite)
 {
 	const auto parentDir = std::filesystem::path(uploadFilePath).parent_path().string();
@@ -124,7 +125,8 @@ FileUploadInfo::FileUploadInfo(const std::string &uploadFilePath, const std::str
 	m_sharedArea = !allowedBaseDir.empty() && Utility::isPathTraversalSafe(shareRoot, uploadFilePath);
 	// Missing parent directories are created for every transport surface; the jailed component walk
 	// keeps creation inside the jail even on a symlink swap.
-	if (!parentDir.empty() && !Utility::createDirectoriesWithinJail(parentDir, allowedBaseDir, m_sharedArea ? 0755 : 0))
+	if (!parentDir.empty() &&
+		!Utility::createDirectoriesWithinJail(parentDir, allowedBaseDir, principalWorkspaceDir, m_sharedArea ? 0755 : 0))
 	{
 		m_rejected = true;
 		return;
@@ -152,7 +154,8 @@ FileUploadInfo::FileUploadInfo(const std::string &uploadFilePath, const std::str
 	std::string resolvedTemp;
 	// Open through the jailed helper: the fd is pinned to a verified in-jail inode, so a swapped
 	// symlink component cannot move the temp file out of the jail; m_dirFd pins the parent for commit().
-	const int fd = Utility::openFileWithinJail(tempFilePath, true, allowedBaseDir, resolvedTemp, &m_rejected, &m_dirFd);
+	const int fd =
+		Utility::openFileWithinJail(tempFilePath, true, allowedBaseDir, principalWorkspaceDir, resolvedTemp, &m_rejected, &m_dirFd);
 	if (fd >= 0)
 	{
 		if (!resolvedTemp.empty())

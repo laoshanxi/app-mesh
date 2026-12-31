@@ -388,7 +388,9 @@ AuthorizationDecision AuthorizationEngine::decideWithPolicy(const Request &reque
 	// Legacy App share bits apply only to the default namespace and a concrete app.
 	if (request.namespaceName == "default")
 	{
-		if (request.concreteResource && request.ownerPrincipalId.empty())
+		// Share-bit compatibility presumes an authenticated principal; anonymous subjects act only through their bound roles.
+		const bool legacySubject = request.principalId != AuthorizationStore::anonymousPrincipalId();
+		if (legacySubject && request.concreteResource && request.ownerPrincipalId.empty())
 		{
 			decision.allow = true;
 			decision.reason = "legacy_ownerless";
@@ -403,7 +405,7 @@ AuthorizationDecision AuthorizationEngine::decideWithPolicy(const Request &reque
 			decision.reason = "workflow_controller";
 			return decision;
 		}
-		if (request.concreteResource)
+		if (legacySubject && request.concreteResource)
 		{
 			if (request.legacyPermission == 0)
 			{

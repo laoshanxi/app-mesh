@@ -322,7 +322,7 @@ TEST_CASE("FileUploadInfo overwrite commit", "[rest][security]")
 
 		// no attribute headers: the original attributes win
 		HttpHeaderMap headers;
-		FileUploadInfo upload(dest, dest + ".part", headers, true, jail);
+		FileUploadInfo upload(dest, dest + ".part", headers, true, jail, "");
 		REQUIRE(upload.m_file.is_open());
 		upload.m_file.write("NEW!", 4);
 		REQUIRE(upload.m_file.good());
@@ -350,7 +350,7 @@ TEST_CASE("FileUploadInfo overwrite commit", "[rest][security]")
 		HttpHeaderMap headers;
 		// 416 = 0640 decimal, as fileAttributeHeaders sends it
 		headers.emplace(HTTP_HEADER_KEY_file_mode, "416");
-		FileUploadInfo upload(dest, dest + ".part", headers, true, jail);
+		FileUploadInfo upload(dest, dest + ".part", headers, true, jail, "");
 		upload.m_file.write("NEW", 3);
 		REQUIRE(upload.commit() == FileUploadInfo::CommitResult::Committed);
 		// explicit headers apply after the commit, on the still-open fd
@@ -364,7 +364,7 @@ TEST_CASE("FileUploadInfo overwrite commit", "[rest][security]")
 	SECTION("a fresh (non-overwrite) commit keeps the temp default mode")
 	{
 		HttpHeaderMap headers;
-		FileUploadInfo upload(dest, dest + ".part", headers, false, jail);
+		FileUploadInfo upload(dest, dest + ".part", headers, false, jail, "");
 		upload.m_file.write("FRESH", 5);
 		REQUIRE(upload.commit() == FileUploadInfo::CommitResult::Committed);
 		struct stat after{};
@@ -379,7 +379,7 @@ TEST_CASE("FileUploadInfo overwrite commit", "[rest][security]")
 		HttpHeaderMap headers;
 		headers.emplace(HTTP_HEADER_KEY_file_mode, "755");
 		const mode_t prevUmask = ::umask(0077);
-		FileUploadInfo upload(shareDest, FileUploadInfo::makeTempPath(shareDest), headers, false, jail);
+		FileUploadInfo upload(shareDest, FileUploadInfo::makeTempPath(shareDest), headers, false, jail, "");
 		::umask(prevUmask);
 		REQUIRE(upload.m_file.is_open());
 		upload.m_file.write("SHARE", 5);
@@ -394,7 +394,7 @@ TEST_CASE("FileUploadInfo overwrite commit", "[rest][security]")
 			f << "OLD";
 		}
 		REQUIRE(::chmod(dest.c_str(), 0640) == 0);
-		FileUploadInfo overwriteUpload(dest, FileUploadInfo::makeTempPath(dest), headers, true, jail);
+		FileUploadInfo overwriteUpload(dest, FileUploadInfo::makeTempPath(dest), headers, true, jail, "");
 		REQUIRE(overwriteUpload.m_file.is_open());
 		overwriteUpload.m_file.write("NEW", 3);
 		REQUIRE(overwriteUpload.commit() == FileUploadInfo::CommitResult::Committed);
@@ -412,7 +412,7 @@ TEST_CASE("FileUploadInfo overwrite commit", "[rest][security]")
 		REQUIRE(fs::path(tempPath).parent_path() == fs::path(longDest).parent_path());
 		REQUIRE(fs::path(tempPath).filename().string().size() <= 255);
 		HttpHeaderMap headers;
-		FileUploadInfo upload(longDest, tempPath, headers, false, jail);
+		FileUploadInfo upload(longDest, tempPath, headers, false, jail, "");
 		REQUIRE(upload.m_file.is_open());
 		upload.m_file.write("OK", 2);
 		REQUIRE(upload.commit() == FileUploadInfo::CommitResult::Committed);

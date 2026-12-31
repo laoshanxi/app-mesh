@@ -10,7 +10,8 @@
 #include "../Configuration.h"
 
 ShellAppFileGen::ShellAppFileGen(const std::string &name, const std::string &cmd, const std::string &execUser,
-								 bool sessionLogin, const std::string &workingDir)
+								 bool sessionLogin, const std::string &workingDir,
+								 const std::string &ownerWorkspaceDir)
 	: m_workingDir(workingDir), m_usingSudo(false)
 {
 	const static char fname[] = "ShellAppFileGen::ShellAppFileGen() ";
@@ -99,9 +100,17 @@ ShellAppFileGen::ShellAppFileGen(const std::string &name, const std::string &cmd
 		}
 		// The script cds into the working directory after the user switch: hand the
 		// configured directory to the exec user or the cd fails with permission denied.
-		if (!workingDir.empty() && Utility::isDirExist(workingDir) && !os::chown(workingDir, execUser, "", true))
-			LOG_WAR << fname << "Failed to change ownership of working directory <" << workingDir << "> to user <"
-					<< execUser << ">: " << last_error_msg();
+		if (!workingDir.empty() && Utility::isDirExist(workingDir))
+		{
+			// Recursive chown must stay inside the owner's workspace tree; anything else needs an operator grant.
+			if (ownerWorkspaceDir.empty() || !Utility::isPathTraversalSafe(ownerWorkspaceDir, workingDir))
+				LOG_WAR << fname << "Working directory <" << workingDir << "> of app <" << name
+						<< "> is outside the owner workspace <" << ownerWorkspaceDir
+						<< ">, skipping ownership change to <" << execUser << ">; grant the directory manually";
+			else if (!os::chown(workingDir, execUser, "", true))
+				LOG_WAR << fname << "Failed to change ownership of working directory <" << workingDir << "> to user <"
+						<< execUser << ">: " << last_error_msg();
+		}
 	}
 
 	m_fileName = fileName;

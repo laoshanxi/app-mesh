@@ -35,6 +35,16 @@ void FileTransferHandler::prepareTransfer(Response &resp, int clientId, const st
 {
 	const static char fname[] = "FileTransferHandler::prepareTransfer() ";
 
+	// The socket arm's jail scope rides a daemon-set reply header (FileHandler); absent or undecodable
+	// leaves the workspaces/ subtree closed, so an unknown scope can only ever fail closed.
+	const auto workspaceHeader = resp.headers.find(HTTP_HEADER_KEY_file_jail_workspace);
+	auto jailWorkspace =
+		workspaceHeader == resp.headers.end() ? std::string() : Utility::decode64(workspaceHeader->second);
+	// The header is daemon-set; still keep the scope inside the workspaces root so misuse cannot widen it.
+	const auto workspacesRoot = (fs::path(Utility::getWorkDir()) / APPMESH_WORKSPACES_DIR).string();
+	if (!Utility::startWith(jailWorkspace, workspacesRoot + std::string(1, fs::path::preferred_separator)))
+		jailWorkspace.clear();
+
 	// One transfer per connection: after an arm the wire carries raw frames, so a second arm while one
 	// is pending would cross-wire the state. Refuse it; the existing transfer continues undisturbed.
 	if (m_pendingUpload || m_uploadDraining || m_pendingDownload)
@@ -63,10 +73,10 @@ void FileTransferHandler::prepareTransfer(Response &resp, int clientId, const st
 			LOG_ERR << fname << "File path too long in upload | ClientID=" << clientId << " | FilePath=" << fileName;
 			return;
 		}
-		if (!Utility::validateFilePath(fileName, Configuration::instance()->getFileAllowedBaseDir()))
+		if (!Utility::validateFilePath(fileName, Configuration::instance()->getFileAllowedBaseDir(), jailWorkspace))
 		{
-			auto msg = JSON::dump(
-				Utility::text2json(Utility::filePathNotAllowedMessage(Configuration::instance()->getFileAllowedBaseDir())));
+			auto msg = JSON::dump(Utility::text2json(Utility::filePathNotAllowedMessage(
+				Configuration::instance()->getFileAllowedBaseDir(), jailWorkspace)));
 			resp.http_status = web::http::status_codes::Forbidden;
 			resp.body = std::vector<std::uint8_t>(msg.begin(), msg.end());
 			LOG_ERR << fname << "Path traversal detected in upload | ClientID=" << clientId << " | FilePath=" << fileName;
@@ -111,12 +121,13 @@ void FileTransferHandler::prepareTransfer(Response &resp, int clientId, const st
 		const auto overwrite = resp.file_upload_request_headers.count(HTTP_HEADER_KEY_file_overwrite) != 0 &&
 							   resp.file_upload_request_headers.find(HTTP_HEADER_KEY_file_overwrite)->second == "true";
 		auto uploadInfo = std::make_unique<FileUploadInfo>(fileName, tempName, resp.file_upload_request_headers, overwrite,
-														   Configuration::instance()->getFileAllowedBaseDir());
+														   Configuration::instance()->getFileAllowedBaseDir(),
+														   jailWorkspace);
 		if (uploadInfo->m_rejected)
 		{
 			// The fd check saw the resolved temp location leave the jail: a component was swapped between validation and open.
-			auto msg = JSON::dump(
-				Utility::text2json(Utility::filePathNotAllowedMessage(Configuration::instance()->getFileAllowedBaseDir())));
+			auto msg = JSON::dump(Utility::text2json(Utility::filePathNotAllowedMessage(
+				Configuration::instance()->getFileAllowedBaseDir(), jailWorkspace)));
 			resp.http_status = web::http::status_codes::Forbidden;
 			resp.body = std::vector<std::uint8_t>(msg.begin(), msg.end());
 			LOG_ERR << fname << "Path traversal detected in upload | ClientID=" << clientId << " | FilePath=" << fileName;
@@ -152,10 +163,10 @@ void FileTransferHandler::prepareTransfer(Response &resp, int clientId, const st
 			LOG_ERR << fname << "File path too long in download | ClientID=" << clientId << " | FilePath=" << fileName;
 			return;
 		}
-		if (!Utility::validateFilePath(fileName, Configuration::instance()->getFileAllowedBaseDir()))
+		if (!Utility::validateFilePath(fileName, Configuration::instance()->getFileAllowedBaseDir(), jailWorkspace))
 		{
-			auto msg = JSON::dump(
-				Utility::text2json(Utility::filePathNotAllowedMessage(Configuration::instance()->getFileAllowedBaseDir())));
+			auto msg = JSON::dump(Utility::text2json(Utility::filePathNotAllowedMessage(
+				Configuration::instance()->getFileAllowedBaseDir(), jailWorkspace)));
 			resp.http_status = web::http::status_codes::Forbidden;
 			resp.body = std::vector<std::uint8_t>(msg.begin(), msg.end());
 			LOG_ERR << fname << "Path traversal detected in download | ClientID=" << clientId << " | FilePath=" << fileName;
@@ -167,13 +178,13 @@ void FileTransferHandler::prepareTransfer(Response &resp, int clientId, const st
 		std::string resolvedPath;
 		bool jailRejected = false;
 		const int fd = Utility::openFileWithinJail(fileName, false, Configuration::instance()->getFileAllowedBaseDir(),
-												   resolvedPath, &jailRejected);
+												   jailWorkspace, resolvedPath, &jailRejected);
 		if (fd < 0)
 		{
 			if (jailRejected)
 			{
-				auto msg = JSON::dump(Utility::text2json(
-					Utility::filePathNotAllowedMessage(Configuration::instance()->getFileAllowedBaseDir())));
+				auto msg = JSON::dump(Utility::text2json(Utility::filePathNotAllowedMessage(
+					Configuration::instance()->getFileAllowedBaseDir(), jailWorkspace)));
 				resp.http_status = web::http::status_codes::Forbidden;
 				resp.body = std::vector<std::uint8_t>(msg.begin(), msg.end());
 				LOG_ERR << fname << "Path traversal detected in download | ClientID=" << clientId

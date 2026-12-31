@@ -141,9 +141,10 @@ A managed application can run as a selected OS user only when all these conditio
     `BaseConfig.DefaultExecUser`.
   - A definition file that the operator places in `<WorkDir>/apps` is trusted local
     state. It can also set `execution_user`; this is not REST input.
-- The selected OS account exists. A non-root account name that resolves to UID 0 is
-  rejected; the literal `root` keeps the daemon identity instead of switching users. The
-  start fails for an unknown user.
+- The selected OS account exists. An account name that resolves to UID 0 is rejected;
+  the literal `root` is refused for REST-materialized definitions instead of keeping the
+  daemon identity (operator-provisioned definition files are unaffected). The start fails
+  for an unknown user.
 
 `BaseConfig.DefaultExecUser` is a node fallback for non-System applications whose owner
 Principal sets no `execution_user`. It does not let an application select a user.

@@ -181,9 +181,13 @@ public:
 	static bool isDirExist(const std::string &path);
 	static bool isFileExist(const std::string &path);
 	static bool isPathTraversalSafe(const std::string &baseDir, const std::string &filePath);
-	static bool validateFilePath(const std::string &filePath, const std::string &allowedBaseDir);
+	/// principalWorkspaceDir: the caller's own workspace path; empty denies the whole workspaces/ tree (no default permissive form exists).
+	static bool validateFilePath(const std::string &filePath, const std::string &allowedBaseDir,
+								 const std::string &principalWorkspaceDir);
+	/// Caller's own sandbox workspace (<work>/workspaces/<sha256(principalId)[0:16]>).
+	static std::string principalWorkspaceDir(const std::string &principalId);
 	/// 403 body text naming the allowed base directory.
-	static std::string filePathNotAllowedMessage(const std::string &allowedBaseDir);
+	static std::string filePathNotAllowedMessage(const std::string &allowedBaseDir, const std::string &principalWorkspaceDir);
 
 	/// Outcome of unlinkFileWithinJail: Removed=200, NotFound=404, Rejected=403, Failed=500.
 	enum class JailUnlinkStatus
@@ -197,15 +201,16 @@ public:
 	/// *rejectedOut marks a jail violation (403) vs plain open failure; dirFdOut (POSIX write path) pins the parent (caller closes).
 	/// Open a jailed file and return an owned fd, or -1 on failure.
 	static int openFileWithinJail(const std::string &filePath, bool forWrite, const std::string &allowedBaseDir,
-								  std::string &resolvedOut, bool *rejectedOut = nullptr, int *dirFdOut = nullptr);
+								  const std::string &principalWorkspaceDir, std::string &resolvedOut,
+								  bool *rejectedOut = nullptr, int *dirFdOut = nullptr);
 	/// Pins each parent with openat(O_NOFOLLOW), so a middle directory swapped outside the jail cannot steer the unlink.
 	/// Delete-then-verify mirror of openFileWithinJail; Windows stays lexical.
 	static JailUnlinkStatus unlinkFileWithinJail(const std::string &filePath, const std::string &allowedBaseDir,
-												 std::string &resolvedOut);
+												 const std::string &principalWorkspaceDir, std::string &resolvedOut);
 	/// Every missing component is created with O_NOFOLLOW below a verified jail ancestor; explicitDirMode is fchmod'd (umask-immune).
 	/// Create directories within the jail; explicitDirMode != 0 sets created components to it.
 	static bool createDirectoriesWithinJail(const std::string &dirPath, const std::string &allowedBaseDir,
-											uint16_t explicitDirMode = 0);
+											const std::string &principalWorkspaceDir, uint16_t explicitDirMode = 0);
 	static bool createDirectory(const std::string &path, fs::perms perms = fs::perms::owner_all | fs::perms::group_all |
 																		   fs::perms::others_read | fs::perms::others_exec);
 	static bool createRecursiveDirectory(const std::string &path,
@@ -515,6 +520,8 @@ private:
 #define HTTP_HEADER_KEY_file_overwrite "X-File-Overwrite"
 #define HTTP_HEADER_KEY_X_Send_File_Socket "X-Send-File-Socket"
 #define HTTP_HEADER_KEY_X_Recv_File_Socket "X-Recv-File-Socket"
+/// Reply header (daemon-set) carrying the socket transfer's jail scope: the caller's workspace dir.
+#define HTTP_HEADER_KEY_file_jail_workspace "X-File-Jail-Workspace"
 #define HTTP_HEADER_KEY_Forwarding_Host "X-Target-Host"
 #define HTTP_HEADER_KEY_APPMESH_FORWARDED "X-AppMesh-Forwarded"
 #define HTTP_HEADER_KEY_APPMESH_FORWARD_ROUTE "X-AppMesh-Forward-Route"

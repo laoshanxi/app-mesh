@@ -304,6 +304,8 @@ private:
 	AppMeshProcess m_process;
 	// This run created its sandbox workspace, so no earlier data lives in it.
 	std::atomic<bool> m_sandboxWorkspaceCreated{false};
+	// effectiveSandboxMode() runs per probe/validation, so its degrade warning must fire only once.
+	mutable std::atomic<bool> m_sandboxDegradeWarned{false};
 	// Per-spawn PSK proof for managed system processes (Agent/Workflow); replaced per spawn, under lock.
 	std::shared_ptr<HMACVerifier> m_processProof;
 	std::atomic_bool m_health;

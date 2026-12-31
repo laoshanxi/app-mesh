@@ -860,7 +860,16 @@ bool Utility::isPathTraversalSafe(const std::string &baseDir, const std::string 
 	return true;
 }
 
-bool Utility::validateFilePath(const std::string &filePath, const std::string &allowedBaseDir)
+std::string Utility::principalWorkspaceDir(const std::string &principalId)
+{
+	// Single source of the on-disk workspace naming; empty principal denies the tree.
+	if (principalId.empty())
+		return {};
+	return (fs::path(getWorkDir()) / APPMESH_WORKSPACES_DIR / sha256Hex(principalId).substr(0, 16)).string();
+}
+
+bool Utility::validateFilePath(const std::string &filePath, const std::string &allowedBaseDir,
+							   const std::string &principalWorkspaceDir)
 {
 	if (filePath.find('\0') != std::string::npos)
 		return false;
@@ -891,9 +900,24 @@ bool Utility::validateFilePath(const std::string &filePath, const std::string &a
 	if (!allowedBaseDir.empty() && !isPathTraversalSafe(allowedBaseDir, filePath))
 		return false;
 	const auto workDir = Utility::getWorkDir();
+	// workspaces/ opens only the caller's principal dir, lexically: the hash dir may not exist yet,
+	// and the open/unlink fd re-verification below re-runs this rule on the canonical path anyway.
+	std::string ownWorkspace = fs::path(principalWorkspaceDir).string();
+	std::string ownWorkspaceSlash;
+	if (!ownWorkspace.empty() && ownWorkspace.back() != fs::path::preferred_separator)
+		ownWorkspaceSlash = std::string(1, fs::path::preferred_separator);
+	const auto workspacesRoot = (fs::path(workDir) / APPMESH_WORKSPACES_DIR).string();
+	// The bare workspaces root stays passable so the first upload can create the caller's hash dir
+	// inside it; the root itself carries no payload (directories never download, upload or delete).
+	std::string filePathNormalized = fs::path(filePath).string();
+	while (!filePathNormalized.empty() && filePathNormalized.back() == fs::path::preferred_separator)
+		filePathNormalized.pop_back();
+	const auto inOwnWorkspace =
+		!ownWorkspace.empty() &&
+		(pathPrefixMatch(filePathNormalized, ownWorkspace + ownWorkspaceSlash, ownWorkspace) ||
+		 filePathNormalized == workspacesRoot);
 	const auto inWorkExchange =
-		isPathTraversalSafe((fs::path(workDir) / APPMESH_WORK_SHARE_DIR).string(), filePath) ||
-		isPathTraversalSafe((fs::path(workDir) / APPMESH_WORKSPACES_DIR).string(), filePath);
+		isPathTraversalSafe((fs::path(workDir) / APPMESH_WORK_SHARE_DIR).string(), filePath) || inOwnWorkspace;
 	if (isPathTraversalSafe(workDir, filePath) && !inWorkExchange)
 		return false;
 	if (isPathTraversalSafe(getHomeDir(), filePath) && !inWorkExchange)
@@ -906,20 +930,22 @@ bool Utility::validateFilePath(const std::string &filePath, const std::string &a
 	return true;
 }
 
-std::string Utility::filePathNotAllowedMessage(const std::string &allowedBaseDir)
+std::string Utility::filePathNotAllowedMessage(const std::string &allowedBaseDir, const std::string &principalWorkspaceDir)
 {
-	// Naming the bare work dir sent clients retrying paths that keep refusing; the default jail only exchanges share/ and workspaces/.
+	// Naming the bare work dir sent clients retrying paths that keep refusing; the default jail only
+	// exchanges share/ and the caller's own workspaces/ directory.
 	if (allowedBaseDir == getWorkDir())
 	{
 		const auto workDir = fs::path(getWorkDir());
-		return "File path is not allowed; only <" + (workDir / APPMESH_WORK_SHARE_DIR).string() + "> and <" +
-			   (workDir / APPMESH_WORKSPACES_DIR).string() + "> are exchangeable under the default file jail";
+		return "File path is not allowed; only <" + (workDir / APPMESH_WORK_SHARE_DIR).string() +
+			   "> and the caller's own workspace <" + principalWorkspaceDir + "> are exchangeable under the default file jail";
 	}
 	return "File path is not allowed; the allowed base directory is <" + allowedBaseDir + ">";
 }
 
 int Utility::openFileWithinJail(const std::string &filePath, bool forWrite, const std::string &allowedBaseDir,
-								std::string &resolvedOut, bool *rejectedOut, int *dirFdOut)
+								const std::string &principalWorkspaceDir, std::string &resolvedOut, bool *rejectedOut,
+								int *dirFdOut)
 {
 	const static char fname[] = "Utility::openFileWithinJail() ";
 	resolvedOut.clear();
@@ -928,7 +954,7 @@ int Utility::openFileWithinJail(const std::string &filePath, bool forWrite, cons
 	if (dirFdOut)
 		*dirFdOut = -1;
 	// Cheap lexical precheck keeps the caller's validate-then-403 log semantics.
-	if (!validateFilePath(filePath, allowedBaseDir))
+	if (!validateFilePath(filePath, allowedBaseDir, principalWorkspaceDir))
 	{
 		if (rejectedOut)
 			*rejectedOut = true;
@@ -1030,7 +1056,7 @@ int Utility::openFileWithinJail(const std::string &filePath, bool forWrite, cons
 		resolved = target;
 	}
 #endif
-	if (resolved.empty() || !validateFilePath(resolved, allowedBaseDir))
+	if (resolved.empty() || !validateFilePath(resolved, allowedBaseDir, principalWorkspaceDir))
 	{
 		LOG_ERR << fname << "Resolved location <" << resolved << "> of <" << filePath
 				<< "> is outside the allowed jail; rejecting the transfer";
@@ -1057,11 +1083,11 @@ int Utility::openFileWithinJail(const std::string &filePath, bool forWrite, cons
 }
 
 Utility::JailUnlinkStatus Utility::unlinkFileWithinJail(const std::string &filePath, const std::string &allowedBaseDir,
-														std::string &resolvedOut)
+														const std::string &principalWorkspaceDir, std::string &resolvedOut)
 {
 	const static char fname[] = "Utility::unlinkFileWithinJail() ";
 	resolvedOut.clear();
-	if (!validateFilePath(filePath, allowedBaseDir))
+	if (!validateFilePath(filePath, allowedBaseDir, principalWorkspaceDir))
 		return JailUnlinkStatus::Rejected;
 
 #if defined(_WIN32)
@@ -1117,7 +1143,7 @@ Utility::JailUnlinkStatus Utility::unlinkFileWithinJail(const std::string &fileP
 		return JailUnlinkStatus::Failed;
 	}
 	const auto resolvedLeafPath = (fs::path(resolvedDir) / leaf).string();
-	if (!validateFilePath(resolvedLeafPath, allowedBaseDir))
+	if (!validateFilePath(resolvedLeafPath, allowedBaseDir, principalWorkspaceDir))
 	{
 		LOG_ERR << fname << "Resolved location <" << resolvedLeafPath << "> of <" << filePath
 				<< "> is outside the allowed jail; rejecting the delete";
@@ -1151,11 +1177,11 @@ Utility::JailUnlinkStatus Utility::unlinkFileWithinJail(const std::string &fileP
 }
 
 bool Utility::createDirectoriesWithinJail(const std::string &dirPath, const std::string &allowedBaseDir,
-										  uint16_t explicitDirMode)
+										  const std::string &principalWorkspaceDir, uint16_t explicitDirMode)
 {
 	const static char fname[] = "Utility::createDirectoriesWithinJail() ";
 	// The not-yet-existing tail is covered by the ancestor walk inside validateFilePath.
-	if (!validateFilePath(dirPath, allowedBaseDir))
+	if (!validateFilePath(dirPath, allowedBaseDir, principalWorkspaceDir))
 		return false;
 
 #if defined(_WIN32)
@@ -1181,7 +1207,7 @@ bool Utility::createDirectoriesWithinJail(const std::string &dirPath, const std:
 		{
 			// mkdir only inside a directory that just passed the jail check on its pinned fd.
 			const auto pinned = reflectDirFdPath(dirFd);
-			if (pinned.empty() || !validateFilePath(pinned, allowedBaseDir))
+			if (pinned.empty() || !validateFilePath(pinned, allowedBaseDir, principalWorkspaceDir))
 			{
 				LOG_ERR << fname << "Resolved parent <" << pinned << "> of <" << dirPath
 						<< "> is outside the allowed jail; refusing to create directories";
@@ -1212,6 +1238,6 @@ bool Utility::createDirectoriesWithinJail(const std::string &dirPath, const std:
 	::close(dirFd);
 	if (resolvedDir.empty())
 		return false;
-	return validateFilePath(resolvedDir, allowedBaseDir);
+	return validateFilePath(resolvedDir, allowedBaseDir, principalWorkspaceDir);
 #endif
 }

@@ -31,7 +31,7 @@ private:
 	void pullOnce();
 	void ensureOwnerTokenFile();
 
-	std::string m_source; ///< scheme://host[:port] of the owner engine listener
+	std::string m_source; ///< https://host[:port] of the owner engine listener; plaintext schemes are rejected
 	std::string m_tokenFile;
 	std::string m_caPath;
 	int m_intervalSeconds = 30;

@@ -314,3 +314,13 @@ Testing/
 !.claude/skills/formal-verify-workflow-dag/
 !.claude/skills/sort-cpp-functions/
 llm-agent-workspace/
+
+# Private keys and certificates stay out of the repository.
+# The generator writes them into script/ssl/.
+*.key
+*.pem
+*.crt
+*.csr
+*.cer
+*.jks
+*.p12

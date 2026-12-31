@@ -16,21 +16,21 @@ namespace
 	// Shared path gate for both file endpoints; the jail and the daemon-tree
 	// exclusion live in Utility::validateFilePath so every transport applies them.
 	bool rejectFilePath(const std::shared_ptr<HttpRequest> &message, const std::string &file,
-						const std::shared_ptr<Configuration> &config)
+						const std::shared_ptr<Configuration> &config, const std::string &principalWorkspaceDir)
 	{
-		if (!Utility::validateFilePath(file, config->getFileAllowedBaseDir()))
+		if (!Utility::validateFilePath(file, config->getFileAllowedBaseDir(), principalWorkspaceDir))
 		{
 			message->reply(web::http::status_codes::Forbidden,
-						   Utility::text2json(Utility::filePathNotAllowedMessage(config->getFileAllowedBaseDir())));
+						   Utility::text2json(Utility::filePathNotAllowedMessage(config->getFileAllowedBaseDir(),
+																				 principalWorkspaceDir)));
 			return true;
 		}
 		return false;
 	}
 
-	// Shared X-File-Path prologue of the file endpoints: replies (400/403) and returns
-	// empty when the header is missing or the path fails the jail.
-	std::optional<std::string> requiredFilePath(const std::shared_ptr<HttpRequest> &message,
-												const std::shared_ptr<Configuration> &config)
+	// X-File-Path prologue answering 400 only (missing header, too long); the jail check stays
+	// separate because a redeeming ticket scopes it to the ticket's principal, not the bearer's.
+	std::optional<std::string> requiredFilePathHeader(const std::shared_ptr<HttpRequest> &message)
 	{
 		if (!message->m_headers.contains(HTTP_HEADER_KEY_file_path))
 		{
@@ -43,7 +43,17 @@ namespace
 			message->reply(web::http::status_codes::BadRequest, Utility::text2json("File path or filename is too long"));
 			return std::nullopt;
 		}
-		if (rejectFilePath(message, file, config))
+		return file;
+	}
+
+	// Shared X-File-Path prologue of the file endpoints: replies (400/403) and returns
+	// empty when the header is missing or the path fails the jail.
+	std::optional<std::string> requiredFilePath(const std::shared_ptr<HttpRequest> &message,
+												const std::shared_ptr<Configuration> &config,
+												const std::string &principalWorkspaceDir)
+	{
+		const auto file = requiredFilePathHeader(message);
+		if (!file || rejectFilePath(message, *file, config, principalWorkspaceDir))
 			return std::nullopt;
 		return file;
 	}
@@ -74,7 +84,9 @@ void FileHandler::apiFileDownload(const std::shared_ptr<HttpRequest> &message, c
 {
 	const static char fname[] = "FileHandler::apiFileDownload() ";
 
-	const auto filePath = requiredFilePath(message, m_context.configuration());
+	// The caller's own principal workspace is the only workspaces/ subtree the jail opens for it.
+	const auto jailWorkspace = Utility::principalWorkspaceDir(permissionCheck(message, ""));
+	const auto filePath = requiredFilePath(message, m_context.configuration(), jailWorkspace);
 	if (!filePath)
 		return;
 	const auto &file = *filePath;
@@ -101,6 +113,8 @@ void FileHandler::apiFileDownload(const std::shared_ptr<HttpRequest> &message, c
 	{
 		LOG_DBG << fname << "Download file from socket";
 		headers[HTTP_HEADER_KEY_X_Recv_File_Socket] = Utility::encode64(file);
+		// Daemon-set reply header: the TCP face re-runs the jail with this scope before streaming.
+		headers[HTTP_HEADER_KEY_file_jail_workspace] = Utility::encode64(jailWorkspace);
 		body = Utility::text2json("Please recieve file from socket");
 		message->reply(web::http::status_codes::OK, body, headers);
 		return;
@@ -117,15 +131,16 @@ void FileHandler::apiFileDownload(const std::shared_ptr<HttpRequest> &message, c
 	// come from the validated file, never a swapped symlink component.
 	std::string resolvedPath;
 	bool jailRejected = false;
-	const int fd = Utility::openFileWithinJail(file, false, m_context.configuration()->getFileAllowedBaseDir(), resolvedPath,
-											   &jailRejected);
+	const int fd = Utility::openFileWithinJail(file, false, m_context.configuration()->getFileAllowedBaseDir(),
+											   jailWorkspace, resolvedPath, &jailRejected);
 	if (fd < 0)
 	{
 		if (jailRejected)
 		{
 			LOG_ERR << fname << "Resolved file path is not allowed | FilePath=" << file;
-			message->reply(web::http::status_codes::Forbidden, Utility::text2json(Utility::filePathNotAllowedMessage(
-																   m_context.configuration()->getFileAllowedBaseDir())));
+			message->reply(web::http::status_codes::Forbidden,
+						   Utility::text2json(Utility::filePathNotAllowedMessage(
+							   m_context.configuration()->getFileAllowedBaseDir(), jailWorkspace)));
 			return;
 		}
 		message->reply(web::http::status_codes::InternalError, Utility::text2json("failed to read file"));
@@ -163,8 +178,15 @@ void FileHandler::apiFileDownload(const std::shared_ptr<HttpRequest> &message, c
 
 void FileHandler::apiFileUpload(const std::shared_ptr<HttpRequest> &message, const RestPathParams &)
 {
+	apiFileUploadAs(message, permissionCheck(message, ""));
+}
+
+void FileHandler::apiFileUploadAs(const std::shared_ptr<HttpRequest> &message, const std::string &principalId)
+{
 	const static char fname[] = "FileHandler::apiFileUpload() ";
-	const auto filePath = requiredFilePath(message, m_context.configuration());
+	// The ticket redeem flow passes the ticket's principal; the jail opens only that workspace.
+	const auto jailWorkspace = Utility::principalWorkspaceDir(principalId);
+	const auto filePath = requiredFilePath(message, m_context.configuration(), jailWorkspace);
 	if (!filePath)
 		return;
 	const auto &file = *filePath;
@@ -208,6 +230,8 @@ void FileHandler::apiFileUpload(const std::shared_ptr<HttpRequest> &message, con
 	{
 		LOG_DBG << fname << "Upload file from socket";
 		headers[HTTP_HEADER_KEY_X_Send_File_Socket] = Utility::encode64(file);
+		// Daemon-set reply header: the TCP face re-runs the jail with this scope before arming.
+		headers[HTTP_HEADER_KEY_file_jail_workspace] = Utility::encode64(jailWorkspace);
 		if (message->m_headers.get("X-File-Upload-Ack") == "true")
 			headers["X-File-Upload-Ack"] = "true";
 		body = Utility::text2json("Please send file from socket");
@@ -226,14 +250,15 @@ void FileHandler::apiFileUpload(const std::shared_ptr<HttpRequest> &message, con
 			return;
 		}
 		FileUploadInfo upload(file, tempPath, message->m_headers, overwrite,
-							  m_context.configuration()->getFileAllowedBaseDir());
+							  m_context.configuration()->getFileAllowedBaseDir(), jailWorkspace);
 		if (upload.m_rejected)
 		{
 			// The fd check saw the resolved temp location leave the jail: a
 			// component was swapped between validation and open.
 			LOG_ERR << fname << "Resolved upload path is not allowed | FilePath=" << file;
-			message->reply(web::http::status_codes::Forbidden, Utility::text2json(Utility::filePathNotAllowedMessage(
-																   m_context.configuration()->getFileAllowedBaseDir())));
+			message->reply(web::http::status_codes::Forbidden,
+						   Utility::text2json(Utility::filePathNotAllowedMessage(
+							   m_context.configuration()->getFileAllowedBaseDir(), jailWorkspace)));
 			return;
 		}
 		if (!upload.m_file.is_open())
@@ -283,8 +308,9 @@ void FileHandler::apiFileUploadUrl(const std::shared_ptr<HttpRequest> &message, 
 		throw std::invalid_argument("file_path must be a non-empty string");
 	if (!FileUploadInfo::isPathLengthValid(file))
 		throw std::invalid_argument("File path or filename is too long");
-	// Issue-time jail check; the redeem endpoint re-runs the full path gate.
-	if (rejectFilePath(message, file, m_context.configuration()))
+	// Issue-time jail check, scoped to the issuer's own workspace; the redeem endpoint re-runs the
+	// full path gate with the same principal.
+	if (rejectFilePath(message, file, m_context.configuration(), Utility::principalWorkspaceDir(principalId)))
 		return;
 
 	bool overwrite = false;
@@ -322,10 +348,10 @@ void FileHandler::apiFileUploadUrl(const std::shared_ptr<HttpRequest> &message, 
 	message->reply(web::http::status_codes::OK, response, {{"Cache-Control", "no-store"}});
 }
 
-void FileHandler::apiFileRedeem(const std::shared_ptr<HttpRequest> &message, const RestPathParams &params)
+void FileHandler::apiFileRedeem(const std::shared_ptr<HttpRequest> &message, const RestPathParams &)
 {
 	const static char fname[] = "FileHandler::apiFileRedeem() ";
-	const auto filePath = requiredFilePath(message, m_context.configuration());
+	const auto filePath = requiredFilePathHeader(message);
 	if (!filePath)
 		return;
 	// A bad, expired, mismatched or replayed ticket is an authentication
@@ -335,15 +361,16 @@ void FileHandler::apiFileRedeem(const std::shared_ptr<HttpRequest> &message, con
 		UploadTicket::instance().redeem(message->m_headers.get(UPLOAD_TICKET_HTTP_HEADER), *filePath, overwrite);
 	LOG_INF << fname << "Redeemed single-use upload ticket <" << claims.jti << "> issued to <" << claims.principalId
 			<< "> for <" << *filePath << ">";
-	// Same upload surface as the bearer flow: the mode, symlink, overwrite and
-	// jail gates all re-run against the request itself.
-	apiFileUpload(message, params);
+	// Same upload surface as the bearer flow, but the ticket's principal scopes the jail below:
+	// the mode, symlink, overwrite and jail gates all re-run against the request itself.
+	apiFileUploadAs(message, claims.principalId);
 }
 
 void FileHandler::apiFileDelete(const std::shared_ptr<HttpRequest> &message, const RestPathParams &)
 {
 	const static char fname[] = "FileHandler::apiFileDelete() ";
-	const auto filePath = requiredFilePath(message, m_context.configuration());
+	const auto jailWorkspace = Utility::principalWorkspaceDir(permissionCheck(message, ""));
+	const auto filePath = requiredFilePath(message, m_context.configuration(), jailWorkspace);
 	if (!filePath)
 		return;
 	const auto &file = *filePath;
@@ -351,13 +378,15 @@ void FileHandler::apiFileDelete(const std::shared_ptr<HttpRequest> &message, con
 	// Pin-then-verify delete: unlinkat targets the dirfd-pinned parent re-verified
 	// against the jail, so a symlink swap cannot steer the delete outside the jail.
 	std::string resolvedPath;
-	switch (Utility::unlinkFileWithinJail(file, m_context.configuration()->getFileAllowedBaseDir(), resolvedPath))
+	switch (Utility::unlinkFileWithinJail(file, m_context.configuration()->getFileAllowedBaseDir(), jailWorkspace,
+										  resolvedPath))
 	{
 	case Utility::JailUnlinkStatus::Removed:
 		break;
 	case Utility::JailUnlinkStatus::Rejected:
-		message->reply(web::http::status_codes::Forbidden, Utility::text2json(Utility::filePathNotAllowedMessage(
-															   m_context.configuration()->getFileAllowedBaseDir())));
+		message->reply(web::http::status_codes::Forbidden,
+					   Utility::text2json(Utility::filePathNotAllowedMessage(
+						   m_context.configuration()->getFileAllowedBaseDir(), jailWorkspace)));
 		return;
 	case Utility::JailUnlinkStatus::NotFound:
 		// Missing leaf or a (never-deletable) directory; a symlink leaf lands in Rejected.

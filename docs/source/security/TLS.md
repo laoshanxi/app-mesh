@@ -80,6 +80,11 @@ a CA private key off runtime nodes; use Vault PKI or an external CA for new
 issuance. An upgraded installation removes a legacy `ca-key.pem` on setup or
 container start.
 
+Early releases shipped a factory-default server private key, and the repository
+history still contains it. If a node still uses that key, rotate it: generate a
+new set with `script/ssl/generate_ssl_cert.sh`, or use the Vault PKI source, and
+restart the node.
+
 ### Vault PKI source
 
 With `APPMESH_SSL_SOURCE=vault`, `appmesh-auth.sh bootstrap` requests the five

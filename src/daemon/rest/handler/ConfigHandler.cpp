@@ -96,6 +96,10 @@ void ConfigHandler::apiBasicConfigSet(const std::shared_ptr<HttpRequest> &messag
 		if (rest.isMember(JSON_KEY_AnonymousRoles) &&
 			rest[JSON_KEY_AnonymousRoles] != current[JSON_KEY_REST][JSON_KEY_AnonymousRoles])
 			throw std::invalid_argument("REST.AnonymousRoles is startup-only: set it in config.yaml and restart the daemon");
+		// Guards the file API jail; a runtime change would let config-set holders widen it (e.g. to /).
+		if (rest.isMember(JSON_KEY_FileAllowedBaseDir) &&
+			rest[JSON_KEY_FileAllowedBaseDir] != current[JSON_KEY_REST][JSON_KEY_FileAllowedBaseDir])
+			throw std::invalid_argument("REST.FileAllowedBaseDir is startup-only: set it in config.yaml and restart the daemon");
 	}
 	m_context.configuration()->hotUpdateAndSave(json);
 

@@ -6,8 +6,9 @@
 
 struct ShellAppFileGen
 {
+	/// ownerWorkspaceDir bounds the recursive chown of working_dir; the chown is skipped outside it.
 	explicit ShellAppFileGen(const std::string &name, const std::string &cmd, const std::string &execUser, bool sessionLogin,
-							 const std::string &workingDir);
+							 const std::string &workingDir, const std::string &ownerWorkspaceDir);
 	virtual ~ShellAppFileGen();
 	const std::string &getShellStartCmd() const { return m_shellCmd; };
 	const std::string &getShellFileName() const { return m_fileName; };

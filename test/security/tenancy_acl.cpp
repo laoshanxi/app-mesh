@@ -796,6 +796,20 @@ TEST_CASE("AuthorizationEngine legacy compatibility is limited to the default na
 		REQUIRE_FALSE(engine.decide(appsRequest("p1", "view", "team-a", "app", "other", 30, ctx)).allow);
 	}
 
+	SECTION("the anonymous principal never rides the legacy compatibility paths")
+	{
+		const auto anonymous = AuthorizationStore::anonymousPrincipalId();
+		for (const auto &action : {"view", "edit", "delete"})
+		{
+			const auto decision = engine.decide(appsRequest(anonymous, action, "default", "app", "", 11, ctx));
+			REQUIRE_FALSE(decision.allow);
+			REQUIRE(decision.reason == "default_deny");
+		}
+		for (const auto &permission : {0, 20, 30})
+			REQUIRE_FALSE(
+				engine.decide(appsRequest(anonymous, "view", "default", "app", "other", permission, ctx)).allow);
+	}
+
 	SECTION("owner reason applies in the default namespace")
 	{
 		const auto owner = engine.decide(appsRequest("p-owner", "edit", "default", "app", "p-owner", 10, ctx));

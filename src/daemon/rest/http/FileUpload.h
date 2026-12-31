@@ -61,8 +61,11 @@ struct FileUploadInfo
 
 	/// Temp-then-publish: stream into a temp file in the destination's directory and publish in one step, so
 	/// the destination only ever appears complete. overwrite=true publishes by rename (atomic replace).
+	/// principalWorkspaceDir scopes the workspaces/ subtree of the jail to the caller's own directory;
+	/// empty keeps workspaces/ closed — only share/ or an external FileAllowedBaseDir stay open.
 	FileUploadInfo(const std::string &uploadFilePath, const std::string &tempFilePath, const HttpHeaderMap &requestHeaders,
-				   bool overwrite = false, const std::string &allowedBaseDir = "");
+				   bool overwrite, const std::string &allowedBaseDir,
+				   const std::string &principalWorkspaceDir);
 
 	/// Unless the upload committed, drop the partial temp file: the destination never holds a partial file.
 	~FileUploadInfo();

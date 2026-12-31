@@ -114,6 +114,6 @@ Delete a workflow through the workflow API. Deleting its definition application 
 
 ## 5. File transfer exchange
 
-- With the packaged defaults, only `work/share` and `work/workspaces` are exchangeable; every other path under the work directory is refused.
+- With the packaged defaults, only `work/share` and the caller's own `work/workspaces/<principal>/` directory are exchangeable; every other path under the work directory is refused.
 - An external `REST.FileAllowedBaseDir` jail keeps its behavior: the whole external tree is exchangeable, the work directory is not.
 - `share/` is world-writable with the sticky bit: every execution user can create files, and each user can delete only their own files. Do not store secrets in it.

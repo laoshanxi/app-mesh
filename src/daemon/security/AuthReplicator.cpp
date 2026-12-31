@@ -5,12 +5,13 @@
 #include "VaultClient.h"
 
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <filesystem>
 #include <fstream>
-#include <iomanip>
-#include <random>
-#include <sstream>
+
+#include <openssl/crypto.h>
+#include <openssl/rand.h>
 
 #include "../../common/QuitHandler.h"
 #include "../../common/RestClient.h"
@@ -77,6 +78,13 @@ void AuthReplicator::start()
 		// and the Vault source never reads the file, so no unused credential is left on disk.
 		if (!vaultSource)
 			ensureOwnerTokenFile();
+		return;
+	}
+	// Fail fast so a bad scheme disables replication instead of warning every interval.
+	if (!Utility::startWith(m_source, "https://"))
+	{
+		LOG_ERR << "authorization replication disabled: source <" << m_source
+				<< "> must use https:// with server certificate verification; the snapshot carries every API-key secret, plain http would leak it in cleartext";
 		return;
 	}
 	const auto interval = Utility::getenv(AuthReplication::ENV_INTERVAL);
@@ -206,24 +214,21 @@ void AuthReplicator::pullOnce()
 			return;
 		}
 
-		ClientSSLConfig ssl;
-		const ClientSSLConfig *sslConfig = nullptr;
-		if (Utility::startWith(m_source, "https://"))
+		// Defense in depth for the recovery path: no TLS options means no pull, never plaintext.
+		if (!Utility::startWith(m_source, "https://"))
 		{
-			ssl.m_verify_server = true;
-			ssl.m_ca_location = m_caPath;
-			if (auto config = Configuration::instance())
-			{
-				TlsConfig::resolveClientCertificate(config->getSSLClientCertificateFile(),
-													config->getSSLClientCertificateKeyFile(), ssl.m_client_cert_location,
-													ssl.m_client_key_location);
-			}
-			sslConfig = &ssl;
-		}
-		else if (!Utility::startWith(m_source, "http://"))
-		{
-			LOG_WAR << fname << "replication source <" << m_source << "> must start with http:// or https://";
+			LOG_WAR << fname << "replication source <" << m_source
+					<< "> rejected: replication requires https:// with server certificate verification";
 			return;
+		}
+		ClientSSLConfig ssl;
+		ssl.m_verify_server = true;
+		ssl.m_ca_location = m_caPath;
+		if (auto config = Configuration::instance())
+		{
+			TlsConfig::resolveClientCertificate(config->getSSLClientCertificateFile(),
+												config->getSSLClientCertificateKeyFile(), ssl.m_client_cert_location,
+												ssl.m_client_key_location);
 		}
 		std::map<std::string, std::string> headers;
 		headers[HTTP_HEADER_JWT_Authorization] = HTTP_HEADER_JWT_BearerSpace + token;
@@ -237,7 +242,7 @@ void AuthReplicator::pullOnce()
 			headers[HTTP_HEADER_KEY_AppMesh_Node_Interval] = std::to_string(m_intervalSeconds);
 		}
 		const auto response = RestClient::request(m_source, web::http::methods::GET, REPLICATION_POLICY_PATH, "",
-												  std::move(headers), {}, PULL_TIMEOUT_SECONDS, sslConfig);
+												  std::move(headers), {}, PULL_TIMEOUT_SECONDS, &ssl);
 		if (response->statusCode != web::http::status_codes::OK)
 		{
 			LOG_WAR << fname << "replication pull failed: HTTP <" << response->statusCode << ">";
@@ -286,12 +291,15 @@ void AuthReplicator::ensureOwnerTokenFile()
 	{
 		// 256-bit shared secret, owner-only mode (like the policy file the token authorizes
 		// reading); followers mount the directory read-only inside the cluster network.
-		std::random_device device;
-		std::ostringstream hex;
-		hex << std::hex;
-		for (int i = 0; i < 8; ++i)
-			hex << std::setw(8) << std::setfill('0') << device();
-		const auto tmp = os::createTmpFile(m_tokenFile, hex.str() + "\n", 0600);
+		std::array<unsigned char, 32> secret{};
+		if (RAND_bytes(secret.data(), static_cast<int>(secret.size())) != 1)
+		{
+			LOG_ERR << fname << "could not generate the replication token: no CSPRNG entropy";
+			return;
+		}
+		auto token = Utility::toHex(secret.data(), secret.size());
+		OPENSSL_cleanse(secret.data(), secret.size());
+		const auto tmp = os::createTmpFile(m_tokenFile, token + "\n", 0600);
 		std::error_code renameError;
 		if (!tmp.empty())
 			fs::rename(tmp, m_tokenFile, renameError);
@@ -299,9 +307,10 @@ void AuthReplicator::ensureOwnerTokenFile()
 		{
 			if (!tmp.empty())
 				Utility::removeFile(tmp);
-			LOG_WAR << fname << "could not write the replication token to <" << m_tokenFile << ">";
+			LOG_ERR << fname << "could not write the replication token to <" << m_tokenFile << ">";
 			return;
 		}
+		OPENSSL_cleanse(token.data(), token.size());
 		LOG_INF << fname << "generated the cluster replication token in <" << m_tokenFile << ">";
 	}
 	// Tighten a pre-existing token left group/world-readable (best effort).

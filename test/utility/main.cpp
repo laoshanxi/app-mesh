@@ -93,44 +93,47 @@ TEST_CASE("Utility Test", "[Utility]")
 		REQUIRE(Utility::createDirectory(scratch));
 		REQUIRE(Utility::createDirectory(workspaces));
 		// The daemon's own tree is refused even with no jail, and even when the jail points inside it.
-		REQUIRE_FALSE(Utility::validateFilePath(selfPath, ""));
-		REQUIRE_FALSE(Utility::validateFilePath(home, ""));
-		REQUIRE_FALSE(Utility::validateFilePath(home + "/ssl/server-key.pem", ""));
-		REQUIRE_FALSE(Utility::validateFilePath(selfPath, home));
-		// work/share and work/workspaces are the exchange roots.
-		REQUIRE(Utility::validateFilePath(scratch + "/file", ""));
-		REQUIRE(Utility::validateFilePath(workspaces + "/ab12/app1/file", ""));
-		// A non-empty jail derives its own <base>/{share,workspaces} exchange roots.
-		REQUIRE(Utility::validateFilePath(scratch + "/file", work));
-		REQUIRE(Utility::validateFilePath(workspaces + "/ab12/file", work));
-		REQUIRE_FALSE(Utility::validateFilePath(work + "/other/file", work));
+		REQUIRE_FALSE(Utility::validateFilePath(selfPath, "", ""));
+		REQUIRE_FALSE(Utility::validateFilePath(home, "", ""));
+		REQUIRE_FALSE(Utility::validateFilePath(home + "/ssl/server-key.pem", "", ""));
+		REQUIRE_FALSE(Utility::validateFilePath(selfPath, home, ""));
+		// work/share is the shared exchange root; workspaces/ opens only the caller's own hash dir.
+		const std::string ownWorkspace = Utility::principalWorkspaceDir("test-principal");
+		REQUIRE(Utility::validateFilePath(scratch + "/file", "", ""));
+		REQUIRE(Utility::validateFilePath(ownWorkspace + "/app1/file", "", ownWorkspace));
+		REQUIRE_FALSE(Utility::validateFilePath(workspaces + "/ab12/app1/file", "", ownWorkspace));
+		// A jail pointing at Work keeps the same exchange rules.
+		REQUIRE(Utility::validateFilePath(scratch + "/file", work, ""));
+		REQUIRE(Utility::validateFilePath(ownWorkspace + "/file", work, ownWorkspace));
+		REQUIRE_FALSE(Utility::validateFilePath(workspaces + "/ab12/file", work, ownWorkspace));
+		REQUIRE_FALSE(Utility::validateFilePath(work + "/other/file", work, ""));
 		// The rest of work/ (apps, auth, config, runtime, legacy tmp) is refused.
-		REQUIRE_FALSE(Utility::validateFilePath(home + "/work/apps/app.yaml", ""));
-		REQUIRE_FALSE(Utility::validateFilePath(home + "/work/auth/secrets/x", ""));
-		REQUIRE_FALSE(Utility::validateFilePath(home + "/work/runtime/stdout/appmesh.a.out", ""));
-		REQUIRE_FALSE(Utility::validateFilePath(home + "/work/tmp/file", ""));
+		REQUIRE_FALSE(Utility::validateFilePath(home + "/work/apps/app.yaml", "", ""));
+		REQUIRE_FALSE(Utility::validateFilePath(home + "/work/auth/secrets/x", "", ""));
+		REQUIRE_FALSE(Utility::validateFilePath(home + "/work/runtime/stdout/appmesh.a.out", "", ""));
+		REQUIRE_FALSE(Utility::validateFilePath(home + "/work/tmp/file", "", ""));
 		// A sibling directory sharing the prefix is not the daemon tree.
-		REQUIRE(Utility::validateFilePath(home + "2/file", ""));
-		REQUIRE(Utility::validateFilePath("/tmp", ""));
-		REQUIRE(Utility::validateFilePath("/tmp/new/dir/file", ""));
-		REQUIRE_FALSE(Utility::validateFilePath("/tmp/../etc/passwd", ""));
-		REQUIRE_FALSE(Utility::validateFilePath(std::string("/tmp/a\0b", 8), ""));
-		REQUIRE(Utility::validateFilePath("/tmp/file", "/tmp"));
-		REQUIRE(Utility::validateFilePath("/tmp/" + std::string(255, 'a'), "/tmp"));
-		REQUIRE_FALSE(Utility::validateFilePath("/tmp/" + std::string(256, 'a'), "/tmp"));
+		REQUIRE(Utility::validateFilePath(home + "2/file", "", ""));
+		REQUIRE(Utility::validateFilePath("/tmp", "", ""));
+		REQUIRE(Utility::validateFilePath("/tmp/new/dir/file", "", ""));
+		REQUIRE_FALSE(Utility::validateFilePath("/tmp/../etc/passwd", "", ""));
+		REQUIRE_FALSE(Utility::validateFilePath(std::string("/tmp/a\0b", 8), "", ""));
+		REQUIRE(Utility::validateFilePath("/tmp/file", "/tmp", ""));
+		REQUIRE(Utility::validateFilePath("/tmp/" + std::string(255, 'a'), "/tmp", ""));
+		REQUIRE_FALSE(Utility::validateFilePath("/tmp/" + std::string(256, 'a'), "/tmp", ""));
 		std::string deepPath = "/tmp";
 		for (int i = 0; i < 32; ++i)
 			deepPath += "/" + std::string(140, 'a');
-		REQUIRE_FALSE(Utility::validateFilePath(deepPath, "/tmp"));
-		REQUIRE_FALSE(Utility::validateFilePath("/etc/hostname", "/tmp"));
+		REQUIRE_FALSE(Utility::validateFilePath(deepPath, "/tmp", ""));
+		REQUIRE_FALSE(Utility::validateFilePath("/etc/hostname", "/tmp", ""));
 		// Pseudo filesystems are refused even inside an allowed jail: procfs files stat size-0 and would download empty.
-		REQUIRE_FALSE(Utility::validateFilePath("/proc/self/environ", ""));
-		REQUIRE_FALSE(Utility::validateFilePath("/proc/self/environ", "/"));
-		REQUIRE_FALSE(Utility::validateFilePath("/sys/kernel/notes", "/"));
-		REQUIRE_FALSE(Utility::validateFilePath("/dev/null", "/"));
-		REQUIRE_FALSE(Utility::validateFilePath("/proc", "/"));
+		REQUIRE_FALSE(Utility::validateFilePath("/proc/self/environ", "", ""));
+		REQUIRE_FALSE(Utility::validateFilePath("/proc/self/environ", "/", ""));
+		REQUIRE_FALSE(Utility::validateFilePath("/sys/kernel/notes", "/", ""));
+		REQUIRE_FALSE(Utility::validateFilePath("/dev/null", "/", ""));
+		REQUIRE_FALSE(Utility::validateFilePath("/proc", "/", ""));
 		// A path merely starting with the same letters stays allowed.
-		REQUIRE(Utility::validateFilePath("/tmp/proc-note", ""));
+		REQUIRE(Utility::validateFilePath("/tmp/proc-note", "", ""));
 #if !defined(_WIN32)
 		// The pseudo-fs guard sees through symlinks: a planted link must not reach /dev even behind a permissive jail.
 		std::error_code linkEc;
@@ -139,7 +142,7 @@ TEST_CASE("Utility Test", "[Utility]")
 		fs::create_symlink("/dev/null", pseudoLink, linkEc);
 		if (!linkEc)
 		{
-			REQUIRE_FALSE(Utility::validateFilePath(pseudoLink, "/"));
+			REQUIRE_FALSE(Utility::validateFilePath(pseudoLink, "/", ""));
 			fs::remove(pseudoLink, linkEc);
 		}
 #endif
@@ -201,21 +204,21 @@ TEST_CASE("unlinkFileWithinJail pinned-directory delete", "[Utility][security]")
 			f << "BENIGN";
 		}
 		std::string resolved;
-		REQUIRE(Utility::unlinkFileWithinJail(path, jail, resolved) == Utility::JailUnlinkStatus::Removed);
+		REQUIRE(Utility::unlinkFileWithinJail(path, jail, "", resolved) == Utility::JailUnlinkStatus::Removed);
 		REQUIRE_FALSE(fs::exists(path, ec));
 	}
 
 	SECTION("missing leaf and directories answer NotFound; a symlink leaf is rejected")
 	{
 		std::string resolved;
-		REQUIRE(Utility::unlinkFileWithinJail(scratch + "/unlink_missing.txt", jail, resolved) ==
+		REQUIRE(Utility::unlinkFileWithinJail(scratch + "/unlink_missing.txt", jail, "", resolved) ==
 				Utility::JailUnlinkStatus::NotFound);
-		REQUIRE(Utility::unlinkFileWithinJail(scratch, jail, resolved) == Utility::JailUnlinkStatus::NotFound);
+		REQUIRE(Utility::unlinkFileWithinJail(scratch, jail, "", resolved) == Utility::JailUnlinkStatus::NotFound);
 		// The lexical precheck resolves the leaf: a symlink outside the jail is a violation, never a deletion target.
 		const std::string link = scratch + "/unlink_link";
 		fs::remove(link, ec);
 		fs::create_symlink("/etc/hosts", link, ec);
-		REQUIRE(Utility::unlinkFileWithinJail(link, jail, resolved) == Utility::JailUnlinkStatus::Rejected);
+		REQUIRE(Utility::unlinkFileWithinJail(link, jail, "", resolved) == Utility::JailUnlinkStatus::Rejected);
 		REQUIRE(fs::exists("/etc/hosts", ec));
 		fs::remove(link, ec);
 	}
@@ -226,7 +229,8 @@ TEST_CASE("unlinkFileWithinJail pinned-directory delete", "[Utility][security]")
 		fs::remove(dirLink, ec);
 		fs::create_symlink("/etc", dirLink, ec);
 		std::string resolved;
-		REQUIRE(Utility::unlinkFileWithinJail(dirLink + "/hosts", jail, resolved) == Utility::JailUnlinkStatus::Rejected);
+		REQUIRE(Utility::unlinkFileWithinJail(dirLink + "/hosts", jail, "", resolved) ==
+				Utility::JailUnlinkStatus::Rejected);
 		REQUIRE(fs::exists("/etc/hosts", ec));
 		fs::remove(dirLink, ec);
 	}
@@ -244,7 +248,7 @@ TEST_CASE("createDirectoriesWithinJail component walk", "[Utility][security]")
 	{
 		const std::string dir = scratch + "/created/inner";
 		fs::remove_all(scratch + "/created", ec);
-		REQUIRE(Utility::createDirectoriesWithinJail(dir, jail));
+		REQUIRE(Utility::createDirectoriesWithinJail(dir, jail, ""));
 		REQUIRE(fs::is_directory(dir, ec));
 		fs::remove_all(scratch + "/created", ec);
 	}
@@ -254,7 +258,7 @@ TEST_CASE("createDirectoriesWithinJail component walk", "[Utility][security]")
 		const std::string dirLink = scratch + "/mkdir_dir_link";
 		fs::remove(dirLink, ec);
 		fs::create_symlink("/etc", dirLink, ec);
-		REQUIRE_FALSE(Utility::createDirectoriesWithinJail(dirLink + "/must_not_exist", jail));
+		REQUIRE_FALSE(Utility::createDirectoriesWithinJail(dirLink + "/must_not_exist", jail, ""));
 		REQUIRE_FALSE(fs::exists("/etc/must_not_exist", ec));
 		fs::remove(dirLink, ec);
 	}
@@ -278,7 +282,7 @@ TEST_CASE("openFileWithinJail fd verification", "[Utility][security]")
 		}
 		std::string resolved;
 		bool rejected = false;
-		const int fd = Utility::openFileWithinJail(path, false, jail, resolved, &rejected);
+		const int fd = Utility::openFileWithinJail(path, false, jail, "", resolved, &rejected);
 		REQUIRE(fd >= 0);
 		REQUIRE_FALSE(rejected);
 		REQUIRE(resolved == fs::canonical(path, ec).string());
@@ -302,13 +306,13 @@ TEST_CASE("openFileWithinJail fd verification", "[Utility][security]")
 		REQUIRE(::link(original.c_str(), hardLink.c_str()) == 0);
 		std::string resolved;
 		bool rejected = false;
-		REQUIRE(Utility::openFileWithinJail(hardLink, false, jail, resolved, &rejected) == -1);
+		REQUIRE(Utility::openFileWithinJail(hardLink, false, jail, "", resolved, &rejected) == -1);
 		REQUIRE(rejected);
 		// The original is equally multi-link while the alias exists, single-link again once it is gone.
-		REQUIRE(Utility::openFileWithinJail(original, false, jail, resolved, &rejected) == -1);
+		REQUIRE(Utility::openFileWithinJail(original, false, jail, "", resolved, &rejected) == -1);
 		REQUIRE(rejected);
 		fs::remove(hardLink, ec);
-		const int fd = Utility::openFileWithinJail(original, false, jail, resolved, &rejected);
+		const int fd = Utility::openFileWithinJail(original, false, jail, "", resolved, &rejected);
 		REQUIRE(fd >= 0);
 		REQUIRE_FALSE(rejected);
 		::close(fd);
@@ -328,7 +332,7 @@ TEST_CASE("openFileWithinJail fd verification", "[Utility][security]")
 		fs::create_symlink(secret, link, ec);
 		std::string resolved;
 		bool rejected = false;
-		REQUIRE(Utility::openFileWithinJail(link, false, jail, resolved, &rejected) == -1);
+		REQUIRE(Utility::openFileWithinJail(link, false, jail, "", resolved, &rejected) == -1);
 		REQUIRE(rejected);
 		fs::remove(link, ec);
 		fs::remove(secret, ec);
@@ -341,7 +345,7 @@ TEST_CASE("openFileWithinJail fd verification", "[Utility][security]")
 		fs::create_symlink("/etc", dirLink, ec);
 		std::string resolved;
 		bool rejected = false;
-		REQUIRE(Utility::openFileWithinJail(dirLink + "/hosts", false, jail, resolved, &rejected) == -1);
+		REQUIRE(Utility::openFileWithinJail(dirLink + "/hosts", false, jail, "", resolved, &rejected) == -1);
 		REQUIRE(rejected);
 		fs::remove(dirLink, ec);
 	}
@@ -351,10 +355,10 @@ TEST_CASE("openFileWithinJail fd verification", "[Utility][security]")
 		std::string resolved;
 		bool rejected = false;
 #if defined(__linux__)
-		REQUIRE(Utility::openFileWithinJail("/proc/self/environ", false, "/", resolved, &rejected) == -1);
+		REQUIRE(Utility::openFileWithinJail("/proc/self/environ", false, "/", "", resolved, &rejected) == -1);
 		REQUIRE(rejected);
 #endif
-		REQUIRE(Utility::openFileWithinJail("/dev/null", false, "/", resolved, &rejected) == -1);
+		REQUIRE(Utility::openFileWithinJail("/dev/null", false, "/", "", resolved, &rejected) == -1);
 		REQUIRE(rejected);
 	}
 
@@ -373,10 +377,10 @@ TEST_CASE("openFileWithinJail fd verification", "[Utility][security]")
 		}
 		std::string resolved;
 		bool rejected = false;
-		const int fd = Utility::openFileWithinJail(inside, false, exchange, resolved, &rejected);
+		const int fd = Utility::openFileWithinJail(inside, false, exchange, "", resolved, &rejected);
 		REQUIRE(fd >= 0);
 		::close(fd);
-		REQUIRE(Utility::openFileWithinJail(outside, false, exchange, resolved, &rejected) == -1);
+		REQUIRE(Utility::openFileWithinJail(outside, false, exchange, "", resolved, &rejected) == -1);
 		REQUIRE(rejected);
 		fs::remove(outside, ec);
 		fs::remove_all(exchange, ec);
@@ -388,14 +392,14 @@ TEST_CASE("openFileWithinJail fd verification", "[Utility][security]")
 		fs::remove(temp, ec);
 		std::string resolved;
 		bool rejected = false;
-		const int fd = Utility::openFileWithinJail(temp, true, jail, resolved, &rejected);
+		const int fd = Utility::openFileWithinJail(temp, true, jail, "", resolved, &rejected);
 		REQUIRE(fd >= 0);
 		REQUIRE_FALSE(rejected);
 		REQUIRE(fs::is_regular_file(temp, ec));
 		REQUIRE(::write(fd, "abc", 3) == 3);
 		::close(fd);
 		// A second create of the same name must fail exclusively (IO error, not rejection).
-		REQUIRE(Utility::openFileWithinJail(temp, true, jail, resolved, &rejected) == -1);
+		REQUIRE(Utility::openFileWithinJail(temp, true, jail, "", resolved, &rejected) == -1);
 		REQUIRE_FALSE(rejected);
 		fs::remove(temp, ec);
 
@@ -406,7 +410,7 @@ TEST_CASE("openFileWithinJail fd verification", "[Utility][security]")
 		const std::string dirLink = scratch + "/fd_updir_link";
 		fs::remove(dirLink, ec);
 		fs::create_symlink(escDir, dirLink, ec);
-		REQUIRE(Utility::openFileWithinJail(dirLink + "/t.part", true, jail, resolved, &rejected) == -1);
+		REQUIRE(Utility::openFileWithinJail(dirLink + "/t.part", true, jail, "", resolved, &rejected) == -1);
 		REQUIRE(rejected);
 		REQUIRE(fs::is_empty(escDir, ec));
 		fs::remove(dirLink, ec);
@@ -417,7 +421,7 @@ TEST_CASE("openFileWithinJail fd verification", "[Utility][security]")
 	{
 		std::string resolved;
 		bool rejected = false;
-		REQUIRE(Utility::openFileWithinJail(scratch, false, jail, resolved, &rejected) == -1);
+		REQUIRE(Utility::openFileWithinJail(scratch, false, jail, "", resolved, &rejected) == -1);
 		REQUIRE_FALSE(rejected);
 	}
 
@@ -457,7 +461,7 @@ TEST_CASE("openFileWithinJail fd verification", "[Utility][security]")
 		{
 			std::string resolved;
 			bool rejected = false;
-			const int fd = Utility::openFileWithinJail(target, false, jail, resolved, &rejected);
+			const int fd = Utility::openFileWithinJail(target, false, jail, "", resolved, &rejected);
 			if (fd < 0)
 			{
 				if (rejected)
@@ -508,7 +512,7 @@ TEST_CASE("openFileWithinJail fd verification", "[Utility][security]")
 			std::string resolved;
 			bool rejected = false;
 			const int fd =
-				Utility::openFileWithinJail(entry + "/t" + std::to_string(i) + ".part", true, jail, resolved, &rejected);
+				Utility::openFileWithinJail(entry + "/t" + std::to_string(i) + ".part", true, jail, "", resolved, &rejected);
 			if (fd < 0)
 			{
 				if (rejected)
@@ -1439,19 +1443,23 @@ TEST_CASE("initPaths, path tokens, resolveReadablePath, and split-tree validateF
 		};
 		for (const std::string &base : {std::string(""), std::string("/"), work})
 		{
+			// The scoped workspace dir may not exist yet; the gate is lexical for that case.
+			const std::string ownWorkspace = Utility::principalWorkspaceDir("test-principal");
 			for (const auto &target : deniedInWork)
-				REQUIRE_FALSE(Utility::validateFilePath(target, base));
-			REQUIRE(Utility::validateFilePath((fs::path(work) / "share" / "payload.bin").string(), base));
-			REQUIRE(Utility::validateFilePath((fs::path(work) / "workspaces" / "p1" / "app" / "data.txt").string(), base));
+				REQUIRE_FALSE(Utility::validateFilePath(target, base, ""));
+			REQUIRE(Utility::validateFilePath((fs::path(work) / "share" / "payload.bin").string(), base, ""));
+			REQUIRE(Utility::validateFilePath((fs::path(ownWorkspace) / "app" / "data.txt").string(), base, ownWorkspace));
+			REQUIRE_FALSE(Utility::validateFilePath((fs::path(work) / "workspaces" / "p1" / "app" / "data.txt").string(),
+													base, ownWorkspace));
 		}
 
-		REQUIRE_FALSE(Utility::validateFilePath((fs::path(home) / "ssl" / "server-key.pem").string(), ""));
-		REQUIRE_FALSE(Utility::validateFilePath((fs::path(home) / "ssl" / "server-key.pem").string(), "/"));
+		REQUIRE_FALSE(Utility::validateFilePath((fs::path(home) / "ssl" / "server-key.pem").string(), "", ""));
+		REQUIRE_FALSE(Utility::validateFilePath((fs::path(home) / "ssl" / "server-key.pem").string(), "/", ""));
 
 		const std::string extCanon = fs::weakly_canonical(externalDir).string();
-		REQUIRE(Utility::validateFilePath((fs::path(extCanon) / "report.txt").string(), extCanon));
-		REQUIRE(Utility::validateFilePath((fs::path(extCanon) / "report.txt").string(), ""));
-		REQUIRE(Utility::validateFilePath((fs::path(extCanon) / "report.txt").string(), "/"));
+		REQUIRE(Utility::validateFilePath((fs::path(extCanon) / "report.txt").string(), extCanon, ""));
+		REQUIRE(Utility::validateFilePath((fs::path(extCanon) / "report.txt").string(), "", ""));
+		REQUIRE(Utility::validateFilePath((fs::path(extCanon) / "report.txt").string(), "/", ""));
 	}
 }
 
