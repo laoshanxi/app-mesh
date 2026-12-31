@@ -125,6 +125,7 @@ jobs:
               /work/src/sdk/python/test/integration/test_auth_surface.py \
               /work/src/sdk/python/test/integration/test_files_contract.py \
               /work/src/sdk/python/test/integration/test_sandbox.py \
+              /work/src/sdk/python/test/integration/test_resource_limits.py \
               /work/src/sdk/python/test/integration/test_client.py \
               /work/src/sdk/python/test/test_workflow_engine.py \
               /work/src/sdk/python/sample.py; then
@@ -138,10 +139,20 @@ jobs:
                   /work/src/sdk/python/test/integration/test_auth_surface.py \
                   /work/src/sdk/python/test/integration/test_files_contract.py \
                   /work/src/sdk/python/test/integration/test_sandbox.py \
+              /work/src/sdk/python/test/integration/test_resource_limits.py \
                   /work/src/sdk/python/test/integration/test_client.py \
                   /work/src/sdk/python/test/test_workflow_engine.py \
                   /work/src/sdk/python/sample.py || exit 1
             fi
+
+            # Anonymous-mode round: restart the daemon with AnonymousRoles and run
+            # the anonymous-access suite; this is the last daemon round, no restore.
+            /opt/appmesh/script/appmesh.initd.sh stop || true
+            APPMESH_REST_AnonymousRoles=appmesh-admin /opt/appmesh/script/appmesh.initd.sh start
+            sleep 5
+            unset APPMESH_BEARER_TOKEN APPMESH_TEST_ACCESS_TOKEN
+            APPMESH_TEST_ANONYMOUS=1 bash /work/script/run_python_test_with_debug.sh \
+              /work/src/sdk/python/test/integration/test_anonymous_access.py || exit 1
 
             bash /work/script/bootstrap/install_golang.sh
             cd /work/src/sdk/go
@@ -232,6 +243,7 @@ jobs:
               /work/src/sdk/python/test/integration/test_auth_surface.py \
               /work/src/sdk/python/test/integration/test_files_contract.py \
               /work/src/sdk/python/test/integration/test_sandbox.py \
+              /work/src/sdk/python/test/integration/test_resource_limits.py \
               /work/src/sdk/python/test/integration/test_client.py \
               /work/src/sdk/python/test/test_workflow_engine.py \
               /work/src/sdk/python/sample.py; then
@@ -245,10 +257,20 @@ jobs:
                   /work/src/sdk/python/test/integration/test_auth_surface.py \
                   /work/src/sdk/python/test/integration/test_files_contract.py \
                   /work/src/sdk/python/test/integration/test_sandbox.py \
+              /work/src/sdk/python/test/integration/test_resource_limits.py \
                   /work/src/sdk/python/test/integration/test_client.py \
                   /work/src/sdk/python/test/test_workflow_engine.py \
                   /work/src/sdk/python/sample.py || exit 1
             fi
+
+            # Anonymous-mode round: restart the daemon with AnonymousRoles and run
+            # the anonymous-access suite; this is the last daemon round, no restore.
+            /opt/appmesh/script/appmesh.initd.sh stop || true
+            APPMESH_REST_AnonymousRoles=appmesh-admin /opt/appmesh/script/appmesh.initd.sh start
+            sleep 5
+            unset APPMESH_BEARER_TOKEN APPMESH_TEST_ACCESS_TOKEN
+            APPMESH_TEST_ANONYMOUS=1 bash /work/script/run_python_test_with_debug.sh \
+              /work/src/sdk/python/test/integration/test_anonymous_access.py || exit 1
 
             bash /work/script/bootstrap/install_golang.sh
             cd /work/src/sdk/go

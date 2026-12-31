@@ -3,7 +3,8 @@
 Covers: >5MiB sync-run output assembled by SDK page continuation (5 MiB pages),
 the wire truncation headers (X-Output-Truncated / X-Output-Position / X-App-Name),
 the stdout_index validation gates, the stdin run contract, non-shell argv
-semantics, and the shell working-dir cd quoting (paths with spaces).
+semantics, the shell working-dir cd quoting (paths with spaces), and the SSE
+flood regression (bugs 21/22: ordered delivery, UTF-8 seams, reasoned end, pacing).
 
 Usage:
     python3 src/sdk/python/test/integration/test_run_output.py
@@ -11,6 +12,7 @@ Usage:
 """
 import os
 import sys
+import threading
 import time
 import unittest
 from unittest import TestCase
@@ -36,6 +38,15 @@ BIG_RUN_COMMAND = ('python3 -c "import sys; w=sys.stdout.write; '
 BIG_RUN_EXPECTED = "".join("IT%07d|%s\n" % (i, "y" * 53) for i in range(1, BIG_RUN_LINES + 1))
 
 BAD_STDOUT_INDEX_MESSAGE = "stdout_index must be a non-negative integer"
+
+# Medium (not 77 MB) flood: enough to overflow the pre-attach backlog and cross
+# many 256 KB page seams, with multibyte filler to pin UTF-8 boundary handling.
+SSE_FLOOD_LINES = 4000
+SSE_FLOOD_FILLER = "é" * 6 + "y" * 1180
+SSE_FLOOD_COMMAND = ('python3 -c "import sys; w=sys.stdout.write; '
+                     f"[w('L%09d|{SSE_FLOOD_FILLER}\\n' % (i,)) "
+                     f"for i in range(1, {SSE_FLOOD_LINES + 1})]\"")
+SSE_FLOOD_EXPECTED = "".join("L%09d|%s\n" % (i, SSE_FLOOD_FILLER) for i in range(1, SSE_FLOOD_LINES + 1))
 
 DAEMON_PY = "python" if sys.platform == "win32" else "python3"
 
@@ -288,6 +299,82 @@ class RunOutputContractTest(TestCase):
         )
         self.assertEqual(400, resp.status_code)
         self.assertIn("timeout must be an integer within 0-", resp.text)
+
+
+class SseFloodOutputRegressionTest(TestCase):
+    """Regression pins for the SSE output stream fixes (heavy-output bugs 21/22):
+    ordered delivery across the pre-attach backlog overflow, unbroken UTF-8 at
+    page seams, a reasoned terminal event, and steady pacing (no one giant chunk)."""
+
+    def setUp(self):
+        self.client = AppMeshClient(base_url=config.BASE_URL)
+        config.attach_test_bearer(self.client)
+        self.addCleanup(self._close_client)
+
+    def _close_client(self):
+        try:
+            self.client.close()
+        except Exception:
+            pass
+
+    @unittest.skipIf(sys.platform == "win32", "exact LF line assertions; Windows child stdout keeps CRLF")
+    def test_30_sse_flood_full_delivery_ordering_utf8_and_pacing(self):
+        """follow_output() over a multi-MB flood: no loss/gap, no U+FFFD, reasoned end, paced frames."""
+        name = "IT_OP_SSE_FLOOD"
+        self.client.register_app(App({"command": SSE_FLOOD_COMMAND, "name": name,
+                                      "shell": False, "enabled": 0, "permission": 0}))
+        self.addCleanup(self._delete_app, name)
+
+        result = {}
+        chunks = []  # (arrival time, text) so pacing can be judged after the run
+
+        def consume():
+            deadline = time.monotonic() + 10
+            while True:  # the stdout file exists only after the first start; retry the attach
+                gen = self.client.follow_output(name, stdout_position=0, follow=True, timeout=120)
+                try:
+                    while True:
+                        chunks.append((time.monotonic(), next(gen)))
+                except StopIteration as stop:
+                    result["end"] = stop.value
+                    return
+                except AppMeshRequestError as exc:
+                    if "no such index" not in str(exc) or time.monotonic() > deadline:
+                        result["error"] = exc
+                        return
+                    time.sleep(0.3)
+                except Exception as exc:  # surfaced below; keeps the thread from hanging the test
+                    result["error"] = exc
+                    return
+
+        consumer = threading.Thread(target=consume, daemon=True)
+        consumer.start()
+        time.sleep(0.5)  # attach first so the run's backlog replays through the stream
+        self.client.enable_app(name)
+        consumer.join(180)
+        self.assertFalse(consumer.is_alive(), "SSE consumer never reached a terminal event")
+        self.assertNotIn("error", result, "stream failed: %r" % result.get("error"))
+        end = result.get("end")
+        self.assertIsNotNone(end, "no terminal event")
+        self.assertEqual("exit", end.reason)
+        self.assertEqual(0, end.exit_code)
+
+        joined = "".join(text for _, text in chunks)
+        self.assertEqual(SSE_FLOOD_EXPECTED, joined)  # byte-exact: full, ordered, no gap
+        self.assertEqual(0, joined.count("\ufffd"), "U+FFFD: a page seam split a UTF-8 sequence")
+        total = len(joined.encode("utf-8"))
+        self.assertGreater(total, 3 * 1024 * 1024, "fixture shrank below the overflow scale")
+        sizes = [len(text.encode("utf-8")) for _, text in chunks]
+        self.assertGreaterEqual(len(chunks), 8, "output arrived as one bulk chunk, not paced frames")
+        self.assertLess(max(sizes), total // 2, "a single frame carried most of the stream")
+
+    def _delete_app(self, name):
+        if not name:
+            return
+        try:
+            self.client.delete_app(name)
+        except Exception:
+            pass
 
 
 if __name__ == "__main__":

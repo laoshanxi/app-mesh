@@ -10,29 +10,35 @@ HERE=$(cd "$(dirname "$0")" && pwd)
 CP="${HERE}/../java-control/target/classes:${HERE}/../java-control/target/lib/*"
 PASS=0
 FAIL=0
+RUN_ID=$$
 
 run() { "${JAVA_BIN}" -cp "${CP}" control.AppControl --config "${CFG}" "$@"; }
+
+# Drop the SDK's per-request TLS noise from captured output before showing it.
+scrub() { grep -v 'BouncyCastle\|createSSLContext' || true; }
 
 ok() { PASS=$((PASS + 1)); echo "PASS $1"; }
 bad() { FAIL=$((FAIL + 1)); echo "FAIL $1"; echo "      output: $(echo "$2" | tail -2 | tr '\n' ' ')"; }
 
 expect_ok() {
-    local name=$1
+    local name=$1 out rc
     shift
-    local out
-    if out=$(run "$@" 2>&1 | grep -v 'BouncyCastle\|createSSLContext'); then
+    out=$(run "$@" 2>&1)
+    rc=$?
+    if [ "${rc}" -eq 0 ]; then
         ok "$name"
     else
-        bad "$name" "${out}"
+        bad "$name" "$(echo "${out}" | scrub)"
     fi
 }
 
 expect_fail() {
-    local name=$1
+    local name=$1 out rc
     shift
-    local out
-    if out=$(run "$@" 2>&1 | grep -v 'BouncyCastle\|createSSLContext'); then
-        bad "$name (expected rejection)" "${out}"
+    out=$(run "$@" 2>&1)
+    rc=$?
+    if [ "${rc}" -eq 0 ]; then
+        bad "$name (expected rejection)" "$(echo "${out}" | scrub)"
     else
         ok "$name"
     fi
@@ -113,9 +119,9 @@ echo "=== B. mixed concurrent load on all nodes ==="
 PIDS=""
 for node in ${NODES}; do
     if is_native "${node}"; then
-        run --node "${node}" batch-run --tasks 60 --concurrency 6 --type shell --cleanup >"/tmp/matrix-${node}.log" 2>&1 &
+        run --node "${node}" batch-run --tasks 60 --concurrency 6 --type shell --cleanup >"/tmp/matrix-${RUN_ID}-${node}.log" 2>&1 &
     else
-        run --node "${node}" batch-run --tasks 30 --concurrency 6 --cleanup >"/tmp/matrix-${node}.log" 2>&1 &
+        run --node "${node}" batch-run --tasks 30 --concurrency 6 --cleanup >"/tmp/matrix-${RUN_ID}-${node}.log" 2>&1 &
     fi
     PIDS="${PIDS} $!"
 done
@@ -124,18 +130,29 @@ for pid in ${PIDS}; do
     wait "${pid}" || MIXED_RC=1
 done
 for node in ${NODES}; do
-    if grep -q 'failed=0' "/tmp/matrix-${node}.log" && ! grep -qE 'badExit=[1-9]|badOutput=[1-9]' "/tmp/matrix-${node}.log"; then
+    if grep -q 'failed=0' "/tmp/matrix-${RUN_ID}-${node}.log" && ! grep -qE 'badExit=[1-9]|badOutput=[1-9]' "/tmp/matrix-${RUN_ID}-${node}.log"; then
         ok "B/mixed ${node}"
-        grep 'batch-run total' "/tmp/matrix-${node}.log" | sed 's/^/      /'
+        grep 'batch-run total' "/tmp/matrix-${RUN_ID}-${node}.log" | sed 's/^/      /'
     else
-        bad "B/mixed ${node}" "$(cat "/tmp/matrix-${node}.log")"
+        bad "B/mixed ${node}" "$(cat "/tmp/matrix-${RUN_ID}-${node}.log")"
     fi
 done
 if [ "${MIXED_RC}" -eq 0 ]; then ok "B/mixed all nodes exit 0"; else bad "B/mixed all nodes exit 0" "one node batch failed"; fi
 
 # Fleet dispatch: without --node the total splits across nodes by free memory and CPU.
-expect_output "B/fleet batch-run split by free resources" "dispatch batch-run: total=6 nodes=" \
-    batch-run --tasks 6 --concurrency 2 --type shell --cleanup
+# Verify the allocation table itself: the per-node tasks= shares must exist and sum to total.
+FLEET_OUT=$(run batch-run --tasks 6 --concurrency 2 --type shell --cleanup 2>&1)
+FLEET_RC=$?
+FLEET_OUT=$(echo "${FLEET_OUT}" | scrub)
+FLEET_SUM=$(echo "${FLEET_OUT}" | awk '/^  [^ ]+ free_mem_mb=/{sub(".*tasks=","");s+=$0} END{print s+0}')
+FLEET_NODES=$(echo "${FLEET_OUT}" | grep -c '^  [^ ]* free_mem_mb=' || true)
+if [ "${FLEET_RC}" -eq 0 ] && echo "${FLEET_OUT}" | grep -q '^dispatch batch-run: total=6 nodes=' \
+    && [ "${FLEET_SUM}" -eq 6 ] && [ "${FLEET_NODES}" -ge 1 ]; then
+    ok "B/fleet batch-run split by free resources (shares sum to total)"
+    echo "${FLEET_OUT}" | grep '^  ' | sed 's/^/      /'
+else
+    bad "B/fleet batch-run split by free resources" "rc=${FLEET_RC} nodes=${FLEET_NODES} task-sum=${FLEET_SUM}; ${FLEET_OUT}"
+fi
 
 echo "=== C. permission negatives ==="
 for node in ecs3 ecs4 ecs5 ecs6; do
@@ -176,6 +193,78 @@ if selected ecs6; then
     expect_ok     "D/ecs6 register bundled worker" --node ecs6 register-native "worker-ecs6" "python3 /data/scripts/worker.py"
     expect_output "D/ecs6 bundled worker logs"   "case6-worker-started" --node ecs6 logs worker-ecs6
     expect_ok     "D/ecs6 kill bundled worker"   --node ecs6 kill worker-ecs6
+fi
+
+echo "=== E. optional stress probes (NTM_STRESS=1; report-only, does not affect the exit code) ==="
+PROBE_FOUND=0
+if [ "${NTM_STRESS:-0}" = "1" ]; then
+    first_docker=""
+    first_native=""
+    for node in ${NODES}; do
+        if is_native "${node}"; then
+            [ -z "${first_native}" ] && first_native=${node}
+        else
+            [ -z "${first_docker}" ] && first_docker=${node}
+        fi
+    done
+
+    # D5: concurrent image pulls pin REST workers; a canary request stalls (baseline ~0.1 s).
+    if [ -n "${first_docker}" ]; then
+        echo "-- D5 ${first_docker}: 10 concurrent docker image pulls vs canary latency"
+        for _ in 1 2 3 4 5 6 7 8 9 10; do
+            run --node "${first_docker}" image-pull busybox:latest --timeout 300 >/dev/null 2>&1 &
+        done
+        CANARY_START=$(date +%s)
+        run --node "${first_docker}" resources >/dev/null 2>&1
+        CANARY_S=$(( $(date +%s) - CANARY_START ))
+        wait
+        run --node "${first_docker}" image-remove busybox:latest >/dev/null 2>&1 || true
+        if [ "${CANARY_S}" -ge 5 ]; then
+            echo "PROBE D5: REPRODUCED (canary ${CANARY_S}s under pull storm)"
+            PROBE_FOUND=$((PROBE_FOUND + 1))
+        else
+            echo "PROBE D5: not reproduced (canary ${CANARY_S}s)"
+        fi
+
+        # O4: daemon restart during a docker one-shot run leaves the run container orphaned.
+        echo "-- O4 ${first_docker}: daemon restart during a live docker one-shot run"
+        run --node "${first_docker}" run alpine:latest 'sleep 90' --timeout 120 >/dev/null 2>&1 &
+        O4_PID=$!
+        sleep 5
+        docker restart "${first_docker}" >/dev/null
+        wait "${O4_PID}" || true
+        sleep 2
+        O4_ORPHANS=$(docker ps --format '{{.ID}} {{.Command}}' | grep 'sleep 90' || true)
+        if [ -n "${O4_ORPHANS}" ]; then
+            echo "PROBE O4: REPRODUCED (orphaned run container(s) after daemon restart)"
+            PROBE_FOUND=$((PROBE_FOUND + 1))
+        else
+            echo "PROBE O4: not reproduced"
+        fi
+        echo "${O4_ORPHANS}" | awk 'NF{print $1}' | while read -r cid; do docker rm -f "${cid}" >/dev/null 2>&1; done
+    fi
+
+    # O5: daemon restart during a native run orphans work/workspaces/<principal>/<run>.
+    if [ -n "${first_native}" ]; then
+        echo "-- O5 ${first_native}: daemon restart during a live native one-shot run"
+        run --node "${first_native}" run-native 'sleep 90' >/dev/null 2>&1 &
+        O5_PID=$!
+        sleep 5
+        docker restart "${first_native}" >/dev/null
+        wait "${O5_PID}" || true
+        sleep 2
+        O5_LEFT=$(docker exec "${first_native}" bash -c \
+            "find /opt/appmesh/work/workspaces -mindepth 2 -type d 2>/dev/null | wc -l" || echo 0)
+        if [ "${O5_LEFT}" -gt 0 ]; then
+            echo "PROBE O5: REPRODUCED (${O5_LEFT} orphaned run workspace(s) after restart)"
+            PROBE_FOUND=$((PROBE_FOUND + 1))
+        else
+            echo "PROBE O5: not reproduced"
+        fi
+    fi
+    echo "stress probes: ${PROBE_FOUND} reproduced (informational)"
+else
+    echo "skipped (set NTM_STRESS=1 to run)"
 fi
 
 echo
