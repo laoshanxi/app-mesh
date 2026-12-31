@@ -613,6 +613,14 @@ void AppHandler::apiAppDelete(const std::shared_ptr<HttpRequest> &message, const
 // ?sync=1 selects the blocking variant; any other value (sync=0) or none returns the process uuid immediately.
 void AppHandler::apiRun(const std::shared_ptr<HttpRequest> &message, const RestPathParams &)
 {
+	// The TCP transports (Go agent, SDK) bypass the HTTP body's MAX_HTTP_BODY_SIZE gate, so bound
+	// the definition JSON at the registration surface itself.
+	if (message->m_body && message->m_body->size() > MAX_APP_DEFINITION_SIZE)
+	{
+		message->reply(web::http::status_codes::RequestEntityTooLarge,
+					   Utility::text2json("application definition exceeds the 4 MB size limit"));
+		return;
+	}
 	if (RestParams(*message).isSyncRun())
 		apiRunSync(message);
 	else
@@ -849,7 +857,9 @@ std::shared_ptr<Application> AppHandler::parseAndRegRunApp(const std::shared_ptr
 			}
 			if (HAS_JSON_FIELD(jsonApp, JSON_KEY_APP_metadata))
 			{
-				existApp[JSON_KEY_APP_metadata] = jsonApp[JSON_KEY_APP_metadata];
+				// Merge-patch (RFC 7386): client object keys win over the base definition,
+				// null deletes, and a non-object client value replaces the whole metadata.
+				JSON::mergePatch(existApp[JSON_KEY_APP_metadata], jsonApp[JSON_KEY_APP_metadata]);
 			}
 			if (HAS_JSON_FIELD(jsonApp, JSON_KEY_APP_env))
 			{
@@ -1005,6 +1015,7 @@ void AppHandler::apiRunAsync(const std::shared_ptr<HttpRequest> &message)
 
 void AppHandler::apiRunSync(const std::shared_ptr<HttpRequest> &message)
 {
+	const static char fname[] = "AppHandler::apiRunSync() ";
 	int timeout = DEFAULT_RUN_APP_TIMEOUT_SECONDS;
 	auto appObj = parseAndRegRunApp(message, timeout, PERMISSION_KEY_run_app_sync);
 
@@ -1020,6 +1031,8 @@ void AppHandler::apiRunSync(const std::shared_ptr<HttpRequest> &message)
 	catch (...)
 	{
 		asyncRequest->abandonFailedStart();
+		LOG_WAR << fname << "removing rejected on-demand application <" << appObj->getName() << ">";
+		m_context.configuration()->removeApp(appObj->getName(), appObj.get());
 		throw;
 	}
 }

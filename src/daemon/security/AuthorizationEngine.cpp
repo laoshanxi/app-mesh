@@ -7,10 +7,20 @@
 #include "../../common/Utility.h"
 #include "../../common/json.h"
 
+#include <map>
 #include <stdexcept>
 
 namespace
 {
+	// Owner access to these actions still requires the principal's role permission;
+	// synthetic workflow controllers carry no permissions and stay exempt.
+	const std::map<std::string, std::string> ownerActionPermissions = {
+		{"view", PERMISSION_KEY_view_app},
+		{"output", PERMISSION_KEY_view_app_output},
+		{"control", PERMISSION_KEY_app_control},
+		{"delete", PERMISSION_KEY_app_delete},
+	};
+
 	bool isKnownAction(const std::string &resourceType, const std::string &action)
 	{
 		const auto &actions = AuthorizationEngine::actionsForResource(resourceType);
@@ -350,6 +360,14 @@ AuthorizationDecision AuthorizationEngine::decideWithPolicy(const Request &reque
 			context->permissions.count(request.legacyGlobalPermission) == 0)
 		{
 			decision.reason = "run_permission_required";
+			return decision;
+		}
+		const auto required = ownerActionPermissions.find(request.action);
+		if (required != ownerActionPermissions.end() &&
+			!Utility::startWith(request.principalId, WORKFLOW_CONTROLLER_PRINCIPAL_PREFIX) &&
+			context->permissions.count(required->second) == 0)
+		{
+			decision.reason = "owner_permission_required";
 			return decision;
 		}
 		decision.allow = true;

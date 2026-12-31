@@ -229,7 +229,8 @@ AppProcess::AppProcess(std::weak_ptr<Application> owner)
 #endif
 	  m_lastProcCpuTime(0), m_lastCpuSampleTime(), m_lastMetricProcCpuTime(0), m_lastMetricCpuSampleTime(),
 	  m_uuid(Utility::shortID()), m_key(generatePassword(10, true, true, true, false)), m_pid(INVALID_PID),
-	  m_lastPid(INVALID_PID), m_processStartToken(0), m_recovered(false), m_returnValue(-1), m_oomKilled(false),
+	  m_lastPid(INVALID_PID), m_processStartToken(0), m_recovered(false), m_returnValue(UNKNOWN_RETURN_CODE),
+	  m_oomKilled(false),
 	  m_lifecycle(std::make_unique<Lifecycle>())
 {
 	const static char fname[] = "AppProcess::AppProcess() ";
@@ -977,9 +978,12 @@ void AppProcess::onExit(int exitCode)
 		const auto phase = m_lifecycle->exitPhase.load(std::memory_order_relaxed);
 		if (phase == Lifecycle::ExitPhase::Active)
 		{
-			m_returnValue.store(exitCode, std::memory_order_relaxed);
+			const bool oom = m_cgroup && m_cgroup->readOomKillCount().value_or(0) > 0;
+			m_oomKilled.store(oom, std::memory_order_relaxed);
 			m_pid.store(INVALID_PID, std::memory_order_relaxed);
-			m_oomKilled.store(m_cgroup && m_cgroup->readOomKillCount().value_or(0) > 0);
+			// A shell wrapper exits 137 (128+SIGKILL) after its payload is OOM-killed; report the forced-kill code.
+			m_returnValue.store(oom && exitCode == 137 ? FORCED_TERMINATION_EXIT_CODE : exitCode,
+								std::memory_order_relaxed);
 			m_lifecycle->exitPhase.store(Lifecycle::ExitPhase::Observed, std::memory_order_release);
 		}
 		else if (phase != Lifecycle::ExitPhase::Observed)
@@ -1112,10 +1116,11 @@ pid_t AppProcess::lastPid() const
 
 void AppProcess::reportPolledExitAsync()
 {
-	// A recovered native run has no backend to query an exit code from: report 0; a re-bound container run does.
+	// A recovered native run has no backend to query an exit code from: report unknown
+	// rather than fabricating a success.
 	if (m_recovered && containerId().empty())
 	{
-		onExit(0);
+		onExit(UNKNOWN_RETURN_CODE);
 		return;
 	}
 	// docker inspect can stall for the full request timeout, so it runs on the dedicated poll thread

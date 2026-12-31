@@ -262,11 +262,15 @@ public final class AppControl {
                 .tokenProvider(provider)
                 .connectTimeoutMs(10_000)
                 .readTimeoutMs(readTimeoutMs);
-        if (node.ca != null) {
-            builder.caCert(node.ca);
-        }
-        if (node.cert != null) {
-            builder.clientCert(node.cert, node.key);
+        // TLS wiring only for https nodes: an inherited global tls.ca must not
+        // reach plain-http builds (the SDK rejects unreadable CA files).
+        if (node.secure()) {
+            if (node.ca != null) {
+                builder.caCert(node.ca);
+            }
+            if (node.cert != null) {
+                builder.clientCert(node.cert, node.key);
+            }
         }
         return builder.build();
     }
@@ -564,11 +568,23 @@ public final class AppControl {
             behavior.put("exit", "keepalive");
             app.put("behavior", behavior);
         }
-        if (!hostConfig.isEmpty()) {
-            metadata.put("HostConfig", hostConfig);
-            app.put("metadata", metadata);
-        }
         applyMetadata(app, metadataJson);
+        if (!hostConfig.isEmpty()) {
+            JSONObject target = app.optJSONObject("metadata");
+            if (target == null) {
+                target = metadata;
+                app.put("metadata", metadata);
+            }
+            JSONObject existing = target.optJSONObject("HostConfig");
+            if (existing != null) {
+                // Flag-derived limits win over --metadata for the keys they set.
+                for (String key : hostConfig.keySet()) {
+                    existing.put(key, hostConfig.get(key));
+                }
+            } else {
+                target.put("HostConfig", hostConfig);
+            }
+        }
         if (update) {
             try {
                 client.getApp(args[0]);
@@ -660,11 +676,19 @@ public final class AppControl {
         if (interval != null) {
             app.put("interval", interval);
         }
+        applyMetadata(app, metadataJson);
         if (!resourceLimit.isEmpty()) {
-            // Native cgroup limits; the daemon rejects them without delegation.
+            // Native cgroup limits; the daemon rejects them without delegation. The top-level
+            // key stays set even when --metadata carries a resource_limit; flag keys win in both.
+            JSONObject target = app.optJSONObject("metadata");
+            JSONObject existing = target == null ? null : target.optJSONObject("resource_limit");
+            if (existing != null) {
+                for (String key : resourceLimit.keySet()) {
+                    existing.put(key, resourceLimit.get(key));
+                }
+            }
             app.put("resource_limit", resourceLimit);
         }
-        applyMetadata(app, metadataJson);
         if (noStart) {
             app.put("enabled", false);
         }
@@ -695,7 +719,10 @@ public final class AppControl {
         target.put(entry.substring(0, index), entry.substring(index + 1));
     }
 
-    /** Merges client JSON into app.metadata; for native apps the daemon also feeds it to stdin. */
+    /**
+     * Merges client JSON into app.metadata; for native apps the daemon also feeds it to stdin.
+     * Callers overlay their flag-derived limit keys afterwards, so those win over metadata.
+     */
     private static void applyMetadata(JSONObject app, String metadataJson) {
         if (metadataJson == null) {
             return;
@@ -1081,6 +1108,9 @@ public final class AppControl {
             throw new IOException("batch-run timed out");
         }
         reportStats("batch-run", tasks, concurrency, startedAt, stats);
+        if (stats.failed.get() > 0) {
+            throw new IOException("batch-run failed " + stats.failed.get() + "/" + tasks + " tasks");
+        }
     }
 
     private static void registerMany(AppMeshClient client, Node node, TokenProvider provider, int readTimeoutMs,
@@ -1175,6 +1205,9 @@ public final class AppControl {
             throw new IOException("register-many timed out");
         }
         reportStats("register-many", count, concurrency, startedAt, stats);
+        if (stats.failed.get() > 0) {
+            throw new IOException("register-many failed " + stats.failed.get() + "/" + count + " tasks");
+        }
     }
 
     private static void deleteMany(AppMeshClient client, String[] args) throws Exception {

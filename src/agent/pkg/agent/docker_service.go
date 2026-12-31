@@ -37,12 +37,12 @@ const (
 	ContainerPathPrefix = "/appmesh/container"
 	requestIDHeader     = "X-Request-ID"
 
-	requestTimeout = 30 * time.Second
+	requestTimeout       = 30 * time.Second
 	pullProgressMaxBytes = 64 * 1024
 	defaultPullTimeout   = 300 * time.Second
-	labelManaged = "appmesh.managed"
-	labelApp     = "appmesh.app"
-	labelNode = "appmesh.node"
+	labelManaged         = "appmesh.managed"
+	labelApp             = "appmesh.app"
+	labelNode            = "appmesh.node"
 )
 
 func nodeIdentity() string {
@@ -192,7 +192,6 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 	w.WriteHeader(status)
 	_, _ = w.Write(payload)
 }
-
 
 func validImageRef(ref string) bool {
 	if ref == "" || len(ref) > 512 || ref[0] == '/' || strings.Contains(ref, "\\") {
@@ -545,8 +544,17 @@ func handleContainerStop(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusBadGateway)
 		return
 	}
+	// The SIGKILL fallback fires at the grace deadline, so the stop deadline must exceed the
+	// grace; the shared 30s route cap that already bounds r.Context() is not enough.
+	ctx := r.Context()
+	if body.GraceSeconds > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(context.WithoutCancel(r.Context()),
+			time.Duration(body.GraceSeconds)*time.Second+requestTimeout)
+		defer cancel()
+	}
 	timeout := body.GraceSeconds
-	err = cli.ContainerStop(r.Context(), r.PathValue("id"), container.StopOptions{Timeout: &timeout})
+	err = cli.ContainerStop(ctx, r.PathValue("id"), container.StopOptions{Timeout: &timeout})
 	if err != nil && !errdefs.IsNotModified(err) {
 		engineError(w, err)
 		return
@@ -598,7 +606,7 @@ func handleContainerExec(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx := r.Context()
 	created, err := cli.ContainerExecCreate(ctx, r.PathValue("id"), container.ExecOptions{
-		Cmd: body.Cmd,
+		Cmd:          body.Cmd,
 		AttachStdout: false,
 		AttachStderr: false,
 	})

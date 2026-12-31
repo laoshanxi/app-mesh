@@ -36,6 +36,7 @@
 #include "../../../Configuration.h"
 #include "../../../DaemonContext.h"
 #include "../../../application/Application.h"
+#include "../../../process/AppProcess.h"
 #include "../../../security/AuthorizationEngine.h"
 #include "../../../security/RequestHardening.h"
 #include "../../../security/Security.h"
@@ -109,7 +110,17 @@ namespace
 
 	std::string authorize(const std::string &authorization, const std::string &permission = "")
 	{
-		if (authorization.empty() || authorization.size() > dgn::MAX_JWT_TOKEN_LENGTH)
+		if (authorization.empty())
+		{
+			// Headerless requests map to the seeded anonymous principal like the worker face;
+			// anonymous REST stays closed unless REST.AnonymousRoles grants it.
+			const auto anonymous = Security::anonymousPrincipalId();
+			if (anonymous.empty())
+				throw std::domain_error("Authentication required");
+			Security::requirePermission(anonymous, permission);
+			return anonymous;
+		}
+		if (authorization.size() > dgn::MAX_JWT_TOKEN_LENGTH)
 			throw std::domain_error("Authentication required");
 		const auto principal = Security::authenticateBearerAuthorization(authorization);
 		Security::requirePermission(principal.id(), permission);
@@ -1579,16 +1590,23 @@ void DrogonAdaptor::handleOutputStream(const drogon::HttpRequestPtr &req, drogon
 				{
 				}
 				int exitCode = 0;
+				bool exitCodeKnown = false;
 				try
 				{
 					const auto payload = JSON::parse(*envelope.basePayloadDump);
-					exitCode = payload["data"]["exit_code"].asInt();
+					const auto &code = payload["data"]["exit_code"];
+					if (!code.isNull())
+					{
+						exitCode = code.asInt();
+						exitCodeKnown = true;
+					}
 				}
 				catch (const std::exception &)
 				{
 				}
 				Json::Value extra;
-				extra["exit_code"] = exitCode;
+				if (exitCodeKnown)
+					extra["exit_code"] = exitCode;
 				endFollow("exit", extra);
 				return false;
 			}
@@ -1677,7 +1695,8 @@ void DrogonAdaptor::handleOutputStream(const drogon::HttpRequestPtr &req, drogon
 						if (finished)
 						{
 							Json::Value extra;
-							extra["exit_code"] = exitCode;
+							if (exitCode != AppProcess::UNKNOWN_RETURN_CODE)
+								extra["exit_code"] = exitCode;
 							endFollow("exit", extra);
 						}
 						else if (!follow)

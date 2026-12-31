@@ -657,12 +657,18 @@ TEST_CASE("AuthorizationEngine applies deny, owner, bindings, and resource names
 	SECTION("owner is allowed unless an explicit deny matches")
 	{
 		Engine::SubjectContext ctx;
+		ctx.permissions.insert(PERMISSION_KEY_view_app);
+		ctx.permissions.insert(PERMISSION_KEY_app_delete);
 		const auto owner = engine.decide(appsRequest("p-owner", "view", "team-a", "app-a", "p-owner", 11, ctx));
 		REQUIRE(owner.allow);
 		REQUIRE(owner.reason == "owner");
 		const auto denied = engine.decide(appsRequest("p-owner", "delete", "team-a", "app-a", "p-owner", 11, ctx));
 		REQUIRE_FALSE(denied.allow);
 		REQUIRE(denied.reason == "explicit_deny");
+		Engine::SubjectContext roleless;
+		const auto unprivileged = engine.decide(appsRequest("p-owner", "view", "team-a", "app-a", "p-owner", 11, roleless));
+		REQUIRE_FALSE(unprivileged.allow);
+		REQUIRE(unprivileged.reason == "owner_permission_required");
 	}
 
 	SECTION("group expansion and explicit allow")
@@ -853,6 +859,7 @@ TEST_CASE("AuthorizationEngine restricts system-owned reads and owner async run 
 			REQUIRE(engine.decide(appsRequest("p-admin", action, "default", "py-task", systemOwner, 20, admin)).allow);
 		}
 		Engine::SubjectContext owner;
+		owner.permissions.insert(PERMISSION_KEY_view_app);
 		const auto ownerDecision = engine.decide(appsRequest(systemOwner, "view", "default", "py-task", systemOwner, 20, owner));
 		REQUIRE(ownerDecision.allow);
 		REQUIRE(ownerDecision.reason == "owner");
@@ -861,6 +868,7 @@ TEST_CASE("AuthorizationEngine restricts system-owned reads and owner async run 
 		REQUIRE(normalShared.allow);
 		REQUIRE(normalShared.reason == "legacy_share");
 		Engine::SubjectContext normalOwner;
+		normalOwner.permissions.insert(PERMISSION_KEY_view_app);
 		const auto normalOwnerDecision =
 			engine.decide(appsRequest("p-normal-owner", "view", "team-a", "normal", "p-normal-owner", 11, normalOwner));
 		REQUIRE(normalOwnerDecision.allow);

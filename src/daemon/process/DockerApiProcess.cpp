@@ -1251,8 +1251,25 @@ pid_t DockerApiProcess::startImpl(std::string cmd, std::string execUser, std::st
 
 	if (envMap.size())
 	{
-		auto array = Json::Value(Json::arrayValue);
+		// Metadata Env entries survive; task-provided env (--env/--secret-env) overlays by key and wins.
+		std::map<std::string, std::string> merged;
+		if (HAS_JSON_FIELD(createBody, "Env") && createBody["Env"].isArray())
+		{
+			for (const auto &entry : createBody["Env"])
+			{
+				if (!entry.isString())
+					continue;
+				const auto text = entry.asString();
+				const auto sep = text.find('=');
+				if (sep == std::string::npos)
+					continue;
+				merged[text.substr(0, sep)] = text.substr(sep + 1);
+			}
+		}
 		for (const auto &[key, value] : envMap)
+			merged[key] = value;
+		auto array = Json::Value(Json::arrayValue);
+		for (const auto &[key, value] : merged)
 		{
 			if (isDaemonOnlyDockerEnv(key))
 				continue;

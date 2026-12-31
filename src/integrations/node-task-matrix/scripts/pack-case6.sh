@@ -30,7 +30,32 @@ fi
 CID=$(docker create "${IMAGE}")
 STAGE=$(mktemp -d)
 KEPT=$(mktemp -d)
-trap 'docker rm -f "${CID}" >/dev/null 2>&1 || true; rm -rf "${STAGE}" "${KEPT}"' EXIT
+DONE=0
+cleanup() {
+    local rc=$?
+    trap - EXIT
+    docker rm -f "${CID}" >/dev/null 2>&1 || true
+    rm -rf "${STAGE}" || true
+    # An abort before the restore leaves the node state only in KEPT; move it back.
+    # mv into an existing directory nests, so a directory target must be absent.
+    if [[ "${DONE}" -eq 0 ]]; then
+        mkdir -p "${APP_DIR}" 2>/dev/null || true
+        if [[ -e "${KEPT}/work" && ! -e "${APP_DIR}/work" ]]; then
+            mv "${KEPT}/work" "${APP_DIR}/work" || true
+        fi
+        if [[ -e "${KEPT}/appmesh.default" && ( ! -e "${APP_DIR}/appmesh.default" || -f "${APP_DIR}/appmesh.default" ) ]]; then
+            mv "${KEPT}/appmesh.default" "${APP_DIR}/appmesh.default" || true
+        fi
+    fi
+    # An unrestorable KEPT is the only copy of the node state; keep it for manual recovery.
+    if [[ "${DONE}" -eq 1 || ( ! -e "${KEPT}/work" && ! -e "${KEPT}/appmesh.default" ) ]]; then
+        rm -rf "${KEPT}" || true
+    else
+        echo "pack-case6: kept unrecovered node state in ${KEPT}" >&2
+    fi
+    exit "${rc}"
+}
+trap cleanup EXIT
 docker cp "${CID}:/opt/appmesh" "${STAGE}"
 
 # --force is an upgrade: keep the node state (work dir, operator env file) across the replacement.
@@ -78,6 +103,8 @@ EOF
 # Node state wins over the fresh defaults on an upgrade.
 [[ ! -e "${KEPT}/work" ]] || { rm -rf "${APP_DIR}/work"; mv "${KEPT}/work" "${APP_DIR}/work"; }
 [[ ! -e "${KEPT}/appmesh.default" ]] || mv "${KEPT}/appmesh.default" "${APP_DIR}/appmesh.default"
+# The node state is in place; the EXIT trap must not move it again.
+DONE=1
 
 # Best effort: a privileged run enforces the owner; a user run (macOS validation) cannot chown.
 chown -R "${RUN_USER}" "${APP_DIR}" "${SCRIPTS_DIR}" 2>/dev/null ||

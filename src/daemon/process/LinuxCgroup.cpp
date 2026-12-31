@@ -1,6 +1,7 @@
 #include "LinuxCgroup.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cerrno>
 #include <chrono>
 #include <cmath>
@@ -38,6 +39,8 @@ namespace
 	constexpr long long MIN_CPU_QUOTA_US = 1000; // kernel minimum CFS quota
 	std::once_flag cgroupV1MountOnce;
 	std::once_flag cgroupV2MountOnce;
+	// Refreshed by enabled LinuxCgroupV1 constructions once mount discovery ran; read by the registration gate.
+	std::atomic_bool g_cgroupV1MountsWritable{false};
 #endif
 
 	/// Parse a decimal CPU index; nullopt when it does not fit in int.
@@ -380,10 +383,15 @@ bool LinuxCgroup::isApplicationLimitEnforceable()
 #if !defined(__linux__)
 	return false;
 #else
-	// v2 relies on the delegated application root prepared at startup; v1 applies
-	// limits directly under its controller mounts and keeps the start-time checks.
+	// v2 relies on the delegated application root prepared at startup; v1 applies limits directly under its controller
+	// mounts: an enabled probe triggers the once mount discovery and both roots must exist and stay writable.
 	const auto version = detectCgroupVersion();
-	return version == CgroupVersion::V1 || (version == CgroupVersion::V2 && LinuxCgroupV2::managementInitialized());
+	if (version == CgroupVersion::V2)
+		return LinuxCgroupV2::managementInitialized();
+	if (version != CgroupVersion::V1)
+		return false;
+	const LinuxCgroupV1 probe(MIN_MEMORY_LIMIT_BYTES, 0, 1);
+	return g_cgroupV1MountsWritable.load();
 #endif
 }
 
@@ -587,6 +595,11 @@ LinuxCgroupV1::LinuxCgroupV1(long long memoryLimitBytes, long long memorySwapByt
 	if (m_enabled)
 	{
 		std::call_once(cgroupV1MountOnce, [this]() { discoverMountPoints(); });
+
+		// Limit enforcement needs both controller mounts present and writable; checked per construction (mounts are static).
+		g_cgroupV1MountsWritable.store(!s_memoryRootDir.empty() && !s_cpuRootDir.empty() &&
+									   ::access(s_memoryRootDir.c_str(), W_OK) == 0 &&
+									   ::access(s_cpuRootDir.c_str(), W_OK) == 0);
 
 		if (!s_memoryRootDir.empty())
 		{

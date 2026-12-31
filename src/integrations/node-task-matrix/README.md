@@ -161,7 +161,7 @@ Termination actions:
 ### 6.3 Native Task Execution
 
 - A task is a `command` string with `shell: true`. The daemon writes a shell script (`cd <workdir>; <command>`) and runs it as a child process.
-- Every application owns a `sandbox_workdir` under `<WorkDir>/workspaces/<principal_hash>/<application>/`.
+- When the sandbox is active, every application owns a `sandbox_workdir` under `<WorkDir>/workspaces/<principal_hash>/<application>/`. On a root daemon without a non-root execution user the sandbox is off, and the task runs in the application workdir.
 - `--env` and `--secret-env` set the environment; `--secret-env` is stored encrypted.
 - `--interval seconds` re-runs the command periodically; the App stays the single task definition.
 - `health_check_cmd` runs as a process on the node. A native task without a health command is healthy while it runs.
@@ -406,6 +406,6 @@ curl -s -o /dev/null -w '%{http_code}\n' -H 'Authorization: Bearer ampt_bogus' h
 
 - **Token rotation/revocation**: `access-token replace/revoke <token-id>`. The control side re-reads `token_file` after a 401 or a file change. Machine credentials rotate by changing the secret and updating `secret_file`.
 - **Certificate rotation** (scenario 1-3, 5): replace `work/ssl` (private keys 0600), restart the node, replace the control-side certificates.
-- **Scenario 6**: holds no certificates and no tokens, so rotation does not apply. A version upgrade pulls the new image, re-runs `pack-case6.sh --force`, and restarts the service; `work/` and `appmesh.default` keep their state.
+- **Scenario 6**: holds no certificates and no tokens, so rotation does not apply. A version upgrade pulls the new image, re-runs `pack-case6.sh --force`, and restarts the service; `work/` and `appmesh.default` keep their state. Stop the appmesh service before you run `pack-case6.sh --force`; the daemon has no executable path during the swap window.
 - **Transport change**: adjust `.env` (`VERIFY_CLIENT`, `SSL_ENABLED`) or `/opt/appmesh/appmesh.default` and restart.
 - **One-shot run residue**: a run keeps its App record and container for 60 seconds after exit (`RUN_INSTANCE_EXIT_GRACE_SECONDS`) so the client can fetch the output; then it removes itself. Under sustained high-rate load use `batch-run --cleanup`.

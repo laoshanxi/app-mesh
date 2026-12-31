@@ -3,6 +3,7 @@
 #include <atomic>
 #include <chrono>
 #include <cstdint>
+#include <limits>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -37,6 +38,9 @@ struct ProcessStartResult
 class AppProcess : public TimerHandler
 {
 public:
+	/// Exit code sentinel for a run whose exit was never observed (e.g. it ended while the daemon was down).
+	static constexpr int UNKNOWN_RETURN_CODE = std::numeric_limits<int>::min();
+
 	explicit AppProcess(std::weak_ptr<Application> owner);
 	virtual ~AppProcess();
 

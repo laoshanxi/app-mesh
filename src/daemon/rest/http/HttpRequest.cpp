@@ -16,6 +16,7 @@
 #include "../../../common/json.h"
 #include "../../Configuration.h"
 #include "../../application/Application.h"
+#include "../../process/AppProcess.h"
 #include "../../security/HMACVerifier.h"
 #include "../RestParams.h"
 #include "../event/Data.h"
@@ -591,7 +592,7 @@ bool HttpRequestOutputView::onTimerResponse()
 			std::map<std::string, std::string> headers;
 			if (pos)
 				headers[HTTP_HEADER_KEY_output_pos] = std::to_string(pos);
-			if (finished)
+			if (finished && exitCode != AppProcess::UNKNOWN_RETURN_CODE)
 				headers[HTTP_HEADER_KEY_exit_code] = std::to_string(exitCode);
 			if (outputHtml)
 			{

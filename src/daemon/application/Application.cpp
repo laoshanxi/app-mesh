@@ -38,7 +38,7 @@
 
 namespace
 {
-	constexpr int INVALID_RETURN_CODE = std::numeric_limits<int>::min();
+	constexpr int INVALID_RETURN_CODE = AppProcess::UNKNOWN_RETURN_CODE;
 	// The current run already started this second; arm from the next one to avoid a same-second double computation.
 	constexpr std::chrono::seconds PERIODIC_RESPAWN_GAP{1};
 
@@ -2185,7 +2185,9 @@ std::string Application::startRun(bool onDemand, int timeoutSeconds, const std::
 									   {
 										   long position = 0;
 										   std::map<std::string, std::string> headers;
-										   headers[HTTP_HEADER_KEY_exit_code] = std::to_string(completed->returnValue());
+										   const int exitCode = completed->returnValue();
+										   if (exitCode != INVALID_RETURN_CODE)
+											   headers[HTTP_HEADER_KEY_exit_code] = std::to_string(exitCode);
 										   const auto body = completed->getOutputMsg(&position);
 										   headers[HTTP_HEADER_KEY_output_pos] = std::to_string(position);
 										   if (body.size() >= APP_STD_OUT_VIEW_DEFAULT_SIZE)
@@ -2498,7 +2500,14 @@ void Application::recordProcessExit(int code, bool naturalExit, AppProcess *repo
 	const pid_t prevPid = reporter->lastPid();
 	m_lastStdoutDispatchedBytes.store(stdoutDispatchedBytes, std::memory_order_release);
 	std::string exitError;
-	if (code != 0 && naturalExit)
+	if (code == INVALID_RETURN_CODE)
+	{
+		// An unobserved exit is neither success nor failure: informational last_error only;
+		// restart evaluation still runs so keepalive policies survive daemon restarts.
+		if (naturalExit)
+			exitError = "exit code unknown (daemon restarted during the run)";
+	}
+	else if (code != 0 && naturalExit)
 	{
 		const auto error = reporter->startError();
 		exitError = error.empty() ? Utility::stringFormat("exited with return code: %d", code)
@@ -2552,7 +2561,8 @@ void Application::recordProcessExit(int code, bool naturalExit, AppProcess *repo
 	{
 		context->eventDispatcher().flushStdout(m_name, reporter, stdoutDispatchedBytes);
 		Json::Value exitPayload;
-		exitPayload["exit_code"] = (Json::Int64)code;
+		if (code != INVALID_RETURN_CODE)
+			exitPayload["exit_code"] = (Json::Int64)code;
 		exitPayload["pid"] = (Json::Int64)prevPid;
 		exitPayload["last_error"] = currentRun ? getLastError() : std::move(exitError);
 		context->eventDispatcher().dispatch(eventAppName(), AppEventType::PROCESS_EXIT, exitPayload, m_namespace,
