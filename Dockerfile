@@ -1,11 +1,11 @@
 # syntax=docker/dockerfile:1
-FROM laoshanxi/appmesh:build_ubuntu22 AS build_stage
+FROM laoshanxi/appmesh:build_ubuntu24 AS build_stage
 WORKDIR /workspace/app-mesh
 COPY . .
 RUN cmake -DOPENSSL_ROOT_DIR=/usr/local/ssl -B build -G Ninja && \
     cmake --build build --target pack --parallel
 
-FROM python:slim-bookworm AS runtime_base
+FROM python:slim-trixie AS runtime_base
 ARG APPMESH_ID=482
 ENV APPMESH_BaseConfig_DisableExecUser=true
 ENV APPMESH_REST_RestListenAddress=0.0.0.0

@@ -1,4 +1,4 @@
-FROM python:slim-bookworm AS build_stage
+FROM python:slim-trixie AS build_stage
 
 ENV PYTHONDONTWRITEBYTECODE=1
 ENV PYTHONUNBUFFERED=1
@@ -6,7 +6,7 @@ ENV PYTHONUNBUFFERED=1
 RUN python -m venv /opt/venv && \
     /opt/venv/bin/pip install --no-cache-dir appmesh
 
-FROM python:slim-bookworm
+FROM python:slim-trixie
 
 ENV PYTHONDONTWRITEBYTECODE=1
 ENV PYTHONUNBUFFERED=1
