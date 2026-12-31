@@ -112,4 +112,8 @@ private:
 	std::atomic_bool m_pullCancelled{false};
 	std::string m_containerId;
 	mutable std::mutex m_dockerMutex;
+	// docker's log since filter is inclusive: lines stamped exactly at the output cursor return on
+	// every read; remember how many were handed out so the next read skips them. m_dockerMutex-guarded.
+	long m_outputCursorNs{0};
+	int m_outputCursorDups{0};
 };

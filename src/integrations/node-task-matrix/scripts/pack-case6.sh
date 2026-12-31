@@ -42,7 +42,9 @@ cleanup() {
     # mv into an existing directory nests, so a directory target must be absent.
     if [[ "${DONE}" -eq 0 ]]; then
         mkdir -p "${APP_DIR}" 2>/dev/null || true
-        if [[ -e "${KEPT}/work" && ! -e "${APP_DIR}/work" ]]; then
+        # The fresh runtime tree ships a work/ skeleton; only KEPT/work holds the real node state.
+        if [[ -e "${KEPT}/work" ]]; then
+            rm -rf "${APP_DIR}/work" || true
             mv "${KEPT}/work" "${APP_DIR}/work" || true
         fi
         if [[ -e "${KEPT}/appmesh.default" && ( ! -e "${APP_DIR}/appmesh.default" || -f "${APP_DIR}/appmesh.default" ) ]]; then

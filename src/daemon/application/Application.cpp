@@ -73,6 +73,21 @@ namespace
 		struct stat st;
 		return ::stat(path.c_str(), &st) == 0 && st.st_uid == uid;
 	}
+
+	// Quote one command-line token so it stays a single argv element through Utility::str2argv.
+	std::string quoteShellToken(const std::string &value)
+	{
+		std::string out = "'";
+		for (char c : value)
+		{
+			if (c == '\'')
+				out += "'\\''";
+			else
+				out.push_back(c);
+		}
+		out.push_back('\'');
+		return out;
+	}
 #endif
 
 	struct DockerPortSpec
@@ -372,9 +387,15 @@ std::shared_ptr<AppProcess> Application::startHealthCheck()
 		if (reason.empty())
 			reason = prepareSandboxRun(sandbox, workDir, envMap);
 	}
+#if !defined(_WIN32)
+	// Shell-interpreted probe (Docker HEALTHCHECK CMD-SHELL): the quoted raw string lands as one /bin/sh -c argument.
+	const std::string probeCmd = "/bin/sh -c " + quoteShellToken(m_healthCheckCmd);
+#else
+	const std::string &probeCmd = m_healthCheckCmd;
+#endif
 	if (reason.empty())
 	{
-		proc->start(m_healthCheckCmd, user, workDir, std::move(envMap), nullptr, "", EMPTY_STR_JSON, 0, false, sandbox);
+		proc->start(probeCmd, user, workDir, std::move(envMap), nullptr, "", EMPTY_STR_JSON, 0, false, sandbox);
 	}
 	else
 	{

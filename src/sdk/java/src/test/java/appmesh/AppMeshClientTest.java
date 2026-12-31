@@ -577,4 +577,15 @@ public class AppMeshClientTest {
                 .build();
         assertNotNull(client);
     }
+
+    @Test
+    public void testPlainHttpBaseURLSkipsCaHandling(@TempDir Path tempDir) {
+        String missing = tempDir.resolve("nonexistent.pem").toString();
+        client = new AppMeshClient.Builder()
+                .baseURL("http://127.0.0.1:6060")
+                .caCert(missing)
+                .build();
+        assertNull(client.getSSLSocketFactory(),
+                "plain-http must not require or load a CA certificate");
+    }
 }

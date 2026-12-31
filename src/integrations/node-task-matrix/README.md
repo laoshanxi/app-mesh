@@ -160,7 +160,7 @@ Termination actions:
 
 ### 6.3 Native Task Execution
 
-- A task is a `command` string with `shell: true`. The daemon writes a shell script (`cd <workdir>; <command>`) and runs it as a child process.
+- A task is a `command` string with `shell: true`. The daemon writes a shell script (`set -e; cd <workdir>; <command>`) and runs it as a child process. The first failing command stops the task with that command's exit code.
 - When the sandbox is active, every application owns a `sandbox_workdir` under `<WorkDir>/workspaces/<principal_hash>/<application>/`. On a root daemon without a non-root execution user the sandbox is off, and the task runs in the application workdir.
 - `--env` and `--secret-env` set the environment; `--secret-env` is stored encrypted.
 - `--interval seconds` re-runs the command periodically; the App stays the single task definition.
@@ -174,6 +174,7 @@ Termination actions:
 
 - Enforcement needs cgroup delegation on the host (v2 delegated root, initialized at daemon startup). Without delegation the daemon rejects the registration with HTTP 400 (`resource_limit requires cgroup delegation ...`). Containers without a delegated cgroup hierarchy therefore verify the guard, not the enforcement.
 - A native process that exceeds `memory_mb` is OOM-killed by the kernel (SIGKILL, reported as signal 9). `cpu_shares` is a relative weight (2-262144).
+- The memory limit also disables swap for the task (`memory.swap.max` = 0 on cgroup v2), so swap cannot carry the process past `memory_mb`. Set `memory_virt_mb` for a swap budget: it sets `memory.swap.max` to `memory_virt_mb` - `memory_mb`.
 - Docker applications use `--memory-mb` / `--cpus` instead; they map to `HostConfig.Memory` and `HostConfig.NanoCpus` in the container definition.
 
 ### 6.5 Container and Image Management (scenario 1, 2)
@@ -181,6 +182,7 @@ Termination actions:
 - Container management reuses the App model. `Docker.HostSecurityPolicy=enforce` (default) rejects privileged mode, host or shared namespaces, unsafe security options, `CapAdd`, publish-all-ports, and host path bind mounts outside the application `sandbox_workdir`.
 - Image APIs: `GET /appmesh/docker/images`, `GET /appmesh/docker/images/inspect?ref=`, `POST /appmesh/docker/images/pull` (credentials apply to this pull only), `DELETE /appmesh/docker/images?ref=`.
 - Private registries: explicit pull with `--registry/--username/--password-file`, or automatic pull on start through the `secret_env` keys `APP_DOCKER_REGISTRY_SERVER/USER/PASSWORD`.
+- A daemon restart does not stop a running docker container. On start, a registered App re-binds to its still-running container when the ownership labels and image match. A one-shot `run` has no App record; after a restart the daemon cannot report its result or output and the container keeps running. At startup the daemon sweeps this node's labeled containers whose App no longer exists and logs each one to `server.log`. Set `APPMESH_DOCKER_ORPHAN_SWEEP=delete` to remove these containers at the sweep; any other value (or no value) keeps the sweep log-only.
 
 ## 7. Deployment
 

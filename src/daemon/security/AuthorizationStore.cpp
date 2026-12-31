@@ -257,8 +257,8 @@ void AuthorizationStore::init()
 		{
 			// An unreadable runtime policy (bad mode/owner after a manual copy) must not crash-loop the node.
 			LOG_ERR << fname << "authorization policy <" << file << "> is not readable: " << e.what()
-					<< "; falling back to the packaged policy. Fix the file mode (0600) and owner, or let cluster "
-					   "replication replace it.";
+					<< "; falling back to the packaged policy. Fix the file (check its YAML syntax and its mode "
+					   "(0600) and owner), or rename or remove it, or let cluster replication replace it.";
 			const auto packaged =
 				(fs::path(Utility::getHomeDir()) / APPMESH_WORK_CONFIG_DIR / APPMESH_AUTHORIZATION_CONFIG_FILE).string();
 			root = Utility::yamlToJson(YAML::LoadFile(packaged));

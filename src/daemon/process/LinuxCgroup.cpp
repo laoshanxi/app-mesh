@@ -1156,6 +1156,14 @@ bool LinuxCgroupV2::applyMemoryLimit(const std::string &cgroupPath)
 			return false;
 	}
 
+	// Swap stays off under a bare memory limit: memory_mb is the OOM boundary, unlimited swap would escape it.
+	if (m_memoryLimitBytes > 0 && !m_swapLimitSpecified && m_swapLimitSupported)
+	{
+		std::string swapMaxFile = cgroupPath + "/memory.swap.max";
+		if (Utility::isFileExist(swapMaxFile) && !writeValueToFile(swapMaxFile, 0))
+			return false;
+	}
+
 	// v2 tracks swap separately (memory.swap.max), unlike v1's combined memsw limit.
 	if (m_swapLimitSpecified)
 	{

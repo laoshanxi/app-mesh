@@ -1,5 +1,6 @@
 #include "DockerHandler.h"
 
+#include <atomic>
 #include <set>
 
 #include "../../DaemonContext.h"
@@ -43,6 +44,16 @@ namespace
 				throw std::invalid_argument("image reference contains whitespace or control characters");
 		return ref;
 	}
+
+	// Each pull pins a REST worker for the whole pull duration; extra pulls are refused.
+	constexpr int MAX_CONCURRENT_IMAGE_PULLS = 3;
+	std::atomic<int> imagePullsInFlight{0};
+
+	struct ImagePullSlot
+	{
+		ImagePullSlot() { ++imagePullsInFlight; }
+		~ImagePullSlot() { --imagePullsInFlight; }
+	};
 
 	void replyAgentResult(const std::shared_ptr<HttpRequest> &message, const std::shared_ptr<HttpResponse> &response)
 	{
@@ -172,6 +183,14 @@ void DockerHandler::apiImagePull(const std::shared_ptr<HttpRequest> &message, co
 			auth["password"] = password;
 			payload["auth"] = std::move(auth);
 		}
+	}
+
+	ImagePullSlot slot;
+	if (imagePullsInFlight > MAX_CONCURRENT_IMAGE_PULLS)
+	{
+		message->reply(web::http::status_codes::TooManyRequests,
+					   Utility::text2json("too many concurrent image pulls; retry when one finishes"));
+		return;
 	}
 
 	auto response =

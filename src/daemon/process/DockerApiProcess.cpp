@@ -610,8 +610,11 @@ std::vector<std::string> dockerHostSecurityFindings(Json::Value &createBody, con
 				continue;
 			}
 			// apparmor/seccomp/systempaths "unconfined" and label disabling are the profile-escape spellings.
+			// Any seccomp= profile (inline JSON or file path) can allow every syscall; without seccomp= the
+			// engine's default profile still filters.
 			const auto text = Utility::strTolower(opt.asString());
-			if (text.find("unconfined") != std::string::npos || text.find("label=disable") == 0 ||
+			if (text.find("seccomp=") == 0 || text.find("seccomp:") == 0 ||
+				text.find("unconfined") != std::string::npos || text.find("label=disable") == 0 ||
 				text.find("label:disable") != std::string::npos)
 				findings.push_back("security opt <" + opt.asString() + ">");
 		}
@@ -625,6 +628,52 @@ std::vector<std::string> dockerHostSecurityFindings(Json::Value &createBody, con
 			else
 				findings.push_back("invalid CapAdd entry");
 		}
+	}
+	// Host-resource and name-resolution knobs: the engine applies them live on the host.
+	if (HAS_JSON_FIELD(hostConfig, "OomScoreAdj") && hostConfig["OomScoreAdj"].isIntegral() &&
+		hostConfig["OomScoreAdj"].asInt64() < 0)
+		findings.push_back("negative OOM score adjustment (OomScoreAdj=" +
+						   std::to_string(hostConfig["OomScoreAdj"].asInt64()) + ")");
+	if (const auto ulimits = typedArray("Ulimits"))
+	{
+		for (const auto &ulimit : *ulimits)
+		{
+			if (!ulimit.isObject())
+			{
+				findings.push_back("invalid Ulimits entry");
+				continue;
+			}
+			// A negative limit is RLIM_INFINITY: the entry removes a limit instead of setting one.
+			const auto negativeLimit = [&ulimit](const char *key)
+			{ return ulimit.isMember(key) && ulimit[key].isIntegral() && ulimit[key].asInt64() < 0; };
+			if (negativeLimit("Soft") || negativeLimit("Hard"))
+				findings.push_back("unlimited ulimit <" +
+								   (ulimit.isMember("Name") && ulimit["Name"].isString() ? ulimit["Name"].asString()
+																						 : "") +
+								   "> (Ulimits)");
+		}
+	}
+	if (const auto dns = typedArray("Dns"); dns && !dns->empty())
+		findings.push_back("custom DNS servers (Dns)");
+	if (const auto dnsSearch = typedArray("DnsSearch"); dnsSearch && !dnsSearch->empty())
+		findings.push_back("custom DNS search domains (DnsSearch)");
+	if (const auto dnsOptions = typedArray("DnsOptions"); dnsOptions && !dnsOptions->empty())
+		findings.push_back("custom DNS options (DnsOptions)");
+	if (const auto extraHosts = typedArray("ExtraHosts"); extraHosts && !extraHosts->empty())
+		findings.push_back("extra host mappings (ExtraHosts)");
+	if (const auto logConfig = typedObject("LogConfig"))
+	{
+		// Local drivers keep logs on the engine; delivery drivers make dockerd open host-originated connections.
+		const auto &logType = (*logConfig)["Type"];
+		const auto logDriver = Utility::strTolower(logType.isString() ? logType.asString() : "");
+		if (!logDriver.empty() && logDriver != "json-file" && logDriver != "local")
+			findings.push_back("log driver <" + logDriver + "> (LogConfig)");
+	}
+	for (const auto *realtimeKey : {"CpuRealtimePeriod", "CpuRealtimeRuntime"})
+	{
+		if (HAS_JSON_FIELD(hostConfig, realtimeKey) && hostConfig[realtimeKey].isIntegral() &&
+			hostConfig[realtimeKey].asInt64() > 0)
+			findings.push_back("real-time CPU scheduling (" + std::string(realtimeKey) + ")");
 	}
 	if (const auto portBindings = typedObject("PortBindings"))
 	{
@@ -963,9 +1012,24 @@ const std::string DockerApiProcess::getOutputMsg(long *position, int maxSize, bo
 				lines.emplace_back(GET_JSON_STR_VALUE(line, "text"), static_cast<long>(ns), 0, 0);
 			}
 		}
-		std::string output;
-		for (auto &[payload, nanos, start, payloadEnd] : lines)
+		// docker's since filter is inclusive: lines stamped exactly at the cursor come back on every
+		// read, so skip the count already handed out with that cursor.
+		size_t skip = 0;
+		bool resumedAtCursor = false;
 		{
+			std::lock_guard guard(m_dockerMutex);
+			if (position && *position > 0 && *position == m_outputCursorNs)
+			{
+				resumedAtCursor = true;
+				while (skip < lines.size() && static_cast<size_t>(m_outputCursorDups) > skip &&
+					   std::get<1>(lines[skip]) == *position)
+					++skip;
+			}
+		}
+		std::string output;
+		for (size_t i = skip; i < lines.size(); ++i)
+		{
+			auto &[payload, nanos, start, payloadEnd] = lines[i];
 			start = output.size();
 			output += payload;
 			payloadEnd = output.size();
@@ -996,6 +1060,21 @@ const std::string DockerApiProcess::getOutputMsg(long *position, int maxSize, bo
 				if (start >= frontCut && payloadEnd <= output.size())
 					*position = nanos;
 			}
+			// Count what this read handed out at the returned cursor; the next inclusive read skips it.
+			size_t delivered = 0;
+			for (size_t i = skip; i < lines.size(); ++i)
+			{
+				const auto &[payload, nanos, start, payloadEnd] = lines[i];
+				if (nanos == *position && start >= frontCut && payloadEnd <= output.size())
+					++delivered;
+			}
+			std::lock_guard guard(m_dockerMutex);
+			// Accumulate only when this read resumed at the tracked cursor and it did not advance;
+			// any other read re-counts from scratch.
+			m_outputCursorDups = resumedAtCursor && *position == m_outputCursorNs
+									 ? m_outputCursorDups + static_cast<int>(delivered)
+									 : static_cast<int>(delivered);
+			m_outputCursorNs = *position;
 		}
 		return output;
 	}
@@ -1554,11 +1633,16 @@ void DockerApiProcess::archiveContainerLogs(const std::string &containerId)
 		return;
 	try
 	{
+		// The archive is the only surviving copy after the container is removed: fetch everything,
+		// bounded like the live stdout file.
+		constexpr size_t ARCHIVE_MAX_BYTES = APP_STD_OUT_MAX_FILE_SIZE;
 		auto resp = requestDockerAgent(web::http::methods::GET, Utility::stringFormat("/%s/logs", containerId.c_str()),
-									   {{"tail", "2000"}}, nullptr);
+									   {{"tail", "all"}}, nullptr);
 		if (resp->statusCode == web::http::status_codes::OK)
 		{
-			const auto output = joinLogLines(JSON::parse(resp->text, nullptr));
+			auto output = joinLogLines(JSON::parse(resp->text, nullptr));
+			if (output.size() > ARCHIVE_MAX_BYTES)
+				output.erase(0, output.size() - ARCHIVE_MAX_BYTES);
 			if (!output.empty())
 			{
 				appendToFile(stdoutFile, output);

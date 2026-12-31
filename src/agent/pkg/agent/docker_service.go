@@ -693,10 +693,11 @@ func handleContainerLogs(w http.ResponseWriter, r *http.Request) {
 		engineError(w, err)
 		return
 	}
+	// docker's since filter is inclusive: since stays at the cursor and the caller skips the
+	// lines stamped exactly at the cursor that it already handed out.
 	since := "0"
 	if sinceNs > 0 {
-		advanced := sinceNs + int64(time.Millisecond)
-		since = fmt.Sprintf("%d.%09d", advanced/1e9, advanced%1e9)
+		since = fmt.Sprintf("%d.%09d", sinceNs/1e9, sinceNs%1e9)
 	}
 	reader, err := cli.ContainerLogs(ctx, id, container.LogsOptions{
 		ShowStdout: true,
@@ -763,7 +764,7 @@ func deleteOwnedContainer(ctx context.Context, cli *client.Client, name, app str
 		return "", err
 	}
 	archived := ""
-	if logs, err := fetchLogText(ctx, cli, insp.ID, "2000"); err == nil {
+	if logs, err := fetchLogText(ctx, cli, insp.ID, "all"); err == nil {
 		archived = logs
 	}
 	if err := cli.ContainerRemove(ctx, insp.ID, container.RemoveOptions{Force: true, RemoveVolumes: true}); err != nil && !errdefs.IsNotFound(err) {

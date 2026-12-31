@@ -761,25 +761,48 @@ public final class AppControl {
 
     // ---- task results -------------------------------------------------------
 
-    /** Prints the task exit code together with the collected log output. */
-    private static void result(AppMeshClient client, String appName) throws Exception {
-        AppMeshClient.AppOutput output = client.getAppOutput(appName, 0, 0, 4 * 1024 * 1024, "", 0);
-        if (!output.isSuccess()) {
-            throw new IOException("output query failed: " + output.getOutput());
+    /** One output page per request; the daemon clamps stdout_maxsize at 5 MiB. */
+    private static final int OUTPUT_PAGE_BYTES = 4 * 1024 * 1024;
+
+    /**
+     * Pages an application's whole output the way the sync-run reader does, following
+     * X-Output-Position until a short page.
+     */
+    private static Pair<Integer, String> readAllOutput(AppMeshClient client, String appName) throws Exception {
+        StringBuilder output = new StringBuilder();
+        long position = 0;
+        Integer exitCode = null;
+        while (true) {
+            AppMeshClient.AppOutput page = client.getAppOutput(appName, position, 0, OUTPUT_PAGE_BYTES, "", 0);
+            if (!page.isSuccess()) {
+                throw new IOException("output query failed: " + page.getOutput());
+            }
+            if (exitCode == null) {
+                exitCode = page.getExitCode();
+            }
+            String chunk = page.getOutput();
+            output.append(chunk);
+            Long next = page.getOutputPosition();
+            if (next == null || next <= position
+                    || chunk.getBytes(StandardCharsets.UTF_8).length < OUTPUT_PAGE_BYTES) {
+                break;
+            }
+            position = next;
         }
-        Integer exitCode = output.getExitCode();
-        System.out.println("exit=" + (exitCode == null ? "running" : exitCode));
-        System.out.print(output.getOutput());
+        return Pair.of(exitCode, output.toString());
     }
 
-    /** Pulls the collected output once; callers re-read when they need fresh output. */
+    /** Prints the task exit code together with the collected log output. */
+    private static void result(AppMeshClient client, String appName) throws Exception {
+        Pair<Integer, String> output = readAllOutput(client, appName);
+        System.out.println("exit=" + (output.getKey() == null ? "running" : output.getKey()));
+        System.out.print(output.getValue());
+    }
+
+    /** Pulls the collected output to the current end; callers re-read when they need fresh output. */
     private static void logs(AppMeshClient client, String[] args) throws Exception {
         requireExactArgs(args, 1, "logs <app>");
-        AppMeshClient.AppOutput output = client.getAppOutput(args[0], 0, 0, 4 * 1024 * 1024, "", 0);
-        if (!output.isSuccess()) {
-            throw new IOException("output query failed: " + output.getOutput());
-        }
-        System.out.print(output.getOutput());
+        System.out.print(readAllOutput(client, args[0]).getValue());
     }
 
     private static void runOnce(AppMeshClient client, String[] args) throws Exception {
@@ -1076,8 +1099,10 @@ public final class AppControl {
                 }
                 attachTaskMetadata(app, marker, taskType, node);
                 long t0 = System.nanoTime();
+                boolean created = false;
                 try {
                     Pair<Integer, String> result = worker.runApp(app, taskTimeout);
+                    created = true;
                     stats.latenciesMs.add((System.nanoTime() - t0) / 1_000_000L);
                     if (result.getKey() != 0) {
                         stats.badExit.incrementAndGet();
@@ -1091,7 +1116,8 @@ public final class AppControl {
                 } catch (Exception e) {
                     stats.recordError(marker + ": " + e.getMessage());
                 }
-                if (doCleanup) {
+                if (doCleanup && created) {
+                    // Delete only what this run created: a name that refused the run is not ours.
                     // One-shot runs keep the App record and the stopped container
                     // until the App is deleted.
                     try {
@@ -1191,6 +1217,10 @@ public final class AppControl {
                 attachTaskMetadata(app, appName, taskType, node);
                 long t0 = System.nanoTime();
                 try {
+                    if (!appMissing(worker, appName)) {
+                        stats.recordError(appName + ": application already exists, not modified");
+                        return;
+                    }
                     worker.registerApp(appName, app);
                     stats.latenciesMs.add((System.nanoTime() - t0) / 1_000_000L);
                     stats.succeeded.incrementAndGet();
@@ -1207,6 +1237,19 @@ public final class AppControl {
         reportStats("register-many", count, concurrency, startedAt, stats);
         if (stats.failed.get() > 0) {
             throw new IOException("register-many failed " + stats.failed.get() + "/" + count + " tasks");
+        }
+    }
+
+    /** True when no application exists under this name; probe failures other than 404 propagate. */
+    private static boolean appMissing(AppMeshClient client, String appName) throws IOException {
+        try {
+            client.getApp(appName);
+            return false;
+        } catch (AppMeshHttpException e) {
+            if (e.getStatusCode() == 404) {
+                return true;
+            }
+            throw e;
         }
     }
 

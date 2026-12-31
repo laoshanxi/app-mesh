@@ -692,6 +692,13 @@ seed_builtin_principals() {
             }
         ' "${source}" >"${temporary}"; then
         rm -f "${temporary}" "${stripped}"
+        # A corrupt runtime policy must not fail bootstrap before the daemon can fall back to the packaged policy.
+        if [[ -f "${AUTHORIZATION_RUNTIME}" ]]; then
+            mv "${AUTHORIZATION_RUNTIME}" "${AUTHORIZATION_RUNTIME}.corrupt"
+            echo "authorization policy ${AUTHORIZATION_RUNTIME} failed to parse; quarantined as ${AUTHORIZATION_RUNTIME}.corrupt and authentication state resets to the packaged defaults" >&2
+            seed_builtin_principals
+            return
+        fi
         echo "authorization policy has no mergeable principals/roles sections; preserving it unchanged" >&2
         return 1
     fi

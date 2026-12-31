@@ -106,8 +106,11 @@ public class AppMeshClient implements Closeable {
             this.requestSigner = builder.requestSignature;
         }
 
+        // A plain-http base URL carries no TLS material, so the global APPMESH_CA
+        // default must not be demanded from it.
+        boolean tlsTransport = !builder.plainTransport && builder.baseURL.startsWith("https://");
         String caCertPath = builder.caCertFilePath;
-        if (!plainTransport) {
+        if (tlsTransport) {
             if (!builder.caCertExplicitlySet && !builder.disableSSLVerification) {
                 boolean isWindows = System.getProperty("os.name", "").toLowerCase(Locale.ROOT).contains("win");
                 caCertPath = resolveDefaultCA(System::getenv, isWindows);
@@ -117,7 +120,7 @@ public class AppMeshClient implements Closeable {
             }
         }
         SSLSocketFactory factory = null;
-        if (!plainTransport
+        if (tlsTransport
                 && (caCertPath != null || builder.clientCertFilePath != null || builder.disableSSLVerification)) {
             try {
                 javax.net.ssl.SSLContext sc = Utils.createSSLContext(
