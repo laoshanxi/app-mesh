@@ -11,7 +11,7 @@ Six App Mesh nodes run six deployment scenarios. One Java control side drives al
 | 3 | ecs3 | Native (systemd) | Native command (shell, python) | mTLS | `ampt_` token, `task-operator` |
 | 4 | ecs4 | Native (systemd) | Native command (shell, python) | Plain HTTP behind an enterprise gateway | `ampt_` token, `task-operator` |
 | 5 | ecs5 | Native (systemd) | Native command (shell, python) | One-way TLS | `client_credentials` token, `task-operator` |
-| 6 | ecs6 | Portable bundle in `/data`, non-root | Native command (python scripts in `/data/scripts`) | Plain HTTP, no authentication | anonymous `system:anonymous`, `task-operator` |
+| 6 | ecs6 | Portable bundle in `/data` in a python container, non-root | Native command (python scripts in `/data/scripts`) | Plain HTTP, no authentication | anonymous `system:anonymous`, `task-operator` |
 
 Design rules:
 
@@ -19,7 +19,7 @@ Design rules:
 - Every request carries a Bearer token. A node without TLS (scenario 4) still requires a token; the transport security belongs to the gateway in front of it. Two exceptions exist: the anonymous variant of scenario 5, and scenario 6 (section 5). Both map headerless requests to a role-bearing principal instead of issuing credentials.
 - The engine stays generic. There is no node-level "Docker only" switch. A node without a Docker endpoint rejects Docker applications at registration time.
 - Native nodes never mount the Docker socket and have no Docker group.
-- Scenario 6 ships the runtime and the task scripts as one self-owned directory tree. The daemon and every task run as the same non-root user; only the systemd unit install needs root.
+- Scenario 6 ships the runtime and the task scripts as one self-owned directory tree that runs in a container with python3. The daemon and every task run as the same non-root user; a `start.sh` script starts the daemon, no package or service install.
 
 ## 2. Topology
 
@@ -30,7 +30,7 @@ Design rules:
           mTLS           TLS          mTLS        plain(gw)        TLS         plain(anon)
             │             │             │             │             │             │
       ┌─────▼─────┐ ┌─────▼─────┐ ┌─────▼─────┐ ┌─────▼─────┐ ┌─────▼─────┐ ┌─────▼─────┐
-      │ ecs1 ctr  │ │ ecs2 ctr  │ │ ecs3 nat  │ │ ecs4 nat  │ │ ecs5 nat  │ │ ecs6 nat  │
+      │ ecs1 ctr  │ │ ecs2 ctr  │ │ ecs3 nat  │ │ ecs4 nat  │ │ ecs5 nat  │ │ ecs6 ctr  │
       │docker.sock│ │docker.sock│ │ no Docker │ │ no Docker │ │ no Docker │ │ no Docker │
       │ :6060     │ │ :6060     │ │ :6060     │ │ :6060     │ │ :6060     │ │ /data:6060│
       └───────────┘ └───────────┘ └───────────┘ └───────────┘ └───────────┘ └───────────┘
@@ -38,7 +38,7 @@ Design rules:
 
 - Scenario 1, 2 nodes manage Docker containers through the mounted Docker socket.
 - Scenario 3, 4, 5, 6 nodes run native applications as child processes of the daemon.
-- Scenario 6 runs from a portable directory as a non-root user; its headerless requests act as the anonymous principal.
+- Scenario 6 runs the portable bundle in a python3 container as a non-root user; its headerless requests act as the anonymous principal.
 - Every node is standalone with its own built-in authentication service (Dex, loopback only).
 
 ## 3. Ports
@@ -188,8 +188,8 @@ Termination actions:
 
 - ecs1, ecs2: Linux with Docker and the compose plugin.
 - ecs3-ecs5: Linux with systemd (native install).
-- ecs6: any Linux directory writable by a non-root user; the pack step needs Docker to copy the runtime out of the image.
-- ecs6 host: create the daemon user before packing (`useradd -r admin`), and install python3 for the apply-role editor and the task scripts.
+- ecs6: Linux with Docker; the pack step copies the runtime out of the image into a non-root-owned directory.
+- ecs6 host: create the daemon user before packing (`useradd -r admin`), and install python3 for the apply-role editor; the task scripts use the container's python3.
 - A container without the Docker socket can stand in for local validation.
 - Control side: JDK 11+ and Maven.
 
@@ -290,22 +290,26 @@ mvn -q package dependency:copy-dependencies -DincludeScope=runtime -DoutputDirec
 
 ### 7.7 Portable Bundle Node (ecs6)
 
-Scenario 6 copies the runtime out of the CI-published App Mesh image into a self-owned directory tree instead of installing a package. The runtime lives in `/data/appmesh`, the task scripts in `/data/scripts`, and the daemon runs as a non-root user. Pull the image, copy the `scripts` and `python-tasks` directories to the node, then:
+Scenario 6 copies the runtime out of the CI-published App Mesh image into a self-owned directory tree instead of installing a package. The runtime lives in `/data/appmesh`, the task scripts in `/data/scripts`, and a container with python3 runs the daemon through `/data/start.sh` as a non-root user. Pull the image, copy the `scripts` and `python-tasks` directories to the node, then:
 
 ```bash
 sudo ./scripts/pack-case6.sh --dest /data --user admin
-sudo systemctl enable --now appmesh                      # first boot creates work/
-printf 'strong-admin-password\n' | sudo -u admin /data/appmesh/script/appmesh-auth.sh set-initial-password
+docker run -d --name ecs6 --restart always -u "$(id -u admin):$(id -g admin)" \
+    -p 16065:6060 -v /data:/data python:slim-trixie /data/start.sh   # first boot creates work/
+printf 'strong-admin-password\n' | docker exec -i -u "$(id -u admin):$(id -g admin)" ecs6 \
+    /data/appmesh/script/appmesh-auth.sh set-initial-password
+docker stop ecs6
 sudo ./scripts/apply-role.sh --file /data/appmesh/work/config/authorization.yaml task
 sudo -u admin sed -i 's/^#APPMESH_REST_AnonymousRoles=/APPMESH_REST_AnonymousRoles=/' /data/appmesh/appmesh.default
-sudo systemctl restart appmesh                           # anonymous access goes live here
+docker start ecs6                                        # anonymous access goes live here
 ```
 
-- `pack-case6.sh` copies `/opt/appmesh` out of the image with `docker create` + `docker cp` (`--image`, default `laoshanxi/appmesh:latest`; pull the version you want first), writes `appmesh.default` (plain HTTP, work dir under `/data`, anonymous switch off), installs the `appmesh.service` unit with `User=admin`, and chowns the tree to that user.
-- The anonymous role must exist before the daemon starts with `APPMESH_REST_AnonymousRoles`; the commented switch in `appmesh.default` keeps that ordering explicit.
+- `pack-case6.sh` copies `/opt/appmesh` out of the image with `docker create` + `docker cp` (`--image`, default `laoshanxi/appmesh:latest`; pull the version you want first), writes `appmesh.default` (plain HTTP, anonymous switch off), writes the `start.sh` launcher, and chowns the tree to that user.
+- The container only needs python3. The daemon shells out to curl and openssl (identity health check, `appmesh-auth.sh`), so the pack step also copies them and their libraries out of the image into `tools/`; glibc stays with the container. `start.sh` puts `tools/bin` on `PATH`, locates the runtime tree from its own path, sources `appmesh.default`, points the work dir and `LD_LIBRARY_PATH` into the bundle, and execs the daemon in the foreground; `--restart always` replaces a service manager.
+- The anonymous role must exist before the daemon starts with `APPMESH_REST_AnonymousRoles`; the commented switch in `appmesh.default` keeps that ordering explicit. The daemon rewrites the policy file on exit, so `apply-role.sh --file` runs while the container is stopped.
 - Non-root removes two capabilities: the daemon cannot set up the cgroup delegation of 6.4 (limits answer 400), and tasks always run as the daemon user.
 - The control side starts the co-located scripts by absolute path: `register-native job "python3 /data/scripts/job.py"` (8.3).
-- Local validation stand-in: run `scripts/pack-case6.sh --dest ./bundle --user <uid>`, then `docker compose -f docker-compose.case6.yml up -d` with `NODE_NAME=ecs6`, `PUBLIC_PORT=16065`, and `CASE6_UID/CASE6_GID` set to the bundle owner. After the first boot run `apply-role.sh --file ./bundle/appmesh/work/config/authorization.yaml task`, then set `ANONYMOUS_ROLES=task-operator` and run `docker compose -f docker-compose.case6.yml up -d` again.
+- Local validation stand-in: run `scripts/pack-case6.sh --dest ./bundle --user <uid>`, then `docker compose -f docker-compose.case6.yml up -d` with `NODE_NAME=ecs6`, `PUBLIC_PORT=16065`, and `CASE6_UID/CASE6_GID` set to the bundle owner. After the first boot run `docker compose -f docker-compose.case6.yml stop`, then `apply-role.sh --file ./bundle/appmesh/work/config/authorization.yaml task`, then set `ANONYMOUS_ROLES=task-operator` and run `docker compose -f docker-compose.case6.yml up -d` again.
 
 ## 8. Java Control-Side Usage
 
@@ -406,6 +410,6 @@ curl -s -o /dev/null -w '%{http_code}\n' -H 'Authorization: Bearer ampt_bogus' h
 
 - **Token rotation/revocation**: `access-token replace/revoke <token-id>`. The control side re-reads `token_file` after a 401 or a file change. Machine credentials rotate by changing the secret and updating `secret_file`.
 - **Certificate rotation** (scenario 1-3, 5): replace `work/ssl` (private keys 0600), restart the node, replace the control-side certificates.
-- **Scenario 6**: holds no certificates and no tokens, so rotation does not apply. A version upgrade pulls the new image, re-runs `pack-case6.sh --force`, and restarts the service; `work/` and `appmesh.default` keep their state. Stop the appmesh service before you run `pack-case6.sh --force`; the daemon has no executable path during the swap window.
+- **Scenario 6**: holds no certificates and no tokens, so rotation does not apply. A version upgrade pulls the new image, re-runs `pack-case6.sh --force`, and restarts the container; `work/` and `appmesh.default` keep their state. Stop the ecs6 container before you run `pack-case6.sh --force`; the daemon has no executable path during the swap window.
 - **Transport change**: adjust `.env` (`VERIFY_CLIENT`, `SSL_ENABLED`) or `/opt/appmesh/appmesh.default` and restart.
 - **One-shot run residue**: a run keeps its App record and container for 60 seconds after exit (`RUN_INSTANCE_EXIT_GRACE_SECONDS`) so the client can fetch the output; then it removes itself. Under sustained high-rate load use `batch-run --cleanup`.

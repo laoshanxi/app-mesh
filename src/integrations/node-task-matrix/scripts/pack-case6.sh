@@ -2,7 +2,8 @@
 set -euo pipefail
 # Packs the case-6 portable node: copies the App Mesh runtime out of the
 # CI-published image into <dest>/appmesh, adds the python task scripts as
-# <dest>/scripts, and installs the appmesh.service systemd unit.
+# <dest>/scripts, carries the curl/openssl tools the runtime shells out to as
+# <dest>/tools, and writes the <dest>/start.sh launcher for a python container.
 #   pack-case6.sh [--image laoshanxi/appmesh:latest] [--dest /data] [--user admin] [--force]
 
 IMAGE=${APPMESH_IMAGE:-laoshanxi/appmesh:latest}
@@ -21,10 +22,11 @@ done
 
 APP_DIR="${DEST}/appmesh"
 SCRIPTS_DIR="${DEST}/scripts"
+TOOLS_DIR="${DEST}/tools"
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 
-if [[ -e "${APP_DIR}" || -e "${SCRIPTS_DIR}" ]]; then
-    [[ "${FORCE}" -eq 1 ]] || { echo "${APP_DIR} or ${SCRIPTS_DIR} exists; pass --force to replace" >&2; exit 1; }
+if [[ -e "${APP_DIR}" || -e "${SCRIPTS_DIR}" || -e "${TOOLS_DIR}" ]]; then
+    [[ "${FORCE}" -eq 1 ]] || { echo "${APP_DIR}, ${SCRIPTS_DIR} or ${TOOLS_DIR} exists; pass --force to replace" >&2; exit 1; }
 fi
 
 CID=$(docker create "${IMAGE}")
@@ -62,43 +64,56 @@ docker cp "${CID}:/opt/appmesh" "${STAGE}"
 if [[ -e "${APP_DIR}" ]]; then
     [[ ! -e "${APP_DIR}/work" ]] || mv "${APP_DIR}/work" "${KEPT}/work"
     [[ ! -e "${APP_DIR}/appmesh.default" ]] || mv "${APP_DIR}/appmesh.default" "${KEPT}/appmesh.default"
-    rm -rf "${APP_DIR:?}" "${SCRIPTS_DIR:?}"
+    rm -rf "${APP_DIR:?}" "${SCRIPTS_DIR:?}" "${TOOLS_DIR:?}"
 fi
 mkdir -p "${DEST}" "${SCRIPTS_DIR}"
 mv "${STAGE}/appmesh" "${APP_DIR}"
 cp "${HERE}/../python-tasks/"*.py "${SCRIPTS_DIR}/"
 
+# The daemon shells out to curl and openssl (identity health check, appmesh-auth.sh);
+# a bare python container has neither. Copy them and their library closure from the
+# same image as the runtime. glibc stays with the container, so never ship the loader.
+mkdir -p "${TOOLS_DIR}/bin" "${TOOLS_DIR}/lib"
+docker cp "${CID}:/usr/bin/curl" "${TOOLS_DIR}/bin/curl"
+docker cp "${CID}:/usr/bin/openssl" "${TOOLS_DIR}/bin/openssl"
+TCID=$(docker run -d --entrypoint sleep "${IMAGE}" 120)
+docker exec "${TCID}" sh -c '
+    ldd /usr/bin/curl /usr/bin/openssl 2>/dev/null | awk "{print \$3}" | grep "^/" |
+        grep -v -E "ld-linux|libc\.so\.6|libm\.so|libdl\.so|libpthread\.so|librt\.so|libresolv\.so" |
+        sort -u > /tmp/lib-list.txt
+    mkdir -p /tmp/out
+    while read -r lib; do cp "${lib}" /tmp/out/; done < /tmp/lib-list.txt
+'
+docker cp "${TCID}:/tmp/out/." "${TOOLS_DIR}/lib/"
+docker rm -f "${TCID}" >/dev/null
+
 cat > "${APP_DIR}/appmesh.default" <<EOF
 # Case-6 portable node: plain HTTP, no client certificates.
 APPMESH_REST_SSL_SSLEnabled=false
 APPMESH_REST_RestListenAddress=0.0.0.0
-APPMESH_WORK_DIR=${APP_DIR}/work
 # The role must exist at startup: uncomment after apply-role.sh wrote task-operator, then restart.
 #APPMESH_REST_AnonymousRoles=task-operator
 EOF
 
-cat > "${APP_DIR}/appmesh.service" <<EOF
-[Unit]
-Description=App Mesh (case-6 portable node in ${APP_DIR})
-After=network-online.target
-Wants=network-online.target
-
-[Service]
-Type=simple
-User=${RUN_USER}
-EnvironmentFile=-${APP_DIR}/appmesh.default
-WorkingDirectory=${APP_DIR}
-ExecStart=${APP_DIR}/bin/appmesh
-ExecReload=/bin/kill -HUP \$MAINPID
-Restart=always
-RestartSec=2
-StartLimitIntervalSec=0
-StartLimitBurst=0
-KillMode=control-group
-
-[Install]
-WantedBy=multi-user.target
+cat > "${DEST}/start.sh" <<'EOF'
+#!/usr/bin/env bash
+# Starts the packed node in the foreground: env from appmesh.default, then exec the daemon.
+# Resolves the runtime tree from the script location, so the bundle can move between mounts.
+set -euo pipefail
+BUNDLE_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+APP_DIR="${BUNDLE_DIR}/appmesh"
+export PATH="${BUNDLE_DIR}/tools/bin:${PATH}"
+for tool in python3 curl openssl; do
+    command -v "${tool}" >/dev/null || { echo "start.sh: ${tool} is missing in this container" >&2; exit 1; }
+done
+set -a
+. "${APP_DIR}/appmesh.default"
+set +a
+export APPMESH_WORK_DIR="${APP_DIR}/work"
+export LD_LIBRARY_PATH="${BUNDLE_DIR}/tools/lib:${APP_DIR}/lib${LD_LIBRARY_PATH:+:${LD_LIBRARY_PATH}}"
+exec "${APP_DIR}/bin/appmesh" --home "${APP_DIR}"
 EOF
+chmod 0755 "${DEST}/start.sh"
 
 # Node state wins over the fresh defaults on an upgrade.
 [[ ! -e "${KEPT}/work" ]] || { rm -rf "${APP_DIR}/work"; mv "${KEPT}/work" "${APP_DIR}/work"; }
@@ -107,18 +122,11 @@ EOF
 DONE=1
 
 # Best effort: a privileged run enforces the owner; a user run (macOS validation) cannot chown.
-chown -R "${RUN_USER}" "${APP_DIR}" "${SCRIPTS_DIR}" 2>/dev/null ||
+chown -R "${RUN_USER}" "${APP_DIR}" "${SCRIPTS_DIR}" "${TOOLS_DIR}" "${DEST}/start.sh" 2>/dev/null ||
     echo "warn: could not chown to ${RUN_USER}; adjust ownership before start"
 
-if [[ -d /etc/systemd/system ]]; then
-    install -m 644 "${APP_DIR}/appmesh.service" /etc/systemd/system/appmesh.service
-    systemctl daemon-reload || true
-else
-    echo "no /etc/systemd/system here; the unit stays at ${APP_DIR}/appmesh.service"
-fi
-
-echo "packed ${APP_DIR} and ${SCRIPTS_DIR} from ${IMAGE} (user ${RUN_USER}); next steps:"
-echo "  sudo systemctl enable --now appmesh"
-echo "  printf '<password>\n' | sudo -u ${RUN_USER} ${APP_DIR}/script/appmesh-auth.sh set-initial-password"
-echo "  sudo ${HERE}/apply-role.sh --file ${APP_DIR}/work/config/authorization.yaml task"
-echo "  open APPMESH_REST_AnonymousRoles in ${APP_DIR}/appmesh.default, then: sudo systemctl restart appmesh"
+echo "packed ${APP_DIR}, ${SCRIPTS_DIR}, ${TOOLS_DIR} and ${DEST}/start.sh from ${IMAGE} (owner ${RUN_USER}); next steps:"
+echo "  docker run -d --name ecs6 --restart always -u \$(id -u ${RUN_USER}):\$(id -g ${RUN_USER}) -p 16065:6060 -v ${DEST}:/data python:slim-trixie /data/start.sh"
+echo "  printf '<password>\n' | docker exec -i -u \$(id -u ${RUN_USER}):\$(id -g ${RUN_USER}) ecs6 ${APP_DIR}/script/appmesh-auth.sh set-initial-password"
+echo "  docker stop ecs6 && sudo ${HERE}/apply-role.sh --file ${APP_DIR}/work/config/authorization.yaml task"
+echo "  uncomment APPMESH_REST_AnonymousRoles in ${APP_DIR}/appmesh.default, then: docker start ecs6"

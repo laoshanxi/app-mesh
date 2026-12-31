@@ -1,31 +1,28 @@
 # Case-6 portable node stand-in: runs the bundle produced by scripts/pack-case6.sh
-# from /data as a non-root user, mirroring the production /data layout.
+# from /data as a non-root user, mirroring the production layout. The bundle carries
+# its own curl and openssl, so any python3 container works.
 #   scripts/pack-case6.sh --dest ./bundle --user <uid>   then: docker compose -f docker-compose.case6.yml up -d
 name: ${COMPOSE_PROJECT_NAME:-appmesh-case6}
 
 services:
   appmesh:
-    image: ${APPMESH_IMAGE:-laoshanxi/appmesh:latest}
+    image: ${PYTHON_IMAGE:-python:slim-trixie}
     container_name: ${NODE_NAME:-ecs6}
     hostname: ${NODE_NAME:-ecs6}
     restart: always
-    # The image defaults to root; the case-6 node runs the daemon as a plain user.
+    # The python base image defaults to root; the case-6 node runs the daemon as a plain user.
     user: "${CASE6_UID:-1000}:${CASE6_GID:-1000}"
-    # Bypass the image entrypoint (/opt/appmesh) and start the portable tree in /data.
+    # Bypass the python image entrypoint and start the portable tree in /data.
     entrypoint: []
-    command: ["/data/appmesh/bin/appmesh", "--home", "/data/appmesh"]
+    command: ["/data/start.sh"]
     environment:
-      APPMESH_REST_SSL_SSLEnabled: "false"
-      APPMESH_REST_RestListenAddress: "0.0.0.0"
       APPMESH_REST_AnonymousRoles: "${ANONYMOUS_ROLES:-}"
       APPMESH_REST_PrometheusExporterListenPort: "0"
       APPMESH_AUTH_REFRESH_TOKEN: "false"
-      LD_LIBRARY_PATH: /data/appmesh/lib
     ports:
       - "${LISTEN_BIND:-0.0.0.0}:${PUBLIC_PORT:-16065}:6060"
     volumes:
-      - ./bundle/appmesh:/data/appmesh
-      - ./bundle/scripts:/data/scripts
+      - ./bundle:/data
     cap_drop:
       - ALL
     security_opt:
