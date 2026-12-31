@@ -52,6 +52,7 @@ public:
 	static std::unique_ptr<ResourceCollection> &instance();
 
 	std::string getHostName() const;
+	// Returns a snapshot rather than exposing the mutable collector state.
 	HostResource getHostResource();
 	pid_t getPid();
 

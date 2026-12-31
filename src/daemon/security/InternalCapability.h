@@ -4,6 +4,7 @@
 #include <set>
 #include <string>
 
+/// Daemon-local authorization capability for the managed Workflow process.
 /// Not a JWT or OAuth token: loopback only and bound to the Workflow process UUID; the signing key never leaves the daemon.
 class InternalCapability
 {

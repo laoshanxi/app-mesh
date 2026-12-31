@@ -7,6 +7,8 @@
 
 #include "../../event/ForwardingStream.h"
 
+/// Outbound TLS client carrying the length-prefixed msgpack framing (see FrameCodec.h), used by
+/// ForwardingManager to reach a peer daemon's TCP API. Connections share a process-wide event-loop pool.
 class TcpClientStream : public ForwardingStream, public std::enable_shared_from_this<TcpClientStream>
 {
 public:

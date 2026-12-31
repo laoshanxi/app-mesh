@@ -78,6 +78,8 @@ void RestHandler::observeHttpRequest(const std::shared_ptr<HttpRequest> &message
 	if (path == METRIC_PATH || path == METRIC_APP_PATH)
 		return;
 
+	// HEAD reads the GET route table; unknown methods report as OTHER with an
+	// unmatched route, matching normalizedRoute's table rules.
 	const auto &m = message->m_method;
 	std::string method = "OTHER";
 	if (m == web::http::methods::GET || m == web::http::methods::HEAD || m == web::http::methods::PUT ||

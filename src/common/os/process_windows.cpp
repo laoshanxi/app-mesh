@@ -275,6 +275,8 @@ namespace os
 			return result;
 		}
 
+		// SYSTEM_PROCESS_INFORMATION already carries times, memory, image name and ppid for every
+		// process, so the per-process re-query (OpenProcess/GetProcessTimes/GetProcessMemoryInfo) is not needed.
 		struct Light
 		{
 			pid_t ppid;
@@ -310,6 +312,7 @@ namespace os
 
 				Light l;
 				l.ppid = static_cast<pid_t>(ppid);
+				// 100ns units -> ms, matching status()'s fileTimeToTicks.
 				l.utime = static_cast<uint64_t>(spi->UserTime.QuadPart / 10000);
 				l.stime = static_cast<uint64_t>(spi->KernelTime.QuadPart / 10000);
 				l.rss = static_cast<int64_t>(spi->WorkingSetSize / os::pagesize());
@@ -341,6 +344,7 @@ namespace os
 			if (it == byPid.end())
 				continue;
 			const Light &l = it->second;
+			// starttime/vsize are unused by Process, so passed as 0; makeProcess falls back to the image name when cmdline is empty.
 			ProcessStatus st(pid, l.comm, 'R', l.ppid, 0, 0, l.utime, l.stime, 0, 0, 0, 0, l.rss);
 			result.push_back(makeProcess(st, rootPid == 0 ? std::string() : os::cmdline(pid)));
 		}

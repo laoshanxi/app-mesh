@@ -6,6 +6,8 @@
 #include <string>
 #include <thread>
 
+/// Pull-based authorization policy replication (single-writer replica model); a resident
+/// worker thread owns the pull cadence, so the scheduler loop must never pull inline.
 class AuthReplicator
 {
 public:
@@ -14,6 +16,8 @@ public:
 	/// Read the replication env config and start the worker; no-op without APPMESH_AUTH_REPLICATION_TOKEN_FILE.
 	void start();
 
+	/// Ask for a prompt pull: a login resolved a principal this node has never seen,
+	/// so the owner's binding for it should arrive before the interval.
 	void notifyPolicyMiss();
 	void synchronizeBeforeRecovery();
 

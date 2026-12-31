@@ -18,6 +18,7 @@ namespace SecurityCrypto
 		return std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count();
 	}
 
+	// Bounds std::stoll input and rejects non-decimal timestamps.
 	inline bool isDigits(const std::string &value)
 	{
 		return !value.empty() && value.size() <= 12 &&

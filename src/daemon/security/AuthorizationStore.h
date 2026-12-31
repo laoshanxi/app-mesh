@@ -11,6 +11,7 @@
 
 #include "Principal.h"
 
+/// Auth-stack deployment env names; the single spelling (also read by the daemon startup banner and the launchers).
 inline constexpr const char *AUTH_MODE_ENV = "APPMESH_AUTH_MODE";
 inline constexpr const char *AUTH_ROLE_ENV = "APPMESH_AUTH_ROLE";
 
@@ -50,6 +51,7 @@ private:
 	std::set<std::string> m_roles;
 };
 
+/// Password-free authorization store keyed by stable Principal ID.
 class AuthorizationStore
 {
 public:
@@ -80,6 +82,7 @@ public:
 	bool apiKeySecret(const std::string &keyId, std::string &principalId, std::string &secret) const;
 
 	/// Policy snapshot for the cluster replication endpoint; API key secrets are plaintext so followers can verify HMACs.
+	/// Token-authenticated; cluster deployments serve it over TLS.
 	Json::Value replicationSnapshotJson() const;
 	/// Replace the policy from a replicated owner snapshot; validates before committing, returns true when changed.
 	bool applyReplicatedPolicy(const Json::Value &root);
@@ -126,6 +129,7 @@ private:
 	/// Active principals bound to the first-administrator role; caller must hold m_mutex.
 	std::size_t activeFirstAdminCountLocked() const;
 	/// Adopt on-disk policy edits made after load; caller must hold m_mutex, unreadable files only log.
+	/// Adopting keeps the next saveLocked() from overwriting them from stale memory.
 	void mergeDiskPolicyLocked();
 	void saveLocked() const;
 	static Principal::Kind parseKind(const std::string &kind);
@@ -141,6 +145,7 @@ private:
 	bool m_firstAdminEnrollmentEnabled;
 	bool m_builtinAuthentication;
 	/// Replica mode: serves the owner's replicated policy read-only, cached under work/auth/replication/.
+	/// Local policy edits are rejected so the owner stays the single writer.
 	bool m_replicaMode = false;
 	std::string m_replicaCacheFile;
 };

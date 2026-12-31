@@ -8,6 +8,7 @@
 
 namespace
 {
+	// Caller holds m_mutex.
 	template <typename IndexKey>
 	void removeFromIndex(std::multimap<IndexKey, std::string> &index, const IndexKey &key, const std::string &subId)
 	{
@@ -86,6 +87,7 @@ void EventDispatcher::dispatch(const std::string &appName, AppEventType type, co
 	std::string ownerPrincipalId;
 	int legacyPermission = 11;
 	bool concreteResource = false;
+	// Resolve before delivery serialization: getApp() acquires the configuration lock.
 	if (appName != "*")
 	{
 		if (const auto app = m_configuration->getApp(appName, false))
@@ -104,6 +106,8 @@ void EventDispatcher::dispatch(const std::string &appName, AppEventType type, co
 		legacyPermission = removedLegacyPermission;
 	}
 
+	// Delivery callbacks terminate at the transport layer and never re-enter
+	// EventDispatcher; serialize the pass so each subscriber sees ordered, non-concurrent delivery.
 	std::lock_guard deliveryGuard(m_deliveryMutex);
 	auto seq = m_sequence++;
 	auto now = std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count();
@@ -118,6 +122,10 @@ void EventDispatcher::dispatch(const std::string &appName, AppEventType type, co
 	eventPayload["sequence"] = seq;
 	eventPayload["data"] = data;
 
+	// Pre-serialize ONCE; per-subscriber toJson() splices subscription_id in by
+	// string concat instead of cloning the JSON DOM N times.
+	// JSON::dump replaces invalid UTF-8 (binary stdout) with U+FFFD instead of
+	// throwing and marking every STDOUT subscriber dead.
 	auto basePayloadDump = std::make_shared<std::string>(JSON::dump(eventPayload));
 
 	uint32_t typeBit = static_cast<uint32_t>(type);
@@ -308,6 +316,7 @@ void EventDispatcher::flushStdout(const std::string &appName, AppProcess *proces
 		constexpr int STDOUT_FLUSH_CHUNK = 1024 * 1024;
 		for (;;)
 		{
+			// Capture chunk start before getOutputMsg() advances pos by reference.
 			const long startPos = pos;
 			auto output = process->getOutputMsg(&pos, STDOUT_FLUSH_CHUNK);
 			const bool lastChunk = (pos - startPos) < STDOUT_FLUSH_CHUNK;

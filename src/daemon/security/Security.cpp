@@ -84,6 +84,7 @@ void Security::requirePermission(const std::string &principalId, const std::stri
 	const auto granted = instance()->permissions(principalId);
 	if (!permission.empty() && granted.count(permission) == 0)
 	{
+		// Details stay in the log; the client-facing message must not leak ids or permission names.
 		LOG_WAR << fname << "principal <" << principalId << "> lacks required permission <" << permission << ">";
 		throw AuthorizationException("Permission denied");
 	}

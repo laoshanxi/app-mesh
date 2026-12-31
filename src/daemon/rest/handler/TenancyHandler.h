@@ -30,6 +30,8 @@ constexpr auto REST_PATH_SEC_GROUP = "/appmesh/security/groups/{group}";
 constexpr auto REST_PATH_SEC_POLICY = "/appmesh/security/policy";
 constexpr auto REST_PATH_SEC_POLICY_APPLY = "/appmesh/security/policy/apply";
 
+/// Multi-tenancy routes: namespaces, roles/bindings, groups, policy export/apply. Namespace
+/// app sub-resources rewrite to AppHandler/TaskHandler with X-AppMesh-Namespace pinned.
 class TenancyHandler : public RestBase
 {
 public:

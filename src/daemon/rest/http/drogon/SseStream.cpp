@@ -6,7 +6,10 @@
 
 namespace
 {
+	// Cap on frames buffered before the response stream attaches.
 	constexpr std::size_t MAX_PENDING_FRAMES_BYTES = 1024 * 1024;
+	// Batching window: coalesce frames into one network write per tick so a fast
+	// producer does not turn into one TLS record per frame.
 	constexpr std::size_t FLUSH_INTERVAL_MS = 50;
 	constexpr std::size_t FLUSH_BYTES = 64 * 1024;
 
@@ -24,6 +27,7 @@ SseStream::SseStream(std::string id, long heartbeatMs) : m_id(std::move(id)), m_
 
 SseStream::~SseStream()
 {
+	// Destructor is implicitly noexcept: teardown may allocate but must never throw.
 	try
 	{
 		{
@@ -32,6 +36,7 @@ SseStream::~SseStream()
 		}
 		cancelTimer(m_heartbeatTimerId);
 		cancelTimer(m_flushTimerId);
+		// Drop the registry entry first: a reused id must never resolve stale.
 		SseStreamRegistry::instance()->erase(m_id);
 	}
 	catch (...)
@@ -61,6 +66,7 @@ void SseStream::startTimers()
 {
 	if (m_heartbeatMs > 0)
 	{
+		// Weak capture: the timer registration already pins this object, so a strong capture would make teardown self-referential.
 		const std::weak_ptr<SseStream> weak = std::static_pointer_cast<SseStream>(TimerHandler::shared_from_this());
 		registerTimer(m_heartbeatTimerId, static_cast<std::size_t>(m_heartbeatMs), static_cast<std::size_t>(m_heartbeatMs),
 					  "sse-heartbeat",
@@ -71,6 +77,8 @@ void SseStream::startTimers()
 							  return false;
 						  if (sink->heartbeatAllowed() && sink->sendComment("ping"))
 							  return true;
+						  // A failed keep-alive means the peer is gone (or unauthorized): close
+						  // so the owner unsubscribes instead of idling to the timeout.
 						  sink->close();
 						  return false;
 					  });
@@ -86,6 +94,8 @@ void SseStream::attachStream(drogon::ResponseStreamPtr stream)
 			return;
 		if (m_closed)
 		{
+			// The endpoint finished before the IO loop delivered the stream: still
+			// flush the buffered frames, then close the chunked transfer.
 			m_stream = std::move(stream);
 			for (const auto &frame : m_pending)
 				m_outBuf += frame;
@@ -122,6 +132,7 @@ bool SseStream::attached() const
 
 bool SseStream::sendEvent(const std::string &eventName, const std::string &dataJson)
 {
+	// dataJson arrives pre-serialized; jsoncpp escapes newlines, so a frame never splits.
 	std::lock_guard lock(m_mutex);
 	if (m_closed)
 		return false;
@@ -133,6 +144,7 @@ bool SseStream::sendEvent(const std::string &eventName, const std::string &dataJ
 		return sendFrameLocked(frame);
 	}
 	appendEventFrame(m_outBuf, eventName, dataJson);
+	// The terminal frame flushes at once; data frames share the next flush window.
 	if (eventName == "end" || m_outBuf.size() >= FLUSH_BYTES || !scheduleFlushLocked())
 		return flushOutLocked();
 	return true;
@@ -158,8 +170,10 @@ void SseStream::close()
 		std::lock_guard lock(m_mutex);
 		closeLocked();
 		if (m_onClosed)
+			// Explicit: a moved-from std::function can stay callable under the SBO.
 			onClosed = std::exchange(m_onClosed, nullptr);
 	}
+	// Fired without m_mutex held: the hook re-enters this sink and must not deadlock against a concurrent sendEvent.
 	if (onClosed)
 		onClosed();
 }
@@ -176,6 +190,7 @@ bool SseStream::sendFrameLocked(const std::string &frame)
 		return false;
 	if (!m_stream)
 	{
+		// A client that never lets the response start must not pin worker memory: end the stream instead of buffering past the cap.
 		if (m_pendingBytes + frame.size() > MAX_PENDING_FRAMES_BYTES)
 		{
 			// Still unattached: end with an explicit marker instead of dropping the backlog silently.
@@ -260,11 +275,11 @@ void SseStream::closeLocked()
 	cancelTimer(m_flushTimerId);
 	if (m_stream)
 	{
-		flushOutLocked();
+		flushOutLocked(); // deliver frames queued before the terminal close
 		m_outBuf.clear();
 		m_pending.clear();
 		m_pendingBytes = 0;
-		m_stream->close();
+		m_stream->close(); // terminal chunk, then the transport drops the connection
 		m_stream.reset();
 	}
 }

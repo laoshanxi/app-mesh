@@ -41,6 +41,7 @@ public:
 	static int parseInterval(const std::string &value);
 
 	LocalNode localNode();
+	/// Test seam: replace the environment-derived local identity.
 	void configure(const std::string &role, const std::string &host, int port, const std::string &ownerSource = "");
 	void reset();
 
@@ -49,7 +50,9 @@ public:
 						 const std::string &intervalHeader,
 						 std::chrono::steady_clock::time_point now = std::chrono::steady_clock::now());
 
+	/// Owner side: node list for the replication snapshot.
 	Json::Value ownerNodesJson(std::chrono::steady_clock::time_point now = std::chrono::steady_clock::now());
+	/// Follower side: adopt the node list carried by the owner snapshot.
 	bool applyOwnerSnapshot(const Json::Value &nodes,
 							std::chrono::steady_clock::time_point now = std::chrono::steady_clock::now());
 	/// Any node: local view served by GET /appmesh/cluster/nodes.

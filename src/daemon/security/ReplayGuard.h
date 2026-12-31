@@ -7,6 +7,8 @@
 #include <string>
 #include <unordered_map>
 
+/// Node-local nonce dedup cache for replay protection: nonces are remembered per identity
+/// namespace for at least the window; deliberately not replicated between nodes.
 class ReplayGuard
 {
 public:

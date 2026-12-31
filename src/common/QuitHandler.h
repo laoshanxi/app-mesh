@@ -3,6 +3,8 @@
 #include <atomic>
 #include <chrono>
 
+/// Process exit flag with platform exit-signal plumbing (POSIX self-pipe, Windows console handler).
+/// Waiters use waitForExit() instead of polling sleep; a second signal forces an immediate exit.
 class QuitHandler
 {
 public:
@@ -10,6 +12,7 @@ public:
 
 	/// Check if an exit has been requested (lock-free).
 	bool shouldExit() const;
+	/// Request an exit from thread context: sets the flag, wakes waiters, logs.
 	void requestExit();
 	/// Async-signal-safe: sets the flag and wakes waiters, nothing else.
 	void markExit();
@@ -26,4 +29,5 @@ private:
 	std::atomic<bool> m_exitFlag{false};
 };
 
+/// Registers the platform exit handlers (POSIX signals / Windows console); true on success.
 bool setupQuitHandler();

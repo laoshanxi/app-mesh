@@ -18,12 +18,14 @@ namespace
 
 	std::string nowTimestamp() { return std::to_string(nowSeconds()); }
 
+	// RequestHardening is a singleton whose nonce cache survives across test cases; fresh nonces per evaluation keep sections independent.
 	std::string freshNonce(const char *prefix)
 	{
 		static std::atomic<unsigned long> counter{0};
 		return std::string(prefix) + "-" + std::to_string(counter++);
 	}
 
+	// Installs a fresh default Configuration and selects the hardening modes through the public hot-update path, like SIGHUP reload in the daemon.
 	struct HardeningConfigGuard
 	{
 		HardeningConfigGuard(const std::string &replay, const std::string &signature, int windowSeconds = 300)
@@ -46,7 +48,9 @@ TEST_CASE("ReplayGuard dedups within the window and forgets after it", "[securit
 	ReplayGuard guard;
 	REQUIRE(guard.check("user-a", "n1", std::chrono::seconds(60)) == ReplayGuard::Verdict::First);
 	REQUIRE(guard.check("user-a", "n1", std::chrono::seconds(60)) == ReplayGuard::Verdict::Duplicate);
+	// Namespaces are isolated: the same nonce from another identity is fresh.
 	REQUIRE(guard.check("user-b", "n1", std::chrono::seconds(60)) == ReplayGuard::Verdict::First);
+	// After the window passes the entry no longer reports duplicate.
 	REQUIRE(guard.check("user-a", "n1", std::chrono::seconds(0)) == ReplayGuard::Verdict::First);
 }
 
@@ -56,8 +60,10 @@ TEST_CASE("ReplayGuard flood eviction drops the oldest tenth, not nine tenths", 
 	const auto window = std::chrono::seconds(300);
 	for (std::size_t i = 0; i <= ReplayGuard::MAX_ENTRIES; ++i)
 		guard.check("flood", "nonce-" + std::to_string(i), window);
+	// Crossing the cap sweeps the oldest tenth away; nine tenths of the fresh flood must survive it.
 	REQUIRE(guard.size() >= ReplayGuard::MAX_ENTRIES * 9 / 10);
 	REQUIRE(guard.size() < ReplayGuard::MAX_ENTRIES);
+	// The evicted oldest nonce is deduped as new again; the newest one is not.
 	REQUIRE(guard.check("flood", "nonce-0", window) == ReplayGuard::Verdict::First);
 	REQUIRE(guard.check("flood", "nonce-" + std::to_string(ReplayGuard::MAX_ENTRIES), window) ==
 			ReplayGuard::Verdict::Duplicate);
@@ -186,6 +192,7 @@ TEST_CASE("AuthReplication token file accepts per-follower tokens", "[security][
 {
 	SECTION("an unlabeled single-token line is accepted as the shared token")
 	{
+		// The writer side (appmesh-auth.sh issue_replication_token) emits a bare token per follower file; the parser must not drop those lines.
 		const std::string file = "abc123\n";
 		const auto tokens = AuthReplication::parseTokenFile(file);
 		REQUIRE(tokens.size() == 1);
@@ -280,6 +287,7 @@ TEST_CASE("RequestHardening enforces replay protection per mode", "[security][ha
 			input.bearer = bearer;
 			REQUIRE(RequestHardening::instance().evaluate(input).action == RequestHardening::Decision::Action::Allow);
 		}
+		// A client JWT and the bare prefix are not capabilities.
 		input.bearer = "Bearer eyJhbGciOiJSUzI1NiJ9.payload.sig";
 		const auto jwt = RequestHardening::instance().evaluate(input);
 		REQUIRE(jwt.action == RequestHardening::Decision::Action::Reject);
@@ -290,6 +298,7 @@ TEST_CASE("RequestHardening enforces replay protection per mode", "[security][ha
 
 	SECTION("the replay namespace ignores bearer scheme casing")
 	{
+		// Scheme variants of one credential are one principal: a nonce burned under one spelling is a duplicate under the other.
 		HardeningConfigGuard guard("enforce", "off");
 		auto input = makeInput();
 		input.nonce = "ns-nonce-1";
@@ -303,6 +312,7 @@ TEST_CASE("RequestHardening enforces replay protection per mode", "[security][ha
 
 	SECTION("unauthenticated signed-looking traffic never feeds the guard")
 	{
+		// Replay-only deployments have no verification result to trust: dedup applies to authenticated traffic only, so an anonymous flood must not allocate (or churn) guard entries.
 		HardeningConfigGuard guard("enforce", "off");
 		auto input = makeInput();
 		input.bearer.clear();
@@ -310,12 +320,14 @@ TEST_CASE("RequestHardening enforces replay protection per mode", "[security][ha
 		input.nonce = "anon-nonce";
 		const auto sizeBefore = RequestHardening::instance().guard().size();
 		REQUIRE(RequestHardening::instance().evaluate(input).action == RequestHardening::Decision::Action::Allow);
+		// The same nonce replays as new: nothing was recorded to reject it.
 		REQUIRE(RequestHardening::instance().evaluate(input).action == RequestHardening::Decision::Action::Allow);
 		REQUIRE(RequestHardening::instance().guard().size() == sizeBefore);
 	}
 
 	SECTION("authenticated requests with an oversized key id stay bounded")
 	{
+		// A hostile 256MB-frame X-Request-Key must not bloat guard state; the namespace hashes it, and Worker drops values over 256 bytes anyway.
 		HardeningConfigGuard guard("enforce", "off");
 		auto input = makeInput();
 		input.keyId = std::string(4096, 'k');
@@ -436,6 +448,7 @@ TEST_CASE("RequestHardening exempts the agent forwarding precheck from the signa
 		HardeningConfigGuard guard("off", "enforce");
 		const auto decision = RequestHardening::instance().evaluate(precheckInput());
 		REQUIRE(decision.action == RequestHardening::Decision::Action::Allow);
+		// exempt by design, not a tolerated violation
 		REQUIRE_FALSE(decision.audit);
 	}
 
@@ -496,6 +509,8 @@ TEST_CASE("RequestHardening replay memory matches the timestamp acceptance windo
 
 	SECTION("a nonce first seen `window` seconds ago is still a duplicate")
 	{
+		// The memory window runs to window+30 like the acceptance window; without that alignment a replay at window+epsilon would pass both layers.
+		// Slow on purpose: real time must cross the window.
 		HardeningConfigGuard guard("enforce", "off", 10);
 		const auto input = makeEdgeInput("edge-slow", nowSeconds());
 		REQUIRE(RequestHardening::instance().evaluate(input).action == RequestHardening::Decision::Action::Allow);
@@ -508,6 +523,7 @@ TEST_CASE("RequestHardening replay memory matches the timestamp acceptance windo
 
 TEST_CASE("RequestSignature golden vectors fix the cross-language wire format", "[security][hardening]")
 {
+	// The same constants five SDK test suites assert against; the fixed timestamp keeps this on the canonicalString+sign layer, under no time window.
 	struct Vector
 	{
 		const char *method;

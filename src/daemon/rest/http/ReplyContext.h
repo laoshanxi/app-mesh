@@ -72,8 +72,10 @@ namespace WSS
 				m_completed = true;
 				m_callback = nullptr;
 				m_framedCallback = nullptr;
+				// Explicit: a moved-from hook can stay callable under the SBO.
 				hook = std::exchange(m_abortHook, nullptr);
 			}
+			// Outside the lock: the hook tears down the transport session.
 			if (hook)
 				hook();
 		}
@@ -109,6 +111,7 @@ namespace WSS
 					if (isLast)
 					{
 						m_completed = true;
+						// Moved out so the callback is destroyed after the lock is released.
 						cb = std::move(m_callback);
 					}
 					else
@@ -131,6 +134,7 @@ namespace WSS
 					if (isLast)
 					{
 						m_completed = true;
+						// Moved out so the callback is destroyed after the lock is released.
 						cb = std::move(m_framedCallback);
 					}
 					else

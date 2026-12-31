@@ -21,6 +21,7 @@ public:
 		std::string issuer;
 		std::string dexAccessUrl;
 		/// Browser entry fronting the issuer path advertised for WSS/TCP flows; empty advertises this daemon's listener.
+		/// The web UI registers <origin>/oauth/callback on it as its single redirect URI.
 		std::string browserEntry;
 		bool dexTlsVerify{true};
 		std::string dexCaPath;

@@ -95,6 +95,7 @@ namespace tcpframe
 			if (magic != TCP_MESSAGE_MAGIC || bodyLen > MAX_FRAME_BODY_SIZE)
 				return false;
 			if (buf.readableBytes() < TCP_MESSAGE_HEADER_LENGTH + bodyLen)
+				// true = incomplete frame: keep the buffer and wait for more data.
 				return true;
 
 			buf.retrieve(TCP_MESSAGE_HEADER_LENGTH);

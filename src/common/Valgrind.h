@@ -18,6 +18,7 @@ constexpr auto VALGRIND_ENABLE_FILE = ".valgrind";
 constexpr auto VALGRIND_STOP_FILE = ".valgrind.stop";
 constexpr auto VALGRIND_CHILD_ENV_FLAG = "VALGRIND_PARENT_ENV_FLAG";
 constexpr auto VALGRIND_ENV_RUN_ONCE = "VALGRIND_ENV_RUN_ONCE";
+// Enable: touch <binary>.valgrind; stop: touch <binary>.valgrind.stop; report: <binary>.valgrind.<pid>.log.
 
 /// argv from main(); set 0 if the application has no arguments.
 #define VALGRIND_ENTRYPOINT(argv)                                                                                           \
@@ -106,6 +107,7 @@ void valgrind_main()
 			printf("no valgrind installed\n");
 			return;
 		}
+		// Parent phase: start a valgrind child and wait here; the child inherits this environment.
 		std::string valgrindStartCmd = VALGRIND_CMD;
 		valgrindStartCmd +=
 			" --tool=memcheck --trace-children=no --leak-check=full --show-reachable=yes --error-limit=no --log-file=";
@@ -131,6 +133,7 @@ void valgrind_main()
 	}
 	else
 	{
+		// Child phase (already running under valgrind): start the stop-file monitor thread and continue.
 		pthread_t t_id;
 		pthread_create(&t_id, NULL, valgrindStopMonitorThread, NULL);
 		if (getenv(VALGRIND_ENV_RUN_ONCE))

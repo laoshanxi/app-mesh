@@ -67,10 +67,12 @@ public:
 	const std::string &runBaseApp() const { return m_runBaseApp; }
 	/// App-event fan-out name: run instances report under the base app where subscribers registered.
 	const std::string &eventAppName() const { return m_runBaseApp.empty() ? m_name : m_runBaseApp; }
+	/// True for cron and interval schedules (point-in-time runs).
 	bool isRecurring() const;
 	// stop_grace_period in seconds; 0 unset (containers apply their own default).
 	int stopGraceSeconds() const { return m_bufferTime; }
 	bool isContainerized() const { return !m_dockerImage.empty(); }
+	/// Per-application workspace path under work/workspaces.
 	std::string sandboxWorkdir() const;
 	/// Container HEALTHCHECK verdict (read, never re-executed; bypasses health_check_cmd), else nullopt.
 	std::optional<int> probeContainerHealth();
@@ -100,6 +102,7 @@ public:
 	virtual void dump();
 
 	bool available(const std::chrono::system_clock::time_point &now = std::chrono::system_clock::now());
+	/// Adopts a recovered (daemon-restart orphaned) pid; returns true when the process is alive.
 	bool attach(int pid);
 	void execute(void *ptree = nullptr, bool refreshMetrics = false);
 	void enable();
@@ -131,6 +134,7 @@ public:
 	bool isCurrentProcessUuid(const std::string &processUuid);
 	/// Verify the caller's per-request HMAC proof and return the process UUID.
 	std::string currentProcessUuidForProof(const std::string &message, const std::string &hmacSignature);
+	/// Verifies a per-request HMAC signature against the current process pre-shared key.
 	bool verifyProcessProof(const std::string &message, const std::string &hmacSignature);
 	/// Signs a message with the current process pre-shared key; empty when no proof exists.
 	std::string signProcessProof(const std::string &message);
@@ -165,11 +169,13 @@ private:
 	void maintainRuntime(const std::chrono::system_clock::time_point &now);
 	// Fills `unmet` with dependencies that are disabled, not running, or unhealthy.
 	bool unmetDependencies(std::vector<std::string> &unmet) const;
+	// Recomputes the gate, updates the waiting_for snapshot, logs transitions.
 	bool refreshDependencyGate();
 	const std::vector<std::string> waitingFor() const;
 	void stopUnavailableRun(const std::chrono::system_clock::time_point &now);
 	bool stopCurrentRun();
 	bool onTimerRemoval();
+	// Uses the scheduler's shared process snapshot.
 	void collectMetrics(void *ptree, bool refreshMetrics);
 	void healthCheck();
 	void applyExitPolicy();
@@ -187,6 +193,7 @@ private:
 	void recordProcessExit(int code, bool naturalExit, AppProcess *reporter, long stdoutDispatchedBytes);
 	void completeRun(const std::string &runId);
 
+	// Managed process proof (Agent, Workflow): per-spawn PSK handed over through shared memory on every start.
 	bool usesProcessProof() const;
 	std::shared_ptr<HMACVerifier> issueProcessProof(const std::string &execUser,
 													std::map<std::string, std::string> &envMap) const;
@@ -241,6 +248,7 @@ private:
 	std::string m_namespaceUid;
 	std::string m_commandLine;
 	std::string m_description;
+	// run_base marker: set only by AppHandler::parseAndRegRunApp; never client-writable.
 	std::string m_runBaseApp;
 	// Deadline of the armed removal hold; scheduleRemoval never shortens it.
 	std::chrono::steady_clock::time_point m_removeDeadline{};
@@ -302,10 +310,13 @@ private:
 	std::atomic<STATUS> m_status;
 	mutable std::mutex m_saveMutex; // Serialise concurrent save() on same app yaml.
 
+	// Runtime lifecycle details are intentionally hidden from Application's interface;
+	// the definition owns the run snapshot, completion registry, backoff, and their locks.
 	struct Runtime;
 	std::unique_ptr<Runtime> m_runtime;
 
 	boost::synchronized_value<std::string> m_lastError;
+	// Dependency names not yet satisfied at the last scheduler pass (runtime info).
 	boost::synchronized_value<std::vector<std::string>> m_waitingFor;
 	TaskRequest m_task;
 
@@ -313,6 +324,7 @@ private:
 	struct MetricsState
 	{
 		std::mutex mutex;
+		// Identity only; never dereferenced (may point to a destroyed instance).
 		const Application *owner = nullptr;
 		std::shared_ptr<CounterMetric> startCount;
 		std::shared_ptr<CounterMetric> collectionError;

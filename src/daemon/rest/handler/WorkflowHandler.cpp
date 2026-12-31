@@ -54,14 +54,19 @@ void WorkflowHandler::registerRoutes(RestRouter &router)
 
 void WorkflowHandler::apiWorkflowCapability(const std::shared_ptr<HttpRequest> &message, const RestPathParams &)
 {
+	// This route is intentionally absent from OpenAPI; the peer address comes
+	// from the accepted socket, never from request headers/body.
 	if (!message->isManagedPrivateTransport())
 		throw AuthorizationException("workflow capabilities are available only over local loopback transports");
+	// A forwarded hop is never local, even when the gateway proxies it as loopback.
 	if (message->m_headers.contains(HTTP_HEADER_KEY_APPMESH_FORWARDED))
 		throw AuthorizationException("workflow capabilities reject forwarded requests");
 
 	const auto workflowProcess = m_context.configuration()->getApp(WORKFLOW_APP_NAME, false);
 	if (!workflowProcess || !workflowProcess->isSystemProtected())
 		throw AuthorizationException("managed Workflow system application is unavailable");
+	// A bad or superseded proof is an authentication failure (401), not an
+	// authorization denial (403).
 	const auto processUuid =
 		workflowProcess->currentProcessUuidForProof(message->m_uuid, message->m_headers.get(HMAC_HTTP_HEADER));
 	if (processUuid.empty())
@@ -123,6 +128,7 @@ void WorkflowHandler::apiWorkflowCapability(const std::shared_ptr<HttpRequest> &
 			PERMISSION_KEY_label_view,
 		};
 		const auto currentPermissions = m_context.security()->permissions(ownerPrincipalId);
+		// Name every missing operation so the caller can grant them all at once.
 		std::string missing;
 		for (const auto &operation : operations)
 			if (currentPermissions.count(operation) == 0)
@@ -154,6 +160,8 @@ void WorkflowHandler::apiWorkflowCapability(const std::shared_ptr<HttpRequest> &
 
 void WorkflowHandler::apiWorkflowCleanupOrphans(const std::shared_ptr<HttpRequest> &message, const RestPathParams &)
 {
+	// A private startup reconciliation operation, not an app-delete permission;
+	// forwarded and non-loopback requests are denied.
 	if (!message->isManagedPrivateTransport())
 		throw AuthorizationException("workflow orphan cleanup is available only over local loopback transports");
 	if (message->m_headers.contains(HTTP_HEADER_KEY_APPMESH_FORWARDED))
@@ -195,6 +203,8 @@ void WorkflowHandler::apiWorkflowCleanupOrphans(const std::shared_ptr<HttpReques
 			creatorProcessUuid == processUuid)
 			continue;
 
+		// removeApp's expected pointer makes the snapshot race-safe (a same-name replacement is
+		// not removed); destruction outside the mutation lock keeps a slow Docker backend from stalling others.
 		if (config->removeApp(name, app.get()))
 			++removed;
 	}
@@ -206,6 +216,8 @@ void WorkflowHandler::apiWorkflowCleanupOrphans(const std::shared_ptr<HttpReques
 
 void WorkflowHandler::apiWorkflowRegistry(const std::shared_ptr<HttpRequest> &message, const RestPathParams &)
 {
+	// The control capability's only registry view; it deliberately does not expose
+	// arbitrary applications or bypass their owner permissions.
 	const auto principalId = permissionCheck(message, PERMISSION_KEY_view_all_app);
 	if (!Utility::startWith(principalId, WORKFLOW_CONTROLLER_PRINCIPAL_PREFIX))
 	{
@@ -231,6 +243,7 @@ void WorkflowHandler::apiWorkflowRegistry(const std::shared_ptr<HttpRequest> &me
 
 void WorkflowHandler::apiWorkflowSecret(const std::shared_ptr<HttpRequest> &message, const RestPathParams &)
 {
+	// Only the Workflow controller may call this broker; it never starts an application.
 	const auto principalId = permissionCheck(message, PERMISSION_KEY_workflow_secret);
 	if (!Utility::startWith(principalId, WORKFLOW_CONTROLLER_PRINCIPAL_PREFIX))
 		throw AuthorizationException("workflow secret broker is available only to the managed Workflow controller");
@@ -302,12 +315,14 @@ void WorkflowHandler::apiWorkflowSecret(const std::shared_ptr<HttpRequest> &mess
 void WorkflowHandler::apiAgentContainerEvent(const std::shared_ptr<HttpRequest> &message, const RestPathParams &)
 {
 	const static char fname[] = "WorkflowHandler::apiAgentContainerEvent() ";
+	// Absent from OpenAPI: the agent's signed pushes are the only caller.
 	if (!message->isManagedPrivateTransport())
 		throw AuthorizationException("container events are available only over local loopback transports");
 
 	const auto agentProcess = m_context.configuration()->getApp(SEPARATE_AGENT_APP_NAME, false);
 	if (!agentProcess || !agentProcess->isSystemProtected())
 		throw AuthorizationException("managed agent system application is unavailable");
+	// A bad or superseded proof is an authentication failure (401), not a 403.
 	if (agentProcess->currentProcessUuidForProof(message->m_uuid, message->m_headers.get(HMAC_HTTP_HEADER)).empty())
 		throw std::domain_error("agent process proof is invalid or superseded");
 
@@ -316,6 +331,7 @@ void WorkflowHandler::apiAgentContainerEvent(const std::shared_ptr<HttpRequest> 
 	if (type != "die" && type != "sync")
 		throw std::invalid_argument("unknown container event type <" + type + ">");
 
+	// Every accepted push refreshes the liveness marker; die events route to the owning app.
 #if !defined(_WIN32)
 	DockerApiProcess::noteContainerEventsAlive();
 #endif

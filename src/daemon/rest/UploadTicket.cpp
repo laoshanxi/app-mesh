@@ -106,6 +106,7 @@ UploadTicket::Claims UploadTicket::redeem(const std::string &ticket, const std::
 		sweepLocked(now);
 		const auto pending = m_pending.find(claims.jti);
 		if (pending == m_pending.end())
+			// Replay, a ticket issued before a daemon restart, or a forged jti.
 			throw std::domain_error("upload ticket was already used or is unknown");
 		m_pending.erase(pending);
 		return claims;

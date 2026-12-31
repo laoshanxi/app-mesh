@@ -18,7 +18,9 @@
 namespace
 {
 	constexpr std::size_t MAX_TCP_CONNECTIONS = 10000;
+	// Above one maximum frame, so a legal large reply always enqueues in full.
 	constexpr std::size_t SEND_BUFFER_HIGH_WATER = tcpframe::MAX_FRAME_BODY_SIZE + 1024 * 1024;
+	// Keep TCP ids disjoint from the WebSocket id space.
 	constexpr uint64_t TCP_CONNECTION_ID_FLAG = 1ULL << 63;
 
 	void sendFramed(const trantor::TcpConnectionPtr &conn, const std::string &payload)
@@ -30,6 +32,7 @@ namespace
 		conn->send(std::move(frame));
 	}
 
+	// Serializes the Response straight into its frame buffer.
 	void sendFramedResponse(const trantor::TcpConnectionPtr &conn, const Response &response)
 	{
 		trantor::MsgBuffer frame;
@@ -77,8 +80,10 @@ void TcpAdaptor::start()
 	m_server->setConnectionCallback([this](const trantor::TcpConnectionPtr &conn) { onConnection(conn); });
 	m_server->setRecvMessageCallback([this](const trantor::TcpConnectionPtr &conn, trantor::MsgBuffer *buf)
 									 { onMessage(conn, buf); });
+	// A vanished peer without a FIN must still release its session.
 	m_server->setAfterAcceptSockOptCallback([](int fd) { tcpframe::enableKeepAlive(fd); });
 
+	// TLS: cipher hardening and, when a CA is configured, mandatory client certificates.
 	if (m_useTLS)
 		m_server->enableSSL(TlsConfig::serverPolicy(m_certFile, m_keyFile, m_caFile));
 
@@ -99,6 +104,7 @@ void TcpAdaptor::stop()
 	{
 		if (m_server)
 		{
+			// Blocks until the acceptor is destroyed and all connections close.
 			m_server->stop();
 			m_server.reset();
 		}
@@ -151,6 +157,7 @@ void TcpAdaptor::onConnection(const trantor::TcpConnectionPtr &conn)
 				[](const trantor::TcpConnectionPtr &c, std::size_t)
 				{
 					const static char fname[] = "TcpAdaptor::onConnection() ";
+					// Guarded: forceClose queues into the loop and can allocate.
 					try
 					{
 						c->forceClose();
@@ -212,12 +219,15 @@ void TcpAdaptor::onMessage(const trantor::TcpConnectionPtr &conn, trantor::MsgBu
 								  {
 									  std::string data(payload, bodyLen);
 
+									  // Socket file transfer: while an upload is armed the payload is raw
+									  // file data (an empty frame commits it), not a msgpack request.
 									  {
 										  std::lock_guard lock(session->fileTransfer.transfer_mutex());
 										  if (session->fileTransfer.onFrameReceived(
 												  data, static_cast<int>(session->numericId & ~TCP_CONNECTION_ID_FLAG)))
 											  return;
 									  }
+									  // An empty frame outside a transfer carries no request payload.
 									  if (bodyLen == 0)
 										  return;
 									  dispatch(conn, session, std::move(data));
@@ -244,6 +254,7 @@ void TcpAdaptor::dispatch(const trantor::TcpConnectionPtr &conn, const std::shar
 {
 	const static char fname[] = "TcpAdaptor::dispatch() ";
 
+	// The frame is consumed; a failure drops only this request.
 	try
 	{
 		const std::weak_ptr<trantor::TcpConnection> weakConn = conn;
@@ -251,12 +262,15 @@ void TcpAdaptor::dispatch(const trantor::TcpConnectionPtr &conn, const std::shar
 			[weakConn, session](const Response &response, bool, bool)
 			{
 				const static char fname[] = "TcpAdaptor::dispatch() ";
+				// Worker thread: do not let an exception escape the reply path.
 				try
 				{
 					auto conn = weakConn.lock();
 					if (!conn || !conn->connected())
 						return;
+					// trantor send() is thread-safe; header and body share one frame buffer.
 					sendFramedResponse(conn, response);
+					// An armed socket download streams after this reply frame.
 					std::lock_guard lock(session->fileTransfer.transfer_mutex());
 					session->fileTransfer.startDownload(conn,
 														static_cast<int>(session->numericId & ~TCP_CONNECTION_ID_FLAG));
@@ -273,16 +287,21 @@ void TcpAdaptor::dispatch(const trantor::TcpConnectionPtr &conn, const std::shar
 			"appmesh-tcp-" + std::to_string(session->numericId & ~TCP_CONNECTION_ID_FLAG), session->numericId,
 			session->peerAddress);
 
+		// An undecodable request has no uuid to answer with, so the worker aborts the context: close
+		// the connection instead of leaving the peer waiting.
 		replyCtx->setAbortHook(
 			[weakConn]()
 			{
 				auto conn = weakConn.lock();
 				if (!conn)
 					return;
+				// forceClose() must run on the connection's own loop.
 				if (auto *loop = conn->getLoop())
 					loop->queueInLoop([conn]() { conn->forceClose(); });
 			});
 
+		// Socket file transfer: the response observer runs before serialization to inspect/amend reply
+		// headers and arm state; the method is captured here (the observer never sees the request).
 		const auto requestMethod = Request::peekStringField(data, "http_method");
 		replyCtx->setResponseObserver(
 			[weakConn = std::weak_ptr<trantor::TcpConnection>(conn), session, requestMethod](Response &resp)

@@ -72,6 +72,7 @@ TEST_CASE("matchToken matches bare and labeled entries in constant time", "[secu
 
 	SECTION("a bare entry matches to its non-empty fallback label")
 	{
+		// The replication endpoint keys its 401 on an empty return, so a matched bare token must surface a label, never the sentinel.
 		REQUIRE(AuthReplication::matchToken(tokens, TOKEN_B) == "shared");
 		REQUIRE_FALSE(AuthReplication::matchToken(tokens, TOKEN_B).empty());
 	}
@@ -124,6 +125,7 @@ TEST_CASE("ReplicationLabelCache gates each label by its own last Vault read", "
 
 	SECTION("a co-located label's read is never suppressed by another label's read")
 	{
+		// The compose fault: slave1/slave2 read Vault ~10 ms before llm's pull on a shared 30 s cadence; a shared read timestamp 401'd llm forever.
 		AuthReplication::ReplicationLabelCache cache;
 		cache.store("appmesh_slave1", TOKEN_A, t0);
 		cache.store("appmesh_slave2", TOKEN_B, t0 + std::chrono::milliseconds(1));

@@ -37,6 +37,8 @@ extern char **environ;
 
 namespace
 {
+	// CPUs the daemon may actually use: cgroup cpuset/quota limits apply inside containers, where
+	// hardware_concurrency() reports the host count instead.
 	std::size_t availableCpuCount()
 	{
 		static const std::size_t count = []()
@@ -50,6 +52,8 @@ namespace
 		return count;
 	}
 
+	// Logs when the app-mutation critical section is held long enough to stall concurrent app
+	// management (e.g. a Docker backend blocking in a synchronous container call while destroy() runs under the lock).
 	class AppMutationLockSentinel
 	{
 	public:
@@ -150,6 +154,7 @@ std::shared_ptr<Configuration> Configuration::FromJson(Json::Value &jsonValue, b
 
 namespace
 {
+	// One storage for the --config file: read, save, and initPaths all target it.
 	std::string &explicitConfigPathStorage()
 	{
 		static std::string s_explicitConfigPath;
@@ -180,14 +185,17 @@ void Configuration::setExplicitConfigPath(const std::string &path) { explicitCon
 
 namespace
 {
+	// Written by the signal handler only; the main loop acts on it.
 	volatile sig_atomic_t g_reloadRequested = 0;
 }
 
+// Async-signal-safe: the reload itself locks and spawns, so it runs on the main loop.
 void SigHupHandler(int) { g_reloadRequested = 1; }
 
 std::shared_ptr<JsonDocker> JsonDocker::FromJson(const Json::Value &jsonValue)
 {
 	auto docker = std::make_shared<JsonDocker>();
+	// Only an explicit false disables; a typo cannot strand container applications.
 	if (HAS_JSON_FIELD(jsonValue, JSON_KEY_Docker_Enable) && jsonValue[JSON_KEY_Docker_Enable].isBool())
 		docker->m_enable = jsonValue[JSON_KEY_Docker_Enable].asBool();
 	auto mode = Utility::strTolower(GET_JSON_STR_VALUE(jsonValue, JSON_KEY_Docker_HostSecurityPolicy));
@@ -212,6 +220,7 @@ std::shared_ptr<JsonSandbox> JsonSandbox::FromJson(const Json::Value &jsonValue,
 	auto sandbox = std::make_shared<JsonSandbox>();
 	if (HAS_JSON_FIELD(jsonValue, JSON_KEY_Sandbox_Enable))
 	{
+		// A malformed switch is an error: guessing "off" would silently confine nothing.
 		if (!jsonValue[JSON_KEY_Sandbox_Enable].isBool())
 			throw std::invalid_argument("Sandbox.Enable must be a boolean");
 		sandbox->m_enable = jsonValue[JSON_KEY_Sandbox_Enable].asBool();
@@ -289,6 +298,7 @@ Configuration::JsonSsl::JsonSsl() : m_sslEnabled(true), m_sslVerifyServer(true),
 std::shared_ptr<Configuration::JsonSsl> Configuration::JsonSsl::FromJson(const Json::Value &jsonValue)
 {
 	auto ssl = std::make_shared<JsonSsl>();
+	// Absent key keeps TLS on, so an older config never degrades to plaintext.
 	ssl->m_sslEnabled =
 		HAS_JSON_FIELD(jsonValue, JSON_KEY_SSLEnabled) ? Utility::jsonBoolField(jsonValue, JSON_KEY_SSLEnabled) : true;
 
@@ -316,6 +326,8 @@ Json::Value Configuration::JsonSsl::AsJson() const
 	return result;
 }
 
+// Every REST default mirrors the shipped config.yaml: a minimal config that only tunes ports
+// must still serve, not come up silently listener-less.
 Configuration::JsonRest::JsonRest()
 	: m_restEnabled(true), m_corsDisabled(false), m_metricsRequireAuth(true), m_requestReplayProtection("enforce"),
 	  m_requestSignature("off"), m_requestReplayWindowSeconds(DEFAULT_REQUEST_REPLAY_WINDOW_SECONDS),
@@ -332,18 +344,21 @@ std::shared_ptr<Configuration::JsonRest> Configuration::JsonRest::FromJson(const
 	const static char fname[] = "Configuration::JsonRest::FromJson() ";
 
 	auto rest = std::make_shared<JsonRest>();
+	// An invalid value on reload keeps the previous mode instead of the boot default.
 	if (previous)
 	{
 		rest->m_requestReplayProtection = previous->m_requestReplayProtection;
 		rest->m_requestSignature = previous->m_requestSignature;
 	}
 	rest->m_restListenPort = GET_JSON_INT_VALUE(jsonValue, JSON_KEY_RestListenPort);
+	// Absent key keeps the shipped default: an empty bind address cannot resolve.
 	if (HAS_JSON_FIELD(jsonValue, JSON_KEY_RestListenAddress))
 		rest->m_restListenAddress = GET_JSON_STR_VALUE(jsonValue, JSON_KEY_RestListenAddress);
 	rest->m_tcpApiPort = GET_JSON_INT_VALUE(jsonValue, JSON_KEY_TcpApiPort);
 	rest->m_webSocketPort = GET_JSON_INT_VALUE(jsonValue, JSON_KEY_WebSocketPort);
 	SET_JSON_BOOL_VALUE(jsonValue, JSON_KEY_RestEnabled, rest->m_restEnabled);
 	SET_JSON_BOOL_VALUE(jsonValue, JSON_KEY_CorsDisabled, rest->m_corsDisabled);
+	// Absent key keeps the secure default (auth required).
 	SET_JSON_BOOL_VALUE(jsonValue, JSON_KEY_MetricsRequireAuth, rest->m_metricsRequireAuth);
 	if (HAS_JSON_FIELD(jsonValue, JSON_KEY_CorsAllowOrigins) && jsonValue[JSON_KEY_CorsAllowOrigins].isArray())
 	{
@@ -370,6 +385,8 @@ std::shared_ptr<Configuration::JsonRest> Configuration::JsonRest::FromJson(const
 		}
 	}
 	rest->m_fileAllowedBaseDir = GET_JSON_STR_VALUE(jsonValue, JSON_KEY_FileAllowedBaseDir);
+	// Request hardening modes (case-insensitive off|audit|enforce): an invalid value keeps the
+	// previous setting (enforce for replay, off for signature at boot) with a warning.
 	const auto normalizeMode = [&jsonValue](const char *key, std::string &field)
 	{
 		auto mode = Utility::strTolower(GET_JSON_STR_VALUE(jsonValue, key));
@@ -386,12 +403,14 @@ std::shared_ptr<Configuration::JsonRest> Configuration::JsonRest::FromJson(const
 		rest->m_requestReplayWindowSeconds = DEFAULT_REQUEST_REPLAY_WINDOW_SECONDS;
 	else if (rest->m_requestReplayWindowSeconds < 10 || rest->m_requestReplayWindowSeconds > 3600)
 	{
+		// Clamp instead of dropping the operator's tuning to the default.
 		const auto clamped = std::clamp(rest->m_requestReplayWindowSeconds, 10, 3600);
 		LOG_WAR << fname << JSON_KEY_RequestReplayWindowSeconds << " value <" << rest->m_requestReplayWindowSeconds
 				<< "> is outside [10, 3600]; clamped to <" << clamped << ">";
 		rest->m_requestReplayWindowSeconds = clamped;
 	}
 	SET_JSON_INT_VALUE(jsonValue, JSON_KEY_PrometheusExporterListenPort, rest->m_promListenPort);
+	// Rejecting a value keeps the previous one instead of failing the whole load.
 	auto workerThreads = GET_JSON_INT_VALUE(jsonValue, JSON_KEY_WorkerThreads);
 	if (workerThreads >= 0 && workerThreads < 100)
 	{
@@ -402,6 +421,7 @@ std::shared_ptr<Configuration::JsonRest> Configuration::JsonRest::FromJson(const
 	{
 		rest->m_transportIoThreads = transportIoThreads;
 	}
+	// Renamed keys: an operator who tuned the old names must not silently lose the setting to the default.
 	if (HAS_JSON_FIELD(jsonValue, JSON_KEY_LEGACY_WorkerThreadPoolSize) ||
 		HAS_JSON_FIELD(jsonValue, JSON_KEY_LEGACY_IOThreadPoolSize))
 	{
@@ -482,6 +502,7 @@ void Configuration::reloadOnSignal()
 	try
 	{
 		auto configJson = Utility::yamlToJson(YAML::Load(Configuration::readConfiguration()));
+		// Same environment precedence as at boot.
 		Configuration::overrideConfigWithEnv(configJson);
 		instance()->hotUpdate(configJson);
 	}
@@ -523,6 +544,8 @@ void Configuration::loadApps(const std::filesystem::path &appDir)
 
 	if (fs::exists(appDir) && fs::is_directory(appDir))
 	{
+		// Parse one definition file and register it as recovered; failures collect until every file
+		// was attempted, so recovery refuses with the full list.
 		const auto loadDefinition = [&](const std::string &path, const auto &parseDefinition)
 		{
 			LOG_INF << fname << "Loading application file <" << path << ">";
@@ -575,9 +598,12 @@ void Configuration::saveConfigToDisk()
 {
 	const static char fname[] = "Configuration::saveConfigToDisk() ";
 
+	// Hold the lock around AsJson() too, so a concurrent hotUpdate() cannot snapshot a torn config mid-write.
 	std::lock_guard guard(m_hotupdateMutex);
 	auto content = this->AsJson();
+	// Atomic replacement also supports readable root-owned files in a writable directory.
 	const auto yamlContent = Utility::jsonToYaml(content);
+	// An explicit --config file stays the save target, so REST updates and SIGHUP reloads round-trip the same document.
 	const auto configFilePath = getExplicitConfigPath().empty() ? Utility::getConfigFilePath(APPMESH_CONFIG_YAML_FILE, true)
 																: getExplicitConfigPath();
 	uint16_t mode = 0600;
@@ -651,6 +677,7 @@ void Configuration::hotUpdate(Json::Value &jsonValue)
 	{
 		std::lock_guard guard(m_hotupdateMutex);
 
+		// Reapply environment overrides after merging the patch.
 		auto effectiveJson = this->AsJson();
 		JSON::mergePatch(effectiveJson, jsonValue);
 		auto newConfig = Configuration::FromJson(effectiveJson, true, this);
@@ -662,6 +689,8 @@ void Configuration::hotUpdate(Json::Value &jsonValue)
 				const auto requested = GET_JSON_STR_VALUE(baseConfig, JSON_KEY_LogLevel);
 				if (this->m_baseConfig->m_logLevel != requested)
 				{
+					// setLogLevel() ignores unknown names with a log line only; the stored value must
+					// not diverge from the effective one.
 					if (!Utility::setLogLevel(requested))
 						throw std::invalid_argument("unknown log level: " + requested);
 					SET_COMPARE(this->m_baseConfig->m_logLevel, requested);
@@ -670,6 +699,7 @@ void Configuration::hotUpdate(Json::Value &jsonValue)
 
 			if (HAS_JSON_FIELD(baseConfig, JSON_KEY_ScheduleIntervalSeconds))
 			{
+				// FromJson() would silently replace an out-of-range value with the default; reject it here.
 				const auto requested = GET_JSON_INT_VALUE(baseConfig, JSON_KEY_ScheduleIntervalSeconds);
 				if (requested < 1 || requested > 100)
 					throw std::invalid_argument("ScheduleIntervalSeconds must be between 1 and 100");
@@ -682,6 +712,7 @@ void Configuration::hotUpdate(Json::Value &jsonValue)
 			if (HAS_JSON_FIELD(baseConfig, JSON_KEY_WorkingDirectory))
 			{
 				const auto requested = GET_JSON_STR_VALUE(baseConfig, JSON_KEY_WorkingDirectory);
+				// Normalize before comparing so relative, trailing-slash and symlinked spellings stay silent.
 				std::error_code normalizeEc;
 				const auto requestedNormalized =
 					fs::path(requested).is_absolute()
@@ -786,6 +817,7 @@ bool Configuration::overrideConfigWithEnv(Json::Value &jsonConfig, bool reportIg
 {
 	const static char fname[] = "Configuration::overrideConfigWithEnv() ";
 	LOG_INF << fname << "Applying environment variable overrides to configuration";
+	// APPMESH_<Section>_<Key> overrides the nested config.yaml key, e.g. APPMESH_LogLevel=INFO.
 	bool applyConfig = false;
 	for (char **var = environ; *var != nullptr; var++)
 	{
@@ -796,11 +828,14 @@ bool Configuration::overrideConfigWithEnv(Json::Value &jsonConfig, bool reportIg
 			auto envKey = env.substr(0, pos);
 			auto envVal = env.substr(pos + 1);
 			auto keys = Utility::splitString(envKey, "_");
+			// Namespaces consumed directly via getenv or service units (auth, Vault, secrets,
+			// POSIX/daemon tuning) are not config.yaml sections.
 			static const std::set<std::string> nonConfigNamespaces = {"AUTH",  "VAULT", "REPLICATION", "CLUSTER", "SECRET",
 																	  "POSIX", "SSL",   "DAEMON",      "CORE",    "HOME",
 																	  "WORK",  "CA",    "CLI"};
 			if (keys.size() > 1 && nonConfigNamespaces.count(keys[1]))
 				continue;
+			// A created leaf has no declared type to coerce against; take the env value's own shape (int, bool, else string).
 			const auto envLeafValue = [&envVal]()
 			{
 				if (!envVal.empty() && envVal.find_first_not_of("0123456789") == std::string::npos)
@@ -811,6 +846,7 @@ bool Configuration::overrideConfigWithEnv(Json::Value &jsonConfig, bool reportIg
 					}
 					catch (const std::exception &)
 					{
+						// Out-of-range integers stay strings.
 					}
 				}
 				if (envVal == "true" || envVal == "false")
@@ -832,6 +868,7 @@ bool Configuration::overrideConfigWithEnv(Json::Value &jsonConfig, bool reportIg
 					break;
 				if (i == (keys.size() - 1))
 				{
+					// Create a missing scalar leaf from the environment; never synthesize objects.
 					if (!json->isMember(jsonKey))
 					{
 						(*json)[jsonKey] = envLeafValue();
@@ -856,6 +893,8 @@ bool Configuration::overrideConfigWithEnv(Json::Value &jsonConfig, bool reportIg
 				}
 				else
 				{
+					// A side document shares the environment with the main configuration;
+					// only the main pass (reportIgnored=true) reports an ignored variable.
 					LOG_STREAM(reportIgnored ? spdlog::level::warn : spdlog::level::debug)
 						<< fname << "Configuration key <" << dottedPath(i) << "> from environment <" << envKey
 						<< "> is ignored: <" << jsonKey << "> is not a section of the configuration";
@@ -903,17 +942,23 @@ std::shared_ptr<Application> Configuration::addApp(const Json::Value &jsonApp, b
 			throw std::invalid_argument("namespace system is reserved for system applications");
 		const auto caseConflict = caseInsensitiveNameConflict(app->getName());
 		if (!caseConflict.empty())
+			// The conflicting name is logged by caseInsensitiveNameConflict(); the generic reply
+			// prevents an app-reg-only caller from enumerating names.
 			throw ConflictException(
 				"application name conflicts with an existing application that differs only by letter case");
 		if (enforceRegistration)
 		{
+			// Atomic with registration: a racing same-name add/remove is stale, not a silent winner.
 			if (getApp(app->getName(), false) != expectedRegistration)
 			{
 				LOG_DBG << fname << "Ignoring stale add for application <" << app->getName() << ">";
 				return nullptr;
 			}
 		}
+		// Re-check the immutable owner binding under the same mutation lock used by Principal deletion:
+		// a request authenticated before a tombstone must not create an orphaned application after deletion commits.
 		Security::instance()->principal(app->getOwnerPrincipalId());
+		// Reject unusable depends_on definitions before any state is replaced.
 		validateDependencies(app, persistable);
 		oldApp = getApp(app->getName(), false);
 		if (oldApp && oldApp->getNamespace() != app->getNamespace())
@@ -942,14 +987,19 @@ std::shared_ptr<Application> Configuration::addApp(const Json::Value &jsonApp, b
 		}
 		else
 		{
+			// Persist the candidate first so a write failure does not destroy the current app.
 			app->save();
 		}
 		m_apps.insert_or_assign(app->getName(), app);
 	}
 
+	// Replacement and start-up run outside the mutation lock: destroying the old application can block on
+	// a slow Docker backend for its full timeout, and one slow application must not stall all app management.
 	if (oldApp)
 	{
 		oldApp->destroy();
+		// The replacement writes the same stdout files; release ownership after destroy() so destruction
+		// spares them and no late spawn sees the cleared path.
 		oldApp->releaseStdoutFiles();
 		app->initMetrics(std::move(oldApp));
 	}
@@ -969,6 +1019,8 @@ bool Configuration::removeApp(const std::string &appName, const Application *exp
 	const static char fname[] = "Configuration::removeApp() ";
 	std::shared_ptr<Application> app;
 	{
+		// Sentinel scoped with the guard so the reported hold time is the real critical section,
+		// not the unlocked destroy() that follows.
 		AppMutationLockSentinel lockSentinel("Configuration::removeApp()");
 		std::lock_guard mutationGuard(m_appMutationMutex);
 		lockSentinel.acquired();
@@ -988,11 +1040,15 @@ bool Configuration::removeApp(const std::string &appName, const Application *exp
 							app = entry.second;
 							return true;
 						});
+		// generateRunAppName() indexes a run instance under its base name, not its own.
 		if (app)
 			m_appNameIndexMap.erase(app->eventAppName());
+		// Delete the YAML under the lock: addApp() persists a same-name re-registration under it too,
+		// so an unlocked delete could remove the new file.
 		if (app)
 			app->remove();
 	}
+	// Side effects run outside the mutation lock: destroy() may block on a slow Docker backend.
 	if (auto *context = DaemonContext::instance())
 		context->eventDispatcher().dispatch(
 			appName, AppEventType::APP_REMOVED, {}, app ? app->getNamespace() : std::string(),
@@ -1028,6 +1084,8 @@ std::string Configuration::caseInsensitiveNameConflict(const std::string &appNam
 void Configuration::validateRecoveredDependencies() const
 {
 	const static char fname[] = "Configuration::validateRecoveredDependencies() ";
+	// Graph-wide validation: call once after every loadApps call so a dependency in a later directory
+	// is not reported as unknown. Dangling references only warn; cycles refuse partial recovery.
 	std::vector<std::string> failedDefinitions;
 	for (const auto &app : getApps())
 	{
@@ -1141,6 +1199,8 @@ std::string Configuration::generateRunAppName(const std::string &provideAppName)
 	}
 	else
 	{
+		// The whole generation must be atomic so concurrent same-name runs get distinct suffixes
+		// (the map itself only locks single operations).
 		std::lock_guard guard(m_appIndexGenMutex);
 		int appIndex = 1;
 		m_appNameIndexMap.visit(provideAppName, [&appIndex](auto &entry) { appIndex = entry.second + 1; });
@@ -1160,6 +1220,8 @@ std::string Configuration::generateRunAppName(const std::string &provideAppName)
 int Configuration::removeRunInstances(const std::string &baseName)
 {
 	const static char fname[] = "Configuration::removeRunInstances() ";
+	// Identified by the engine-injected run_base marker, never by parsing "<base>_N" (ambiguous once base names contain '_').
+	// Each removal is race-safe via the expected pointer, so rescan until none is left; -1 reports the resweep bound was hit.
 	static constexpr int MAX_RESWEEPS = 8;
 	int removed = 0;
 	bool gaveUp = false;
@@ -1197,6 +1259,8 @@ void Configuration::sweepOrphanStdoutFiles()
 	std::error_code dirError;
 	if (!fs::is_directory(stdoutDir, dirError))
 		return;
+	// Run-instance definitions never persist, so a restart inside the exit-grace window leaves their stdout
+	// files unowned; the mutation lock closes the registration-vs-sweep window.
 	const auto mutationLock = lockAppMutation();
 	std::set<std::string> ownedBaseFiles;
 	for (const auto &app : getApps())
@@ -1210,6 +1274,7 @@ void Configuration::sweepOrphanStdoutFiles()
 		const auto file = entry.path().string();
 		if (!Utility::startWith(entry.path().filename().string(), "appmesh."))
 			continue;
+		// Strip the rotation suffixes (.bak, .<n>) before matching the owner's base name.
 		auto stem = entry.path().filename().string();
 		for (bool stripped = true; stripped;)
 		{
@@ -1255,8 +1320,10 @@ bool Configuration::disableApp(const std::string &appName, const Application *ex
 		if (app->isSystemProtected())
 			throw AuthorizationException("system applications cannot be disabled through the application API");
 		app->disable();
+		// save() stays under the lock: it must not resurrect a file removeApp() is deleting.
 		app->save();
 	}
+	// Stopping may block on a slow Docker backend for its full timeout (same rule as removeApp).
 	app->stopAllProcesses();
 	return true;
 }
@@ -1280,6 +1347,8 @@ const Json::Value Configuration::getAgentAppJson() const
 #else
 	auto exe = (fs::path(Utility::getBinDir()) / SEPARATE_AGENT_APP_NAME).string();
 #endif
+	// Quote-wrap the install path: str2argv / split_winmain split unquoted spaces. POSIX str2argv
+	// escapes " and \ inside double quotes; Windows paths cannot contain a quote, so no escapes there.
 	std::string cmd = "\"";
 	for (const char c : exe)
 	{
@@ -1326,6 +1395,7 @@ Json::Value Configuration::serializeApplication(bool returnRuntimeInfo, const st
 					 request.resourceName = app->getName();
 					 request.ownerPrincipalId = app->getOwnerPrincipalId();
 					 request.legacyPermission = app->getOwnerPermission();
+					 // The agent app is never listed outside the system namespace.
 					 return (AuthorizationEngine::instance().decide(request).allow &&
 							 ((returnUnPersistApp) || (!returnUnPersistApp && app->isPersistAble())) &&
 							 (app->getName() != SEPARATE_AGENT_APP_NAME || namespaceName == "system"));
@@ -1363,6 +1433,7 @@ Json::Value Configuration::serializeApplication(bool returnRuntimeInfo, const st
 bool Configuration::checkOwnerPermission(const std::string &principalId, const std::string &ownerPrincipalId,
 										 int appPermission, bool requestWrite) const
 {
+	// Compatibility wrapper: default-namespace app check through the single engine.
 	AuthorizationEngine::Request request;
 	request.principalId = principalId;
 	request.action = requestWrite ? "edit" : "view";
@@ -1526,6 +1597,8 @@ std::set<std::string> Configuration::getCorsAllowOrigins() const
 
 bool Configuration::corsAllowsOrigin(const std::string &origin) const
 {
+	// CORS is opt-in, no wildcard: the request Origin is echoed only when listed in REST.CorsAllowOrigins;
+	// otherwise no CORS headers are sent at all.
 	return !getCorsDisabled() && !origin.empty() && getCorsAllowOrigins().count(origin) != 0;
 }
 
@@ -1562,6 +1635,8 @@ std::set<std::string> Configuration::anonymousRoles() const
 std::string Configuration::getFileAllowedBaseDir() const
 {
 	std::lock_guard guard(m_hotupdateMutex);
+	// Unset means the daemon's work directory tree, not the whole filesystem: the file API defaults
+	// closed (the own-installation exclusion still applies inside it).
 	if (m_rest->m_fileAllowedBaseDir.empty())
 		return getWorkDir();
 	return m_rest->m_fileAllowedBaseDir;
@@ -1572,6 +1647,7 @@ std::size_t Configuration::getWorkerThreads() const
 	std::lock_guard guard(m_hotupdateMutex);
 	if (m_rest->m_workerThreads > 0)
 		return static_cast<std::size_t>(m_rest->m_workerThreads);
+	// Request handling is light process-control work, so the derived default is capped (explicit values pass through above).
 	return std::max<std::size_t>(
 		static_cast<std::size_t>(MIN_WORKER_THREADS),
 		std::min<std::size_t>(static_cast<std::size_t>(MAX_DEFAULT_WORKER_THREADS), availableCpuCount()));
@@ -1582,6 +1658,7 @@ std::size_t Configuration::getTransportIoThreads() const
 	std::lock_guard guard(m_hotupdateMutex);
 	if (m_rest->m_transportIoThreads > 0)
 		return static_cast<std::size_t>(m_rest->m_transportIoThreads);
+	// Each transport multiplexes with epoll and wakes only on readiness, so a small pool scales with the machine.
 	const std::size_t derived = availableCpuCount() / 4;
 	return std::max<std::size_t>(static_cast<std::size_t>(MIN_TRANSPORT_IO_THREADS),
 								 std::min<std::size_t>(static_cast<std::size_t>(MAX_TRANSPORT_IO_THREADS), derived));
@@ -1611,6 +1688,7 @@ bool Configuration::applyEnvConfig(Json::Value &jsonValue, std::string envValue)
 {
 	const static char fname[] = "Configuration::applyEnvConfig() ";
 
+	// An empty YAML leaf is an unset string: an environment value always carries text.
 	if (jsonValue.isString() || jsonValue.isNull())
 	{
 		jsonValue = std::move(envValue);
@@ -1636,6 +1714,7 @@ bool Configuration::applyEnvConfig(Json::Value &jsonValue, std::string envValue)
 	}
 	else if (jsonValue.isArray())
 	{
+		// Comma-separated env value maps to a string array (e.g. APPMESH_REST_CsrfAllowedOrigins="a,b").
 		auto arr = Json::Value(Json::arrayValue);
 		for (const auto &item : Utility::splitString(envValue, ","))
 			arr.append(item);
@@ -1701,6 +1780,7 @@ void Configuration::registerRecoveredApp(const std::shared_ptr<Application> &app
 		throw std::invalid_argument("system application must use namespace system");
 	if (!systemApp && app->getNamespace() == "system")
 		throw std::invalid_argument("namespace system is reserved for system applications");
+	// Warn only: case-variant files coexist solely on case-sensitive filesystems, so saves do not collide.
 	const auto caseConflict = caseInsensitiveNameConflict(app->getName());
 	if (!caseConflict.empty())
 	{
@@ -1765,6 +1845,8 @@ bool Configuration::isCurrentApp(const std::string &appName, const std::shared_p
 bool Configuration::dependencyCycleExists(const std::vector<std::string> &seedDeps, const std::string &targetName,
 										  const std::string &namespaceName) const
 {
+	// Walks depends_on edges from the candidate's own dependencies within its namespace; registered
+	// graphs are cycle-free, so any cycle returns to the candidate name.
 	std::set<std::string> visited(seedDeps.begin(), seedDeps.end());
 	std::vector<std::string> pending(seedDeps.begin(), seedDeps.end());
 	while (!pending.empty())

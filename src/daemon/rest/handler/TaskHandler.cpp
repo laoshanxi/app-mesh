@@ -13,8 +13,11 @@
 
 namespace
 {
+	// Packaged workflow role (authorization.yaml) admitted by the run_task gate.
 	constexpr auto WORKFLOW_RUNNER_ROLE = "appmesh-workflow-runner";
 
+	// The workflow engine also serves a default-namespace Task RPC for clients
+	// that send no namespace header.
 	std::shared_ptr<Application> findTaskTargetApp(const std::shared_ptr<Configuration> &config, const std::string &appName,
 												   const std::string &namespaceName)
 	{
@@ -23,6 +26,7 @@ namespace
 		return config->getAppInNamespace(appName, namespaceName);
 	}
 
+	// Managed worker RPC gate for the task endpoints; returns the trimmed process proof.
 	std::string requireManagedProcessKey(const std::shared_ptr<HttpRequest> &message)
 	{
 		if (!message->isManagedPrivateTransport() || !message->transportPrincipalId().empty())
@@ -35,6 +39,8 @@ namespace
 		return processKey;
 	}
 
+	// Whether the caller holds a workflow role: the packaged runner role or the workflow-admin
+	// permission. Unprovisioned principals throw in the store and fall back to the owner/EDIT gate.
 	bool hasWorkflowTaskRole(const std::shared_ptr<Security> &security, const std::string &principalId)
 	{
 		try
@@ -71,6 +77,7 @@ void TaskHandler::registerRoutes(RestRouter &router)
 void TaskHandler::apiSendTask(const std::shared_ptr<HttpRequest> &message, const RestPathParams &params)
 {
 	const auto principalId = permissionCheck(message, "");
+	// Short default so a stuck target can't hold the app's active slot for days; override via ?timeout=.
 	const auto namespaceName = resolveNamespace(message);
 	requireSystemNamespaceAdmin(principalId, namespaceName, "application task");
 	int timeout = static_cast<int>(RestParams(*message).duration(HTTP_QUERY_KEY_timeout, DEFAULT_RUN_TASK_TIMEOUT_SECONDS, 0,
@@ -78,6 +85,8 @@ void TaskHandler::apiSendTask(const std::shared_ptr<HttpRequest> &message, const
 	const auto &appName = params.at("app");
 
 	auto app = findTaskTargetApp(m_context.configuration(), appName, namespaceName);
+	// Workflow actions enforce per-action owner/admin RBAC inside the Engine capability, so the
+	// system workflow App admits the workflow roles here; every other App keeps the owner/EDIT gate.
 	if (appName != WORKFLOW_APP_NAME || !hasWorkflowTaskRole(m_context.security(), principalId))
 		checkAppAccessPermission(message, app, "task", principalId);
 	auto asyncRequest = std::make_shared<HttpRequestWithTimeout>(message);
@@ -113,6 +122,7 @@ void TaskHandler::apiFetchTask(const std::shared_ptr<HttpRequest> &message, cons
 	const auto &appName = params.at("app");
 	auto app = m_context.configuration()->getApp(appName);
 
+	// No timer for the service side: process termination cleans up its parked requests.
 	auto asyncRequest = std::make_shared<HttpRequestWithTimeout>(message);
 	try
 	{
@@ -131,6 +141,7 @@ void TaskHandler::apiReplyTask(const std::shared_ptr<HttpRequest> &message, cons
 	const auto &appName = params.at("app");
 
 	auto app = m_context.configuration()->getApp(appName);
+	// No timer for the service side: process termination cleans up its parked requests.
 	auto asyncRequest = std::make_shared<HttpRequestWithTimeout>(message);
 	try
 	{
@@ -154,6 +165,8 @@ void TaskHandler::apiSendTaskStream(const std::shared_ptr<HttpRequest> &message,
 	auto app = findTaskTargetApp(m_context.configuration(), appName, namespaceName);
 	checkAppAccessPermission(message, app, "task", principalId);
 
+	// Only the plain-HTTP entry attaches the sink marker; framed transports cannot
+	// receive an SSE response.
 	const auto marker = message->m_headers.get(HTTP_HEADER_KEY_X_AppMesh_Sse_Stream);
 	auto sink = marker.empty() ? nullptr : SseStreamRegistry::instance()->take(marker);
 	if (!sink)
@@ -163,6 +176,8 @@ void TaskHandler::apiSendTaskStream(const std::shared_ptr<HttpRequest> &message,
 		return;
 	}
 
+	// A stream always keeps a bounded park: timeout=0 would skip the timer entirely and
+	// let a vanished client pin the active slot forever.
 	int timeout = static_cast<int>(RestParams(*message).duration(HTTP_QUERY_KEY_timeout, DEFAULT_RUN_TASK_TIMEOUT_SECONDS, 0,
 																 MAX_RUN_APP_TIMEOUT_SECONDS));
 	if (timeout <= 0)

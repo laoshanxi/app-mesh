@@ -142,6 +142,7 @@ namespace
 #endif
 	}
 
+	// Restores the replication environment on scope exit and re-initializes the store so a failed assertion cannot leave the singleton in replica mode.
 	class ReplicaModeGuard
 	{
 	public:
@@ -222,6 +223,7 @@ TEST_CASE("TenancyStore initializes built-in namespaces and persists mutations",
 	REQUIRE_FALSE(defaultNamespace["description"].asString().empty());
 	REQUIRE(defaultNamespace["labels"].isObject());
 	REQUIRE_FALSE(defaultNamespace["created_at"].asString().empty());
+	// No mutation yet: the file is created lazily.
 	REQUIRE_FALSE(Utility::isFileExist(Utility::getConfigFilePath("tenancy.yaml", true)));
 
 	const auto base = store.revision();
@@ -349,6 +351,7 @@ TEST_CASE("TenancyStore validates roles bindings groups and namespace deletion",
 		bad = makeRoleBinding("bad id", "team-a", "allow", "deployer", makeSubjects({makeSubject("principal", "p1")}));
 		REQUIRE_THROWS_AS(store.putBinding("bad id", bad), std::invalid_argument);
 
+		// A custom role still bound to a binding cannot be deleted.
 		REQUIRE_THROWS_AS(store.deleteRole("deployer"), std::invalid_argument);
 		store.deleteBinding("b-team-a-deployer");
 		REQUIRE_THROWS_AS(store.bindingJson("b-team-a-deployer"), NotFoundException);
@@ -466,6 +469,7 @@ TEST_CASE("TenancyStore normalizes empty built-in timestamps from legacy policie
 	REQUIRE(store.namespaceJson("system")["created_at"].asString() == "1970-01-01T00:00:00Z");
 	const auto uid = store.namespaceJson("system")["uid"].asString();
 	REQUIRE_FALSE(uid.empty());
+	// Replaying the legacy snapshot without timestamps stays idempotent and keeps the uid.
 	policy["revision"] = Json::UInt64(base + 2);
 	policy["namespaces"]["team-a"]["description"] = "Namespace team-a updated";
 	REQUIRE(store.applyReplicatedSnapshot(policy));
@@ -496,6 +500,7 @@ TEST_CASE("TenancyStore replica mode rejects writes and non-monotonic snapshots"
 												   makeSubjects({makeSubject("principal", "p-older")})));
 		REQUIRE_THROWS_AS(store.applyReplicatedSnapshot(older), ConflictException);
 		REQUIRE(store.revision() == base + 1);
+		// Identical content ignoring revision is a no-op even for an older revision.
 		REQUIRE_FALSE(store.applyReplicatedSnapshot(makePolicy(base)));
 		REQUIRE(store.revision() == base + 1);
 		REQUIRE_FALSE(store.applyReplicatedSnapshot(current));
@@ -711,6 +716,7 @@ TEST_CASE("AuthorizationEngine applies deny, owner, bindings, and resource names
 		REQUIRE_FALSE(deniedDefault.allow);
 		REQUIRE(deniedDefault.reason == "explicit_deny");
 		REQUIRE_FALSE(engine.decide(appsRequest("p-cluster", "view", "team-b", "app", "", 11, ctx)).allow);
+		// A different action is not covered by the deny binding.
 		REQUIRE(engine.decide(appsRequest("p-cluster", "edit", "default", "app", "other", 30, ctx)).allow);
 	}
 
@@ -764,6 +770,7 @@ TEST_CASE("AuthorizationEngine legacy compatibility is limited to the default na
 			REQUIRE(decision.allow);
 			REQUIRE(decision.reason == "legacy_share");
 		}
+		// "run" is an execution, not a read: the others-read bit never implies it.
 		for (const auto &action : {"run", "task", "control", "edit", "delete"})
 			REQUIRE_FALSE(engine.decide(appsRequest("p1", action, "default", "app", "other", 20, ctx)).allow);
 
@@ -1165,6 +1172,7 @@ TEST_CASE("Equal-revision divergence is rejected and an advanced owner revision 
 	REQUIRE(allowed.allow);
 	REQUIRE(allowed.revision == base + 2);
 
+	// Restore returns to the previous owner revision (not current+1).
 	REQUIRE(store.restoreReplicatedSnapshot(previous));
 	REQUIRE(store.revision() == base + 1);
 	REQUIRE_FALSE(engine.decide(appsRequest("p-eq", "edit", "team-a", "app", "", 11, ctx)).allow);
@@ -1246,6 +1254,7 @@ TEST_CASE("Replica snapshots reject equal-revision divergence and restore previo
 	REQUIRE(store.applyReplicatedSnapshot(policyA));
 	REQUIRE(store.revision() == ownerRevision);
 
+	// Equal revision with different content is a fork, never a silent local bump.
 	auto policyB = policyA;
 	policyB["bindings"].append(makeInlineBinding("b-rev", "team-a", "allow", {"apps"}, {"edit"},
 												 makeSubjects({makeSubject("principal", "p-rev")})));
@@ -1259,17 +1268,21 @@ TEST_CASE("Replica snapshots reject equal-revision divergence and restore previo
 	Engine::SubjectContext ctx;
 	REQUIRE(engine.decide(appsRequest("p-rev", "edit", "team-a", "app", "", 11, ctx)).allow);
 
+	// Coordinator failure rolls the tenancy policy back to the previous content and the previous owner revision.
 	REQUIRE(store.restoreReplicatedSnapshot(previous));
 	REQUIRE(store.revision() == ownerRevision);
 	REQUIRE_FALSE(engine.decide(appsRequest("p-rev", "edit", "team-a", "app", "", 11, ctx)).allow);
 
+	// After rollback, the corrected owner revision and content apply cleanly.
 	REQUIRE(store.applyReplicatedSnapshot(policyB));
 	REQUIRE(store.revision() == ownerRevision + 1);
 	REQUIRE(engine.decide(appsRequest("p-rev", "edit", "team-a", "app", "", 11, ctx)).allow);
 
+	// A repeated identical owner snapshot at its unchanged revision is accepted as a no-op.
 	REQUIRE_FALSE(store.applyReplicatedSnapshot(policyB));
 	REQUIRE(store.revision() == ownerRevision + 1);
 
+	// A restore that returns to the same revision with different content must still invalidate the compiled cache.
 	auto disallow = store.replicationSnapshotJson();
 	disallow["bindings"] = Json::Value(Json::arrayValue);
 	REQUIRE(store.restoreReplicatedSnapshot(disallow));
@@ -1364,6 +1377,7 @@ TEST_CASE("namespace recreation advances its generation uid", "[security][tenanc
 
 TEST_CASE("namespace create mints a fresh uid on each recreation", "[security][tenancy][lifecycle]")
 {
+	// Regression: the uid was derived from the name alone, so delete+recreate repeated the uid and orphaned Apps could pass the generation check.
 	auto &store = TenancyStore::instance();
 	Json::Value def;
 	def["name"] = "team-gen";

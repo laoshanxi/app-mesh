@@ -50,6 +50,7 @@ namespace os
 
 	uint64_t ProcessTree::totalCpuTime() const
 	{
+		// Linux also exposes waited-child time; macOS and Windows expose own user/system time.
 #if defined(__APPLE__) || defined(_WIN32)
 		const auto ownCpuTime = static_cast<uint64_t>(process.utime + process.stime);
 #else
@@ -110,6 +111,7 @@ namespace os
 		auto result = build(pid);
 		if (!result)
 		{
+			// Sampling race: the process exited since the snapshot; callers take the empty tree.
 			LOG_DBG << fname << "No process <" << pid << "> found in process list";
 		}
 		return result;
@@ -122,9 +124,12 @@ namespace os
 
 	uint64_t ProcessTree::totalFileDescriptors(const std::string &rootCommand) const
 	{
+		// A forked child inherits the root's fd table until exec, so totals are inflated for a window after every spawn;
+		// pre-exec descendants still running the root's exact command line are skipped.
 		uint64_t result = os::getOpenFileDescriptorCount(process.pid);
 		for (const ProcessTree &child : children)
 		{
+			// Command lines are read live here: snapshot entries carry at best a truncated comm.
 			if (!rootCommand.empty() && os::cmdline(child.process.pid) == rootCommand)
 				continue;
 			result += child.totalFileDescriptors(rootCommand);

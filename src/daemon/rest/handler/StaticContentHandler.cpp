@@ -61,6 +61,10 @@ constexpr auto OAUTH_CALLBACK_RELAY_HTML = R"HTML(<!DOCTYPE html>
 </body>
 </html>)HTML";
 
+// Static relay page for the browser OAuth callback: a byte-identical copy lives in the
+// Go agent (auth_relay.go) — change both together.
+// The relay page runs one pinned inline script that the daemon-wide "default-src 'none'" CSP
+// would block; this response overrides the policy with the script's SHA-256 hash.
 constexpr auto OAUTH_CALLBACK_RELAY_CSP =
 	"default-src 'none'; script-src 'sha256-WJHBkicVdWDq2OxtXiYCx4BCaK7EV2KyjwBP8/UzM6Q='; frame-ancestors 'none'";
 
@@ -120,6 +124,8 @@ void StaticContentHandler::apiOpenApi(const std::shared_ptr<HttpRequest> &messag
 	message->reply(web::http::status_codes::OK, content, CONTENT_TYPE_YAML);
 }
 
+// Branding asset for the authentication-service login page: dex.yaml's frontend.logoURL is
+// issuer-path relative, so public entries proxy it to the host the browser used. Public route.
 void StaticContentHandler::apiLogo(const std::shared_ptr<HttpRequest> &message, const RestPathParams &)
 {
 	const static char fname[] = "StaticContentHandler::apiLogo() ";
@@ -138,6 +144,8 @@ void StaticContentHandler::apiFavicon(const std::shared_ptr<HttpRequest> &messag
 	message->reply(web::http::status_codes::OK, content, CONTENT_TYPE_PNG);
 }
 
+// Browser lands here after the authorization-code flow; the page hands the query string only
+// to the web UI origin in the state parameter; PKCE keeps a relayed code useless elsewhere.
 void StaticContentHandler::apiOauthCallback(const std::shared_ptr<HttpRequest> &message, const RestPathParams &)
 {
 	const static char fname[] = "StaticContentHandler::apiOauthCallback() ";
@@ -156,6 +164,7 @@ void StaticContentHandler::apiSwagger(const std::shared_ptr<HttpRequest> &messag
 
 	auto host = message->m_headers.get(web::http::header_names::host);
 
+	// The openapi URL must use the scheme this daemon actually serves.
 	const std::string scheme = m_context.configuration()->getSslEnabled() ? "https" : "http";
 	std::string swaggerUrl = "https://petstore.swagger.io/?url=" + scheme + "://" + host + "/openapi.yaml";
 	std::map<std::string, std::string> headers;
@@ -172,6 +181,8 @@ void StaticContentHandler::apiIndex(const std::shared_ptr<HttpRequest> &message,
 
 	std::string content = getIndexHtmlContent();
 	std::map<std::string, std::string> headers;
+	// The page is a static installed file (no reflection; operators may customize it), so
+	// inline style/script is allowed here only; everything else stays denied.
 	headers[web::http::header_names::content_security_policy] =
 		"default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; frame-ancestors 'none'";
 	message->reply(web::http::status_codes::OK, content, headers, CONTENT_TYPE_HTML);

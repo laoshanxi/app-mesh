@@ -46,6 +46,7 @@ TEST_CASE("role permission arrays stay valid request bodies", "[rest][json]")
 {
 	SECTION("extractJson accepts an array root")
 	{
+		// PUT /appmesh/roles/{role} takes an array of permission strings; AuthorizationStore::updateRole requires one.
 		const auto permissions = bodyRequest("[\"app-view\"]")->extractJson();
 		REQUIRE(permissions.isArray());
 		REQUIRE(permissions.size() == 1);
@@ -67,6 +68,7 @@ TEST_CASE("request frame peek reads string fields without decoding the body", "[
 
 	REQUIRE(Request::peekStringField(frame, "http_method") == "POST");
 	REQUIRE(Request::peekStringField(frame, "uuid") == "frame-1");
+	// A non-string field is not returned as text; missing fields or malformed frames yield empty instead of throwing.
 	REQUIRE(Request::peekStringField(frame, "body").empty());
 	REQUIRE(Request::peekStringField(frame, "missing").empty());
 	REQUIRE(Request::peekStringField("{", "uuid").empty());

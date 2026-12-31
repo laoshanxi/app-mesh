@@ -12,6 +12,7 @@
 
 #include <msgpack.hpp>
 
+// Fast, locale-independent ASCII tolower; HTTP headers are strictly ASCII (RFC 7230).
 inline char ascii_tolower(char c)
 {
 	unsigned char uc = static_cast<unsigned char>(c);
@@ -30,6 +31,7 @@ struct CiHash
 
 	std::size_t operator()(std::string_view sv) const
 	{
+		// FNV-1a 64-bit for better distribution than std::hash.
 		constexpr uint64_t FNV_prime = 1099511628211ULL;
 		constexpr uint64_t FNV_offset_basis = 14695981039346656037ULL;
 
@@ -64,6 +66,7 @@ struct CiHash
 {
 	std::size_t operator()(const std::string &s) const
 	{
+		// FNV-1a 64-bit for better distribution than std::hash.
 		constexpr uint64_t FNV_prime = 1099511628211ULL;
 		constexpr uint64_t FNV_offset_basis = 14695981039346656037ULL;
 
@@ -224,6 +227,7 @@ public:
 		m_headers.clear();
 		m_headers.reserve(obj.via.map.size);
 
+		// Iterate the raw msgpack kv pairs directly to avoid an intermediate map allocation.
 		const auto *kv_ptr = obj.via.map.ptr;
 		const auto *kv_end = kv_ptr + obj.via.map.size;
 

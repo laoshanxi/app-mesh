@@ -220,6 +220,7 @@ TEST_CASE("manual read-only follower loads tenancy file and replica workload gat
 
 TEST_CASE("fresh installs seed deterministic built-ins so the first sync converges", "[security][replication]")
 {
+	// Regression: built-ins stamped with the install's wall-clock time diverged between installs, so a new follower rejected the owner's revision-0 snapshot as a fork instead of converging.
 	EnvGuard source("APPMESH_AUTH_REPLICATION_FROM", "");
 	EnvGuard role("APPMESH_AUTH_ROLE", "");
 	FileBackup tenancyFile(Utility::getConfigFilePath("tenancy.yaml", true));
@@ -233,5 +234,6 @@ TEST_CASE("fresh installs seed deterministic built-ins so the first sync converg
 	REQUIRE(JSON::dump(follower.replicationSnapshotJson()) == JSON::dump(ownerSnapshot));
 	REQUIRE(owner.namespaceJson("default")["created_at"].asString() == "1970-01-01T00:00:00Z");
 	REQUIRE(owner.namespaceJson("system")["created_at"].asString() == "1970-01-01T00:00:00Z");
+	// Identical revision-0 content is a no-op, never a conflict.
 	REQUIRE_FALSE(follower.applyReplicatedSnapshot(ownerSnapshot));
 }

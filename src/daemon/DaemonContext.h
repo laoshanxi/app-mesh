@@ -22,6 +22,7 @@ public:
 	DaemonContext(DaemonContext &&) = delete;
 	DaemonContext &operator=(DaemonContext &&) = delete;
 
+	// Transitional global for unmigrated leaf code; set by the constructor.
 	static DaemonContext *instance();
 
 	const std::shared_ptr<Configuration> &configuration() const { return m_configuration; }
@@ -38,6 +39,8 @@ private:
 	std::shared_ptr<Configuration> m_configuration;
 	std::shared_ptr<Security> m_security;
 	EventDispatcher m_eventDispatcher;
+	// m_restHandler takes *this; its handlers only dereference the context at
+	// request time, after construction completed.
 	RestHandler m_restHandler;
 	Worker m_worker;
 	PersistManager m_persistManager;

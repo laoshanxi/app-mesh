@@ -1,3 +1,4 @@
+// Backward-compatibility umbrella header; new code should include the specific domain header it needs.
 #pragma once
 
 #include "filesystem.h"

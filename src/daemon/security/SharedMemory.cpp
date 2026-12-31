@@ -42,7 +42,11 @@ bool SharedMemory::create()
 #endif
 	m_shmPath = shmName;
 
+	// The child opens the exported path and maps the file itself, so the segment must stay a
+	// plain file with the byte contract in SharedMemory.h.
 #if !defined(_WIN32)
+	// O_EXCL|O_NOFOLLOW: the segment name is weakly unpredictable and lives in a world-writable
+	// directory, so refuse to follow a planted link or clobber an existing file.
 	const int fd = ::open(shmName.c_str(), O_CREAT | O_EXCL | O_NOFOLLOW | O_RDWR, 0600);
 	if (fd < 0)
 	{
@@ -57,6 +61,7 @@ bool SharedMemory::create()
 	}
 	::close(fd);
 #else
+	// The mapping takes the size the file has when it is created: keep the stream scoped so it is closed first.
 	{
 		std::ofstream file(shmName, std::ios::binary | std::ios::trunc);
 		const char zeros[PSK_SHM_TOTAL_SIZE] = {0};
@@ -90,6 +95,7 @@ bool SharedMemory::create()
 	}
 
 	memset(m_shmPtr->message, 0, PSK_FLAG_OFFSET);
+	// Placement new: the atomic flag over mapped memory needs explicit construction.
 	new (&m_shmPtr->flag) std::atomic<int32_t>(0);
 
 	std::atomic_thread_fence(std::memory_order_seq_cst);
@@ -117,6 +123,7 @@ bool SharedMemory::changeOwner(const std::string &user)
 		LOG_WAR << fname << "Failed to resolve user <" << user << "> for shared memory ownership";
 		return false;
 	}
+	// Same user: the child inherits the owner-only segment.
 	if (ids->first == static_cast<unsigned int>(os::getUid()))
 	{
 		LOG_DBG << fname << "Shared memory owner matches target user <" << user << ">";

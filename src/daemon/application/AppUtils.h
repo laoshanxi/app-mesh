@@ -11,6 +11,7 @@ enum class STATUS : int
 {
 	DISABLED = 0,
 	ENABLED,
+	// Used for temp apps from AppHandler::parseAndRegRunApp and destroyed apps.
 	NOTAVAILABLE
 };
 
@@ -30,14 +31,14 @@ class RestartBackoff
 public:
 	std::chrono::seconds onExit(std::chrono::seconds ranFor)
 	{
-		constexpr long BASE_SECONDS = 1;
-		constexpr long MAX_SECONDS = 300;
-		constexpr long STABLE_SECONDS = 60;
-		constexpr int MAX_SHIFT = 9;
+		constexpr long BASE_SECONDS = 1;    // first backoff step
+		constexpr long MAX_SECONDS = 300;   // cap (5 min), as in k8s CrashLoopBackOff
+		constexpr long STABLE_SECONDS = 60; // a run lasting this long is healthy -> reset
+		constexpr int MAX_SHIFT = 9;        // 1<<9 already exceeds the cap; avoids overflow
 
 		if (ranFor.count() >= STABLE_SECONDS)
 		{
-			m_failures = 0;
+			m_failures = 0; // healthy run: next restart is immediate
 			return std::chrono::seconds(0);
 		}
 
@@ -47,7 +48,7 @@ public:
 	}
 
 private:
-	int m_failures = 0;
+	int m_failures = 0; // consecutive short-lived runs
 };
 
 std::string normalizeAppName(const std::string &name);

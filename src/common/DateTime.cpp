@@ -125,6 +125,7 @@ std::string DateTime::reducePosixZone(const std::string &strTime)
 	std::string result = strTime;
 	while (result.length() >= 3 && Utility::endWith(result, ":00"))
 	{
+		// Stop before stripping would leave just the sign.
 		if (result.length() - 3 <= tzPos + 1)
 			break;
 		result.resize(result.length() - 3);
@@ -180,6 +181,7 @@ std::chrono::system_clock::time_point DateTime::parseISO8601DateTime(const std::
 		LOG_DBG << fname << "Converted ISO8601 string <" << iso8601TimeStr << "> to local time <" << localDateTime << ">";
 
 		const auto ptime = localDateTime.utc_time();
+		// Build from the full duration: to_time_t truncates to seconds and the docker log cursor needs sub-second stamps.
 		static const boost::posix_time::ptime epoch(boost::gregorian::date(1970, 1, 1));
 		return std::chrono::system_clock::time_point(
 			std::chrono::microseconds((ptime - epoch).total_microseconds()));
@@ -200,6 +202,7 @@ std::string DateTime::getISO8601TimeZone(const std::string &strTime) noexcept
 
 	if (const char last = strTime.back(); last == 'Z' || last == 'z')
 	{
+		// An explicit UTC designator; report it so the caller does not append a local offset.
 		return std::string(1, last);
 	}
 
@@ -320,6 +323,7 @@ std::string DateTime::formatRFC3339Time(const TimePoint &time)
 		auto *facet = new boost::posix_time::time_facet(RFC3339FORMAT);
 		oss.imbue(std::locale(std::locale::classic(), facet));
 
+		// Build the ptime from the full duration: from_time_t truncates to seconds, dropping the sub-second part %F prints.
 		const auto us = std::chrono::duration_cast<std::chrono::microseconds>(time.time_since_epoch());
 		const auto ptime = boost::posix_time::ptime(boost::gregorian::date(1970, 1, 1)) + boost::posix_time::microseconds(us.count());
 		oss << ptime;

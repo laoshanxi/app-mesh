@@ -24,6 +24,7 @@
 namespace fs = std::filesystem;
 #define ARRAY_LEN(T) (sizeof(T) / sizeof(T[0]))
 
+/// __MICRO_KEY__ stringizes literally; __MICRO_VAR__ expands first (build-variable injection, e.g. BUILD_TAG).
 #define __MICRO_KEY__(str) #str
 #define __MICRO_VAR__(str) __MICRO_KEY__(str)
 
@@ -76,9 +77,13 @@ namespace fs = std::filesystem;
 #define APPMESH_AUTHORIZATION_CONFIG_FILE "authorization.yaml"
 #define APPMESH_APPLICATION_DIR "apps"
 #define APPMESH_WORK_DIR "work"
+/// Shared exchange area between apps (default app workdir).
 #define APPMESH_WORK_SHARE_DIR "share"
+/// Per-principal sandbox workdir root.
 #define APPMESH_WORKSPACES_DIR "workspaces"
+/// Daemon-private state root (stdio, shell, uploads, snapshot).
 #define APPMESH_RUNTIME_DIR "runtime"
+/// Drogon upload cache; lives under work/runtime.
 #define APPMESH_WORK_UPLOAD_DIR "uploads"
 #define APPMESH_WORK_CONFIG_DIR "config"
 #define DEFAULT_PROM_LISTEN_PORT 0
@@ -87,13 +92,16 @@ namespace fs = std::filesystem;
 #define DEFAULT_WEB_SOCKET_PORT 6063
 #define DEFAULT_SCHEDULE_INTERVAL 2
 #define DEFAULT_REQUEST_REPLAY_WINDOW_SECONDS 300
+/// 0 = derive from the CPUs the daemon may use (same for TransportIoThreads).
 #define DEFAULT_WORKER_THREADS 0
 #define DEFAULT_TRANSPORT_IO_THREADS 0
 #define MIN_WORKER_THREADS 2
+/// Cap for the CPU-derived default; an explicit WorkerThreads value is honored as-is.
 #define MAX_DEFAULT_WORKER_THREADS 8
 #define MIN_TRANSPORT_IO_THREADS 2
 #define MAX_TRANSPORT_IO_THREADS 4
 #define REST_REQUEST_TIMEOUT_SECONDS 60
+/// One ".bak" name shared by both stdout rotation sites (restart slot, pump disk cap).
 #define STDOUT_BAK_POSTFIX ".bak"
 #define STDOUT_FILE_SIZE_CHECK_INTERVAL 30
 #define WEBSOCKET_FILE_OPERATION_TIMEOUT 30
@@ -102,8 +110,10 @@ namespace fs = std::filesystem;
 
 constexpr size_t TCP_MESSAGE_HEADER_LENGTH = 8;    // TCP header protocol: 4 bytes magic number + 4 bytes body length
 constexpr uint32_t TCP_MESSAGE_MAGIC = 0x07C707F8; // Magic number for message validation (host byte order)
+/// 16KB chunk target, 256 bytes reserved for protocol overhead.
 constexpr size_t TCP_CHUNK_BLOCK_SIZE = 16 * 1024 - 256;
 constexpr size_t TCP_MAX_BLOCK_SIZE = 2UL * 1024 * 1024 * 1024;
+/// Single non-file TCP message cap (DoS protection).
 constexpr size_t TCP_MAX_RECV_MSG_SIZE = 200 * 1024 * 1024;
 constexpr size_t MAX_HTTP_BODY_SIZE = 128 * 1024 * 1024;
 constexpr size_t MAX_APP_DEFINITION_SIZE = 4 * 1024 * 1024;
@@ -113,8 +123,10 @@ constexpr size_t MAX_UPLOAD_SIZE = 2ULL * 1024 * 1024 * 1024;
 #define SNAPSHOT_FILE_NAME ".snapshot"
 #define APPMESH_LOCAL_HOST_URL "https://127.0.0.1:6060"
 
+/// Deliberately a null Json::Value, not an empty-string object.
 inline const Json::Value EMPTY_STR_JSON;
 
+/// ASCII-only; matches std::isalnum under the global "C" locale this process never changes.
 inline bool isAsciiAlnum(unsigned char c)
 {
 	return (c >= '0' && c <= '9') || (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z');
@@ -156,6 +168,7 @@ public:
 	static const std::string getExecutablePath();
 	static const std::string &getBinDir();
 	/// Set startup paths once before worker threads start.
+	/// Startup-only: getHomeDir/getWorkDir references are stable only while initPaths() never re-runs.
 	static void initPaths(const std::string &homeOverride = "", const std::string &workDirOverride = "",
 						  const std::string &configPeekPath = "");
 	static const std::string &getHomeDir();
@@ -180,12 +193,16 @@ public:
 		Rejected,
 		Failed
 	};
+	/// Open-then-verify: full jail rules run on the fd's resolved location, so a path component swapped to a symlink cannot escape.
+	/// *rejectedOut marks a jail violation (403) vs plain open failure; dirFdOut (POSIX write path) pins the parent (caller closes).
 	/// Open a jailed file and return an owned fd, or -1 on failure.
 	static int openFileWithinJail(const std::string &filePath, bool forWrite, const std::string &allowedBaseDir,
 								  std::string &resolvedOut, bool *rejectedOut = nullptr, int *dirFdOut = nullptr);
+	/// Pins each parent with openat(O_NOFOLLOW), so a middle directory swapped outside the jail cannot steer the unlink.
 	/// Delete-then-verify mirror of openFileWithinJail; Windows stays lexical.
 	static JailUnlinkStatus unlinkFileWithinJail(const std::string &filePath, const std::string &allowedBaseDir,
 												 std::string &resolvedOut);
+	/// Every missing component is created with O_NOFOLLOW below a verified jail ancestor; explicitDirMode is fchmod'd (umask-immune).
 	/// Create directories within the jail; explicitDirMode != 0 sets created components to it.
 	static bool createDirectoriesWithinJail(const std::string &dirPath, const std::string &allowedBaseDir,
 											uint16_t explicitDirMode = 0);
@@ -196,12 +213,14 @@ public:
 														   fs::perms::others_read | fs::perms::others_exec);
 	static bool removeDir(const std::string &path);
 	static void removeFile(const std::string &path);
+	/// Writes a temp sibling file with mode, renames it over path, removes the temp on failure.
 	/// Throws std::runtime_error naming `what` (e.g. "tenancy configuration").
 	static void writeFileAtomic(const std::string &path, const std::string &content, uint16_t mode, const std::string &what);
 	static bool runningInContainer();
 	static bool ensureSystemRoot();
 
 	/// Resolve a host or literal to a numeric address; empty on failure.
+	/// timeoutSeconds > 0 bounds the resolver; literals take a fast path.
 	static std::string resolveHostAddress(const std::string &host, std::string &errorText, long timeoutSeconds = 0);
 
 	static bool isNumber(const std::string &str);
@@ -242,6 +261,7 @@ public:
 	static std::map<std::string, std::string> fileAttributeHeaders(const std::string &file);
 	/// Strict decimal permission bits 0-511; octal-style text ("755", "0755") is rejected.
 	static std::optional<int> parseFilePermission(const std::string &mode);
+	/// fd >= 0 (committed upload) applies the change to the still-open fd, so a symlink swapped onto the name cannot take the chmod outside the jail.
 	/// Apply permission bits; fd >= 0 targets that open descriptor instead of the path.
 	static void applyFilePermission(const std::string &file, HttpHeaderMap headers, int fd = -1);
 
@@ -255,7 +275,9 @@ public:
 	static std::string decodeURIComponent(const std::string &encoded);
 	/// Decode X-File-Path once when '%' is present; values without '%' stay unchanged.
 	static std::string decodeHeaderFilePath(const std::string &val);
+	/// Detect and convert non-UTF-8 stdout/log bytes to UTF-8.
 	static std::string fileBytesToUtf8(const std::string &input);
+	/// Convert system-locale text to UTF-8 (Windows system attributes).
 	static std::string localEncodingToUtf8(const std::string &input);
 	static bool isValidUTF8(const std::string &str);
 	/// Length (2-4) of the UTF-8 sequence led by c, or 0 when invalid.
@@ -285,6 +307,7 @@ public:
 	static bool secureCompare(const std::string &a, const std::string &b);
 	/// Lowercase hex encoding of raw bytes (HMAC digests, principal IDs).
 	static std::string toHex(const unsigned char *data, size_t size);
+	/// Lowercase hex SHA-256 of text.
 	static std::string sha256Hex(const std::string &text);
 
 private:
@@ -295,6 +318,7 @@ private:
 #define ENV_APPMESH_APPLICATION_NAME "APP_MESH_APPLICATION_NAME"
 #define ENV_APPMESH_LAUNCH_TIME "APP_MESH_LAUNCH_TIME"
 #define ENV_APPMESH_PROCESS_KEY "APP_MESH_PROCESS_KEY"
+/// Docker image pull timeout in seconds (app manager).
 #define ENV_APPMESH_DOCKER_IMG_PULL_TIMEOUT "APP_DOCKER_IMG_PULL_TIMEOUT"
 /// Private-registry credentials for the daemon-side image pull (X-Registry-Auth); never forwarded to containers.
 #define ENV_APPMESH_DOCKER_REGISTRY_SERVER "APP_DOCKER_REGISTRY_SERVER"
@@ -304,6 +328,8 @@ private:
 #define ENV_APPMESH_POSIX_TIMEZONE "APPMESH_POSIX_TIMEZONE"
 #define DEFAULT_TOKEN_EXPIRE_SECONDS int(7 * (60 * 60 * 24))
 #define MAX_TOKEN_EXPIRE_SECONDS int(30 * (60 * 60 * 24))
+/// Refresh TTL = MULTIPLE x access TTL, but at least MIN_MARGIN_SECONDS longer; derived from the access
+/// TTL rather than a fixed floor so renew-after-expiry stays reachable.
 #define REFRESH_TOKEN_EXPIRE_MULTIPLE 2
 #define REFRESH_TOKEN_EXPIRE_MIN_MARGIN_SECONDS int(60 * 60)
 #define JWT_CLOCK_LEEWAY_SECONDS 60
@@ -311,11 +337,15 @@ private:
 #define DEFAULT_RUN_APP_LIFECYCLE_SECONDS int((60 * 60 * 24) * 2.5)
 #define MAX_RUN_APP_TIMEOUT_SECONDS int((60 * 60 * 24) * 3)
 #define DEFAULT_RUN_TASK_TIMEOUT_SECONDS int(300)
+/// Run instance is deregistered this long after process exit; late output readers (SDK exit backfill) still reach it.
 #define RUN_INSTANCE_EXIT_GRACE_SECONDS int(60)
+/// A sync run whose output filled the reply page stays readable this long for output-endpoint pagination.
 #define SYNC_RUN_TRUNCATED_RETENTION_SECONDS int(600)
+/// Output long-poll max wait; a dropped client is held this long.
 #define MAX_OUTPUT_VIEW_TIMEOUT_SECONDS int(300)
 #define DEFAULT_SSE_STREAM_TIMEOUT_SECONDS int(60 * 60)
 #define MAX_SSE_STREAM_TIMEOUT_SECONDS int(24 * 60 * 60)
+/// SSE keep-alive cadence; also bounds disconnect detection.
 #define SSE_HEARTBEAT_MILLISECONDS long(15 * 1000)
 #define APP_STD_OUT_MAX_FILE_SIZE 1024 * 1024 * 100
 #define APP_STD_OUT_VIEW_DEFAULT_SIZE 1024 * 1024 * 5
@@ -362,6 +392,7 @@ private:
 #define JSON_KEY_PosixTimezone "PosixTimezone"
 
 #define JSON_KEY_SSL "SSL"
+/// False = every listener accepts plaintext (TLS terminates at an upstream gateway).
 #define JSON_KEY_SSLEnabled "SSLEnabled"
 #define JSON_KEY_SSLVerifyServer "VerifyServer"
 #define JSON_KEY_SSLVerifyClient "VerifyClient"
@@ -373,6 +404,7 @@ private:
 
 #define JSON_KEY_WorkerThreads "WorkerThreads"
 #define JSON_KEY_TransportIoThreads "TransportIoThreads"
+/// Renamed keys, still reported so an upgraded config fails loudly instead of silently dropping the value.
 #define JSON_KEY_LEGACY_WorkerThreadPoolSize "WorkerThreadPoolSize"
 #define JSON_KEY_LEGACY_IOThreadPoolSize "IOThreadPoolSize"
 #define JSON_KEY_Labels "Labels"
@@ -412,6 +444,7 @@ private:
 #define JSON_KEY_APP_fd "fd"
 #define JSON_KEY_APP_pstree "pstree"
 #define JSON_KEY_APP_docker_image "docker_image"
+/// First-class container wiring compiled into the Docker create request body; no raw HostConfig knowledge needed.
 #define JSON_KEY_APP_docker_ports "docker_ports"
 #define JSON_KEY_APP_docker_volumes "docker_volumes"
 #define JSON_KEY_APP_docker_network "docker_network"
@@ -444,9 +477,11 @@ private:
 #define JSON_KEY_process_uuid "process_uuid"
 
 #define JSON_KEY_APP_stop_grace_period "stop_grace_period"
+/// Periodic schedule: int seconds or duration string.
 #define JSON_KEY_APP_interval "interval"
 #define JSON_KEY_APP_start_time "start_time"
 #define JSON_KEY_APP_end_time "end_time"
+/// Presence selects the cron schedule kind.
 #define JSON_KEY_APP_cron_schedule "cron_schedule"
 
 #define JSON_KEY_APP_next_start_time "next_start_time"
@@ -457,6 +492,7 @@ private:
 #define JSON_KEY_RESOURCE_LIMITATION_memory_mb "memory_mb"
 #define JSON_KEY_RESOURCE_LIMITATION_memory_virt_mb "memory_virt_mb"
 #define JSON_KEY_RESOURCE_LIMITATION_cpu_shares "cpu_shares"
+/// CPU cores (fractional), compiled to NanoCPUs.
 #define JSON_KEY_RESOURCE_LIMITATION_cpu "cpu"
 
 #define JSON_KEY_TIME_POSTFIX_STR "_TEXT"
@@ -623,4 +659,5 @@ public:
 	explicit ConflictException(const std::string &msg) noexcept : std::runtime_error(msg) {}
 };
 
+/// Cross-platform, thread-safe last-error text.
 const char *last_error_msg();

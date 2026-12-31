@@ -51,6 +51,7 @@ namespace net
 
 #if defined(_WIN32)
 
+	// Runs once and never calls WSACleanup(): teardown races at shutdown make cleanup unsafe.
 	struct WinsockOnce
 	{
 		WinsockOnce()
@@ -97,6 +98,8 @@ namespace net
 	std::string hostname()
 	{
 		const static char fname[] = "net::hostname() ";
+		// The short hostname identifies the node without DNS; the FQDN is only an enrichment, so the lookup runs
+		// once in the background because a stalled resolver (mDNS, unreachable name server) must not block callers.
 		struct FqdnCache
 		{
 			std::mutex mutex;
@@ -106,6 +109,7 @@ namespace net
 			bool dispatched = false;
 			bool finished = false;
 		};
+		// Leaked on purpose: the detached lookup thread may still write at shutdown.
 		static FqdnCache *const cache = new FqdnCache();
 
 		bool dispatch = false;

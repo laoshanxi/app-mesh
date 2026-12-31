@@ -72,6 +72,8 @@ namespace
 			const auto existing = config->getApp(appName, false);
 			if (existing)
 			{
+				// App steps may run an existing owner-authorized application. A reserved
+				// workflow temporary name, however, must remain bound to this run.
 				if (hasWorkflowStepPrefix(appName))
 					requireMatchingWorkflowStepMetadata(existing->AsJson(false), claims);
 				return;
@@ -98,8 +100,11 @@ namespace
 			return {PERMISSION_KEY_view_all_app};
 		if (message.m_method == web::http::methods::POST && path == REST_PATH_INTERNAL_WORKFLOW_SECRET)
 			return {PERMISSION_KEY_workflow_secret};
+		// Engine control probes this list before registering a pseudo-App; its owner bypass lives in checkOwnerPermission.
 		if (message.m_method == web::http::methods::GET && path == REST_PATH_APP_ALL_VIEW)
 			return {PERMISSION_KEY_view_app};
+		// One run endpoint serves both variants; sync=1 selects the blocking one.
+		// The capability operation follows the selected variant.
 		if (message.m_method == web::http::methods::POST && path == REST_PATH_APP_RUN)
 		{
 			const auto sync = message.m_query.find("sync");
@@ -112,6 +117,7 @@ namespace
 		if ((message.m_method == web::http::methods::POST || message.m_method == web::http::methods::DEL) &&
 			path == REST_PATH_APP_SUBSCRIBE_ALL)
 		{
+			// Wildcard subscription performs both checks in its handler.
 			return {PERMISSION_KEY_app_subscribe, PERMISSION_KEY_view_all_app};
 		}
 		constexpr const char *appPrefix = "/appmesh/apps/";
@@ -134,6 +140,8 @@ namespace
 			if ((message.m_method == web::http::methods::POST || message.m_method == web::http::methods::DEL) &&
 				isSingleResourceRoute("/task"))
 				return {PERMISSION_KEY_run_task};
+			// Plain app view/delete has exactly one path segment. Never use a
+			// generic GET/DELETE fallback for other /appmesh endpoints.
 			if (resource.find('/') == std::string::npos && message.m_method == web::http::methods::DEL)
 				return {PERMISSION_KEY_app_delete};
 			if (resource.find('/') == std::string::npos && message.m_method == web::http::methods::GET)
@@ -145,12 +153,16 @@ namespace
 	std::string validateInternalCapability(DaemonContext &context, const std::shared_ptr<HttpRequest> &message,
 										   const std::string &token, const std::string &permission)
 	{
+		// The peer address is captured from the accepted socket, never from
+		// request headers/body, so only a local loopback transport qualifies.
 		if (!message->isManagedPrivateTransport())
 			throw std::domain_error("internal capabilities are accepted only over local loopback transports");
 
 		const auto routeOperations = capabilityOperationsForRequest(*message);
 		if (routeOperations.empty() || (!permission.empty() && routeOperations.count(permission) == 0))
 			throw std::domain_error("internal capability is not accepted for this route");
+		// Empty permission checks are owner/access checks performed after the route's primary
+		// RBAC check; requiring one route operation again keeps them from a capability bypass.
 		const auto operation = permission.empty() ? *routeOperations.begin() : permission;
 		const auto claims = InternalCapability::instance().verify(token, operation);
 
@@ -161,13 +173,19 @@ namespace
 
 		if (claims.audience == InternalCapability::Audience::WorkflowControl)
 		{
+			// A distinct non-RBAC principal is returned only for the control operations issued
+			// by the Engine; it never passes an operation outside the capability.
 			return "internal:workflow-controller:" + claims.processUuid;
 		}
 
+		// Re-check the Engine-owned workflow registration on every operation so
+		// ownership changes invalidate an already-issued run capability.
 		auto workflow = context.configuration()->getApp(std::string(WORKFLOW_DEFINITION_PREFIX) + claims.workflowId, false);
 		if (!workflow || workflow->getOwnerPrincipalId() != claims.ownerPrincipalId)
 			throw AuthorizationException("workflow capability owner binding is no longer current");
 
+		// permissions() also checks active status: role removal or principal disable takes
+		// effect immediately, without waiting for capability expiry.
 		const auto currentPermissions = context.security()->permissions(claims.ownerPrincipalId);
 		if (currentPermissions.count(operation) == 0)
 			throw AuthorizationException("workflow capability owner no longer allows this operation");
@@ -184,6 +202,8 @@ std::string RestBase::permissionCheck(const std::shared_ptr<HttpRequest> &messag
 {
 	const static char fname[] = "RestBase::permissionCheck() ";
 
+	// A user WebSocket is authenticated once during upgrade; Worker::process has already
+	// rejected any frame that tried to change that identity. Re-check current RBAC on every route.
 	if (!message->transportPrincipalId().empty())
 	{
 		Security::requirePermission(message->transportPrincipalId(), permission);
@@ -208,6 +228,8 @@ std::string RestBase::permissionCheck(const std::shared_ptr<HttpRequest> &messag
 		return validateInternalCapability(m_context, message, token, permission);
 	}
 
+	// REST and WebSocket side channels share the exact same Bearer parser and
+	// OIDC authentication boundary.
 	const auto tokenValidationResult =
 		Security::authenticateBearerAuthorization(message->m_headers.find(HTTP_HEADER_JWT_Authorization)->second);
 

@@ -25,6 +25,7 @@ namespace os
 		}
 	}
 
+	/// Windows has no real UIDs: hash the SID string into a stable pseudo-UID.
 	unsigned int hashSidToUid(const std::string &sidString);
 
 	/// Resolve a user name to its (uid, gid); no value when the user is unknown.

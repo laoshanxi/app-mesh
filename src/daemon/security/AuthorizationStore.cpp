@@ -25,8 +25,11 @@ namespace
 	const char *AUTH_STACK_CONFIG_FILE = "auth-stack.yaml";
 	// Dex static-password subject from the packaged admin userID; public identity metadata, not a credential.
 	const char *DEFAULT_FIRST_ADMIN_SUBJECT = "CiQyZDFjOGMzOC0zODk4LTRjODktYTc4Yi0zY2FhNDJmMjAzYzESBWxvY2Fs";
+	// Request-signing API keys per principal; the owner must revoke one before issuing more.
 	constexpr std::size_t MAX_API_KEYS_PER_PRINCIPAL = 10;
 
+	// Every permission identifier the policy accepts; role updates validate against this set
+	// so a typo cannot silently grant nothing or replicate to followers as a dead entry.
 	const std::set<std::string> &knownPermissions()
 	{
 		static const std::set<std::string> permissions{
@@ -94,6 +97,7 @@ namespace
 
 	const char *PROTECTED_SECRET_PREFIX = "sp1:";
 
+	// Encryption context bound to the key id, so a ciphertext moved between entries does not decrypt.
 	std::string apiKeySecretContext(const std::string &keyId) { return std::string("api_key") + '\0' + keyId; }
 
 	std::string readStoredSecret(const std::string &keyId, const std::string &stored)
@@ -139,6 +143,7 @@ void AuthorizationPrincipal::updateClaims(const Principal &principal)
 
 void AuthorizationPrincipal::updatePolicy(const Json::Value &json)
 {
+	// Strict reads: asString() would coerce wrong-typed scalars (42 -> "42").
 	if (json.isMember("status"))
 	{
 		const auto status = Utility::jsonStringField(json, "status");
@@ -154,6 +159,7 @@ void AuthorizationPrincipal::updatePolicy(const Json::Value &json)
 	{
 		if (!json["sandbox"].isObject())
 			throw std::invalid_argument("principal sandbox must be an object");
+		// An empty mode returns the principal to the node default.
 		m_sandboxMode = json["sandbox"].isMember("mode") ? Utility::jsonStringField(json["sandbox"], "mode") : std::string();
 		if (m_sandboxMode != "off" && m_sandboxMode != "write" && m_sandboxMode != "strict" && !m_sandboxMode.empty())
 			throw std::invalid_argument("principal sandbox.mode must be off, write, or strict");
@@ -202,10 +208,12 @@ AuthorizationStore::AuthorizationStore()
 void AuthorizationStore::init()
 {
 	const static char fname[] = "AuthorizationStore::init() ";
+	// Replica mode decides where the policy loads from and persists to; establish it before the first load.
 	const auto replicationSource = Utility::getenvTrimmed(AuthReplication::ENV_FROM);
 	if (!replicationSource.empty())
 	{
 		m_replicaMode = true;
+		// Follower-local accelerator, never a hand-edited policy file; work/auth/replication/ is mounted read-only.
 		m_replicaCacheFile = Utility::getWorkConfigFilePath("replica-policy.yaml");
 	}
 
@@ -226,6 +234,7 @@ void AuthorizationStore::init()
 	}
 	if (!loaded && m_replicaMode && Utility::isFileExist(m_replicaCacheFile))
 	{
+		// Load the last synced snapshot so a restart authorizes immediately; the schedule loop refreshes from the owner right after boot.
 		try
 		{
 			root = Utility::yamlToJson(YAML::LoadFile(m_replicaCacheFile));
@@ -246,6 +255,7 @@ void AuthorizationStore::init()
 		}
 		catch (const std::exception &e)
 		{
+			// An unreadable runtime policy (bad mode/owner after a manual copy) must not crash-loop the node.
 			LOG_ERR << fname << "authorization policy <" << file << "> is not readable: " << e.what()
 					<< "; falling back to the packaged policy. Fix the file mode (0600) and owner, or let cluster "
 					   "replication replace it.";
@@ -303,6 +313,8 @@ std::shared_ptr<AuthorizationPrincipal> AuthorizationStore::resolve(const Princi
 			throw AuthorizationException("OIDC principal is not provisioned in App Mesh");
 		if (!m_replicaMode)
 		{
+			// An external writer (appmesh-auth.sh add-user) may have bound this subject on disk after
+			// the policy loaded; adopt those bindings before a role-less auto-provision overwrites them.
 			mergeDiskPolicyLocked();
 			found = m_principals.find(principal.id());
 		}
@@ -318,6 +330,8 @@ std::shared_ptr<AuthorizationPrincipal> AuthorizationStore::resolve(const Princi
 		m_principals[principal.id()] = std::move(record);
 		if (!m_replicaMode)
 		{
+			// On a policy-owning node the first sight persists the role-less record;
+			// a replica keeps it in memory only: the owner snapshot is the policy.
 			try
 			{
 				saveLocked();
@@ -329,6 +343,8 @@ std::shared_ptr<AuthorizationPrincipal> AuthorizationStore::resolve(const Princi
 			}
 		}
 		found = m_principals.find(principal.id());
+		// First sight of this principal: pull the owner's binding for it promptly instead of waiting
+		// out the replication interval (no-op when replication is not configured).
 		AuthReplicator::instance().notifyPolicyMiss();
 	}
 	else
@@ -358,6 +374,8 @@ std::shared_ptr<AuthorizationPrincipal> AuthorizationStore::enrollFirstAdmin(con
 		throw AuthorizationException("App Mesh principal is not active");
 	if (m_firstAdminEnrolled || hasFirstAdminLocked())
 	{
+		// A retry after the role was committed but before the CLI session was saved is safe and
+		// should succeed for the same immutable Principal only.
 		if (found != m_principals.end() && found->second->roles().count(m_firstAdminRole) != 0)
 			return found->second;
 		throw AuthorizationException("first-admin enrollment is not available");
@@ -422,6 +440,8 @@ std::set<std::string> AuthorizationStore::permissions(const std::string &princip
 		if (auto found = m_roles.find(role); found != m_roles.end())
 			result.insert(found->second.begin(), found->second.end());
 	}
+	// app-view-all is a superset of app-view: expanding it here keeps every app-view-gated route
+	// (the owner-filtered application list) open to cluster-wide viewers such as monitoring roles.
 	if (result.count(PERMISSION_KEY_view_all_app) != 0)
 		result.insert(PERMISSION_KEY_view_app);
 	return result;
@@ -513,6 +533,8 @@ void AuthorizationStore::updatePrincipal(const std::string &principalId, const J
 			throw std::invalid_argument("principal issuer is immutable");
 		if (definition.isMember("subject") && GET_JSON_STR_VALUE(definition, "subject") != candidate->subject())
 			throw std::invalid_argument("principal subject is immutable");
+		// Without an explicit status an update to a tombstoned principal would answer success
+		// while it stays unusable; reviving is a deliberate act.
 		if (found->second->status() == "tombstoned" && !definition.isMember("status"))
 			throw std::invalid_argument(
 				"principal is tombstoned; set \"status\": \"active\" to restore it (\"disabled\" keeps it inert)");
@@ -521,6 +543,8 @@ void AuthorizationStore::updatePrincipal(const std::string &principalId, const J
 	validateRoles(candidate->roles());
 
 	const auto previous = found == m_principals.end() ? nullptr : found->second;
+	// The last active first-administrator binding must not be removed or deactivated: without it
+	// the policy can no longer be repaired through the API at all.
 	if (previous && previous->active() && previous->roles().count(m_firstAdminRole) != 0 &&
 		!(candidate->active() && candidate->roles().count(m_firstAdminRole) != 0) && activeFirstAdminCountLocked() <= 1)
 	{
@@ -590,6 +614,8 @@ void AuthorizationStore::deletePrincipal(const std::string &principalId)
 		}
 	}
 
+	// Keep the issuer/subject binding as a durable tombstone: erasing it would let provisioning
+	// recreate the subject as a new Principal; the API keys are credentials of a removed identity.
 	std::map<std::string, ApiKey> removedKeys;
 	for (auto it = m_apiKeys.begin(); it != m_apiKeys.end();)
 	{
@@ -640,6 +666,8 @@ void AuthorizationStore::updateRole(const std::string &role, const Json::Value &
 	const bool existed = found != m_roles.end();
 	if (existed && role == m_firstAdminRole)
 	{
+		// Emptying or stripping the first-administrator role below the ability to repair the policy
+		// locks every administrator out of the cluster; the delete path refuses it for the same reason.
 		for (const char *permission : {PERMISSION_KEY_role_update, PERMISSION_KEY_principal_update})
 		{
 			if (parsed.count(permission) == 0)
@@ -748,6 +776,7 @@ Json::Value AuthorizationStore::issueApiKey(const std::string &principalId)
 	}
 	LOG_INF << fname << "issued API key <" << key.keyId << "> for principal <" << principalId << ">";
 
+	// The secret is returned exactly once; apiKeysJson never includes it.
 	Json::Value result;
 	result["key_id"] = key.keyId;
 	result["principal"] = key.principalId;
@@ -809,6 +838,8 @@ bool AuthorizationStore::apiKeySecret(const std::string &keyId, std::string &pri
 	auto found = m_apiKeys.find(keyId);
 	if (found == m_apiKeys.end())
 		return false;
+	// The key's validity is bound to its owner's status: disabling the principal revokes its keys
+	// (verification fails closed) without the delete-level cascade, and a dangling owner never signs.
 	auto owner = m_principals.find(found->second.principalId);
 	if (owner == m_principals.end() || !owner->second->active())
 		return false;
@@ -839,6 +870,8 @@ bool AuthorizationStore::applyReplicatedPolicy(const Json::Value &root)
 	std::lock_guard guard(m_mutex);
 	const auto incoming = parsePolicy(root, ApiKeySecretEncoding::Plaintext);
 
+	// Single-writer replication: the owner snapshot wins over follower-local auto-provisioned
+	// records; it carries only scalar policy state, so serialized equality is a sound change test.
 	PolicyData current;
 	current.provisioningMode = m_provisioningMode;
 	current.firstAdminRole = m_firstAdminRole;
@@ -977,10 +1010,13 @@ AuthorizationStore::PolicyData AuthorizationStore::parsePolicy(const Json::Value
 			std::string secret;
 			if (encoding == ApiKeySecretEncoding::Plaintext)
 			{
+				// Wire snapshot: the owner sends the usable secret because followers must verify
+				// request HMACs; saveLocked() encrypts it under this node's key.
 				secret = GET_JSON_STR_VALUE(definition, "secret");
 			}
 			else
 			{
+				// Locally persisted policy: only ciphertext bound to this node's key is accepted.
 				try
 				{
 					secret = readStoredSecret(keyId, GET_JSON_STR_VALUE(definition, "secret"));
@@ -993,6 +1029,8 @@ AuthorizationStore::PolicyData AuthorizationStore::parsePolicy(const Json::Value
 					continue;
 				}
 			}
+			// Dangling keys (principal removed by an external policy edit) are dropped with a
+			// warning instead of failing the whole policy load.
 			if (principalId.empty() || secret.empty() || data.principals.count(principalId) == 0)
 			{
 				LOG_WAR << "AuthorizationStore::parsePolicy() dropped request-signing API key <" << keyId
@@ -1076,6 +1114,8 @@ void AuthorizationStore::initializeFirstAdminEnrollment()
 		Utility::removeFile(legacyProofPath);
 
 	const auto authRole = resolveAuthRole();
+	// A replica must never mint a local first-admin into its cache, so the role misconfiguration
+	// (standalone/owner on a replicating node) stays inert.
 	m_firstAdminEnrollmentEnabled =
 		authMode == BUILTIN_AUTH_MODE && (authRole == "standalone" || authRole == "owner") && !m_replicaMode;
 
@@ -1084,6 +1124,8 @@ void AuthorizationStore::initializeFirstAdminEnrollment()
 	const bool inferredEnrollment = hasFirstAdminLocked();
 	if (inferredEnrollment && !m_firstAdminEnrolled)
 	{
+		// Migration safety: a previously provisioned administrator permanently closes the one-time
+		// enrollment window even if the old file lacks the durable marker.
 		m_firstAdminEnrolled = true;
 		if (!m_replicaMode)
 			saveLocked();
@@ -1135,6 +1177,8 @@ void AuthorizationStore::mergeDiskPolicyLocked()
 			return;
 		const auto &authorization = root["Authorization"];
 
+		// Deleted roles/principals were removed from disk by the deleting call's saveLocked(), so
+		// disk-only entries are external additions and are adopted; in-memory entries keep their state.
 		if (authorization.isMember("roles") && authorization["roles"].isObject())
 		{
 			for (const auto &role : authorization["roles"].getMemberNames())
@@ -1167,6 +1211,8 @@ void AuthorizationStore::mergeDiskPolicyLocked()
 				LOG_INF << fname << "adopted on-disk principal binding <" << principalId << ">";
 			}
 		}
+		// Same rule for request-signing keys: entries added on disk by an external writer are
+		// adopted; in-memory state (and revocations) wins.
 		if (authorization.isMember("api_keys") && authorization["api_keys"].isObject())
 		{
 			for (const auto &keyId : authorization["api_keys"].getMemberNames())
@@ -1196,6 +1242,8 @@ void AuthorizationStore::mergeDiskPolicyLocked()
 	}
 	catch (const std::exception &e)
 	{
+		// The policy file may be concurrently replaced by an external writer; never break
+		// authentication or a policy update over a transient read.
 		LOG_WAR << fname << "could not merge the on-disk authorization policy: " << e.what();
 	}
 }
@@ -1217,6 +1265,8 @@ void AuthorizationStore::saveLocked() const
 	{
 		Json::Value entry;
 		entry["principal"] = key.principalId;
+		// At rest: encrypted with this node's key. The replication wire snapshot carries the
+		// plaintext secret for follower-side HMAC; the follower re-encrypts it when persisting.
 		entry["secret"] = SecretProtector::instance().protect(key.secret, apiKeySecretContext(keyId));
 		entry["created_at"] = key.createdAt;
 		apiKeys[keyId] = std::move(entry);
@@ -1225,9 +1275,12 @@ void AuthorizationStore::saveLocked() const
 	Json::Value root;
 	root["Authorization"] = std::move(authorization);
 
+	// A replica persists only its synced snapshot cache; the node-local authorization.yaml keeps
+	// its own (packaged) content untouched.
 	const auto path =
 		m_replicaMode ? m_replicaCacheFile : Utility::getConfigFilePath(APPMESH_AUTHORIZATION_CONFIG_FILE, true);
 	if (m_replicaMode)
+		// The image ships no work/config/; only the non-replica branch creates it.
 		Utility::createDirectory(fs::path(path).parent_path().string());
 	Utility::writeFileAtomic(path, Utility::jsonToYaml(root), 0600, "authorization configuration");
 }

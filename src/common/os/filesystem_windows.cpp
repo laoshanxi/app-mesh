@@ -155,6 +155,7 @@ namespace os
 			return false;
 		}
 
+		// Windows does not support POSIX file permissions.
 		return false;
 	}
 
@@ -181,6 +182,7 @@ namespace os
 			}
 			else
 			{
+				// GetTempFileNameA generates the unique file name itself (mkstemp-style), so the requested name is only a prefix truncated to 3 chars.
 				auto parentDir = fs::absolute(fileName).parent_path();
 				std::string prefix = fs::path(fileName).filename().string();
 				if (prefix.size() > 3)
@@ -199,6 +201,7 @@ namespace os
 			sa.nLength = sizeof(sa);
 			sa.bInheritHandle = FALSE;
 			sa.lpSecurityDescriptor = NULL;
+			// Owner-only mode needs an explicit DACL; on failure bail out rather than leave the file with inherited weak ACEs.
 			PSECURITY_DESCRIPTOR ownerOnly = NULL;
 			const bool ownerOnlyMode = (mode & 0600) != 0 && (mode & 0077) == 0;
 			if (ownerOnlyMode &&

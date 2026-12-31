@@ -6,7 +6,8 @@
 
 #include "ReplayGuard.h"
 
-/// evaluate() is pure: it decides, never replies; callers own the response.
+/// Per-request anti-replay and signature enforcement, the shared decision point for all three
+/// transports. evaluate() is pure: it decides, never replies; callers own the response.
 class RequestHardening
 {
 public:
@@ -19,6 +20,8 @@ public:
 		std::size_t bodySize = 0;
 		std::string bearer;             ///< raw Authorization value, empty when absent
 		std::string transportPrincipal; ///< WSS-pinned principal, empty otherwise
+		/// TCP/WSS transports can receive event frames; their per-message uuid doubles as the
+		/// replay nonce so old clients need no change.
 		bool persistentTransport = false;
 		std::string fallbackNonce; ///< request uuid
 		/// The four signature headers, empty when absent.
@@ -51,6 +54,8 @@ public:
 	RequestHardening() = default;
 
 	Decision evaluate(const Input &input);
+	/// Exposed for tests and for the daemon's own loopback internal capabilities,
+	/// which are loopback-only and TTL-bound (see InternalCapability).
 	const ReplayGuard &guard() const { return m_guard; }
 
 private:

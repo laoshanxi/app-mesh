@@ -157,6 +157,8 @@ namespace
 				return false;
 			}
 		}
+		// Anchor relative --config/--work-dir before initializeEnvironment() changes cwd;
+		// only config.yaml relative WorkingDirectory values resolve against HomeDir.
 		const auto anchorCwd = [](std::string &path)
 		{
 			if (!path.empty() && fs::path(path).is_relative())
@@ -211,6 +213,7 @@ public:
 	void runMainLoop();
 	void executeApplications();
 
+	/// Terminal shutdown (skips atexit); `exitCode` must reach the watchdog.
 	void performShutdown(int exitCode = 0);
 	void stopManagedApplications();
 	void cleanWorkerThreads();
@@ -235,6 +238,8 @@ int main(int argc, char *argv[])
 {
 	const static char fname[] = "main() ";
 
+	// First use on the main thread: a signal arriving before setup would
+	// otherwise run this static initialization inside the signal handler.
 	QuitHandler::instance();
 
 	DaemonOptions opts;
@@ -265,6 +270,7 @@ int main(int argc, char *argv[])
 	}
 }
 
+// Startup visibility: the locale variables decide how child applications encode their output.
 void AppMeshDaemon::logStartupEnvironment()
 {
 	const static char fname[] = "AppMeshDaemon::logStartupEnvironment() ";
@@ -292,6 +298,8 @@ int AppMeshDaemon::run(const DaemonOptions &opts)
 		initializeResourceLimits();
 		initializeConfiguration();
 		{
+			// Children resolve ports from these overrides first, so a --config/env
+			// deployment never dials or binds the shipped default ports.
 			auto config = Configuration::instance();
 			setProcessEnv("APPMESH_REST_TcpApiPort", std::to_string(config->getTcpApiPort()));
 			setProcessEnv("APPMESH_REST_WebSocketPort", std::to_string(config->getWebSocketPort()));
@@ -311,10 +319,16 @@ int AppMeshDaemon::run(const DaemonOptions &opts)
 		startStartupApplications();
 		prewarmAuthentication();
 		initializeRestService();
+		// Listeners verified: only a process that can serve pulls the owner
+		// policy, so a bind-failed generation never writes the replica cache.
 		AuthReplicator::instance().start();
 #if !defined(_WIN32)
+		// Reconcile App Mesh labeled containers against the restored registry: leftovers of
+		// removed applications are logged (deleted with APPMESH_DOCKER_ORPHAN_SWEEP=delete).
 		DockerApiProcess::sweepOrphanContainers();
 #endif
+		// Registered apps include the agent re-added above: run-instance stdout
+		// orphaned by a restart inside the exit-grace window is reclaimed here.
 		Configuration::instance()->sweepOrphanStdoutFiles();
 		runMainLoop();
 	}
@@ -374,6 +388,8 @@ void AppMeshDaemon::initializeServices()
 {
 	const static char fname[] = "AppMeshDaemon::initializeServices() ";
 
+	// Construct singletons on the main thread before workers can race their
+	// first use. TimerManager and ProcessService start their own io threads.
 	TIMER_MANAGER::instance();
 	ProcessService::instance();
 	QuitHandler::instance();
@@ -417,6 +433,8 @@ void AppMeshDaemon::initializeSecurity()
 
 	Security::init();
 	TenancyStore::instance().initialize();
+	// The replication worker starts only after the listeners verified bind (see
+	// run()): a process that cannot serve must not pull, apply or persist.
 
 	LOG_INF << fname << "Security initialized";
 }
@@ -425,11 +443,15 @@ void AppMeshDaemon::initializeDaemonContext()
 {
 	const static char fname[] = "AppMeshDaemon::initializeDaemonContext() ";
 
+	// Composition root: the REST layer, worker pool and event dispatcher are
+	// built here with Configuration and Security already initialized.
 	m_context = std::make_unique<DaemonContext>(Configuration::instance(), Security::instance());
 
 	LOG_INF << fname << "Daemon context initialized";
 }
 
+// One-shot upgrade from the pre-split layout (work/{tmp,stdout,stdin,shell}).
+// The throwing renames abort startup: dropping user data silently is worse.
 static void migrateLegacyDirectories(const std::string &workDir, const std::string &runtimeDir, const std::string &stdoutDir,
 									 const std::string &shareDir)
 {
@@ -449,16 +471,19 @@ static void migrateLegacyDirectories(const std::string &workDir, const std::stri
 	const fs::path legacyTmp = fs::path(workDir) / "tmp";
 	if (fs::exists(legacyTmp))
 	{
+		// Daemon-private residue moves under runtime/; the rest is app data for share/.
 		moveEntry(legacyTmp / APPMESH_WORK_UPLOAD_DIR, fs::path(runtimeDir) / APPMESH_WORK_UPLOAD_DIR);
 		moveEntry(legacyTmp / SNAPSHOT_FILE_NAME, fs::path(runtimeDir) / SNAPSHOT_FILE_NAME);
+		// rename keeps the legacy modes; re-pin the daemon-private ones.
 		std::error_code permsEc;
 		fs::permissions(fs::path(runtimeDir) / APPMESH_WORK_UPLOAD_DIR, fs::perms::owner_all, permsEc);
 		fs::permissions(fs::path(runtimeDir) / SNAPSHOT_FILE_NAME, fs::perms::owner_read | fs::perms::owner_write, permsEc);
 		for (const auto &entry : fs::directory_iterator(legacyTmp))
 			moveEntry(entry.path(), fs::path(shareDir) / entry.path().filename());
-		fs::remove(legacyTmp);
+		fs::remove(legacyTmp); // fails loudly on anything left behind
 	}
 
+	// Stdout history is kept; a same-named file (only possible on a re-run) keeps both.
 	const fs::path legacyStdout = fs::path(workDir) / "stdout";
 	std::error_code ec;
 	if (fs::exists(legacyStdout, ec))
@@ -474,6 +499,7 @@ static void migrateLegacyDirectories(const std::string &workDir, const std::stri
 		fs::remove(legacyStdout);
 	}
 
+	// Transient residue: stdin temp files, scripts rebuilt every startup.
 	Utility::removeDir((fs::path(workDir) / "stdin").string());
 	Utility::removeDir((fs::path(workDir) / "shell").string());
 }
@@ -484,7 +510,11 @@ void AppMeshDaemon::initializeDirectories()
 
 	auto config = Configuration::instance();
 
+	// runtime/ holds daemon-private state, share/ is a sticky world-writable exchange
+	// area, workspaces/ the sandbox root.
 	Utility::createDirectory(config->getWorkDir());
+	// Execution users must reach runtime/, share/ and workspaces/ below it, whatever
+	// mode an installer or a container entrypoint left on the directory.
 	std::error_code workPermsEc;
 	const fs::path workDirPath(config->getWorkDir());
 	const auto workDirStatus = fs::status(workDirPath, workPermsEc);
@@ -502,17 +532,24 @@ void AppMeshDaemon::initializeDirectories()
 	const auto shareDir = config->getWorkShareDir();
 	const auto workspacesDir = (fs::path(config->getWorkDir()) / APPMESH_WORKSPACES_DIR).string();
 
+	// Stale scripts from an unclean shutdown must not block script names, and
+	// stale launch stdin files have no reader left.
 	Utility::removeDir(shellDir);
 	Utility::removeDir(stdinDir);
 
+	// No chown to the default exec user: runtime/ stays daemon-private and
+	// share/'s sticky-bit owner must stay the daemon user.
 	const fs::perms traverseOnly = fs::perms::owner_all | fs::perms::group_exec | fs::perms::others_exec;
 	Utility::createDirectory(runtimeDir, traverseOnly);
 	Utility::createDirectory(stdoutDir, fs::perms::owner_all);
 	Utility::createDirectory(stdinDir, fs::perms::owner_all);
+	// Scripts are per-file chowned to the exec user; others only traverse.
 	Utility::createDirectory(shellDir, traverseOnly);
 	Utility::createDirectory(uploadDir, fs::perms::owner_all);
 	Utility::createDirectory(shareDir,
 							 fs::perms::owner_all | fs::perms::group_all | fs::perms::others_all | fs::perms::sticky_bit);
+	// createDirectory only chmods on first create; re-apply in case the agent
+	// pre-created share/ with a private mode before the daemon ever ran.
 	std::error_code sharePermsEc;
 	fs::permissions(fs::path(shareDir),
 					fs::perms::owner_all | fs::perms::group_all | fs::perms::others_all | fs::perms::sticky_bit,
@@ -543,6 +580,7 @@ void AppMeshDaemon::recoverApplications()
 	const fs::path workAppsDir = fs::path(Utility::getWorkDir()) / APPMESH_APPLICATION_DIR;
 	Utility::createDirectory(workAppsDir.string(), fs::perms::owner_all);
 
+	// Seed bundled app definitions into <Work>/apps once per filename so deletions stay deleted.
 	std::map<std::string, fs::path> candidates;
 	const fs::path homeDir(Utility::getHomeDir());
 	const fs::path homeAppsDir = homeDir / APPMESH_APPLICATION_DIR;
@@ -573,6 +611,7 @@ void AppMeshDaemon::recoverApplications()
 		std::ifstream in(seededMarker);
 		if (!in.is_open())
 		{
+			// An unreadable marker must not resurrect operator-deleted apps.
 			LOG_WAR << fname << "Cannot read seeded-app marker <" << seededMarker.string() << ">; skipping seeding";
 		}
 		else
@@ -658,6 +697,7 @@ void AppMeshDaemon::verifyListenerAddress(const trantor::InetAddress &addr, cons
 		return;
 	}
 
+	// Same option as the listeners before bind, so a TIME_WAIT socket is not a conflict.
 	const int reuse = 1;
 	if (::setsockopt(probe, SOL_SOCKET, SO_REUSEADDR, reinterpret_cast<const char *>(&reuse), sizeof(reuse)) != 0)
 		LOG_WAR << fname << "Failed to set SO_REUSEADDR on the probe socket: " << last_error_msg();
@@ -679,6 +719,8 @@ void AppMeshDaemon::verifyListenerAddress(const trantor::InetAddress &addr, cons
 	}
 }
 
+// First-run TLS bootstrap, before initializeSecurity() and any managed app:
+// the OIDC verifier, identity gRPC material and inherited APPMESH_CA all need it.
 void AppMeshDaemon::provisionTlsMaterial()
 {
 	const static char fname[] = "AppMeshDaemon::provisionTlsMaterial() ";
@@ -697,6 +739,8 @@ void AppMeshDaemon::provisionTlsMaterial()
 #else
 	const fs::path certScript = homeDirPath / "ssl" / "generate_ssl_cert.sh";
 #endif
+	// Generate only for the packaged default pair: a custom relative path means
+	// the operator owns those files and a self-signed set would be dead weight.
 	const bool defaultPair = fs::path(certRel).lexically_normal() == "ssl/server.pem" &&
 							 fs::path(keyRel).lexically_normal() == "ssl/server-key.pem";
 	const bool certPresent = defaultPair && (Utility::isFileExist((workDirPath / certRel).string()) ||
@@ -766,6 +810,8 @@ void AppMeshDaemon::provisionTlsMaterial()
 #endif
 	}
 
+	// Children (identity, workflow, py-task, ...) inherit the effective CA;
+	// an operator-provided APPMESH_CA always wins. CA directories count too.
 	if (Utility::getenvTrimmed("APPMESH_CA").empty())
 	{
 		const auto caPath = Utility::resolveReadablePath(config->getSSLCaPath());
@@ -785,6 +831,8 @@ void AppMeshDaemon::initializeRestService()
 		LOG_INF << fname << "REST service is disabled, skipping initialization";
 		return;
 	}
+	// TLS-at-gateway shape: an upstream LB/gateway/sidecar terminates TLS and
+	// forwards plaintext on a trusted network. Plaintext is always explicit.
 	const bool sslEnabled = config->getSslEnabled();
 	if (!sslEnabled)
 	{
@@ -837,6 +885,8 @@ void AppMeshDaemon::initializeRestService()
 					   "REST.RestListenAddress to a loopback interface or remove REST.AnonymousRoles";
 	}
 
+	// TLS TCP service (length-prefixed msgpack frames, same request pipeline
+	// as the WebSocket transport); port 0 disables the listener.
 	if (config->getTcpApiPort())
 	{
 		const trantor::InetAddress tcpAddr(listenIp, static_cast<uint16_t>(config->getTcpApiPort()), listenV6);
@@ -894,6 +944,8 @@ void AppMeshDaemon::startAgentApplication()
 		}
 	}
 #if !defined(_WIN32)
+	// Docker applications dial back through the agent's docker proxy; surface a broken channel
+	// at boot instead of the first container start's 407 (freshly created or restored agent alike).
 	DockerApiProcess::selfCheckDockerAgent();
 #endif
 }
@@ -957,7 +1009,10 @@ void AppMeshDaemon::runMainLoop()
 	fs::current_path(config->getRuntimeDir());
 	LOG_INF << fname << "Entered working directory: " << fs::current_path().string();
 
+	// Health checks run on a resident worker that sleeps a fixed time between
+	// rounds; each check spawns a process and must stay off this loop.
 	m_context->healthCheckTask().start();
+	// JWKS refresh every 1800 ticks (~30 min): half the cache TTL, off the request threads.
 	int authRefreshTick = 0;
 	LOG_INF << fname << "Entering main application monitoring loop";
 
@@ -967,15 +1022,19 @@ void AppMeshDaemon::runMainLoop()
 		{
 			executeApplications();
 
+			// Interruptible: an exit request wakes this immediately instead of
+			// waiting out the schedule interval.
 			if (QuitHandler::instance()->waitForExit(std::chrono::seconds(config->getScheduleInterval())))
 				break;
 
+			// Deferred from the signal handler: the reload must run off it.
 			Configuration::reloadOnSignal();
 
 			m_context->persistManager().persistSnapshot();
 			if (authRefreshTick++ % 1800 == 0)
 				refreshAuthenticationCache();
 
+			// Refresh all process metrics once per completed scrape.
 			if (config->prometheusEnabled())
 			{
 				const auto scrapeGeneration = m_context->restHandler().prometheusScrapeGeneration();
@@ -1023,6 +1082,8 @@ void AppMeshDaemon::startStartupApplications()
 	const auto retryInterval = std::chrono::seconds(1);
 
 	auto config = Configuration::instance();
+	// Managed app commands use ../../script-style paths; runtime/ sits two
+	// levels below the install root. Match the main scheduler's cwd.
 	fs::current_path(config->getRuntimeDir());
 	LOG_INF << fname << "Entered working directory: " << fs::current_path().string();
 
@@ -1184,12 +1245,17 @@ void AppMeshDaemon::performShutdown(int exitCode)
 	LOG_INF << fname << "Beginning shutdown sequence";
 
 	QuitHandler::instance()->requestExit();
+	// A startup failure before Configuration::instance() is set has no application list.
 	if (Configuration::instance())
 		stopManagedApplications();
 	else
 		LOG_WAR << fname << "Configuration is not initialized, skipping application shutdown";
+	// Exit finalization ran on the ProcessService thread while the apps
+	// stopped; it can be shut down before the workers drain.
 	ProcessService::instance()->shutdown();
 
+	// Drain the workers before the transports: a queued reply still holds a
+	// connection whose event loop must stay alive until the reply is sent.
 	cleanWorkerThreads();
 
 	TcpAdaptor::instance()->stop();
@@ -1200,6 +1266,7 @@ void AppMeshDaemon::performShutdown(int exitCode)
 	LOG_INF << fname << "AppMesh daemon exited";
 
 	spdlog::shutdown();
+	// Terminal exit: skip atexit and static destructors on purpose.
 	_exit(exitCode);
 }
 
@@ -1221,6 +1288,8 @@ void AppMeshDaemon::stopManagedApplications()
 			continue;
 		try
 		{
+			// destroy() is intentionally non-persistent here: package removal and
+			// ordinary service restarts must not rewrite each App's enabled state.
 			app->destroy();
 			LOG_INF << fname << "Stopped application <" << app->getName() << ">";
 		}
@@ -1239,6 +1308,7 @@ void AppMeshDaemon::cleanWorkerThreads()
 {
 	const static char fname[] = "AppMeshDaemon::cleanWorkerThreads() ";
 
+	// A startup failure before the context exists has no workers to drain.
 	if (m_context)
 	{
 		m_context->worker().shutdown();
@@ -1253,6 +1323,8 @@ void AppMeshDaemon::cleanupResources()
 
 	try
 	{
+		// Only the lock owner may remove the PID file; a failed second instance shares the path.
+		// A refused unlink is harmless: the lock, not the file, decides whether a daemon runs.
 		std::error_code ignored;
 		if (Utility::ownsPidFileLock())
 			fs::remove(Utility::getPidFilePath(), ignored);

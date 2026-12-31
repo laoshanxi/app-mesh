@@ -33,12 +33,14 @@ namespace
 	constexpr long long CGROUP_V1_UNLIMITED_THRESHOLD = 9223372036854771712LL;
 	std::mutex cgroupV2ManagementMutex;
 #if defined(__linux__)
+	// Linux-only helpers: unguarded symbols would trip unused warnings on non-Linux builds.
 	constexpr long long MIN_MEMORY_LIMIT_BYTES = 4 * 1024 * 1024;
 	constexpr long long MIN_CPU_QUOTA_US = 1000; // kernel minimum CFS quota
 	std::once_flag cgroupV1MountOnce;
 	std::once_flag cgroupV2MountOnce;
 #endif
 
+	/// Parse a decimal CPU index; nullopt when it does not fit in int.
 	std::optional<int> parseCpuIndex(const std::string &text)
 	{
 		char *end = nullptr;
@@ -50,6 +52,7 @@ namespace
 		return static_cast<int>(value);
 	}
 
+	/// Parse CPU set string like "0-3,5,7-9" and count CPUs
 	int parseCpuSetString(const std::string &cpuSetStr)
 	{
 		int cpuCount = 0;
@@ -245,6 +248,7 @@ namespace
 	}
 
 #if defined(__linux__)
+	// Iterates /proc/mounts entries; the visitor returns false to stop early.
 	template <typename Visitor> bool forEachMountEntry(const Visitor &visitor)
 	{
 		std::unique_ptr<FILE, int (*)(FILE *)> file(fopen("/proc/mounts", "r"), fclose);
@@ -333,6 +337,8 @@ int LinuxCgroup::hostCpuCount()
 #if !defined(__linux__)
 	return 0;
 #else
+	// Resolved once: limits cannot change while the daemon runs; cpuShares is
+	// non-zero so create() returns a real handler instead of the null one.
 	static const int count = []()
 	{
 		static auto cgroup = LinuxCgroup::create(0, 0, 100);
@@ -374,6 +380,8 @@ bool LinuxCgroup::isApplicationLimitEnforceable()
 #if !defined(__linux__)
 	return false;
 #else
+	// v2 relies on the delegated application root prepared at startup; v1 applies
+	// limits directly under its controller mounts and keeps the start-time checks.
 	const auto version = detectCgroupVersion();
 	return version == CgroupVersion::V1 || (version == CgroupVersion::V2 && LinuxCgroupV2::managementInitialized());
 #endif
@@ -564,6 +572,7 @@ LinuxCgroupV1::LinuxCgroupV1(long long memoryLimitBytes, long long memorySwapByt
 		m_memoryLimitBytes = MIN_MEMORY_LIMIT_BYTES;
 	}
 
+	// The public value is swap-only; cgroup v1 writes memory+swap to memsw.
 	if (m_swapLimitSpecified)
 	{
 		if (m_memoryLimitBytes <= 0)
@@ -857,6 +866,7 @@ bool LinuxCgroupV1::applyMemoryLimit(const std::string &cgroupPath)
 
 bool LinuxCgroupV1::applySwapLimit(const std::string &cgroupPath)
 {
+	// In v1, memsw includes memory+swap, so it must be >= memory.limit_in_bytes
 	std::string swapLimitFile = cgroupPath + "/memory.memsw.limit_in_bytes";
 	return writeValueToFile(swapLimitFile, m_memorySwapBytes);
 }
@@ -893,6 +903,7 @@ void LinuxCgroupV1::cleanup()
 
 	if (!m_cgroupMemoryPath.empty() && Utility::isDirExist(m_cgroupMemoryPath))
 	{
+		// Force memory reclaim before removal; rmdir can fail while pages are still charged.
 		std::string forceEmptyFile = m_cgroupMemoryPath + "/memory.force_empty";
 		writeValueToFile(forceEmptyFile, 0);
 		killResidualsAndRemove(m_cgroupMemoryPath, "tasks");
@@ -956,6 +967,8 @@ void LinuxCgroupV2::prepareGroup(const std::string &appName, int index)
 	if (!isSafeCgroupComponent(appName) || index < 0)
 		throw std::invalid_argument("unsafe cgroup application component");
 
+	// Move the daemon into its leaf BEFORE the fork: the forked child then inherits
+	// the leaf and joins the application leaf itself at exec time.
 	initializeManagement();
 	std::lock_guard managementGuard(cgroupV2ManagementMutex);
 	const auto perm = fs::perms::owner_all | fs::perms::group_exec | fs::perms::others_exec;
@@ -1015,6 +1028,8 @@ void LinuxCgroupV2::initializeManagement()
 
 bool LinuxCgroupV2::managementInitialized()
 {
+	// Read under the management mutex: initializeManagement() publishes the flag
+	// from an arbitrary start/attach thread.
 	std::lock_guard managementGuard(cgroupV2ManagementMutex);
 	return !s_cgroupManagementRootDir.empty();
 }
@@ -1076,6 +1091,8 @@ bool LinuxCgroupV2::enableControllers(const std::string &cgroupPath)
 	if (current != root)
 		return false;
 
+	// Enable controllers from the root down: a child can only use controllers
+	// already enabled in its parents' subtree_control.
 	std::reverse(pathComponents.begin(), pathComponents.end());
 
 	for (const auto &component : pathComponents)
@@ -1126,6 +1143,7 @@ bool LinuxCgroupV2::applyMemoryLimit(const std::string &cgroupPath)
 			return false;
 	}
 
+	// v2 tracks swap separately (memory.swap.max), unlike v1's combined memsw limit.
 	if (m_swapLimitSpecified)
 	{
 		std::string swapMaxFile = cgroupPath + "/memory.swap.max";
@@ -1181,6 +1199,8 @@ void LinuxCgroupV2::cleanup()
 
 long long LinuxCgroupV2::sharesToWeight(long long shares)
 {
+	// Convert v1 cpu.shares (2-262144, default 1024) to v2 cpu.weight (1-10000,
+	// default 100): weight = 1 + ((shares - 2) * 9999) / 262142
 	if (shares <= 0)
 		return DEFAULT_CPU_WEIGHT;
 
@@ -1188,6 +1208,7 @@ long long LinuxCgroupV2::sharesToWeight(long long shares)
 	return 1 + ((clamped - 2) * 9999) / 262142;
 }
 
+// Maps a cgroup v1 memory file name to its v2 equivalent; unknown names pass through.
 static std::string mapV1MemoryNameToV2(const std::string &name)
 {
 	if (name == "memory.limit_in_bytes")

@@ -9,6 +9,8 @@
 
 namespace
 {
+	// Audit label for a bare token line (the shared file carries no label column); it must stay
+	// non-empty — an empty matchToken return is the "no match" sentinel behind the endpoint's 401.
 	constexpr const char *UNLABELED_TOKEN_LABEL = "shared";
 }
 
@@ -41,6 +43,7 @@ namespace AuthReplication
 		std::string matched;
 		for (const auto &accepted : tokens)
 		{
+			// Every entry is compared, no early exit, so the matching position is not observable.
 			if (Utility::secureCompare(presented, accepted.token))
 				matched = accepted.label;
 		}

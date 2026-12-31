@@ -30,6 +30,7 @@ RequestSignature::Verification RequestSignature::verify(const std::string &metho
 	std::string secret;
 	if (!Security::instance()->apiKeySecret(keyId, result.principalId, secret))
 	{
+		// Do not disclose whether the key exists.
 		result.principalId.clear();
 		result.reason = "unknown request signing key";
 		return result;

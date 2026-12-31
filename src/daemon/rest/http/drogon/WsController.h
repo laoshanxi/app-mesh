@@ -18,6 +18,8 @@ namespace dgn
 					  drogon::FilterChainCallback &&fccb) override;
 	};
 
+	/// Catch-all WebSocket endpoint registered via registerWebSocketControllerRegex() in Adaptor.cpp:
+	/// all frames carry msgpack-serialized Request objects and share the REST worker pipeline.
 	class WsController : public drogon::WebSocketController<WsController>
 	{
 	public:
@@ -29,6 +31,7 @@ namespace dgn
 		/// Referenced by the adaptor at registration time so this translation unit is never dropped by the linker.
 		static const std::string &registrationName() { return classTypeName(); }
 
+		/// Registered manually via registerWebSocketControllerRegex(), so the static path list stays empty.
 		WS_PATH_LIST_BEGIN
 		WS_PATH_LIST_END
 	};

@@ -183,6 +183,8 @@ namespace
 		ICONV_SPLIT_TAIL
 	};
 
+	// Strict conversion (no //TRANSLIT): the first invalid sequence rejects the candidate.
+	// ICONV_SPLIT_TAIL: output holds the converted prefix, tailBytes the unconverted trailing count.
 	IconvOutcome iconvToUtf8(const std::string &input, const char *fromCode, std::string &output, size_t &tailBytes)
 	{
 		output.clear();
@@ -279,6 +281,7 @@ namespace
 		return {count, covered};
 	}
 
+	// Keep valid UTF-8 and replace each stray byte with U+FFFD.
 	std::string utf8ReplaceInvalid(const std::string &input)
 	{
 		std::string out;
@@ -300,6 +303,8 @@ namespace
 		return out;
 	}
 
+	// GBK/CJK code pages and CP1252 accept almost any byte string, so strict acceptance alone is weak evidence;
+	// with >= 2 multi-byte UTF-8 sequences covering half the buffer, treat as UTF-8 and replace only stray bytes.
 	bool utf8EvidenceBeatsCandidate(const std::string &input)
 	{
 		const auto [count, covered] = utf8MultibyteEvidence(input);
@@ -380,6 +385,8 @@ std::string Utility::fileBytesToUtf8(const std::string &input)
 
 	if (input.size() >= 2)
 	{
+		// UTF-16 BOM: convert complete 16-bit units (a trailing odd byte is dropped, mirroring the Windows path);
+		// keep the original bytes when the payload is not decodable.
 		const bool utf16Le = static_cast<unsigned char>(input[0]) == 0xFF && static_cast<unsigned char>(input[1]) == 0xFE;
 		const bool utf16Be = static_cast<unsigned char>(input[0]) == 0xFE && static_cast<unsigned char>(input[1]) == 0xFF;
 		if (utf16Le || utf16Be)
@@ -402,12 +409,15 @@ std::string Utility::fileBytesToUtf8(const std::string &input)
 		return input;
 	}
 
+	// A chunk boundary can cut a UTF-8 character: the incomplete tail must not trigger GBK re-detection below,
+	// since the prefix is already correct UTF-8 and the tail bytes continue in the next chunk.
 	const size_t tail = utf8IncompleteTailBytes(input);
 	if (tail > 0 && isValidUTF8(input.substr(0, input.size() - tail)))
 	{
 		return input;
 	}
 
+	// First strictly-converting candidate wins; an EINVAL split tail passes through unchanged for the next chunk.
 	for (const EncodingCandidate &candidate : ENCODING_CANDIDATES)
 	{
 		if (candidate.iconvName == nullptr)
@@ -431,6 +441,7 @@ std::string Utility::fileBytesToUtf8(const std::string &input)
 		}
 	}
 
+	// No candidate matched: keep the original bytes; JSON serialization replaces invalid UTF-8 with U+FFFD.
 	return input;
 #endif
 }

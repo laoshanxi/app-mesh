@@ -45,6 +45,7 @@ namespace
 	std::atomic<int> s_cgroupLeafIndex{0};
 
 #if !defined(_WIN32)
+	// Child stdout redirection pipe: returns {readEnd, writeEnd}, or {-1, -1} on failure.
 	std::pair<int, int> createStdoutPipe()
 	{
 		const static char fname[] = "createStdoutPipe() ";
@@ -67,6 +68,7 @@ namespace
 	}
 #endif
 
+	// Resolve argv[0] the way the spawn API would: paths pass through, bare names search the daemon's PATH; empty when no candidate.
 	std::string resolveExecutablePath(const std::string &command)
 	{
 		if (command.find('/') != std::string::npos
@@ -91,8 +93,10 @@ namespace
 			const auto sep = search.find(search.back(), pos);
 			const auto dir = search.substr(pos, sep == std::string::npos ? std::string::npos : sep - pos);
 			pos = (sep == std::string::npos) ? search.size() : sep + 1;
+			// An empty PATH element means the current directory.
 			const auto candidate = dir.empty() ? ("./" + command) : (dir + "/" + command);
 #if defined(_WIN32)
+			// The CRT has no execute bit: existence is the check.
 			if (Utility::isFileExist(candidate))
 				return candidate;
 #else
@@ -108,6 +112,7 @@ namespace
 #else
 	using EnvStrings = std::vector<std::string>;
 #endif
+	// Daemon env merged with app overrides into "K=V" strings; the launcher replaces the child environment instead of inheriting.
 	EnvStrings buildChildEnvironment(const std::map<std::string, std::string> &envMap)
 	{
 		auto merged = Utility::getenvs();
@@ -129,6 +134,7 @@ namespace
 #endif
 	}
 
+	// The fd guards store HANDLEs on Windows: this must return one there, not a CRT descriptor CloseHandle would corrupt.
 	native_fd openStdioFile(const char *path, bool readOnly)
 	{
 #if defined(_WIN32)
@@ -143,6 +149,7 @@ namespace
 	}
 
 #if !defined(_WIN32)
+	// Quote one command-line token so it stays a single argv element: only quote-protected text survives shell tokenization.
 	std::string quoteArgvToken(const std::string &value)
 	{
 		std::string out = "'";
@@ -164,6 +171,7 @@ namespace
 		return std::all_of(name.begin(), name.end(), [](unsigned char c) { return std::isalnum(c) || c == '_'; });
 	}
 
+	// sudo --login resets the env (env_reset); re-inject daemon/app variables via "env" so protocol keys survive the switch.
 	std::string wrapSudoLoginCommand(const std::string &sudoUser, const std::map<std::string, std::string> &envMap,
 									 const std::string &cmd)
 	{
@@ -201,10 +209,12 @@ struct AppProcess::Lifecycle
 
 	std::atomic<ExitPhase> exitPhase{ExitPhase::Active};
 	std::atomic<bool> terminating{false};
+	// Set while a polled-exit inspect is pending on the poll thread; keeps scheduler ticks from stacking blocking backend requests.
 	std::atomic<bool> exitPollInFlight{false};
 
 	mutable std::mutex mutex;
 	std::condition_variable completionCv;
+	// Set together with the finalization hand-off; guards against a second onExit posting finalizeExit twice.
 	bool finalizeScheduled{false};
 	StartPhase startPhase{StartPhase::Pending};
 	std::string startError;
@@ -234,14 +244,17 @@ AppProcess::~AppProcess()
 	const static char fname[] = "AppProcess::~AppProcess() ";
 	LOG_DBG << fname << "Entered";
 
+	// Destructors must not throw: shutdown may already have torn down the asio services.
 	try
 	{
+		// No shared owner remains, so kill/reap directly instead of queuing an exit callback that would need shared_from_this().
 		if (running())
 		{
 			m_lifecycle->terminating.store(true, std::memory_order_release);
 			terminateImpl();
 		}
 
+		// Idempotent: exit finalization may have cleaned resources already.
 		cleanupResources();
 		Utility::removeFile(m_stdoutFileName + STDOUT_BAK_POSTFIX);
 	}
@@ -261,6 +274,7 @@ ProcessStartResult AppProcess::start(std::string cmd, std::string user, std::str
 	const bool accepted = isStartAccepted();
 	if (!accepted)
 		cleanupResources();
+	// A stop request may win before the backend publishes its PID/container ID; once accepted, honor it through the idempotent entry point.
 	if (accepted && m_lifecycle->terminating.load(std::memory_order_acquire))
 		terminate();
 	ProcessStartResult result;
@@ -278,6 +292,8 @@ void AppProcess::terminate()
 {
 	m_lifecycle->terminating.store(true, std::memory_order_release);
 	const auto terminated = terminateImpl();
+	// Derived backends detach their host PID/container without a child-exit callback; this synthetic report covers them and
+	// timer-driven termination. The exit-phase guard deduplicates native callbacks.
 	if (terminated && isStartAccepted() && lastPid() > 1)
 		onExit(FORCED_TERMINATION_EXIT_CODE);
 }
@@ -285,6 +301,8 @@ void AppProcess::terminate()
 void AppProcess::scheduleTermination(std::size_t timeout, const std::string &from)
 {
 	const static char fname[] = "AppProcess::scheduleTermination() ";
+	// Publish the timer ID before exit cleanup can cancel it. Timer callbacks run
+	// without TimerManager's internal locks, so this lock order has no reverse edge.
 	std::lock_guard guard(m_lifecycle->mutex);
 	if (m_lifecycle->exitPhase.load(std::memory_order_relaxed) != Lifecycle::ExitPhase::Active)
 		return;
@@ -301,6 +319,8 @@ void AppProcess::scheduleTermination(std::size_t timeout, const std::string &fro
 
 bool AppProcess::running() const
 {
+	// attach()/startImpl()/terminateImpl() publish PID and start token while holding this mutex; onExit() invalidates
+	// only the PID without it, so a reader never pairs a live PID with a token from another run.
 	std::lock_guard guard(m_processMutex);
 	return sameProcessRunning(m_pid.load(std::memory_order_relaxed), m_processStartToken);
 }
@@ -349,6 +369,7 @@ const std::string AppProcess::startError() const
 
 const std::string AppProcess::getOutputMsg(long *position, int maxSize, bool readLine)
 {
+	// m_stdoutFileName is guarded by m_processMutex, not m_outFileMutex.
 	std::string stdoutFileName;
 	{
 		std::lock_guard guard(m_processMutex);
@@ -361,19 +382,26 @@ const std::string AppProcess::getOutputMsg(long *position, int maxSize, bool rea
 long AppProcess::writeStdin(const std::vector<std::uint8_t> &data, bool closePipe)
 {
 	const static char fname[] = "AppProcess::writeStdin() ";
+	// Registration rejects stdin:"pipe" on Windows; this stub keeps the process library compilable
+	// where ::write(native_fd) does not exist.
 #if defined(_WIN32)
 	(void)data;
 	(void)closePipe;
 	throw std::runtime_error("stdin pipe is not supported on Windows");
 #else
+	// The fd is read and closed under the stdin-write mutex (cleanupResources uses the same lock):
+	// a racing injector never sees a reused descriptor.
 	std::lock_guard guard(m_stdinWriteMutex);
 	const auto fd = m_stdinWriteHandler.get();
 	if (fd == INVALID_FD)
 	{
+		// Closing an interaction that never (or no longer) has a pipe is an idempotent EOF, not an error:
+		// the client is ending a conversation that ended first.
 		if (closePipe && data.empty())
 			return 0;
 		throw std::runtime_error("stdin pipe is not open");
 	}
+	// Non-blocking writes leave a slow consumer a partial write, not a blocked worker thread.
 	std::size_t written = 0;
 	while (written < data.size())
 	{
@@ -432,6 +460,7 @@ AppProcess::getProcessDetails(void *ptree, bool includeTreeString, bool metricsS
 
 		const auto curSampleTime = std::chrono::steady_clock::now();
 		const auto curProcCpuTime = tree->totalCpuTime();
+		// Process-time units per platform: Windows ms, Apple ns, Linux clock ticks.
 		double cpuTimeUnitsPerSecond = 1000.0;
 #if defined(__APPLE__)
 		cpuTimeUnitsPerSecond = 1000000000.0;
@@ -440,6 +469,7 @@ AppProcess::getProcessDetails(void *ptree, bool includeTreeString, bool metricsS
 		cpuTimeUnitsPerSecond = clockTicks > 0 ? static_cast<double>(clockTicks) : 100.0;
 #endif
 
+		// Prometheus and runtime reads use independent deltas so API traffic cannot distort metrics.
 		auto &lastProcCpuTime = metricsSample ? m_lastMetricProcCpuTime : m_lastProcCpuTime;
 		auto &lastCpuSampleTime = metricsSample ? m_lastMetricCpuSampleTime : m_lastCpuSampleTime;
 		float cpuUsage = 0.0f;
@@ -460,6 +490,8 @@ AppProcess::getProcessDetails(void *ptree, bool includeTreeString, bool metricsS
 	}
 	catch (const std::exception &e)
 	{
+		// A monitored child can exit mid-sweep, making a /proc read fail (ESRCH / truncated read): benign
+		// "process gone" race as in the null-tree case; report failure so callers skip runtime details, not a 412.
 		LOG_WAR << fname << "proc-read race, skipping runtime details: " << e.what();
 		return std::make_tuple(false, static_cast<uint64_t>(0), 0.0f, static_cast<uint64_t>(0), std::string(),
 							   static_cast<pid_t>(INVALID_PID));
@@ -475,6 +507,7 @@ pid_t AppProcess::startImpl(std::string cmd, std::string user, std::string workD
 
 	std::lock_guard guard(m_processMutex);
 
+	// No sandbox on this platform: reject instead of running unrestricted by accident.
 #if !defined(__linux__)
 	if (sandbox.mode != SandboxMode::Off)
 	{
@@ -487,6 +520,7 @@ pid_t AppProcess::startImpl(std::string cmd, std::string user, std::string workD
 	}
 #endif
 
+	// Applications already expanded their working_dir token; only direct callers (health checks, the agent app) pass an unexpanded path.
 	if (m_owner.expired())
 		workDir = Utility::expandPathTokens(workDir);
 	const auto defaultWorkDir = Configuration::instance()->getWorkShareDir();
@@ -508,6 +542,7 @@ pid_t AppProcess::startImpl(std::string cmd, std::string user, std::string workD
 	prepareEnvironment(envMap);
 
 #if !defined(_WIN32)
+	// A sudo login spawn resets the environment: rebuild the command so the intended variables are re-injected after the reset.
 	if (auto owner = m_owner.lock())
 	{
 		const auto sudoUser = owner->sudoLoginUser();
@@ -519,6 +554,7 @@ pid_t AppProcess::startImpl(std::string cmd, std::string user, std::string workD
 	}
 #endif
 
+	// Exec user resolution happens parent-side so a bad name rejects the start.
 	unsigned int uid = 0, gid = 0;
 #if !defined(_WIN32)
 	if (!user.empty() && user != "root")
@@ -539,6 +575,7 @@ pid_t AppProcess::startImpl(std::string cmd, std::string user, std::string workD
 				Utility::stringFormat("exec_user <%s> resolved to root (uid=0), which is not permitted", user.c_str()));
 			return INVALID_PID;
 		}
+		// Same user as the daemon: 0/0 keeps the daemon identity and skips setgid/setuid.
 		if (uid == static_cast<unsigned int>(os::getUid()))
 		{
 			uid = 0;
@@ -560,6 +597,7 @@ pid_t AppProcess::startImpl(std::string cmd, std::string user, std::string workD
 		return INVALID_PID;
 	}
 
+	// AppProcess represents one run; completed instances are never restarted.
 	m_stdoutFileName = stdoutFile;
 
 	int pipeWriteForChild = -1;
@@ -575,6 +613,7 @@ pid_t AppProcess::startImpl(std::string cmd, std::string user, std::string workD
 #endif
 		if (!m_stdoutHandler.valid())
 		{
+			// Continuing would redirect the child's stdout nowhere: the run would finish successfully with its output silently lost.
 #if !defined(_WIN32)
 			::close(pipeReadForDaemon);
 			::close(pipeWriteForChild);
@@ -588,6 +627,7 @@ pid_t AppProcess::startImpl(std::string cmd, std::string user, std::string workD
 	}
 	else
 	{
+		// A child never inherits the daemon's stdio: unnamed runs write to the null device.
 		m_stdoutHandler.reset(openStdioFile(DEV_NULL, false));
 	}
 
@@ -613,6 +653,8 @@ pid_t AppProcess::startImpl(std::string cmd, std::string user, std::string workD
 	}
 	else if (stdinPipe)
 	{
+		// Interactive stdin: the child reads one end, the daemon keeps the write end for the input API.
+		// Non-blocking so writeStdin never parks a worker thread on a process that stopped reading.
 #if !defined(_WIN32)
 		int stdinPipeFds[2] = {-1, -1};
 		if (::pipe(stdinPipeFds) != 0)
@@ -650,6 +692,7 @@ pid_t AppProcess::startImpl(std::string cmd, std::string user, std::string workD
 	const int childOutFd = (pipeWriteForChild >= 0) ? pipeWriteForChild : static_cast<int>(m_stdoutHandler.get());
 #endif
 
+	// Cgroup leaves must exist before the fork: the child inherits the daemon leaf and joins the application leaf itself while exec'ing.
 	std::vector<std::string> cgroupProcsPaths;
 #if defined(__linux__)
 	if (limit && (limit->m_memoryMb > 0 || limit->m_memoryVirtSpecified || limit->m_cpuShares > 0 || limit->m_cpuCores > 0))
@@ -678,6 +721,7 @@ pid_t AppProcess::startImpl(std::string cmd, std::string user, std::string workD
 	}
 #endif
 
+	// Built last, right before the fork: an unusable sandbox rejects the start.
 	int sandboxRuleset = -1;
 #if defined(__linux__)
 	if (sandbox.mode != SandboxMode::Off)
@@ -701,6 +745,7 @@ pid_t AppProcess::startImpl(std::string cmd, std::string user, std::string workD
 
 	const auto childEnv = buildChildEnvironment(envMap);
 	boost::system::error_code ec;
+	// bp2::process has no default constructor, so the launcher result lands here; a stopped process service leaves it empty and sets ec.
 	std::optional<bp2::process> launched;
 
 #if defined(_WIN32)
@@ -718,6 +763,8 @@ pid_t AppProcess::startImpl(std::string cmd, std::string user, std::string workD
 	launched = launcher(ProcessService::instance()->io(), ec, cmdPath, argsWide, bp2::process_start_dir(workDir),
 						bp2::process_environment(childEnv));
 #else
+	// The daemon forks itself so the child runs only raw system calls until execve: the former launcher's library
+	// calls in the child (asio notify_fork, opendir) deadlocked under launch storms. See ForkExec.cpp.
 	ForkExecRequest request;
 	request.executable = exe;
 	request.argv = argv;
@@ -735,6 +782,7 @@ pid_t AppProcess::startImpl(std::string cmd, std::string user, std::string workD
 	request.cgroupProcsFiles = cgroupProcsPaths;
 	request.landlockRulesetFd = sandboxRuleset;
 
+	// A stopped process service would drop the exit watch below and leave the run unfinalized: reject the start before forking.
 	if (!ProcessService::instance()->dispatchSync([] {}))
 		ec = boost::asio::error::operation_aborted;
 	else
@@ -782,6 +830,8 @@ pid_t AppProcess::startImpl(std::string cmd, std::string user, std::string workD
 	m_job = os::create_job(os::name_job(startedPid));
 	os::assign_job(m_job, startedPid);
 #else
+	// Belt and suspenders: the child joins the leaf itself before exec; the start token proves the pid is still
+	// this child, so a recycled pid cannot pull a foreign process into the leaf.
 	if (m_cgroup && sameProcessRunning(startedPid, m_processStartToken) && !m_cgroup->attachPid(startedPid))
 		LOG_DBG << fname << "parent-side cgroup attach skipped for <" << startedPid << ">";
 #endif
@@ -799,9 +849,13 @@ pid_t AppProcess::startImpl(std::string cmd, std::string user, std::string workD
 	m_stdoutStrategy =
 		StdoutStrategy::create(std::move(appName), pipeReadForStrategy, m_stdoutHandler.get(), m_outFileMutex, m_owner,
 							   m_stdoutFileName, m_stdOutMaxSize > 0 ? static_cast<size_t>(m_stdOutMaxSize) : 0);
+	// A pipe strategy exists exactly when both fds were valid; its pump owns the read fd from construction,
+	// so closing it here too would double-close a recycled fd.
 	if (pipeReadForDaemon >= 0 && m_stdoutHandler.valid())
 		pipeReadForDaemon = -1;
 
+	// Arm the exit watch on the process io thread; the completion handler owns the process object and the
+	// already-reaped child makes the late destructor a no-op.
 	auto self = std::dynamic_pointer_cast<AppProcess>(shared_from_this());
 	const auto held = std::make_shared<bp2::process>(std::move(*launched));
 	ProcessService::instance()->post(
@@ -842,6 +896,7 @@ bool AppProcess::terminateImpl()
 	bool terminated = false;
 	pid_t pid = INVALID_PID;
 	{
+		// Serialize with startImpl so terminate cannot miss a process between spawn and PID publication.
 		std::lock_guard lock(m_processMutex);
 		pid = m_pid.exchange(INVALID_PID);
 		const auto expectedStart = m_processStartToken;
@@ -856,6 +911,8 @@ bool AppProcess::terminateImpl()
 			if (!terminated)
 				LOG_WAR << fname << "kill job object <" << pid << "> failed with error: " << last_error_msg();
 #else
+			// Kill the entire process group to include children; the pending async_wait reaps the exit.
+			// A direct kill is the fallback when the group kill fails (for example a non-group-leader attach).
 			terminated = ::kill(-pid, SIGKILL) == 0 || ::kill(pid, SIGKILL) == 0;
 			if (!terminated)
 				LOG_WAR << fname << "kill process <" << pid << "> failed with error: " << last_error_msg();
@@ -912,6 +969,8 @@ void AppProcess::onExit(int exitCode)
 {
 	const static char fname[] = "AppProcess::onExit() ";
 
+	// Publish the result before Observed. The lifecycle lock prevents a duplicate
+	// reporter or start publication from scheduling finalization with a stale code.
 	bool shouldFinalize = false;
 	{
 		std::lock_guard guard(m_lifecycle->mutex);
@@ -940,6 +999,8 @@ void AppProcess::onExit(int exitCode)
 	if (!shouldFinalize)
 		return;
 
+	// Hand off only after releasing the lifecycle lock: finalizeExit runs on the ProcessService thread, serialized
+	// with every other finalization source, and may cancel timers and block in application callbacks safely.
 	auto self = std::dynamic_pointer_cast<AppProcess>(shared_from_this());
 	ProcessService::instance()->post([self = std::move(self)]() { self->finalizeExit(); });
 }
@@ -975,6 +1036,7 @@ void AppProcess::resolveStart(bool accepted, pid_t pid)
 		}
 		catch (...)
 		{
+			// The publication gate must still open or an already-exited process can wait forever.
 			LOG_CRT << "AppProcess::resolveStart() FATAL: start publication failed for <" << m_uuid << ">";
 		}
 	}
@@ -1050,11 +1112,14 @@ pid_t AppProcess::lastPid() const
 
 void AppProcess::reportPolledExitAsync()
 {
+	// A recovered native run has no backend to query an exit code from: report 0; a re-bound container run does.
 	if (m_recovered && containerId().empty())
 	{
 		onExit(0);
 		return;
 	}
+	// docker inspect can stall for the full request timeout, so it runs on the dedicated poll thread
+	// (one in flight per tick): a hung channel must not delay the exit callbacks finalizing other runs.
 	if (m_lifecycle->exitPollInFlight.exchange(true))
 		return;
 	auto self = std::dynamic_pointer_cast<AppProcess>(shared_from_this());
@@ -1077,6 +1142,7 @@ void AppProcess::reportPolledExitAsync()
 void AppProcess::finalizeExit() noexcept
 {
 	const static char fname[] = "AppProcess::finalizeExit() ";
+	// Engine part on the ProcessService io thread: drain the stdout pump and release owned resources.
 	const int exitCode = m_returnValue.load(std::memory_order_acquire);
 	long stdoutDispatchedBytes = 0;
 	try
@@ -1096,6 +1162,8 @@ void AppProcess::finalizeExit() noexcept
 	}
 	if (m_owner.expired())
 	{
+		// Helper runs (docker CLI, cleanup, health checks) have no application callbacks. Finalize on the engine
+		// thread: their callers wait for Finalized and may themselves run on the callback thread.
 		{
 			const std::lock_guard guard(m_lifecycle->mutex);
 			m_lifecycle->exitPhase.store(Lifecycle::ExitPhase::Finalized, std::memory_order_release);
@@ -1103,6 +1171,7 @@ void AppProcess::finalizeExit() noexcept
 		m_lifecycle->completionCv.notify_all();
 		return;
 	}
+	// Application callbacks may block on docker backends: run them on the callback thread so they cannot stall the engine.
 	auto self = std::dynamic_pointer_cast<AppProcess>(shared_from_this());
 	const bool naturalExit = !m_lifecycle->terminating.load();
 	auto finalizeAppSide = [self = std::move(self), exitCode, naturalExit, stdoutDispatchedBytes]()
@@ -1151,6 +1220,7 @@ int AppProcess::validateCommand(const std::vector<std::string> &argv, const std:
 {
 	const static char fname[] = "AppProcess::validateCommand() ";
 
+	// An empty command line is rejected later in startImpl.
 	if (argv.empty())
 		return 0;
 	const auto &cmdRoot = argv[0];
@@ -1169,6 +1239,7 @@ int AppProcess::validateCommand(const std::vector<std::string> &argv, const std:
 #if !defined(_WIN32)
 	if (checkCmd && ::access(resolvedCmd.c_str(), X_OK) != 0)
 #else
+	// The CRT has no execute bit; existence was checked above.
 	if (false)
 #endif
 	{
@@ -1183,6 +1254,8 @@ int AppProcess::validateCommand(const std::vector<std::string> &argv, const std:
 void AppProcess::prepareEnvironment(std::map<std::string, std::string> &envMap)
 {
 	auto owner = m_owner.lock();
+	// getMergedEnvMap already expanded application env values; expand here only for direct callers
+	// (health checks, the agent app).
 	if (m_owner.expired())
 	{
 		for (auto &[key, value] : envMap)
@@ -1204,6 +1277,8 @@ void AppProcess::prepareEnvironment(std::map<std::string, std::string> &envMap)
 
 long AppProcess::cleanupResources()
 {
+	// Timer callbacks can take m_processMutex. Cancel first, then use the mutex
+	// only to detach owned state; teardown may synchronously dispatch stdout.
 	cancelTimer(m_timerCheckStdoutId);
 	cancelTimer(m_timerTerminateId);
 
@@ -1228,6 +1303,8 @@ long AppProcess::cleanupResources()
 		m_stdinHandler.reset();
 		stdinFileName = m_stdinFileName;
 	}
+	// The write end closes under the stdin-write mutex so a racing writeStdin sees a valid fd or INVALID_FD,
+	// never a reused one. Closing is also the EOF a piped child still waits for.
 	{
 		std::lock_guard guard(m_stdinWriteMutex);
 		m_stdinWriteHandler.reset();
@@ -1288,6 +1365,7 @@ bool AppProcess::onTimerCheckStdout()
 			if (st.st_size > m_stdOutMaxSize)
 			{
 				std::lock_guard outGuard(*m_outFileMutex);
+				// Lock a duplicate so the shared handle stays open.
 				const int lockFd = ::dup(m_stdoutHandler.get());
 				if (lockFd >= 0 && ::flock(lockFd, LOCK_EX) != 0)
 					LOG_WAR << fname << "Failed to acquire exclusive lock on stdout file <" << m_stdoutFileName
@@ -1327,6 +1405,7 @@ bool AppProcess::onTimerCheckStdout()
 bool AppProcess::running(pid_t pid)
 {
 #if defined(_WIN32)
+	// Process Manager semantics: any pid above 1 counts as possibly alive.
 	return pid > 1;
 #else
 	return pid > 1 && (::kill(pid, 0) == 0 || errno != ESRCH);

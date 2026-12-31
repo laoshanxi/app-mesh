@@ -14,6 +14,8 @@
 class PumpPoller;
 
 // Pipe reader for captured stdout: a shared poller polls pipes, tees to disk, dispatches events (off the asio reactor).
+// Off-reactor is deliberate: in concurrent-run launch storms the reactor consumed pipe bytes whose
+// completions never reached the handler (zero-byte capture with exit code 0).
 class StdoutPump : public std::enable_shared_from_this<StdoutPump>
 {
 public:

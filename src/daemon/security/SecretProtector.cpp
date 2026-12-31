@@ -171,6 +171,7 @@ std::vector<unsigned char> SecretProtector::decodeBase64(const std::string &valu
 	static const std::string base64Chars = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 	if (value.empty() || value.size() % 4 != 0)
 		throw std::invalid_argument("invalid base64 SecretProtector value");
+	// '=' is only valid as trailing padding: at most two, in the final 4-char unit.
 	const auto firstPad = value.find('=');
 	const auto dataEnd = firstPad == std::string::npos ? value.size() : firstPad;
 	const auto badData = value.find_first_not_of(base64Chars);
@@ -319,6 +320,7 @@ void SecretProtector::publishKeyFile(const std::string &path, const std::string 
 #if !defined(_WIN32)
 	if (!os::fileChmod(directory.string(), 0700))
 		throw std::runtime_error("failed to secure SecretProtector key directory");
+	// Only the daemon-owned default tree is tightened (0700 on auth/ itself); an operator-provided key path keeps its directory mode.
 	if (path == secretsFilePath(MASTER_KEY_FILE_NAME) && !os::fileChmod(directory.parent_path().string(), 0700))
 		throw std::runtime_error("failed to secure SecretProtector key directory parent");
 #endif

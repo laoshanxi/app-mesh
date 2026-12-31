@@ -18,6 +18,7 @@ namespace prometheus
 	class Registry;
 };
 
+/// RAII metric wrapper: unregisters itself from the registry on destruction.
 class CounterMetric
 {
 public:
@@ -33,6 +34,7 @@ private:
 	const std::string m_name;
 };
 
+/// RAII metric wrapper: unregisters itself from the registry on destruction.
 class GaugeMetric
 {
 public:
@@ -64,6 +66,7 @@ private:
 	const std::string m_name;
 };
 
+/// Prometheus metrics exporter component, owned by RestHandler.
 class PrometheusRest
 {
 public:

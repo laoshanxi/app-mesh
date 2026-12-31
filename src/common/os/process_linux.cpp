@@ -165,6 +165,7 @@ namespace os
 
 	std::list<Process> processSnapshot(pid_t rootPid)
 	{
+		// Single /proc sweep: each /proc/<pid>/stat is read exactly once via status().
 		std::unordered_map<pid_t, std::shared_ptr<ProcessStatus>> byPid;
 		std::unordered_map<pid_t, std::vector<pid_t>> children;
 

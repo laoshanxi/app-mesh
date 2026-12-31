@@ -24,6 +24,7 @@ inline bool isValidTimerId(const std::atomic_long &timerId) noexcept
 }
 
 /// Base class for object-owned timers; not stack-allocated due to enable_shared_from_this.
+/// std::enable_shared_from_this keeps the object alive while timers are active.
 class TimerHandler : public std::enable_shared_from_this<TimerHandler>
 {
 public:
@@ -34,10 +35,12 @@ public:
 					   const TimerCallback &handler);
 
 	/// Register a timer and publish its token into timerId before the timer can fire.
+	/// The slot must outlive the timer (member of the bound object or shared callback state).
 	long registerTimer(std::atomic_long &timerId, std::size_t delayMilliseconds, std::size_t intervalMilliseconds,
 					   const std::string &from, const TimerCallback &handler);
 
 	/// Cancel a timer; returns true if it was still active. Safe from the timer's own callback.
+	/// Cancellation is async on the io thread; a callback already dispatching runs to completion.
 	bool cancelTimer(std::atomic_long &timerId) noexcept;
 
 protected:
@@ -51,6 +54,7 @@ private:
 class TimerState;
 
 /// Runs a dedicated thread with a boost::asio::io_context of steady_timer instances.
+/// Callbacks execute on that thread without any lock held.
 class TimerManager
 {
 public:
@@ -82,16 +86,20 @@ private:
 	long allocateTimerToken() noexcept;
 	void releaseTimerToken(long timerToken) noexcept;
 
+	// Timer event loop: all steady_timer member calls happen on m_ioThread.
 	boost::asio::io_context m_ioContext;
 	boost::asio::executor_work_guard<boost::asio::io_context::executor_type> m_workGuard;
 	std::thread m_ioThread;
 
+	// m_timerIdMutex serializes retained-token publication and cancellation; m_timerRegistryMutex
+	// protects only token ownership and is released before posting to the event loop.
 	std::mutex m_timerIdMutex;
 	std::mutex m_timerRegistryMutex;
 	std::map<long, std::shared_ptr<TimerState>> m_timerRegistry;
 	long m_nextTimerToken{1};
 };
 
+/// Process-wide TimerManager singleton (thread-safe function-local static).
 struct TIMER_MANAGER
 {
 	static TimerManager *instance()

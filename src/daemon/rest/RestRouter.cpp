@@ -60,6 +60,8 @@ void RestRouter::dispatch(const std::shared_ptr<HttpRequest> &message) const
 			message->reply(web::http::status_codes::NoContent);
 			return;
 		}
+		// A path served by another method is "405 Method Not Allowed", not "404":
+		// the resource exists, only the method is unsupported.
 		std::vector<std::string> allow;
 		for (const auto &table : {std::pair{&m_getRoutes, "GET"},
 								  {&m_putRoutes, "PUT"},
@@ -77,12 +79,14 @@ void RestRouter::dispatch(const std::shared_ptr<HttpRequest> &message) const
 			if (matches)
 			{
 				allow.push_back(table.second);
+				// HEAD is served from the GET table.
 				if (table.first == &m_getRoutes)
 					allow.push_back("HEAD");
 			}
 		}
 		if (!allow.empty())
 		{
+			// RFC 9110: a 405 response MUST carry an Allow header.
 			LOG_WAR << fname << "405 MethodNotAllowed " << message->m_method << ":" << path;
 			std::string allowHeader;
 			for (const auto &method : allow)
@@ -104,6 +108,8 @@ void RestRouter::dispatch(const std::shared_ptr<HttpRequest> &message) const
 
 	try
 	{
+		// The route's declared permission runs before parameter decoding and the handler;
+		// empty means the handler authenticates itself.
 		if (!route->permission.empty())
 			m_permissionChecker(message, route->permission);
 		RestPathParams params;
@@ -169,6 +175,7 @@ std::string RestRouter::normalizedRoute(const web::http::method &method, const s
 
 	if (method == web::http::methods::OPTIONS)
 	{
+		// OPTIONS owns no table; scan every table in dispatch order.
 		for (const auto *routes : {&m_getRoutes, &m_putRoutes, &m_postRoutes, &m_patchRoutes, &m_deleteRoutes})
 		{
 			for (const auto &route : *routes)
@@ -256,6 +263,7 @@ std::vector<std::string> RestRouter::splitPath(const std::string &path)
 			break;
 		pos = slash + 1;
 	}
+	// A trailing '/' leaves no empty segment; it must not make "/a/" match "/a/{p}"
 	if (!path.empty() && path.back() == '/' && path.size() > 1)
 		segments.emplace_back();
 	return segments;
@@ -287,6 +295,7 @@ int RestRouter::matchSegments(const std::vector<Segment> &segments, const std::v
 			++score;
 			continue;
 		}
+		// A parameter matches one non-empty raw segment without '*' — it never spans '/'.
 		if (raw.empty() || raw.find('*') != std::string::npos)
 			return -1;
 		if (!segment.excludedValue.empty() && raw == segment.excludedValue)
@@ -331,6 +340,7 @@ const RestRouter::Route *RestRouter::findRoute(const web::http::method &method, 
 	int bestScore = -1;
 	for (const auto &route : *routes)
 	{
+		// Precedence: an exact literal path outranks parameter templates sharing its prefix.
 		if (route.allLiteral)
 		{
 			if (path == route.pathTemplate)

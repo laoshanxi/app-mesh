@@ -11,6 +11,7 @@
 #include <boost/asio/io_context.hpp>
 
 /// Single-threaded asio service for process engine I/O: exit waits and pump lifecycle; a second thread runs exit callbacks.
+/// Everything posted here runs on that one thread, so pump state stays confined to it (pipes are polled by the shared pump poller).
 class ProcessService
 {
 public:
@@ -32,6 +33,7 @@ public:
 	/// Queue a polled liveness task (periodic docker inspect) on its own thread so a hung docker stalls only polling.
 	void postPoll(std::function<void()> task);
 	/// Run a task on the io thread and wait (direct when already there); exceptions propagate; tasks must take no app locks.
+	/// Callers may hold application locks while they wait, so a task taking one could deadlock.
 	bool dispatchSync(const std::function<void()> &task);
 	/// Stop the service and join threads; best effort, idempotent; pending handlers are dropped.
 	void shutdown();

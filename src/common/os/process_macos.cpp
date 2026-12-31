@@ -125,6 +125,8 @@ namespace os
 
 	static std::list<Process> processSnapshotImpl(const std::vector<pid_t> &rootPids, bool allProcesses)
 	{
+		// One bulk sysctl(KERN_PROC_ALL) for the whole table: it already carries ppid/pgid/state/comm,
+		// so the per-process PROC_PIDTBSDINFO re-fetch of the same fields is dropped.
 		int mib[3] = {CTL_KERN, KERN_PROC, KERN_PROC_ALL};
 		size_t size = 0;
 		if (sysctl(mib, 3, nullptr, &size, nullptr, 0) != 0)
@@ -202,6 +204,8 @@ namespace os
 			if (it == byPid.end())
 				continue;
 
+			// PROC_PIDTASKINFO (rss/cpu, not in kinfo_proc) is fetched only for the selected set;
+			// a process whose task info fails (e.g. zombie) is excluded, matching status().
 			struct proc_taskinfo task_info;
 			if (proc_pidinfo(pid, PROC_PIDTASKINFO, 0, &task_info, sizeof(task_info)) != static_cast<int>(sizeof(task_info)))
 				continue;

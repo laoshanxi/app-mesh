@@ -17,6 +17,8 @@ ShellAppFileGen::ShellAppFileGen(const std::string &name, const std::string &cmd
 #if defined(_WIN32)
 	const static std::string shellDir = (fs::path(Configuration::instance()->getRuntimeDir()) / "shell").string();
 
+	// Per-instance suffix: a same-name re-registration must not collide with the previous
+	// instance's script (stale scripts from an unclean shutdown block the name the same way).
 	const auto fileName =
 		Utility::stringFormat("%s\\appmesh.%s.%s.bat", shellDir.c_str(), name.c_str(), Utility::shortID().c_str());
 
@@ -50,6 +52,7 @@ ShellAppFileGen::ShellAppFileGen(const std::string &name, const std::string &cmd
 #else
 	const static std::string shellDir = (fs::path(Configuration::instance()->getRuntimeDir()) / "shell").string();
 	const static std::string defaultWorkDir = Configuration::instance()->getWorkShareDir();
+	// Per-instance suffix: see the Windows branch for why same-name script reuse is unsafe.
 	const auto fileName =
 		Utility::stringFormat("%s/appmesh.%s.%s.sh", shellDir.c_str(), name.c_str(), Utility::shortID().c_str());
 
@@ -66,6 +69,8 @@ ShellAppFileGen::ShellAppFileGen(const std::string &name, const std::string &cmd
 	shellFile << "set -e" << std::endl;
 	auto effectiveWorkingDir = workingDir;
 	std::error_code dirError;
+	// The client cwd may not exist on this host (e.g. a macOS path against a container);
+	// fall back instead of failing the whole script at the cd.
 	if (!workingDir.empty() && !fs::exists(workingDir, dirError))
 	{
 		LOG_WAR << fname << "Working directory <" << workingDir << "> of app <" << name
@@ -92,6 +97,8 @@ ShellAppFileGen::ShellAppFileGen(const std::string &name, const std::string &cmd
 					<< ">: " << last_error_msg();
 			throw std::runtime_error("Failed to change file ownership.");
 		}
+		// The script cds into the working directory after the user switch: hand the
+		// configured directory to the exec user or the cd fails with permission denied.
 		if (!workingDir.empty() && Utility::isDirExist(workingDir) && !os::chown(workingDir, execUser, "", true))
 			LOG_WAR << fname << "Failed to change ownership of working directory <" << workingDir << "> to user <"
 					<< execUser << ">: " << last_error_msg();
@@ -100,6 +107,8 @@ ShellAppFileGen::ShellAppFileGen(const std::string &name, const std::string &cmd
 	m_fileName = fileName;
 	m_shellCmd = Utility::stringFormat("bash '%s'", Utility::escapeCommandLine(fileName).c_str());
 
+	// Record the sudo login target; the wrapper is composed at spawn time so per-run
+	// environment values survive the login shell's environment reset.
 	if (!execUser.empty() && execUser != osUser && sessionLogin)
 	{
 		m_usingSudo = true;
@@ -115,13 +124,17 @@ ShellAppFileGen::~ShellAppFileGen() { Utility::removeFile(m_fileName); }
 
 void inlineShellScriptCmd(Json::Value &createBody)
 {
+	// Presence checks first: operator[] would insert null members and pollute the
+	// create body of an ENTRYPOINT-only image.
 	if (!HAS_JSON_FIELD(createBody, "Cmd") || !HAS_JSON_FIELD(createBody, "HostConfig"))
 		return;
 	const auto &cmd = createBody["Cmd"];
+	// The exact shape Application::getCmdLine() produces for shell mode: `bash <script>`.
 	if (!cmd.isArray() || cmd.size() != 2 || !cmd[0].isString() || cmd[0].asString() != "bash" || !cmd[1].isString())
 		return;
 	const auto script = cmd[1].asString();
 
+	// Only inline when this very script is the compile step's same-path read-only bind.
 	auto &hostConfig = createBody["HostConfig"];
 	if (!hostConfig.isObject() || !hostConfig["Binds"].isArray())
 		return;
@@ -135,9 +148,11 @@ void inlineShellScriptCmd(Json::Value &createBody)
 
 	std::ifstream in(script, std::ios::binary);
 	if (!in.is_open())
-		return;
+		return; // unreadable here would be unreadable in the container; keep the old shape
 	std::string content((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
 
+	// The generated header's cd targets a daemon-host path that generic images lack;
+	// without this set -e kills the script before the user command (appmesh images cd fine).
 	{
 		const auto cdPrefix = std::string("cd ");
 		auto lineStart = content.find("set -e");

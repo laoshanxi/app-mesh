@@ -10,6 +10,7 @@ constexpr auto REST_PATH_PROMETHEUS_METRICS = "/appmesh/metrics";
 constexpr auto REST_PATH_RESOURCE_VIEW = "/appmesh/resources";
 constexpr auto REST_PATH_CLOUD_RESOURCES_VIEW = "/appmesh/cloud/resources";
 
+/// Metrics and host-resource routes; shares the PrometheusRest exporter owned by RestHandler.
 class MetricsHandler : public RestBase
 {
 public:

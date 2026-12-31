@@ -112,6 +112,7 @@ private:
 	bool m_enabled;
 	bool m_swapLimitSupported;
 
+	// Mount points (discovered once, shared across instances)
 	static std::string s_memoryRootDir;
 	static std::string s_cpuRootDir;
 	static std::string s_cpusetRootDir;
@@ -168,6 +169,7 @@ private:
 	bool m_enabled;
 	bool m_swapLimitSupported;
 
+	// Mount point (discovered once, shared across instances)
 	static std::string s_cgroupRootDir;
 	static std::string s_cgroupMountRootDir;
 	static std::string s_cgroupManagementRootDir;

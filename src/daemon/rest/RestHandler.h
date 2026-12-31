@@ -22,6 +22,8 @@
 class DaemonContext;
 class HttpRequest;
 
+/// REST service entrypoint: owns the route table and the domain handlers, and forwards the
+/// Prometheus exporter so callers keep using the facade. Routing lives in RestRouter.
 class RestHandler : public RestBase
 {
 public:
@@ -41,6 +43,7 @@ public:
 	void handle_options(const std::shared_ptr<HttpRequest> &message);
 	void handle_head(const std::shared_ptr<HttpRequest> &message);
 
+	// Prometheus metrics, forwarded to the owned exporter.
 	std::shared_ptr<CounterMetric> createPromCounter(const std::string &metricName, const std::string &metricHelp,
 													 const std::map<std::string, std::string> &labels);
 	std::shared_ptr<GaugeMetric> createPromGauge(const std::string &metricName, const std::string &metricHelp,
@@ -54,6 +57,8 @@ private:
 
 	RestRouter m_router;
 
+	// Declaration order is construction order: m_tenancyHandler delegates to the
+	// app/task handlers, so it must come after them.
 	StaticContentHandler m_staticContentHandler;
 	AppHandler m_appHandler;
 	TaskHandler m_taskHandler;

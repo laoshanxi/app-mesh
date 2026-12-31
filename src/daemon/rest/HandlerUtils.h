@@ -8,10 +8,15 @@
 
 class HttpRequest;
 
+// Route-segment hardening shared by requireSafeRouteSegment and the router's parameter decoding:
+// rejects empty, "." / "..", path separators, URL delimiters and control characters.
 bool hasUnsafeRouteChars(const std::string &value);
 
+// Stricter than hasUnsafeRouteChars: also rejects a ".." substring anywhere in the segment (e.g. "a..b").
 void requireSafeRouteSegment(const std::string &value, const char *label);
 
+// Keep immutable ownership and mutable presentation separate: display names go only into API
+// responses; persistence and authorization keep using owner_principal_id exclusively.
 void addOwnerDisplayName(Json::Value &application);
 void addOwnerDisplayNames(Json::Value &applications);
 
@@ -25,6 +30,8 @@ std::string resolveNamespace(const std::shared_ptr<HttpRequest> &message);
 
 bool principalHasPermission(const std::string &principalId, const std::string &permission);
 
+// Docker-scoped principals hold docker-image-* permissions without app-manage-all; they manage
+// containers only (a native command would run inside the agent container with the daemon UID).
 bool isDockerScopedPrincipal(const std::set<std::string> &permissions);
 void requireContainerAppForDockerScope(const std::set<std::string> &permissions, bool containerized, const char *operation);
 

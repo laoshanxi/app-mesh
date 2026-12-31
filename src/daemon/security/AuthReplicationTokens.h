@@ -10,6 +10,8 @@
 /// Per-follower tokens for the owner's policy snapshot endpoint; one bearer per line, re-read on every request.
 namespace AuthReplication
 {
+	// Deployment env names for the replication token source; the single spelling of every key
+	// (daemon reads live in AuthReplicator, RestHandler, AuthorizationStore and VaultClient).
 	inline constexpr const char *ENV_FROM = "APPMESH_AUTH_REPLICATION_FROM";
 	inline constexpr const char *ENV_TOKEN_FILE = "APPMESH_AUTH_REPLICATION_TOKEN_FILE";
 	inline constexpr const char *ENV_CA = "APPMESH_AUTH_REPLICATION_CA";
@@ -34,11 +36,17 @@ namespace AuthReplication
 	std::string matchToken(const std::string &fileContent, const std::string &presented);
 
 	/// True when the follower label holds only letters, digits, '.', '_' or '-'.
+	/// Same whitelist the shell tooling applies, so an operator typo fails in the tooling
+	/// instead of building a Vault URL the label was never meant for.
 	bool isValidLabel(const std::string &label);
 
+	// Vault read pacing of the labeled replication match; both stay below the follower pull
+	// interval, so legit pulls re-verify while sub-spacing bursts dedupe.
 	inline constexpr std::chrono::seconds LABEL_READ_SPACING{3};
 	inline constexpr std::chrono::seconds LABEL_VERIFY_BACKSTOP{15};
 
+	/// Owner-side per-label cache of Vault-read replication tokens: spacing and backstop key
+	/// off each label's own last read, never a shared timestamp.
 	class ReplicationLabelCache
 	{
 	public:
@@ -53,6 +61,7 @@ namespace AuthReplication
 		/// Record a Vault read as the label's fresh value; bounded map resists unknown-label floods.
 		void store(const std::string &label, const std::string &token, std::chrono::steady_clock::time_point now);
 		void clear();
+		/// Test seam: assert the flood bound; production code never polls sizes.
 		size_t size() const;
 
 	private:

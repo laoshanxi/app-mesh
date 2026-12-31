@@ -19,6 +19,7 @@ TEST_CASE("FileAllowedBaseDir defaults to the work tree and honors an explicit v
 		Configuration::instance()->hotUpdate(root);
 		REQUIRE(Configuration::instance()->getFileAllowedBaseDir() == "/srv/exchange");
 	}
+	// Leave a default configuration behind for any later test.
 	Configuration::instance(std::make_shared<Configuration>());
 }
 
@@ -42,6 +43,7 @@ TEST_CASE("CorsAllowOrigins defaults to empty and hot-reloads", "[security][conf
 		REQUIRE(allowed.size() == 1);
 		REQUIRE(allowed.count("https://ui.example.com") == 1);
 	}
+	// Leave a default configuration behind for any later test.
 	Configuration::instance(std::make_shared<Configuration>());
 }
 
@@ -155,6 +157,7 @@ TEST_CASE("TLS verification defaults to on and listener SSL paths are startup-on
 	}
 }
 
+// Metrics endpoints expose host internals (host name, PID, fd counts, per-route counters); an unauthenticated default would leak them to anyone who can reach the port.
 TEST_CASE("MetricsRequireAuth defaults to true and hot-reloads", "[security][config]")
 {
 	Configuration::instance(std::make_shared<Configuration>());
@@ -176,6 +179,7 @@ TEST_CASE("MetricsRequireAuth defaults to true and hot-reloads", "[security][con
 		Configuration::instance()->hotUpdate(root);
 		REQUIRE(Configuration::instance()->metricsRequireAuth() == false);
 	}
+	// Leave a default configuration behind for any later test.
 	Configuration::instance(std::make_shared<Configuration>());
 }
 
@@ -197,6 +201,7 @@ TEST_CASE("Docker HostSecurityPolicy defaults to enforce and accepts explicit op
 	root["Docker"] = docker;
 	Configuration::instance()->hotUpdate(root);
 	REQUIRE(Configuration::instance()->getDockerHostSecurityPolicy() == "off");
+	// A typo must not weaken the gate: an invalid value falls back to enforce.
 	docker["HostSecurityPolicy"] = "relaxed";
 	root["Docker"] = docker;
 	Configuration::instance()->hotUpdate(root);
@@ -204,6 +209,7 @@ TEST_CASE("Docker HostSecurityPolicy defaults to enforce and accepts explicit op
 	Configuration::instance(std::make_shared<Configuration>());
 }
 
+// A SIGHUP reload with a typo in a hardening mode must keep the running setting; resetting a hardened daemon to the boot default (off) would silently drop the protection the operator configured.
 TEST_CASE("Invalid hardening mode values keep the running setting on reload", "[security][config]")
 {
 	Configuration::instance(std::make_shared<Configuration>());
@@ -227,6 +233,7 @@ TEST_CASE("Invalid hardening mode values keep the running setting on reload", "[
 		REQUIRE(Configuration::instance()->getRequestSignature() == "enforce");
 		REQUIRE(Configuration::instance()->getRequestReplayProtection() == "audit");
 	}
+	// A fresh boot has no previous setting: invalid stays at the safe default.
 	{
 		Json::Value rest;
 		rest["RequestSignature"] = "strict";
@@ -235,6 +242,7 @@ TEST_CASE("Invalid hardening mode values keep the running setting on reload", "[
 		const auto boot = Configuration::FromJson(root);
 		REQUIRE(boot->getRequestSignature() == "off");
 	}
+	// Leave a default configuration behind for any later test.
 	Configuration::instance(std::make_shared<Configuration>());
 }
 
@@ -251,11 +259,13 @@ TEST_CASE("RequestReplayWindowSeconds clamps into range instead of falling back"
 	REQUIRE(windowFrom(5) == 10);
 	REQUIRE(windowFrom(99999) == 3600);
 	REQUIRE(windowFrom(120) == 120);
+	// An absent key keeps the default; only explicit values clamp.
 	Json::Value root;
 	root["REST"] = Json::Value(Json::objectValue);
 	REQUIRE(Configuration::FromJson(root)->getRequestReplayWindowSeconds() == 300);
 }
 
+// An older config.yaml without REST.SSL.SSLEnabled must still honor APPMESH_REST_SSL_SSLEnabled instead of silently skipping the override.
 TEST_CASE("Environment overrides create a missing scalar leaf", "[security][config]")
 {
 	struct EnvGuard
@@ -271,11 +281,13 @@ TEST_CASE("Environment overrides create a missing scalar leaf", "[security][conf
 	Json::Value root;
 	root["REST"] = Json::Value(Json::objectValue);
 	root["REST"]["RequestSignature"] = "audit";
+	// The old config predates the SSLEnabled key but has the SSL section.
 	root["REST"]["SSL"]["SSLCertificateFile"] = "cert.pem";
 	REQUIRE(Configuration::overrideConfigWithEnv(root));
 	REQUIRE(root["REST"]["SSL"]["SSLEnabled"].isBool());
 	REQUIRE(root["REST"]["SSL"]["SSLEnabled"].asBool() == false);
 	REQUIRE(root["REST"]["SSL"]["SSLCertificateFile"].asString() == "cert.pem");
+	// A missing intermediate object is never synthesized, even for a scalar value: only the leaf of an existing branch is created.
 	REQUIRE_FALSE(root.isMember("MISSING"));
 }
 
@@ -297,6 +309,7 @@ TEST_CASE("Sandbox is enabled in write mode by default and hot-reloads", "[secur
 	Configuration::instance(std::make_shared<Configuration>());
 }
 
+// A typo must neither confine nor free every application.
 TEST_CASE("An unknown sandbox mode keeps the running setting", "[security][config]")
 {
 	Configuration::instance(std::make_shared<Configuration>());
@@ -310,6 +323,7 @@ TEST_CASE("An unknown sandbox mode keeps the running setting", "[security][confi
 	Configuration::instance()->hotUpdate(root);
 	REQUIRE(Configuration::instance()->getSandboxMode() == "strict");
 
+	// At boot an unknown mode falls back to the safe default (write).
 	Json::Value boot;
 	boot["Sandbox"]["Enable"] = true;
 	boot["Sandbox"]["Mode"] = "enforce";
@@ -341,6 +355,7 @@ TEST_CASE("Sandbox settings can be overridden from the environment", "[security]
 	REQUIRE(config->getSandboxMode() == "strict");
 }
 
+// The switch is security-relevant: a malformed value is an error, never "off".
 TEST_CASE("A non-boolean Sandbox.Enable is rejected and changes nothing", "[security][config]")
 {
 	Configuration::instance(std::make_shared<Configuration>());
@@ -394,6 +409,7 @@ TEST_CASE("overrideConfigWithEnv ignores HOME, WORK, CA, and CLI namespaces", "[
 	root["BaseConfig"] = Json::Value(Json::objectValue);
 	root["REST"] = Json::Value(Json::objectValue);
 
+	// The return value depends on unrelated ambient APPMESH_* variables, so assert only that the four path namespaces never become config sections.
 	Configuration::overrideConfigWithEnv(root);
 	REQUIRE_FALSE(root.isMember("HOME"));
 	REQUIRE_FALSE(root.isMember("WORK"));

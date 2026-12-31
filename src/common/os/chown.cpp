@@ -16,6 +16,7 @@
 
 namespace
 {
+	// Resolves user/group names against the baseline uid/gid; returns false on unknown user, keeps the baseline gid when the group is unresolvable.
 	bool resolveOwnership(uid_t &uid, gid_t &gid, const std::string &user, const std::string &group)
 	{
 		if (!user.empty())

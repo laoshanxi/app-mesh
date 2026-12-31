@@ -28,6 +28,8 @@ void MetricsHandler::apiRestMetrics(const std::shared_ptr<HttpRequest> &message,
 {
 	const static char fname[] = "MetricsHandler::apiRestMetrics() ";
 	LOG_DBG << fname << "Entered";
+	// Metrics expose host/runtime internals, so require config_view permission by
+	// default; REST.MetricsRequireAuth=false is the trusted-network scraper escape hatch.
 	if (m_context.configuration()->metricsRequireAuth())
 	{
 		const auto tokenUser = permissionCheck(message, PERMISSION_KEY_config_view);

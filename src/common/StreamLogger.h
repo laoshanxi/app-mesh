@@ -9,6 +9,7 @@ class StreamLogger
 public:
 	StreamLogger(spdlog::level::level_enum lvl, spdlog::source_loc loc) : lvl_(lvl), loc_(loc) {}
 
+	// The destructor performs the actual logging.
 	~StreamLogger() { spdlog::log(loc_, lvl_, oss_.str()); }
 
 	template <typename T> StreamLogger &operator<<(const T &val)
@@ -23,6 +24,7 @@ private:
 	std::ostringstream oss_;
 };
 
+// Voidify lets the ternary LOG_STREAM macro work safely inside unbraced if/else blocks.
 class LogVoidify
 {
 public:

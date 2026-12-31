@@ -13,6 +13,8 @@
 #include "../../../../common/TimerHandler.h"
 #include "../SseSink.h"
 
+/// Server-sent-events sink over a drogon async chunked response: frames sent before the stream
+/// attaches buffer (bounded) and flush in order; one mutex keeps events, close and heartbeats ordered.
 class SseStream : public SseSink, public TimerHandler
 {
 public:
@@ -56,9 +58,12 @@ private:
 	const std::string m_id;
 	const long m_heartbeatMs;
 	mutable std::mutex m_mutex;
+	/// Arrives asynchronously from the IO loop.
 	drogon::ResponseStreamPtr m_stream;
+	/// Frames buffered until the stream attaches.
 	std::deque<std::string> m_pending;
 	std::size_t m_pendingBytes{0};
+	/// Attached frames waiting for the next flush window.
 	std::string m_outBuf;
 	bool m_closed{false};
 	bool m_overflow{false};

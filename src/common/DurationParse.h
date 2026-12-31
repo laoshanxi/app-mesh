@@ -7,7 +7,7 @@ class DurationParse
 {
 public:
 	/// @param duration ISO8601 duration, e.g. "PT8S", "PT5M", "PT6M4S"
-	/// @return Total seconds; negative numeric input returns negative seconds
+	/// @return Total seconds; negative numeric input returns negative seconds; callers own the sign check.
 	static int parse(const std::string &duration);
 
 	static std::string compose(int time, bool weekMode = false);

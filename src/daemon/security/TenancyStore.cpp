@@ -212,6 +212,8 @@ namespace
 			result["app-operator"] =
 				makeRoleDef({makeRule({"apps"}, {"view", "output", "subscribe", "run", "task", "control"})});
 			result["app-viewer"] = makeRoleDef({makeRule({"apps"}, {"view", "output", "subscribe"})});
+			// Run/task the packaged task apps only: the legacy others-read share bit no longer implies
+			// "run", so this explicit, revocable grant keeps py-exec/py-task convenient (appm auth grant).
 			result["task-runner"] =
 				makeRoleDef({makeRule({"apps"}, {"view", "output", "subscribe", "run", "task"}, {"py-exec", "py-task"})});
 			return result;
@@ -368,6 +370,8 @@ bool TenancyStore::applyReplicatedSnapshot(const Json::Value &root)
 	std::lock_guard<std::recursive_mutex> snapshotGuard(ReplicationSnapshot::mutex());
 	std::lock_guard<std::recursive_mutex> guard(m_mutex);
 	auto incoming = parseSnapshot(root);
+	// Compare content without revision: identical content is a no-op even when the incoming
+	// revision is older or equal (for example after an equal-revision bump or a restore retry).
 	const auto contentSnapshot = [](const Data &data)
 	{
 		Data copy = data;
@@ -540,8 +544,12 @@ void TenancyStore::createNamespace(const Json::Value &def)
 	if (m_data.namespaces.count(name) != 0)
 		throw std::invalid_argument("namespace already exists: " + name);
 	Json::Value stored = normalizeNamespaceDef(name, def);
+	// Truncate to whole seconds: formatRFC3339Time appends a fraction for sub-second precision,
+	// which the stored timestamps never carry.
 	stored["created_at"] =
 		DateTime::formatRFC3339Time(std::chrono::time_point_cast<std::chrono::seconds>(std::chrono::system_clock::now()));
+	// Mint a fresh generation identity per creation: a name-derived uid would repeat across
+	// delete+recreate and let orphaned Apps pass the uid check.
 	stored["uid"] = Utility::shortID();
 	Data next = m_data;
 	next.namespaces[name] = std::move(stored);
@@ -1130,6 +1138,8 @@ Json::Value TenancyStore::normalizeGroupDef(const Json::Value &def)
 TenancyStore::Data TenancyStore::defaultData()
 {
 	Data data;
+	// No created_at: built-ins normalize to BUILTIN_NAMESPACE_EPOCH so every fresh install derives
+	// identical content (and uid) and a new replica accepts the owner's first snapshot at revision 0.
 	Json::Value labels(Json::objectValue);
 	Json::Value def;
 	def["description"] = "Built-in namespace";

@@ -50,6 +50,7 @@ namespace
 		if (g_alarmDeliveries.fetch_add(1) == 0 && g_signalWriteFd >= 0)
 		{
 			const char byte = 'x';
+			// best effort; close still gives EOF
 			::write(g_signalWriteFd, &byte, 1);
 			::close(g_signalWriteFd);
 			g_signalWriteFd = -1;
@@ -57,10 +58,12 @@ namespace
 	}
 }
 
+// The drain must retry after EINTR: a repeating timer interrupts a blocking read; with the retry acceptedBytes == 1, without it 0.
 TEST_CASE("StdoutPump stop drains through an EINTR interruption", "[process]")
 {
 	int pipeFds[2];
 	REQUIRE(::pipe(pipeFds) == 0);
+	// Blocking read end: the drain blocks and the interrupt is deterministic.
 
 	char diskTemplate[] = "/tmp/appmesh-eintr-test-XXXXXX";
 	const int diskFd = ::mkstemp(diskTemplate);
@@ -77,6 +80,7 @@ TEST_CASE("StdoutPump stop drains through an EINTR interruption", "[process]")
 	g_alarmDeliveries = 0;
 	g_signalWriteFd = pipeFds[1];
 	struct itimerval timer{};
+	// interval keeps interrupting retries; value fires while blocked in read()
 	timer.it_interval.tv_usec = 300 * 1000;
 	timer.it_value.tv_usec = 300 * 1000;
 	REQUIRE(::setitimer(ITIMER_REAL, &timer, nullptr) == 0);
@@ -95,11 +99,13 @@ TEST_CASE("StdoutPump stop drains through an EINTR interruption", "[process]")
 	REQUIRE(pump->acceptedBytes() == 1);
 }
 
+// Concurrent-run loss signature: bytes written right after activation and much later through the same pipe must all arrive, and EOF reached on writer close.
 TEST_CASE("StdoutPump poller captures early and late bytes through EOF", "[process]")
 {
 	int pipeFds[2];
 	REQUIRE(::pipe(pipeFds) == 0);
 	const int flags = ::fcntl(pipeFds[0], F_GETFL, 0);
+	// O_NONBLOCK, as the daemon creates it
 	REQUIRE(::fcntl(pipeFds[0], F_SETFL, flags | O_NONBLOCK) == 0);
 
 	char diskTemplate[] = "/tmp/appmesh-poller-test-XXXXXX";
@@ -114,10 +120,12 @@ TEST_CASE("StdoutPump poller captures early and late bytes through EOF", "[proce
 	pump->activate();
 
 	REQUIRE(::write(pipeFds[1], early.data(), early.size()) == static_cast<ssize_t>(early.size()));
+	// several poll cycles
 	std::this_thread::sleep_for(std::chrono::milliseconds(300));
 	REQUIRE(::write(pipeFds[1], late.data(), late.size()) == static_cast<ssize_t>(late.size()));
 	::close(pipeFds[1]);
 
+	// The poller processes EOF on writer close; the daemon's teardown waits for it, and so does this test.
 	const std::string expected = early + late;
 	for (int i = 0; i < 100 && pump->acceptedBytes() < static_cast<long>(expected.size()); ++i)
 		std::this_thread::sleep_for(std::chrono::milliseconds(20));
@@ -130,6 +138,7 @@ TEST_CASE("StdoutPump poller captures early and late bytes through EOF", "[proce
 	::close(diskFd);
 }
 
+// Lost-stop-race regression: a pump destroyed while registered (writer open, no EOF) must detach cleanly and the poller keep serving later pumps - no closed fd spinning the poll set.
 TEST_CASE("poller survives a pump destroyed while registered", "[process]")
 {
 	auto diskMutex = std::make_shared<std::mutex>();
@@ -145,10 +154,12 @@ TEST_CASE("poller survives a pump destroyed while registered", "[process]")
 		::unlink(diskTemplate);
 		auto pump = std::make_shared<StdoutPump>("drop-test", pipeFds[0], diskFd, diskMutex);
 		pump->activate();
+		// No stop(), no EOF: destroy while the poller holds the registration.
 		pump.reset();
 		::close(diskFd);
 	}
 
+	// One full poll cycle: the poller observes the closed fd (POLLNVAL) and drops the retired pump before the next pump allocates fresh fds.
 	std::this_thread::sleep_for(std::chrono::milliseconds(400));
 
 	REQUIRE(::close(pipeFds[1]) == 0);
@@ -194,6 +205,7 @@ namespace
 
 TEST_CASE("forkExec execs with the requested argv, environment, directory and process group", "[process]")
 {
+	// The test's own environment stands in for anything that could leak past the explicit environment.
 	::setenv("APPMESH_TEST_CANARY", "leak", 1);
 	auto request = shellRequest("test \"$1\" = hello && test -z \"$APPMESH_TEST_CANARY\" && test \"$FOO\" = bar"
 								" && test \"$(pwd -P)\" = \"$(cd /tmp && pwd -P)\""
@@ -209,6 +221,7 @@ TEST_CASE("forkExec execs with the requested argv, environment, directory and pr
 
 TEST_CASE("forkExec hands the child nothing beyond stdin, stdout and stderr", "[process]")
 {
+	// Many open descriptors in the parent; none may reach the child.
 	std::vector<int> held;
 	for (int i = 0; i < 50; ++i)
 	{
@@ -276,6 +289,7 @@ TEST_CASE("forkExec reports a failed step synchronously, before any run exists",
 		REQUIRE(result.error == EPERM);
 		REQUIRE(std::string(result.stage) == "setgid");
 	}
+	// Switching to the identity the parent already has is permitted everywhere.
 	auto self = shellRequest("exit 0");
 	self.uid = ::geteuid();
 	self.gid = ::getegid();
@@ -285,6 +299,7 @@ TEST_CASE("forkExec reports a failed step synchronously, before any run exists",
 }
 
 #if !defined(_WIN32)
+// Overwrite publishes a fresh inode: the replaced attributes must survive and the payload must hit disk before the rename.
 TEST_CASE("FileUploadInfo overwrite commit", "[rest][security]")
 {
 	namespace fs = std::filesystem;
@@ -305,6 +320,7 @@ TEST_CASE("FileUploadInfo overwrite commit", "[rest][security]")
 		struct stat before{};
 		statMode(before);
 
+		// no attribute headers: the original attributes win
 		HttpHeaderMap headers;
 		FileUploadInfo upload(dest, dest + ".part", headers, true, jail);
 		REQUIRE(upload.m_file.is_open());
@@ -314,6 +330,7 @@ TEST_CASE("FileUploadInfo overwrite commit", "[rest][security]")
 
 		struct stat after{};
 		statMode(after);
+		// replayed, not the temp default 0644
 		REQUIRE((after.st_mode & 07777) == 0640);
 		REQUIRE(after.st_uid == before.st_uid);
 		REQUIRE(after.st_gid == before.st_gid);
@@ -331,10 +348,12 @@ TEST_CASE("FileUploadInfo overwrite commit", "[rest][security]")
 		}
 		REQUIRE(::chmod(dest.c_str(), 0600) == 0);
 		HttpHeaderMap headers;
+		// 416 = 0640 decimal, as fileAttributeHeaders sends it
 		headers.emplace(HTTP_HEADER_KEY_file_mode, "416");
 		FileUploadInfo upload(dest, dest + ".part", headers, true, jail);
 		upload.m_file.write("NEW", 3);
 		REQUIRE(upload.commit() == FileUploadInfo::CommitResult::Committed);
+		// explicit headers apply after the commit, on the still-open fd
 		Utility::applyFilePermission(dest, headers, upload.fd());
 
 		struct stat after{};
@@ -406,6 +425,7 @@ TEST_CASE("FileUploadInfo overwrite commit", "[rest][security]")
 #endif
 
 #if !defined(_WIN32)
+// Container ownership must carry the node: nodes sharing one Docker engine are otherwise indistinguishable (mutual delete/adopt/sweep of same-named apps).
 TEST_CASE("Docker container naming carries the node identity", "[docker]")
 {
 	REQUIRE_FALSE(dockerNodeIdentity().empty());
@@ -712,6 +732,7 @@ TEST_CASE("inlineShellScriptCmd inlines the shell-mode script bind", "[docker]")
 		REQUIRE(body["Cmd"].size() == 3);
 		REQUIRE(body["Cmd"][0].asString() == "bash");
 		REQUIRE(body["Cmd"][1].asString() == "-c");
+		// multi-line content, no re-escaping; the generated cd header is tolerant so a generic image without the daemon path still boots
 		REQUIRE(body["Cmd"][2].asString() ==
 				"#!/bin/bash\nset -e\ncd \"/tmp\" 2>/dev/null || echo 'App Mesh: working dir </tmp> not present in this "
 				"container, using the image default' >&2\necho hi\n");
@@ -801,6 +822,7 @@ TEST_CASE("inlineShellScriptCmd inlines the shell-mode script bind", "[docker]")
 	SECTION("a create body without a command gains no members")
 	{
 		Json::Value body;
+		// ENTRYPOINT-only image: no Cmd, no Binds
 		body["Image"] = "alpine:3.21";
 
 		inlineShellScriptCmd(body);
@@ -817,6 +839,7 @@ TEST_CASE("inlineShellScriptCmd inlines the shell-mode script bind", "[docker]")
 #if !defined(_WIN32)
 namespace
 {
+	// Answers the container-service calls one run needs: exercises the output path without a Docker engine or the Go agent.
 	class FakeContainerAgent
 	{
 	public:
@@ -925,6 +948,7 @@ namespace
 	};
 }
 
+// Sync-run completion reads output after teardown: the terminate-time log archive in the run's stdout slot - the base fallback's cleared path would drop the output entirely.
 TEST_CASE("Docker run output survives container teardown through the stdout archive", "[docker][process]")
 {
 	namespace fs = std::filesystem;
@@ -933,8 +957,10 @@ TEST_CASE("Docker run output survives container teardown through the stdout arch
 	Json::Value root;
 	root["REST"]["RestListenAddress"] = "127.0.0.1";
 	root["REST"]["RestListenPort"] = agent.port();
+	// the request client speaks plaintext to the fake
 	root["REST"]["SSL"]["SSLEnabled"] = false;
 	Configuration::instance(Configuration::FromJson(root, false));
+	// The endpoint gate checks DOCKER_HOST before any engine call.
 	::setenv("DOCKER_HOST", "tcp://127.0.0.1:1", 1);
 
 	const auto stdoutFile = (fs::temp_directory_path() / ("appmesh-docker-archive-" + Utility::shortID() + ".out")).string();
@@ -943,15 +969,19 @@ TEST_CASE("Docker run output survives container teardown through the stdout arch
 		const auto started = process->start("echo hello", "", "", {}, nullptr, stdoutFile, Json::Value(Json::objectValue));
 		REQUIRE(started.accepted);
 
+		// While the container exists, the agent's demultiplexed log projection is the source.
 		long position = 0;
 		REQUIRE(process->getOutputMsg(&position) == "hello\n");
 		REQUIRE(position == 1764100000000000000LL);
 
+		// Teardown deletes the container after archiving its logs into the run's own stdout slot; the completion read must return that archive.
 		process->terminate();
 		long archivePosition = 0;
 		REQUIRE(process->getOutputMsg(&archivePosition) == "hello\n");
+		// a byte cursor, not the container's nanosecond stamp
 		REQUIRE(archivePosition == 6);
 
+		// A cursor handed back from the container path restarts the archive read instead of failing on an out-of-range byte offset.
 		long stalePosition = 1764100000000000000LL;
 		REQUIRE(process->getOutputMsg(&stalePosition) == "hello\n");
 		REQUIRE(stalePosition == 6);
@@ -967,6 +997,7 @@ TEST_CASE("Docker run output survives container teardown through the stdout arch
 #if !defined(_WIN32)
 namespace
 {
+	// One work tree for the whole binary: Application fixes its stdout directory at the first definition it parses.
 	struct RunWorkTree
 	{
 		std::string path;
@@ -984,11 +1015,13 @@ namespace
 		Utility::initPaths("", g_runWorkTree.path);
 		Json::Value root;
 		root["BaseConfig"]["WorkingDirectory"] = g_runWorkTree.path;
+		// These routing tests do not exercise Landlock; keep the sandbox off on platforms without it.
 		root["Sandbox"]["Enable"] = false;
 		root["Sandbox"]["Mode"] = "off";
 		Configuration::instance(Configuration::FromJson(root));
 	}
 
+	// A run instance like the engine registers for POST /appmesh/apps/run.
 	std::shared_ptr<Application> defineRunInstance(const std::string &name, const std::string &baseName, bool oneShot = true)
 	{
 		Json::Value definition;
@@ -1069,6 +1102,7 @@ TEST_CASE("docker_ports requires an explicit host port", "[docker][application]"
 	}
 }
 
+// A workflow trigger subscribes under the base application name while its run instance registers as <base>_N; the run's process events must still reach that subscription.
 TEST_CASE("run instance exit fans out under the base app name", "[application][events]")
 {
 	configureRunWorkTree();
@@ -1096,7 +1130,9 @@ TEST_CASE("run instance exit fans out under the base app name", "[application][e
 	REQUIRE(future.get() == "evt-base:EXIT");
 
 	context.eventDispatcher().unsubscribe(subId);
+	// destroy cancels the exit-armed removal timer
 	app->destroy();
+	// Let the timer thread settle the cancelled removal before the test ends.
 	std::this_thread::sleep_for(std::chrono::milliseconds(200));
 }
 
@@ -1186,6 +1222,7 @@ TEST_CASE("managed application keeps its event name", "[application][events]")
 	REQUIRE(app->eventAppName() == "evt-managed");
 }
 
+// A bad stdout_index or process_uuid surfaces as NotFoundException (the 404 funnel), never as an internal 417.
 TEST_CASE("getOutput rejects unknown run outputs with NotFoundException", "[application][events]")
 {
 	configureRunWorkTree();
@@ -1195,6 +1232,7 @@ TEST_CASE("getOutput rejects unknown run outputs with NotFoundException", "[appl
 	REQUIRE_THROWS_AS(app->getOutput(position, 1024, "bogus-uuid", 0, 0), NotFoundException);
 }
 
+// The output endpoint never accepted `position`; refuse it (400 through the invalid_argument funnel) instead of silently returning page 0.
 TEST_CASE("output view rejects the unsupported position query", "[application][events]")
 {
 	configureRunWorkTree();

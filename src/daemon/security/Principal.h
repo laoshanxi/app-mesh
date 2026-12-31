@@ -4,6 +4,7 @@
 
 #include <json/json.h>
 
+/// Identity established by the configured Dex issuer.
 /// Authorization keys derive from (issuer, subject) only; mutable display claims are excluded from ownership.
 class Principal
 {

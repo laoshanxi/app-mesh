@@ -22,6 +22,7 @@ public:
 	MachineTimeZone();
 
 	/// Not precise; real offset may be several seconds off.
+	/// Calculated once at first access and cached.
 	static boost::posix_time::time_duration getUtcOffset();
 
 	static std::string getStdZoneAbbrev();

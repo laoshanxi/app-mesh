@@ -13,6 +13,8 @@
 
 namespace
 {
+	// Shared path gate for both file endpoints; the jail and the daemon-tree
+	// exclusion live in Utility::validateFilePath so every transport applies them.
 	bool rejectFilePath(const std::shared_ptr<HttpRequest> &message, const std::string &file,
 						const std::shared_ptr<Configuration> &config)
 	{
@@ -25,6 +27,8 @@ namespace
 		return false;
 	}
 
+	// Shared X-File-Path prologue of the file endpoints: replies (400/403) and returns
+	// empty when the header is missing or the path fails the jail.
 	std::optional<std::string> requiredFilePath(const std::shared_ptr<HttpRequest> &message,
 												const std::shared_ptr<Configuration> &config)
 	{
@@ -60,6 +64,8 @@ void FileHandler::registerRoutes(RestRouter &router)
 					std::bind(&FileHandler::apiFileDelete, this, _1, _2));
 	router.addRoute(web::http::methods::POST, REST_PATH_FILE_UPLOAD_URL, PERMISSION_KEY_file_upload,
 					std::bind(&FileHandler::apiFileUploadUrl, this, _1, _2));
+	// The redeem route declares no permission: the upload ticket itself is the
+	// credential, validated by the handler in lieu of the bearer.
 	router.addRoute(web::http::methods::POST, REST_PATH_FILE_REDEEM, "",
 					std::bind(&FileHandler::apiFileRedeem, this, _1, _2));
 }
@@ -73,6 +79,8 @@ void FileHandler::apiFileDownload(const std::shared_ptr<HttpRequest> &message, c
 		return;
 	const auto &file = *filePath;
 
+	// Directory (any existing non-regular file) answers 400 first: isFileExist()
+	// excludes directories, so testing it first would drop directories into 404.
 	std::error_code statEc;
 	if (std::filesystem::exists(file, statEc) && !std::filesystem::is_regular_file(file, statEc))
 	{
@@ -103,6 +111,10 @@ void FileHandler::apiFileDownload(const std::shared_ptr<HttpRequest> &message, c
 		message->reply(web::http::status_codes::OK, body, headers);
 		return;
 	}
+	// A forwarded request has no socket to stream on: the file content is the
+	// response body (bounded; larger files need a streaming surface).
+	// Open-then-verify: the fd pins the inode that passed the jail check, so the body can only
+	// come from the validated file, never a swapped symlink component.
 	std::string resolvedPath;
 	bool jailRejected = false;
 	const int fd = Utility::openFileWithinJail(file, false, m_context.configuration()->getFileAllowedBaseDir(), resolvedPath,
@@ -121,6 +133,8 @@ void FileHandler::apiFileDownload(const std::shared_ptr<HttpRequest> &message, c
 	}
 	std::vector<std::uint8_t> content;
 	{
+		// attach(fd), not the fd ctor: its good()==false would be misread as a read
+		// failure below; attach() takes ownership of the descriptor.
 		FdFileStream input;
 		input.attach(fd);
 		char buf[64 * 1024];
@@ -155,6 +169,8 @@ void FileHandler::apiFileUpload(const std::shared_ptr<HttpRequest> &message, con
 		return;
 	const auto &file = *filePath;
 
+	// Reject before any byte lands: an invalid mode must not yield a committed
+	// upload whose permissions were silently skipped.
 	const auto fileMode = message->m_headers.get(HTTP_HEADER_KEY_file_mode);
 	if (!fileMode.empty() && !Utility::parseFilePermission(fileMode))
 	{
@@ -165,6 +181,7 @@ void FileHandler::apiFileUpload(const std::shared_ptr<HttpRequest> &message, con
 	}
 
 	std::error_code pathEc;
+	// A symlink leaf would answer a misleading 409 or silently swap the link target.
 	if (std::filesystem::is_symlink(file, pathEc))
 	{
 		message->reply(web::http::status_codes::BadRequest, Utility::text2json("Symlinks not allowed"));
@@ -198,6 +215,8 @@ void FileHandler::apiFileUpload(const std::shared_ptr<HttpRequest> &message, con
 	}
 	else if (message->m_body && !message->m_body->empty())
 	{
+		// The payload rides in the request body (a forwarded or envelope upload);
+		// the socket arm above is the agent/TCP-SDK streaming path.
 		if (message->m_body->size() > MAX_UPLOAD_SIZE)
 			throw std::invalid_argument("upload exceeds the size limit");
 		const auto tempPath = FileUploadInfo::makeTempPath(file);
@@ -210,6 +229,8 @@ void FileHandler::apiFileUpload(const std::shared_ptr<HttpRequest> &message, con
 							  m_context.configuration()->getFileAllowedBaseDir());
 		if (upload.m_rejected)
 		{
+			// The fd check saw the resolved temp location leave the jail: a
+			// component was swapped between validation and open.
 			LOG_ERR << fname << "Resolved upload path is not allowed | FilePath=" << file;
 			message->reply(web::http::status_codes::Forbidden, Utility::text2json(Utility::filePathNotAllowedMessage(
 																   m_context.configuration()->getFileAllowedBaseDir())));
@@ -224,6 +245,7 @@ void FileHandler::apiFileUpload(const std::shared_ptr<HttpRequest> &message, con
 			throw std::runtime_error("failed to write the upload file");
 		if (commitResult == FileUploadInfo::CommitResult::AlreadyExists)
 		{
+			// A concurrent upload won the non-overwrite race after the precheck.
 			message->reply(web::http::status_codes::Conflict, Utility::text2json("file already exist"));
 			return;
 		}
@@ -245,11 +267,15 @@ void FileHandler::apiFileUpload(const std::shared_ptr<HttpRequest> &message, con
 void FileHandler::apiFileUploadUrl(const std::shared_ptr<HttpRequest> &message, const RestPathParams &)
 {
 	const static char fname[] = "FileHandler::apiFileUploadUrl() ";
+	// The router already enforced file-upload; this resolves the principal the
+	// ticket binds to (re-authentication is idempotent).
 	const auto principalId = permissionCheck(message, "");
 
 	if (!message->m_body || message->m_body->empty())
 		throw std::invalid_argument("request body is required");
 	const auto request = message->extractJsonObject();
+	// No trimming: the ticket must bind the exact path string the redeem request
+	// will carry (leading/trailing spaces are legal in POSIX names).
 	if (!request.isMember("file_path") || !request["file_path"].isString())
 		throw std::invalid_argument("file_path must be a non-empty string");
 	const auto file = request["file_path"].asString();
@@ -257,6 +283,7 @@ void FileHandler::apiFileUploadUrl(const std::shared_ptr<HttpRequest> &message, 
 		throw std::invalid_argument("file_path must be a non-empty string");
 	if (!FileUploadInfo::isPathLengthValid(file))
 		throw std::invalid_argument("File path or filename is too long");
+	// Issue-time jail check; the redeem endpoint re-runs the full path gate.
 	if (rejectFilePath(message, file, m_context.configuration()))
 		return;
 
@@ -291,6 +318,7 @@ void FileHandler::apiFileUploadUrl(const std::shared_ptr<HttpRequest> &message, 
 	response["method"] = "POST";
 	response["headers"] = headers;
 	response["expires_at"] = claims.expiresAt;
+	// A ticket is a credential: shown exactly once, never cacheable.
 	message->reply(web::http::status_codes::OK, response, {{"Cache-Control", "no-store"}});
 }
 
@@ -300,11 +328,15 @@ void FileHandler::apiFileRedeem(const std::shared_ptr<HttpRequest> &message, con
 	const auto filePath = requiredFilePath(message, m_context.configuration());
 	if (!filePath)
 		return;
+	// A bad, expired, mismatched or replayed ticket is an authentication
+	// failure: std::domain_error maps to 401 in the router dispatch.
 	const auto overwrite = message->m_headers.get(HTTP_HEADER_KEY_file_overwrite) == "true";
 	const auto claims =
 		UploadTicket::instance().redeem(message->m_headers.get(UPLOAD_TICKET_HTTP_HEADER), *filePath, overwrite);
 	LOG_INF << fname << "Redeemed single-use upload ticket <" << claims.jti << "> issued to <" << claims.principalId
 			<< "> for <" << *filePath << ">";
+	// Same upload surface as the bearer flow: the mode, symlink, overwrite and
+	// jail gates all re-run against the request itself.
 	apiFileUpload(message, params);
 }
 
@@ -316,6 +348,8 @@ void FileHandler::apiFileDelete(const std::shared_ptr<HttpRequest> &message, con
 		return;
 	const auto &file = *filePath;
 
+	// Pin-then-verify delete: unlinkat targets the dirfd-pinned parent re-verified
+	// against the jail, so a symlink swap cannot steer the delete outside the jail.
 	std::string resolvedPath;
 	switch (Utility::unlinkFileWithinJail(file, m_context.configuration()->getFileAllowedBaseDir(), resolvedPath))
 	{
@@ -326,6 +360,7 @@ void FileHandler::apiFileDelete(const std::shared_ptr<HttpRequest> &message, con
 															   m_context.configuration()->getFileAllowedBaseDir())));
 		return;
 	case Utility::JailUnlinkStatus::NotFound:
+		// Missing leaf or a (never-deletable) directory; a symlink leaf lands in Rejected.
 		message->reply(web::http::status_codes::NotFound, Utility::text2json("file not found"));
 		return;
 	case Utility::JailUnlinkStatus::Failed:

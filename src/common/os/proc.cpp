@@ -57,6 +57,7 @@ namespace os
 		}
 
 		DWORD handleCount = 0;
+		// Windows: handle count approximates open file descriptors.
 		if (GetProcessHandleCount(hProcess.get(), &handleCount))
 		{
 			result = handleCount;
@@ -68,6 +69,7 @@ namespace os
 		}
 
 #elif defined(__APPLE__)
+		// Two-call pattern: query the exact size first; a fixed buffer would truncate when the process holds more fds.
 		const int needed = proc_pidinfo(pid, PROC_PIDLISTFDS, 0, nullptr, 0);
 		if (needed <= 0)
 		{
@@ -87,12 +89,14 @@ namespace os
 			}
 			else
 			{
+				// PROC_PIDLISTFDS already counts every open fd; do NOT add pbi_nfiles from PROC_PIDTASKALLINFO — same count, not a distinct metric.
 				result = static_cast<size_t>(got) / sizeof(proc_fdinfo);
 				LOG_DBG << fname << "Found " << result << " file descriptors for process " << pid;
 			}
 		}
 
 #else
+		// Count only /proc/pid/fd entries; /proc/pid/maps lines are memory regions, not fds, and would inflate the count.
 		const auto procFdPath = std::string("/proc/") + std::to_string(pid) + "/fd";
 		try
 		{
@@ -171,6 +175,7 @@ namespace os
 			return std::nullopt;
 		}
 
+		// Windows has no UIDs: use the SID's relative identifier (RID) as the UID equivalent.
 		PSID_IDENTIFIER_AUTHORITY pIdentifierAuthority = GetSidIdentifierAuthority(tokenUser->User.Sid);
 		DWORD subAuthorityCount = *GetSidSubAuthorityCount(tokenUser->User.Sid);
 		uid_t uid = 0;

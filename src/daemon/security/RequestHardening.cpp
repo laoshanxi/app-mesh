@@ -19,11 +19,14 @@ namespace
 			   Utility::startWith(capability, InternalCapability::PREFIX);
 	}
 
+	// Cluster-internal policy replication: the follower's pull carries the shared replication
+	// token; the endpoint has its own constant-time token check behind TLS.
 	bool isReplicationPull(const std::string &path, const std::string &bearer)
 	{
 		return path == "/appmesh/auth/replication/policy" && !bearer.empty();
 	}
 
+	// One canonical route; the HTTP method selects download/upload/delete.
 	bool isFileRoute(const std::string &path) { return path == "/appmesh/files"; }
 }
 
@@ -36,6 +39,7 @@ RequestHardening &RequestHardening::instance()
 std::string RequestHardening::canonicalFileRoute(const std::string &path, const std::uint8_t *&body, std::size_t &bodySize)
 {
 	auto signingPath = path;
+	// The WSS data side channel signs as its canonical route; the method decides the arm.
 	if (signingPath == "/appmesh/files/ws")
 		signingPath.resize(signingPath.size() - 3);
 	if (isFileRoute(signingPath))
@@ -51,14 +55,18 @@ RequestHardening::Decision RequestHardening::evaluate(const Input &input)
 	Decision decision;
 	const auto config = Configuration::instance();
 	if (!config)
-		return decision;
+		return decision; // unit-test environment; the daemon always installs one
 	const auto replayMode = config->getRequestReplayProtection();
 	const auto signatureMode = config->getRequestSignature();
 	if (replayMode == "off" && signatureMode == "off")
 		return decision;
 
 	const auto window = std::clamp(config->getRequestReplayWindowSeconds(), 10, 3600);
+	// X-Nonce is also sent on every ordinary request for replay protection; a nonce alone is not
+	// an attempt to use the signature layer.
 	const bool hasSignatureHeaders = !input.keyId.empty() || !input.timestamp.empty() || !input.signature.empty();
+	// Signature enforcement targets authenticated client traffic: internal workflow capabilities
+	// are loopback-only and TTL-bound; public routes (no credential) stay reachable for browsers.
 	const bool authenticated = !input.bearer.empty() || !input.transportPrincipal.empty();
 	if (isInternalCapabilityBearer(input.bearer))
 		return decision;
@@ -67,6 +75,7 @@ RequestHardening::Decision RequestHardening::evaluate(const Input &input)
 	if (!authenticated && !hasSignatureHeaders)
 		return decision;
 
+	// 1. Signature layer (anti-tamper).
 	bool signatureValid = false;
 	if (signatureMode != "off")
 	{
@@ -92,6 +101,8 @@ RequestHardening::Decision RequestHardening::evaluate(const Input &input)
 		}
 		else if (authenticated)
 		{
+			// The agent's bearer-only precheck cannot sign; exempting it exposes only whether the
+			// bearer is valid, and the handler still checks it.
 			const bool agentPrecheck =
 				input.agentPrecheck && input.method == "GET" && input.path == "/appmesh/principals/self";
 			if (!agentPrecheck)
@@ -103,21 +114,28 @@ RequestHardening::Decision RequestHardening::evaluate(const Input &input)
 					decision.reason = "request signature required";
 					return decision;
 				}
+				// Audit counts unsigned traffic too, so operators see what enforce would cut.
 				decision.audit = true;
 				decision.reason = "request signature required";
 			}
 		}
 	}
 
+	// Only accountable identities reach the guard; anonymous traffic would otherwise bloat the
+	// cache or churn out legitimate nonces.
 	if (!authenticated && !signatureValid)
 		return decision;
 
+	// 2. Replay layer (nonce dedup): the namespace pins a nonce to one identity so parallel
+	// users cannot cross-block each other.
 	if (replayMode != "off")
 	{
 		auto nonce = input.nonce;
 		if (nonce.empty() && input.persistentTransport)
-			nonce = input.fallbackNonce;
+			nonce = input.fallbackNonce; // WSS/TCP per-message uuid
 		if (!nonce.empty() && !RequestSignature::isNonceShape(nonce))
+			// Replay-only deployments have no signature layer to validate the shape: malformed
+			// nonces skip dedup instead of feeding the guard unbounded material.
 			nonce.clear();
 		if (nonce.empty())
 		{
@@ -131,6 +149,8 @@ RequestHardening::Decision RequestHardening::evaluate(const Input &input)
 		}
 		else
 		{
+			// A stale timestamp is rejected only when the client sent one; the dedup window alone
+			// bounds the rest. The same +30s grace as the signature verifier keeps the layers consistent.
 			const auto acceptance = window + 30;
 			if (SecurityCrypto::isDigits(input.timestamp))
 			{
@@ -150,6 +170,8 @@ RequestHardening::Decision RequestHardening::evaluate(const Input &input)
 						decision.reason = "stale request timestamp";
 				}
 			}
+			// Namespace by the credential the authenticators see, so bearer variants share one
+			// namespace; the key id is hashed so a hostile oversized X-Request-Key cannot bloat a cache entry.
 			std::string namespaceKey;
 			if (!input.transportPrincipal.empty())
 				namespaceKey = input.transportPrincipal;
@@ -160,6 +182,8 @@ RequestHardening::Decision RequestHardening::evaluate(const Input &input)
 					input.keyId.empty()
 						? "anonymous"
 						: "key:" + RequestSignature::sha256Hex(input.keyId.data(), input.keyId.size()).substr(0, 16);
+			// Memory window equals the timestamp acceptance window: forgetting earlier would
+			// re-admit a replay whose timestamp still passes.
 			if (m_guard.check(namespaceKey, nonce, std::chrono::seconds(acceptance)) == ReplayGuard::Verdict::Duplicate)
 			{
 				if (replayMode == "enforce")

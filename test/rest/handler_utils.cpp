@@ -30,6 +30,7 @@ TEST_CASE("hasUnsafeRouteChars rejects delimiters, dot segments and control char
 	CHECK(hasUnsafeRouteChars("\t"));
 
 	CHECK_FALSE(hasUnsafeRouteChars("my-app_1.2"));
+	// only exact "." / ".." segments are unsafe
 	CHECK_FALSE(hasUnsafeRouteChars("a..b"));
 	CHECK_FALSE(hasUnsafeRouteChars("name with space"));
 	CHECK_FALSE(hasUnsafeRouteChars("\xc3\xa9"));
@@ -41,6 +42,7 @@ TEST_CASE("requireSafeRouteSegment rejects embedded dot-dot and unsafe character
 	REQUIRE_NOTHROW(requireSafeRouteSegment("ok", "app name"));
 	REQUIRE_NOTHROW(requireSafeRouteSegment("my-app_1.2", "app name"));
 
+	// Stricter than hasUnsafeRouteChars: a ".." substring anywhere is rejected.
 	REQUIRE_THROWS_WITH(requireSafeRouteSegment("a..b", "app name"), "invalid app name");
 	REQUIRE_THROWS_WITH(requireSafeRouteSegment("..", "app name"), "invalid app name");
 	REQUIRE_THROWS_WITH(requireSafeRouteSegment("", "app name"), "invalid app name");
@@ -63,21 +65,25 @@ TEST_CASE("requireNamespaceExists accepts the built-ins without touching the ten
 	REQUIRE_NOTHROW(requireNamespaceExists("default"));
 	REQUIRE_NOTHROW(requireNamespaceExists("system"));
 
+	// Invalid names are a client fault (400 through the router).
 	REQUIRE_THROWS_WITH(requireNamespaceExists("Invalid_Name"), "invalid namespace name: Invalid_Name");
 	REQUIRE_THROWS_AS(requireNamespaceExists("-leading-dash"), std::invalid_argument);
 	REQUIRE_THROWS_AS(requireNamespaceExists("trailing-dash-"), std::invalid_argument);
+	// 64 chars = DNS label limit
 	REQUIRE_THROWS_AS(requireNamespaceExists(std::string(64, 'a')), std::invalid_argument);
 	REQUIRE_THROWS_AS(requireNamespaceExists(""), std::invalid_argument);
 }
 
 TEST_CASE("system namespace gates early-return for other namespaces", "[rest][hardening]")
 {
+	// No Security instance is initialized in this binary; the non-system path must not reach it.
 	REQUIRE_NOTHROW(requireSystemNamespaceAdmin("oidc:anyone", "team-a", "delete"));
 	REQUIRE_NOTHROW(requireSystemNamespaceReadAccess("oidc:anyone", "default"));
 }
 
 TEST_CASE("system namespace gates deny when no permission store answers", "[rest][hardening]")
 {
+	// Security is uninitialized here: principalHasPermission swallows the failed lookup and reports "no permission", so the gates deny.
 	REQUIRE_THROWS_WITH(requireSystemNamespaceAdmin("oidc:anyone", "system", "delete"),
 						"system namespace delete requires policy-set or namespace-set permission");
 	REQUIRE_THROWS_WITH(requireSystemNamespaceReadAccess("oidc:anyone", "system"),
@@ -86,6 +92,8 @@ TEST_CASE("system namespace gates deny when no permission store answers", "[rest
 
 TEST_CASE("Docker-scoped principals cannot register, run, or start native applications", "[rest][docker]")
 {
+	// Without this guard a docker-operator token holder could register a native command app and run arbitrary code inside the agent container, where docker.sock and work/auth are reachable.
+	// The Docker scope must stay limited to applications with docker_image.
 	const std::set<std::string> dockerOperator = {PERMISSION_KEY_app_reg, PERMISSION_KEY_app_control,
 												  PERMISSION_KEY_docker_image_view, PERMISSION_KEY_docker_image_pull};
 	REQUIRE(isDockerScopedPrincipal(dockerOperator));
@@ -97,14 +105,17 @@ TEST_CASE("Docker-scoped principals cannot register, run, or start native applic
 						"Docker-scoped principals may only start applications with docker_image");
 	REQUIRE_NOTHROW(requireContainerAppForDockerScope(dockerOperator, true, "register"));
 
+	// A single docker-image permission is enough to mark the principal scope.
 	REQUIRE(isDockerScopedPrincipal({PERMISSION_KEY_docker_image_delete}));
 	REQUIRE_THROWS_AS(requireContainerAppForDockerScope({PERMISSION_KEY_docker_image_delete}, false, "register"),
 					  AuthorizationException);
 
 	const std::set<std::string> fullAdmin = {PERMISSION_KEY_docker_image_view, PERMISSION_KEY_app_manage_all};
+	// app-manage-all principals keep full control of native applications.
 	REQUIRE_FALSE(isDockerScopedPrincipal(fullAdmin));
 	REQUIRE_NOTHROW(requireContainerAppForDockerScope(fullAdmin, false, "register"));
 
+	// Principals without Docker image permissions (workflow-runner, appmesh-agent) are not subject to the Docker scope.
 	const std::set<std::string> workflowRunner = {PERMISSION_KEY_app_reg, PERMISSION_KEY_run_app_async};
 	REQUIRE_FALSE(isDockerScopedPrincipal(workflowRunner));
 	REQUIRE_NOTHROW(requireContainerAppForDockerScope(workflowRunner, false, "run"));

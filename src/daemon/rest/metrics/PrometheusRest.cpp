@@ -151,6 +151,8 @@ std::string PrometheusRest::collectData()
 	{
 		m_scrapeCounter->metric().Increment();
 	}
+	// Keep serialization state local to each scrape; a static/shared TextSerializer
+	// is not safe across concurrent scrapes.
 	prometheus::TextSerializer promSerializer;
 	auto result = promSerializer.Serialize(m_promRegistry->Collect());
 	m_scrapeGeneration.fetch_add(1, std::memory_order_relaxed);

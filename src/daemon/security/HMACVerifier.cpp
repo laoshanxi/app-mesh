@@ -65,6 +65,7 @@ void HMACVerifier::waitPSKReadAsync()
 {
 	const static char fname[] = "HMACVerifier::waitPSKReadAsync() ";
 
+	// Snapshot and release the SHM so a later writePSKToSHM never races this round's wait/cleanup.
 	auto shm = m_shmPtr;
 	m_shmPtr.reset();
 	if (!shm)
@@ -73,6 +74,7 @@ void HMACVerifier::waitPSKReadAsync()
 		return;
 	}
 
+	// Polls non-blocking on the timer thread; the promise carries the outcome to a later waitPSKRead() call.
 	auto readResult = std::make_shared<std::promise<bool>>();
 	m_readResult = readResult->get_future().share();
 	const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);

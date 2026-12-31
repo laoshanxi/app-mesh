@@ -13,6 +13,7 @@
 #define UPLOAD_TICKET_HTTP_HEADER "X-File-Upload-Ticket"
 
 /// Node-local, single-use upload ticket; redeem must reach the issuing node, so both hops forward to the same target.
+/// The signing key lives only in process memory: a daemon restart invalidates every outstanding ticket.
 class UploadTicket
 {
 public:
@@ -34,9 +35,13 @@ public:
 
 	static UploadTicket &instance();
 
+	/// Signs a ticket bound to (filePath, overwrite, principalId) and records its jti as redeemable;
+	/// throws std::invalid_argument on bad input, std::runtime_error when the pending cache is full.
 	std::pair<std::string, Claims> issue(const std::string &filePath, bool overwrite, const std::string &principalId,
 										 std::int64_t ttlSeconds);
 
+	/// Verifies signature, lifetime and the (path, overwrite) binding, then consumes the ticket
+	/// atomically (a second redeem of the same jti fails); throws std::domain_error with the reason.
 	Claims redeem(const std::string &ticket, const std::string &expectedPath, bool expectedOverwrite);
 
 	std::size_t pendingCount() const;
@@ -52,8 +57,10 @@ private:
 
 	void sweepLocked(std::int64_t nowSeconds);
 
+	// Hard cap so issued-but-never-redeemed tickets cannot grow the cache unbounded; expired entries sweep first.
 	static constexpr std::size_t MAX_PENDING_TICKETS = 10000;
 
+	// Process-local signing key (generatePassword-backed, memory only).
 	HMACVerifier m_hmac;
 	mutable std::mutex m_mutex;
 	std::unordered_map<std::string, std::int64_t> m_pending;

@@ -18,8 +18,10 @@
 namespace
 {
 #if defined(_WIN32)
+	// Auto-reset event: waitForExit() blocks on it, the console handler signals it.
 	HANDLE g_wakeEvent = nullptr;
 #else
+	// Self-pipe: the signal handler writes one byte, waitForExit() polls it.
 	int g_wakePipe[2] = {-1, -1};
 #endif
 
@@ -29,6 +31,7 @@ namespace
 	// Async-signal-safe only: no allocation, no locks, no logging.
 	void posixExitSignalHandler(int signum)
 	{
+		// A second signal means the graceful shutdown is stuck: force the process out.
 		if (g_signalCount.fetch_add(1, std::memory_order_acq_rel) > 0)
 		{
 			const char message[] = "AppMesh: second signal received, forcing exit.\n";
@@ -115,6 +118,8 @@ bool QuitHandler::waitForExit(std::chrono::milliseconds timeout)
 			wakePoll.fd = g_wakePipe[0];
 			wakePoll.events = POLLIN;
 			wakePoll.revents = 0;
+			// Unrelated signals (SIGCHLD from managed apps) interrupt poll(); wait out the remaining
+			// timeout instead of ending the schedule tick early.
 			const int ready = ::poll(&wakePoll, 1, static_cast<int>(remaining.count()));
 			if (ready > 0)
 			{
@@ -164,6 +169,7 @@ bool setupQuitHandler()
 	{
 		if (::fcntl(fd, F_SETFL, O_NONBLOCK) == -1) // the signal handler must never block
 			LOG_WAR << fname << "Failed to set the wake pipe non-blocking: " << last_error_msg();
+		// FD_CLOEXEC: the pipe is not inherited by spawned apps.
 		if (::fcntl(fd, F_SETFD, FD_CLOEXEC) == -1)
 			LOG_WAR << fname << "Failed to set the wake pipe close-on-exec: " << last_error_msg();
 	}

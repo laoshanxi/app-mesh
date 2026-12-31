@@ -30,6 +30,7 @@ public:
 	bool onFrameReceived(const std::string &data, int clientId);
 
 	/// Reply path (worker thread): inspect headers to arm upload/download state before the reply.
+	/// The shared file route is method-addressed: requestMethod picks the upload (POST) vs download (GET) arm.
 	void prepareTransfer(Response &resp, int clientId, const std::string &requestMethod, FrameSender ackSender = nullptr);
 
 	/// Reply path (worker thread), after the response frame was queued.

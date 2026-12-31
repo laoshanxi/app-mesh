@@ -32,6 +32,8 @@ namespace dgn
 	};
 }
 
+/// Manages the drogon HTTPS/WSS service: lifecycle, HTTP catch-all bridging into the shared msgpack
+/// worker queue, streaming file endpoints and the WebSocket connection registry.
 class DrogonAdaptor
 {
 public:
@@ -87,6 +89,7 @@ private:
 	std::string m_keyFile;
 	std::string m_caFile;
 	int m_ioThreads{1};
+	// False = plaintext listener for the TLS-at-gateway shape.
 	bool m_useTLS{true};
 
 	std::atomic<bool> m_running{false};

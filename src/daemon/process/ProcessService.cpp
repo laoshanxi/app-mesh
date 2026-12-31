@@ -20,8 +20,8 @@ struct ProcessService::SyncWaiter
 {
 	std::mutex mutex;
 	std::condition_variable cv;
-	bool done = false;
-	bool interrupted = false;
+	bool done = false;        ///< The task ran.
+	bool interrupted = false; ///< Shutdown released the wait.
 	std::exception_ptr error;
 };
 
@@ -51,6 +51,7 @@ ProcessService::ProcessService()
 	catch (const std::exception &ex)
 	{
 		LOG_CRT << fname << "FATAL: failed to start a process service thread: " << ex.what();
+		// A joinable thread left behind would terminate the process on destruction.
 		if (m_ioThread.joinable())
 			m_ioThread.join();
 		throw std::runtime_error("failed to start a process service thread");
@@ -73,6 +74,8 @@ void ProcessService::postCallback(std::function<void()> task)
 		}
 		catch (const std::exception &ex)
 		{
+			// Thread creation failed: run the callback inline so waiters still finalize
+			// (same fallback as AppProcess uses when posting fails).
 			LOG_CRT << "ProcessService::postCallback() FATAL: cannot start the exit-callback thread: " << ex.what();
 			task();
 			return;
@@ -142,6 +145,7 @@ bool ProcessService::dispatchSync(const std::function<void()> &task)
 		std::lock_guard lock(m_syncMutex);
 		m_syncWaiters.erase(std::remove(m_syncWaiters.begin(), m_syncWaiters.end(), waiter), m_syncWaiters.end());
 	}
+	// Rethrow only after deregistration so a throwing task leaves no stale entry.
 	if (error)
 		std::rethrow_exception(error);
 	return ran;
@@ -154,6 +158,7 @@ void ProcessService::shutdown()
 		return;
 	if (onIoThread() || onCallbackThread() || onPollThread())
 	{
+		// Joining our own thread would deadlock; the daemon is exiting anyway.
 		LOG_CRT << fname << "called on a service thread, skipping join";
 		return;
 	}
@@ -161,6 +166,8 @@ void ProcessService::shutdown()
 	m_ioContext.stop();
 	if (m_ioThread.joinable())
 		m_ioThread.join();
+	// The io thread is dead, so queued sync tasks can never run; release their
+	// waiters before joining the callback thread, which must not block on one.
 	std::vector<std::shared_ptr<SyncWaiter>> waiters;
 	{
 		std::lock_guard lock(m_syncMutex);
@@ -173,8 +180,11 @@ void ProcessService::shutdown()
 		waiter->cv.notify_all();
 	}
 #if !defined(_WIN32)
+	// The io thread is down, so no pump teardown can race the poller anymore; late
+	// pump destructors drain their pipes without it.
 	StopStdoutPumpPoller();
 #endif
+	// Stop the callback thread after the engine: no callback can be posted anymore.
 	{
 		std::lock_guard lock(m_callbackMutex);
 		m_callbackGuard.reset();
@@ -182,6 +192,7 @@ void ProcessService::shutdown()
 		if (m_callbackThread.joinable())
 			m_callbackThread.join();
 	}
+	// The liveness-poll thread stops last, mirroring the callback teardown.
 	{
 		std::lock_guard lock(m_pollMutex);
 		m_pollGuard.reset();
@@ -209,6 +220,8 @@ bool ProcessService::onPollThread() const
 void ProcessService::ensureCallbackThread()
 {
 	std::lock_guard lock(m_callbackMutex);
+	// Re-check under the mutex: no thread may be created on the stopped context
+	// after shutdown() joined — it would never be joined.
 	if (m_stopped.load(std::memory_order_acquire) || m_callbackThread.get_id() != std::thread::id())
 		return;
 	m_callbackThread = std::thread(
@@ -223,6 +236,8 @@ void ProcessService::ensureCallbackThread()
 void ProcessService::ensurePollThread()
 {
 	std::lock_guard lock(m_pollMutex);
+	// Re-check under the mutex: no thread may be created on the stopped context
+	// after shutdown() joined — it would never be joined.
 	if (m_stopped.load(std::memory_order_acquire) || m_pollThread.get_id() != std::thread::id())
 		return;
 	m_pollThread = std::thread(

@@ -22,11 +22,13 @@ namespace
 {
 	constexpr const char *OWNER = "oidc:owner";
 
+	// One work tree for the whole binary: Application fixes its stdout directory at the first definition it parses.
 	struct WorkTree
 	{
 		std::string path;
 		WorkTree() : path((fs::temp_directory_path() / ("appmesh-sandbox-" + Utility::shortID())).string())
 		{
+			// The daemon creates these at startup.
 			for (const auto *leaf : {"runtime/stdout", "runtime/shell", "share"})
 				fs::create_directories(fs::path(path) / leaf);
 			path = fs::weakly_canonical(path).string();
@@ -78,6 +80,7 @@ namespace
 		return st.st_mode & 0777;
 	}
 
+	// A directory the sandboxed run user owns outside its sandbox.
 	std::string ownedLeakDir(const std::string &name)
 	{
 		const auto path = (fs::path(g_workTree.path) / name).string();
@@ -97,6 +100,7 @@ TEST_CASE("Landlock handled access follows the kernel ABI", "[process][sandbox]"
 {
 	constexpr std::uint64_t EXECUTE = 1ull << 0, READ_FILE = 1ull << 2, READ_DIR = 1ull << 3;
 	constexpr std::uint64_t REFER = 1ull << 13, TRUNCATE = 1ull << 14;
+	// Every ABI v1 write right, without EXECUTE and the reads
 	constexpr auto WRITE_V1 = 0x1FF2;
 
 	REQUIRE(LandlockPolicy::handledAccess(SandboxMode::Write, 1) == WRITE_V1);
@@ -106,8 +110,10 @@ TEST_CASE("Landlock handled access follows the kernel ABI", "[process][sandbox]"
 
 	REQUIRE(LandlockPolicy::handledAccess(SandboxMode::Strict, 1) == (WRITE_V1 | READ_FILE | READ_DIR));
 	REQUIRE(LandlockPolicy::handledAccess(SandboxMode::Strict, 4) == (WRITE_V1 | REFER | TRUNCATE | READ_FILE | READ_DIR));
+	// Programs stay executable: EXECUTE is never handled.
 	REQUIRE((LandlockPolicy::handledAccess(SandboxMode::Strict, 8) & EXECUTE) == 0);
 
+	// A kernel without Landlock, or a missing directory, rejects the start with a reason.
 	std::string error;
 	REQUIRE(LandlockPolicy::buildRuleset(SandboxMode::Write, "/nonexistent/workspace", "/nonexistent/share", {}, 0, error) ==
 			-1);
@@ -125,6 +131,7 @@ TEST_CASE("Sandbox modes parse, name and order", "[process][sandbox]")
 	REQUIRE(parseSandboxMode(" Strict ", SandboxMode::Off) == SandboxMode::Strict);
 	REQUIRE(parseSandboxMode("write", SandboxMode::Strict) == SandboxMode::Write);
 	REQUIRE(parseSandboxMode("off", SandboxMode::Strict) == SandboxMode::Off);
+	// An unknown text keeps the caller's default.
 	REQUIRE(parseSandboxMode("enforce", SandboxMode::Write) == SandboxMode::Write);
 	REQUIRE(std::string(sandboxModeName(SandboxMode::Off)) == "off");
 	REQUIRE(std::string(sandboxModeName(SandboxMode::Write)) == "write");
@@ -152,6 +159,7 @@ TEST_CASE("The application sandbox follows the node policy", "[process][sandbox]
 		const auto app = define();
 		if (LandlockPolicy::detectAbi() <= 0)
 		{
+			// The node default degrades to off where Landlock is unavailable.
 			REQUIRE(app->effectiveSandboxMode() == SandboxMode::Off);
 			return;
 		}
@@ -159,6 +167,7 @@ TEST_CASE("The application sandbox follows the node policy", "[process][sandbox]
 		const auto view = app->AsJson(true);
 		REQUIRE(view["sandbox_mode"].asString() == "strict");
 		REQUIRE(view["sandbox_workdir"].asString() == workspaceOf("sandbox-app"));
+		// Runtime-only: the persisted definition carries neither field.
 		REQUIRE_FALSE(app->AsJson(false).isMember("sandbox_mode"));
 		REQUIRE_FALSE(app->AsJson(false).isMember("sandbox_workdir"));
 	}
@@ -166,6 +175,7 @@ TEST_CASE("The application sandbox follows the node policy", "[process][sandbox]
 	SECTION("containers get a workspace but no Landlock mode; system applications are not sandboxed")
 	{
 		configure(dir.path, "write");
+		// Registration demands a Docker endpoint; this policy check never touches one.
 		::setenv("DOCKER_HOST", "tcp://127.0.0.1:1", 1);
 		const auto container = define(object({"docker_image", "alpine:3.19"}));
 		REQUIRE(container->effectiveSandboxMode() == SandboxMode::Off);
@@ -201,6 +211,7 @@ TEST_CASE("The application sandbox follows the node policy", "[process][sandbox]
 	}
 }
 
+// Registration refuses a definition that could never start; recovery (from_recover) keeps it so enabling the sandbox cannot block daemon boot.
 TEST_CASE("A sandboxed application refuses working_dir at registration only", "[process][sandbox]")
 {
 	const auto &dir = g_workTree;
@@ -217,6 +228,7 @@ TEST_CASE("A sandboxed application refuses working_dir at registration only", "[
 	REQUIRE_NOTHROW(define(object({"working_dir", dir.path})));
 }
 
+// The daemon would otherwise start the process in the share directory; recovery keeps the definition.
 TEST_CASE("Registration refuses a working_dir that is not a directory", "[process]")
 {
 	const auto &dir = g_workTree;
@@ -237,12 +249,14 @@ TEST_CASE("Registration refuses a working_dir that is not a directory", "[proces
 	REQUIRE_NOTHROW(define(recovered));
 }
 
+// A sandboxed run starts in its private workspace with TMPDIR/HOME pointing at it and cannot write outside; without Landlock the run is refused, never started unrestricted.
 TEST_CASE("A sandboxed run gets a private workspace", "[process][sandbox]")
 {
 	const auto &dir = g_workTree;
 	configure(dir.path, "write");
 
 	const auto workspace = workspaceOf("sandbox-app");
+	// $1 = workspace, $2 = a directory the run user owns outside the sandbox.
 	const auto outside = ownedLeakDir("outside");
 	const auto script = (fs::path(dir.path) / "probe.sh").string();
 	{
@@ -255,6 +269,7 @@ TEST_CASE("A sandboxed run gets a private workspace", "[process][sandbox]")
 			<< "echo \"tmp=$TMPDIR\"\n";
 	}
 	auto definition = object({"command", "sh " + script + " " + workspace + " " + outside});
+	// A root daemon must hand the workspace to an unprivileged user.
 	if (::geteuid() == 0)
 		definition["execution_user"] = "nobody";
 	const auto app = define(definition);
@@ -262,6 +277,7 @@ TEST_CASE("A sandboxed run gets a private workspace", "[process][sandbox]")
 
 	if (LandlockPolicy::detectAbi() <= 0)
 	{
+		// The node default degrades to off where Landlock is unavailable.
 		REQUIRE(app->effectiveSandboxMode() == SandboxMode::Off);
 		return;
 	}
@@ -327,9 +343,11 @@ TEST_CASE("A deleted definition takes the workspaces named after it", "[process]
 	REQUIRE_FALSE(fs::exists(own));
 	REQUIRE_FALSE(fs::exists(caller));
 	REQUIRE(fs::exists(other));
+	// a Principal directory left empty goes too
 	REQUIRE_FALSE(fs::exists(empty));
 	REQUIRE(fs::exists(fs::path(dir.path) / "workspaces"));
 
+	// A run instance never takes the workspace it shares with its base application.
 	const auto instance = define(object({"run_base", "other-app"}));
 	instance->removeDefinitionWorkspaces();
 	REQUIRE(fs::exists(other));
@@ -365,6 +383,7 @@ TEST_CASE("A run keeps a workspace it did not create", "[process][sandbox]")
 	}
 	catch (const std::invalid_argument &)
 	{
+		// A refused run counts too: the workspace was there before it.
 	}
 	app->removeScratchWorkspace();
 	REQUIRE(fs::exists(fs::path(kept) / "earlier.txt"));
@@ -375,6 +394,7 @@ TEST_CASE("A sandboxed application is probed inside its sandbox", "[process][san
 	const auto &dir = g_workTree;
 	configure(dir.path, "write");
 	const auto leak = ownedLeakDir("probe-leak");
+	// Exit 0 only when the probe can write its workspace and /dev/null, and not outside.
 	const auto script = (fs::path(dir.path) / "health.sh").string();
 	{
 		std::ofstream out(script);
@@ -390,6 +410,7 @@ TEST_CASE("A sandboxed application is probed inside its sandbox", "[process][san
 
 	if (LandlockPolicy::detectAbi() <= 0)
 	{
+		// The node default degrades to off where Landlock is unavailable.
 		REQUIRE(app->effectiveSandboxMode() == SandboxMode::Off);
 		return;
 	}
@@ -412,6 +433,7 @@ namespace
 	}
 }
 
+// forkExec is the last point before exec: the child must enter the Landlock domain there, in write and in strict mode.
 TEST_CASE("forkExec confines a sandboxed child to its workspace and share", "[process][sandbox]")
 {
 	const auto abi = LandlockPolicy::detectAbi();
@@ -426,6 +448,7 @@ TEST_CASE("forkExec confines a sandboxed child to its workspace and share", "[pr
 	REQUIRE(fs::create_directories(share));
 	REQUIRE(fs::create_directories(outside));
 
+	// $0 = workspace, $1 = share, $2 = outside.
 	const char *const script = "echo x > \"$0/file\" && cat \"$0/file\" > /dev/null && ls \"$0\" > /dev/null && echo "
 							   "workspace-ok || echo workspace-DENIED\n"
 							   "echo x > \"$1/file\" && echo share-ok || echo share-DENIED\n"
@@ -465,9 +488,11 @@ TEST_CASE("forkExec confines a sandboxed child to its workspace and share", "[pr
 		REQUIRE(output.find("passwd-ok") != std::string::npos);
 		REQUIRE(output.find("DENIED") == std::string::npos);
 		REQUIRE(output.find("LEAK") == std::string::npos);
+		// Reads are free in write mode and limited to the baseline in strict mode.
 		REQUIRE(output.find(mode == SandboxMode::Write ? "hostname-READ" : "hostname-NOREAD") != std::string::npos);
 	}
 
+	// A broken ruleset descriptor fails at the landlock stage, before exec.
 	ForkExecRequest broken;
 	broken.executable = "/bin/sh";
 	broken.argv = {"/bin/sh", "-c", "exit 0"};

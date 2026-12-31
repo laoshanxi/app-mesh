@@ -25,8 +25,11 @@ public:
 	Json::Value policySnapshotJson() const;
 	Json::Value replicationStatusJson() const;
 	/// Identical content (ignoring revision) is a no-op; throws on invalid input and leaves the policy untouched.
+	/// In replica mode an older revision is rejected only when the content differs.
 	bool applyReplicatedSnapshot(const Json::Value &root);
 	void validateReplicatedSnapshot(const Json::Value &root) const;
+	/// Restore a captured snapshot (content and owner revision) after a failed coordinated apply;
+	/// bypasses the monotonic revision guard. Advances the cache generation to invalidate compiled snapshots.
 	bool restoreReplicatedSnapshot(const Json::Value &root);
 
 	struct PolicyChange
@@ -43,7 +46,8 @@ public:
 		std::string namespaceName;
 		Json::Value definition;
 	};
-	/// Throws without touching the current policy on failure.
+	/// Validate every change against a working copy and commit them together with one revision bump;
+	/// throws without touching the current policy on failure.
 	bool applyPolicyChanges(const std::vector<PolicyChange> &changes);
 	bool applyPolicyChanges(const std::vector<PolicyChange> &changes, std::uint64_t expectedRevision);
 

@@ -6,12 +6,16 @@
 #include "../RestRouter.h"
 
 constexpr auto REST_PATH_LABEL_VIEW_ALL = "/appmesh/labels";
+// A key holding a decoded '/' or '*' is rejected by the parameter validation
+// instead of silently truncating to the segment before it.
 constexpr auto REST_PATH_LABEL_ADD = "/appmesh/labels/{key}";
 constexpr auto REST_PATH_LABEL_DELETE = "/appmesh/labels/{key}";
 
 constexpr auto REST_PATH_CONFIG_VIEW = "/appmesh/config";
 constexpr auto REST_PATH_CONFIG_SET = "/appmesh/config";
 
+/// Configuration and label routes; the config-set payload is validated against
+/// the current configuration view before the hot update.
 class ConfigHandler : public RestBase
 {
 public:

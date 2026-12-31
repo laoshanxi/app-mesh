@@ -15,6 +15,7 @@ namespace
 		void write(const char *data, std::size_t len) { out.append(data, len); }
 	};
 
+	/// Shared msgpack frame decode: logs and returns false on any failure, leaving `out` untouched.
 	template <typename T>
 	bool msgpackUnpack(const char *data, std::size_t dataSize, T &out, const char *fname, const char *kind)
 	{

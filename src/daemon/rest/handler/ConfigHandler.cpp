@@ -9,6 +9,8 @@
 
 namespace
 {
+	// Config unknown-key walk: every incoming object key must exist in the current
+	// configuration view at the same depth; Labels are free-form.
 	void collectUnknownConfigKeys(const Json::Value &incoming, const Json::Value &schema, const std::string &prefix,
 								  std::string &unknown)
 	{
@@ -64,6 +66,8 @@ void ConfigHandler::apiBasicConfigSet(const std::shared_ptr<HttpRequest> &messag
 	const static char fname[] = "ConfigHandler::apiBasicConfigSet() ";
 
 	auto json = message->extractJsonObject();
+	// Reject keys the configuration view does not carry, at any depth; typos were
+	// silently dropped. Labels stay free-form; read-only keys (Version) are accepted.
 	{
 		const auto current = m_context.configuration()->AsJson();
 		std::string unknown;

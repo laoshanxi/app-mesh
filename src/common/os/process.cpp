@@ -10,6 +10,7 @@ namespace os
 
 	std::list<Process> processes()
 	{
+		// Recovered applications may not be daemon descendants, so no descendant filtering here.
 		return processSnapshot(0);
 	}
 

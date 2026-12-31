@@ -11,6 +11,8 @@ constexpr auto REST_PATH_INTERNAL_WORKFLOW_REGISTRY = "/appmesh/internal/workflo
 constexpr auto REST_PATH_INTERNAL_WORKFLOW_SECRET = "/appmesh/internal/workflow/secret";
 constexpr auto REST_PATH_INTERNAL_AGENT_CONTAINER_EVENT = "/appmesh/internal/container-event";
 
+/// Internal workflow engine routes and the agent's signed container-event push;
+/// authenticated by loopback transport plus managed process proofs or internal capabilities.
 class WorkflowHandler : public RestBase
 {
 public:

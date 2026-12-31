@@ -22,12 +22,16 @@
 #include "UriParser.hpp"
 #include "Utility.h"
 
+// Synchronous HTTP client on trantor with a dedicated event loop thread (callers stay blocking).
+// drogon::HttpClient is intentionally not used: trantor::TLSPolicy covers ClientSSLConfig via TlsConfig.
+
 namespace
 {
 	constexpr const char *HTTP_USER_AGENT_HEADER = "User-Agent";
 	constexpr const char *HTTP_USER_AGENT = "appmesh-daemon";
 	constexpr long REQUEST_TIMEOUT_SECONDS = 200L;
 
+	// Process-wide event loop thread driving all outbound HTTP client connections.
 	trantor::EventLoop *httpClientLoop()
 	{
 		static struct LoopHolder
@@ -59,6 +63,7 @@ namespace
 		trantor::TcpConnectionPtr conn;
 		std::shared_ptr<trantor::TcpClient> client;
 
+		// Must run on the event loop thread; the first call wins.
 		void finish(const std::string &error)
 		{
 			if (finished)
@@ -70,6 +75,8 @@ namespace
 		}
 	};
 
+	// Decode a chunked body. With atEof, a missing terminator (the final "0\r\n\r\n") is accepted:
+	// the peer may close without it, and the chunks that arrived carry the whole payload.
 	bool decodeChunkedBody(const std::string &data, std::string &out, bool atEof = false)
 	{
 		size_t pos = 0;
@@ -78,6 +85,7 @@ namespace
 			const auto eol = data.find("\r\n", pos);
 			if (eol == std::string::npos)
 				return atEof;
+			// Chunk extensions (";...") are ignored.
 			const auto sizeText = data.substr(pos, eol - pos);
 			unsigned long chunkSize = 0;
 			const auto result = std::from_chars(sizeText.data(), sizeText.data() + sizeText.size(), chunkSize);
@@ -86,6 +94,7 @@ namespace
 			pos = eol + 2;
 			if (chunkSize == 0)
 			{
+				// Optional trailer part, terminated by an empty line.
 				while (true)
 				{
 					const auto trailerEnd = data.find("\r\n", pos);
@@ -98,6 +107,7 @@ namespace
 			}
 			if (data.size() < pos + chunkSize + 2)
 			{
+				// A truncated final chunk is dropped; complete chunks are kept.
 				if (atEof && data.size() > pos)
 					out.append(data, pos, data.size() - pos);
 				return atEof;
@@ -107,6 +117,7 @@ namespace
 		}
 	}
 
+	// Returns true once the complete response (headers + body) has been received.
 	bool tryCompleteResponse(RequestState &state)
 	{
 		if (!state.headersParsed)
@@ -154,6 +165,7 @@ namespace
 			}
 			else if (state.response->header.count("content-length") > 0)
 			{
+				// A malformed value parses as 0 (empty body); -1 stays reserved for connection-close framing.
 				const auto value = state.response->header.get("content-length");
 				long len = 0;
 				std::from_chars(value.data(), value.data() + value.size(), len);
@@ -184,6 +196,7 @@ namespace
 								 const std::string &hostHeader, const std::map<std::string, std::string> &header,
 								 const std::string &body)
 	{
+		// Transport semantics: a body is sent for POST/PUT only.
 		const bool sendBody = !body.empty() && (mtd == web::http::methods::POST || mtd == web::http::methods::PUT);
 
 		std::ostringstream os;
@@ -203,6 +216,7 @@ namespace
 				os << "Content-Type: " << web::http::mime_types::application_json << "\r\n";
 			os << "Content-Length: " << body.size() << "\r\n";
 		}
+		// Connection: close also delimits bodies without Content-Length, so no keep-alive bookkeeping is needed.
 		os << "Connection: close\r\n\r\n";
 		if (sendBody)
 			os << body;
@@ -233,6 +247,7 @@ std::shared_ptr<HttpResponse> RestClient::request(const std::string &host, const
 	state->requestWire = buildRequestWire(mtd, target.target, target.hostHeader, header, body);
 
 	std::string resolveError;
+	// Resolution shares the request's total budget.
 	const long totalTimeout = timeoutSeconds > 0 ? timeoutSeconds : REQUEST_TIMEOUT_SECONDS;
 	const std::string ip = Utility::resolveHostAddress(target.host, resolveError, totalTimeout);
 	if (ip.empty())
@@ -266,6 +281,8 @@ std::shared_ptr<HttpResponse> RestClient::request(const std::string &host, const
 						}
 						else
 						{
+							// Connection closed: complete from whatever was received. A TLS close notification can
+							// race the final data records; drain the input buffer before declaring incompleteness.
 							auto *input = conn->getRecvBuffer();
 							if (input && input->readableBytes() > 0)
 							{
@@ -348,6 +365,7 @@ std::shared_ptr<HttpResponse> RestClient::request(const std::string &host, const
 				if (state->conn)
 					state->conn->forceClose();
 			});
+		// Let the event loop finalize the response object; only the loop thread touches it.
 		waitStatus = future.wait_for(std::chrono::seconds(2));
 	}
 
@@ -367,6 +385,8 @@ std::shared_ptr<HttpResponse> RestClient::request(const std::string &host, const
 		return state->response;
 	}
 
+	// The loop is wedged and still owns the response object; hand the caller a detached timeout
+	// answer instead of racing the loop thread for it.
 	LOG_ERR << fname << "request to <" << host << "> timed out without a loop response";
 	auto timeoutResponse = std::make_shared<HttpResponse>();
 	timeoutResponse->statusCode = 0;

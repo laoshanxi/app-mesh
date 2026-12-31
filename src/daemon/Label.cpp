@@ -80,7 +80,7 @@ void Label::readDefaultLabel()
 		{
 			if (line.find("PRETTY_NAME=") == 0)
 			{
-				const std::string osName = line.substr(13, line.size() - 14);
+				const std::string osName = line.substr(13, line.size() - 14); // strip PRETTY_NAME=" prefix and trailing "
 				addLabel("os_version", osName);
 				break;
 			}
@@ -96,6 +96,7 @@ bool Label::match(const std::shared_ptr<Label> &condition) const
 	for (const auto &[key, val] : condition->m_labels)
 	{
 #if defined(__linux__)
+		// Wildcard match in label values (Linux only).
 		if (!(m_labels.count(key) &&
 			  (m_labels.find(key)->second == val || wildcards::make_matcher(val).matches(m_labels.find(key)->second))))
 #else

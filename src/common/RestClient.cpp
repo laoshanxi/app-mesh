@@ -1,3 +1,4 @@
+// Backend-agnostic parts of the HTTP client facade; the request() transport lives in RestClientDrogon.cpp.
 #include "RestClient.h"
 #include "UriParser.hpp"
 #include "Utility.h"

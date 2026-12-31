@@ -21,6 +21,7 @@ struct JsonDocker
 	static std::shared_ptr<JsonDocker> FromJson(const Json::Value &jsonValue);
 	Json::Value AsJson() const;
 
+	// Container support master switch; absent key keeps true so an upgrade never strands container applications.
 	bool m_enable = true;
 	// Host security policy: off | audit | enforce; anything else keeps the default.
 	std::string m_hostSecurityPolicy = "enforce";
@@ -59,9 +60,11 @@ public:
 		static std::shared_ptr<JsonSsl> FromJson(const Json::Value &jsonObj);
 		Json::Value AsJson() const;
 
+		// False = plaintext listeners (TLS terminates at an upstream gateway).
 		bool m_sslEnabled;
 		bool m_sslVerifyServer;
 		bool m_sslVerifyClient;
+		// Packaged defaults so a minimal config still provisions auto-TLS; empty would silently skip it.
 		std::string m_certFile = "ssl/server.pem";
 		std::string m_certKeyFile = "ssl/server-key.pem";
 		std::string m_clientCertFile;
@@ -230,12 +233,14 @@ private:
 	// Concurrent maps lock per operation; this mutex serializes same-name replacement.
 	mutable boost::concurrent_flat_map<std::string, std::shared_ptr<Application>> m_apps;
 	mutable boost::concurrent_flat_map<std::string, int> m_appNameIndexMap;
+	// Serializes the multi-step run-name generation (read index, probe, write).
 	mutable std::mutex m_appIndexGenMutex;
 	mutable std::recursive_mutex m_appMutationMutex;
 	std::shared_ptr<BaseConfig> m_baseConfig;
 	std::shared_ptr<JsonRest> m_rest;
 	std::shared_ptr<JsonDocker> m_docker;
 	std::shared_ptr<JsonSandbox> m_sandbox;
+	// Runtime exporter state, fixed at startup; read without m_hotupdateMutex.
 	std::atomic<bool> m_runtimePrometheusEnabled = false;
 
 	mutable std::recursive_mutex m_hotupdateMutex;

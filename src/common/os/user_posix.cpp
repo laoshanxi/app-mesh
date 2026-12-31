@@ -34,13 +34,18 @@ namespace os
 			return std::make_pair(static_cast<unsigned int>(pwd.pw_uid), static_cast<unsigned int>(pwd.pw_gid));
 		}
 
+		// All-digit names are treated as a raw UID: containers often lack a passwd entry for the host UID
+		// (the Python SDK uploads str(st_uid) as the name), and chown(2) accepts the numeric value.
 		if (const auto numeric = parseNumericId(userName))
 		{
+			// Range-check before static_cast<uid_t>: an oversized value would silently truncate to 0 (root).
 			if (*numeric > std::numeric_limits<uid_t>::max())
 			{
 				LOG_ERR << fname << "Numeric UID out of range: " << userName;
 				return std::nullopt;
 			}
+			// Resolve via getpwuid first to also pick up the matching primary group; if that fails too,
+			// accept the UID and reuse it as the GID (Linux UPG convention).
 			::getpwuid_r(static_cast<uid_t>(*numeric), &pwd, buff.get(), bufsize, &result);
 			if (result)
 			{

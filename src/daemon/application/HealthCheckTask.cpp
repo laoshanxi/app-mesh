@@ -11,6 +11,8 @@ HealthCheckTask::HealthCheckTask() {}
 
 HealthCheckTask::~HealthCheckTask()
 {
+	// A teardown path may skip the exit signal; marking it bounds the join to
+	// the current wait slice instead of hanging on a still-looping worker.
 	QuitHandler::instance()->markExit();
 	if (m_worker.joinable())
 		m_worker.join();
@@ -22,6 +24,7 @@ void HealthCheckTask::doHealthCheck()
 	auto apps = Configuration::instance()->getApps();
 	for (auto &app : apps)
 	{
+		// Native apps need an explicit command; container apps may rely on the image HEALTHCHECK alone.
 		if (!app->isContainerized() && app->healthCheckCmd().empty())
 			continue;
 		try
@@ -29,6 +32,8 @@ void HealthCheckTask::doHealthCheck()
 			if (app->available())
 			{
 				int exitCode = 1;
+				// Container verdict first: image HEALTHCHECK status, else health_check_cmd run in
+				// the container. A channel failure is fail-closed (not provably healthy), never a host probe.
 				const auto containerVerdict = app->probeContainerHealth();
 				if (containerVerdict)
 				{
@@ -42,6 +47,8 @@ void HealthCheckTask::doHealthCheck()
 					pid_t waited = 0;
 					if (pid > 1)
 					{
+						// Wait in slices so a shutdown request cannot ride out the
+						// full DEFAULT_HEALTH_CHECK_INTERVAL.
 						const auto deadline =
 							std::chrono::steady_clock::now() + std::chrono::seconds(DEFAULT_HEALTH_CHECK_INTERVAL);
 						do
@@ -60,6 +67,8 @@ void HealthCheckTask::doHealthCheck()
 				}
 				else if (app->healthCheckCmd().empty())
 				{
+					// Container without an image HEALTHCHECK and without a command:
+					// no health semantics, leave the current state untouched.
 					continue;
 				}
 				else
@@ -98,6 +107,8 @@ void HealthCheckTask::run()
 	LOG_INF << fname << "health check worker started";
 	while (!QuitHandler::instance()->shouldExit())
 	{
+		// doHealthCheck() waits in QuitHandler-aware slices, so a shutdown
+		// request ends a running round promptly.
 		try
 		{
 			doHealthCheck();
@@ -110,6 +121,8 @@ void HealthCheckTask::run()
 		{
 			LOG_WAR << fname << "health check round failed with unknown exception";
 		}
+		// Fixed sleep after each round: a slow round pushes the next back instead of
+		// shortening the gap; 30 ticks keeps process-spawning rounds sparse (60s at default interval).
 		QuitHandler::instance()->waitForExit(std::chrono::seconds(Configuration::instance()->getScheduleInterval() * 30));
 	}
 	LOG_INF << fname << "health check worker exited";

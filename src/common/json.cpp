@@ -6,6 +6,8 @@
 
 namespace
 {
+	// Strict UTF-8 validation for request bodies: C0/C1 leads, overlong forms, surrogates and > U+10FFFF rejected.
+	// Deliberately stricter than Utility::isValidUTF8, which feeds stdout encoding detection and accepts C0/C1 leads.
 	bool isValidUtf8Strict(const char *data, std::size_t size)
 	{
 		const auto *p = reinterpret_cast<const unsigned char *>(data);
@@ -38,6 +40,7 @@ namespace
 		return true;
 	}
 
+	// Replace invalid UTF-8 with U+FFFD: each invalid run (bad lead plus its continuations) costs a single U+FFFD.
 	std::string sanitizeUtf8(const std::string &input)
 	{
 		static const char UFFFD[] = "\xEF\xBF\xBD";
@@ -115,6 +118,7 @@ namespace
 		}
 
 		Json::CharReaderBuilder builder;
+		// No comments, trailing commas, extra content, or NaN/Infinity: malformed bodies stay a client fault (400).
 		builder["collectComments"] = false;
 		builder["allowComments"] = false;
 		builder["allowTrailingCommas"] = false;

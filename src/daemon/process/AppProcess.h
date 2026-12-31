@@ -97,6 +97,7 @@ protected:
 	void setStartError(const std::string &error, bool permanent = false);
 	/// The owning Application; expired after the application dropped the run.
 	std::weak_ptr<Application> owner() const { return m_owner; }
+	/// Publish an accepted start; container backends without a PID use the same handshake as reportEarlyExit.
 	void resolveStart(bool accepted, pid_t pid);
 	bool isStartAccepted() const;
 	/// True once a run exit was observed and its code recorded; returnValue() is final then.
@@ -112,6 +113,7 @@ private:
 	bool isFinalized() const noexcept;
 	bool canReportExit() const noexcept;
 	pid_t lastPid() const;
+	/// Polled-exit report for runs without a child exit callback; container exit codes need a blocking inspect off the caller's thread.
 	void reportPolledExitAsync();
 	// Runs on the ProcessService thread: teardown and callbacks may block safely.
 	void finalizeExit() noexcept;
@@ -124,6 +126,7 @@ private:
 	static bool sameProcessRunning(pid_t pid, std::uint64_t expectedStart);
 
 	const std::weak_ptr<Application> m_owner;
+	// Ownerless runs (health checks, docker CLI helpers) log start/exit at debug.
 	const bool m_internal;
 	std::atomic_long m_timerTerminateId;
 	std::atomic_long m_timerCheckStdoutId;
@@ -153,6 +156,7 @@ private:
 	const std::string m_uuid;
 	const std::string m_key;
 	std::atomic<pid_t> m_pid;
+	// startImpl() writes m_lastPid without holding m_processMutex.
 	std::atomic<pid_t> m_lastPid;
 	std::uint64_t m_processStartToken;
 	bool m_recovered;

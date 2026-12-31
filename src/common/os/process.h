@@ -20,6 +20,7 @@ namespace os
 
 	size_t pagesize();
 
+	/// System-wide snapshot; callers build the subtree they need, which also covers recovered processes that are not our child.
 	std::list<Process> processes();
 	std::list<Process> processes(const std::vector<pid_t> &rootPids);
 

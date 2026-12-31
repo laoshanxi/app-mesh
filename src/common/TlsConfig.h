@@ -22,7 +22,7 @@ public:
 										 std::string &certFile, std::string &keyFile);
 	/// OpenSSL hardening pairs: protocol floor and cipher allow-list.
 	static std::vector<std::pair<std::string, std::string>> cipherConf();
-	/// Listener hardening pairs: cipherConf() plus client-certificate verification when a CA is set.
+	/// Listener hardening pairs: cipherConf() plus client-certificate verification when a CA is set ("require" rejects a client without a certificate).
 	static std::vector<std::pair<std::string, std::string>> serverConf(const std::string &caFile);
 	/// trantor server policy for the TCP listener with cipher hardening and optional client verification.
 	static std::shared_ptr<trantor::TLSPolicy> serverPolicy(const std::string &certFile, const std::string &keyFile,

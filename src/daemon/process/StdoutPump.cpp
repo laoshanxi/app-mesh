@@ -23,15 +23,20 @@
 namespace
 {
 	constexpr size_t PUMP_READ_BUF = 64 * 1024;
+	// Poll cadence, and also the coalesce flush window used by flushIdle().
 	constexpr int PUMP_POLL_MS = 200;
 	constexpr size_t COALESCE_BYTE_THRESHOLD = 256 * 1024;
 }
 
+// One poller thread for every live pump's pipe plus a self-pipe for registry wakeups.
+// Pumps register shared_ptr copies, so a dispatched pump stays alive for the callback duration.
 class PumpPoller
 {
 public:
 	static PumpPoller &instance()
 	{
+		// Leaky on purpose: exit-time destruction order versus other singletons is unspecified
+		// and the thread must never be joined from a static destructor; runtime shutdown() joins it.
 		static PumpPoller *const poller = new PumpPoller();
 		return *poller;
 	}
@@ -53,6 +58,8 @@ public:
 			std::lock_guard lock(m_mutex);
 			m_pumps.erase(key);
 		}
+		// Do not hold the registry lock while waiting: the poller takes it after
+		// finishing a callback.
 		while (key->m_pollActive.load(std::memory_order_acquire))
 			std::this_thread::sleep_for(std::chrono::milliseconds(1));
 	}
@@ -78,9 +85,12 @@ private:
 		if (::pipe(m_wakeFd) != 0)
 		{
 			m_wakeFd[0] = m_wakeFd[1] = -1;
+			// Without a wake pipe, registry changes only take effect on the next poll timeout.
 		}
 		else
 		{
+			// Both ends nonblocking: the drain loop in run() must never block, and a
+			// stalled poller must not block wake() callers.
 			for (const int fd : m_wakeFd)
 			{
 				const int flags = ::fcntl(fd, F_GETFL, 0);
@@ -98,6 +108,7 @@ private:
 			const char byte = 1;
 			if (::write(m_wakeFd[1], &byte, 1) < 0)
 			{
+				// Best effort: a byte is already pending or the loop is about to hit its poll timeout.
 			}
 		}
 	}
@@ -145,6 +156,8 @@ private:
 				const auto &pump = pumps[i];
 				if (fds[i].revents & POLLNVAL)
 				{
+					// A closed fd still registered (only possible through a lost stop race):
+					// drop it before it spins the poll.
 					LOG_ERR << fname << "fd <" << fds[i].fd << "> for app=" << pump->m_appName
 							<< " is closed while registered, dropping from the poll set";
 					retire.push_back(pump.get());
@@ -152,6 +165,8 @@ private:
 				}
 				if (fds[i].revents & (POLLIN | POLLHUP | POLLERR))
 				{
+					// A throw out of the callback would terminate the daemon; the pump
+					// stays registered and retries on the next event.
 					pump->m_pollActive.store(true, std::memory_order_release);
 					try
 					{
@@ -174,6 +189,8 @@ private:
 			}
 			for (const auto &pump : pumps)
 			{
+				// Coalesce pass: emits batches whose window has aged out even when
+				// sibling pipes kept poll() returning data every cycle.
 				pump->m_pollActive.store(true, std::memory_order_release);
 				try
 				{
@@ -201,6 +218,7 @@ StdoutPump::StdoutPump(std::string appName, int pipeReadFd, int diskWriteFd, std
 	  m_stdoutFileName(std::move(stdoutFile)), m_diskMaxBytes(maxBytes)
 {
 	m_readBuf.resize(PUMP_READ_BUF);
+	// Identity for the closed/reused-fd diagnostic in stop().
 	if (m_pipeReadFd != INVALID_FD)
 	{
 		struct stat st;
@@ -216,6 +234,8 @@ StdoutPump::StdoutPump(std::string appName, int pipeReadFd, int diskWriteFd, std
 
 StdoutPump::~StdoutPump()
 {
+	// Covers a pump that was never stopped (shutdown skips teardown): make the
+	// pipe safe to touch, drain, then close.
 	if (!m_stopped.load(std::memory_order_acquire))
 		stop();
 	if (m_pipeReadFd != INVALID_FD)
@@ -227,6 +247,8 @@ void StdoutPump::activate()
 	if (m_stopped.load(std::memory_order_acquire) || m_eof.load(std::memory_order_acquire))
 		return;
 	PumpPoller::instance().add(shared_from_this());
+	// stop() may have raced the registration: undo it, or the poller would hold
+	// a pump whose dtor is about to close the fd.
 	if (m_stopped.load(std::memory_order_acquire))
 		PumpPoller::instance().remove(this);
 }
@@ -236,8 +258,12 @@ void StdoutPump::stop()
 	const static char fname[] = "StdoutPump::stop() ";
 	if (m_stopped.exchange(true, std::memory_order_acq_rel))
 		return;
+	// Unconditional and idempotent: also detaches a pump whose activate() is
+	// still queued or raced, and waits out any in-flight poller callback.
 	PumpPoller::instance().remove(this);
 
+	// The fd must still be the pipe created for this run: a mismatch means the number was
+	// recycled after a close behind the pump, and the drain would read a foreign object.
 	if (m_pipeReadFd != INVALID_FD && m_statValid)
 	{
 		struct stat now;
@@ -255,6 +281,8 @@ void StdoutPump::stop()
 		}
 	}
 
+	// Belt and suspenders: drain synchronously, then final-flush the batch; a bad_alloc
+	// mid-drain keeps whatever was accumulated.
 	if (m_pipeReadFd != INVALID_FD && !m_eof.load(std::memory_order_acquire))
 	{
 		try
@@ -302,6 +330,7 @@ void StdoutPump::handleReadable()
 		}
 		if (n == 0)
 		{
+			// EOF: every writer (including grandchildren holding inherited fd copies) is gone.
 			LOG_DBG << fname << "EOF on pipe for app=" << m_appName;
 			m_eof.store(true, std::memory_order_release);
 			flushBatch(false);
@@ -325,6 +354,7 @@ void StdoutPump::flushIdle()
 void StdoutPump::teeToDisk(const char *data, size_t length)
 {
 	const static char fname[] = "StdoutPump::teeToDisk() ";
+	// REST reader threads share this mutex, so hold it only across the write.
 	std::lock_guard guard(*m_diskMutex);
 	if (m_diskMaxBytes > 0 && !m_stdoutFileName.empty() && m_diskWritten > 0 &&
 		(m_diskWritten >= m_diskMaxBytes || length > m_diskMaxBytes - m_diskWritten))
@@ -356,6 +386,7 @@ void StdoutPump::teeToDisk(const char *data, size_t length)
 	m_diskWritten += written;
 }
 
+// Tees one read into the disk file and batches it for the next event flush.
 void StdoutPump::accumulate(size_t length)
 {
 	teeToDisk(m_readBuf.data(), length);
@@ -379,6 +410,8 @@ void StdoutPump::flushBatch(bool flushAll)
 	m_batchStart = 0;
 	if (!flushAll)
 	{
+		// A multi-byte character split at the batch boundary would render as one
+		// U+FFFD per flush; keep the incomplete UTF-8 tail for the next flush.
 		const size_t tail = Utility::utf8IncompleteTailBytes(out);
 		if (tail > 0)
 		{
@@ -401,6 +434,8 @@ void StdoutPump::dispatchPayload(long start, std::string &&payload)
 		return;
 	try
 	{
+		// raw_size keeps the pre-conversion byte count so cursor-based consumers (output/stream)
+		// advance over raw file offsets; same UTF-8 conversion as the disk-backed output views.
 		const auto rawSize = payload.size();
 		payload = Utility::fileBytesToUtf8(payload);
 		Json::Value data;

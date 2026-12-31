@@ -119,14 +119,19 @@ FileUploadInfo::FileUploadInfo(const std::string &uploadFilePath, const std::str
 	: m_filePath(uploadFilePath), m_tempPath(tempFilePath), m_requestHeaders(requestHeaders), m_overwrite(overwrite)
 {
 	const auto parentDir = std::filesystem::path(uploadFilePath).parent_path().string();
+	// share/ is the cross-principal exchange area: keep its auto-created entries readable despite the umask.
 	const auto shareRoot = (std::filesystem::path(allowedBaseDir) / APPMESH_WORK_SHARE_DIR).string();
 	m_sharedArea = !allowedBaseDir.empty() && Utility::isPathTraversalSafe(shareRoot, uploadFilePath);
+	// Missing parent directories are created for every transport surface; the jailed component walk
+	// keeps creation inside the jail even on a symlink swap.
 	if (!parentDir.empty() && !Utility::createDirectoriesWithinJail(parentDir, allowedBaseDir, m_sharedArea ? 0755 : 0))
 	{
 		m_rejected = true;
 		return;
 	}
 #if !defined(_WIN32)
+	// An overwrite publishes a fresh inode: record the replaced file's attributes now, before the
+	// temp exists (a later stat could see a concurrent writer's file).
 	if (m_overwrite)
 	{
 		const int statDirFd = ::open(parentDir.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
@@ -145,10 +150,13 @@ FileUploadInfo::FileUploadInfo(const std::string &uploadFilePath, const std::str
 	}
 #endif
 	std::string resolvedTemp;
+	// Open through the jailed helper: the fd is pinned to a verified in-jail inode, so a swapped
+	// symlink component cannot move the temp file out of the jail; m_dirFd pins the parent for commit().
 	const int fd = Utility::openFileWithinJail(tempFilePath, true, allowedBaseDir, resolvedTemp, &m_rejected, &m_dirFd);
 	if (fd >= 0)
 	{
 		if (!resolvedTemp.empty())
+			// Cleanup and rename target the verified location.
 			m_tempPath = std::move(resolvedTemp);
 		m_file.attach(fd);
 	}
@@ -231,6 +239,8 @@ FileUploadInfo::CommitResult FileUploadInfo::commit()
 		LOG_WAR << "FileUploadInfo::commit() fsync failed: " << last_error_msg();
 	if (m_overwrite)
 	{
+		// renameat against the pinned parent keeps the landing spot inside the verified directory
+		// even if a parent component was swapped meanwhile.
 		if (::renameat(m_dirFd, tempLeaf.c_str(), m_dirFd, destLeaf.c_str()) != 0)
 			return CommitResult::Failed;
 		m_committed = true;

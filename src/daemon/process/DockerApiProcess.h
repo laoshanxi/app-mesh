@@ -30,6 +30,7 @@ std::string dockerUnavailableReason();
 std::vector<std::string> dockerHostSecurityFindings(Json::Value &createBody, const std::string &workspaceRoot = {},
 													const std::string &hostWorkspaceRoot = {});
 
+// Daemon-owned run-state machine driving the agent's container lifecycle service over the loopback REST listener (PSK-signed).
 class DockerApiProcess : public AppProcess
 {
 public:
@@ -58,10 +59,12 @@ public:
 	/// Get stdout from the agent's log projection, or from this run's archive once the container is gone.
 	const std::string getOutputMsg(long *position = nullptr, int maxSize = APP_STD_OUT_VIEW_DEFAULT_SIZE,
 								   bool readLine = false) override;
+	/// Health probe inside the container via the exec operation.
 	std::optional<int> execHealthProbe(const std::string &cmd) override;
 	void reportBackendExit() override;
 	/// Re-bind a recovered run to its container by name and ownership labels.
 	void adoptRecoveredContainer() override;
+	/// Image HEALTHCHECK verdict from the inspect projection (Health status).
 	std::optional<int> containerHealthVerdict() override;
 	/// An image pull is a detached activity; the run stays alive until the pull thread reports.
 	bool running() const override;
@@ -94,6 +97,7 @@ private:
 
 	const std::string m_containerName;
 	const std::string m_dockerImage;
+	// The pre-namespacing container name, kept to clean up containers created before namespacing.
 	const std::string m_legacyContainerName;
 	// Where the exit archive lands; empty without a stdout file.
 	std::string m_stdoutFile;
@@ -103,6 +107,7 @@ private:
 	mutable std::atomic_bool m_oomKilled{false};
 	// Last backend poll time in steady ms; bounds how long fresh markers suppress the poll.
 	mutable std::atomic<int64_t> m_lastBackendPollMs{0};
+	// A pull is a detached thread kept alive through this in-flight flag.
 	std::atomic_bool m_pullInFlight{false};
 	std::atomic_bool m_pullCancelled{false};
 	std::string m_containerId;

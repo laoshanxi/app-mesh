@@ -20,6 +20,8 @@ struct AuthorizationDecision
 	std::uint64_t revision = 0;
 };
 
+/// Resource-level authorization over namespaces, roles, bindings, and legacy App share bits;
+/// compiles and caches the tenancy snapshot keyed by revision.
 class AuthorizationEngine
 {
 public:

@@ -32,6 +32,7 @@ namespace dgn
 			auto resp = drogon::HttpResponse::newHttpResponse();
 			resp->setStatusCode(drogon::k400BadRequest);
 			resp->setBody("Unsupported sub-protocol");
+			// The abandoned upgrade socket carries a WS close frame; do not reuse it.
 			resp->setCloseConnection(true);
 			fcb(resp);
 			return;

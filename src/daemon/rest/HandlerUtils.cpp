@@ -46,6 +46,8 @@ void addOwnerDisplayName(Json::Value &application)
 	}
 	catch (const std::exception &)
 	{
+		// Presentation data must not make an otherwise valid App response fail; clients fall
+		// back to the stable owner_principal_id.
 	}
 }
 

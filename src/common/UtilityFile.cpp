@@ -115,6 +115,7 @@ namespace
 		bool initialized = false;
 	};
 
+	// Immortal singleton: avoids static destruction order crashes when global test/process destructors call initPaths().
 	PathState &pathState()
 	{
 		static auto *state = new PathState();
@@ -187,6 +188,7 @@ namespace
 		}
 		else
 		{
+			// Peek config.yaml before Configuration loads so log/PID/config paths agree on the work tree.
 			const fs::path explicitCfg = configPeekPath;
 			const fs::path workCfg =
 				fs::path(state.homeDir) / APPMESH_WORK_DIR / APPMESH_WORK_CONFIG_DIR / APPMESH_CONFIG_YAML_FILE;
@@ -386,6 +388,7 @@ bool Utility::createRecursiveDirectory(const std::string &path, fs::perms perms)
 	}
 	catch (const std::exception &e)
 	{
+		// create_directories throws on permission errors; catching here keeps a read-only container fatal-free.
 		LOG_WAR << fname << "Cannot create directory <" << path << ">. Container might be read-only. Error: " << e.what();
 	}
 	return false;
@@ -482,6 +485,7 @@ void Utility::applyFilePermission(const std::string &file, HttpHeaderMap headers
 	{
 		if (Utility::runningInContainer())
 		{
+			// Container uploads are created by the fixed daemon identity; never transfer to a host/client identity that may be absent.
 			LOG_DBG << fname << "Ignoring remote owner <" << userIt->second << ":" << groupIt->second
 					<< "> for container file <" << file << ">";
 		}
@@ -489,6 +493,7 @@ void Utility::applyFilePermission(const std::string &file, HttpHeaderMap headers
 		{
 			try
 			{
+				// Use the verified fd when there is one: a path swapped after the jail check cannot redirect the change.
 				if (fd >= 0)
 					os::fchown(fd, userIt->second, groupIt->second);
 				else
@@ -549,6 +554,7 @@ std::string Utility::readFile(const std::string &path)
 
 		if (::ferror(file))
 		{
+			// ferror() does not modify errno for a valid open stream, so errno still names the read failure.
 			LOG_ERR << fname << "Failed to read file <" << path << "> with error: " << last_error_msg();
 			::fclose(file);
 			return "";
@@ -759,6 +765,7 @@ std::string Utility::readFileCpp(const std::string &path, long *position, long m
 
 namespace
 {
+	// Case folds on macOS/Windows so a differently-cased alias of the install tree or /proc cannot slip past; byte-exact elsewhere.
 	bool pathPrefixMatch(const std::string &path, const std::string &prefixWithSlash, const std::string &prefixExact)
 	{
 		const auto equalWithin = [&path](size_t length, const std::string &prefix)
@@ -771,9 +778,11 @@ namespace
 		};
 		if (path.size() == prefixExact.size())
 			return equalWithin(path.size(), prefixExact);
+		// The trailing separator keeps "/opt" from matching "/opt2/...".
 		return path.size() > prefixWithSlash.size() && equalWithin(prefixWithSlash.size(), prefixWithSlash);
 	}
 
+	// Reflect an open directory fd to its real path (F_GETPATH / /proc/self/fd); empty when the platform cannot.
 	std::string reflectDirFdPath(int dirFd)
 	{
 #if defined(__APPLE__)
@@ -812,6 +821,8 @@ bool Utility::isPathTraversalSafe(const std::string &baseDir, const std::string 
 	fs::path resolvedPath = fs::canonical(file, ec);
 	if (ec)
 	{
+		// File does not exist yet (e.g. upload target): canonicalize the nearest existing ancestor and
+		// re-append the missing tail, so uploads into new subdirectories of the base stay allowed.
 		fs::path remaining;
 		fs::path ancestor = std::move(file);
 		while (!ancestor.empty())
@@ -860,11 +871,13 @@ bool Utility::validateFilePath(const std::string &filePath, const std::string &a
 #endif
 	if (filePath.size() >= maxPathLen)
 		return false;
+	// Component-level ".." check avoids false positives on names like "..hidden".
 	for (const auto &component : fs::path(filePath))
 	{
 		if (component == ".." || component.string().size() > 255)
 			return false;
 	}
+	// Reject procfs/sysfs/devfs: their files stat as regular size-0, so a download would answer 200 empty.
 	const auto isPseudoFsPath = [](const std::string &path) {
 		for (const char *pseudo : {"/proc", "/sys", "/dev"})
 		{
@@ -885,6 +898,7 @@ bool Utility::validateFilePath(const std::string &filePath, const std::string &a
 		return false;
 	if (isPathTraversalSafe(getHomeDir(), filePath) && !inWorkExchange)
 		return false;
+	// The pseudo-fs check above is lexical; re-check the canonicalized path so a planted symlink cannot reach /proc.
 	std::error_code resolveEc;
 	const auto resolvedPath = fs::canonical(filePath, resolveEc);
 	if (!resolveEc && isPseudoFsPath(resolvedPath.string()))
@@ -894,6 +908,7 @@ bool Utility::validateFilePath(const std::string &filePath, const std::string &a
 
 std::string Utility::filePathNotAllowedMessage(const std::string &allowedBaseDir)
 {
+	// Naming the bare work dir sent clients retrying paths that keep refusing; the default jail only exchanges share/ and workspaces/.
 	if (allowedBaseDir == getWorkDir())
 	{
 		const auto workDir = fs::path(getWorkDir());
@@ -912,6 +927,7 @@ int Utility::openFileWithinJail(const std::string &filePath, bool forWrite, cons
 		*rejectedOut = false;
 	if (dirFdOut)
 		*dirFdOut = -1;
+	// Cheap lexical precheck keeps the caller's validate-then-403 log semantics.
 	if (!validateFilePath(filePath, allowedBaseDir))
 	{
 		if (rejectedOut)
@@ -944,6 +960,7 @@ int Utility::openFileWithinJail(const std::string &filePath, bool forWrite, cons
 	std::string exclusiveName;
 	if (forWrite)
 	{
+		// The O_EXCL temp name is created through a pinned dirfd, so a rejected jail check can drop exactly the file just created.
 		const fs::path temp(filePath);
 		exclusiveName = temp.filename().string();
 		dirFd = ::open(temp.parent_path().c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
@@ -983,6 +1000,7 @@ int Utility::openFileWithinJail(const std::string &filePath, bool forWrite, cons
 			::close(fd);
 			return -1;
 		}
+		// A hardlink passes every path gate but still reads the excluded inode; serve single-link files only.
 		if (st.st_nlink != 1)
 		{
 			if (rejectedOut)
@@ -992,6 +1010,8 @@ int Utility::openFileWithinJail(const std::string &filePath, bool forWrite, cons
 		}
 	}
 
+	// Resolve what the fd actually landed on and re-run the jail rules there: a component swapped
+	// to a symlink between the check above and the open cannot hide behind the original name.
 	std::string resolved;
 #if defined(__APPLE__)
 	char realPath[4096] // F_GETPATH wants a MAXPATHLEN-sized buffer; larger is fine
@@ -1016,6 +1036,7 @@ int Utility::openFileWithinJail(const std::string &filePath, bool forWrite, cons
 				<< "> is outside the allowed jail; rejecting the transfer";
 		if (rejectedOut)
 			*rejectedOut = true;
+		// ENOENT just means a racing writer already dropped the rejected temp.
 		if (forWrite && !exclusiveName.empty() && ::unlinkat(dirFd, exclusiveName.c_str(), 0) != 0 && errno != ENOENT)
 			LOG_ERR << fname << "Failed to unlink rejected temp file <" << exclusiveName << ">: " << last_error_msg();
 		::close(fd);
@@ -1066,6 +1087,7 @@ Utility::JailUnlinkStatus Utility::unlinkFileWithinJail(const std::string &fileP
 	if (!target.is_absolute() || leaf.empty() || leaf == "." || leaf == "..")
 		return JailUnlinkStatus::Failed;
 
+	// The parent walk may traverse legitimate symlinks; the final pinned directory is reflected and re-validated below.
 	int dirFd = ::open("/", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
 	if (dirFd < 0)
 	{
@@ -1112,6 +1134,7 @@ Utility::JailUnlinkStatus Utility::unlinkFileWithinJail(const std::string &fileP
 	}
 	if (!S_ISREG(st.st_mode))
 	{
+		// Directories and symlinks are not deletable payloads; the pin only removes the swap race.
 		closeGuard();
 		return JailUnlinkStatus::NotFound;
 	}
@@ -1131,6 +1154,7 @@ bool Utility::createDirectoriesWithinJail(const std::string &dirPath, const std:
 										  uint16_t explicitDirMode)
 {
 	const static char fname[] = "Utility::createDirectoriesWithinJail() ";
+	// The not-yet-existing tail is covered by the ancestor walk inside validateFilePath.
 	if (!validateFilePath(dirPath, allowedBaseDir))
 		return false;
 
@@ -1155,6 +1179,7 @@ bool Utility::createDirectoriesWithinJail(const std::string &dirPath, const std:
 		auto next = ::openat(dirFd, component.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
 		if (next < 0 && errno == ENOENT)
 		{
+			// mkdir only inside a directory that just passed the jail check on its pinned fd.
 			const auto pinned = reflectDirFdPath(dirFd);
 			if (pinned.empty() || !validateFilePath(pinned, allowedBaseDir))
 			{
@@ -1163,6 +1188,7 @@ bool Utility::createDirectoriesWithinJail(const std::string &dirPath, const std:
 				::close(dirFd);
 				return false;
 			}
+			// EEXIST means a concurrent creator won the race; the re-open below still verifies the winner made a directory.
 			if (::mkdirat(dirFd, component.c_str(), explicitDirMode ? explicitDirMode : 0755) != 0 && errno != EEXIST)
 			{
 				LOG_ERR << fname << "Failed to create <" << component << "> inside the jail: " << last_error_msg();

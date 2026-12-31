@@ -87,6 +87,8 @@ void Snapshot::persist()
 	{
 		ofs << JSON::dump(this->AsJson());
 		ofs.close();
+		// The temp sits in a traversable directory; keep it owner-only even
+		// when the rename below never happens.
 		std::error_code permsError;
 		std::filesystem::permissions(tmpFile, std::filesystem::perms::owner_read | std::filesystem::perms::owner_write,
 									 permsError);

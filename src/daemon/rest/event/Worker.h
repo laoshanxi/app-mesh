@@ -51,7 +51,7 @@ private:
 	RestHandler &m_restHandler;
 	std::shared_ptr<Configuration> m_configuration;
 	RequestQueue m_messages;
-	std::atomic<size_t> m_pendingCount{0};
-	size_t m_threadCount{0};
+	std::atomic<size_t> m_pendingCount{0}; // in-flight requests queued but not yet processed
+	size_t m_threadCount{0};               // matched by shutdown() sentinels and joined by wait()
 	std::vector<std::thread> m_threads;
 };

@@ -13,6 +13,8 @@
 #include "../../event/Data.h"
 #include "FileTransferHandler.h"
 
+/// TLS TCP service carrying length-prefixed msgpack Request/Response frames (see FrameCodec.h). Every accepted
+/// connection feeds the shared worker pool through a WSS::ReplyContext: the pipeline matches the WebSocket transport.
 class TcpAdaptor
 {
 public:
@@ -40,6 +42,7 @@ private:
 	{
 		uint64_t numericId{0};
 		std::string peerAddress;
+		// Socket file upload/download state (X-Send/Recv-File-Socket).
 		FileTransferHandler fileTransfer;
 	};
 
@@ -53,6 +56,7 @@ private:
 	std::string m_keyFile;
 	std::string m_caFile;
 	int m_ioThreads{1};
+	// False = plaintext listener for the TLS-at-gateway shape.
 	bool m_useTLS{true};
 
 	std::atomic<bool> m_running{false};

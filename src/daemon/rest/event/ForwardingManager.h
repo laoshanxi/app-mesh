@@ -37,6 +37,7 @@ struct ForwardingConnection
 	void failAll(const std::string &msg);
 	/// Expire overdue pending requests with 504; returns true if the connection should be evicted.
 	bool expireTimedOut(int64_t nowMs);
+	/// True when any pending request has passed its deadline.
 	bool hasStaleRequests();
 	/// True when the hop carries no work and stayed silent past the idle bound.
 	bool idleReapable();
@@ -52,9 +53,10 @@ struct ForwardingConnection
 	std::atomic<int64_t> lastInboundTime{0};
 	// Time the oldest pending request was added; staleness is measured from it.
 	std::atomic<int64_t> oldestPendingTime{0};
+	// Identity of the hop, so the pool key never has to be parsed apart.
 	std::string host;
 	int port = 0;
-	std::string bearerFingerprint;
+	std::string bearerFingerprint; // empty when the transport pins no principal
 };
 
 /// getOrCreateConnection() must not touch the pool map while the blocking connect/TLS handshake runs.

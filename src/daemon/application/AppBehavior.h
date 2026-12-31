@@ -27,6 +27,8 @@ protected:
 	Json::Value behaviorAsJson();
 	AppBehavior::Action exitAction(int code);
 
+	// Action for exit codes not mapped in m_exitCodeEvent.
 	AppBehavior::Action m_exitEvent;
+	// key: exit code, value: action
 	std::map<int, AppBehavior::Action> m_exitCodeEvent;
 };

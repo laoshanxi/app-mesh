@@ -143,6 +143,7 @@ std::string Utility::stdStringTrim(const std::string &str, const std::string &tr
 
 std::vector<std::string> Utility::splitString(const std::string &source, const std::string &splitFlag)
 {
+	// iter_split with first_finder keeps the delimiter a token (splitFlag), not a character set.
 	std::vector<std::string> tokens;
 	boost::iter_split(tokens, source, boost::first_finder(splitFlag));
 
@@ -189,6 +190,7 @@ std::string Utility::shortID()
 	const auto now = std::chrono::system_clock::now().time_since_epoch();
 	uint64_t millis = std::chrono::duration_cast<std::chrono::milliseconds>(now).count();
 
+	// 64-bit ID layout: 42-bit ms timestamp | 16-bit process salt | 6-bit counter.
 	uint64_t id = (millis << 22) | (uint64_t(salt) << 6) | (counter++ & 0x3F);
 
 	static const char alphabet[] = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
@@ -214,6 +216,7 @@ std::string Utility::uuid()
 
 std::string Utility::stringFormat(const char *fmt_str, ...)
 {
+	// Two-pass vsnprintf (measure, render); each pass needs its own va_list.
 	int final_n = -1;
 	va_list measure;
 	va_start(measure, fmt_str);
@@ -329,6 +332,7 @@ std::vector<std::string> Utility::str2argv(const std::string &commandLine)
 #endif
 }
 
+// jsoncpp coerces wrong-typed scalars (int -> "5"); these helpers keep the reads strict.
 std::string Utility::jsonStringField(const Json::Value &value, const std::string &key)
 {
 	const Json::Value &field = value[key];
@@ -390,6 +394,8 @@ std::string Utility::escapeCommandLine(const std::string &input)
 	return output;
 }
 
+// Infers bool/null/number from plain scalar text; jsonToYaml quotes strings that would
+// re-parse here as non-strings so a YAML reload round-trip keeps their type.
 static Json::Value plainScalarToJson(const std::string &scalar)
 {
 	if (scalar == "true")
@@ -408,6 +414,7 @@ static Json::Value plainScalarToJson(const std::string &scalar)
 		}
 		catch (const std::out_of_range &)
 		{
+			// Preserve exact integer text instead of demoting to double.
 			return Json::Value(Utility::stdStringTrim(scalar));
 		}
 	}
@@ -419,12 +426,14 @@ static Json::Value plainScalarToJson(const std::string &scalar)
 		}
 		catch (const std::exception &)
 		{
+			// Out-of-range magnitude or a lone "." passes isDouble but throws in stod; keep exact text.
 			return Json::Value(Utility::stdStringTrim(scalar));
 		}
 	}
 	return Json::Value(Utility::stdStringTrim(scalar));
 }
 
+// Tag "!" marks a quoted scalar (the author forced a string); inference applies to plain scalars only.
 static Json::Value scalarNodeToJson(const YAML::Node &node)
 {
 	if (node.Tag() == "!")
@@ -553,6 +562,7 @@ std::string Utility::jsonToYaml(const Json::Value &j, std::shared_ptr<YAML::Emit
 		}
 		else if (!plainScalarToJson(str).isString())
 		{
+			// Quote text that would otherwise re-parse as bool/null/number on the next yamlToJson load.
 			*out << YAML::DoubleQuoted << str;
 		}
 		else
@@ -625,6 +635,7 @@ void Utility::setThreadName(const std::string &name)
 	std::wstring wide(name.begin(), name.end());
 	SetThreadDescription(GetCurrentThread(), wide.c_str());
 #else
+	// pthread names are capped at 15 characters plus the terminator.
 	const auto capped = name.substr(0, 15);
 #if defined(__APPLE__)
 	pthread_setname_np(capped.c_str());
@@ -726,6 +737,7 @@ bool Utility::createPidFile()
 	const auto pidFile = Utility::getPidFilePath();
 
 #if !defined(_WIN32)
+	// No O_TRUNC: the running daemon's PID must survive a failed lock attempt.
 	int fd = open(pidFile.c_str(), O_CREAT | O_RDWR, 0666);
 	if (fd < 0)
 	{
@@ -761,6 +773,7 @@ bool Utility::createPidFile()
 	}
 
 #else
+	// Read/write stay unshared (the single-instance lock itself); FILE_SHARE_DELETE lets shutdown remove the file while open.
 	HANDLE hFile = CreateFileA(pidFile.c_str(), GENERIC_READ | GENERIC_WRITE, FILE_SHARE_DELETE, NULL, CREATE_ALWAYS,
 							   FILE_ATTRIBUTE_NORMAL, NULL);
 
@@ -788,6 +801,7 @@ bool Utility::createPidFile()
 	}
 
 	LOG_INF << fname << "New process running. PID file locked: " << pidFile;
+	// Keep the handle open for the process lifetime to maintain the lock.
 	pidFileLockOwned() = true;
 	return true;
 #endif
@@ -855,6 +869,7 @@ std::string Utility::maskSecret(const std::string &secret, size_t visibleChars, 
 
 bool Utility::secureCompare(const std::string &a, const std::string &b)
 {
+	// Length comparison must happen first to avoid buffer overruns.
 	if (a.size() != b.size())
 		return false;
 
@@ -863,6 +878,7 @@ bool Utility::secureCompare(const std::string &a, const std::string &b)
 
 std::string Utility::toHex(const unsigned char *data, size_t size)
 {
+	// Lowercase output matches the digests callers persist and compare.
 	std::string result;
 	result.reserve(size * 2);
 	boost::algorithm::hex_lower(data, data + size, std::back_inserter(result));
@@ -892,6 +908,7 @@ static thread_local std::string g_errorMessage;
 
 const char *last_error_msg()
 {
+	// CRT errno first; on Windows fall back to GetLastError() when errno is unset (Winsock failures land there).
 	const int err_code =
 #if defined(_WIN32)
 		errno != 0 ? errno : static_cast<int>(::GetLastError());
@@ -1008,6 +1025,7 @@ namespace
 			return std::string();
 		}
 
+		// Prefer IPv4: dual-stack targets keep legacy reachability; v6-only targets still resolve via AAAA.
 		const addrinfo *chosen = result;
 		for (const addrinfo *ai = result; ai != nullptr; ai = ai->ai_next)
 		{
@@ -1026,6 +1044,7 @@ namespace
 			return std::string();
 		}
 		::freeaddrinfo(result);
+		// A scope-qualified address would silently parse as the wildcard address downstream; reject it.
 		if (strchr(numeric, '%') != nullptr)
 		{
 			errorText = "scope-qualified address <" + std::string(numeric) + "> of " + host + " is not supported";
@@ -1056,6 +1075,7 @@ void Utility::initLogging(const std::string &name)
 
 	auto logger = std::make_shared<spdlog::logger>("appmesh", sinks.begin(), sinks.end());
 	spdlog::set_default_logger(logger);
+	// Flush every enabled level as emitted, so incident diagnosis never reads a stale tail.
 	logger->flush_on(spdlog::level::debug);
 
 	// Pattern

@@ -9,6 +9,8 @@
 
 class Application;
 
+// Route templates registered by AppHandler; parameterized paths use Drogon-style
+// {name} segments matched exactly by RestRouter.
 constexpr auto REST_PATH_APP_VIEW = "/appmesh/apps/{app}";
 constexpr auto REST_PATH_APP_OUT_VIEW = "/appmesh/apps/{app}/output";
 constexpr auto REST_PATH_APP_ALL_VIEW = "/appmesh/apps";
@@ -21,11 +23,14 @@ constexpr auto REST_PATH_APP_DELETE = "/appmesh/apps/{app}";
 
 // ?sync=1 selects the blocking variant; without it the reply returns the process uuid immediately.
 constexpr auto REST_PATH_APP_RUN = "/appmesh/apps/run";
+// Interactive stdin injection for pipe-stdin apps.
 constexpr auto REST_PATH_APP_INPUT = "/appmesh/apps/{app}/input";
 
 constexpr auto REST_PATH_APP_SUBSCRIBE = "/appmesh/apps/{app}/subscribe";
 constexpr auto REST_PATH_APP_SUBSCRIBE_ALL = "/appmesh/apps/subscribe";
 
+// Application domain routes: view/manage/operate applications, on-demand runs, health,
+// stdin injection, event subscriptions. TenancyHandler's namespace wrappers delegate here.
 class AppHandler : public RestBase
 {
 public:

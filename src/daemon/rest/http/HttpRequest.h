@@ -33,6 +33,7 @@ public:
 
 	virtual ~HttpRequest();
 
+	/// Root may be any JSON type (role routes take arrays); always fetch the body through this for consistent parsing.
 	/// Extract and parse the HTTP body as JSON; malformed input throws std::invalid_argument.
 	Json::Value extractJson() const;
 
@@ -83,12 +84,14 @@ public:
 	std::string m_relative_uri;
 	std::string m_remote_address;
 	std::string m_connection_id;
+	/// Shared body storage: copying HttpRequest copies only the shared_ptr, not the payload.
 	std::shared_ptr<std::vector<std::uint8_t>> m_body;
 	std::map<std::string, std::string> m_query;
 	HttpHeaderMap m_headers;
 
 private:
 	void notifyReply(int status) const;
+	/// Bind the immutable principal from a WS upgrade: framed requests may omit Authorization, policy is still enforced.
 	void bindTransportPrincipal(std::string principalId);
 	std::shared_ptr<HttpReplyMetricState> m_replyMetric;
 	std::shared_ptr<WSS::ReplyContext> m_wsReplyContext;
@@ -97,12 +100,14 @@ private:
 
 class Application;
 
+/// HttpRequest that schedules Application removal when the reply finishes (lifecycle tied to request completion).
 class HttpRequestAutoCleanup : public HttpRequest
 {
 public:
 	explicit HttpRequestAutoCleanup(const std::shared_ptr<HttpRequest> &message, const std::shared_ptr<Application> &appObj);
 	virtual ~HttpRequestAutoCleanup();
 
+	/// Answer sync-runs held on a closed connection: stop and remove the caller's on-demand run no one will read.
 	static void onConnectionClosed(const std::string &connectionId);
 	/// Pin the request to its connection so onConnectionClosed can find it; call once after construction.
 	static void holdForDisconnect(const std::shared_ptr<HttpRequestAutoCleanup> &request);
@@ -116,6 +121,7 @@ private:
 	std::atomic<int> m_runRetentionSeconds{0};
 };
 
+/// HttpRequest that auto-replies 408 when not answered within initTimer's duration.
 class HttpRequestWithTimeout : public HttpRequest, public TimerHandler
 {
 public:
@@ -135,6 +141,7 @@ public:
 	virtual std::string sseStreamId() const { return {}; }
 
 protected:
+	/// Single-response guarantee: cancel the timer and let the reply flag gate duplicate replies.
 	virtual bool reply(const std::string &requestUri, const std::string &uuid, const std::vector<std::uint8_t> &body,
 					   const std::map<std::string, std::string> &headers, const web::http::status_code &status,
 					   const std::string &bodyType) const override;
@@ -144,6 +151,7 @@ private:
 	mutable std::atomic<bool> m_httpRequestReplyFlag;
 };
 
+/// HttpRequest that waits for an application run to finish, then responds with its output (or on timeout).
 class HttpRequestOutputView : public HttpRequest, public TimerHandler
 {
 public:
@@ -155,6 +163,7 @@ public:
 
 	bool onTimerResponse();
 
+	/// Answer every view held on that HTTP connection: a disconnected long-poll client must not wait out the timer.
 	static void onConnectionClosed(const std::string &connectionId);
 
 private:
@@ -166,6 +175,8 @@ private:
 	std::atomic_bool m_responseStarted{false};
 };
 
+/// Task request parked on an SSE stream: the final reply flows through the sink-bound reply context;
+/// this subclass only adds the partial-delivery channel the worker drives via TaskRequest::partialReply.
 class HttpRequestTaskStream : public HttpRequestWithTimeout
 {
 public:
@@ -182,6 +193,8 @@ private:
 	std::string m_sseStreamId;
 };
 
+/// Task queue between multiple clients and one server process: clients enqueue via sendTask, the server
+/// fetches one at a time via fetchTask and answers via replyTask; each request keeps its own queue entry.
 class TaskRequest
 {
 public:
@@ -210,6 +223,8 @@ private:
 
 	std::mutex m_mutex;
 	std::string m_processKey;
+	// State machine: m_taskQueue = queued client requests, m_activeTask = in flight on the server,
+	// m_fetchTask = worker blocked on the next task, m_replyTask = worker sending its reply.
 	std::queue<std::shared_ptr<HttpRequestWithTimeout>> m_taskQueue;
 	std::shared_ptr<HttpRequestWithTimeout> m_activeTask;
 	std::shared_ptr<HttpRequestWithTimeout> m_fetchTask;

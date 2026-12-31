@@ -38,6 +38,7 @@ struct EventEnvelope
 
 	std::string toJson() const
 	{
+		// basePayloadDump ends with '}'. Insert ,"subscription_id":"<id>" before it.
 		std::string out;
 		const auto &base = *basePayloadDump;
 		out.reserve(base.size() + subscriptionId.size() + 24);
@@ -52,7 +53,7 @@ struct EventEnvelope
 		}
 		else
 		{
-			out = base;
+			out = base; // defensive: shouldn't happen with valid JSON
 		}
 		return out;
 	}

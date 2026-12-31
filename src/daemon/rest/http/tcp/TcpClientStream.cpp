@@ -14,6 +14,8 @@
 
 namespace
 {
+	// Connections are spread over an event-loop pool so one busy peer cannot serialize the rest.
+	// A connection binds to one loop for its lifetime.
 	trantor::EventLoop *forwardingLoop(const std::string &key)
 	{
 		static auto pool = []()
@@ -26,6 +28,7 @@ namespace
 
 		const auto index = std::hash<std::string>{}(key) % pool->size();
 		auto *loop = pool->getLoop(index);
+		// Pool threads may still be starting up.
 		while (loop == nullptr)
 			std::this_thread::sleep_for(std::chrono::milliseconds(1));
 		return loop;
@@ -106,6 +109,7 @@ bool TcpClientStream::connect(const ForwardingConnectOptions &options)
 		}
 		m_client->setSockOptCallback([](int fd) { tcpframe::enableKeepAlive(fd); });
 	}
+	// A failed outbound connect must never take the daemon down.
 	catch (const std::exception &ex)
 	{
 		LOG_ERR << fname << "Cannot create a client for <" << host << ":" << port << ">: " << ex.what();
@@ -141,6 +145,7 @@ bool TcpClientStream::send(const char *data, std::size_t len)
 	}
 	if (!conn || !conn->connected())
 	{
+		// Tear down: the close path fails pending requests, the next request reconnects.
 		shutdown();
 		return false;
 	}
@@ -192,6 +197,7 @@ void TcpClientStream::onMessage(const trantor::TcpConnectionPtr &conn, trantor::
 			conn->forceClose();
 		}
 	}
+	// Do not let a reply-path exception terminate the event loop.
 	catch (const std::exception &ex)
 	{
 		LOG_ERR << fname << "exception: " << ex.what();

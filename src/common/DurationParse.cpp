@@ -22,6 +22,7 @@ int DurationParse::parse(const std::string &duration)
 	}
 	if (Utility::isNumber(duration))
 	{
+		// Negative values parse as negative seconds; callers own the sign check.
 		const long long seconds = std::stoll(duration);
 		if (seconds > std::numeric_limits<int>::max() || seconds < std::numeric_limits<int>::min())
 			throw std::invalid_argument("duration is out of range: " + duration);
@@ -80,6 +81,7 @@ std::string DurationParse::compose(int time, bool weekMode)
 	return composedDuration;
 }
 
+// stoi() throws out_of_range (surfaced as a 500) on values beyond int; parse() rejects those as invalid input first.
 int DurationParse::extractInt(const std::string &str) { return std::stoi(str.substr(0, str.length() - 1)); }
 
 int DurationParse::parsePart(const std::string &mode, const std::string &regexPart)
