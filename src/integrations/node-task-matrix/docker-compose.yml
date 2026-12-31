@@ -12,7 +12,7 @@ services:
       APPMESH_REST_SSL_SSLEnabled: "${SSL_ENABLED:-true}"
       APPMESH_REST_SSL_VerifyClient: "${VERIFY_CLIENT:-true}"
       APPMESH_REST_SSL_VerifyServer: "${VERIFY_SERVER:-true}"
-      # Only 6060 is published; 6062/6063 stay internal.
+      # Only 6060 is published; 6062 stays internal.
       APPMESH_REST_RestListenAddress: "0.0.0.0"
       APPMESH_REST_SSL_SSLCertificateFile: "ssl/server.pem"
       APPMESH_REST_SSL_SSLCertificateKeyFile: "ssl/server-key.pem"

@@ -27,10 +27,8 @@ node.ecs4.url=http://10.0.0.14:6060
 node.ecs4.token_file=/opt/appmesh-control/tokens/ecs4.token
 node.ecs4.mode=native
 
-# Scenario 5 (ecs5): native command tasks, events over WSS through a gateway
-# proxy (docker-compose.ws.yml publishes the daemon 6063). WSS rejects
-# administrator-issued ampt_ tokens, so this node uses a client_credentials
-# machine credential exported on the node:
+# Scenario 5 (ecs5): native command tasks over one-way TLS with a
+# client_credentials machine credential exported on the node:
 #   <node> appmesh-auth.sh service-client-secret appmesh-container-agent
 node.ecs5.url=https://10.0.0.15:6060
 node.ecs5.mode=native
@@ -38,7 +36,6 @@ node.ecs5.client_id=appmesh-container-agent
 node.ecs5.secret_file=/opt/appmesh-control/secrets/ecs5-client.secret
 node.ecs5.cert=
 node.ecs5.key=
-node.ecs5.ws_port=6063
 
 # Optional fallback: client_credentials short token (30-minute auto-renewal).
 # Only for https nodes. Export machine credentials from each node to secrets/.
@@ -46,12 +43,9 @@ node.ecs5.ws_port=6063
 # node.ecs1.secret_file=/opt/appmesh-control/secrets/ecs1-container-agent-client
 
 # Anonymous variant of scenario 5: the node runs with ANONYMOUS_ROLES=task-operator
-# (REST.AnonymousRoles), so the control side needs no credential at all. WSS
-# works the same way: the handshake maps the headerless connection to the
-# anonymous principal.
+# (REST.AnonymousRoles), so the control side needs no credential at all.
 # node.ecs5.url=https://10.0.0.15:6060
 # node.ecs5.mode=native
 # node.ecs5.anonymous=true
 # node.ecs5.cert=
 # node.ecs5.key=
-# node.ecs5.ws_port=6063

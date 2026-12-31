@@ -1,6 +1,6 @@
 # Node Task Matrix: App Mesh Multi-Scenario Deployment and Control
 
-Five App Mesh nodes run five deployment scenarios. One Java control side drives all of them: task lifecycle, task metadata, kill control, resource limits, image management, batch load, and WebSocket events with gateway-cut recovery.
+Five App Mesh nodes run five deployment scenarios. One Java control side drives all of them: task lifecycle, task metadata, kill control, resource limits, image management, and batch load.
 
 ## 1. Scenario Matrix
 
@@ -10,7 +10,7 @@ Five App Mesh nodes run five deployment scenarios. One Java control side drives 
 | 2 | ecs2 | Container, Docker socket mounted | Docker container, one container per task | One-way TLS | `ampt_` token, `docker-operator` |
 | 3 | ecs3 | Native (systemd) | Native command (shell, python) | mTLS | `ampt_` token, `task-operator` |
 | 4 | ecs4 | Native (systemd) | Native command (shell, python) | Plain HTTP behind an enterprise gateway | `ampt_` token, `task-operator` |
-| 5 | ecs5 | Native (systemd) | Native command (shell, python) | One-way TLS; events over WSS through a gateway proxy | `client_credentials` token, `task-operator` |
+| 5 | ecs5 | Native (systemd) | Native command (shell, python) | One-way TLS | `client_credentials` token, `task-operator` |
 
 Design rules:
 
@@ -31,14 +31,11 @@ Design rules:
     │ ecs1 ctr   │ │ ecs2 ctr │ │ ecs3 nat │ │ecs4 nat│ │ ecs5 native│
     │ docker.sock│ │docker.sock│ │ no Docker│ │no Dock │ │ no Docker  │
     │ :6060      │ │ :6060    │ │ :6060    │ │ :6060  │ │ :6060      │
-    └────────────┘ └──────────┘ └──────────┘ └────────┘ └─┬──────────┘
-                                                          │ gateway (TCP proxy)
-                                                    wss://ecs5:6063 → daemon :6063
+    └────────────┘ └──────────┘ └──────────┘ └────────┘ └────────────┘
 ```
 
 - Scenario 1, 2 nodes manage Docker containers through the mounted Docker socket.
 - Scenario 3, 4, 5 nodes run native applications as child processes of the daemon.
-- Scenario 5 publishes the daemon WebSocket listener (6063) only through the gateway proxy service (`docker-compose.ws.yml`). The Go agent on 6060 does not forward WebSocket upgrades, so WSS clients must reach 6063 directly or through the gateway.
 - Every node is standalone with its own built-in authentication service (Dex, loopback only).
 
 ## 3. Ports
@@ -46,7 +43,6 @@ Design rules:
 | Port | Component | Published | Notes |
 |---|---|---|---|
 | 6060 | Go agent HTTPS REST | **Only published port** (all nodes) | Entry for the control side: TLS + Bearer |
-| 6063 | daemon WSS | Scenario 5 only, through the gateway | Event subscriptions; the agent does not proxy WebSocket |
 | 6062 | daemon TCP API | No | Internal agent forwarding |
 | 6061 | Prometheus | No | Off by default (0) |
 | 6065-6068 | Dex listeners | No | Loopback only |
@@ -89,11 +85,11 @@ Both operator roles bind the built-in service principal `appmesh-container-agent
 | `app-control` | `enable` / `disable` to start or stop containers |
 | `app-delete` | `DELETE /appmesh/apps/{name}` to remove containers |
 | `app-run-sync` | One-shot synchronous container run |
-| `app-view` / `app-output-view` | View applications and logs (including SSE follow) |
+| `app-view` / `app-output-view` | View applications and logs |
 | `docker-image-view` / `docker-image-pull` / `docker-image-delete` | Image list, pull, remove |
 | `host-resource-view` | `GET /appmesh/resources` |
 
-**`task-operator`** (scenario 3, 4, 5) - 7 permissions: `app-reg`, `app-control`, `app-delete`, `app-run-sync`, `app-view`, `app-output-view`, `host-resource-view`. No `docker-image-*` permission keeps the principal outside the Docker scope, so it registers native command applications. Event subscription follows the owner model: the principal may subscribe to applications it registered.
+**`task-operator`** (scenario 3, 4, 5) - 7 permissions: `app-reg`, `app-control`, `app-delete`, `app-run-sync`, `app-view`, `app-output-view`, `host-resource-view`. No `docker-image-*` permission keeps the principal outside the Docker scope, so it registers native command applications.
 
 Neither role holds any administrative permission. Each role manages only the applications it registers (owner model).
 
@@ -109,7 +105,7 @@ Neither role holds any administrative permission. Each role manages only the app
 | 1-4 | Administrator-issued local token `ampt_<id>_<secret>` | Set by the administrator (for example 30d) |
 | 5 | Dex `client_credentials` JWT | 30 minutes, auto-renewed by the control side |
 
-WSS handshakes reject `ampt_` tokens (the session fixes the principal at the handshake), so the WSS node uses the machine credential flow. Token commands on the node:
+Scenario 5 uses the machine credential flow instead of a long-lived token: the control side exchanges the client credential for a short-lived JWT and renews it before expiry. Token commands on the node:
 
 ```bash
 # Container node:  docker exec ecs1 /opt/appmesh/script/appmesh-auth.sh ...
@@ -118,12 +114,12 @@ appmesh-auth.sh access-token issue appmesh-container-agent 1mo ecs1-control   # 
 appmesh-auth.sh access-token list
 appmesh-auth.sh access-token replace <token-id> 12h                            # rotate
 appmesh-auth.sh access-token revoke <token-id>                                 # immediate 401
-appmesh-auth.sh service-client-secret appmesh-container-agent                  # machine credential for WSS
+appmesh-auth.sh service-client-secret appmesh-container-agent                  # machine credential for scenario 5
 ```
 
 `<token-id>` is the hex id from `issue` stderr (or the second field of `ampt_<id>_<secret>`), not the label. Tokens are node-local and stored as SHA-256 hashes (`<WorkDir>/auth/tokens/`, mode 0600).
 
-**Anonymous variant (scenario 5 option)**: `ANONYMOUS_ROLES=task-operator` in `.env` (engine key `REST.AnonymousRoles`) maps requests without an `Authorization` header to the built-in principal `system:anonymous`, which holds exactly that role. The role must already exist in `authorization.yaml` when the node starts with the option (`apply-role.sh`). The control side then needs no credential: set `node.ecs5.anonymous=true` and omit `token_file` and `client_id`. REST calls, one-shot runs, and WSS through the gateway all work headerless; a request with an invalid bearer still returns 401. Enable this only on a trusted network: every host that reaches the listener holds the role.
+**Anonymous variant (scenario 5 option)**: `ANONYMOUS_ROLES=task-operator` in `.env` (engine key `REST.AnonymousRoles`) maps requests without an `Authorization` header to the built-in principal `system:anonymous`, which holds exactly that role. The role must already exist in `authorization.yaml` when the node starts with the option (`apply-role.sh`). The control side then needs no credential: set `node.ecs5.anonymous=true` and omit `token_file` and `client_id`. REST calls and one-shot runs work headerless; a request with an invalid bearer still returns 401. Enable this only on a trusted network: every host that reaches the listener holds the role.
 
 ## 6. Task Model
 
@@ -143,8 +139,10 @@ The control side retrieves a task result (exit code plus log output) through fou
 |---|---|---|
 | One-shot run (`run`, `run-native`) | Return value of the synchronous call | Return value of the synchronous call |
 | Registered task, self-exited | `result <app>` (`X-Exit-Code` on the output query) | `result <app>` / `logs <app>` |
-| Registered task, `stop` | WSS EXIT event payload `exit_code` (the REST output endpoint reports no code after stop) | `logs <app>` (output files stay) |
+| Registered task, `stop` | Not retrievable (the REST output endpoint reports no code after stop) | `logs <app>` (output files stay) |
 | Registered task, `kill` | Not retrievable; the App is removed and a follow-up 404 confirms the kill | Removed with the App |
+
+Read a result when you need it: `result` and `logs` pull the output endpoint on demand. Held output streams and event subscriptions cost the engine per-chunk forwarding, so this integration holds none; every read returns the full collected output.
 
 Termination actions:
 
@@ -153,9 +151,8 @@ Termination actions:
 | `kill <app>` (= DELETE) | Immediate SIGKILL to the process group; the App is removed | Graceful stop (default 10s grace), then the container is removed |
 | `stop <app>` (= disable) | SIGKILL; the App definition stays | Graceful stop; the App stays |
 
-- DELETE removes the application and its subscriptions. An event watcher does not receive the EXIT event for a killed task. To terminate while keeping the exit evidence, subscribe first, then `stop` (the EXIT event carries `exit_code=9` for a native SIGKILL), then `delete`.
+- DELETE removes the application immediately; a follow-up 404 confirms the kill.
 - A self-exited task keeps its App record, so `result` works at any later time (`register-native job "..." ; sleep; result job` returns `exit=N` plus output). A task that exits 0 through `behavior.exit=keepalive` or an interval schedule restarts; only Continuous single-run tasks keep their final code queryable this way.
-- Kill and stop report forced termination as exit code 9 (`FORCED_TERMINATION_EXIT_CODE`).
 
 ### 6.3 Native Task Execution
 
@@ -228,8 +225,7 @@ APPMESH_REST_RestListenAddress=0.0.0.0
 APPMESH_ADMIN_PASSWORD_FILE=/opt/appmesh/secrets/admin-password
 EOF
 
-# ecs5 (TLS + WSS): VerifyClient=false. Publish 6063 only through the gateway
-# (firewall the daemon port; the gateway owns the access path).
+# ecs5 (TLS): VerifyClient=false.
 
 # ecs4 (plain): SSL off, no certificates.
 sudo tee /opt/appmesh/appmesh.default >/dev/null <<'EOF'
@@ -243,13 +239,7 @@ sudo chmod 600 /opt/appmesh/secrets/admin-password
 sudo systemctl enable --now appmesh
 ```
 
-Local validation stand-in: copy `docker-compose.native.yml` as `docker-compose.yml`, set `NODE_NAME` and `PUBLIC_PORT`, and run `docker compose up -d`. For scenario 5, add the overlay and publish the WSS port through the gateway:
-
-```bash
-docker compose -f docker-compose.yml -f docker-compose.ws.yml up -d   # WS_PUBLIC_PORT in .env
-```
-
-`docker-compose.ws.yml` runs a gateway service (a minimal TCP forwarder from the same App Mesh image). Restarting the gateway container simulates a gateway flash cut.
+Local validation stand-in: copy `docker-compose.native.yml` as `docker-compose.yml`, set `NODE_NAME` and `PUBLIC_PORT`, and run `docker compose up -d`.
 
 ### 7.4 Bind the Operator Role (once per node)
 
@@ -281,7 +271,6 @@ See `java-control/control.properties.example`. Key points:
 
 - `tls.*` are defaults for every https node; `node.<name>.ca/.cert/.key` override them; an explicitly empty value opts out of the client certificate (scenarios 2, 5).
 - `node.<name>.mode=native` makes the batch actions generate native command payloads.
-- `node.<name>.ws_port` enables the WSS `watch` action (scenario 5).
 - Scenario 4 uses `http://` without certificates; `client_credentials` requires https, so plain nodes must use `token_file`.
 
 ```bash
@@ -314,7 +303,7 @@ Every action runs on all configured nodes unless `--node` selects one. A failure
 |---|---|
 | Register/update | `register web nginx:1.27 "nginx -g 'daemon off;'" --port 8080:80` |
 | Lifecycle | `start/stop/restart/delete/kill <app>` |
-| Logs | `logs <app>`; follow: `logs <app> --follow 30` (SSE) |
+| Logs | `logs <app>` (one pull read; re-read for fresh output) |
 | One-shot | `run alpine:latest "sh -c 'echo hello'" --timeout 60 --metadata '{"task_id":"..."}'` |
 
 Options include `--port --volume --network --env --secret-env --health-cmd --description --metadata --memory-mb --cpus --restart --no-start --registry-*`.
@@ -355,15 +344,7 @@ dispatch batch-run: total=100 nodes=2 (split by free memory x cpu headroom)
 - Every task is named `<prefix>-<n>` and carries metadata (`task/type/mode/control`).
 - `batch-run` verifies exit code 0 and the output marker, then prints `ok/badExit/badOutput/failed`, throughput, and latency min/avg/max. `--cleanup` deletes each task App right after verification.
 
-### 8.5 WebSocket Events (scenario 5)
-
-| Task | Command |
-|---|---|
-| Subscribe and watch | `watch <app> --seconds 30 --events START,EXIT --until EXIT` |
-
-`watch` connects through the gateway to the daemon WSS listener, subscribes, prints each event (`type= app= seq= ts=` plus `exit_code=` for EXIT), reconnects after a connection loss (the SDK reports a `__disconnected__` marker; a REST probe would miss a WSS-only cut), and exits 0 once the `--until` event arrives. The EXIT payload `exit_code` is the only exit-code channel for a stopped task (see 6.2).
-
-### 8.6 Image Management (scenario 1, 2)
+### 8.5 Image Management (scenario 1, 2)
 
 `images`, `image-inspect <ref>`, `image-pull <ref> [--registry server --username u --password-file f]`, `image-remove <ref> [--force]`.
 
@@ -374,7 +355,7 @@ dispatch batch-run: total=100 nodes=2 (split by free memory x cpu headroom)
 - **A. Functional lifecycle** per scenario: register/register-native, status, health, logs marker check, stop/start/restart, delete, one-shot runs, environment propagation, periodic `--interval` task, and the scope negatives (native app on a Docker node returns 403; Docker app on a native node returns 400).
 - **B. Batch load**: 50 container one-shots per Docker node and 100 python one-shots per native node (concurrency 8, `--cleanup`), `register-many` 30 per node with health checks and a mid-life restart, `delete-many`, a mixed concurrent burst on all five nodes, and a fleet dispatch case: one `batch-run` without `--node` splits the total across nodes by free resources (verifies the `dispatch` allocation table).
 - **C. Permission negatives**: native-node tokens call `GET /appmesh/docker/images` and receive 403; the Docker-node token cannot register native applications.
-- **D. Metadata, kill, results, cgroup, WSS**: metadata round-trip on native and Docker nodes, kill removes the task, `result` returns the exit code (7) and the log output of a self-exited task, the cgroup guard rejects limits without delegation (400), and the WSS flash-cut case: subscribe, restart the gateway, reconnect, receive EXIT with `exit_code=9` after `stop`.
+- **D. Metadata, kill, results, cgroup**: metadata round-trip on native and Docker nodes, kill removes the task, `result` returns the exit code (7) and the log output of a self-exited task, and the cgroup guard rejects limits without delegation (400).
 
 Transport negatives (curl, local ports):
 
@@ -385,10 +366,6 @@ curl -s -o /dev/null -w '%{http_code}\n' --cacert ca.pem https://127.0.0.1:16060
 curl -s -o /dev/null -w '%{http_code}\n' --cacert ca.pem https://127.0.0.1:16060/appmesh/apps
 # Plain node: http answers 401, https fails
 curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:16063/appmesh/apps
-# WSS handshake: Dex token 101, ampt_ token 401
-curl -s -o /dev/null -w '%{http_code}\n' --cacert ca.pem -H "Authorization: Bearer <jwt>" \
-  -H 'Connection: Upgrade' -H 'Upgrade: websocket' -H 'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==' \
-  -H 'Sec-WebSocket-Version: 13' -H 'Sec-WebSocket-Protocol: appmesh-ws' https://127.0.0.1:16065/
 ```
 
 ## 10. Operations

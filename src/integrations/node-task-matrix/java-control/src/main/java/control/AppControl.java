@@ -1,7 +1,6 @@
 package control;
 
 import appmesh.AppMeshClient;
-import appmesh.AppMeshClientWSS;
 import appmesh.AppMeshHttpException;
 import appmesh.TokenProvider;
 import appmesh.Utils;
@@ -24,7 +23,6 @@ import java.util.Set;
 import java.util.TreeSet;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.CopyOnWriteArrayList;
-import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
@@ -43,9 +41,8 @@ public final class AppControl {
     private static final String PYTHON_IMAGE = "python:3.12-alpine";
     private static final Set<String> ACTIONS = Set.of("permissions", "resources", "list", "status", "health",
             "register", "update", "register-native", "update-native", "start", "stop", "restart", "delete", "kill",
-            "watch", "logs",
-            "result", "run", "run-native", "delete-many", "images", "image-inspect", "image-pull", "image-remove",
-            "batch-run", "register-many");
+            "logs", "result", "run", "run-native", "delete-many", "images", "image-inspect", "image-pull",
+            "image-remove", "batch-run", "register-many");
 
     private static final class Node {
         final String name;
@@ -57,13 +54,10 @@ public final class AppControl {
         final String cert;
         final String key;
         final boolean nativeMode;
-        final String wsHost;
-        final Integer wsPort;
         final boolean anonymous;
 
         Node(String name, String url, String clientId, String secretFile, String tokenFile,
-                String ca, String cert, String key, boolean nativeMode, String wsHost, Integer wsPort,
-                boolean anonymous) {
+                String ca, String cert, String key, boolean nativeMode, boolean anonymous) {
             this.name = name;
             this.url = url;
             this.clientId = clientId;
@@ -73,8 +67,6 @@ public final class AppControl {
             this.cert = cert;
             this.key = key;
             this.nativeMode = nativeMode;
-            this.wsHost = wsHost;
-            this.wsPort = wsPort;
             this.anonymous = anonymous;
         }
 
@@ -208,19 +200,10 @@ public final class AppControl {
             if ((cert == null) != (key == null)) {
                 throw new IllegalArgumentException("node." + name + ": tls cert and key must be given together");
             }
-            String wsPortText = props.getProperty("node." + name + ".ws_port");
-            Integer wsPort = null;
-            if (!isBlank(wsPortText)) {
-                wsPort = parsePositiveInt(wsPortText.trim(), "node." + name + ".ws_port");
-            }
-            String wsHost = urlHost(url);
-            if (wsHost == null) {
-                throw new IllegalArgumentException("node." + name + ".url has no host: " + url);
-            }
             nodes.add(new Node(name, url, props.getProperty("node." + name + ".client_id"),
                     props.getProperty("node." + name + ".secret_file"),
                     props.getProperty("node." + name + ".token_file"), ca, cert, key,
-                    "native".equals(mode), wsHost, wsPort,
+                    "native".equals(mode),
                     Boolean.parseBoolean(props.getProperty("node." + name + ".anonymous", "false").trim())));
         }
 
@@ -422,9 +405,6 @@ public final class AppControl {
                 }
                 System.out.println("killed " + args[0]
                         + " (native: SIGKILL immediately; docker: graceful stop then remove)");
-                break;
-            case "watch":
-                watch(node, provider, args);
                 break;
             case "logs":
                 logs(client, args);
@@ -752,146 +732,7 @@ public final class AppControl {
         mergeMetadata(app, meta);
     }
 
-    // ---- WebSocket transport ----------------------------------------------
-
-    /**
-     * Subscribes to application events over WSS and reconnects after connection
-     * loss (for example a gateway flash cut). Probes the channel every second.
-     */
-    private static void watch(Node node, TokenProvider provider, String[] args) throws Exception {
-        if (args.length < 1) {
-            throw new IllegalArgumentException("watch <app> [--seconds s] [--events A,B] [--until TYPE]");
-        }
-        String appName = args[0];
-        int seconds = 30;
-        String events = "START,EXIT";
-        String until = null;
-        for (int i = 1; i < args.length; i++) {
-            switch (args[i]) {
-                case "--seconds":
-                    seconds = parsePositiveInt(requireValue(args, ++i, "--seconds"), "--seconds");
-                    break;
-                case "--events":
-                    events = requireValue(args, ++i, "--events");
-                    break;
-                case "--until":
-                    until = requireValue(args, ++i, "--until");
-                    break;
-                default:
-                    throw new IllegalArgumentException("unknown watch option: " + args[i]);
-            }
-        }
-        if (node.wsPort == null) {
-            throw new IllegalArgumentException("watch needs node." + node.name + ".ws_port in the config");
-        }
-        final String[] eventList = events.split(",");
-        final String untilEvent = until;
-        long deadline = System.currentTimeMillis() + seconds * 1000L;
-        int reconnects = 0;
-        AtomicInteger received = new AtomicInteger();
-        CountDownLatch untilHit = new CountDownLatch(1);
-        boolean subscribedOnce = false;
-        while (System.currentTimeMillis() < deadline && untilHit.getCount() > 0) {
-            AppMeshClientWSS wss = buildWssClient(node, provider);
-            // The demuxer reports a dead channel with a synthetic event; a REST
-            // side-channel probe would stay healthy through a WSS-only cut.
-            java.util.concurrent.atomic.AtomicBoolean disconnected = new java.util.concurrent.atomic.AtomicBoolean();
-            try {
-                wss.subscribe(appName, eventList, event -> {
-                    if (appmesh.MessageDemuxer.EVENT_TYPE_DISCONNECTED.equals(event.eventType)) {
-                        disconnected.set(true);
-                        return;
-                    }
-                    received.incrementAndGet();
-                    String exitDetail = "";
-                    if (event.data != null && event.data.has("exit_code")) {
-                        exitDetail = " exit_code=" + event.data.get("exit_code");
-                    }
-                    System.out.println("event type=" + event.eventType + " app=" + event.appName
-                            + " seq=" + event.sequence + " ts=" + event.timestamp + exitDetail);
-                    if (untilEvent != null && untilEvent.equals(event.eventType)) {
-                        untilHit.countDown();
-                    }
-                });
-                subscribedOnce = true;
-                System.out.println("subscribed to " + appName + " events=" + events);
-                while (System.currentTimeMillis() < deadline && untilHit.getCount() > 0) {
-                    if (untilHit.await(1, TimeUnit.SECONDS)) {
-                        break;
-                    }
-                    if (disconnected.get()) {
-                        reconnects++;
-                        System.out.println("connection lost, reconnecting");
-                        break;
-                    }
-                }
-            } catch (AppMeshHttpException e) {
-                if (e.getStatusCode() >= 400 && e.getStatusCode() < 500) {
-                    // Deterministic server rejection: fail fast, not a flash cut.
-                    throw e;
-                }
-                if (System.currentTimeMillis() < deadline && untilHit.getCount() > 0) {
-                    reconnects++;
-                    System.out.println("connection lost (" + e.getMessage() + "), reconnecting");
-                }
-            } catch (Exception e) {
-                if (System.currentTimeMillis() < deadline && untilHit.getCount() > 0) {
-                    reconnects++;
-                    System.out.println("connection lost (" + e.getMessage() + "), reconnecting");
-                }
-            } finally {
-                wss.close();
-            }
-            if (untilHit.getCount() == 0 || System.currentTimeMillis() >= deadline) {
-                break;
-            }
-            Thread.sleep(1000);
-        }
-        if (!subscribedOnce) {
-            throw new IOException("watch never established a connection to " + node.wsHost + ":" + node.wsPort);
-        }
-        System.out.println("watch app=" + appName + " events=" + received.get() + " reconnects=" + reconnects);
-        if (until != null && untilHit.getCount() > 0) {
-            throw new IOException("expected event not received: " + until);
-        }
-    }
-
-    private static AppMeshClientWSS buildWssClient(Node node, TokenProvider provider) {
-        AppMeshClientWSS.Builder builder = new AppMeshClientWSS.Builder()
-                .host(node.wsHost)
-                .port(node.wsPort)
-                .agentPort(urlPort(node.url))
-                .plainTransport(!node.secure())
-                .tokenProvider(provider)
-                .connectTimeoutMs(10_000);
-        if (node.ca != null) {
-            builder.caCert(node.ca);
-        }
-        if (node.cert != null) {
-            builder.clientCert(node.cert, node.key);
-        }
-        return builder.build();
-    }
-
-    private static String urlHost(String url) {
-        try {
-            return new java.net.URI(url).getHost();
-        } catch (java.net.URISyntaxException e) {
-            return null;
-        }
-    }
-
-    private static int urlPort(String url) {
-        try {
-            java.net.URI uri = new java.net.URI(url);
-            if (uri.getPort() > 0) {
-                return uri.getPort();
-            }
-            return "http".equals(uri.getScheme()) ? 80 : 443;
-        } catch (java.net.URISyntaxException e) {
-            throw new IllegalArgumentException("invalid url: " + url);
-        }
-    }
+    // ---- task results -------------------------------------------------------
 
     /** Prints the task exit code together with the collected log output. */
     private static void result(AppMeshClient client, String appName) throws Exception {
@@ -904,34 +745,14 @@ public final class AppControl {
         System.out.print(output.getOutput());
     }
 
+    /** Pulls the collected output once; callers re-read when they need fresh output. */
     private static void logs(AppMeshClient client, String[] args) throws Exception {
-        if (args.length < 1) {
-            throw new IllegalArgumentException("logs <app> [--follow [seconds]]");
+        requireExactArgs(args, 1, "logs <app>");
+        AppMeshClient.AppOutput output = client.getAppOutput(args[0], 0, 0, 4 * 1024 * 1024, "", 0);
+        if (!output.isSuccess()) {
+            throw new IOException("output query failed: " + output.getOutput());
         }
-        String appName = args[0];
-        if (args.length == 1) {
-            AppMeshClient.AppOutput output = client.getAppOutput(appName, 0, 0, 4 * 1024 * 1024, "", 0);
-            if (!output.isSuccess()) {
-                throw new IOException("output query failed: " + output.getOutput());
-            }
-            System.out.print(output.getOutput());
-            return;
-        }
-        if (!"--follow".equals(args[1])) {
-            throw new IllegalArgumentException("unknown logs option: " + args[1]);
-        }
-        if (args.length > 3) {
-            throw new IllegalArgumentException("usage: logs <app> [--follow [seconds]]");
-        }
-        int timeout = args.length == 3 ? parsePositiveInt(args[2], "--follow") : 30;
-        try (appmesh.SseStream stream = client.followOutput(appName, 0, "", true, timeout)) {
-            String chunk;
-            while ((chunk = stream.nextChunk()) != null) {
-                System.out.print(chunk);
-                System.out.flush();
-            }
-        } catch (java.net.SocketTimeoutException e) {
-        }
+        System.out.print(output.getOutput());
     }
 
     private static void runOnce(AppMeshClient client, String[] args) throws Exception {
@@ -1184,8 +1005,8 @@ public final class AppControl {
                     throw new IllegalArgumentException("unknown batch-run option: " + args[i]);
             }
         }
-        if (concurrency > 16) {
-            concurrency = 16;
+        if (concurrency > 64) {
+            concurrency = 64;
         }
         if (!node.nativeMode) {
             if ("python".equals(type) && "alpine:latest".equals(image)) {
@@ -1296,8 +1117,8 @@ public final class AppControl {
                     throw new IllegalArgumentException("unknown register-many option: " + args[i]);
             }
         }
-        if (concurrency > 16) {
-            concurrency = 16;
+        if (concurrency > 64) {
+            concurrency = 64;
         }
         if (!node.nativeMode) {
             if ("python".equals(type) && "alpine:latest".equals(image)) {
@@ -1640,17 +1461,16 @@ public final class AppControl {
                 + "{permissions|resources|list|status <app>|health <app>"
                 + "|register|update <app> <image> <command> [options]|register-native|update-native <app> <command> [options]"
                 + "|start <app>|stop <app>|restart <app>|delete <app>|kill <app>"
-                + "|logs <app> [--follow [seconds]]|result <app>"
+                + "|logs <app>|result <app>"
                 + "|run <image> <command> [--timeout s] [--metadata json]"
                 + "|run-native <command> [--timeout s] [--metadata json]"
                 + "|batch-run [--tasks n] [--concurrency n] [--type shell|python] [--image ref] [--timeout s] [--cleanup]"
                 + "|register-many --count n [--type shell|python] [--prefix p] [--seconds s]"
                 + "|delete-many --prefix p [--limit n]"
-                + "|watch <app> [--seconds s] [--events A,B] [--until TYPE]"
                 + "|images|image-inspect <ref>|image-pull <ref> [options]|image-remove <ref> [--force]}");
         System.err.println("node config: node.<name>.url node.<name>.mode=docker|native"
                 + " node.<name>.token_file node.<name>.ca/.cert/.key (per-node TLS; plain http needs none)"
-                + " node.<name>.ws_port (WSS watch) node.<name>.client_id/.secret_file (client_credentials)");
+                + " node.<name>.client_id/.secret_file (client_credentials)");
         System.err.println("register options: --port P --volume V --network N --env KEY=VALUE --secret-env KEY=VALUE"
                 + " --health-cmd CMD --description TEXT --metadata json --memory-mb MB --cpus N"
                 + " --restart always|no --no-start --registry-server S --registry-user U --registry-password-file F");

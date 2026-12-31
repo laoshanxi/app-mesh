@@ -170,26 +170,6 @@ if selected ecs3; then
     expect_ok     "D/ecs3 delete exited task" --node ecs3 delete rc-ecs3
 fi
 
-echo "=== D. WSS gateway flash cut (ecs5) ==="
-if docker inspect ecs5-gateway >/dev/null 2>&1 && grep -q 'node.ecs5.url' "${CFG}"; then
-    run --node ecs5 register-native "ws-flash" "sleep 600" --metadata '{"task_id":"WS-FLASH"}' >/dev/null 2>&1
-    ( run --node ecs5 watch ws-flash --seconds 40 --events START,EXIT --until EXIT >/tmp/matrix-ws.log 2>&1; echo "rc=$?" >>/tmp/matrix-ws.log ) &
-    WPID=$!
-    sleep 4
-    docker restart ecs5-gateway >/dev/null 2>&1
-    sleep 4
-    run --node ecs5 stop ws-flash >/dev/null 2>&1
-    wait "${WPID}"
-    if grep -q 'reconnects=1' /tmp/matrix-ws.log && grep -q 'exit_code=9' /tmp/matrix-ws.log && grep -q 'rc=0' /tmp/matrix-ws.log; then
-        ok "D/ecs5 WSS flash-cut reconnect + EXIT(exit_code=9)"
-    else
-        bad "D/ecs5 WSS flash-cut" "$(grep -v 'WARNING\|SLF4J' /tmp/matrix-ws.log | tail -5)"
-    fi
-    run --node ecs5 delete ws-flash >/dev/null 2>&1 || true
-else
-    echo "SKIP D/WSS (ecs5 gateway or node.ecs5 config missing)"
-fi
-
 echo
 echo "matrix result: PASS=${PASS} FAIL=${FAIL}"
 [ "${FAIL}" -eq 0 ]
