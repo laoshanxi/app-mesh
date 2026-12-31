@@ -42,7 +42,8 @@ public final class AppControl {
     private static final String IMAGES = "/appmesh/docker/images";
     private static final String PYTHON_IMAGE = "python:3.12-alpine";
     private static final Set<String> ACTIONS = Set.of("permissions", "resources", "list", "status", "health",
-            "register", "update", "register-native", "start", "stop", "restart", "delete", "kill", "watch", "logs",
+            "register", "update", "register-native", "update-native", "start", "stop", "restart", "delete", "kill",
+            "watch", "logs",
             "result", "run", "run-native", "delete-many", "images", "image-inspect", "image-pull", "image-remove",
             "batch-run", "register-many");
 
@@ -386,7 +387,10 @@ public final class AppControl {
                 register(client, args, true);
                 break;
             case "register-native":
-                registerNative(client, args);
+                registerNative(client, args, false);
+                break;
+            case "update-native":
+                registerNative(client, args, true);
                 break;
             case "start":
                 requireExactArgs(args, 1, "start <app>");
@@ -599,9 +603,10 @@ public final class AppControl {
         System.out.println("registered " + args[0] + ": " + result.toString());
     }
 
-    private static void registerNative(AppMeshClient client, String[] args) throws Exception {
+    private static void registerNative(AppMeshClient client, String[] args, boolean update) throws Exception {
         if (args.length < 2) {
-            throw new IllegalArgumentException("register-native <app> <command> [options]");
+            throw new IllegalArgumentException((update ? "update-native" : "register-native")
+                    + " <app> <command> [options]");
         }
         JSONObject app = new JSONObject();
         app.put("name", args[0]);
@@ -687,6 +692,16 @@ public final class AppControl {
             JSONObject behavior = new JSONObject();
             behavior.put("exit", "keepalive");
             app.put("behavior", behavior);
+        }
+        if (update) {
+            try {
+                client.getApp(args[0]);
+            } catch (AppMeshHttpException e) {
+                if (e.getStatusCode() == 404) {
+                    throw new IOException("application not found: " + args[0], e);
+                }
+                throw e;
+            }
         }
         JSONObject result = client.registerApp(args[0], app);
         System.out.println("registered-native " + args[0] + ": " + result.toString());
@@ -1623,7 +1638,7 @@ public final class AppControl {
     private static void usage() {
         System.err.println("usage: AppControl --config control.properties [--node <name>] "
                 + "{permissions|resources|list|status <app>|health <app>"
-                + "|register|update <app> <image> <command> [options]|register-native <app> <command> [options]"
+                + "|register|update <app> <image> <command> [options]|register-native|update-native <app> <command> [options]"
                 + "|start <app>|stop <app>|restart <app>|delete <app>|kill <app>"
                 + "|logs <app> [--follow [seconds]]|result <app>"
                 + "|run <image> <command> [--timeout s] [--metadata json]"
@@ -1639,7 +1654,7 @@ public final class AppControl {
         System.err.println("register options: --port P --volume V --network N --env KEY=VALUE --secret-env KEY=VALUE"
                 + " --health-cmd CMD --description TEXT --metadata json --memory-mb MB --cpus N"
                 + " --restart always|no --no-start --registry-server S --registry-user U --registry-password-file F");
-        System.err.println("register-native options: --env --secret-env --health-cmd --description --metadata json"
+        System.err.println("register-native/update-native options: --env --secret-env --health-cmd --description --metadata json"
                 + " --interval seconds --memory-mb MB (cgroup) --cpu-shares N (cgroup) --restart always|no --no-start");
         System.err.println("batch-run/register-many: --tasks/--count is the total across all nodes, "
                 + "split by each node's free memory and CPU before every dispatch.");

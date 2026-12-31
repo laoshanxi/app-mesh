@@ -72,7 +72,7 @@ protected:
 					std::shared_ptr<ResourceLimitation> limit, const std::string &stdoutFile,
 					const Json::Value &stdinFileContent, int maxStdoutSize, bool stdinPipe,
 					const SandboxSpec &sandbox) override;
-	void terminateImpl() override;
+	bool terminateImpl() override;
 
 private:
 	// POST /image/ensure on a worker thread; progress lands in the stdout file.

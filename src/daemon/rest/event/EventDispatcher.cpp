@@ -304,15 +304,22 @@ void EventDispatcher::flushStdout(const std::string &appName, AppProcess *proces
 		return;
 	try
 	{
-		const long startPos = pos;
-		auto output = process->getOutputMsg(&pos, 1024 * 1024);
-		if (!output.empty())
+		// The file is finite and each read advances pos, so a full page is the only continue case.
+		constexpr int STDOUT_FLUSH_CHUNK = 1024 * 1024;
+		for (;;)
 		{
+			const long startPos = pos;
+			auto output = process->getOutputMsg(&pos, STDOUT_FLUSH_CHUNK);
+			const bool lastChunk = (pos - startPos) < STDOUT_FLUSH_CHUNK;
+			if (output.empty())
+				break;
 			Json::Value data;
 			data["output"] = output;
 			data["position"] = (Json::Int64)startPos;
-			data["finished"] = true;
+			data["finished"] = lastChunk;
 			dispatch(appName, AppEventType::STDOUT_OUTPUT, data);
+			if (lastChunk)
+				break;
 		}
 	}
 	catch (const std::exception &e)

@@ -114,6 +114,27 @@ namespace
 		return true;
 	}
 
+	/// Best-effort 503 for a request the queue rejected; framed replies need the request uuid.
+	bool replyQueueSaturated(const std::shared_ptr<WSS::ReplyContext> &ctx, const std::string &data)
+	{
+		if (ctx->getProtocolType() == WSS::ReplyContext::ProtocolType::Http)
+		{
+			ctx->replyHTTP("503 Service Unavailable", "Service Unavailable", {}, "text/plain");
+			return true;
+		}
+		const auto uuid = Request::peekStringField(data, "uuid");
+		if (uuid.empty())
+			return false;
+		Response response;
+		response.uuid = uuid;
+		response.http_status = web::http::status_codes::ServiceUnavailable;
+		response.body_msg_type = web::http::mime_types::application_json;
+		const auto text = JSON::dump(Utility::text2json("Service Unavailable"));
+		response.body.assign(text.begin(), text.end());
+		ctx->replyWebSocket(response, true, true);
+		return true;
+	}
+
 	bool isCsrfViolation(const std::shared_ptr<HttpRequest> &request, const Configuration &config)
 	{
 		const auto &headers = request->m_headers;
@@ -309,10 +330,28 @@ bool Worker::process(const std::shared_ptr<HttpRequest> &request)
 
 void Worker::queueWsRequest(std::string &&data, std::shared_ptr<WSS::ReplyContext> wsContext)
 {
+	const static char fname[] = "Worker::queueWsRequest() ";
+
 	auto ctx = std::make_shared<HttpRequestContext>();
 	ctx->m_data = std::move(data);
-	ctx->m_wsReplyContext = std::move(wsContext);
-	enqueueRequest(std::move(ctx));
+	ctx->m_wsReplyContext = wsContext;
+	if (!enqueueRequest(ctx))
+	{
+		// The request was dropped; answer so the client is not left waiting until the idle timeout.
+		try
+		{
+			if (ctx->m_wsReplyContext && !replyQueueSaturated(ctx->m_wsReplyContext, ctx->m_data))
+				ctx->m_wsReplyContext->markAborted();
+		}
+		catch (const std::exception &e)
+		{
+			LOG_WAR << fname << "Failed to reply 503 for a dropped request: " << e.what();
+		}
+		catch (...)
+		{
+			LOG_WAR << fname << "Failed to reply 503 for a dropped request";
+		}
+	}
 }
 
 void Worker::shutdown()

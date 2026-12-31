@@ -277,8 +277,8 @@ ProcessStartResult AppProcess::start(std::string cmd, std::string user, std::str
 void AppProcess::terminate()
 {
 	m_lifecycle->terminating.store(true, std::memory_order_release);
-	terminateImpl();
-	if (isStartAccepted() && lastPid() > 1)
+	const auto terminated = terminateImpl();
+	if (terminated && isStartAccepted() && lastPid() > 1)
 		onExit(FORCED_TERMINATION_EXIT_CODE);
 }
 
@@ -598,7 +598,17 @@ pid_t AppProcess::startImpl(std::string cmd, std::string user, std::string workD
 		m_stdinHandler.reset(openStdioFile(m_stdinFileName.c_str(), true));
 
 		if (!m_stdinHandler.valid())
-			setStartError(Utility::stringFormat("Failed to reopen stdin file for reading <%s>", last_error_msg()));
+		{
+#if !defined(_WIN32)
+			::close(pipeReadForDaemon);
+			::close(pipeWriteForChild);
+#endif
+			const std::string error =
+				Utility::stringFormat("Failed to reopen stdin file for reading <%s>", last_error_msg());
+			LOG_ERR << fname << error;
+			setStartError(error);
+			return INVALID_PID;
+		}
 		LOG_DBG << fname << "std_in <" << m_stdinFileName << "> handler=" << m_stdinHandler.get();
 	}
 	else if (stdinPipe)
@@ -806,6 +816,12 @@ pid_t AppProcess::startImpl(std::string cmd, std::string user, std::string workD
 								<< ">: " << waitEc.message();
 						exitCode = FORCED_TERMINATION_EXIT_CODE;
 					}
+#if !defined(_WIN32)
+					// Signal deaths report 128+signal per shell/docker convention; SIGKILL stays 9 to match the forced-termination contract.
+					else if (const auto nativeStatus = held->native_exit_code();
+							 WIFSIGNALED(nativeStatus) && WTERMSIG(nativeStatus) != SIGKILL)
+						exitCode = 128 + WTERMSIG(nativeStatus);
+#endif
 					LOG_STREAM(self->m_internal ? spdlog::level::debug : spdlog::level::info)
 						<< "AppProcess::startImpl() Process <" << self->lastPid() << "> exited with code <" << exitCode
 						<< ">";
@@ -819,10 +835,11 @@ pid_t AppProcess::startImpl(std::string cmd, std::string user, std::string workD
 	return startedPid;
 }
 
-void AppProcess::terminateImpl()
+bool AppProcess::terminateImpl()
 {
 	const static char fname[] = "AppProcess::terminateImpl() ";
 
+	bool terminated = false;
 	pid_t pid = INVALID_PID;
 	{
 		std::lock_guard lock(m_processMutex);
@@ -835,16 +852,20 @@ void AppProcess::terminateImpl()
 			LOG_INF << fname << "kill process <" << pid << ">.";
 
 #if defined(_WIN32)
-			if (!os::kill_job(m_job))
+			terminated = os::kill_job(m_job);
+			if (!terminated)
 				LOG_WAR << fname << "kill job object <" << pid << "> failed with error: " << last_error_msg();
 #else
-			if (::kill(-pid, SIGKILL) != 0 && ::kill(pid, SIGKILL) != 0)
+			terminated = ::kill(-pid, SIGKILL) == 0 || ::kill(pid, SIGKILL) == 0;
+			if (!terminated)
 				LOG_WAR << fname << "kill process <" << pid << "> failed with error: " << last_error_msg();
 #endif
 
-			LOG_DBG << fname << "process <" << pid << "> killed";
+			if (terminated)
+				LOG_DBG << fname << "process <" << pid << "> killed";
 		}
 	}
+	return terminated;
 }
 
 void AppProcess::attach(int pid, const std::string &stdoutFile)
@@ -1014,6 +1035,11 @@ bool AppProcess::isFinalized() const noexcept
 bool AppProcess::canReportExit() const noexcept
 {
 	return m_lifecycle->exitPhase.load(std::memory_order_acquire) == Lifecycle::ExitPhase::Active;
+}
+
+bool AppProcess::exitObserved() const
+{
+	return m_lifecycle->exitPhase.load(std::memory_order_acquire) != Lifecycle::ExitPhase::Active;
 }
 
 pid_t AppProcess::lastPid() const

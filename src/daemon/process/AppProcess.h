@@ -85,7 +85,8 @@ protected:
 							std::map<std::string, std::string> envMap, std::shared_ptr<ResourceLimitation> limit,
 							const std::string &stdoutFile, const Json::Value &stdinFileContent, int maxStdoutSize,
 							bool stdinPipe, const SandboxSpec &sandbox);
-	virtual void terminateImpl();
+	/// True when a live target was actually signaled/stopped; false lets the pending wait deliver the natural exit.
+	virtual bool terminateImpl();
 
 	void attach(int pid, const std::string &stdoutFile = "");
 	void detach();
@@ -98,6 +99,8 @@ protected:
 	std::weak_ptr<Application> owner() const { return m_owner; }
 	void resolveStart(bool accepted, pid_t pid);
 	bool isStartAccepted() const;
+	/// True once a run exit was observed and its code recorded; returnValue() is final then.
+	bool exitObserved() const;
 
 private:
 	static constexpr int FORCED_TERMINATION_EXIT_CODE = 9;

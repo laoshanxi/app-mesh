@@ -778,7 +778,11 @@ func HandleAppMeshRequest(w http.ResponseWriter, r *http.Request) {
 
 	request, err := newRequestFromHTTP(r)
 	if err != nil {
-		utils.HTTPError(w, err.Error(), http.StatusInternalServerError)
+		status := http.StatusInternalServerError
+		if errors.Is(err, errRequestBodyTooLarge) {
+			status = http.StatusRequestEntityTooLarge
+		}
+		utils.HTTPError(w, err.Error(), status)
 		return
 	}
 	request.Headers[HTTPUserAgentHeaderName] = UserAgentAppmeshSDK
@@ -925,6 +929,20 @@ func ForwardAppMeshRequest(w http.ResponseWriter, r *http.Request, forwardingHos
 	forwardWithClient(w, r, forwardingHost, client)
 }
 
+// Hop-by-hop headers must not be forwarded by a proxy (RFC 7230 6.1).
+var hopByHopHeaders = []string{"Connection", "Keep-Alive", "Proxy-Connection", "TE", "Trailer", "Transfer-Encoding", "Upgrade"}
+
+func removeHopByHopHeaders(header http.Header) {
+	for _, connValues := range header.Values("Connection") {
+		for _, name := range strings.Split(connValues, ",") {
+			header.Del(strings.TrimSpace(name))
+		}
+	}
+	for _, name := range hopByHopHeaders {
+		header.Del(name)
+	}
+}
+
 func forwardWithClient(w http.ResponseWriter, r *http.Request, forwardingHost *url.URL, client *http.Client) {
 	targetHost := forwardingHost.Host
 	if forwardingHost.Port() == "" {
@@ -945,6 +963,7 @@ func forwardWithClient(w http.ResponseWriter, r *http.Request, forwardingHost *u
 		return
 	}
 	req.Header = r.Header.Clone()
+	removeHopByHopHeaders(req.Header)
 
 	resp, err := client.Do(req)
 	if err != nil {

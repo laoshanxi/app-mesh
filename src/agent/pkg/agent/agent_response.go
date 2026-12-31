@@ -65,6 +65,10 @@ func readResponseFromConn(conn *Connection) (*Response, error) {
 		}
 	}
 
+	// Transfer armed; the header carries a daemon-side path and must not reach REST clients.
+	delete(r.Headers, HTTPHeaderKeyXRecvFileSocket)
+	delete(r.Headers, HTTPHeaderKeyXSendFileSocket)
+
 	return r, nil
 }
 

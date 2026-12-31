@@ -486,9 +486,12 @@ namespace
 		return sink;
 	}
 
+	// SSE (bit 62), TCP session (bit 63, TcpAdaptor) and WSS (small) connection ids must stay disjoint.
+	constexpr uint64_t SSE_CONNECTION_ID_FLAG = 1ULL << 62;
+
 	uint64_t nextSseConnectionKey()
 	{
-		static std::atomic<uint64_t> next{1ULL << 63};
+		static std::atomic<uint64_t> next{SSE_CONNECTION_ID_FLAG | 1};
 		return next.fetch_add(1, std::memory_order_relaxed);
 	}
 
@@ -1276,7 +1279,16 @@ void DrogonAdaptor::handleOutputStream(const drogon::HttpRequestPtr &req, drogon
 	long position = 0;
 	if (const auto posStr = streamQueryParam(req, HTTP_QUERY_KEY_stdout_position); !posStr.empty())
 	{
-		position = DurationParse::parse(posStr);
+		try
+		{
+			position = DurationParse::parse(posStr);
+		}
+		catch (const std::exception &e)
+		{
+			LOG_WAR << fname << "invalid stdout_position <" << posStr << ">: " << e.what();
+			callback(plainResponse(drogon::k400BadRequest, "stdout_position must be a valid duration or byte offset"));
+			return;
+		}
 		if (position < 0)
 		{
 			callback(plainResponse(drogon::k400BadRequest, "stdout_position must not be negative"));
@@ -1286,7 +1298,16 @@ void DrogonAdaptor::handleOutputStream(const drogon::HttpRequestPtr &req, drogon
 	long timeoutSeconds = DEFAULT_SSE_STREAM_TIMEOUT_SECONDS;
 	if (const auto timeoutStr = streamQueryParam(req, HTTP_QUERY_KEY_timeout); !timeoutStr.empty())
 	{
-		timeoutSeconds = DurationParse::parse(timeoutStr);
+		try
+		{
+			timeoutSeconds = DurationParse::parse(timeoutStr);
+		}
+		catch (const std::exception &e)
+		{
+			LOG_WAR << fname << "invalid timeout <" << timeoutStr << ">: " << e.what();
+			callback(plainResponse(drogon::k400BadRequest, "timeout must be a valid duration"));
+			return;
+		}
 		if (timeoutSeconds < 0)
 			timeoutSeconds = DEFAULT_SSE_STREAM_TIMEOUT_SECONDS;
 		timeoutSeconds = std::min(timeoutSeconds, static_cast<long>(MAX_SSE_STREAM_TIMEOUT_SECONDS));
@@ -1444,9 +1465,16 @@ void DrogonAdaptor::handleOutputStream(const drogon::HttpRequestPtr &req, drogon
 			return true;
 		},
 		ConnectionKey::wss(nextSseConnectionKey()), app->getNamespace(), "output");
+	bool closedWhileSubscribing = false;
 	{
 		std::lock_guard lock(state->mutex);
 		state->subId = subId;
+		closedWhileSubscribing = state->ended;
+	}
+	if (closedWhileSubscribing)
+	{
+		// The sink closed while subId was still empty, so endFollow skipped the unsubscribe.
+		DaemonContext::instance()->eventDispatcher().unsubscribe(subId);
 	}
 
 	if (timeoutSeconds > 0)

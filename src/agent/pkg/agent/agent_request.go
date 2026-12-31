@@ -1,14 +1,18 @@
 package agent
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
+	"strings"
 
 	appmesh "github.com/laoshanxi/app-mesh/src/sdk/go"
 )
 
 const maxBodySize = 100 * 1024 * 1024 // 100 MB
+
+var errRequestBodyTooLarge = errors.New("request body exceeds the 100 MB agent limit")
 
 type Request struct {
 	*appmesh.Request
@@ -30,7 +34,7 @@ func newRequestFromHTTP(req *http.Request) (*Request, error) {
 
 	for key, values := range req.Header {
 		if len(values) > 0 {
-			r.Headers[key] = values[0]
+			r.Headers[key] = strings.Join(values, ", ") // frame map cannot hold repeats; RFC 7230 3.2.2 allows combining
 		}
 	}
 
@@ -72,13 +76,15 @@ func markFileTransferHeaders(request *Request) {
 func (r *Request) loadBodyFromHTTP(req *http.Request) error {
 	defer req.Body.Close()
 
-	bodyBytes, err := io.ReadAll(io.LimitReader(req.Body, maxBodySize))
+	bodyBytes, err := io.ReadAll(io.LimitReader(req.Body, maxBodySize+1))
 	if err != nil {
 		return fmt.Errorf("failed to read request body: %w", err)
 	}
+	if len(bodyBytes) > maxBodySize {
+		return errRequestBodyTooLarge
+	}
 
 	r.Body = bodyBytes
-
 
 	return nil
 }

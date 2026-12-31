@@ -888,6 +888,10 @@ int DockerApiProcess::returnValue() const
 {
 	const static char fname[] = "DockerApiProcess::returnValue() ";
 
+	// The recorded exit code survives container removal; only an unobserved exit falls back to a live inspect.
+	if (exitObserved())
+		return AppProcess::returnValue();
+
 	const auto containerId = this->containerId();
 	if (!containerId.empty())
 	{
@@ -1325,7 +1329,7 @@ pid_t DockerApiProcess::startImpl(std::string cmd, std::string execUser, std::st
 	return this->getpid();
 }
 
-void DockerApiProcess::terminateImpl()
+bool DockerApiProcess::terminateImpl()
 {
 	const static char fname[] = "DockerApiProcess::terminateImpl() ";
 
@@ -1333,10 +1337,7 @@ void DockerApiProcess::terminateImpl()
 
 	auto containerId = takeContainerId();
 	if (containerId.empty())
-	{
-		AppProcess::terminateImpl();
-		return;
-	}
+		return AppProcess::terminateImpl();
 
 	const auto grace = stopGraceSeconds();
 	Json::Value stopBody;
@@ -1371,6 +1372,7 @@ void DockerApiProcess::terminateImpl()
 	}
 
 	this->detach();
+	return true;
 }
 
 void DockerApiProcess::startApiImagePull(std::map<std::string, std::string> envMap, int pullTimeoutSeconds,
