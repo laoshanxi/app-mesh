@@ -123,7 +123,8 @@ jobs:
         working-directory: ${{ env.MATRIX_DIR }}
         run: |
           set -e
-          ./scripts/apply-role.sh ecs1 docker
+          # ecs1's operator additionally uploads files: the battery's file-jail case needs it.
+          ./scripts/apply-role.sh ecs1 docker --grant file-upload
           ./scripts/apply-role.sh ecs2 docker
           ./scripts/apply-role.sh ecs3 task
           ./scripts/apply-role.sh ecs4 task
@@ -134,11 +135,15 @@ jobs:
         run: |
           set -e
           mkdir -p run/control/tokens run/control/secrets
-          for node in ecs1 ecs2 ecs3 ecs4; do
+          for node in ecs2 ecs3 ecs4; do
             docker exec "$node" /opt/appmesh/script/appmesh-auth.sh \
               access-token issue appmesh-container-agent 1mo "$node-control" \
               > "run/control/tokens/$node.token"
           done
+          # ecs1's operator holds file-upload for the file-jail case; local access
+          # tokens cannot carry that permission, so ecs1 rides client credentials.
+          docker exec ecs1 /opt/appmesh/script/appmesh-auth.sh \
+            service-client-secret appmesh-container-agent > run/control/secrets/ecs1-client.secret
           docker exec ecs5 /opt/appmesh/script/appmesh-auth.sh \
             service-client-secret appmesh-container-agent > run/control/secrets/ecs5-client.secret
           ROOT=$PWD
@@ -148,7 +153,8 @@ jobs:
             echo "tls.key=${ROOT}/certs/control/client-key.pem"
             echo "http.read_timeout_ms=3700000"
             echo "node.ecs1.url=https://127.0.0.1:16061"
-            echo "node.ecs1.token_file=${ROOT}/run/control/tokens/ecs1.token"
+            echo "node.ecs1.client_id=appmesh-container-agent"
+            echo "node.ecs1.secret_file=${ROOT}/run/control/secrets/ecs1-client.secret"
             echo "node.ecs2.url=https://127.0.0.1:16062"
             echo "node.ecs2.token_file=${ROOT}/run/control/tokens/ecs2.token"
             echo "node.ecs2.cert="
@@ -209,6 +215,7 @@ jobs:
         working-directory: ${{ env.MATRIX_DIR }}
         env:
           NTM_STRESS: ${{ env.STRESS }}
+          NTM_FILE_OPS: "1"
         run: ./scripts/test-matrix.sh run/control/control.properties ${NODES}
 
       - name: Tear down

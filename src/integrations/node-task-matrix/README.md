@@ -261,7 +261,7 @@ sudo ./scripts/apply-role.sh ecs3 task                   # container stand-in no
 sudo ./scripts/apply-role.sh --file /opt/appmesh/work/config/authorization.yaml task   # native installs
 ```
 
-The script stops the service, edits `<WorkDir>/config/authorization.yaml`, writes the role, binds `appmesh-container-agent`, and starts the service (the daemon rewrites the policy on exit, so the edit happens while stopped). It is idempotent and ignores YAML document markers.
+The script stops the service, edits `<WorkDir>/config/authorization.yaml`, writes the role, binds `appmesh-container-agent`, and starts the service (the daemon rewrites the policy on exit, so the edit happens while stopped). It is idempotent and ignores YAML document markers. `--grant perm,perm` appends extra permission keys to the profile, for example `apply-role.sh ecs1 docker --grant file-upload`.
 
 ### 7.5 Issue Credentials per Node
 
@@ -385,6 +385,21 @@ dispatch batch-run: total=100 nodes=2 (split by free memory x cpu headroom)
 
 `images`, `image-inspect <ref>`, `image-pull <ref> [--registry server --username u --password-file f]`, `image-remove <ref> [--force]`.
 
+### 8.6 Edge Probes
+
+These actions drive one request with explicit cursors, raw run queries, or bounded streams. The test matrix uses them in section 9 (group F).
+
+| Task | Command |
+|---|---|
+| Read output at an explicit cursor | `output-at <app> <position> [max-bytes]` |
+| Bounded SSE probe (reject, error frame, close, or timeout) | `sse-probe <app> <position> <max-seconds>` |
+| Collect SSE stdout frames for a window | `sse-collect <app> <seconds>` |
+| Concurrent same-name `PUT` updates | `put-race <app> <count>` |
+| Raw run request with an explicit query | `run-raw '<app json>' [--run-timeout s] [--lifecycle s] [--sync] [--read-timeout s]` |
+| File upload | `upload <absolute-path> <content>` |
+
+`output-at` prints one line with the HTTP status, the daemon `X-Output-Position` cursor, the exit code, and the output head. `sse-probe` ends in bounds when the daemon rejects the cursor, ends the stream with an error frame, or closes it; only a stream that stays open fails. `run-raw` prints the status, the `X-App-Name`, `X-Output-Truncated`, and `X-Output-Position` headers, and the body head.
+
 ## 9. Test Matrix
 
 `scripts/test-matrix.sh <control.properties> [node ...]` prints one PASS/FAIL line per case:
@@ -393,6 +408,15 @@ dispatch batch-run: total=100 nodes=2 (split by free memory x cpu headroom)
 - **B. Batch load**: 50 container one-shots per Docker node and 100 python one-shots per native node (concurrency 8, `--cleanup`), `register-many` 30 per node with health checks and a mid-life restart, `delete-many`, a mixed concurrent burst on all six nodes, and a fleet dispatch case: one `batch-run` without `--node` splits the total across nodes by free resources (verifies the `dispatch` allocation table).
 - **C. Permission negatives**: native-node tokens call `GET /appmesh/docker/images` and receive 403; the Docker-node token cannot register native applications.
 - **D. Metadata, kill, results, cgroup**: metadata round-trip on native and Docker nodes, kill removes the task, `result` returns the exit code (7) and the log output of a self-exited task, and the cgroup guard rejects limits without delegation (400).
+- **F. Output cursor, run edge, and scheduler cadence**: on the first native and the first Docker node in scope:
+  - An `interval=1` app stamps each tick in milliseconds; the case samples the ticks over a 5 s SSE window and requires 3 or more ticks with every gap inside 0.9-1.9 s.
+  - A running Docker app records its runtime ns log cursor, then `stop` switches the backend; a read with the old cursor answers 200 and replays from byte 0.
+  - A `DELETE` on a running sync run answers the blocked waiter with 409 inside a bounded client wait (never a false timeout).
+  - Eight concurrent `PUT` updates of one app name all answer 200 (last writer wins, no false 409), and the final state is exactly one committed update.
+  - A run with a negative `lifecycle` answers 400; a declared `lifecycle` below the timeout is accepted and the run instance is removed after exit inside a bounded poll.
+  - A sync run with multi-MB output (`seq 1 2000000`) truncates the first page; the continuation read at the reply cursor advances and returns different content in a 2 MiB page.
+  - An SSE stream with a `stdout_position` past the file size ends quickly on a live app, a sync run stays healthy afterwards, and a finished app answers 417 at once.
+  - With `NTM_FILE_OPS=1`, a file upload into the bind-mount work dir succeeds. The workflow grants `file-upload` on ecs1 and drives ecs1 with client credentials, because local access tokens cannot carry that permission.
 - **Scenario 6 specifics on ecs6**: `permissions` reports the `system:anonymous` principal, and the `/data/scripts` tasks run as bundled scripts (one-shot marker, long-running worker, kill).
 
 Transport negatives (curl, local ports):

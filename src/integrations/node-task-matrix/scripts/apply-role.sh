@@ -2,29 +2,38 @@
 set -euo pipefail
 # Binds the docker-operator or task-operator role to the built-in
 # appmesh-container-agent principal.
-#   apply-role.sh <container-name> docker|task     (container nodes)
-#   apply-role.sh --file <authorization.yaml> docker|task   (native nodes)
-USAGE="usage: apply-role.sh <container-name> docker|task | --file <authorization.yaml> docker|task"
+#   apply-role.sh <container-name> docker|task [--grant perm,perm]     (container nodes)
+#   apply-role.sh --file <authorization.yaml> docker|task [--grant perm,perm]   (native nodes)
+USAGE="usage: apply-role.sh <container-name> docker|task [--grant perm,perm] | --file <authorization.yaml> docker|task [--grant perm,perm]"
 
 MODE=container
 TARGET=""
 PROFILE=""
+GRANT=""
+EDITOR_ARGS=()
 if [[ "${1:-}" == "--file" ]]; then
     MODE=file
     [[ $# -ge 3 ]] || { echo "${USAGE}" >&2; exit 2; }
     TARGET=$2
     PROFILE=$3
+    if [[ $# -ge 5 && "${4:-}" == "--grant" ]]; then GRANT=$5; fi
 else
     [[ $# -ge 2 ]] || { echo "${USAGE}" >&2; exit 2; }
     TARGET=$1
     PROFILE=$2
+    if [[ $# -ge 4 && "${3:-}" == "--grant" ]]; then GRANT=$4; fi
 fi
 [[ "${PROFILE}" == "docker" || "${PROFILE}" == "task" ]] || {
     echo "profile must be docker or task: ${PROFILE}" >&2
-    exit 2
+    exit 1
 }
-
 EDITOR_ARGS=("${PROFILE}-operator")
+if [[ -n "${GRANT}" ]]; then
+    [[ "${GRANT}" =~ ^[a-z0-9-]+(,[a-z0-9-]+)*$ ]] || {
+        echo "--grant expects comma-separated permission keys: ${GRANT}" >&2
+        exit 1
+    }
+fi
 [[ "${MODE}" == "file" ]] || {
     IMAGE=$(docker inspect -f '{{.Config.Image}}' "${TARGET}")
     WORK_DIR=$(docker inspect -f '{{range .Mounts}}{{if eq .Destination "/opt/appmesh/work"}}{{.Source}}{{end}}{{end}}' "${TARGET}")
@@ -90,13 +99,24 @@ run_editor() {
 }
 
 editor() {
-    run_editor "${EDITOR_ARGS[@]}" "$@" <<'PY'
+    local extra=()
+    if [[ -n "${GRANT}" ]]; then
+        extra=("--grant" "${GRANT}")
+    fi
+    run_editor "${EDITOR_ARGS[@]}" "$@" ${extra[@]+"${extra[@]}"} <<'PY'
 import os
 import sys
 
 role_name = sys.argv[1]
 path = sys.argv[2]
 check_only = "--check" in sys.argv[3:]
+# Extra permissions appended to the profile, comma-separated after --grant.
+extra_permissions = []
+if "--grant" in sys.argv[3:]:
+    index = sys.argv[3:].index("--grant")
+    if index + 1 >= len(sys.argv[3:]):
+        raise SystemExit("--grant needs a comma-separated permission list")
+    extra_permissions = [p for p in sys.argv[3:][index + 1].split(",") if p]
 try:
     with open(path, "r", encoding="utf-8") as handle:
         lines = handle.read().splitlines()
@@ -137,6 +157,9 @@ profiles = {
     ],
 }
 permissions = profiles[role_name]
+for item in extra_permissions:
+    if item not in permissions:
+        permissions.append(item)
 subject = "ChdhcHBtZXNoLWNvbnRhaW5lci1hZ2VudA"
 
 # Locate the roles section and replace or append the role.

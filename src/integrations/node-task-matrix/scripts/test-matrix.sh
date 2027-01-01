@@ -195,6 +195,191 @@ if selected ecs6; then
     expect_ok     "D/ecs6 kill bundled worker"   --node ecs6 kill worker-ecs6
 fi
 
+echo "=== F. output cursor, run edge and scheduler cadence ==="
+first_docker=""
+first_native=""
+for node in ${NODES}; do
+    if is_native "${node}"; then
+        [ -z "${first_native}" ] && first_native=${node}
+    else
+        [ -z "${first_docker}" ] && first_docker=${node}
+    fi
+done
+
+# The stamps ride SSE frames, so sampling survives per-occurrence stdout rotation.
+if [ -n "${first_native}" ]; then
+    expect_ok "F/${first_native} register interval-1s stamp app" \
+        --node "${first_native}" register-native "cad-${first_native}" 'date +%s%3N' --interval 1
+    STAMPS=$(run --node "${first_native}" sse-collect "cad-${first_native}" 5 2>/dev/null \
+        | grep -E '^[0-9]{13}$' | awk '!seen[$0]++' || true)
+    TICKS=$(echo "${STAMPS}" | grep -c '[0-9]' || true)
+    OFFGRID=$(echo "${STAMPS}" | awk 'NR>1{d=$1-p;if(d<900||d>=1900)b++}{p=$1}END{print b+0}')
+    if [ "${TICKS}" -ge 3 ] && [ "${OFFGRID}" = "0" ]; then
+        ok "F/${first_native} interval-1s cadence in 0.9-1.9s (${TICKS} ticks)"
+    else
+        bad "F/${first_native} interval-1s cadence in 0.9-1.9s" "ticks=${TICKS} offgrid=${OFFGRID} stamps=${STAMPS}"
+    fi
+    expect_ok "F/${first_native} delete interval-1s app" --node "${first_native}" delete "cad-${first_native}"
+fi
+
+# A runtime docker log cursor is an ns stamp; after stop it must replay from byte 0.
+if [ -n "${first_docker}" ]; then
+    expect_ok "F/${first_docker} register ns-cursor app" \
+        --node "${first_docker}" register "cur-${first_docker}" alpine:latest "echo nsseed; sleep 600"
+    sleep 1
+    NSPOS=$(run --node "${first_docker}" output-at "cur-${first_docker}" 0 65536 2>/dev/null | sed -n 's/^position=//p')
+    case "${NSPOS}" in
+        ''|*[!0-9]*) bad "F/${first_docker} runtime ns cursor recorded" "cursor=${NSPOS:-none}" ;;
+        *)
+            if [ "${#NSPOS}" -ge 17 ]; then
+                ok "F/${first_docker} runtime ns cursor recorded"
+            else
+                bad "F/${first_docker} runtime ns cursor recorded" "cursor=${NSPOS}"
+            fi ;;
+    esac
+    expect_ok "F/${first_docker} stop ns-cursor app" --node "${first_docker}" stop "cur-${first_docker}"
+    expect_output "F/${first_docker} ns cursor replays byte 0 after stop" \
+        "status=200 position=[0-9]\{1,12\} head=nsseed" \
+        --node "${first_docker}" output-at "cur-${first_docker}" "${NSPOS}" 65536
+    expect_ok "F/${first_docker} delete ns-cursor app" --node "${first_docker}" delete "cur-${first_docker}"
+fi
+
+# The sync waiter holds a bounded client, so a missing abandonment reply fails inside 15s.
+if [ -n "${first_native}" ]; then
+    ABANDON_LOG="/tmp/matrix-${RUN_ID}-abandon.log"
+    run --node "${first_native}" run-raw '{"name":"abnd","command":"sleep 30","shell":true}' \
+        --sync --run-timeout 60 --read-timeout 15 >"${ABANDON_LOG}" 2>&1 &
+    ABANDON_PID=$!
+    AB_READY=0
+    for _ in $(seq 1 20); do
+        if run --node "${first_native}" list 2>/dev/null | grep -q '^abnd'; then
+            AB_READY=1
+            break
+        fi
+        sleep 0.5
+    done
+    if [ "${AB_READY}" != "1" ]; then
+        bad "F/${first_native} sync waiter answers 409 in bound" "run instance never started"
+    else
+        expect_ok "F/${first_native} delete mid-run sync instance" --node "${first_native}" delete-many --prefix abnd
+        wait "${ABANDON_PID}" || true
+        if grep -q '^status=409' "${ABANDON_LOG}"; then
+            ok "F/${first_native} sync waiter answers 409 in bound"
+        else
+            bad "F/${first_native} sync waiter answers 409 in bound" "$(cat "${ABANDON_LOG}")"
+        fi
+    fi
+    wait "${ABANDON_PID}" || true
+fi
+
+# Same-name PUT updates are last-writer-wins; every racer must commit.
+if [ -n "${first_native}" ]; then
+    expect_ok "F/${first_native} register update-race app" \
+        --node "${first_native}" register-native "race-${first_native}" "echo seed; sleep 300" --no-start
+    expect_ok "F/${first_native} 8 concurrent same-name updates commit" \
+        --node "${first_native}" put-race "race-${first_native}" 8
+    expect_output "F/${first_native} final state is one committed update" '"racer-' \
+        --node "${first_native}" status "race-${first_native}"
+    expect_ok "F/${first_native} delete update-race app" --node "${first_native}" delete "race-${first_native}"
+fi
+
+# A declared sub-timeout lifecycle clamps up to the timeout; the instance must not survive 2.5 days.
+if [ -n "${first_native}" ]; then
+    expect_fail "F/${first_native} run rejects negative lifecycle" \
+        --node "${first_native}" run-raw '{"command":"echo hi","shell":true}' --run-timeout 5 --lifecycle -1
+    LFC_LOG="/tmp/matrix-${RUN_ID}-lifecycle.log"
+    run --node "${first_native}" run-raw '{"name":"lfc","command":"echo hi","shell":true}' \
+        --sync --run-timeout 8 --lifecycle 3 >"${LFC_LOG}" 2>&1 || true
+    LFC_APP=$(sed -n 's/^app=//p' "${LFC_LOG}" | head -1)
+    # A non-truncated sync reply omits X-App-Name; the JSON name pins the instance name.
+    [ -n "${LFC_APP}" ] || LFC_APP="lfc_1"
+    if grep -q '^status=200' "${LFC_LOG}" && [ -n "${LFC_APP}" ]; then
+        ok "F/${first_native} run accepts declared sub-timeout lifecycle"
+    else
+        bad "F/${first_native} run accepts declared sub-timeout lifecycle" "$(cat "${LFC_LOG}")"
+        LFC_APP=""
+    fi
+    LFC_GONE=0
+    if [ -n "${LFC_APP}" ]; then
+        for _ in $(seq 1 24); do
+            if ! run --node "${first_native}" status "${LFC_APP}" >/dev/null 2>&1; then
+                LFC_GONE=1
+                break
+            fi
+            sleep 3
+        done
+    fi
+    if [ "${LFC_GONE}" = "1" ]; then
+        ok "F/${first_native} declared lifecycle reclaims run instance"
+    else
+        bad "F/${first_native} declared lifecycle reclaims run instance" "instance ${LFC_APP:-none} survived the bounded poll"
+    fi
+fi
+
+# Page reads stay bounded (2 MiB); a stalled cursor would re-send the first page unchanged.
+if [ -n "${first_docker}" ]; then
+    BIG_LOG="/tmp/matrix-${RUN_ID}-bigsync.log"
+    run --node "${first_docker}" run-raw '{"name":"bigsync","docker_image":"alpine:latest","command":"seq 1 2000000"}' \
+        --sync --run-timeout 120 --read-timeout 150 >"${BIG_LOG}" 2>&1 || true
+    BIG_APP=$(sed -n 's/^app=//p' "${BIG_LOG}" | head -1)
+    [ -n "${BIG_APP}" ] || BIG_APP="bigsync_1"
+    P1=$(sed -n 's/^position=//p' "${BIG_LOG}" | head -1)
+    case "${P1}" in
+        ''|*[!0-9]*) P1="" ;;
+    esac
+    if grep -q '^status=200' "${BIG_LOG}" && grep -q '^truncated=1' "${BIG_LOG}" \
+        && [ -n "${BIG_APP}" ] && [ -n "${P1}" ]; then
+        ok "F/${first_docker} multi-MB sync run truncates with continuation cursor"
+    else
+        bad "F/${first_docker} multi-MB sync run truncates with continuation cursor" "$(cat "${BIG_LOG}")"
+        BIG_APP=""
+        P1=""
+    fi
+    P2_OK=0
+    if [ -n "${BIG_APP}" ] && [ -n "${P1}" ]; then
+        PAGE2=$(run --node "${first_docker}" output-at "${BIG_APP}" "${P1}" 2097152 2>/dev/null || true)
+        P2=$(echo "${PAGE2}" | sed -n 's/^position=//p' | head -1)
+        HEAD1=$(sed -n 's/^head=//p' "${BIG_LOG}" | head -1 | cut -c1-4)
+        HEAD2=$(echo "${PAGE2}" | sed -n 's/^head=//p' | head -1 | cut -c1-4)
+        case "${P2}" in
+            [0-9]*) [ "${P2}" -gt "${P1}" ] && [ -n "${HEAD2}" ] && [ "${HEAD1}" != "${HEAD2}" ] && P2_OK=1 ;;
+        esac
+        if [ "${P2_OK}" = "1" ]; then
+            ok "F/${first_docker} sync continuation advances (${P1} -> ${P2})"
+        else
+            bad "F/${first_docker} sync continuation advances" "p1=${P1} p2=${P2} head1=${HEAD1} head2=${HEAD2}"
+        fi
+    else
+        bad "F/${first_docker} sync continuation advances" "no truncated run to continue"
+    fi
+    expect_ok "F/${first_docker} delete big sync instance" --node "${first_docker}" delete-many --prefix bigsync
+fi
+
+# A cursor past EOF must end quickly and leave the shared backfill timer face alive.
+if [ -n "${first_native}" ]; then
+    expect_ok "F/${first_native} register live stale-stream app" \
+        --node "${first_native}" register-native "f1-${first_native}" "echo started; sleep 25"
+    expect_ok "F/${first_native} stale-cursor stream on live app ends in bound" \
+        --node "${first_native}" sse-probe "f1-${first_native}" 9999999999 5
+    expect_ok "F/${first_native} sync run healthy after stale stream" \
+        --node "${first_native}" run-raw '{"command":"echo probe-ok","shell":true}' --sync --run-timeout 30 --read-timeout 35
+    expect_ok "F/${first_native} delete live stale-stream app" --node "${first_native}" delete "f1-${first_native}"
+    expect_ok "F/${first_native} register finished stale-stream app" \
+        --node "${first_native}" register-native "rb4-${first_native}" "echo rb4marker"
+    sleep 2
+    expect_output "F/${first_native} stale-cursor stream on finished app answers 417" "status=417" \
+        --node "${first_native}" sse-probe "rb4-${first_native}" 9999999999 5
+    expect_ok "F/${first_native} delete finished stale-stream app" --node "${first_native}" delete "rb4-${first_native}"
+fi
+
+# Uploads ride the file API; the bind-mount work dir is the shape whose jail vetting must hold.
+if [ -n "${first_docker}" ] && [ "${NTM_FILE_OPS:-0}" = "1" ]; then
+    expect_ok "F/${first_docker} file upload into bind-mount work dir" \
+        --node "${first_docker}" upload "/opt/appmesh/work/share/ntm-upload.txt" "matrix-upload-marker"
+else
+    echo "skipped file upload case (needs NTM_FILE_OPS=1 and file-upload permission on the node)"
+fi
+
 echo "=== E. optional stress probes (NTM_STRESS=1; report-only, does not affect the exit code) ==="
 PROBE_FOUND=0
 if [ "${NTM_STRESS:-0}" = "1" ]; then

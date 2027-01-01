@@ -4,11 +4,15 @@ import appmesh.AppMeshClient;
 import appmesh.AppMeshHttpException;
 import appmesh.TokenProvider;
 import appmesh.Utils;
+import java.io.BufferedReader;
 import java.io.ByteArrayOutputStream;
 import java.io.FileInputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.InputStreamReader;
 import java.net.HttpURLConnection;
+import java.net.SocketTimeoutException;
+import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Paths;
@@ -23,10 +27,13 @@ import java.util.Set;
 import java.util.TreeSet;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import javax.net.ssl.SSLContext;
 import org.apache.commons.lang3.tuple.Pair;
 import org.json.JSONArray;
@@ -42,7 +49,8 @@ public final class AppControl {
     private static final Set<String> ACTIONS = Set.of("permissions", "resources", "list", "status", "health",
             "register", "update", "register-native", "update-native", "start", "stop", "restart", "delete", "kill",
             "logs", "result", "run", "run-native", "delete-many", "images", "image-inspect", "image-pull",
-            "image-remove", "batch-run", "register-many");
+            "image-remove", "batch-run", "register-many",
+            "output-at", "sse-probe", "sse-collect", "put-race", "run-raw", "upload");
 
     private static final class Node {
         final String name;
@@ -438,6 +446,24 @@ public final class AppControl {
                 break;
             case "image-remove":
                 imageRemove(client, args);
+                break;
+            case "output-at":
+                outputAt(client, args);
+                break;
+            case "sse-probe":
+                sseProbe(node, provider, extraClients, args);
+                break;
+            case "sse-collect":
+                sseCollect(node, provider, extraClients, args);
+                break;
+            case "put-race":
+                putRace(node, provider, readTimeoutMs, extraClients, args);
+                break;
+            case "run-raw":
+                runRaw(client, node, provider, extraClients, args);
+                break;
+            case "upload":
+                upload(client, args);
                 break;
             default:
                 usage();
@@ -1470,6 +1496,330 @@ public final class AppControl {
         }
     }
 
+    // ---- edge probes (explicit cursors, raw run query, bounded streams) ----
+
+    private static final Pattern SSE_OUTPUT_FIELD = Pattern.compile("\"output\":\"((?:\\\\.|[^\"\\\\])*)\"");
+
+    /** Node client with a per-call read bound; registered in extraClients for closing. */
+    private static AppMeshClient boundedClient(Node node, TokenProvider provider, int readTimeoutMs,
+            List<AppMeshClient> extraClients) throws Exception {
+        AppMeshClient bounded = buildClient(node, provider, readTimeoutMs);
+        extraClients.add(bounded);
+        return bounded;
+    }
+
+    /** First 200 chars of a body with line breaks flattened, for single-line assertions. */
+    private static String headMark(String body) {
+        if (body == null) {
+            return "";
+        }
+        String flat = body.replace('\r', ';').replace('\n', ';');
+        return flat.length() > 200 ? flat.substring(0, 200) : flat;
+    }
+
+    private static String appPath(String app) throws IOException {
+        return "/appmesh/apps/" + URLEncoder.encode(app, StandardCharsets.UTF_8);
+    }
+
+    /** One output read at an explicit cursor: prints status, daemon cursor and body head. */
+    private static void outputAt(AppMeshClient client, String[] args) throws IOException {
+        if (args.length < 2 || args.length > 3) {
+            throw new IllegalArgumentException("output-at <app> <position> [max-bytes]");
+        }
+        Map<String, String> query = new HashMap<>();
+        query.put("stdout_position", args[1]);
+        query.put("stdout_index", "0");
+        query.put("stdout_maxsize", args.length == 3 ? args[2] : "65536");
+        query.put("timeout", "0");
+        HttpURLConnection conn = client.request("GET", appPath(args[0]) + "/output", null, null, query);
+        int status = conn.getResponseCode();
+        String position = conn.getHeaderField("X-Output-Position");
+        String exitCode = conn.getHeaderField("X-Exit-Code");
+        String body = new String(readBody(status >= 200 && status < 300
+                ? conn.getInputStream() : conn.getErrorStream()), StandardCharsets.UTF_8);
+        System.out.println("status=" + status
+                + " position=" + (position == null ? "-" : position)
+                + " exit=" + (exitCode == null ? "-" : exitCode)
+                + " head=" + headMark(body));
+        if (status < 200 || status >= 300) {
+            throw new IOException("output query answered HTTP " + status);
+        }
+    }
+
+    /** Opens the SSE output stream at an explicit cursor on a bounded client. */
+    private static HttpURLConnection openSse(AppMeshClient bounded, String app, long position) throws IOException {
+        Map<String, String> query = mapOf("stdout_position", String.valueOf(position));
+        return bounded.request("GET", appPath(app) + "/output/stream", null, null, query);
+    }
+
+    /**
+     * Bounded SSE probe: an immediate rejection (417), an error frame with close and a plain
+     * close all end within the bound; only a stream that is still open without an end fails.
+     */
+    private static void sseProbe(Node node, TokenProvider provider, List<AppMeshClient> extraClients,
+            String[] args) throws Exception {
+        if (args.length != 3) {
+            throw new IllegalArgumentException("sse-probe <app> <position> <max-seconds>");
+        }
+        int boundSeconds = parsePositiveInt(args[2], "max-seconds");
+        AppMeshClient bounded = boundedClient(node, provider, boundSeconds * 1000 + 2000, extraClients);
+        long start = System.nanoTime();
+        int status = 0;
+        boolean ended = false;
+        boolean closedWithoutReply = false;
+        int frames = 0;
+        try {
+            HttpURLConnection conn = openSse(bounded, args[0], Long.parseLong(args[1]));
+            status = conn.getResponseCode();
+            if (status == HttpURLConnection.HTTP_OK) {
+                StringBuilder seen = new StringBuilder();
+                try (BufferedReader reader = new BufferedReader(
+                        new InputStreamReader(conn.getInputStream(), StandardCharsets.UTF_8))) {
+                    char[] buffer = new char[4096];
+                    while (seen.length() < 1_000_000) {
+                        int read = reader.read(buffer);
+                        if (read < 0) {
+                            ended = true;
+                            break;
+                        }
+                        seen.append(buffer, 0, read);
+                        if ((System.nanoTime() - start) / 1_000_000L > boundSeconds * 1000L) {
+                            break;
+                        }
+                    }
+                } catch (SocketTimeoutException e) {
+                    // Quiet past the bound with no frame and no close: the stream wedged.
+                    ended = false;
+                } catch (IOException e) {
+                    // The connection closed without an explicit end frame: a bounded end.
+                    ended = true;
+                }
+                frames = countDataFrames(seen);
+            }
+        } catch (SocketTimeoutException e) {
+            status = 0;
+        } catch (IOException e) {
+            // The connection closed before any reply: a bounded end, not a hang.
+            closedWithoutReply = true;
+        }
+        long elapsedMs = (System.nanoTime() - start) / 1_000_000L;
+        boolean terminated = ended || closedWithoutReply || (status != 0 && status != HttpURLConnection.HTTP_OK);
+        System.out.println("status=" + (status == 0 ? "no-reply" : status) + " frames=" + frames
+                + " ended=" + (ended ? 1 : 0) + " closed=" + (closedWithoutReply ? 1 : 0)
+                + " elapsed_ms=" + elapsedMs);
+        if (!terminated) {
+            throw new IOException("SSE stream stayed open past the " + boundSeconds + "s bound");
+        }
+    }
+
+    /** Streams SSE stdout frames for a fixed window and prints each frame's output text lines. */
+    private static void sseCollect(Node node, TokenProvider provider, List<AppMeshClient> extraClients,
+            String[] args) throws Exception {
+        if (args.length != 2) {
+            throw new IllegalArgumentException("sse-collect <app> <seconds>");
+        }
+        int windowSeconds = parsePositiveInt(args[1], "seconds");
+        AppMeshClient bounded = boundedClient(node, provider, windowSeconds * 1000 + 2000, extraClients);
+        HttpURLConnection conn = openSse(bounded, args[0], 0);
+        int status = conn.getResponseCode();
+        if (status != HttpURLConnection.HTTP_OK) {
+            throw new IOException("stream attach answered HTTP " + status);
+        }
+        long deadline = System.nanoTime() + windowSeconds * 1_000_000_000L;
+        StringBuilder seen = new StringBuilder();
+        try (BufferedReader reader = new BufferedReader(
+                new InputStreamReader(conn.getInputStream(), StandardCharsets.UTF_8))) {
+            char[] buffer = new char[4096];
+            while (System.nanoTime() < deadline && seen.length() < 1_000_000) {
+                int read = reader.read(buffer);
+                if (read < 0) {
+                    break;
+                }
+                seen.append(buffer, 0, read);
+            }
+        } catch (IOException e) {
+            // Quiet window or an ended stream: keep what arrived.
+        }
+        for (String line : seen.toString().split("\n")) {
+            if (!line.startsWith("data: ")) {
+                continue;
+            }
+            Matcher matcher = SSE_OUTPUT_FIELD.matcher(line.substring(6));
+            while (matcher.find()) {
+                for (String textLine : unescapeJson(matcher.group(1)).split("\n")) {
+                    if (!textLine.isEmpty()) {
+                        System.out.println(textLine);
+                    }
+                }
+            }
+        }
+    }
+
+    private static int countDataFrames(CharSequence sseText) {
+        int count = 0;
+        for (String line : sseText.toString().split("\n")) {
+            if (line.startsWith("data: ")) {
+                count++;
+            }
+        }
+        return count;
+    }
+
+    private static String unescapeJson(String escaped) {
+        return escaped.replace("\\\\", "\u0000")
+                .replace("\\n", "\n")
+                .replace("\\t", "\t")
+                .replace("\\\"", "\"")
+                .replace("\u0000", "\\");
+    }
+
+    /** count concurrent same-name PUT updates; every request must commit (last writer wins). */
+    private static void putRace(Node node, TokenProvider provider, int readTimeoutMs,
+            List<AppMeshClient> extraClients, String[] args) throws Exception {
+        if (args.length != 2) {
+            throw new IllegalArgumentException("put-race <app> <count>");
+        }
+        String app = args[0];
+        int count = parsePositiveInt(args[1], "count");
+        ExecutorService pool = Executors.newFixedThreadPool(count);
+        CountDownLatch ready = new CountDownLatch(count);
+        CountDownLatch go = new CountDownLatch(1);
+        AtomicInteger committed = new AtomicInteger();
+        AtomicInteger conflict = new AtomicInteger();
+        AtomicInteger failed = new AtomicInteger();
+        for (int i = 0; i < count; i++) {
+            final int racer = i;
+            pool.submit(() -> {
+                try {
+                    AppMeshClient racerClient = buildClient(node, provider, readTimeoutMs);
+                    extraClients.add(racerClient);
+                    JSONObject def = new JSONObject();
+                    def.put("name", app);
+                    def.put("command", "echo racer-" + racer + "; sleep 300");
+                    def.put("shell", true);
+                    def.put("enabled", false);
+                    def.put("description", "racer-" + racer);
+                    ready.countDown();
+                    go.await();
+                    HttpURLConnection conn = racerClient.request("PUT", appPath(app), def, null, null);
+                    int status = conn.getResponseCode();
+                    if (status == HttpURLConnection.HTTP_OK) {
+                        committed.incrementAndGet();
+                    } else if (status == HttpURLConnection.HTTP_CONFLICT) {
+                        conflict.incrementAndGet();
+                    } else {
+                        failed.incrementAndGet();
+                    }
+                } catch (Exception e) {
+                    failed.incrementAndGet();
+                }
+                return null;
+            });
+        }
+        ready.await(30, TimeUnit.SECONDS);
+        go.countDown();
+        pool.shutdown();
+        pool.awaitTermination(120, TimeUnit.SECONDS);
+        System.out.println("ok=" + committed + " conflict=" + conflict + " other=" + failed);
+        if (committed.get() != count || conflict.get() != 0) {
+            throw new IOException("same-name update race dropped updates: ok=" + committed
+                    + " conflict=" + conflict);
+        }
+    }
+
+    /**
+     * Raw POST /appmesh/apps/run with an explicit query: pins the run lifecycle contract
+     * (negative lifecycle rejected, declared retention honored) and the sync-run reply headers.
+     */
+    private static void runRaw(AppMeshClient client, Node node, TokenProvider provider,
+            List<AppMeshClient> extraClients, String[] args) throws Exception {
+        if (args.length < 1) {
+            throw new IllegalArgumentException("run-raw '<app json>' [--run-timeout s] [--lifecycle s]"
+                    + " [--sync] [--read-timeout s]");
+        }
+        JSONObject def = new JSONObject(args[0]);
+        int runTimeout = 60;
+        boolean sync = false;
+        boolean lifecycleDeclared = false;
+        long lifecycle = 0;
+        int boundSeconds = 0;
+        for (int i = 1; i < args.length; i++) {
+            switch (args[i]) {
+                case "--run-timeout":
+                    runTimeout = parsePositiveInt(requireValue(args, ++i, "--run-timeout"), "--run-timeout");
+                    break;
+                case "--lifecycle":
+                    lifecycleDeclared = true;
+                    lifecycle = Long.parseLong(requireValue(args, ++i, "--lifecycle"));
+                    break;
+                case "--sync":
+                    sync = true;
+                    break;
+                case "--read-timeout":
+                    boundSeconds = parsePositiveInt(requireValue(args, ++i, "--read-timeout"), "--read-timeout");
+                    break;
+                default:
+                    throw new IllegalArgumentException("unknown run-raw option: " + args[i]);
+            }
+        }
+        Map<String, String> query = new HashMap<>();
+        query.put("timeout", String.valueOf(runTimeout));
+        if (sync) {
+            query.put("sync", "1");
+        }
+        if (lifecycleDeclared) {
+            query.put("lifecycle", String.valueOf(lifecycle));
+        }
+        AppMeshClient call = boundSeconds > 0
+                ? boundedClient(node, provider, boundSeconds * 1000, extraClients)
+                : client;
+        long start = System.nanoTime();
+        int status;
+        String body;
+        String appName;
+        String truncated;
+        String position;
+        try {
+            HttpURLConnection conn = call.request("POST", "/appmesh/apps/run", def, null, query);
+            status = conn.getResponseCode();
+            appName = conn.getHeaderField("X-App-Name");
+            truncated = conn.getHeaderField("X-Output-Truncated");
+            position = conn.getHeaderField("X-Output-Position");
+            body = new String(readBody(status >= 200 && status < 300
+                    ? conn.getInputStream() : conn.getErrorStream()), StandardCharsets.UTF_8);
+        } catch (SocketTimeoutException e) {
+            System.out.println("status=timeout elapsed_ms=" + (System.nanoTime() - start) / 1_000_000L);
+            throw new IOException("run reply did not arrive within " + boundSeconds + "s");
+        }
+        System.out.println("status=" + status
+                + " app=" + (appName == null ? "-" : appName)
+                + " truncated=" + (truncated == null ? "0" : truncated)
+                + " position=" + (position == null ? "-" : position)
+                + " head=" + headMark(body));
+        if (status < 200 || status >= 300) {
+            throw new IOException("run answered HTTP " + status + ": " + headMark(body));
+        }
+    }
+
+    /** Direct bearer upload into the daemon file jail; a bind-mount work dir exercises inode vetting. */
+    private static void upload(AppMeshClient client, String[] args) throws IOException {
+        if (args.length != 2) {
+            throw new IllegalArgumentException("upload <absolute-path> <content>");
+        }
+        Map<String, String> headers = new HashMap<>();
+        headers.put("X-File-Path", URLEncoder.encode(args[0], StandardCharsets.UTF_8));
+        headers.put("X-File-Overwrite", "true");
+        HttpURLConnection conn = client.request("POST", "/appmesh/files",
+                args[1].getBytes(StandardCharsets.UTF_8), headers, null);
+        int status = conn.getResponseCode();
+        String body = new String(readBody(status >= 200 && status < 300
+                ? conn.getInputStream() : conn.getErrorStream()), StandardCharsets.UTF_8);
+        System.out.println("status=" + status + " reply=" + headMark(body));
+        if (status < 200 || status >= 300) {
+            throw new IOException("upload answered HTTP " + status + ": " + headMark(body));
+        }
+    }
+
     private static String requireValue(String[] args, int index, String option) {
         if (index >= args.length) {
             throw new IllegalArgumentException("missing value for " + option);
@@ -1553,7 +1903,12 @@ public final class AppControl {
                 + "|batch-run [--tasks n] [--concurrency n] [--type shell|python] [--image ref] [--timeout s] [--cleanup]"
                 + "|register-many --count n [--type shell|python] [--prefix p] [--seconds s]"
                 + "|delete-many --prefix p [--limit n]"
-                + "|images|image-inspect <ref>|image-pull <ref> [options]|image-remove <ref> [--force]}");
+                + "|images|image-inspect <ref>|image-pull <ref> [options]|image-remove <ref> [--force]"
+                + "|output-at <app> <position> [max-bytes]"
+                + "|sse-probe <app> <position> <max-seconds>|sse-collect <app> <seconds>"
+                + "|put-race <app> <count>"
+                + "|run-raw '<app json>' [--run-timeout s] [--lifecycle s] [--sync] [--read-timeout s]"
+                + "|upload <absolute-path> <content>}");
         System.err.println("node config: node.<name>.url node.<name>.mode=docker|native"
                 + " node.<name>.token_file node.<name>.ca/.cert/.key (per-node TLS; plain http needs none)"
                 + " node.<name>.client_id/.secret_file (client_credentials)");
