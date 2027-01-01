@@ -59,6 +59,9 @@ namespace
 		long contentLength = -1;
 		bool headersParsed = false;
 		bool chunked = false;
+		// Incremental chunked decoding: unconsumed offset and decoded payload so far.
+		size_t chunkPos = 0;
+		std::string decoded;
 		bool finished = false;
 		trantor::TcpConnectionPtr conn;
 		std::shared_ptr<trantor::TcpClient> client;
@@ -117,24 +120,79 @@ namespace
 		}
 	}
 
+	// Incremental chunked decoding: parse forward from state.chunkPos and append complete
+	// chunks to state.decoded, so each network read costs only the new data.
+	bool consumeChunkedBody(RequestState &state)
+	{
+		const std::string &raw = state.raw;
+		size_t pos = state.chunkPos;
+		while (true)
+		{
+			const auto eol = raw.find("\r\n", pos);
+			if (eol == std::string::npos)
+				return false;
+			// Chunk extensions (";...") are ignored.
+			const auto sizeText = raw.substr(pos, eol - pos);
+			unsigned long chunkSize = 0;
+			const auto result = std::from_chars(sizeText.data(), sizeText.data() + sizeText.size(), chunkSize);
+			if (result.ec != std::errc{} || result.ptr == sizeText.data())
+				return false;
+			pos = eol + 2;
+			if (chunkSize == 0)
+			{
+				// Optional trailer part, terminated by an empty line.
+				while (true)
+				{
+					const auto trailerEnd = raw.find("\r\n", pos);
+					if (trailerEnd == std::string::npos)
+						return false;
+					if (trailerEnd == pos)
+					{
+						state.chunkPos = trailerEnd + 2;
+						return true;
+					}
+					pos = trailerEnd + 2;
+				}
+			}
+			if (raw.size() < pos + chunkSize + 2)
+				return false;
+			state.decoded.append(raw, pos, chunkSize);
+			pos += chunkSize + 2;
+			state.chunkPos = pos;
+		}
+	}
+
 	// Returns true once the complete response (headers + body) has been received.
 	bool tryCompleteResponse(RequestState &state)
 	{
 		if (!state.headersParsed)
 		{
-			const auto headerEnd = state.raw.find("\r\n\r\n");
-			if (headerEnd == std::string::npos)
-				return false;
-
-			const auto lineEnd = state.raw.find("\r\n");
-			const auto space = state.raw.find(' ');
-			if (lineEnd == std::string::npos || space == std::string::npos || space > lineEnd)
-			{
-				state.finish("malformed HTTP response status line");
-				return true;
-			}
+			// Interim 1xx responses carry no body and are skipped; 101 (protocol switch) is final.
+			size_t headerBase = 0;
+			size_t headerEnd = std::string::npos;
+			size_t lineEnd = std::string::npos;
 			long statusCode = 0;
-			std::from_chars(state.raw.data() + space + 1, state.raw.data() + state.raw.size(), statusCode);
+			while (true)
+			{
+				headerEnd = state.raw.find("\r\n\r\n", headerBase);
+				if (headerEnd == std::string::npos)
+					return false;
+				lineEnd = state.raw.find("\r\n", headerBase);
+				const auto space = state.raw.find(' ', headerBase);
+				if (lineEnd == std::string::npos || space == std::string::npos || space > lineEnd)
+				{
+					state.finish("malformed HTTP response status line");
+					return true;
+				}
+				statusCode = 0;
+				std::from_chars(state.raw.data() + space + 1, state.raw.data() + lineEnd, statusCode);
+				if (statusCode >= 100 && statusCode < 200 && statusCode != 101)
+				{
+					headerBase = headerEnd + 4;
+					continue;
+				}
+				break;
+			}
 			state.response->statusCode = statusCode;
 
 			size_t pos = lineEnd + 2;
@@ -162,6 +220,7 @@ namespace
 			if (teLower.find("chunked") != std::string::npos)
 			{
 				state.chunked = true;
+				state.chunkPos = state.bodyStart;
 			}
 			else if (state.response->header.count("content-length") > 0)
 			{
@@ -176,10 +235,9 @@ namespace
 		const size_t bodyBytes = state.raw.size() - state.bodyStart;
 		if (state.chunked)
 		{
-			std::string body;
-			if (!decodeChunkedBody(state.raw.substr(state.bodyStart), body))
+			if (!consumeChunkedBody(state))
 				return false;
-			state.response->text.swap(body);
+			state.response->text.swap(state.decoded);
 			return true;
 		}
 		if (state.contentLength >= 0)
@@ -295,8 +353,8 @@ std::shared_ptr<HttpResponse> RestClient::request(const std::string &host, const
 								state->finish("connection closed before response headers received");
 							else if (state->chunked)
 							{
-								std::string body;
-								if (decodeChunkedBody(state->raw.substr(state->bodyStart), body, true))
+								std::string body = std::move(state->decoded);
+								if (decodeChunkedBody(state->raw.substr(state->chunkPos), body, true))
 								{
 									state->response->text.swap(body);
 									state->finish(std::string());
@@ -324,15 +382,27 @@ std::shared_ptr<HttpResponse> RestClient::request(const std::string &host, const
 					{
 						if (!state->finished)
 						{
-							state->raw.append(buf->peek(), buf->readableBytes());
-							if (tryCompleteResponse(*state))
+							// Defer the close off the data callback: closing an SSL connection inside its
+							// own message callback races trantor's TLS teardown (spurious ENOTCONN FATAL).
+							const auto closeConn = [loop, conn]() { loop->queueInLoop([conn]() { conn->forceClose(); }); };
+							try
 							{
-								state->finish(std::string());
-								// Defer the close off the data callback: force-closing
-								// an SSL connection from inside its own message
-								// callback races trantor's TLS teardown and logs a
-								// spurious FATAL (ENOTCONN shutdownWrite).
-								loop->queueInLoop([conn]() { conn->forceClose(); });
+								state->raw.append(buf->peek(), buf->readableBytes());
+								if (state->raw.size() > MAX_HTTP_BODY_SIZE)
+								{
+									state->finish("response exceeds the client body limit");
+									closeConn();
+								}
+								else if (tryCompleteResponse(*state))
+								{
+									state->finish(std::string());
+									closeConn();
+								}
+							}
+							catch (...)
+							{
+								state->finish("response processing failed");
+								closeConn();
 							}
 						}
 						buf->retrieveAll();
