@@ -533,6 +533,126 @@ TEST_CASE("openFileWithinJail fd verification", "[Utility][security]")
 		fs::remove_all(entry, ec);
 		fs::remove_all(escDir, ec);
 	}
+
+	SECTION("a persistently swapped intermediate component never lands uploads outside the jail")
+	{
+		const std::string base = scratch + "/spray_mid_up";
+		fs::remove_all(base, ec);
+		fs::create_directories(base, ec);
+		const std::string mid = base + "/b";
+		const std::string escDir = "/tmp/appmesh_fd_mid_esc";
+		fs::remove_all(escDir, ec);
+		fs::create_directories(escDir, ec);
+		fs::remove_all(mid, ec);
+
+		// The swap here targets an INTERMEDIATE component across the canonical-to-open window, which whole-path re-checks cannot close.
+		std::atomic<bool> stop{false};
+		std::thread sprayer(
+			[&]
+			{
+				// Private error_code: the shared ec is read by main-thread assertions; concurrent writes would corrupt their answers.
+				std::error_code sprayerEc;
+				while (!stop.load())
+				{
+					fs::remove_all(mid, sprayerEc);
+					fs::create_directory(mid, sprayerEc);
+					fs::remove_all(mid, sprayerEc);
+					fs::create_symlink(escDir, mid, sprayerEc);
+				}
+			});
+		int rejectedCount = 0;
+		for (int i = 0; i < 1000; ++i)
+		{
+			std::string resolved;
+			bool rejected = false;
+			const int fd =
+				Utility::openFileWithinJail(mid + "/t" + std::to_string(i) + ".part", true, jail, "", resolved, &rejected);
+			if (fd < 0)
+			{
+				if (rejected)
+					++rejectedCount;
+				continue;
+			}
+			REQUIRE(Utility::startWith(resolved, jail + "/"));
+			REQUIRE(::write(fd, "PAYLOAD", 7) == 7);
+			::close(fd);
+			// Not one create may land in the escape dir the sprayer keeps linking the component to.
+			REQUIRE((!fs::exists(escDir, ec) || fs::is_empty(escDir, ec)));
+		}
+		stop.store(true);
+		sprayer.join();
+		REQUIRE(rejectedCount > 0);
+		REQUIRE((!fs::exists(escDir, ec) || fs::is_empty(escDir, ec)));
+		fs::remove_all(base, ec);
+		fs::remove_all(escDir, ec);
+	}
+
+	SECTION("a persistently swapped intermediate component never leaks the out-of-jail secret to downloads")
+	{
+		const std::string base = scratch + "/spray_mid_read";
+		fs::remove_all(base, ec);
+		fs::create_directories(base, ec);
+		const std::string mid = base + "/b";
+		const std::string escDir = "/tmp/appmesh_fd_read_esc";
+		fs::remove_all(escDir, ec);
+		fs::create_directories(escDir, ec);
+		{
+			std::ofstream f(escDir + "/spray.txt", std::ios::binary | std::ios::trunc);
+			f << "SECRETS";
+		}
+		fs::remove_all(mid, ec);
+		const std::string stage = base + "/b_stage";
+		const std::string flip = base + "/b.flip";
+
+		std::atomic<bool> stop{false};
+		std::thread sprayer(
+			[&]
+			{
+				// Private error_code: the shared ec is read by main-thread assertions; concurrent writes would corrupt their answers.
+				std::error_code sprayerEc;
+				while (!stop.load())
+				{
+					// The benign dir is fully written under a staging name, so a rename puts it on stage complete.
+					fs::remove_all(mid, sprayerEc);
+					fs::remove_all(stage, sprayerEc);
+					fs::create_directory(stage, sprayerEc);
+					{
+						std::ofstream f(stage + "/spray.txt", std::ios::binary | std::ios::trunc);
+						f << "BENIGN";
+					}
+					fs::rename(stage, mid, sprayerEc);
+					fs::remove_all(mid, sprayerEc);
+					fs::remove(flip, sprayerEc);
+					fs::create_symlink(escDir, flip, sprayerEc);
+					fs::rename(flip, mid, sprayerEc);
+				}
+			});
+		int accepted = 0, rejectedCount = 0;
+		for (int i = 0; i < 1000; ++i)
+		{
+			std::string resolved;
+			bool rejected = false;
+			const int fd = Utility::openFileWithinJail(mid + "/spray.txt", false, jail, "", resolved, &rejected);
+			if (fd < 0)
+			{
+				if (rejected)
+					++rejectedCount;
+				continue;
+			}
+			++accepted;
+			// The only readable bytes are the in-jail benign file; "SECRETS" (7 bytes) must never come back.
+			char buf[16] = {0};
+			REQUIRE(::read(fd, buf, sizeof(buf) - 1) == 6);
+			REQUIRE(std::string(buf) == "BENIGN");
+			::close(fd);
+		}
+		stop.store(true);
+		sprayer.join();
+		REQUIRE(accepted > 0);
+		REQUIRE(rejectedCount > 0);
+		fs::remove_all(base, ec);
+		fs::remove_all(escDir, ec);
+	}
 }
 #endif
 

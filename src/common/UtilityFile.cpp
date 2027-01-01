@@ -856,6 +856,30 @@ namespace
 #endif
 		return {};
 	}
+
+#if !defined(_WIN32)
+	// Walk a canonical absolute path from the root, pinning every level with O_NOFOLLOW: a swapped
+	// intermediate symlink either fails the walk or cannot redirect the already-pinned result.
+	int pinDirectoryChain(const fs::path &absolutePath)
+	{
+		if (!absolutePath.is_absolute())
+			return -1;
+		int dirFd = ::open("/", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+		if (dirFd < 0)
+			return -1;
+		for (const auto &component : absolutePath)
+		{
+			if (component == "/" || component.empty())
+				continue;
+			const int next = ::openat(dirFd, component.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+			::close(dirFd);
+			if (next < 0)
+				return -1;
+			dirFd = next;
+		}
+		return dirFd;
+	}
+#endif
 }
 
 bool Utility::isPathTraversalSafe(const std::string &baseDir, const std::string &filePath)
@@ -1043,8 +1067,8 @@ int Utility::openFileWithinJail(const std::string &filePath, bool forWrite, cons
 		exclusiveName = temp.filename().string();
 		if (exclusiveName.empty() || exclusiveName == "." || exclusiveName == "..")
 			return -1;
-		// Vet the parent before pinning: the validated fd stays open as the pinned dirfd, so the
-		// O_EXCL create lands in the vetted inode and no path-based check after it can race-lose.
+		// Vet the canonical parent, then pin it by walking every level O_NOFOLLOW through pinned fds:
+		// a swapped intermediate symlink either fails the walk or cannot redirect the pinned dirfd.
 		std::error_code resolveEc;
 		fs::path vetPath = fs::canonical(temp.parent_path(), resolveEc);
 		const std::string vetPathStr = vetPath.string();
@@ -1054,23 +1078,11 @@ int Utility::openFileWithinJail(const std::string &filePath, bool forWrite, cons
 				*rejectedOut = true;
 			return -1;
 		}
-		dirFd = ::open(vetPathStr.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
-		// A component swapped inside the canonical-to-open window makes O_NOFOLLOW fail hard;
-		// the deterministic out-of-jail symlink case was already rejected above.
+		// A walk failure (ELOOP/ENOTDIR/ENOENT) means a component moved against canonical(); keep
+		// the 403 contract instead of reopening through an unverifiable path.
+		dirFd = pinDirectoryChain(vetPath);
 		if (dirFd < 0)
-			return -1;
-		// Re-resolve the validated path and require it to match the pinned fd; this catches a
-		// transient component swap, though a persistently swapped intermediate link can still agree.
-		struct stat pinnedSt
 		{
-		};
-		struct stat resolvedSt
-		{
-		};
-		if (::fstat(dirFd, &pinnedSt) != 0 || ::stat(vetPathStr.c_str(), &resolvedSt) != 0 ||
-			pinnedSt.st_dev != resolvedSt.st_dev || pinnedSt.st_ino != resolvedSt.st_ino)
-		{
-			::close(dirFd);
 			if (rejectedOut)
 				*rejectedOut = true;
 			return -1;
@@ -1084,7 +1096,31 @@ int Utility::openFileWithinJail(const std::string &filePath, bool forWrite, cons
 	}
 	else
 	{
-		fd = ::open(filePath.c_str(), O_RDONLY | O_CLOEXEC);
+		// canonical() resolves every symlink, so pinning its parent chain O_NOFOLLOW and opening the
+		// leaf through it proves the fd cannot be redirected outside the jail by any mid-open swap.
+		std::error_code resolveEc;
+		const fs::path vetPath = fs::canonical(fs::path(filePath), resolveEc);
+		if (resolveEc)
+		{
+			LOG_ERR << fname << "Failed to open <" << filePath << "> for reading: " << last_error_msg();
+			return -1;
+		}
+		if (!validateFilePath(vetPath.string(), allowedBaseDir, principalWorkspaceDir))
+		{
+			LOG_ERR << fname << "Resolved location of <" << filePath << "> is outside the allowed jail; rejecting the transfer";
+			if (rejectedOut)
+				*rejectedOut = true;
+			return -1;
+		}
+		const int parentFd = pinDirectoryChain(vetPath.parent_path());
+		if (parentFd < 0)
+		{
+			LOG_ERR << fname << "Failed to open <" << filePath << "> for reading: " << last_error_msg();
+			return -1;
+		}
+		const std::string leaf = vetPath.filename().string();
+		fd = ::openat(parentFd, leaf.c_str(), O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
+		::close(parentFd);
 		if (fd < 0)
 		{
 			LOG_ERR << fname << "Failed to open <" << filePath << "> for reading: " << last_error_msg();
@@ -1116,7 +1152,7 @@ int Utility::openFileWithinJail(const std::string &filePath, bool forWrite, cons
 	}
 
 	// Bind-mount/virtiofs nodes reflect a host-side path that never matches the jail prefix, so the
-	// reflected location is informational only (log + resolvedOut); acceptance is decided by inode.
+	// reflected location is informational only (log + resolvedOut); acceptance is decided by the pinned fd.
 	std::string resolved;
 #if defined(__APPLE__)
 	char realPath[4096] // F_GETPATH wants a MAXPATHLEN-sized buffer; larger is fine
@@ -1135,42 +1171,12 @@ int Utility::openFileWithinJail(const std::string &filePath, bool forWrite, cons
 		resolved = target;
 	}
 #endif
-	// Re-derive the vetted canonical path and pin its inode with O_NOFOLLOW; a planted link
-	// cannot redirect it (uploads already vetted their parent dirfd before creating the leaf).
-	struct stat vettedSt
-	{
-	};
-	bool vetted = false;
-	if (!forWrite)
-	{
-		std::error_code resolveEc;
-		fs::path vetPath = fs::canonical(fs::path(filePath), resolveEc);
-		const std::string vetPathStr = vetPath.string();
-		if (!resolveEc && validateFilePath(vetPathStr, allowedBaseDir, principalWorkspaceDir))
-		{
-			const int vetFd = ::open(vetPathStr.c_str(), O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
-			struct stat vetCandidate
-			{
-			};
-			if (vetFd >= 0)
-			{
-				vetted = ::fstat(vetFd, &vetCandidate) == 0;
-				::close(vetFd);
-			}
-			if (vetted)
-				vettedSt = vetCandidate;
-		}
-	}
+	// Both paths already carry a jail-proven fd (pinned parent-chain walk for reads, vetted-dirfd
+	// create for writes); this final fstat only re-checks the fd itself stayed valid.
 	struct stat openedSt
 	{
 	};
-	bool gatesOk = ::fstat(fd, &openedSt) == 0;
-	if (gatesOk && !forWrite)
-	{
-		// The fd must be the very inode the validated resolution pinned; a swap opens another inode.
-		gatesOk = vetted && openedSt.st_dev == vettedSt.st_dev && openedSt.st_ino == vettedSt.st_ino;
-	}
-	if (!gatesOk)
+	if (::fstat(fd, &openedSt) != 0)
 	{
 		LOG_ERR << fname << "Resolved location <" << resolved << "> of <" << filePath
 				<< "> does not carry the jail-validated inode; rejecting the transfer";
@@ -1316,6 +1322,8 @@ bool Utility::createDirectoriesWithinJail(const std::string &dirPath, const std:
 	{
 		if (component == "/" || component.empty())
 			continue;
+		// Like unlinkFileWithinJail, the walk may traverse legitimate prefix symlinks (e.g. /tmp on macOS);
+		// each mkdir re-validates its pinned parent and the final directory is re-checked, so swaps fail closed.
 		auto next = ::openat(dirFd, component.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
 		if (next < 0 && errno == ENOENT)
 		{
@@ -1335,7 +1343,8 @@ bool Utility::createDirectoriesWithinJail(const std::string &dirPath, const std:
 				::close(dirFd);
 				return false;
 			}
-			next = ::openat(dirFd, component.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+			// O_NOFOLLOW on the reopen: a swap that replaced the just-made dir with a symlink fails here.
+			next = ::openat(dirFd, component.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
 			// mkdirat's mode is umask-masked (077 in the container); fchmod on the pinned fd restores the share default.
 			if (explicitDirMode != 0 && next >= 0)
 				::fchmod(next, explicitDirMode);
