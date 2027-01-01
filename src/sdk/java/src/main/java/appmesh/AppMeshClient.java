@@ -329,6 +329,7 @@ public class AppMeshClient implements Closeable {
     /** Application output container for {@link #getAppOutput}. */
     public static class AppOutput {
         boolean httpSuccess;
+        int httpStatus;
         String httpBody;
         Long outputPosition;
         Integer exitCode;
@@ -336,6 +337,11 @@ public class AppMeshClient implements Closeable {
         /** Whether the server answered the output query with HTTP 200. */
         public boolean isSuccess() {
             return httpSuccess;
+        }
+
+        /** HTTP status code of the output query response. */
+        public int getHttpStatus() {
+            return httpStatus;
         }
 
         /** The output chunk (or error body when {@link #isSuccess()} is false). */
@@ -856,7 +862,8 @@ public class AppMeshClient implements Closeable {
         HttpURLConnection conn = request("GET", "/appmesh/apps/" + encodeURIComponent(appName) + "/output", null,
                 extraHeaders, query);
         AppOutput response = new AppOutput();
-        response.httpSuccess = conn.getResponseCode() == HttpURLConnection.HTTP_OK;
+        response.httpStatus = conn.getResponseCode();
+        response.httpSuccess = response.httpStatus == HttpURLConnection.HTTP_OK;
         response.httpBody = Utils.readResponseSafe(conn);
 
         String exitCodeStr = conn.getHeaderField(X_EXIT_CODE_HEADER);
@@ -956,6 +963,9 @@ public class AppMeshClient implements Closeable {
     /**
      * Read the output pages that follow a full sync-run reply page, then drop the run instance.
      *
+     * <p>The cursor follows the {@code X-Output-Position} header per page; only an empty page
+     * ends the run — a short page can be a legal UTF-8 boundary fallback.
+     *
      * <p>Exactly {@code maxOutputBytes} bytes is accepted.
      *
      * @throws IOException when the output exceeds {@code maxOutputBytes} (the run instance is kept)
@@ -990,9 +1000,11 @@ public class AppMeshClient implements Closeable {
                 }
                 byte[] page = Utils.readResponseBytes(pageConn);
                 output.write(page, 0, page.length);
-                position += page.length;
+                position = nextOutputPosition(pageConn, position, page.length);
                 checkSyncRunOutputCeiling(output.size(), maxOutputBytes, runName);
-                if (page.length < SYNC_RUN_OUTPUT_PAGE_BYTES) {
+                if (page.length == 0) {
+                    // Empty body with an unchanged position header is the end-of-output marker;
+                    // a short page can be a legal UTF-8 boundary fallback and is not EOF.
                     complete = true;
                     break;
                 }
@@ -1007,6 +1019,23 @@ public class AppMeshClient implements Closeable {
             }
         }
         return new String(output.toByteArray(), responseCharset(first));
+    }
+
+    /** Advances the cursor from {@code X-Output-Position} (authoritative for docker apps); falls
+     *  back to position + pageLength with a warning when the header is missing or invalid. */
+    private static long nextOutputPosition(HttpURLConnection conn, long position, int pageLength) {
+        String header = conn.getHeaderField(X_OUTPUT_POSITION_HEADER);
+        if (header != null && !header.isEmpty()) {
+            try {
+                return Long.parseLong(header);
+            } catch (NumberFormatException e) {
+                LOGGER.log(Level.WARNING, "Invalid X-Output-Position '" + header + "', advancing by page length "
+                        + pageLength, e);
+            }
+        } else {
+            LOGGER.log(Level.WARNING, "Missing X-Output-Position header, advancing by page length " + pageLength);
+        }
+        return position + pageLength;
     }
 
     /**
@@ -1044,7 +1073,9 @@ public class AppMeshClient implements Closeable {
      *
      * @param appJson          application JSON definition
      * @param maxTimeSeconds   maximum execution time in seconds
-     * @param lifecycleSeconds application lifecycle time in seconds
+     * @param lifecycleSeconds lifecycle seconds; ≤0 omits the query parameter (server default
+     *                         exit-grace retention); smaller than {@code maxTimeSeconds} is
+     *                         clamped up by the daemon.
      * @return an {@link AppRun} handle to track the execution
      */
     public AppRun runAppNowait(JSONObject appJson, long maxTimeSeconds, long lifecycleSeconds) throws Exception {
@@ -1056,7 +1087,8 @@ public class AppMeshClient implements Closeable {
      *
      * @param appJson   application JSON definition
      * @param maxTime   maximum execution time as an ISO 8601 duration, e.g. {@code "PT1H"}
-     * @param lifecycle application lifecycle time as an ISO 8601 duration
+     * @param lifecycle lifecycle as an ISO 8601 duration; ≤0 omits the query parameter (server
+     *                  default retention); smaller than {@code maxTime} is clamped up by the daemon.
      * @return an {@link AppRun} handle to track the execution
      */
     public AppRun runAppNowait(JSONObject appJson, String maxTime, String lifecycle) throws Exception {
@@ -1066,7 +1098,9 @@ public class AppMeshClient implements Closeable {
     private AppRun runAppNowaitImpl(JSONObject appJson, long maxTimeSeconds, long lifecycleSeconds) throws Exception {
         Map<String, String> query = new HashMap<>();
         query.put("timeout", String.valueOf(maxTimeSeconds));
-        query.put("lifecycle", String.valueOf(lifecycleSeconds));
+        if (lifecycleSeconds > 0) {
+            query.put("lifecycle", String.valueOf(lifecycleSeconds));
+        }
         HttpURLConnection conn = request("POST", "/appmesh/apps/run", appJson, null, query);
         if (conn.getResponseCode() != HttpURLConnection.HTTP_OK) {
             throw new AppMeshHttpException("Async run", conn.getRequestMethod(), conn.getResponseCode(),
@@ -1079,8 +1113,11 @@ public class AppMeshClient implements Closeable {
     /**
      * Wait for an async run to complete, optionally streaming stdout locally.
      *
-     * <p>When the process exits, this method makes a best-effort attempt to delete the temporary
-     * run app before returning the exit code.
+     * <p>Polling continues past the exit code until the daemon's empty end-of-output page, then
+     * the temporary run app is deleted and the exit code returned.
+     *
+     * <p>A failed output query throws {@link AppMeshHttpException} with the HTTP status and error
+     * body; it is never fed to the handler. Two concurrent waits on one run throw each other.
      *
      * <p>The forwarding host captured on the {@link AppRun} is applied per-request without mutating
      * the shared {@link #setForwardTo} state.
@@ -1096,18 +1133,22 @@ public class AppMeshClient implements Closeable {
         while (!run.getProcessUuid().isEmpty()) {
             AppOutput appOut = this.getAppOutput(run.getAppName(), lastOutputPosition, 0, 10240,
                     run.getProcessUuid(), interval, forwardHeaders);
-            if (appOut.getOutput() != null && stdoutHandler != null) {
-                stdoutHandler.handle(appOut.getOutput(), lastOutputPosition);
+            if (!appOut.isSuccess()) {
+                throw new AppMeshHttpException("Reading run output", "GET", appOut.getHttpStatus(),
+                        appOut.getOutput());
+            }
+            String chunk = appOut.getOutput();
+            if (chunk != null && !chunk.isEmpty() && stdoutHandler != null) {
+                stdoutHandler.handle(chunk, lastOutputPosition);
             }
             if (appOut.getOutputPosition() != null) {
                 lastOutputPosition = appOut.getOutputPosition();
             }
-            if (appOut.getExitCode() != null) {
+            boolean drained = chunk == null || chunk.isEmpty();
+            if (appOut.getExitCode() != null && drained) {
+                // Exit code seen and the daemon has no more output: the run is fully drained.
                 this.deleteApp(run.getAppName(), forwardHeaders);
                 return appOut.getExitCode();
-            }
-            if (!appOut.isSuccess()) {
-                break;
             }
             if (timeoutSeconds > 0
                     && java.time.Duration.between(start, LocalDateTime.now()).getSeconds() > timeoutSeconds) {

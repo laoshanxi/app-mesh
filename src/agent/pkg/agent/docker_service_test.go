@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"context"
 	"encoding/binary"
 	"encoding/json"
 	"fmt"
@@ -11,6 +12,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/docker/docker/client"
 
@@ -191,7 +193,14 @@ func (f *fakeEngine) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			_, _ = w.Write(payload)
 			return
 		}
-		_, _ = w.Write(frame(payload))
+		// Docker frames each log line separately; keep that shape so the
+		// frame-granular bytesLimit truncation can be exercised.
+		for _, line := range strings.SplitAfter(string(payload), "\n") {
+			if line == "" {
+				continue
+			}
+			_, _ = w.Write(frame([]byte(line)))
+		}
 
 	case strings.Contains(path, "/containers/") && strings.HasSuffix(path, "/exec"):
 		ref := strings.TrimSuffix(strings.TrimPrefix(path, "/containers/"), "/exec")
@@ -284,7 +293,7 @@ func frame(payload []byte) []byte {
 	return f
 }
 
-func newTestService(t *testing.T, engine *fakeEngine) func(method, path, body string) (*http.Response, string) {
+func newTestService(t *testing.T, engine http.Handler) func(method, path, body string) (*http.Response, string) {
 	t.Helper()
 	t.Setenv("DOCKER_HOST", "tcp://127.0.0.1:1")
 	engineSrv := httptest.NewServer(engine)
@@ -429,6 +438,84 @@ func TestEnsureImageAlreadyPresent(t *testing.T) {
 	resp, body := call(http.MethodPost, "/image/ensure", `{"ref":"present:1","timeoutSeconds":5}`)
 	if resp.StatusCode != http.StatusOK || !strings.Contains(body, `"alreadyPresent":true`) {
 		t.Fatalf("already present: %d %s", resp.StatusCode, body)
+	}
+}
+
+func TestEnsureImageDedupIsPerCredential(t *testing.T) {
+	var (
+		pullMu  sync.Mutex
+		pulls   int
+		started = make(chan struct{}, 4)
+		release = make(chan struct{})
+	)
+	engine := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		path := r.URL.Path
+		if strings.HasPrefix(path, "/v1.") {
+			if cut := strings.IndexByte(path[1:], '/'); cut > 0 {
+				path = path[1+cut:]
+			}
+		}
+		switch {
+		case path == "/_ping":
+			w.Header().Set("API-Version", "1.47")
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte("OK"))
+		case strings.HasPrefix(path, "/images/") && strings.HasSuffix(path, "/json"):
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = w.Write([]byte(`{"message":"no such image"}`))
+		case path == "/images/create":
+			pullMu.Lock()
+			pulls++
+			pullMu.Unlock()
+			started <- struct{}{}
+			<-release
+			_, _ = w.Write([]byte("{\"status\":\"Downloaded\"}\n"))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = w.Write([]byte(`{"message":"unhandled ` + path + `"}`))
+		}
+	})
+	newTestService(t, engine)
+
+	leader := make(chan ensureResult, 1)
+	go func() {
+		leader <- ensureImage(context.Background(), "slow:1",
+			registryAuth{Server: "reg.example.com", Username: "u", Password: "p"})
+	}()
+	<-started
+
+	// Same credentials join the leader's pull instead of starting a second one;
+	// the ride-along timeout error only comes from the shared-wait path.
+	waitCtx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+	defer cancel()
+	joined := ensureImage(waitCtx, "slow:1", registryAuth{Server: "reg.example.com", Username: "u", Password: "p"})
+	if !strings.Contains(joined.Error, "timed out waiting for a concurrent pull") || !joined.TimedOut {
+		t.Fatalf("same-credential follower did not join the leader's pull: %+v", joined)
+	}
+	pullMu.Lock()
+	count := pulls
+	pullMu.Unlock()
+	if count != 1 {
+		t.Fatalf("same-credential follower started its own pull: %d pulls", count)
+	}
+
+	// A different credential must pull on its own, not ride the leader's result.
+	otherCtx, otherCancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+	defer otherCancel()
+	other := ensureImage(otherCtx, "slow:1", registryAuth{Server: "reg.example.com", Username: "v", Password: "p"})
+	pullMu.Lock()
+	count = pulls
+	pullMu.Unlock()
+	if count != 2 {
+		t.Fatalf("different credential did not start its own pull: %d pulls", count)
+	}
+	if strings.Contains(other.Error, "timed out waiting for a concurrent pull") || other.TimedOut {
+		t.Fatalf("different credential inherited the leader's pull: %+v", other)
+	}
+
+	close(release)
+	if res := <-leader; !res.OK {
+		t.Fatalf("leader pull failed: %+v", res)
 	}
 }
 
@@ -679,6 +766,62 @@ func TestContainerLogs(t *testing.T) {
 	}
 	if parsed.Lines[0].Ns <= 0 || parsed.Lines[1].Ns <= parsed.Lines[0].Ns {
 		t.Fatalf("timestamps not resolved: %+v", parsed.Lines)
+	}
+}
+
+func TestContainerLogsBytesLimit(t *testing.T) {
+	engine := newFakeEngine()
+	c := &fakeContainer{id: "lg2", name: "appmesh-logs2", running: true, labels: map[string]string{}}
+	engine.containers["lg2"] = c
+	engine.containers["appmesh-logs2"] = c
+	engine.logsByID["lg2"] = []byte("2026-11-21T10:00:00.123456789Z first\n2026-11-21T10:00:01.000000000Z second\n")
+	tty := &fakeContainer{id: "tty1", name: "appmesh-tty", running: true, labels: map[string]string{"tty": "true"}}
+	engine.containers["tty1"] = tty
+	engine.containers["appmesh-tty"] = tty
+	engine.logsByID["tty1"] = []byte("hello\nworld\n")
+	call := newTestService(t, engine)
+
+	readLines := func(container, query string) []string {
+		t.Helper()
+		resp, body := call(http.MethodGet, "/"+container+"/logs?"+query, "")
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("logs %q: %d %s", query, resp.StatusCode, body)
+		}
+		var parsed struct {
+			Lines []logLine `json:"lines"`
+		}
+		if err := json.Unmarshal([]byte(body), &parsed); err != nil {
+			t.Fatalf("logs %q: %v", query, err)
+		}
+		texts := make([]string, 0, len(parsed.Lines))
+		for _, line := range parsed.Lines {
+			texts = append(texts, line.Text)
+		}
+		return texts
+	}
+
+	// Without the parameter the whole stream comes back (backward compatible).
+	if got := readLines("lg2", "tail=all"); len(got) != 2 || got[0] != "first" || got[1] != "second" {
+		t.Fatalf("unlimited logs: %v", got)
+	}
+
+	// The cap stops consumption early; a demuxed frame only survives when the
+	// cap covers it whole, so a short page is a valid outcome.
+	if got := readLines("lg2", "tail=all&bytesLimit=60"); len(got) != 1 || got[0] != "first" {
+		t.Fatalf("capped logs: %v", got)
+	}
+	if got := readLines("lg2", "tail=all&bytesLimit=0"); len(got) != 0 {
+		t.Fatalf("zero cap: %v", got)
+	}
+	if got := readLines("tty1", "tail=all&bytesLimit=5"); len(got) != 1 || got[0] != "hello" {
+		t.Fatalf("capped tty logs: %v", got)
+	}
+
+	for _, bad := range []string{"bytesLimit=-1", "bytesLimit=abc"} {
+		resp, _ := call(http.MethodGet, "/lg2/logs?"+bad, "")
+		if resp.StatusCode != http.StatusBadRequest {
+			t.Fatalf("%s: expected 400, got %d", bad, resp.StatusCode)
+		}
 	}
 }
 

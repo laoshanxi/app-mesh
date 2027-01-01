@@ -340,8 +340,8 @@ void AppHandler::apiAppAdd(const std::shared_ptr<HttpRequest> &message, const Re
 	requireContainerAppForDockerScope(principalPermissions(m_context, tokenUser), definitionIsContainer(jsonApp),
 									  "register");
 	auto config = m_context.configuration();
-	const auto observed = config->getAppInNamespace(appName, namespaceName, false);
 	const bool manageAll = principalHasPermission(tokenUser, PERMISSION_KEY_app_manage_all);
+	const auto observed = config->getAppInNamespace(appName, namespaceName, false);
 	if (observed)
 	{
 		checkAppAccessPermission(message, observed, "edit", tokenUser);
@@ -420,16 +420,25 @@ void AppHandler::apiAppAdd(const std::shared_ptr<HttpRequest> &message, const Re
 		jsonApp[JSON_KEY_APP_execution_user] = executionUser;
 	std::string subId;
 	Json::Value result;
-	bool stale = false;
 	try
 	{
 		{
 			// Keep same-name validation and subscription atomic; addApp does its own atomic map
 			// replacement and runs slow replacement/start-up work outside the mutation lock.
 			const auto mutation = config->lockAppMutation();
-			if (!config->isCurrentApp(appName, observed))
-				stale = true;
-			else if (eventMask != 0)
+			// Stale = existence flip or owner change since the request started; a same-owner
+			// replacement is last-writer-wins (addApp applies the absolute definition), a flip keeps 409.
+			const auto registered = config->getAppInNamespace(appName, namespaceName, false);
+			const bool stale = (registered == nullptr) != (observed == nullptr) ||
+							   (registered && observed &&
+								registered->getOwnerPrincipalId() != observed->getOwnerPrincipalId());
+			if (stale)
+			{
+				// Generic reply on purpose: the name may live in another namespace; do not reveal which.
+				message->reply(web::http::status_codes::Conflict, Utility::text2json("application name is already in use"));
+				return;
+			}
+			if (eventMask != 0)
 			{
 				ConnectionKey connKey;
 				DeliveryCallback deliveryCb;
@@ -439,27 +448,18 @@ void AppHandler::apiAppAdd(const std::shared_ptr<HttpRequest> &message, const Re
 																  Security::accessTokenRevalidator(message->m_headers.get(HTTP_HEADER_JWT_Authorization)));
 			}
 		}
-		if (stale)
+		// addApp re-checks under its own lock; a racer past the check above still gets 409.
+		auto app = config->addApp(jsonApp, true, observed, true);
+		if (!app)
 		{
-			// Generic reply on purpose: the name may live in another namespace; do not reveal which.
+			if (!subId.empty())
+				m_context.eventDispatcher().unsubscribe(subId);
 			message->reply(web::http::status_codes::Conflict, Utility::text2json("application name is already in use"));
 			return;
 		}
-		else
-		{
-			// addApp re-checks under its own lock; a racer past the check above still gets 409.
-			auto app = config->addApp(jsonApp, true, observed, true);
-			if (!app)
-			{
-				if (!subId.empty())
-					m_context.eventDispatcher().unsubscribe(subId);
-				message->reply(web::http::status_codes::Conflict, Utility::text2json("application name is already in use"));
-				return;
-			}
-			rejectFailedStart(*config, appName, app, !observed);
-			// returnRuntimeInfo=true strips the encrypted secret_env from the response.
-			result = app->AsJson(true);
-		}
+		rejectFailedStart(*config, appName, app, !observed);
+		// returnRuntimeInfo=true strips the encrypted secret_env from the response.
+		auto result = app->AsJson(true);
 		if (!subId.empty())
 		{
 			result["subscription_id"] = subId;
@@ -959,10 +959,17 @@ std::shared_ptr<Application> AppHandler::parseAndRegRunApp(const std::shared_ptr
 	// An explicitly declared lifecycle pins the run instance's post-exit retention; the default
 	// keeps the daemon's fixed exit grace instead.
 	const bool lifecycleDeclared = message->m_query.count(HTTP_QUERY_KEY_lifecycle) != 0;
-	int lifecycle = static_cast<int>(RestParams(*message).duration(
-		HTTP_QUERY_KEY_lifecycle, DEFAULT_RUN_APP_LIFECYCLE_SECONDS, timeout, MAX_RUN_APP_TIMEOUT_SECONDS));
-	if (lifecycle == 0)
-		throw std::invalid_argument("Zero timeout and lifecycle speficied");
+	int lifecycle = DEFAULT_RUN_APP_LIFECYCLE_SECONDS;
+	if (lifecycleDeclared)
+	{
+		const auto raw = DurationParse::parse(message->m_query.at(HTTP_QUERY_KEY_lifecycle));
+		if (raw < 0)
+			throw std::invalid_argument("Negative lifecycle is not a valid duration");
+		// Retention cannot precede the run itself: clamp up to the timeout, never to the default.
+		lifecycle = static_cast<int>(std::min<long>(std::max<long>(raw, timeout), MAX_RUN_APP_TIMEOUT_SECONDS));
+		if (lifecycle == 0)
+			throw std::invalid_argument("Zero timeout and lifecycle speficied");
+	}
 
 	jsonApp[JSON_KEY_APP_enabled] = (static_cast<int>(STATUS::NOTAVAILABLE));
 	jsonApp[JSON_KEY_APP_owner_principal_id] = callerPrincipalId;

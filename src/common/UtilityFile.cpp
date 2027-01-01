@@ -763,6 +763,58 @@ std::string Utility::readFileCpp(const std::string &path, long *position, long m
 	return fileBytesToUtf8(result);
 }
 
+std::string Utility::readFilePage(const std::string &path, long *position, long maxSize)
+{
+	// The pump keeps the in-run rotation prefix in path+".bak"; pages address bak then path as one stream.
+	const auto bakPath = path + STDOUT_BAK_POSTFIX;
+	std::error_code ec;
+	auto bakSize = static_cast<long>(fs::is_regular_file(bakPath, ec) ? fs::file_size(bakPath, ec) : 0);
+	if (ec)
+		bakSize = 0;
+	ec.clear();
+	auto pathSize = static_cast<long>(fs::is_regular_file(path, ec) ? fs::file_size(path, ec) : 0);
+	if (ec)
+		pathSize = 0;
+
+	const long total = bakSize + pathSize;
+	const long requested = position ? *position : 0;
+	long pos = requested > 0 ? requested : 0;
+	if (pos > total)
+	{
+		throw std::invalid_argument(
+			Utility::stringFormat("Invalid position <%ld>, file size: <%ld>", requested, total));
+	}
+
+	std::string page;
+	if (pos < bakSize)
+	{
+		// Quota stays the caller's so the overload's EOF clamp keeps its UTF-8 tail fallback away
+		// from the segment boundary; a boundary page may end short and continue on the next call.
+		long bakPos = pos;
+		page = readFileCpp(bakPath, &bakPos, maxSize);
+		if (position)
+			*position = bakPos;
+		// A trimmed tail left bakPos short of the boundary: return the short page and re-read the
+		// tail next call, so the continuation never skips bytes.
+		if (bakPos >= bakSize && (maxSize == 0 || static_cast<long>(page.size()) < maxSize))
+		{
+			const long remaining = maxSize == 0 ? 0 : maxSize - static_cast<long>(page.size());
+			long headPos = 0;
+			page += readFileCpp(path, &headPos, remaining);
+			if (position)
+				*position = bakSize + headPos;
+		}
+	}
+	else
+	{
+		long headPos = pos - bakSize;
+		page = readFileCpp(path, &headPos, maxSize);
+		if (position)
+			*position = headPos + bakSize;
+	}
+	return page;
+}
+
 namespace
 {
 	// Case folds on macOS/Windows so a differently-cased alias of the install tree or /proc cannot slip past; byte-exact elsewhere.
@@ -989,11 +1041,38 @@ int Utility::openFileWithinJail(const std::string &filePath, bool forWrite, cons
 		// The O_EXCL temp name is created through a pinned dirfd, so a rejected jail check can drop exactly the file just created.
 		const fs::path temp(filePath);
 		exclusiveName = temp.filename().string();
-		dirFd = ::open(temp.parent_path().c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
-		if (dirFd < 0 || exclusiveName.empty() || exclusiveName == "." || exclusiveName == "..")
+		if (exclusiveName.empty() || exclusiveName == "." || exclusiveName == "..")
+			return -1;
+		// Vet the parent before pinning: the validated fd stays open as the pinned dirfd, so the
+		// O_EXCL create lands in the vetted inode and no path-based check after it can race-lose.
+		std::error_code resolveEc;
+		fs::path vetPath = fs::canonical(temp.parent_path(), resolveEc);
+		const std::string vetPathStr = vetPath.string();
+		if (resolveEc || !validateFilePath(vetPathStr, allowedBaseDir, principalWorkspaceDir))
 		{
-			if (dirFd >= 0)
-				::close(dirFd);
+			if (rejectedOut)
+				*rejectedOut = true;
+			return -1;
+		}
+		dirFd = ::open(vetPathStr.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+		// A component swapped inside the canonical-to-open window makes O_NOFOLLOW fail hard;
+		// the deterministic out-of-jail symlink case was already rejected above.
+		if (dirFd < 0)
+			return -1;
+		// Re-resolve the validated path and require it to match the pinned fd; this catches a
+		// transient component swap, though a persistently swapped intermediate link can still agree.
+		struct stat pinnedSt
+		{
+		};
+		struct stat resolvedSt
+		{
+		};
+		if (::fstat(dirFd, &pinnedSt) != 0 || ::stat(vetPathStr.c_str(), &resolvedSt) != 0 ||
+			pinnedSt.st_dev != resolvedSt.st_dev || pinnedSt.st_ino != resolvedSt.st_ino)
+		{
+			::close(dirFd);
+			if (rejectedOut)
+				*rejectedOut = true;
 			return -1;
 		}
 		fd = ::openat(dirFd, exclusiveName.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0644);
@@ -1036,8 +1115,8 @@ int Utility::openFileWithinJail(const std::string &filePath, bool forWrite, cons
 		}
 	}
 
-	// Resolve what the fd actually landed on and re-run the jail rules there: a component swapped
-	// to a symlink between the check above and the open cannot hide behind the original name.
+	// Bind-mount/virtiofs nodes reflect a host-side path that never matches the jail prefix, so the
+	// reflected location is informational only (log + resolvedOut); acceptance is decided by inode.
 	std::string resolved;
 #if defined(__APPLE__)
 	char realPath[4096] // F_GETPATH wants a MAXPATHLEN-sized buffer; larger is fine
@@ -1056,10 +1135,45 @@ int Utility::openFileWithinJail(const std::string &filePath, bool forWrite, cons
 		resolved = target;
 	}
 #endif
-	if (resolved.empty() || !validateFilePath(resolved, allowedBaseDir, principalWorkspaceDir))
+	// Re-derive the vetted canonical path and pin its inode with O_NOFOLLOW; a planted link
+	// cannot redirect it (uploads already vetted their parent dirfd before creating the leaf).
+	struct stat vettedSt
+	{
+	};
+	bool vetted = false;
+	if (!forWrite)
+	{
+		std::error_code resolveEc;
+		fs::path vetPath = fs::canonical(fs::path(filePath), resolveEc);
+		const std::string vetPathStr = vetPath.string();
+		if (!resolveEc && validateFilePath(vetPathStr, allowedBaseDir, principalWorkspaceDir))
+		{
+			const int vetFd = ::open(vetPathStr.c_str(), O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
+			struct stat vetCandidate
+			{
+			};
+			if (vetFd >= 0)
+			{
+				vetted = ::fstat(vetFd, &vetCandidate) == 0;
+				::close(vetFd);
+			}
+			if (vetted)
+				vettedSt = vetCandidate;
+		}
+	}
+	struct stat openedSt
+	{
+	};
+	bool gatesOk = ::fstat(fd, &openedSt) == 0;
+	if (gatesOk && !forWrite)
+	{
+		// The fd must be the very inode the validated resolution pinned; a swap opens another inode.
+		gatesOk = vetted && openedSt.st_dev == vettedSt.st_dev && openedSt.st_ino == vettedSt.st_ino;
+	}
+	if (!gatesOk)
 	{
 		LOG_ERR << fname << "Resolved location <" << resolved << "> of <" << filePath
-				<< "> is outside the allowed jail; rejecting the transfer";
+				<< "> does not carry the jail-validated inode; rejecting the transfer";
 		if (rejectedOut)
 			*rejectedOut = true;
 		// ENOENT just means a racing writer already dropped the rejected temp.

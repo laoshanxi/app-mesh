@@ -377,6 +377,10 @@ const std::string AppProcess::getOutputMsg(long *position, int maxSize, bool rea
 		stdoutFileName = m_stdoutFileName;
 	}
 	std::lock_guard guard(*m_outFileMutex);
+	// The pump's in-run rotation prefix sits in the ".bak" sibling: page through both as one stream
+	// so a reader's cursor stays valid across the rotation.
+	if (!readLine)
+		return Utility::readFilePage(stdoutFileName, position, maxSize);
 	return Utility::readFileCpp(stdoutFileName, position, maxSize, readLine);
 }
 
@@ -1383,6 +1387,10 @@ bool AppProcess::onTimerCheckStdout()
 					fs::copy_file(fs::path(m_stdoutFileName), backupFile, fs::copy_options::overwrite_existing, ec);
 					if (ec)
 						LOG_WAR << fname << "Failed to backup stdout file <" << m_stdoutFileName << ">: " << ec.message();
+					// copy_file can drop owner read bits (observed 0200); realign with the source mode.
+					else if (::chmod(backupFile.c_str(), st.st_mode & 0777) != 0)
+						LOG_WAR << fname << "Failed to chmod stdout backup <" << backupFile.string() << ">: "
+								<< last_error_msg();
 				}
 				if (::ftruncate(m_stdoutHandler.get(), 0) != 0)
 					LOG_WAR << fname << "Failed to truncate stdout file <" << m_stdoutFileName << ">: " << last_error_msg();

@@ -100,7 +100,8 @@ namespace
 		if (status == 200 && !parsed)
 			status = 502;
 		if (parsed && body.isObject() && body.isMember("ok") && body["ok"].isBool() && !body["ok"].asBool())
-			status = 502;
+			// 504 when the agent reports its own wait expiry; other failures stay 502.
+			status = body.isMember("timedOut") && body["timedOut"].asBool() ? 504 : 502;
 		return status;
 	}
 

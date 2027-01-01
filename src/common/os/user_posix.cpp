@@ -18,7 +18,7 @@ namespace os
 
 		if (userName.empty())
 		{
-			LOG_ERR << fname << "Empty username provided";
+			// Empty means "run as the daemon user" throughout the codebase, not a lookup failure.
 			return std::nullopt;
 		}
 

@@ -514,7 +514,7 @@ void HttpRequestOutputView::init()
 		auto weakSelf =
 			std::weak_ptr<HttpRequestOutputView>(std::static_pointer_cast<HttpRequestOutputView>(shared_from_this()));
 		const auto subscription = app->subscribeRunCompletion(requestedRun,
-															  [weakSelf]()
+															  [weakSelf](bool)
 															  {
 																  if (auto self = weakSelf.lock())
 																	  self->response();

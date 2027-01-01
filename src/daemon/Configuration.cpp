@@ -948,8 +948,12 @@ std::shared_ptr<Application> Configuration::addApp(const Json::Value &jsonApp, b
 				"application name conflicts with an existing application that differs only by letter case");
 		if (enforceRegistration)
 		{
-			// Atomic with registration: a racing same-name add/remove is stale, not a silent winner.
-			if (getApp(app->getName(), false) != expectedRegistration)
+			// Atomic with registration: create/remove races stay stale; a same-owner replacement is
+			// last-writer-wins because concurrent updates carry absolute definitions.
+			const auto registered = getApp(app->getName(), false);
+			if (registered != expectedRegistration &&
+				(expectedRegistration == nullptr || registered == nullptr ||
+				 registered->getOwnerPrincipalId() != expectedRegistration->getOwnerPrincipalId()))
 			{
 				LOG_DBG << fname << "Ignoring stale add for application <" << app->getName() << ">";
 				return nullptr;

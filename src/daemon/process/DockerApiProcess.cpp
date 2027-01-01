@@ -990,6 +990,10 @@ const std::string DockerApiProcess::getOutputMsg(long *position, int maxSize, bo
 		std::map<std::string, std::string> query{{"tail", readLine ? "1" : "all"}};
 		if (position && *position > 0)
 			query["sinceNs"] = std::to_string(*position);
+		// Cap the agent-side fetch at the requested page: an unbounded log stream is the memory
+		// amplifier when a stalled cursor keeps re-reading the whole remaining log.
+		if (!readLine && maxSize > 0)
+			query["bytesLimit"] = std::to_string(maxSize);
 		auto resp = requestDockerAgent(web::http::methods::GET, Utility::stringFormat("/%s/logs", containerId.c_str()),
 									   std::move(query), nullptr);
 		if (resp->statusCode != web::http::status_codes::OK)
@@ -1083,20 +1087,33 @@ const std::string DockerApiProcess::getOutputMsg(long *position, int maxSize, bo
 	{
 		try
 		{
-			return Utility::readFileCpp(archiveFile, position, maxSize, readLine);
+			return !readLine ? Utility::readFilePage(archiveFile, position, maxSize)
+							 : Utility::readFileCpp(archiveFile, position, maxSize, readLine);
 		}
 		catch (const std::invalid_argument &)
 		{
 			// A container-log cursor is a nanosecond stamp, not a byte offset: restart the read instead of failing.
 			if (position)
 				*position = 0;
-			return Utility::readFileCpp(archiveFile, position, maxSize, readLine);
+			return !readLine ? Utility::readFilePage(archiveFile, position, maxSize)
+							 : Utility::readFileCpp(archiveFile, position, maxSize, readLine);
 		}
 	}
 
 	// No container is left (stopped or never created): output lives in the terminate-time archive under this run's
 	// stdout slot; the base fallback reads the path attach() left behind, which is empty for container runs.
-	return AppProcess::getOutputMsg(position, maxSize, readLine);
+	try
+	{
+		return AppProcess::getOutputMsg(position, maxSize, readLine);
+	}
+	catch (const std::invalid_argument &)
+	{
+		// Same cursor-space rule as the archive branch above: a runtime ns cursor cannot address the
+		// byte-offset file the stop switched to, so restart the read instead of a permanent 417.
+		if (position)
+			*position = 0;
+		return AppProcess::getOutputMsg(position, maxSize, readLine);
+	}
 }
 
 std::optional<int> DockerApiProcess::execHealthProbe(const std::string &cmd)

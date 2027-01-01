@@ -29,6 +29,7 @@ import org.junit.jupiter.api.Test;
 public class RunAppTest {
     private static final int PAGE = AppMeshClient.SYNC_RUN_OUTPUT_PAGE_BYTES;
     private static final String RUN = "sync-run-instance";
+    private static final String PROCESS_UUID = "proc-uuid-1";
 
     private HttpServer server;
     private AppMeshClient client;
@@ -72,6 +73,7 @@ public class RunAppTest {
         }
 
         int deleteStatus = 200;
+        int outputStatus = HttpURLConnection.HTTP_OK;
         String method;
         String path;
         String query;
@@ -86,13 +88,27 @@ public class RunAppTest {
             return reply;
         }
 
+        /** Continuation pages whose {@code X-Output-Position} continues from the sync reply; an
+         *  empty final page is the end-of-output marker the client stops at. */
         void pages(byte[]... pages) {
             this.pages.clear();
             long position = 0;
+            if (this.syncReply != null) {
+                String base = this.syncReply.headers.get("X-Output-Position");
+                if (base != null) {
+                    position = Long.parseLong(base);
+                }
+            }
             for (byte[] page : pages) {
                 position += page.length;
                 this.pages.add(new Reply(200).body(page).header("X-Output-Position", String.valueOf(position)));
             }
+        }
+
+        /** Pre-built replies served in order for output requests, headers exactly as configured. */
+        void rawPages(Reply... replies) {
+            this.pages.clear();
+            Collections.addAll(this.pages, replies);
         }
 
         void delete(int status) {
@@ -104,14 +120,19 @@ public class RunAppTest {
             this.path = path;
             this.query = query;
             if ("POST".equals(method) && "/appmesh/apps/run".equals(path)) {
-                if (!splitQuery(query).contains("sync=1")) {
-                    return new Reply(404).text("missing sync=1 for blocking run", StandardCharsets.UTF_8);
+                if (splitQuery(query).contains("sync=1")) {
+                    requests.add("sync-run");
+                    return this.syncReply;
                 }
-                requests.add("sync-run");
-                return this.syncReply;
+                requests.add("async-run");
+                return new Reply(200).body(("{\"name\":\"" + RUN + "\",\"process_uuid\":\"" + PROCESS_UUID + "\"}")
+                        .getBytes(StandardCharsets.UTF_8));
             }
             if ("GET".equals(method) && path.startsWith("/appmesh/apps/" + RUN + "/output")) {
                 requests.add("output " + query);
+                if (this.outputStatus != HttpURLConnection.HTTP_OK) {
+                    return new Reply(this.outputStatus).text("daemon exploded", StandardCharsets.UTF_8);
+                }
                 if (this.pages.isEmpty()) {
                     return new Reply(404).text("app not found", StandardCharsets.UTF_8);
                 }
@@ -314,7 +335,7 @@ public class RunAppTest {
 
 
     @Test
-    public void testPagesAreConcatenatedAndPositionAdvancesByBytes() throws Exception {
+    public void testPagesAreConcatenatedAndPositionFollowsDaemonHeader() throws Exception {
         Daemon daemon = new Daemon();
         daemon.syncReply = daemon.syncRun(1, fullPage((byte) 'a'), true);
         daemon.pages(fullPage((byte) 'b'), fullPage((byte) 'c'), "tail".getBytes(StandardCharsets.UTF_8),
@@ -332,8 +353,8 @@ public class RunAppTest {
         assertEquals(Integer.valueOf(1), result.getLeft());
         assertEquals(a + b + new String(expected) + "tail", result.getValue());
         assertEquals(Arrays.asList("sync-run", "output stdout_position=" + PAGE,
-                "output stdout_position=" + (2 * PAGE), "output stdout_position=" + (3 * PAGE), "delete"),
-                daemon.requests);
+                "output stdout_position=" + (2 * PAGE), "output stdout_position=" + (3 * PAGE),
+                "output stdout_position=" + (3 * PAGE + 4), "delete"), daemon.requests);
     }
 
     @Test
@@ -345,7 +366,7 @@ public class RunAppTest {
         second[0] = (byte) 0xA9;
         Daemon daemon = new Daemon();
         daemon.syncReply = daemon.syncRun(0, first, true);
-        daemon.pages(second);
+        daemon.pages(second, new byte[0]);
         client = httpClient(daemon);
 
         String output = client.runApp(new JSONObject(), 60).getValue();
@@ -366,7 +387,7 @@ public class RunAppTest {
         Daemon daemon = new Daemon();
         daemon.syncReply = new Reply(200).text("中文", gbk).header("X-Exit-Code", "2").header("X-App-Name", RUN)
                 .header("X-Output-Truncated", "1").header("X-Output-Position", String.valueOf(first.length));
-        daemon.pages("输出".getBytes(gbk));
+        daemon.pages("输出".getBytes(gbk), new byte[0]);
         client = httpClient(daemon);
 
         Pair<Integer, String> result = client.runApp(new JSONObject(), 60);
@@ -396,7 +417,7 @@ public class RunAppTest {
         byte[] page = fullPage((byte) 'q');
         Daemon daemon = new Daemon();
         daemon.syncReply = daemon.syncRun(0, page, true);
-        daemon.pages("end".getBytes(StandardCharsets.UTF_8));
+        daemon.pages("end".getBytes(StandardCharsets.UTF_8), new byte[0]);
         daemon.delete(500);
         client = httpClient(daemon);
 
@@ -404,7 +425,8 @@ public class RunAppTest {
 
         assertEquals(Integer.valueOf(0), result.getLeft());
         assertEquals(PAGE + 3, result.getValue().length());
-        assertEquals(Arrays.asList("sync-run", "output stdout_position=" + PAGE, "delete"), daemon.requests);
+        assertEquals(Arrays.asList("sync-run", "output stdout_position=" + PAGE,
+                "output stdout_position=" + (PAGE + 3), "delete"), daemon.requests);
     }
 
 
@@ -429,13 +451,14 @@ public class RunAppTest {
         byte[] first = fullPage((byte) 'a');
         Daemon daemon = new Daemon();
         daemon.syncReply = daemon.syncRun(0, first, true);
-        daemon.pages("end".getBytes(StandardCharsets.UTF_8));
+        daemon.pages("end".getBytes(StandardCharsets.UTF_8), new byte[0]);
         client = httpClient(daemon);
 
         Pair<Integer, String> result = client.runApp(new JSONObject(), 60, 0, PAGE + 3);
 
         assertEquals(PAGE + 3, result.getValue().length());
-        assertEquals(Arrays.asList("sync-run", "output stdout_position=" + PAGE, "delete"), daemon.requests);
+        assertEquals(Arrays.asList("sync-run", "output stdout_position=" + PAGE,
+                "output stdout_position=" + (PAGE + 3), "delete"), daemon.requests);
     }
 
     @Test
@@ -513,13 +536,99 @@ public class RunAppTest {
     private void assertFramedFollowsPages(boolean wss) throws Exception {
         Daemon daemon = new Daemon();
         daemon.syncReply = daemon.syncRun(4, fullPage((byte) 'a'), true);
-        daemon.pages("tail".getBytes(StandardCharsets.UTF_8));
+        daemon.pages("tail".getBytes(StandardCharsets.UTF_8), new byte[0]);
         client = framedClient(daemon, wss);
 
         Pair<Integer, String> result = client.runApp(new JSONObject(), 60, 0);
 
         assertEquals(Integer.valueOf(4), result.getLeft());
         assertEquals(PAGE + 4, result.getValue().length());
-        assertEquals(Arrays.asList("sync-run", "output stdout_position=" + PAGE, "delete"), daemon.requests);
+        assertEquals(Arrays.asList("sync-run", "output stdout_position=" + PAGE,
+                "output stdout_position=" + (PAGE + 4), "delete"), daemon.requests);
+    }
+
+    @Test
+    public void testMissingPositionHeaderFallsBackToPageLength() throws Exception {
+        Daemon daemon = new Daemon();
+        daemon.syncReply = daemon.syncRun(0, fullPage((byte) 'a'), true);
+        daemon.rawPages(
+                // continuation page without X-Output-Position: the client falls back to byte arithmetic
+                new Reply(200).body("tail".getBytes(StandardCharsets.UTF_8)),
+                new Reply(200).body(new byte[0]).header("X-Output-Position", String.valueOf(PAGE + 4)));
+        client = httpClient(daemon);
+
+        Pair<Integer, String> result = client.runApp(new JSONObject(), 60);
+
+        assertEquals(Integer.valueOf(0), result.getLeft());
+        assertEquals(PAGE + 4, result.getValue().length());
+        assertEquals(Arrays.asList("sync-run", "output stdout_position=" + PAGE,
+                "output stdout_position=" + (PAGE + 4), "delete"), daemon.requests);
+    }
+
+    @Test
+    public void testWaitForRunDrainsOutputAfterExitBeforeDeleting() throws Exception {
+        Daemon daemon = new Daemon();
+        daemon.rawPages(
+                new Reply(200).text("partial output", StandardCharsets.UTF_8)
+                        .header("X-Output-Position", "14"),
+                new Reply(200).body(new byte[0]).header("X-Output-Position", "14").header("X-Exit-Code", "0"));
+        client = httpClient(daemon);
+
+        AppMeshClient.AppRun run = client.runAppNowait(new JSONObject(), 60, 0);
+        StringBuilder out = new StringBuilder();
+        Integer code = client.waitForRun(run, (data, position) -> out.append(data), 20);
+
+        assertEquals(Integer.valueOf(0), code);
+        assertEquals("partial output", out.toString());
+        List<String> positions = outputPositions(daemon);
+        assertEquals(Arrays.asList("0", "14"), positions);
+        assertEquals("delete", daemon.requests.get(daemon.requests.size() - 1));
+    }
+
+    @Test
+    public void testWaitForRunThrowsOnErrorInsteadOfSilentNull() throws Exception {
+        Daemon daemon = new Daemon();
+        daemon.outputStatus = 503;
+        client = httpClient(daemon);
+
+        AppMeshClient.AppRun run = client.runAppNowait(new JSONObject(), 60, 0);
+        StringBuilder out = new StringBuilder();
+        AppMeshHttpException error = assertThrows(AppMeshHttpException.class,
+                () -> client.waitForRun(run, (data, position) -> out.append(data), 20));
+
+        assertTrue(error.getMessage().contains("503"), error.getMessage());
+        assertTrue(error.getMessage().contains("daemon exploded"), error.getMessage());
+        assertEquals("", out.toString());
+        assertEquals(2, daemon.requests.size());
+        assertEquals("async-run", daemon.requests.get(0));
+        assertTrue(daemon.requests.get(1).startsWith("output "), daemon.requests.get(1));
+    }
+
+    @Test
+    public void testAsyncRunLifecycleQueryOnlyWhenPositive() throws Exception {
+        Daemon daemon = new Daemon();
+        client = httpClient(daemon);
+
+        client.runAppNowait(new JSONObject(), 60, 0);
+        assertEquals(Collections.singleton("timeout=60"), splitQuery(daemon.query));
+
+        client.runAppNowait(new JSONObject(), 60, 30);
+        assertEquals(new java.util.HashSet<>(Arrays.asList("timeout=60", "lifecycle=30")), splitQuery(daemon.query));
+    }
+
+    /** The {@code stdout_position} values of the recorded output requests, in request order. */
+    private static List<String> outputPositions(Daemon daemon) {
+        List<String> positions = new ArrayList<>();
+        for (String request : daemon.requests) {
+            if (!request.startsWith("output ")) {
+                continue;
+            }
+            for (String part : request.substring("output ".length()).split("&")) {
+                if (part.startsWith("stdout_position=")) {
+                    positions.add(part.substring("stdout_position=".length()));
+                }
+            }
+        }
+        return positions;
     }
 }

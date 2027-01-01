@@ -294,6 +294,9 @@ public:
 	static std::string readFile(const std::string &path);
 	static std::string readFileCpp(const std::string &path);
 	static std::string readFileCpp(const std::string &path, long *position, long maxSize, bool readLine = false);
+	// Reads one page from path, treating the path+".bak" rotation prefix as a transparent
+	// continuation of the same byte space; byte offsets only (no readLine, no negative maxSize).
+	static std::string readFilePage(const std::string &path, long *position, long maxSize);
 
 	static bool createPidFile();
 	/// True only for the process that owns the PID-file lock.

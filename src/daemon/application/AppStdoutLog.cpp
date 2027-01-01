@@ -37,6 +37,19 @@ void AppLogFile::increaseIndex()
 	}
 	else
 	{
+		// A rotation prefix backup belongs to the file just renamed: move it too so each queue slot
+		// keeps the backup of the run that wrote it.
+		auto oldBak = oldFile + STDOUT_BAK_POSTFIX;
+		if (Utility::isFileExist(oldBak))
+		{
+			auto newBak = newFile + STDOUT_BAK_POSTFIX;
+			if (Utility::isFileExist(newBak))
+				Utility::removeFile(newBak);
+			std::error_code bakRenameError;
+			fs::rename(oldBak, newBak, bakRenameError);
+			if (bakRenameError)
+				LOG_ERR << fname << "Failed to rename file <" << oldBak << "> to <" << newBak << ">: " << bakRenameError.message();
+		}
 		LOG_DBG << fname << "File <" << newFile << "> created";
 	}
 }

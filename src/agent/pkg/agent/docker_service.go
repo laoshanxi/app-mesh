@@ -286,32 +286,44 @@ type ensureResult struct {
 	AlreadyPresent bool   `json:"alreadyPresent,omitempty"`
 	Error          string `json:"error,omitempty"`
 	Progress       string `json:"progress,omitempty"`
+	// TimedOut is only set when this caller gave up waiting on someone else's
+	// in-flight pull; a pull that failed on its own keeps it false.
+	TimedOut bool `json:"timedOut,omitempty"`
+}
+
+// ensureKey dedups pulls by ref + registry identity; the password is excluded so
+// same-credential callers share one pull while different credentials pull on their own.
+type ensureKey struct {
+	ref      string
+	username string
+	server   string
 }
 
 var (
 	ensureMu    sync.Mutex
-	ensureCalls = map[string]*ensureCall{}
+	ensureCalls = map[ensureKey]*ensureCall{}
 )
 
 func ensureImage(ctx context.Context, ref string, auth registryAuth) ensureResult {
+	key := ensureKey{ref: ref, username: auth.Username, server: auth.Server}
 	ensureMu.Lock()
-	if call, ok := ensureCalls[ref]; ok {
+	if call, ok := ensureCalls[key]; ok {
 		ensureMu.Unlock()
 		select {
 		case <-call.done:
 			return call.result
 		case <-ctx.Done():
-			return ensureResult{Error: fmt.Sprintf("timed out waiting for a concurrent pull of %s", ref)}
+			return ensureResult{Error: fmt.Sprintf("timed out waiting for a concurrent pull of %s", ref), TimedOut: true}
 		}
 	}
 	call := &ensureCall{done: make(chan struct{})}
-	ensureCalls[ref] = call
+	ensureCalls[key] = call
 	ensureMu.Unlock()
 
 	result := runImagePull(ctx, ref, auth)
 
 	ensureMu.Lock()
-	delete(ensureCalls, ref)
+	delete(ensureCalls, key)
 	ensureMu.Unlock()
 	call.result = result
 	close(call.done)
@@ -682,6 +694,17 @@ func handleContainerLogs(w http.ResponseWriter, r *http.Request) {
 	if tail == "" {
 		tail = "all"
 	}
+	// bytesLimit caps how much of the docker log stream is consumed; absent or
+	// empty reads unbounded for callers that want everything.
+	limit := int64(-1)
+	if raw := r.URL.Query().Get("bytesLimit"); raw != "" {
+		parsed, err := strconv.ParseInt(raw, 10, 64)
+		if err != nil || parsed < 0 {
+			http.Error(w, "invalid bytesLimit", http.StatusBadRequest)
+			return
+		}
+		limit = parsed
+	}
 	cli, err := engineClient()
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadGateway)
@@ -712,6 +735,9 @@ func handleContainerLogs(w http.ResponseWriter, r *http.Request) {
 	}
 	defer reader.Close()
 
+	if limit >= 0 {
+		reader = &limitedLogReader{ReadCloser: reader, remain: limit}
+	}
 	text, err := readLogStream(insp, reader)
 	if err != nil {
 		engineError(w, err)
@@ -827,6 +853,28 @@ func readLogStream(insp container.InspectResponse, reader io.ReadCloser) (string
 	var buf strings.Builder
 	_, err := stdcopy.StdCopy(&buf, &buf, reader)
 	return buf.String(), err
+}
+
+// limitedLogReader cuts a log stream short: once remain bytes have been read,
+// further reads report EOF, so the caller receives the aggregated prefix
+// instead of draining an unbounded stream. What survives is frame-granular
+// (a demuxed frame cut by the cap is dropped whole), so returning less than
+// the cap is a valid outcome for callers that truncate pages anyway.
+type limitedLogReader struct {
+	io.ReadCloser
+	remain int64
+}
+
+func (r *limitedLogReader) Read(p []byte) (int, error) {
+	if r.remain <= 0 {
+		return 0, io.EOF
+	}
+	if int64(len(p)) > r.remain {
+		p = p[:r.remain]
+	}
+	n, err := r.ReadCloser.Read(p)
+	r.remain -= int64(n)
+	return n, err
 }
 
 func handleContainerRun(w http.ResponseWriter, r *http.Request) {

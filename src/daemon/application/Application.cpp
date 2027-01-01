@@ -1527,6 +1527,8 @@ void Application::destroy()
 	// disable() is a no-op when the app was already disabled; removal still stops every run.
 	this->stopAllProcesses();
 	this->cancelTimer(m_timerRemoveId);
+	// A destroyed registration never reports an exit: answer run waiters here instead of the 408 timer.
+	this->abandonPendingRunCompletions();
 }
 
 void Application::scheduleRemoval(int timeoutSeconds)
@@ -1599,7 +1601,20 @@ std::tuple<std::string, bool, int> Application::getOutput(long &position, long m
 	}
 
 	auto file = m_stdoutFileQueue->getFileName(index);
-	return std::make_tuple(Utility::readFileCpp(file, &position, maxSize), finished, exitCode);
+	// readFilePage spans the in-run ".bak" rotation prefix so a reader's cursor survives rotation.
+	try
+	{
+		return std::make_tuple(Utility::readFilePage(file, &position, maxSize), finished, exitCode);
+	}
+	catch (const std::invalid_argument &)
+	{
+		// With the process slot empty a container cursor is an ns stamp meeting a byte-offset
+		// file: restart the read (the same rule the live backend applies to its archive).
+		if (m_dockerImage.empty())
+			throw;
+		position = 0;
+		return std::make_tuple(Utility::readFilePage(file, &position, maxSize), finished, exitCode);
+	}
 }
 
 void Application::sendTask(std::shared_ptr<HttpRequest> asyncHttpRequest)
@@ -1661,6 +1676,18 @@ bool Application::isCurrentProcessUuid(const std::string &processUuid)
 	const auto run = m_runtime->load();
 	return run.id == processUuid &&
 		   (run.phase == Runtime::Run::Phase::Starting || run.phase == Runtime::Run::Phase::Running);
+}
+
+bool Application::hasLiveRun()
+{
+	auto processLock = m_process.synchronize();
+	return *processLock && !(*processLock)->isFinalized();
+}
+
+std::string Application::currentProcessUuid()
+{
+	auto processLock = m_process.synchronize();
+	return (*processLock) ? (*processLock)->getUuid() : std::string();
 }
 
 std::string Application::currentProcessUuidForProof(const std::string &message, const std::string &hmacSignature)
@@ -2159,6 +2186,15 @@ std::string Application::startRun(bool onDemand, int timeoutSeconds, const std::
 				throw std::invalid_argument("application start is already in progress");
 			return {};
 		}
+		// The previous run's teardown still owns the deterministic container name; a start racing it
+		// hits docker create conflicts. Hold one respawn gap and let the scheduler retry.
+		if (!*processLock && currentRun.phase == Runtime::Run::Phase::StopRequested)
+		{
+			if (onDemand)
+				throw std::invalid_argument("application is still stopping; retry once the previous run finished");
+			scheduleStartAt(std::chrono::system_clock::now() + PERIODIC_RESPAWN_GAP);
+			return {};
+		}
 
 		process = createProcess(m_dockerImage, m_name, workDir);
 		// The spawn below truncates the head stdout file: rotate the previous run out first.
@@ -2207,8 +2243,17 @@ std::string Application::startRun(bool onDemand, int timeoutSeconds, const std::
 		auto weakProcess = std::weak_ptr<AppProcess>(process);
 		completionSubscription =
 			subscribeRunCompletion(runId,
-								   [weakProcess, completionRequest, name = m_name]()
+								   [weakProcess, completionRequest, name = m_name](bool abandoned)
 								   {
+									   if (abandoned)
+									   {
+										   // The registration was deleted mid-run: say so instead of
+										   // letting the caller hang on to the timeout timer.
+										   completionRequest->reply(
+											   web::http::status_codes::Conflict,
+											   Utility::text2json("run instance was deleted before completion"));
+										   return;
+									   }
 									   if (auto completed = weakProcess.lock())
 									   {
 										   long position = 0;
@@ -2318,7 +2363,12 @@ std::string Application::startRun(bool onDemand, int timeoutSeconds, const std::
 	{
 		std::lock_guard lifecycleGuard(m_runtime->lifecycleMutex);
 		if (isEnabled() && lifecycleGeneration == m_runtime->lifecycleGeneration)
-			scheduleNext(std::chrono::system_clock::now() + PERIODIC_RESPAWN_GAP);
+		{
+			// The fire time keeps grid math honest (a padded reference consumes the next occurrence,
+			// doubling interval=1); the gap floors the respawn spacing so a late fire stays >=1s out.
+			const auto fired = std::chrono::system_clock::now();
+			scheduleNext(fired, fired + PERIODIC_RESPAWN_GAP);
+		}
 	}
 	process->startStdoutMonitoring();
 	return process->getUuid();
@@ -2519,7 +2569,7 @@ void Application::recordStartFailure(const std::string &runId, const std::string
 	if (!isEnabled() || run.lifecycleGeneration != m_runtime->lifecycleGeneration)
 		return;
 	const auto retryDelay = isRecurring() ? PERIODIC_RESPAWN_GAP : restartDelay();
-	scheduleNext(now + retryDelay);
+	scheduleNext(now, now + retryDelay);
 }
 
 void Application::recordProcessExit(int code, bool naturalExit, AppProcess *reporter, long stdoutDispatchedBytes)
@@ -2625,11 +2675,32 @@ void Application::completeRun(const std::string &runId)
 	{
 		try
 		{
-			entry.callback();
+			entry.callback(false);
 		}
 		catch (...)
 		{
 			LOG_CRT << "Application::completeRun() FATAL: completion callback failed for run <" << runId << ">";
+		}
+	}
+}
+
+void Application::abandonPendingRunCompletions()
+{
+	std::list<Runtime::CompletionSubscription> callbacks;
+	{
+		std::lock_guard guard(m_runtime->runMutex);
+		callbacks.splice(callbacks.end(), m_runtime->completionCallbacks);
+	}
+	for (auto &entry : callbacks)
+	{
+		try
+		{
+			entry.callback(true);
+		}
+		catch (...)
+		{
+			LOG_CRT << "Application::abandonPendingRunCompletions() FATAL: callback failed for run <" << entry.runId
+					<< ">";
 		}
 	}
 }
@@ -2718,9 +2789,10 @@ std::chrono::seconds Application::restartDelay(bool bypassesSchedule)
 	return m_runtime->restartBackoff.onExit(ranFor);
 }
 
-void Application::scheduleNext(std::chrono::system_clock::time_point startFrom)
+void Application::scheduleNext(std::chrono::system_clock::time_point startFrom,
+							   std::chrono::system_clock::time_point minNext)
 {
-	// Backoff spacing is already baked into startFrom; this resolves the next schedule occurrence.
+	// startFrom is the grid read point; minNext floors the result (respawn gap, retry backoff).
 	const auto next = m_timer->nextTime(startFrom);
 	if (next == AppTimer::TIME_UNSET)
 	{
@@ -2728,7 +2800,7 @@ void Application::scheduleNext(std::chrono::system_clock::time_point startFrom)
 		m_runtime->suspendSchedule();
 		return;
 	}
-	scheduleStartAt(next);
+	scheduleStartAt(std::max(next, minNext));
 }
 
 void Application::scheduleStartAt(const std::chrono::system_clock::time_point &when)

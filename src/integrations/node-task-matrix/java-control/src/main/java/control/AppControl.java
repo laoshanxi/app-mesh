@@ -765,8 +765,8 @@ public final class AppControl {
     private static final int OUTPUT_PAGE_BYTES = 4 * 1024 * 1024;
 
     /**
-     * Pages an application's whole output the way the sync-run reader does, following
-     * X-Output-Position until a short page.
+     * Pages an application's whole output, following X-Output-Position until it stops advancing
+     * or a page comes back empty; a short page is not EOF (UTF-8 boundary fallback).
      */
     private static Pair<Integer, String> readAllOutput(AppMeshClient client, String appName) throws Exception {
         StringBuilder output = new StringBuilder();
@@ -783,8 +783,7 @@ public final class AppControl {
             String chunk = page.getOutput();
             output.append(chunk);
             Long next = page.getOutputPosition();
-            if (next == null || next <= position
-                    || chunk.getBytes(StandardCharsets.UTF_8).length < OUTPUT_PAGE_BYTES) {
+            if (next == null || next <= position || chunk.isEmpty()) {
                 break;
             }
             position = next;
@@ -1283,10 +1282,21 @@ public final class AppControl {
             if (limit > 0 && deleted >= limit) {
                 break;
             }
-            if (client.deleteApp(name)) {
-                deleted++;
-            } else {
-                missing++;
+            try {
+                if (client.deleteApp(name)) {
+                    deleted++;
+                } else {
+                    // HTTP 404: the app vanished between listing and deletion.
+                    missing++;
+                }
+            } catch (AppMeshHttpException e) {
+                if (e.getStatusCode() == HttpURLConnection.HTTP_NOT_FOUND
+                        || e.getStatusCode() == HttpURLConnection.HTTP_CONFLICT) {
+                    // 404 raced with another deleter; 409 means the daemon is still reaping it.
+                    missing++;
+                    continue;
+                }
+                throw e;
             }
         }
         System.out.printf(Locale.ROOT, "delete-many prefix=%s deleted=%d missing=%d elapsed_ms=%d%n",

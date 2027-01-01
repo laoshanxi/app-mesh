@@ -132,6 +132,10 @@ public:
 	long writeStdin(const std::vector<std::uint8_t> &data, bool closePipe, const std::string &processUuid = "");
 
 	bool isCurrentProcessUuid(const std::string &processUuid);
+	/// True while a run occupies the slot and has not finalized; false between runs.
+	bool hasLiveRun();
+	/// UUID of the run currently in the slot; empty when the slot is empty.
+	std::string currentProcessUuid();
 	/// Verify the caller's per-request HMAC proof and return the process UUID.
 	std::string currentProcessUuidForProof(const std::string &message, const std::string &hmacSignature);
 	/// Verifies a per-request HMAC signature against the current process pre-shared key.
@@ -159,7 +163,9 @@ private:
 	/// Delete this application's YAML only when the file still carries its exact name.
 	void removeOwnedYamlFile(const std::string &path);
 
-	using RunCompletionCallback = std::function<void()>;
+	// The bool marks an abandoned completion: the application was destroyed before the run could
+	// report, so waiters must answer their callers without an exit code.
+	using RunCompletionCallback = std::function<void(bool abandoned)>;
 	using RunCompletionSubscription = std::uint64_t;
 	static constexpr RunCompletionSubscription INVALID_RUN_COMPLETION_SUBSCRIPTION = 0;
 
@@ -192,6 +198,8 @@ private:
 	// Natural exits latch restart only when reporter is the current run.
 	void recordProcessExit(int code, bool naturalExit, AppProcess *reporter, long stdoutDispatchedBytes);
 	void completeRun(const std::string &runId);
+	// App teardown answer for waiters that can never see an exit report.
+	void abandonPendingRunCompletions();
 
 	// Managed process proof (Agent, Workflow): per-spawn PSK handed over through shared memory on every start.
 	bool usesProcessProof() const;
@@ -204,7 +212,8 @@ private:
 
 	// Restart ignores timer spacing (keepalive), so crash-loop backoff must throttle it.
 	std::chrono::seconds restartDelay(bool bypassesSchedule = false);
-	void scheduleNext(std::chrono::system_clock::time_point startFrom = std::chrono::system_clock::now());
+	void scheduleNext(std::chrono::system_clock::time_point startFrom = std::chrono::system_clock::now(),
+					  std::chrono::system_clock::time_point minNext = std::chrono::system_clock::time_point::min());
 	void scheduleStartAt(const std::chrono::system_clock::time_point &when);
 	std::uint64_t consumeScheduledStart(const std::chrono::system_clock::time_point &now);
 

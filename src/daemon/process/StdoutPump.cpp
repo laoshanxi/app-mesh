@@ -230,6 +230,10 @@ StdoutPump::StdoutPump(std::string appName, int pipeReadFd, int diskWriteFd, std
 			m_statValid = true;
 		}
 	}
+	// A pump is built only for a fresh run whose disk fd was opened O_TRUNC (attach never pumps), so
+	// a surviving backup here is the previous run's prefix and would be spliced into paged reads.
+	if (!m_stdoutFileName.empty())
+		Utility::removeFile(m_stdoutFileName + STDOUT_BAK_POSTFIX);
 }
 
 StdoutPump::~StdoutPump()
@@ -365,6 +369,14 @@ void StdoutPump::teeToDisk(const char *data, size_t length)
 		if (ec)
 			LOG_WAR << fname << "backup failed for app=" << m_appName << " file=<" << m_stdoutFileName
 					<< ">: " << ec.message();
+		else
+		{
+			// copy_file can drop owner read bits (observed 0200); realign the backup with the source mode.
+			struct stat st;
+			if (::fstat(m_diskWrite, &st) != 0 ||
+				::chmod((m_stdoutFileName + STDOUT_BAK_POSTFIX).c_str(), st.st_mode & 0777) != 0)
+				LOG_WAR << fname << "backup chmod failed for app=" << m_appName << " errno=" << errno;
+		}
 		if (::ftruncate(m_diskWrite, 0) != 0)
 			LOG_WAR << fname << "ftruncate failed for app=" << m_appName << " errno=" << errno;
 		::lseek(m_diskWrite, 0, SEEK_SET);

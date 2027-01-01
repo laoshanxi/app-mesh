@@ -843,7 +843,9 @@ acquire_access_token_lock() {
     prepare_access_token_dir || return 1
     dir=$(access_token_dir)
     ACCESS_TOKEN_LOCK="${dir}/.lock"
-    for attempt in 1 2 3; do
+    # Bounded queueing: a live holder gets ~10s (50 x 0.2s), so concurrent issue/revoke
+    # commands queue rather than error out.
+    for ((attempt = 1; attempt <= 50; attempt++)); do
         if mkdir "${ACCESS_TOKEN_LOCK}" 2>/dev/null; then
             if ! printf '%s\n' "$$" > "${ACCESS_TOKEN_LOCK}/pid" 2>/dev/null; then
                 rmdir "${ACCESS_TOKEN_LOCK}" 2>/dev/null || true
@@ -862,8 +864,8 @@ acquire_access_token_lock() {
             holder=$(cat "${ACCESS_TOKEN_LOCK}/pid" 2>/dev/null || true)
         fi
         if [[ "${holder}" =~ ^[0-9]+$ ]] && kill -0 "${holder}" 2>/dev/null; then
-            echo "another access-token command is running" >&2
-            return 1
+            sleep 0.2
+            continue
         fi
         stale="${ACCESS_TOKEN_LOCK}.stale.$$"
         rm -rf "${stale}" 2>/dev/null || true
@@ -1074,9 +1076,12 @@ write_access_token_file() {
         rm -f "${temporary}"
         return 1
     }
-    local now expires sha256
-    now=$(date +%s)
-    expires=$((now + ttl_seconds))
+    local now expires sha256 now_ms
+    # Millisecond clock rounded up, so a token never loses up to a whole second of life to the
+    # whole-second truncation of `date +%s`.
+    now_ms=$(date +%s%3N)
+    now=$((now_ms / 1000))
+    expires=$(( (now_ms + ttl_seconds * 1000 + 999) / 1000 ))
     sha256=$(printf '%s' "${token}" | openssl dgst -sha256 | awk '{print $NF}' | tr 'A-F' 'a-f')
     [[ "${sha256}" =~ ^[0-9a-f]{64}$ ]] || {
         rm -f "${temporary}"
