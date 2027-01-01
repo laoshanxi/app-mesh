@@ -71,23 +71,22 @@ fi
 mkdir -p "${DEST}" "${SCRIPTS_DIR}"
 mv "${STAGE}/appmesh" "${APP_DIR}"
 cp "${HERE}/../python-tasks/"*.py "${SCRIPTS_DIR}/"
+# The bundled demo apps need the pip appmesh SDK, which the target container lacks;
+# scenario 6 tasks come from scripts/ (same rule as the Dockerfile dropping ping/llm-agent).
+rm -f "${APP_DIR}/apps/py-task.yaml" "${APP_DIR}/apps/py-exec.yaml" \
+    "${APP_DIR}/bin/py_task.py" "${APP_DIR}/bin/py_exec.py"
 
-# The daemon shells out to curl and openssl (identity health check, appmesh-auth.sh);
-# a bare python container has neither. Copy them and their library closure from the
-# same image as the runtime. glibc stays with the container, so never ship the loader.
+# appmesh-auth.sh and the identity health check shell out to curl and openssl; slim
+# images lack curl. Copy both with their libraries; glibc stays with the container.
 mkdir -p "${TOOLS_DIR}/bin" "${TOOLS_DIR}/lib"
 docker cp "${CID}:/usr/bin/curl" "${TOOLS_DIR}/bin/curl"
 docker cp "${CID}:/usr/bin/openssl" "${TOOLS_DIR}/bin/openssl"
-TCID=$(docker run -d --entrypoint sleep "${IMAGE}" 120)
-docker exec "${TCID}" sh -c '
-    ldd /usr/bin/curl /usr/bin/openssl 2>/dev/null | awk "{print \$3}" | grep "^/" |
-        grep -v -E "ld-linux|libc\.so\.6|libm\.so|libdl\.so|libpthread\.so|librt\.so|libresolv\.so" |
-        sort -u > /tmp/lib-list.txt
-    mkdir -p /tmp/out
-    while read -r lib; do cp "${lib}" /tmp/out/; done < /tmp/lib-list.txt
-'
-docker cp "${TCID}:/tmp/out/." "${TOOLS_DIR}/lib/"
-docker rm -f "${TCID}" >/dev/null
+LIBS=$(docker run --rm --entrypoint sh "${IMAGE}" -c \
+    "ldd /usr/bin/curl /usr/bin/openssl 2>/dev/null | awk '{print \$3}' | grep '^/' |
+        grep -v -E 'ld-linux|libc\.so\.6|libm\.so|libdl\.so|libpthread\.so|librt\.so|libresolv\.so' | sort -u")
+[[ -n "${LIBS}" ]] || { echo "pack-case6: empty tool library closure" >&2; exit 1; }
+# -L: the list names soname symlinks (libcurl.so.4 -> libcurl.so.4.8.0); copy the real files.
+while read -r lib; do docker cp -L "${CID}:${lib}" "${TOOLS_DIR}/lib/" >/dev/null; done <<< "${LIBS}"
 
 cat > "${APP_DIR}/appmesh.default" <<EOF
 # Case-6 portable node: plain HTTP, no client certificates.
@@ -99,7 +98,6 @@ EOF
 
 cat > "${DEST}/start.sh" <<'EOF'
 #!/usr/bin/env bash
-# Starts the packed node in the foreground: env from appmesh.default, then exec the daemon.
 # Resolves the runtime tree from the script location, so the bundle can move between mounts.
 set -euo pipefail
 BUNDLE_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -127,8 +125,15 @@ DONE=1
 chown -R "${RUN_USER}" "${APP_DIR}" "${SCRIPTS_DIR}" "${TOOLS_DIR}" "${DEST}/start.sh" 2>/dev/null ||
     echo "warn: could not chown to ${RUN_USER}; adjust ownership before start"
 
+# The exec steps run inside the container, so they need the mounted path and a
+# uid the container can resolve; a numeric --user is already container-ready.
+if [[ "${RUN_USER}" =~ ^[0-9]+$ ]]; then
+    RUN_SPEC="${RUN_USER}:${RUN_USER}"
+else
+    RUN_SPEC="\$(id -u ${RUN_USER}):\$(id -g ${RUN_USER})"
+fi
 echo "packed ${APP_DIR}, ${SCRIPTS_DIR}, ${TOOLS_DIR} and ${DEST}/start.sh from ${IMAGE} (owner ${RUN_USER}); next steps:"
-echo "  docker run -d --name ecs6 --restart always -u \$(id -u ${RUN_USER}):\$(id -g ${RUN_USER}) -p 16065:6060 -v ${DEST}:/data python:slim-trixie /data/start.sh"
-echo "  printf '<password>\n' | docker exec -i -u \$(id -u ${RUN_USER}):\$(id -g ${RUN_USER}) ecs6 ${APP_DIR}/script/appmesh-auth.sh set-initial-password"
+echo "  docker run -d --name ecs6 --restart always --init -u ${RUN_SPEC} -p 16065:6060 -v ${DEST}:/data python:slim-trixie /data/start.sh"
+echo "  printf '<password>\n' | docker exec -i -u ${RUN_SPEC} ecs6 /data/appmesh/script/appmesh-auth.sh set-initial-password"
 echo "  docker stop ecs6 && sudo ${HERE}/apply-role.sh --file ${APP_DIR}/work/config/authorization.yaml task"
 echo "  uncomment APPMESH_REST_AnonymousRoles in ${APP_DIR}/appmesh.default, then: docker start ecs6"

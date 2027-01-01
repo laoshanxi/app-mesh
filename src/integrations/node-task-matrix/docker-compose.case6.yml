@@ -10,9 +10,11 @@ services:
     container_name: ${NODE_NAME:-ecs6}
     hostname: ${NODE_NAME:-ecs6}
     restart: always
+    # The daemon execs into PID 1; docker's init reaps orphaned task processes.
+    init: true
     # The python base image defaults to root; the case-6 node runs the daemon as a plain user.
     user: "${CASE6_UID:-1000}:${CASE6_GID:-1000}"
-    # Bypass the python image entrypoint and start the portable tree in /data.
+    # Insurance for PYTHON_IMAGE swaps that define an ENTRYPOINT; start.sh must run directly.
     entrypoint: []
     command: ["/data/start.sh"]
     environment:

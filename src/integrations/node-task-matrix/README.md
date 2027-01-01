@@ -297,7 +297,7 @@ Scenario 6 copies the runtime out of the CI-published App Mesh image into a self
 
 ```bash
 sudo ./scripts/pack-case6.sh --dest /data --user admin
-docker run -d --name ecs6 --restart always -u "$(id -u admin):$(id -g admin)" \
+docker run -d --name ecs6 --restart always --init -u "$(id -u admin):$(id -g admin)" \
     -p 16065:6060 -v /data:/data python:slim-trixie /data/start.sh   # first boot creates work/
 printf 'strong-admin-password\n' | docker exec -i -u "$(id -u admin):$(id -g admin)" ecs6 \
     /data/appmesh/script/appmesh-auth.sh set-initial-password
@@ -307,8 +307,8 @@ sudo -u admin sed -i 's/^#APPMESH_REST_AnonymousRoles=/APPMESH_REST_AnonymousRol
 docker start ecs6                                        # anonymous access goes live here
 ```
 
-- `pack-case6.sh` copies `/opt/appmesh` out of the image with `docker create` + `docker cp` (`--image`, default `laoshanxi/appmesh:latest`; pull the version you want first), writes `appmesh.default` (plain HTTP, anonymous switch off), writes the `start.sh` launcher, and chowns the tree to that user.
-- The container only needs python3. The daemon shells out to curl and openssl (identity health check, `appmesh-auth.sh`), so the pack step also copies them and their libraries out of the image into `tools/`; glibc stays with the container. `start.sh` puts `tools/bin` on `PATH`, locates the runtime tree from its own path, sources `appmesh.default`, points the work dir and `LD_LIBRARY_PATH` into the bundle, and execs the daemon in the foreground; `--restart always` replaces a service manager.
+- `pack-case6.sh` copies `/opt/appmesh` out of the image with `docker create` + `docker cp` (`--image`, default `laoshanxi/appmesh:latest`; pull the version you want first), writes `appmesh.default` (plain HTTP, anonymous switch off), writes the `start.sh` launcher, drops the demo apps that need the pip SDK, and chowns the tree to that user.
+- The container only needs python3. `appmesh-auth.sh` and the identity health check shell out to curl and openssl, so the pack step copies both and their libraries out of the image into `tools/` (slim images ship openssl but not curl; glibc stays with the container). `start.sh` puts `tools/bin` on `PATH`, locates the runtime tree from its own path, sources `appmesh.default`, points the work dir and `LD_LIBRARY_PATH` into the bundle, and execs the daemon in the foreground; `--restart always` and `--init` replace a service manager and an init. Tasks inherit `LD_LIBRARY_PATH`, so container python uses the bundled OpenSSL 3.x instead of its own.
 - The anonymous role must exist before the daemon starts with `APPMESH_REST_AnonymousRoles`; the commented switch in `appmesh.default` keeps that ordering explicit. The daemon rewrites the policy file on exit, so `apply-role.sh --file` runs while the container is stopped.
 - Non-root removes two capabilities: the daemon cannot set up the cgroup delegation of 6.4 (limits answer 400), and tasks always run as the daemon user.
 - The control side starts the co-located scripts by absolute path: `register-native job "python3 /data/scripts/job.py"` (8.3).
