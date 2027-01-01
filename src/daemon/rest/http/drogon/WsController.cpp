@@ -44,6 +44,18 @@ namespace dgn
 			req->attributes()->insert("principalId", resolveWsUpgradePrincipal(authorization));
 			fccb();
 		}
+		catch (const AuthenticationUnavailableException &e)
+		{
+			// The worker face answers 503 for the same backend outage; 401 here would make
+			// clients discard a valid token.
+			LOG_WAR << "WsAuthFilter: authentication backend unavailable for upgrade from <" << req->peerAddr().toIp()
+					<< ">: " << e.what();
+			auto resp = drogon::HttpResponse::newHttpResponse();
+			resp->setStatusCode(drogon::k503ServiceUnavailable);
+			resp->setBody("Authentication backend unavailable");
+			resp->setCloseConnection(true);
+			fcb(resp);
+		}
 		catch (const std::exception &e)
 		{
 			LOG_WAR << "WsAuthFilter: rejected WebSocket upgrade from <" << req->peerAddr().toIp() << ">: " << e.what();

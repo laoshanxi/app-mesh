@@ -164,6 +164,11 @@ namespace
 			callback(plainResponse(drogon::k403Forbidden, "Permission denied"));
 			return std::nullopt;
 		}
+		catch (const AuthenticationUnavailableException &)
+		{
+			callback(plainResponse(drogon::k503ServiceUnavailable, "Authentication backend unavailable"));
+			return std::nullopt;
+		}
 		catch (...)
 		{
 			replyUnauthorized(callback);
@@ -289,7 +294,15 @@ namespace
 	// "/task/stream"); the route regexes guarantee one segment without '/'.
 	std::string appNameFromStreamPath(const std::string &path, const std::string &suffix)
 	{
-		const auto decoded = Utility::decodeURIComponent(path);
+		std::string decoded;
+		try
+		{
+			decoded = Utility::decodeURIComponent(path);
+		}
+		catch (const std::invalid_argument &)
+		{
+			return {}; // malformed %-escape: no such route, not a server error
+		}
 		constexpr auto prefix = "/appmesh/apps/";
 		if (decoded.size() <= strlen(prefix) + suffix.size() || decoded.compare(0, strlen(prefix), prefix) != 0)
 			return {};
@@ -412,6 +425,12 @@ namespace
 		catch (const std::invalid_argument &e)
 		{
 			callback(plainResponse(drogon::k400BadRequest, e.what()));
+		}
+		catch (const AuthenticationUnavailableException &)
+		{
+			// The worker face answers 503 for the same backend outage; 401 here would make
+			// clients discard a valid token.
+			callback(plainResponse(drogon::k503ServiceUnavailable, "Authentication backend unavailable"));
 		}
 		catch (...)
 		{
@@ -894,7 +913,10 @@ void DrogonAdaptor::setupRoutes()
 			const bool isUpload =
 				req->method() == drogon::Post && (req->path() == "/appmesh/files" || req->path() == "/appmesh/files/ws" ||
 												  req->path() == "/appmesh/files/redeem");
-			if (isUpload || declaredBytes <= MAX_HTTP_BODY_SIZE)
+			// A forwarded upload rides the generic buffered pipeline, so its declared size must
+			// pass the buffered-body cap here instead of failing mid-transfer.
+			const bool forwarded = !req->getHeader(HTTP_HEADER_KEY_Forwarding_Host).empty();
+			if ((!forwarded && isUpload) || declaredBytes <= MAX_HTTP_BODY_SIZE)
 			{
 				std::move(chainCallback)();
 				return;
@@ -1013,15 +1035,24 @@ void DrogonAdaptor::handleWorkerRequest(const drogon::HttpRequestPtr &req, drogo
 		stream->setStreamReader(drogon::RequestStreamReader::newReader(
 			[state](const char *data, size_t length)
 			{
-				if (state->answered)
-					return; // overflow already answered; drop the rest
-				if (state->body.size() + length > MAX_HTTP_BODY_SIZE)
+				// drogon runs stream callbacks outside its handler try/catch; an escaping
+				// exception would terminate the process.
+				try
 				{
-					state->answered = true;
-					state->replyCtx->replyHTTP("413", "Body too large", {}, "text/plain");
-					return;
+					if (state->answered)
+						return; // overflow already answered; drop the rest
+					if (state->body.size() + length > MAX_HTTP_BODY_SIZE)
+					{
+						state->answered = true;
+						state->replyCtx->replyHTTP("413", "Body too large", {}, "text/plain");
+						return;
+					}
+					state->body.insert(state->body.end(), data, data + length);
 				}
-				state->body.insert(state->body.end(), data, data + length);
+				catch (...)
+				{
+					state->answered = true; // stop consuming; the connection idles out
+				}
 			},
 			[state](std::exception_ptr ex)
 			{
