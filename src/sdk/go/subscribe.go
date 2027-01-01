@@ -566,7 +566,7 @@ func (r *AppMeshClient) WaitForRun(ctx context.Context, run *AppRun, stdoutHandl
 
 	probeOutput := func() {
 		ao := r.GetAppOutput(run.AppName, 0, 0, 0, run.ProcUid, 0)
-		if ao.HTTPBody != "" {
+		if ao.Error == nil && ao.HTTPBody != "" {
 			deliver(ao.HTTPBody, 0)
 		}
 		if ao.ExitCode != nil {
@@ -690,7 +690,7 @@ func (r *AppMeshClient) WaitForRun(ctx context.Context, run *AppRun, stdoutHandl
 	if backfill.Error != nil {
 		logf("WaitForRun: backfill failed for %s: %v", run.AppName, backfill.Error)
 	}
-	if backfill.HTTPBody != "" {
+	if backfill.Error == nil && backfill.HTTPBody != "" {
 		deliver(backfill.HTTPBody, 0)
 	}
 	if backfill.ExitCode != nil {

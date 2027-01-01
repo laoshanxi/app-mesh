@@ -264,6 +264,22 @@ function _getHeader(headers, name) {
   return key === undefined ? undefined : headers[key];
 }
 
+/**
+ * Advance the output cursor from the X-Output-Position response header (authoritative for
+ * docker apps); falls back to position + pageLength with a warning when missing or invalid.
+ */
+function _nextOutputPosition(response, position, pageLength) {
+  const raw = _getHeader(response.headers, CONSTANTS.HTTP_HEADER_KEY_X_OUTPUT_POSITION);
+  const header = raw === undefined || raw === null ? '' : String(raw).trim();
+  if (/^[+-]?\d+$/.test(header)) {
+    return parseInt(header, 10);
+  }
+  console.warn(header
+    ? `Warning: Invalid ${CONSTANTS.HTTP_HEADER_KEY_X_OUTPUT_POSITION} '${header}', advancing by page length ${pageLength}`
+    : `Warning: Missing ${CONSTANTS.HTTP_HEADER_KEY_X_OUTPUT_POSITION} header, advancing by page length ${pageLength}`);
+  return position + pageLength;
+}
+
 function _transformResponseJson(data, headers, status) {
   if (typeof data !== "string" || data === "") {
     return data;
@@ -943,7 +959,8 @@ class AppMeshClient {
    * @param {Function} [stdoutHandler=defaultOutputHandler] - Stdout handler callback(data, position)
    * @param {number|string} [maxTime] - Max runtime
    * @param {number|string|null} [lifecycle=null] - Retention window for the temporary run app;
-   * omitted leaves the server's post-exit grace in charge of cleanup
+   * ≤0 omits the query parameter (server default exit-grace retention); the daemon clamps a
+   * lifecycle smaller than `maxTime` upward
    * @param {number|null} [maxOutputBytes=null] - Ceiling on the total output in bytes
    * (`null`: unlimited). Exceeding it rejects; the run instance is then left in place.
    * @returns {Promise<number|null>} Exit code parsed from `X-Exit-Code`, or `null` when absent
@@ -957,8 +974,9 @@ class AppMeshClient {
       // immediately with the process uuid (runAppNowait).
       sync: 1
     };
-    if (lifecycle !== null && lifecycle !== undefined) {
-      params.lifecycle = parseDuration(lifecycle);
+    const lifecycleSeconds = lifecycle !== null && lifecycle !== undefined ? parseDuration(lifecycle) : 0;
+    if (lifecycleSeconds > 0) {
+      params.lifecycle = lifecycleSeconds;
     }
 
     const response = await this._request("post", "/appmesh/apps/run", app, {
@@ -1025,9 +1043,11 @@ class AppMeshClient {
         });
         const bytes = _toBytes(page.data);
         chunks.push(bytes);
-        position += bytes.byteLength;
+        position = _nextOutputPosition(page, position, bytes.byteLength);
         exceeds();
-        if (bytes.byteLength < CONSTANTS.SYNC_RUN_OUTPUT_PAGE_BYTES) {
+        if (bytes.byteLength === 0) {
+          // Empty body is the end-of-output marker; a short page can be a legal
+          // UTF-8 boundary fallback and is not the end.
           complete = true;
           break;
         }
@@ -1050,15 +1070,17 @@ class AppMeshClient {
    * @param {Object} app - App config
    * @param {string|number} [maxTime] - Max runtime
    * @param {string|number|null} [lifecycle=null] - Retention window for the temporary run app;
-   * omitted leaves the server's post-exit grace in charge of cleanup
+   * ≤0 omits the query parameter (server default exit-grace retention); the daemon clamps a
+   * lifecycle smaller than `maxTime` upward
    * @returns {AppRun} Running app handle that also snapshots the current forwarding host
    */
   async runAppNowait(app, maxTime = CONSTANTS.DEFAULT_RUN_APP_TIMEOUT_SECONDS, lifecycle = null) {
     const params = {
       timeout: parseDuration(maxTime)
     };
-    if (lifecycle !== null && lifecycle !== undefined) {
-      params.lifecycle = parseDuration(lifecycle);
+    const lifecycleSeconds = lifecycle !== null && lifecycle !== undefined ? parseDuration(lifecycle) : 0;
+    if (lifecycleSeconds > 0) {
+      params.lifecycle = lifecycleSeconds;
     }
 
     const response = await this._request("post", "/appmesh/apps/run", app, { params });
@@ -1070,9 +1092,11 @@ class AppMeshClient {
    * @param {AppRun} run - AppRun object
    * @param {Function} [stdoutHandler=defaultOutputHandler] - Stdout handler callback(data, position)
    * @param {number} [timeout=0] - Max wait time
-   * @returns {Promise<number|null>} Exit code, or `null` only on timeout. On success
-   * the SDK also attempts to delete the temporary run app.
-   * @throws {AppMeshError} If polling the app output fails.
+   * @returns {Promise<number|null>} Exit code, or `null` only on timeout. Polling continues
+   * past the exit code until the daemon's empty end-of-output page, then the temporary run
+   * app is deleted and the exit code returned.
+   * @throws {AppMeshError} If polling the app output fails; the error carries the HTTP
+   * status and error body and never reaches `stdoutHandler`.
    */
   async waitForRun(run, stdoutHandler = defaultOutputHandler, timeout = 0) {
     if (run) {
@@ -1090,7 +1114,8 @@ class AppMeshClient {
           lastOutputPosition = appOut.outPosition;
         }
 
-        if (appOut.exitCode !== null) {
+        if (appOut.exitCode !== null && !appOut.output) {
+          // Exit code seen and the page drained: the daemon has no more output.
           await this.deleteApp(run.appName);
           return appOut.exitCode;
         }

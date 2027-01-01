@@ -199,9 +199,8 @@ class AppMeshClient:
     _HTTP_HEADER_KEY_X_EXIT_CODE = "X-Exit-Code"
     _HTTP_HEADER_KEY_X_INPUT_CLOSE = "X-Input-Close"
     _HTTP_HEADER_KEY_X_NAMESPACE = "X-AppMesh-Namespace"
-    # The daemon answers a sync run with one output page and keeps the run only
-    # for a short retention once that page is full.
-    _SYNC_RUN_OUTPUT_PAGE_BYTES = 5 * 1024 * 1024
+    # The daemon keeps a truncated sync run only for a short retention once its
+    # reply page is full.
     _SYNC_RUN_TRUNCATED_RETENTION_SECONDS = 600
 
     @unique
@@ -1304,10 +1303,11 @@ class AppMeshClient:
                 (sent as the wire query parameter ``timeout``).
                 Accepts integer seconds or ISO 8601 duration format (e.g., 'P1Y2M3DT4H5M6S', 'P5W'). Defaults to `P2D`.
             lifecycle: Retention window for the temporary run app (wire query parameter
-                ``lifecycle``; integer seconds or ISO 8601 duration). When omitted (default),
-                the parameter is not sent and the daemon's post-exit grace applies: the run is
-                purged ~60s after exit (the grace keeps output readable for late pollers). Pin a
-                window explicitly only when result collection needs longer than that.
+                ``lifecycle``; integer seconds or ISO 8601 duration). When omitted (default)
+                or 0 or negative, the parameter is not sent and the daemon's post-exit grace
+                applies: the run is purged ~60s after exit (the grace keeps output readable
+                for late pollers). The daemon clamps a window below ``max_time`` upward.
+                Pin a window explicitly only when result collection needs longer than that.
 
         Returns:
             ``AppRun`` handle that captures the current ``forward_to`` target so later polling can
@@ -1317,8 +1317,9 @@ class AppMeshClient:
             app = App({"command": app, "shell": True})
 
         query = {"timeout": str(self._parse_duration(max_time))}
-        if lifecycle is not None:
-            query["lifecycle"] = str(self._parse_duration(lifecycle))
+        lifecycle_seconds = self._parse_duration(lifecycle) if lifecycle is not None else 0
+        if lifecycle_seconds > 0:
+            query["lifecycle"] = str(lifecycle_seconds)
         resp = self._request_http(
             AppMeshClient._Method.POST,
             body=app.to_dict(),
@@ -1341,10 +1342,13 @@ class AppMeshClient:
 
         Returns:
             Exit code if the process finished, or ``None`` when ``timeout`` elapsed first.
-            On success, this method also makes a best-effort attempt to delete the temporary run app.
+            Polling continues past the exit code until the daemon's empty end-of-output page,
+            then the temporary run app is deleted and the exit code returned.
 
         Raises:
-            AppMeshConnectionError: If polling the app output fails (non-OK response).
+            AppMeshConnectionError: If polling the app output fails (non-OK response); the
+                error carries the HTTP status and response body and is never fed to the
+                stdout handler.
         """
         if not run:
             return None
@@ -1362,20 +1366,22 @@ class AppMeshClient:
                 timeout=interval,
             )
 
-            if app_out.output and stdout_handler is not None:
-                stdout_handler(app_out.output, last_output_position)
+            if app_out.status_code != HTTPStatus.OK:
+                raise AppMeshConnectionError(f"wait_for_run polling failed for '{run.app_name}' with status "
+                    f"{app_out.status_code}: {app_out.output}")
+
+            chunk = app_out.output
+            if chunk and stdout_handler is not None:
+                stdout_handler(chunk, last_output_position)
 
             if app_out.output_position is not None:
                 last_output_position = app_out.output_position
 
-            if app_out.exit_code is not None:
+            if app_out.exit_code is not None and not chunk:
+                # Exit code seen and the daemon has no more output: the run is fully drained.
                 with suppress(Exception):
                     self.delete_app(run.app_name)
                 return app_out.exit_code
-
-            if app_out.status_code != HTTPStatus.OK:
-                raise AppMeshConnectionError(f"wait_for_run polling failed for '{run.app_name}' with status "
-                    f"{app_out.status_code}: {app_out.output}")
 
             if timeout > 0 and (datetime.now() - start).total_seconds() > timeout:
                 break
@@ -1402,9 +1408,10 @@ class AppMeshClient:
                 (sent as the wire query parameter ``timeout``).
                 Accepts integer seconds or ISO 8601 duration format (e.g., 'P1Y2M3DT4H5M6S', 'P5W').
             lifecycle: Retention window for the temporary run app (wire query parameter
-                ``lifecycle``; integer seconds or ISO 8601 duration). When omitted (default),
-                the daemon's post-exit grace purges the run shortly after completion instead of
-                retaining it for a fixed window.
+                ``lifecycle``; integer seconds or ISO 8601 duration). When omitted (default)
+                or 0 or negative, the parameter is not sent and the daemon's post-exit grace
+                purges the run shortly after completion instead of retaining it for a fixed
+                window. The daemon clamps a window below ``max_time`` upward.
             max_output_bytes: Ceiling for the returned output; exceeding it raises
                 ``AppMeshRequestError`` instead of returning a truncated result.
 
@@ -1419,8 +1426,9 @@ class AppMeshClient:
             "sync": "1",
             "timeout": str(self._parse_duration(max_time)),
         }
-        if lifecycle is not None:
-            query["lifecycle"] = str(self._parse_duration(lifecycle))
+        lifecycle_seconds = self._parse_duration(lifecycle) if lifecycle is not None else 0
+        if lifecycle_seconds > 0:
+            query["lifecycle"] = str(lifecycle_seconds)
         resp = self._request_http(
             AppMeshClient._Method.POST,
             body=app.to_dict(),
@@ -1446,7 +1454,11 @@ class AppMeshClient:
 
     def _read_truncated_run_output(self, first: requests.Response, run_name: str,
                                    max_output_bytes: Optional[int]) -> str:
-        """Read the output pages that follow a full sync-run reply page, then drop the run."""
+        """Read the output pages that follow a full sync-run reply page, then drop the run.
+
+        The cursor follows the ``X-Output-Position`` header per page; only an empty page
+        ends the run — a short page can be a legal UTF-8 boundary fallback.
+        """
         content = first.content
         position = int(first.headers[self._HTTP_HEADER_KEY_X_OUTPUT_POSITION])
         complete = False
@@ -1461,15 +1473,18 @@ class AppMeshClient:
         try:
             check_ceiling()
             while True:
-                page = self._request_http(
+                resp = self._request_http(
                     AppMeshClient._Method.GET,
                     path=f"/appmesh/apps/{run_name}/output",
                     query={"stdout_position": str(position)},
-                ).content
+                )
+                page = resp.content
                 content += page
-                position += len(page)
+                position = self._next_output_position(resp, position, len(page))
                 check_ceiling()
-                if len(page) < self._SYNC_RUN_OUTPUT_PAGE_BYTES:
+                if not page:
+                    # Empty body with an unchanged position header is the end-of-output marker;
+                    # a short page can be a legal UTF-8 boundary fallback and is not EOF.
                     complete = True
                     break
         finally:
@@ -1480,6 +1495,19 @@ class AppMeshClient:
                 except AppMeshError as e:
                     logger.debug("Failed to remove sync run application '%s': %s", run_name, e)
         return content.decode(first.encoding or first.apparent_encoding or "utf-8", errors="replace")
+
+    def _next_output_position(self, resp: requests.Response, position: int, page_length: int) -> int:
+        """Advance the cursor from ``X-Output-Position`` (authoritative for docker apps); fall
+        back to position + page_length with a warning when the header is missing or invalid."""
+        header = resp.headers.get(self._HTTP_HEADER_KEY_X_OUTPUT_POSITION)
+        if header:
+            try:
+                return int(header)
+            except ValueError:
+                logger.warning("Invalid X-Output-Position '%s', advancing by page length %d", header, page_length)
+        else:
+            logger.warning("Missing X-Output-Position header, advancing by page length %d", page_length)
+        return position + page_length
 
     def _request_http(
         self,

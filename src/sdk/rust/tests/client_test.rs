@@ -6,7 +6,7 @@ mod tests {
     };
     use mockito::{Matcher, Server, ServerGuard};
     use serde_json::json;
-    use std::sync::Arc;
+    use std::sync::{Arc, Mutex};
 
     fn create_test_client(server: &ServerGuard) -> Arc<AppMeshClient> {
         ClientBuilder::new().url(server.url()).danger_accept_invalid_certs(true).build().unwrap()
@@ -478,6 +478,128 @@ mod tests {
 
         let code = client.wait_for_run(&run, None, 30).await.unwrap();
         assert_eq!(code, Some(0));
+    }
+
+    #[tokio::test]
+    async fn test_wait_for_run_drains_output_after_exit_before_deleting() {
+        let mut server = Server::new_async().await;
+
+        server
+            .mock("POST", "/appmesh/apps/run")
+            .match_query(Matcher::Any)
+            .with_status(200)
+            .with_body(r#"{"name":"drain-app","process_uuid":"uid-1"}"#)
+            .create_async()
+            .await;
+        server
+            .mock("GET", "/appmesh/apps/drain-app/output")
+            .match_query(Matcher::Any)
+            .expect(1)
+            .with_status(200)
+            .with_header("X-Output-Position", "14")
+            .with_body("partial output")
+            .create_async()
+            .await;
+        server
+            .mock("GET", "/appmesh/apps/drain-app/output")
+            .match_query(Matcher::UrlEncoded("stdout_position".into(), "14".into()))
+            .expect(1)
+            .with_status(200)
+            .with_header("X-Output-Position", "14")
+            .with_header("X-Exit-Code", "0")
+            .with_body("")
+            .create_async()
+            .await;
+        let delete_mock = server.mock("DELETE", "/appmesh/apps/drain-app").with_status(200).expect(1).create_async().await;
+
+        let client = create_test_client(&server);
+        let run =
+            client.run_app_nowait(&Application::builder("drain-app").command("echo hi").build(), 30, 0).await.unwrap();
+
+        let collected: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+        let sink = Arc::clone(&collected);
+        let handler = Some(Arc::new(move |data: &str, _position: i64| {
+            sink.lock().unwrap().push(data.to_string());
+        }) as appmesh::OutputFn);
+
+        let code = client.wait_for_run(&run, handler, 20).await.unwrap();
+
+        assert_eq!(code, Some(0));
+        assert_eq!(*collected.lock().unwrap(), vec!["partial output".to_string()]);
+        delete_mock.assert_async().await;
+    }
+
+    #[tokio::test]
+    async fn test_wait_for_run_failed_poll_raises_status_and_body() {
+        let mut server = Server::new_async().await;
+
+        server
+            .mock("POST", "/appmesh/apps/run")
+            .match_query(Matcher::Any)
+            .with_status(200)
+            .with_body(r#"{"name":"err-app","process_uuid":"uid-2"}"#)
+            .create_async()
+            .await;
+        server
+            .mock("GET", "/appmesh/apps/err-app/output")
+            .match_query(Matcher::Any)
+            .expect(1)
+            .with_status(503)
+            .with_body("daemon exploded")
+            .create_async()
+            .await;
+        let delete_mock = server.mock("DELETE", "/appmesh/apps/err-app").expect(0).create_async().await;
+
+        let client = create_test_client(&server);
+        let run = client.run_app_nowait(&Application::builder("err-app").command("echo hi").build(), 30, 60).await.unwrap();
+
+        let collected: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+        let sink = Arc::clone(&collected);
+        let handler = Some(Arc::new(move |data: &str, _position: i64| {
+            sink.lock().unwrap().push(data.to_string());
+        }) as appmesh::OutputFn);
+
+        let err = client.wait_for_run(&run, handler, 20).await.unwrap_err();
+
+        assert!(
+            matches!(err, appmesh::AppMeshError::RequestFailed { status, ref message } if status.as_u16() == 503 && message == "daemon exploded"),
+            "unexpected error: {err:?}"
+        );
+        assert!(collected.lock().unwrap().is_empty(), "error body must not reach the stdout handler");
+        delete_mock.assert_async().await;
+    }
+
+    #[tokio::test]
+    async fn test_async_run_lifecycle_query_only_when_positive() {
+        let mut server = Server::new_async().await;
+
+        let omitted = server
+            .mock("POST", "/appmesh/apps/run")
+            .match_query(Matcher::Exact("timeout=60".into()))
+            .with_status(200)
+            .with_body(r#"{"name":"lc-app","process_uuid":"uid-3"}"#)
+            .expect(1)
+            .create_async()
+            .await;
+        let declared = server
+            .mock("POST", "/appmesh/apps/run")
+            .match_query(Matcher::AllOf(vec![
+                Matcher::UrlEncoded("timeout".into(), "60".into()),
+                Matcher::UrlEncoded("lifecycle".into(), "30".into()),
+            ]))
+            .with_status(200)
+            .with_body(r#"{"name":"lc-app","process_uuid":"uid-3"}"#)
+            .expect(1)
+            .create_async()
+            .await;
+
+        let client = create_test_client(&server);
+        let app = Application::builder("lc-app").command("echo hi").build();
+        client.run_app_nowait(&app, 60, 0).await.unwrap();
+        client.run_app_nowait(&app, 60, 30).await.unwrap();
+
+        omitted.assert_async().await;
+        declared.assert_async().await;
     }
 
     #[tokio::test]

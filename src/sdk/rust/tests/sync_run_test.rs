@@ -113,6 +113,20 @@ async fn exactly_at_ceiling_with_short_final_page_deletes_the_run() {
             .create_async()
             .await,
     );
+    mocks.push(
+        server
+            .mock("GET", "/appmesh/apps/run-10/output")
+            .match_query(Matcher::UrlEncoded(
+                "stdout_position".into(),
+                (SYNC_RUN_OUTPUT_PAGE_BYTES + 4).to_string(),
+            ))
+            .with_status(200)
+            .with_header("X-Output-Position", &(SYNC_RUN_OUTPUT_PAGE_BYTES + 4).to_string())
+            .with_body("")
+            .expect(1)
+            .create_async()
+            .await,
+    );
     mocks.push(server.mock("DELETE", "/appmesh/apps/run-10").with_status(200).expect(1).create_async().await);
 
     let client = create_test_client(&server);
@@ -159,7 +173,7 @@ async fn untruncated_run_keeps_legacy_return_value() {
 }
 
 #[tokio::test]
-async fn truncated_run_collects_pages_and_advances_byte_cursor() {
+async fn truncated_run_pages_follow_the_daemon_position_header() {
     let mut server = Server::new_with_opts_async(ServerOpts { assert_on_drop: true, ..Default::default() }).await;
     let mut mocks: Vec<Mock> = Vec::new();
     mocks.push(
@@ -176,11 +190,15 @@ async fn truncated_run_collects_pages_and_advances_byte_cursor() {
             .create_async()
             .await,
     );
+    // Docker cursors advance more than the bytes returned, so the next request
+    // must use the header position, not position + page bytes.
+    let ns_cursor = (2 * SYNC_RUN_OUTPUT_PAGE_BYTES + 500) as i64;
     mocks.push(
         server
             .mock("GET", "/appmesh/apps/run-1/output")
             .match_query(Matcher::UrlEncoded("stdout_position".into(), SYNC_RUN_OUTPUT_PAGE_BYTES.to_string()))
             .with_status(200)
+            .with_header("X-Output-Position", &ns_cursor.to_string())
             .with_body(full_page(b'b'))
             .expect(1)
             .create_async()
@@ -189,9 +207,21 @@ async fn truncated_run_collects_pages_and_advances_byte_cursor() {
     mocks.push(
         server
             .mock("GET", "/appmesh/apps/run-1/output")
-            .match_query(Matcher::UrlEncoded("stdout_position".into(), (2 * SYNC_RUN_OUTPUT_PAGE_BYTES).to_string()))
+            .match_query(Matcher::UrlEncoded("stdout_position".into(), ns_cursor.to_string()))
             .with_status(200)
+            .with_header("X-Output-Position", &(ns_cursor + 4).to_string())
             .with_body("tail")
+            .expect(1)
+            .create_async()
+            .await,
+    );
+    mocks.push(
+        server
+            .mock("GET", "/appmesh/apps/run-1/output")
+            .match_query(Matcher::UrlEncoded("stdout_position".into(), (ns_cursor + 4).to_string()))
+            .with_status(200)
+            .with_header("X-Output-Position", &(ns_cursor + 4).to_string())
+            .with_body("")
             .expect(1)
             .create_async()
             .await,
@@ -282,6 +312,20 @@ async fn multibyte_character_split_across_pages_is_kept() {
             .create_async()
             .await,
     );
+    mocks.push(
+        server
+            .mock("GET", "/appmesh/apps/run-3/output")
+            .match_query(Matcher::UrlEncoded(
+                "stdout_position".into(),
+                (SYNC_RUN_OUTPUT_PAGE_BYTES + 2).to_string(),
+            ))
+            .with_status(200)
+            .with_header("X-Output-Position", &(SYNC_RUN_OUTPUT_PAGE_BYTES + 2).to_string())
+            .with_body("")
+            .expect(1)
+            .create_async()
+            .await,
+    );
 
     let client = create_test_client(&server);
     let (_, output) = client.run_sync("cat big", 60, 120).await.unwrap();
@@ -365,6 +409,20 @@ async fn max_output_not_exceeded_still_deletes_the_run() {
             .create_async()
             .await,
     );
+    mocks.push(
+        server
+            .mock("GET", "/appmesh/apps/run-5/output")
+            .match_query(Matcher::UrlEncoded(
+                "stdout_position".into(),
+                (SYNC_RUN_OUTPUT_PAGE_BYTES + 4).to_string(),
+            ))
+            .with_status(200)
+            .with_header("X-Output-Position", &(SYNC_RUN_OUTPUT_PAGE_BYTES + 4).to_string())
+            .with_body("")
+            .expect(1)
+            .create_async()
+            .await,
+    );
 
     let client = create_test_client(&server);
     let (_, output) =
@@ -399,10 +457,62 @@ async fn failed_run_delete_is_tolerated() {
             .create_async()
             .await,
     );
+    mocks.push(
+        server
+            .mock("GET", "/appmesh/apps/run-6/output")
+            .match_query(Matcher::UrlEncoded(
+                "stdout_position".into(),
+                (SYNC_RUN_OUTPUT_PAGE_BYTES + 4).to_string(),
+            ))
+            .with_status(200)
+            .with_header("X-Output-Position", &(SYNC_RUN_OUTPUT_PAGE_BYTES + 4).to_string())
+            .with_body("")
+            .expect(1)
+            .create_async()
+            .await,
+    );
 
     let client = create_test_client(&server);
     let (_, output) = client.run_sync("cat big", 60, 120).await.unwrap();
     assert_eq!(output.len(), SYNC_RUN_OUTPUT_PAGE_BYTES + 4);
+}
+
+#[tokio::test]
+async fn missing_position_header_falls_back_to_page_length() {
+    let mut server = Server::new_with_opts_async(ServerOpts { assert_on_drop: true, ..Default::default() }).await;
+    let mut mocks: Vec<Mock> = Vec::new();
+    mocks.push(truncated_sync_run(&mut server, "run-11", full_page(b'a')).await);
+    // Continuation page without X-Output-Position: the client advances by page length.
+    mocks.push(
+        server
+            .mock("GET", "/appmesh/apps/run-11/output")
+            .match_query(Matcher::UrlEncoded("stdout_position".into(), SYNC_RUN_OUTPUT_PAGE_BYTES.to_string()))
+            .with_status(200)
+            .with_body("tail")
+            .expect(1)
+            .create_async()
+            .await,
+    );
+    mocks.push(
+        server
+            .mock("GET", "/appmesh/apps/run-11/output")
+            .match_query(Matcher::UrlEncoded(
+                "stdout_position".into(),
+                (SYNC_RUN_OUTPUT_PAGE_BYTES + 4).to_string(),
+            ))
+            .with_status(200)
+            .with_header("X-Output-Position", &(SYNC_RUN_OUTPUT_PAGE_BYTES + 4).to_string())
+            .with_body("")
+            .expect(1)
+            .create_async()
+            .await,
+    );
+    mocks.push(server.mock("DELETE", "/appmesh/apps/run-11").with_status(200).expect(1).create_async().await);
+
+    let client = create_test_client(&server);
+    let (_, output) = client.run_sync("cat big", 60, 120).await.unwrap();
+    assert_eq!(output.len(), SYNC_RUN_OUTPUT_PAGE_BYTES + 4);
+    drop(mocks);
 }
 
 #[tokio::test]

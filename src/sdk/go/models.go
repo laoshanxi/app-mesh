@@ -192,6 +192,8 @@ type ResourceLimits struct {
 type AppOutput struct {
 	// HTTPSuccess is true only when the server responded with HTTP 200 OK.
 	HTTPSuccess bool
+	// HTTPStatus is the HTTP status code of the output query response (0 on transport failure).
+	HTTPStatus int
 	// HTTPBody is the raw response body: output text on success, the server error text otherwise.
 	HTTPBody string
 	// OutputPosition is the next read cursor (X-Output-Position header), when present.

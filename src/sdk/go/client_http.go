@@ -408,6 +408,7 @@ func (r *AppMeshClient) getAppOutput(ctx context.Context, appName string, stdout
 	resp := AppOutput{
 		Error:       err,
 		HTTPSuccess: code == http.StatusOK,
+		HTTPStatus:  code,
 		HTTPBody:    string(body),
 	}
 
@@ -588,6 +589,8 @@ func (r *AppMeshClient) CancelTask(appName string) (bool, error) {
 }
 
 // RunAppNowait starts an application asynchronously and returns a handle for monitoring.
+// A lifecycle of 0 or less stays off the wire so the daemon applies its default post-exit
+// exit-grace retention; a lifecycle smaller than maxTime is clamped up by the daemon.
 // The returned AppRun captures the current forward target so Wait can keep polling the same
 // cluster node even if the client forwarding setting changes later.
 func (r *AppMeshClient) RunAppNowait(app Application, maxTime int, lifecycle int) (*AppRun, error) {
@@ -630,10 +633,12 @@ func (r *AppMeshClient) runAppNowait(ctx context.Context, app Application, maxTi
 	return nil, newAPIError("run async", code, string(raw))
 }
 
-// Wait polls output for an asynchronous application run until it finishes or times out
+// Wait polls output for an asynchronous application run until the process has exited and
+// its output is drained (an empty polled page), or until timeout/cancellation
 // (timeoutSeconds <= 0 waits forever). On success it best-effort removes the temporary run
 // app and returns the process exit code. On timeout/cancellation it returns 0 with an
 // error wrapping ErrWaitTimeout; the exit code is only meaningful when err is nil.
+// A failed output query returns an error carrying the HTTP status and body.
 // Safe for concurrent use: it polls the node captured at RunAppNowait via a per-request
 // forwarding override. Works on any transport; for TCP/WSS streaming see WaitForRun.
 func (r *AppMeshClient) Wait(asyncRun *AppRun, stdoutHandler OutputHandler, timeoutSeconds int) (int, error) {
@@ -669,18 +674,22 @@ func (r *AppMeshClient) WaitContext(ctx context.Context, asyncRun *AppRun, stdou
 		case <-ticker.C:
 			out := r.getAppOutput(ctx, asyncRun.AppName, lastPos, 0, 10240, asyncRun.ProcUid, int(interval.Seconds()),
 				forwardHeaders)
+			if !out.HTTPSuccess {
+				// The error carries the HTTP status and body; it is never fed
+				// to the stdout handler.
+				return 0, fmt.Errorf("failed to get app output: %w", out.Error)
+			}
 			if out.HTTPBody != "" && stdoutHandler != nil {
 				stdoutHandler(out.HTTPBody, lastPos)
 			}
 			if out.OutputPosition != nil {
 				lastPos = *out.OutputPosition
 			}
-			if out.ExitCode != nil {
+			// The exit code counts only once the daemon returned an empty page:
+			// a short page may still be followed by more output.
+			if out.ExitCode != nil && out.HTTPBody == "" {
 				_, _ = r.deleteApp(context.Background(), asyncRun.AppName, forwardHeaders)
 				return *out.ExitCode, nil
-			}
-			if !out.HTTPSuccess {
-				return 0, fmt.Errorf("failed to get app output: %v", out.Error)
 			}
 		}
 	}
@@ -791,7 +800,7 @@ func (r *AppMeshClient) readTruncatedRunOutput(ctx context.Context, first []byte
 	for {
 		q := url.Values{}
 		q.Set("stdout_position", strconv.FormatInt(position, 10))
-		pageCode, page, _, err := r.req.SendContext(ctx, http.MethodGet, fmt.Sprintf("/appmesh/apps/%s/output", runName), q,
+		pageCode, page, pageHdr, err := r.req.SendContext(ctx, http.MethodGet, fmt.Sprintf("/appmesh/apps/%s/output", runName), q,
 			r.withNamespace(nil), nil)
 		if err == nil && pageCode != http.StatusOK {
 			err = newAPIError("get app output", pageCode, string(page))
@@ -800,11 +809,13 @@ func (r *AppMeshClient) readTruncatedRunOutput(ctx context.Context, first []byte
 			return "", fmt.Errorf("failed to read sync run output at position %d: %w", position, err)
 		}
 		content = append(content, page...)
-		position += int64(len(page))
+		position = nextOutputPosition(pageHdr, position, len(page))
 		if err := overCeiling(); err != nil {
 			return "", err
 		}
-		if len(page) < syncRunOutputPageBytes {
+		// Only an empty page ends the output: a short page can be a legal
+		// UTF-8 boundary fallback.
+		if len(page) == 0 {
 			break
 		}
 	}
@@ -813,6 +824,20 @@ func (r *AppMeshClient) readTruncatedRunOutput(ctx context.Context, first []byte
 		logf("failed to remove sync run application '%s': %v", runName, err)
 	}
 	return decodeSyncRunOutput(content, hdr.Get("Content-Type"))
+}
+
+// nextOutputPosition advances the cursor from X-Output-Position, authoritative for
+// docker apps; a missing or invalid header falls back to position+pageLength with a warning.
+func nextOutputPosition(hdr http.Header, position int64, pageLength int) int64 {
+	if raw := hdr.Get(headerOutputPosition); raw != "" {
+		if pos, err := strconv.ParseInt(raw, 10, 64); err == nil {
+			return pos
+		}
+		logf("invalid %s header %q, advancing by page length %d", headerOutputPosition, raw, pageLength)
+	} else {
+		logf("missing %s header, advancing by page length %d", headerOutputPosition, pageLength)
+	}
+	return position + int64(pageLength)
 }
 
 func decodeSyncRunOutput(content []byte, contentType string) (string, error) {

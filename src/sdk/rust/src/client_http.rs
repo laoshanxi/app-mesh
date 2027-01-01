@@ -841,6 +841,19 @@ fn parse_numeric_header<T: std::str::FromStr>(name: &str, value: &http::HeaderVa
         .ok_or_else(|| AppMeshError::SerializationError(format!("Malformed {} response header: {:?}", name, value)))
 }
 
+/// Advance the cursor from the authoritative `X-Output-Position` header; falls back to
+/// position + page bytes with a warning when the header is missing or invalid.
+fn next_output_position(resp: &http::Response<Bytes>, position: i64, page_len: usize) -> i64 {
+    let header = resp.headers().get(HTTP_HEADER_KEY_OUTPUT_POS).and_then(|value| value.to_str().ok());
+    match header.and_then(|value| value.parse::<i64>().ok()) {
+        Some(pos) => pos,
+        None => {
+            warn!("Missing or invalid X-Output-Position header, advancing by page length {}", page_len);
+            position + page_len as i64
+        }
+    }
+}
+
 /// Percent-encode a URL path segment: space becomes `%20` and `+` becomes
 /// `%2B`. Form encoding is wrong in a path — the daemon reads a `+` back as a
 /// literal plus.
@@ -1265,10 +1278,11 @@ impl AppMeshClient {
                 }
                 let page = resp.bytes();
                 content.extend_from_slice(page);
-                // The cursor advances by raw bytes, not characters.
-                position += page.len() as i64;
+                position = next_output_position(&resp, position, page.len());
                 check_ceiling(content.len(), max_output_bytes, run_name)?;
-                if page.len() < SYNC_RUN_OUTPUT_PAGE_BYTES {
+                // An empty page is the end-of-output marker; a short page can be a
+                // legal UTF-8 boundary fallback and is not EOF.
+                if page.is_empty() {
                     complete = true;
                     return Ok(());
                 }
@@ -1307,7 +1321,8 @@ impl AppMeshClient {
     /// Run an application asynchronously and return an [`AppRun`] handle.
     ///
     /// The handle captures the current forwarding target so later polling can keep talking to the
-    /// same cluster node.
+    /// same cluster node. A `lifecycle` ≤ 0 omits the query parameter (server default exit-grace
+    /// retention); the daemon clamps a lifecycle smaller than `max_time` upward.
     pub async fn run_app_nowait(self: &Arc<Self>, app: &Application, max_time: i32, lifecycle: i32) -> Result<AppRun> {
         let mut query = hmap! {
             HTTP_QUERY_KEY_TIMEOUT => max_time,
@@ -1360,6 +1375,9 @@ impl AppMeshClient {
     /// captured by [`AppMeshClient::run_app_nowait`] (and restored afterwards), so polling
     /// keeps talking to the cluster node that runs the process.
     ///
+    /// Polling continues past the exit code until the empty end-of-output page, then the run
+    /// app is deleted; failed polls raise `RequestFailed` with the HTTP status and body.
+    ///
     /// Returns:
     /// - `Ok(Some(code))` — process exited (code may be negative for signal kills)
     /// - `Ok(None)` — caller-side timeout
@@ -1387,6 +1405,18 @@ impl AppMeshClient {
             let app_out =
                 self.get_app_output(&run.app_name, last_output_position, 0, 10240, Some(&run.proc_uid), Some(1)).await?;
 
+            // A 404 surfaces as AppRemoved (the daemon purges the run registration shortly
+            // after exit); other failed polls raise and never reach the stdout handler.
+            if app_out.status_code == StatusCode::NOT_FOUND.as_u16() {
+                return Err(AppMeshError::AppRemoved);
+            }
+            if app_out.status_code != StatusCode::OK.as_u16() {
+                return Err(AppMeshError::RequestFailed {
+                    status: StatusCode::from_u16(app_out.status_code).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR),
+                    message: app_out.output,
+                });
+            }
+
             // Advance only on an explicit position: a missing header means no new
             // output, and resetting the cursor would re-deliver from byte 0.
             if let Some(pos) = app_out.output_position {
@@ -1399,19 +1429,14 @@ impl AppMeshClient {
                 }
             }
 
-            if app_out.exit_code.is_some() {
+            // Exit code plus an empty page: the daemon has no more output, so the run is
+            // fully drained and can be removed. A short page is not the end of output.
+            if app_out.exit_code.is_some() && app_out.output.is_empty() {
                 let _ = self.delete_app(&run.app_name).await;
                 return Ok(app_out.exit_code);
             }
 
-            // A 404 surfaces as AppRemoved, not a caller-side timeout: the daemon purges the
-            // run registration shortly after exit. Other transport errors leave the run in place.
-            if app_out.status_code == StatusCode::NOT_FOUND.as_u16() {
-                return Err(AppMeshError::AppRemoved);
-            }
-            if app_out.status_code != StatusCode::OK.as_u16()
-                || (timeout > 0 && wait_started_at.elapsed().as_secs() >= timeout as u64)
-            {
+            if timeout > 0 && wait_started_at.elapsed().as_secs() >= timeout as u64 {
                 return Ok(None);
             }
 
