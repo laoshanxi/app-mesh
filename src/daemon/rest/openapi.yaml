@@ -845,6 +845,13 @@ paths:
               properties:
                 image: { type: string }
                 timeout_seconds: { type: integer, minimum: 1, maximum: 3600 }
+                wait:
+                  type: boolean
+                  default: true
+                  description: >-
+                    True (default) blocks until the pull finishes. False starts
+                    the pull in the background and answers 202 at once; poll
+                    the get operation for the outcome.
                 registry:
                   type: object
                   properties:
@@ -853,10 +860,38 @@ paths:
                     password: { type: string }
       responses:
         "200": { description: Image present (ok, alreadyPresent, progress). }
+        "202":
+          description: >-
+            Pull started in the background (wait=false); a duplicate POST for an
+            already running pull of the same image also answers 202. Body:
+            {"status": "pulling"}.
         "400": { $ref: "#/components/responses/BadRequest" }
         "401": { $ref: "#/components/responses/Unauthorized" }
         "403": { $ref: "#/components/responses/Forbidden" }
+        "429": { description: Too many concurrent image pulls; retry when one finishes. }
         "502": { description: Image pull failed. }
+    get:
+      tags: [Docker]
+      summary: Query the last background image pull
+      description: >-
+        Requires the docker-image-pull permission. Reports the state of the
+        last pull started with wait=false for this image ref since daemon
+        startup.
+      parameters:
+        - name: ref
+          in: query
+          required: true
+          schema: { type: string }
+          description: Image reference the pull was started for.
+      responses:
+        "200":
+          description: >-
+            Body: {"status": "pulling" | "completed" | "failed", "error": ...};
+            error is present when the pull failed.
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { description: No background pull was started for this image. }
 
   /appmesh/config:
     get:

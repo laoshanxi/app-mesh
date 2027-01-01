@@ -180,7 +180,8 @@ Termination actions:
 ### 6.5 Container and Image Management (scenario 1, 2)
 
 - Container management reuses the App model. `Docker.HostSecurityPolicy=enforce` (default) rejects privileged mode, host or shared namespaces, unsafe security options, `CapAdd`, publish-all-ports, and host path bind mounts outside the application `sandbox_workdir`.
-- Image APIs: `GET /appmesh/docker/images`, `GET /appmesh/docker/images/inspect?ref=`, `POST /appmesh/docker/images/pull` (credentials apply to this pull only), `DELETE /appmesh/docker/images?ref=`.
+- Image APIs: `GET /appmesh/docker/images`, `GET /appmesh/docker/images/inspect?ref=`, `POST /appmesh/docker/images/pull` (credentials apply to this pull only), `DELETE /appmesh/docker/images?ref=`. A synchronous pull holds one REST worker for its whole duration; at most three pulls run at once and further pulls answer 429.
+- A pull with `"wait": false` starts in the background and answers 202 at once. `GET /appmesh/docker/images/pull?ref=` then reports `pulling`, `completed`, or `failed` for that image.
 - Private registries: explicit pull with `--registry/--username/--password-file`, or automatic pull on start through the `secret_env` keys `APP_DOCKER_REGISTRY_SERVER/USER/PASSWORD`.
 - A daemon restart does not stop a running docker container. On start, a registered App re-binds to its still-running container when the ownership labels and image match. A one-shot `run` has no App record; after a restart the daemon cannot report its result or output and the container keeps running. At startup the daemon sweeps this node's labeled containers whose App no longer exists and logs each one to `server.log`. Set `APPMESH_DOCKER_ORPHAN_SWEEP=delete` to remove these containers at the sweep; any other value (or no value) keeps the sweep log-only.
 

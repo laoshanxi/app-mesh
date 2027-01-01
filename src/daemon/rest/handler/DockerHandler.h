@@ -20,5 +20,6 @@ private:
 	void apiImagesList(const std::shared_ptr<HttpRequest> &message, const RestPathParams &params);
 	void apiImageInspect(const std::shared_ptr<HttpRequest> &message, const RestPathParams &params);
 	void apiImagePull(const std::shared_ptr<HttpRequest> &message, const RestPathParams &params);
+	void apiImagePullStatus(const std::shared_ptr<HttpRequest> &message, const RestPathParams &params);
 	void apiImageRemove(const std::shared_ptr<HttpRequest> &message, const RestPathParams &params);
 };
