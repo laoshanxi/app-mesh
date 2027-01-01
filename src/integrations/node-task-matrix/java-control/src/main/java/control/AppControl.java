@@ -1,7 +1,9 @@
 package control;
 
 import appmesh.AppMeshClient;
+import appmesh.AppMeshClientWSS;
 import appmesh.AppMeshHttpException;
+import appmesh.MessageDemuxer;
 import appmesh.TokenProvider;
 import appmesh.Utils;
 import java.io.BufferedReader;
@@ -24,13 +26,16 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Properties;
 import java.util.Set;
+import java.util.TreeMap;
 import java.util.TreeSet;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -50,7 +55,7 @@ public final class AppControl {
             "register", "update", "register-native", "update-native", "start", "stop", "restart", "delete", "kill",
             "logs", "result", "run", "run-native", "delete-many", "images", "image-inspect", "image-pull",
             "image-remove", "batch-run", "register-many",
-            "output-at", "sse-probe", "sse-collect", "put-race", "run-raw", "upload");
+            "output-at", "sse-probe", "sse-collect", "put-race", "run-raw", "upload", "monitor");
 
     private static final class Node {
         final String name;
@@ -63,9 +68,10 @@ public final class AppControl {
         final String key;
         final boolean nativeMode;
         final boolean anonymous;
+        final Integer wsPort;
 
         Node(String name, String url, String clientId, String secretFile, String tokenFile,
-                String ca, String cert, String key, boolean nativeMode, boolean anonymous) {
+                String ca, String cert, String key, boolean nativeMode, boolean anonymous, Integer wsPort) {
             this.name = name;
             this.url = url;
             this.clientId = clientId;
@@ -76,6 +82,7 @@ public final class AppControl {
             this.key = key;
             this.nativeMode = nativeMode;
             this.anonymous = anonymous;
+            this.wsPort = wsPort;
         }
 
         boolean secure() {
@@ -208,11 +215,17 @@ public final class AppControl {
             if ((cert == null) != (key == null)) {
                 throw new IllegalArgumentException("node." + name + ": tls cert and key must be given together");
             }
+            String wsPortText = props.getProperty("node." + name + ".ws_port");
+            Integer wsPort = null;
+            if (!isBlank(wsPortText)) {
+                wsPort = parsePositiveInt(wsPortText.trim(), "node." + name + ".ws_port");
+            }
             nodes.add(new Node(name, url, props.getProperty("node." + name + ".client_id"),
                     props.getProperty("node." + name + ".secret_file"),
                     props.getProperty("node." + name + ".token_file"), ca, cert, key,
                     "native".equals(mode),
-                    Boolean.parseBoolean(props.getProperty("node." + name + ".anonymous", "false").trim())));
+                    Boolean.parseBoolean(props.getProperty("node." + name + ".anonymous", "false").trim()),
+                    wsPort));
         }
 
         String action = positional.get(0);
@@ -461,6 +474,9 @@ public final class AppControl {
                 break;
             case "run-raw":
                 runRaw(client, node, provider, extraClients, args);
+                break;
+            case "monitor":
+                monitor(node, provider, args);
                 break;
             case "upload":
                 upload(client, args);
@@ -1801,6 +1817,210 @@ public final class AppControl {
         }
     }
 
+    // ---- WebSocket exit monitor (example) ------------------------------------
+
+    /** Example exit monitor: prints app events from the daemon WebSocket and reconciles exits missed during a connection loss. */
+    private static void monitor(Node node, TokenProvider provider, String[] args) throws Exception {
+        if (args.length < 1) {
+            throw new IllegalArgumentException("monitor <app|*> [--seconds s] [--events A,B] [--until APP:TYPE]");
+        }
+        String appName = args[0];
+        int seconds = 120;
+        String events = "START,EXIT,STATUS,REMOVED";
+        String until = null;
+        for (int i = 1; i < args.length; i++) {
+            switch (args[i]) {
+                case "--seconds":
+                    seconds = parsePositiveInt(requireValue(args, ++i, "--seconds"), "--seconds");
+                    break;
+                case "--events":
+                    events = requireValue(args, ++i, "--events");
+                    break;
+                case "--until":
+                    until = requireValue(args, ++i, "--until");
+                    break;
+                default:
+                    throw new IllegalArgumentException("unknown monitor option: " + args[i]);
+            }
+        }
+        final String untilApp;
+        final String untilType;
+        if (until != null) {
+            int split = until.indexOf(':');
+            if (split <= 0 || split == until.length() - 1) {
+                throw new IllegalArgumentException("--until expects APP:TYPE, got: " + until);
+            }
+            untilApp = until.substring(0, split);
+            untilType = until.substring(split + 1);
+        } else {
+            untilApp = null;
+            untilType = null;
+        }
+        final String[] eventList = events.split(",");
+        long deadline = System.currentTimeMillis() + seconds * 1000L;
+        int reconnects = 0;
+        boolean offlineAnnounced = false;
+        AtomicInteger received = new AtomicInteger();
+        CountDownLatch untilHit = new CountDownLatch(1);
+        // Last-known liveness per observed app; the post-reconnect reconcile diffs this against the node.
+        Map<String, Boolean> alive = new ConcurrentHashMap<>();
+        boolean subscribedOnce = false;
+        while (System.currentTimeMillis() < deadline && untilHit.getCount() > 0) {
+            AppMeshClientWSS wss = buildWssClient(node, provider);
+            AtomicBoolean disconnected = new AtomicBoolean();
+            try {
+                wss.subscribe(appName, eventList, event -> {
+                    if (MessageDemuxer.EVENT_TYPE_DISCONNECTED.equals(event.eventType)) {
+                        disconnected.set(true);
+                        return;
+                    }
+                    received.incrementAndGet();
+                    System.out.println("monitor " + node.name + " " + describeEvent(event));
+                    if ("START".equals(event.eventType)) {
+                        alive.put(event.appName, Boolean.TRUE);
+                    } else if ("EXIT".equals(event.eventType) || "REMOVED".equals(event.eventType)) {
+                        alive.put(event.appName, Boolean.FALSE);
+                    }
+                    if (untilType != null && untilType.equals(event.eventType)
+                            && ("*".equals(untilApp) || untilApp.equals(event.appName))) {
+                        untilHit.countDown();
+                    }
+                });
+                subscribedOnce = true;
+                offlineAnnounced = false;
+                if (reconnects == 0) {
+                    System.out.println("monitor " + node.name + " subscribed app=" + appName + " events=" + events);
+                } else {
+                    System.out.println("monitor " + node.name + " NODE RECOVERED");
+                    reconcile(wss, node, alive);
+                }
+                while (System.currentTimeMillis() < deadline && untilHit.getCount() > 0) {
+                    if (untilHit.await(1, TimeUnit.SECONDS)) {
+                        break;
+                    }
+                    if (disconnected.get() && !offlineAnnounced) {
+                        offlineAnnounced = true;
+                        reconnects++;
+                        System.out.println("monitor " + node.name + " NODE OFFLINE");
+                        break;
+                    }
+                }
+            } catch (Exception e) {
+                if (e instanceof AppMeshHttpException
+                        && ((AppMeshHttpException) e).getStatusCode() >= 400
+                        && ((AppMeshHttpException) e).getStatusCode() < 500) {
+                    // A 4xx answer is deterministic: fail fast, do not retry.
+                    throw e;
+                }
+                if (subscribedOnce && !offlineAnnounced) {
+                    offlineAnnounced = true;
+                    reconnects++;
+                    System.out.println("monitor " + node.name + " NODE OFFLINE (" + e.getMessage() + ")");
+                }
+                // Failed initial connects and reconnect attempts retry silently until the deadline.
+            } finally {
+                wss.close();
+            }
+            if (untilHit.getCount() == 0 || System.currentTimeMillis() >= deadline) {
+                break;
+            }
+            Thread.sleep(1000);
+        }
+        if (!subscribedOnce) {
+            throw new IOException("monitor never established a connection to "
+                    + urlHost(node.url) + ":" + wsPort(node));
+        }
+        System.out.println("monitor " + node.name + " summary events=" + received.get()
+                + " reconnects=" + reconnects);
+        if (until != null && untilHit.getCount() > 0) {
+            throw new IOException("expected event not received: " + until);
+        }
+    }
+
+    /** Reports observed-live apps after a reconnect: exited meanwhile (return_code) or gone entirely. */
+    private static void reconcile(AppMeshClient client, Node node, Map<String, Boolean> alive) throws IOException {
+        for (Map.Entry<String, Boolean> entry : new TreeMap<>(alive).entrySet()) {
+            if (!Boolean.TRUE.equals(entry.getValue())) {
+                continue;
+            }
+            String name = entry.getKey();
+            try {
+                JSONObject app = client.getApp(name);
+                if (app.has("return_code")) {
+                    System.out.println("monitor " + node.name + " " + name
+                            + " EXIT code=" + app.get("return_code") + " (reconciled)");
+                } else {
+                    System.out.println("monitor " + node.name + " " + name + " INTACT");
+                }
+            } catch (AppMeshHttpException e) {
+                if (e.getStatusCode() == 404) {
+                    System.out.println("monitor " + node.name + " " + name + " GONE (offline period)");
+                } else {
+                    throw e;
+                }
+            }
+        }
+    }
+
+    /** One line per server event: EXIT carries the code when the daemon could take one. */
+    private static String describeEvent(MessageDemuxer.AppEvent event) {
+        StringBuilder line = new StringBuilder(event.appName).append(' ').append(event.eventType);
+        if (event.data != null) {
+            if ("EXIT".equals(event.eventType)) {
+                line.append(event.data.has("exit_code") ? " code=" + event.data.get("exit_code") : " code=unknown");
+            } else if ("START".equals(event.eventType)) {
+                line.append(" pid=").append(event.data.optLong("pid", -1L));
+            } else if ("STATUS".equals(event.eventType)) {
+                line.append(" enabled=").append(event.data.optBoolean("enabled"));
+            }
+        }
+        return line.append(" seq=").append(event.sequence).toString();
+    }
+
+    /** The WebSocket port: node.ws_port when set (TLS nodes publish the daemon port separately), else the REST port. */
+    private static int wsPort(Node node) {
+        return node.wsPort != null ? node.wsPort : urlPort(node.url);
+    }
+
+    private static AppMeshClientWSS buildWssClient(Node node, TokenProvider provider) {
+        AppMeshClientWSS.Builder builder = new AppMeshClientWSS.Builder()
+                .host(urlHost(node.url))
+                .port(wsPort(node))
+                .agentPort(urlPort(node.url))
+                .plainTransport(!node.secure())
+                .tokenProvider(provider)
+                .connectTimeoutMs(10_000)
+                // 5s keepalive pings: a frozen node is detected in ~15s instead of ~60s.
+                .connectionLostTimeout(5);
+        if (node.ca != null) {
+            builder.caCert(node.ca);
+        }
+        if (node.cert != null) {
+            builder.clientCert(node.cert, node.key);
+        }
+        return builder.build();
+    }
+
+    private static String urlHost(String url) {
+        try {
+            return new java.net.URI(url).getHost();
+        } catch (java.net.URISyntaxException e) {
+            throw new IllegalArgumentException("invalid url: " + url);
+        }
+    }
+
+    private static int urlPort(String url) {
+        try {
+            java.net.URI uri = new java.net.URI(url);
+            if (uri.getPort() > 0) {
+                return uri.getPort();
+            }
+            return "http".equals(uri.getScheme()) ? 80 : 443;
+        } catch (java.net.URISyntaxException e) {
+            throw new IllegalArgumentException("invalid url: " + url);
+        }
+    }
+
     /** Direct bearer upload into the daemon file jail; a bind-mount work dir exercises inode vetting. */
     private static void upload(AppMeshClient client, String[] args) throws IOException {
         if (args.length != 2) {
@@ -1908,10 +2128,12 @@ public final class AppControl {
                 + "|sse-probe <app> <position> <max-seconds>|sse-collect <app> <seconds>"
                 + "|put-race <app> <count>"
                 + "|run-raw '<app json>' [--run-timeout s] [--lifecycle s] [--sync] [--read-timeout s]"
+                + "|monitor <app|*> [--seconds s] [--events A,B] [--until APP:TYPE]"
                 + "|upload <absolute-path> <content>}");
         System.err.println("node config: node.<name>.url node.<name>.mode=docker|native"
                 + " node.<name>.token_file node.<name>.ca/.cert/.key (per-node TLS; plain http needs none)"
-                + " node.<name>.client_id/.secret_file (client_credentials)");
+                + " node.<name>.client_id/.secret_file (client_credentials)"
+                + " node.<name>.ws_port (daemon WebSocket port for monitor)");
         System.err.println("register options: --port P --volume V --network N --env KEY=VALUE --secret-env KEY=VALUE"
                 + " --health-cmd CMD --description TEXT --metadata json --memory-mb MB --cpus N"
                 + " --restart always|no --no-start --registry-server S --registry-user U --registry-password-file F");
@@ -1919,6 +2141,8 @@ public final class AppControl {
                 + " --interval seconds --memory-mb MB (cgroup) --cpu-shares N (cgroup) --restart always|no --no-start");
         System.err.println("batch-run/register-many: --tasks/--count is the total across all nodes, "
                 + "split by each node's free memory and CPU before every dispatch.");
+        System.err.println("monitor: prints app events (EXIT carries code=N; code=unknown means the daemon"
+                + " could not take one); NODE OFFLINE/RECOVERED bracket a connection loss with a REST reconcile.");
         System.err.println("kill: DELETE the App; native processes get SIGKILL immediately, docker stops gracefully.");
     }
 }

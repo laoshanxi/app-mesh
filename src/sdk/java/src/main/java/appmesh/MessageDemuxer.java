@@ -330,7 +330,7 @@ public class MessageDemuxer {
             event.appName = json.optString("app_name", "");
             event.timestamp = json.optLong("timestamp", 0);
             event.sequence = json.optLong("sequence", 0);
-            event.data = json.has("data") ? json.getJSONObject("data") : null;
+            event.data = json.optJSONObject("data");
 
             String resolvedSubId = event.subscriptionId;
             if (resolvedSubId.isEmpty() && resp.headers != null) {

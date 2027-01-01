@@ -22,7 +22,8 @@ services:
       APPMESH_REST_PrometheusExporterListenPort: "0"
       APPMESH_AUTH_REFRESH_TOKEN: "false"
     ports:
-      - "${LISTEN_BIND:-0.0.0.0}:${PUBLIC_PORT:-16065}:6060"
+      # The plaintext daemon serves REST and WebSocket on one port; the agent port stays internal.
+      - "${LISTEN_BIND:-0.0.0.0}:${PUBLIC_PORT:-16065}:6063"
     volumes:
       - ./bundle:/data
     cap_drop:

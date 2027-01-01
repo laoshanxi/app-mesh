@@ -265,6 +265,39 @@ public class SubscribeTest {
         }
     }
 
+    @Test
+    public void testDemuxerDeliversEventWithoutData() throws Exception {
+        BlockingQueue<byte[]> queue = new LinkedBlockingQueue<>();
+        MessageDemuxer demuxer = new MessageDemuxer(queueReader(queue));
+        demuxer.start();
+        try {
+            final CountDownLatch delivered = new CountDownLatch(1);
+            final AtomicReference<MessageDemuxer.AppEvent> received = new AtomicReference<>();
+            demuxer.registerEventCallback("sub-null", event -> {
+                received.set(event);
+                delivered.countDown();
+            });
+
+            ResponseMessage resp = new ResponseMessage();
+            resp.uuid = "evt-null";
+            resp.requestUri = MessageDemuxer.EVENT_URI;
+            resp.httpStatus = 200;
+            resp.headers = new HashMap<>();
+            // The daemon dispatches APP_REMOVED with a null payload.
+            resp.body = ("{\"subscription_id\":\"sub-null\",\"event_type\":\"REMOVED\","
+                    + "\"app_name\":\"gone-app\",\"timestamp\":0,\"sequence\":9,\"data\":null}")
+                    .getBytes(StandardCharsets.UTF_8);
+            queue.put(resp.serialize());
+
+            assertTrue(delivered.await(5, TimeUnit.SECONDS), "REMOVED event with null data not delivered");
+            assertEquals("REMOVED", received.get().eventType);
+            assertEquals("gone-app", received.get().appName);
+            assertNull(received.get().data);
+        } finally {
+            demuxer.stop();
+        }
+    }
+
     private static byte[] eventFrame(String subId, long seq) throws IOException {
         ResponseMessage resp = new ResponseMessage();
         resp.uuid = "evt-" + seq;

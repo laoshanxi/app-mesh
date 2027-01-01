@@ -16,7 +16,7 @@
         <dependency>
             <groupId>io.github.laoshanxi</groupId>
             <artifactId>appmesh</artifactId>
-            <version>3.2.15</version>
+            <version>3.2.16</version>
         </dependency>
         <dependency>
             <groupId>org.json</groupId>

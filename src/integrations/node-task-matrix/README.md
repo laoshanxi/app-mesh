@@ -32,7 +32,7 @@ Design rules:
       ┌─────▼─────┐ ┌─────▼─────┐ ┌─────▼─────┐ ┌─────▼─────┐ ┌─────▼─────┐ ┌─────▼─────┐
       │ ecs1 ctr  │ │ ecs2 ctr  │ │ ecs3 nat  │ │ ecs4 nat  │ │ ecs5 nat  │ │ ecs6 ctr  │
       │docker.sock│ │docker.sock│ │ no Docker │ │ no Docker │ │ no Docker │ │ no Docker │
-      │ :6060     │ │ :6060     │ │ :6060     │ │ :6060     │ │ :6060     │ │ /data:6060│
+      │ :6060     │ │ :6060     │ │ :6060     │ │ :6060     │ │ :6060     │ │ /data:6063│
       └───────────┘ └───────────┘ └───────────┘ └───────────┘ └───────────┘ └───────────┘
 ```
 
@@ -45,8 +45,9 @@ Design rules:
 
 | Port | Component | Published | Notes |
 |---|---|---|---|
-| 6060 | Go agent HTTPS REST | **Only published port** (all nodes) | Entry for the control side: TLS + Bearer |
+| 6060 | Go agent HTTPS REST | **Only published port** (ecs1-ecs5) | Entry for the control side: TLS + Bearer |
 | 6062 | daemon TCP API | No | Internal agent forwarding |
+| 6063 | daemon WebSocket + REST (plaintext) | **Only published port** (ecs6) | Serves both REST and event subscriptions (`monitor`, section 8.7) |
 | 6061 | Prometheus | No | Off by default (0) |
 | 6065-6068 | Dex listeners | No | Loopback only |
 | 443 / 6070 | UI / MCP | Not started | Not deployed |
@@ -298,7 +299,7 @@ Scenario 6 copies the runtime out of the CI-published App Mesh image into a self
 ```bash
 sudo ./scripts/pack-case6.sh --dest /data --user admin
 docker run -d --name ecs6 --restart always --init -u "$(id -u admin):$(id -g admin)" \
-    -p 16065:6060 -v /data:/data python:slim-trixie /data/start.sh   # first boot creates work/
+    -p 16065:6063 -v /data:/data python:slim-trixie /data/start.sh   # first boot creates work/
 printf 'strong-admin-password\n' | docker exec -i -u "$(id -u admin):$(id -g admin)" ecs6 \
     /data/appmesh/script/appmesh-auth.sh set-initial-password
 docker stop ecs6
@@ -399,6 +400,23 @@ These actions drive one request with explicit cursors, raw run queries, or bound
 | File upload | `upload <absolute-path> <content>` |
 
 `output-at` prints one line with the HTTP status, the daemon `X-Output-Position` cursor, the exit code, and the output head. `sse-probe` ends in bounds when the daemon rejects the cursor, ends the stream with an error frame, or closes it; only a stream that stays open fails. `run-raw` prints the status, the `X-App-Name`, `X-Output-Truncated`, and `X-Output-Position` headers, and the body head.
+
+### 8.7 Exit Monitor (example)
+
+`monitor` is the exit-monitoring example. It subscribes to app events over the daemon WebSocket (`node.<name>.ws_port`) and prints every transition. Use `logs` or `result` at any time to pull output; the monitor does not duplicate that.
+
+| Task | Command |
+|---|---|
+| Watch one app until it exits | `monitor worker-ecs6 --until worker-ecs6:EXIT` |
+| Watch all apps on the node | `monitor '*'` |
+| Fixed sample window | `monitor '*' --seconds 30` |
+| Custom event set | `monitor '*' --events START,EXIT,STDOUT` |
+
+- Event lines print `monitor <node> <app> <TYPE> [detail] seq=N`. `EXIT` carries `code=N` when the daemon could take one; `code=unknown` means the process died without a retrievable code. `START` carries the pid. `STATUS` carries `enabled`.
+- A connection loss prints `NODE OFFLINE` once and retries until the deadline. After a successful re-subscribe it prints `NODE RECOVERED` and reconciles over REST: an observed-live app that exited during the outage prints `EXIT code=N (reconciled)`, a registration that vanished prints `GONE (offline period)`, a survivor prints `INTACT`.
+- A deterministic 4xx answer fails fast; only connection losses reconnect.
+- `kill` deletes the app together with its subscription.
+- The WebSocket port defaults to the REST port, which fits plain daemon-direct nodes such as ecs6 (one plaintext port serves both). Set `node.<name>.ws_port` only when the node publishes the daemon WebSocket on a different port; TLS nodes must publish the daemon WebSocket port because the agent does not forward WebSocket upgrades.
 
 ## 9. Test Matrix
 

@@ -133,7 +133,7 @@ else
     RUN_SPEC="\$(id -u ${RUN_USER}):\$(id -g ${RUN_USER})"
 fi
 echo "packed ${APP_DIR}, ${SCRIPTS_DIR}, ${TOOLS_DIR} and ${DEST}/start.sh from ${IMAGE} (owner ${RUN_USER}); next steps:"
-echo "  docker run -d --name ecs6 --restart always --init -u ${RUN_SPEC} -p 16065:6060 -v ${DEST}:/data python:slim-trixie /data/start.sh"
+echo "  docker run -d --name ecs6 --restart always --init -u ${RUN_SPEC} -p 16065:6063 -v ${DEST}:/data python:slim-trixie /data/start.sh"
 echo "  printf '<password>\n' | docker exec -i -u ${RUN_SPEC} ecs6 /data/appmesh/script/appmesh-auth.sh set-initial-password"
 echo "  docker stop ecs6 && sudo ${HERE}/apply-role.sh --file ${APP_DIR}/work/config/authorization.yaml task"
 echo "  uncomment APPMESH_REST_AnonymousRoles in ${APP_DIR}/appmesh.default, then: docker start ecs6"

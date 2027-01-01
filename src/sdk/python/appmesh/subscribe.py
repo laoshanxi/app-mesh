@@ -184,7 +184,7 @@ class MessageDemuxer:
                 app_name=event_data.get("app_name", ""),
                 timestamp=event_data.get("timestamp", 0),
                 sequence=event_data.get("sequence", 0),
-                data=event_data.get("data", {}),
+                data=event_data.get("data") or {},
             )
 
             sub_id = event.subscription_id or resp.headers.get("X-Subscription-Id", "")
