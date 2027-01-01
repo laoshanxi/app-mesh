@@ -360,28 +360,53 @@ void StdoutPump::teeToDisk(const char *data, size_t length)
 	const static char fname[] = "StdoutPump::teeToDisk() ";
 	// REST reader threads share this mutex, so hold it only across the write.
 	std::lock_guard guard(*m_diskMutex);
+	if (m_diskTeeBroken)
+		return;
 	if (m_diskMaxBytes > 0 && !m_stdoutFileName.empty() && m_diskWritten > 0 &&
 		(m_diskWritten >= m_diskMaxBytes || length > m_diskMaxBytes - m_diskWritten))
 	{
 		std::error_code ec;
-		fs::copy_file(fs::path(m_stdoutFileName), fs::path(m_stdoutFileName + STDOUT_BAK_POSTFIX),
-					  fs::copy_options::overwrite_existing, ec);
+		fs::rename(fs::path(m_stdoutFileName), fs::path(m_stdoutFileName + STDOUT_BAK_POSTFIX), ec);
 		if (ec)
-			LOG_WAR << fname << "backup failed for app=" << m_appName << " file=<" << m_stdoutFileName
-					<< ">: " << ec.message();
+		{
+			// The cap can no longer be enforced: stop the tee instead of retry-spamming and growing unbounded.
+			LOG_WAR << fname << "rotation rename failed for app=" << m_appName << " file=<" << m_stdoutFileName
+					<< ">: " << ec.message() << ", disk tee stopped";
+			m_diskTeeBroken = true;
+		}
 		else
 		{
-			// copy_file can drop owner read bits (observed 0200); realign the backup with the source mode.
-			struct stat st;
-			if (::fstat(m_diskWrite, &st) != 0 ||
-				::chmod((m_stdoutFileName + STDOUT_BAK_POSTFIX).c_str(), st.st_mode & 0777) != 0)
-				LOG_WAR << fname << "backup chmod failed for app=" << m_appName << " errno=" << errno;
+			// Same flags/mode as AppProcess's run-open: readers splice the backup in as the prefix page.
+			AtomicHandleGuard next(::open(m_stdoutFileName.c_str(), O_CREAT | O_WRONLY | O_TRUNC | O_APPEND, 0666));
+			if (!next.valid())
+			{
+				// The fd now points at the backup: the next rotation round would rename a fresh file over that
+				// prefix (or append past the cap unbounded), so the tee stops.
+				LOG_WAR << fname << "reopen failed for app=" << m_appName << " file=<" << m_stdoutFileName
+						<< " errno=" << errno << ">: disk tee stopped";
+				m_diskTeeBroken = true;
+			}
+			else
+			{
+				// dup2 keeps the fd number stable: AppProcess's guard closes that number at teardown.
+				int rc;
+				do
+				{
+					rc = ::dup2(next.get(), m_diskWrite);
+				} while (rc < 0 && errno == EINTR);
+				if (rc < 0)
+				{
+					LOG_WAR << fname << "fd reopen failed for app=" << m_appName << " errno=" << errno
+							<< ">: disk tee stopped";
+					m_diskTeeBroken = true;
+				}
+				else
+					m_diskWritten = 0;
+			}
 		}
-		if (::ftruncate(m_diskWrite, 0) != 0)
-			LOG_WAR << fname << "ftruncate failed for app=" << m_appName << " errno=" << errno;
-		::lseek(m_diskWrite, 0, SEEK_SET);
-		m_diskWritten = 0;
 	}
+	if (m_diskTeeBroken)
+		return;
 	size_t written = 0;
 	while (written < length)
 	{

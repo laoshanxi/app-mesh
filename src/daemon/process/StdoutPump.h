@@ -52,12 +52,15 @@ private:
 	ino_t m_pipeStatIno{0};
 	mode_t m_pipeStatMode{0};
 	bool m_statValid{false};
-	const int m_diskWrite; // AppProcess owns this handle
+	// AppProcess owns this handle; rotation dup2s the fresh file onto the same fd number.
+	const int m_diskWrite;
 	// shared_ptr so the mutex outlives whichever (pump or AppProcess) destructs first.
 	const std::shared_ptr<std::mutex> m_diskMutex;
 	const std::string m_stdoutFileName;
 	const size_t m_diskMaxBytes{0};
 	size_t m_diskWritten{0};
+	// Set when rotation fails: further writes would land in the backup or grow past the cap, so the tee stops.
+	bool m_diskTeeBroken{false};
 	// m_eof, m_stopped, m_pollActive are atomic; every other member is touched only by the poller or detached stop().
 	std::atomic<bool> m_eof{false};
 	std::atomic<bool> m_stopped{false};

@@ -42,7 +42,9 @@ namespace bp2 = boost::process::v2;
 
 namespace
 {
+#if defined(__linux__)
 	std::atomic<int> s_cgroupLeafIndex{0};
+#endif
 
 #if !defined(_WIN32)
 	// Child stdout redirection pipe: returns {readEnd, writeEnd}, or {-1, -1} on failure.

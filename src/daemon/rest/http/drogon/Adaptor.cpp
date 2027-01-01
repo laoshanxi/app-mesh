@@ -543,8 +543,10 @@ namespace
 	{
 		auto sink = std::make_shared<SseStream>(Utility::shortID(), SSE_HEARTBEAT_MILLISECONDS);
 		SseStreamRegistry::instance()->emplace(sink, sink->id());
+		// Heartbeats keep healthy streams under the 120s idle kick; a peer that stops reading gets
+		// no socket progress and is terminated here, resuming from its position cursor on reconnect.
 		auto resp = drogon::HttpResponse::newAsyncStreamResponse([sink](drogon::ResponseStreamPtr stream)
-																 { sink->attachStream(std::move(stream)); }, true); // disableKickoffTimeout: LLM streams sit idle for minutes
+																 { sink->attachStream(std::move(stream)); });
 		if (!resp)
 		{
 			SseStreamRegistry::instance()->erase(sink->id());
