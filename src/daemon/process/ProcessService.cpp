@@ -47,12 +47,7 @@ ProcessService::ProcessService()
 	LOG_DBG << fname;
 	try
 	{
-		m_ioThread = std::thread(
-			[this]()
-			{
-				Utility::setThreadName("appmesh-proc");
-				m_ioContext.run();
-			});
+		m_ioThread = std::thread([this]() { runServiceLoop(m_ioContext, "appmesh-proc", "ProcessService::runServiceLoop(io) "); });
 		m_ioThreadId = m_ioThread.get_id();
 	}
 	catch (const std::exception &ex)
@@ -169,8 +164,24 @@ void ProcessService::shutdown()
 		LOG_CRT << fname << "called on a service thread, skipping join";
 		return;
 	}
+	// Drain is best effort: a throw during the drain must not escape shutdown() or skip the joins below.
+	const auto drainContext = [](boost::asio::io_context &context)
+	{
+		try
+		{
+			context.run_for(SHUTDOWN_DRAIN_TIMEOUT);
+		}
+		catch (const std::exception &ex)
+		{
+			LOG_CRT << fname << "drain failed: " << ex.what();
+		}
+		catch (...)
+		{
+			LOG_CRT << fname << "drain failed";
+		}
+	};
 	m_workGuard.reset();
-	m_ioContext.run_for(SHUTDOWN_DRAIN_TIMEOUT);
+	drainContext(m_ioContext);
 	m_ioContext.stop();
 	if (m_ioThread.joinable())
 		m_ioThread.join();
@@ -196,7 +207,7 @@ void ProcessService::shutdown()
 	{
 		std::lock_guard lock(m_callbackMutex);
 		m_callbackGuard.reset();
-		m_callbackContext.run_for(SHUTDOWN_DRAIN_TIMEOUT);
+		drainContext(m_callbackContext);
 		m_callbackContext.stop();
 		if (m_callbackThread.joinable())
 			m_callbackThread.join();
@@ -226,6 +237,31 @@ bool ProcessService::onPollThread() const
 	return std::this_thread::get_id() == m_pollThreadId;
 }
 
+void ProcessService::runServiceLoop(boost::asio::io_context &context, const char *threadName, const char *logTag)
+{
+	Utility::setThreadName(threadName);
+	while (true)
+	{
+		try
+		{
+			context.run();
+			return; // stop() is the only normal exit while the work guard is held.
+		}
+		catch (const std::exception &ex)
+		{
+			LOG_CRT << logTag << "task threw; resuming the service loop: " << ex.what();
+		}
+		catch (...)
+		{
+			LOG_CRT << logTag << "task threw; resuming the service loop";
+		}
+		// restart() must stay single-runner: the shutdown drain only runs with m_stopped set.
+		if (m_stopped.load(std::memory_order_acquire))
+			return;
+		context.restart();
+	}
+}
+
 void ProcessService::ensureCallbackThread()
 {
 	std::lock_guard lock(m_callbackMutex);
@@ -233,12 +269,7 @@ void ProcessService::ensureCallbackThread()
 	// after shutdown() joined — it would never be joined.
 	if (m_stopped.load(std::memory_order_acquire) || m_callbackThread.get_id() != std::thread::id())
 		return;
-	m_callbackThread = std::thread(
-		[this]()
-		{
-			Utility::setThreadName("appmesh-exit");
-			m_callbackContext.run();
-		});
+	m_callbackThread = std::thread([this]() { runServiceLoop(m_callbackContext, "appmesh-exit", "ProcessService::runServiceLoop(exit) "); });
 	m_callbackThreadId = m_callbackThread.get_id();
 }
 
@@ -249,11 +280,6 @@ void ProcessService::ensurePollThread()
 	// after shutdown() joined — it would never be joined.
 	if (m_stopped.load(std::memory_order_acquire) || m_pollThread.get_id() != std::thread::id())
 		return;
-	m_pollThread = std::thread(
-		[this]()
-		{
-			Utility::setThreadName("appmesh-poll");
-			m_pollContext.run();
-		});
+	m_pollThread = std::thread([this]() { runServiceLoop(m_pollContext, "appmesh-poll", "ProcessService::runServiceLoop(poll) "); });
 	m_pollThreadId = m_pollThread.get_id();
 }

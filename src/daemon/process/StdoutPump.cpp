@@ -60,7 +60,9 @@ public:
 		}
 		// Do not hold the registry lock while waiting: the poller takes it after
 		// finishing a callback.
-		while (key->m_pollActive.load(std::memory_order_acquire))
+		// Dekker pairing, all seq-cst (or a stale-snapshot callback can touch the buffers during stop()'s drain):
+		// this spin's load, stop()'s m_stopped exchange, both m_pollActive store(true)s, and handleReadable/flushIdle's m_stopped checks.
+		while (key->m_pollActive.load(std::memory_order_seq_cst))
 			std::this_thread::sleep_for(std::chrono::milliseconds(1));
 	}
 
@@ -167,7 +169,7 @@ private:
 				{
 					// A throw out of the callback would terminate the daemon; the pump
 					// stays registered and retries on the next event.
-					pump->m_pollActive.store(true, std::memory_order_release);
+					pump->m_pollActive.store(true, std::memory_order_seq_cst);
 					try
 					{
 						pump->handleReadable();
@@ -191,7 +193,7 @@ private:
 			{
 				// Coalesce pass: emits batches whose window has aged out even when
 				// sibling pipes kept poll() returning data every cycle.
-				pump->m_pollActive.store(true, std::memory_order_release);
+				pump->m_pollActive.store(true, std::memory_order_seq_cst);
 				try
 				{
 					pump->flushIdle();
@@ -260,7 +262,7 @@ void StdoutPump::activate()
 void StdoutPump::stop()
 {
 	const static char fname[] = "StdoutPump::stop() ";
-	if (m_stopped.exchange(true, std::memory_order_acq_rel))
+	if (m_stopped.exchange(true, std::memory_order_seq_cst))
 		return;
 	// Unconditional and idempotent: also detaches a pump whose activate() is
 	// still queued or raced, and waits out any in-flight poller callback.
@@ -319,7 +321,7 @@ void StdoutPump::stop()
 void StdoutPump::handleReadable()
 {
 	const static char fname[] = "StdoutPump::handleReadable() ";
-	if (m_stopped.load(std::memory_order_acquire))
+	if (m_stopped.load(std::memory_order_seq_cst))
 		return;
 	while (true)
 	{
@@ -348,7 +350,7 @@ void StdoutPump::handleReadable()
 
 void StdoutPump::flushIdle()
 {
-	if (m_stopped.load(std::memory_order_acquire) || m_batch.empty())
+	if (m_stopped.load(std::memory_order_seq_cst) || m_batch.empty())
 		return;
 	if (std::chrono::steady_clock::now() - m_batchSince < std::chrono::milliseconds(PUMP_POLL_MS))
 		return;

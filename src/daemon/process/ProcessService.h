@@ -10,8 +10,8 @@
 #include <boost/asio/executor_work_guard.hpp>
 #include <boost/asio/io_context.hpp>
 
-/// Single-threaded asio service for process engine I/O: exit waits and pump lifecycle; a second thread runs exit callbacks.
-/// Everything posted here runs on that one thread, so pump state stays confined to it (pipes are polled by the shared pump poller).
+/// Asio service for process engine I/O: exit waits and pump lifecycle; a second thread runs exit callbacks, a third runs liveness polls.
+/// Handlers run on their service thread; shutdown's bounded drain also runs the io and callback queues on the caller thread (pipes are polled by the shared pump poller).
 class ProcessService
 {
 public:
@@ -44,6 +44,8 @@ private:
 	bool onPollThread() const;
 	void ensureCallbackThread();
 	void ensurePollThread();
+	/// Body of the three service threads: a throwing task must not kill the daemon.
+	void runServiceLoop(boost::asio::io_context &context, const char *threadName, const char *logTag);
 
 	/// One dispatchSync wait; released by shutdown after the io thread joins.
 	struct SyncWaiter;
