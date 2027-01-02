@@ -186,14 +186,19 @@ if selected ecs3; then
     expect_output "D/ecs3 result log output"      "rc-marker" --node ecs3 result rc-ecs3
     expect_ok     "D/ecs3 delete exited task" --node ecs3 delete rc-ecs3
 fi
-# Case-6 specifics: anonymous principal and the co-located /data/scripts tasks.
-if selected ecs6; then
-    expect_output "D/ecs6 anonymous principal"   "system:anonymous" --node ecs6 permissions
-    expect_output "D/ecs6 bundled script one-shot" "case6-job-ok" --node ecs6 run-native "python3 /data/scripts/job.py"
-    expect_ok     "D/ecs6 register bundled worker" --node ecs6 register-native "worker-ecs6" "python3 /data/scripts/worker.py"
-    expect_output "D/ecs6 bundled worker logs"   "case6-worker-started" --node ecs6 logs worker-ecs6
-    expect_ok     "D/ecs6 kill bundled worker"   --node ecs6 kill worker-ecs6
-fi
+# Bundle-node specifics: the principal (token on ecs4, anonymous on ecs6) and
+# the co-located /data/scripts tasks.
+for node in ecs4 ecs6; do
+    if selected "${node}"; then
+        # The anonymous principal prints its name; the token principal shows only the role binding.
+        if [ "${node}" = "ecs6" ]; then PRINCIPAL="system:anonymous"; else PRINCIPAL='"task-operator"'; fi
+        expect_output "D/${node} principal"               "${PRINCIPAL}" --node "${node}" permissions
+        expect_output "D/${node} bundled script one-shot" "bundle-job-ok" --node "${node}" run-native "python3 /data/scripts/job.py"
+        expect_ok     "D/${node} register bundled worker" --node "${node}" register-native "worker-${node}" "python3 /data/scripts/worker.py"
+        expect_output "D/${node} bundled worker logs"     "bundle-worker-started" --node "${node}" logs "worker-${node}"
+        expect_ok     "D/${node} kill bundled worker"     --node "${node}" kill "worker-${node}"
+    fi
+done
 
 echo "=== F. output cursor, run edge and scheduler cadence ==="
 first_docker=""
@@ -432,14 +437,16 @@ if [ "${NTM_STRESS:-0}" = "1" ]; then
     # O5: daemon restart during a native run orphans work/workspaces/<principal>/<run>.
     if [ -n "${first_native}" ]; then
         echo "-- O5 ${first_native}: daemon restart during a live native one-shot run"
+        O5_WORK=$(docker exec "${first_native}" sh -c \
+            '[ -d /opt/appmesh/work ] && echo /opt/appmesh/work || echo /data/appmesh/work')
         run --node "${first_native}" run-native 'sleep 90' >/dev/null 2>&1 &
         O5_PID=$!
         sleep 5
         docker restart "${first_native}" >/dev/null
         wait "${O5_PID}" || true
         sleep 2
-        O5_LEFT=$(docker exec "${first_native}" bash -c \
-            "find /opt/appmesh/work/workspaces -mindepth 2 -type d 2>/dev/null | wc -l" || echo 0)
+        O5_LEFT=$(docker exec "${first_native}" sh -c \
+            "find ${O5_WORK}/workspaces -mindepth 2 -type d 2>/dev/null | wc -l" || echo 0)
         if [ "${O5_LEFT}" -gt 0 ]; then
             echo "PROBE O5: REPRODUCED (${O5_LEFT} orphaned run workspace(s) after restart)"
             PROBE_FOUND=$((PROBE_FOUND + 1))

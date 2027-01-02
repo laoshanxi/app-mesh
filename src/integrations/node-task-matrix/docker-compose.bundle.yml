@@ -1,8 +1,7 @@
-# Case-6 portable node stand-in: runs the bundle produced by scripts/pack-case6.sh
-# from /data as a non-root user, mirroring the production layout. The bundle carries
-# its own curl and openssl, so any python3 container works.
-#   scripts/pack-case6.sh --dest ./bundle --user <uid>   then: docker compose -f docker-compose.case6.yml up -d
-name: ${COMPOSE_PROJECT_NAME:-appmesh-case6}
+# Bundle node stand-in (scenario 4 token / scenario 6 anonymous): runs the
+# pack-bundle.sh output from /data as a non-root user; any python3 container works.
+#   scripts/pack-bundle.sh --dest ./bundle --user <uid>   then: docker compose -f docker-compose.bundle.yml up -d
+name: ${COMPOSE_PROJECT_NAME:-appmesh-bundle}
 
 services:
   appmesh:
@@ -12,20 +11,23 @@ services:
     restart: always
     # The daemon execs into PID 1; docker's init reaps orphaned task processes.
     init: true
-    # The python base image defaults to root; the case-6 node runs the daemon as a plain user.
-    user: "${CASE6_UID:-1000}:${CASE6_GID:-1000}"
+    # The python base image defaults to root; the bundle node runs the daemon as a plain user.
+    user: "${BUNDLE_UID:-1000}:${BUNDLE_GID:-1000}"
     # Insurance for PYTHON_IMAGE swaps that define an ENTRYPOINT; start.sh must run directly.
     entrypoint: []
     command: ["/data/start.sh"]
     environment:
+      # Token variant (scenario 4): keep empty; requests need a bearer token.
+      # Anonymous variant (scenario 6): set to the role written by apply-role.sh.
       APPMESH_REST_AnonymousRoles: "${ANONYMOUS_ROLES:-}"
       APPMESH_REST_PrometheusExporterListenPort: "0"
       APPMESH_AUTH_REFRESH_TOKEN: "false"
     ports:
       # The plaintext daemon serves REST and WebSocket on one port; the agent port stays internal.
-      - "${LISTEN_BIND:-0.0.0.0}:${PUBLIC_PORT:-16065}:6063"
+      - "${LISTEN_BIND:-0.0.0.0}:${PUBLIC_PORT:-16066}:6063"
     volumes:
-      - ./bundle:/data
+      # One bundle tree per node; two nodes must never share one work dir.
+      - "${BUNDLE_DIR:-./bundle}:/data"
     cap_drop:
       - ALL
     security_opt:

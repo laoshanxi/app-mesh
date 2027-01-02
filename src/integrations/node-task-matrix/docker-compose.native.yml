@@ -1,4 +1,4 @@
-# Native-task node (scenario 3 mTLS / scenario 4 plain HTTP).
+# Native-task node (scenario 3 mTLS / scenario 5 one-way TLS).
 # Same as docker-compose.yml but without the Docker socket: applications run as
 # native processes (shell, python) child to the daemon, not containers.
 name: ${COMPOSE_PROJECT_NAME:-appmesh-node}
@@ -10,8 +10,8 @@ services:
     hostname: ${NODE_NAME:-appmesh}
     restart: always
     environment:
-      # TLS mode per scenario: mTLS (VERIFY_CLIENT=true), one-way TLS
-      # (VERIFY_CLIENT=false), plain HTTP (SSL_ENABLED=false, certs unused).
+      # TLS mode per scenario: mTLS (VERIFY_CLIENT=true, ecs3),
+      # one-way TLS (VERIFY_CLIENT=false, ecs5).
       APPMESH_REST_SSL_SSLEnabled: "${SSL_ENABLED:-true}"
       APPMESH_REST_SSL_VerifyClient: "${VERIFY_CLIENT:-true}"
       APPMESH_REST_SSL_VerifyServer: "${VERIFY_SERVER:-true}"

@@ -22,8 +22,9 @@ node.ecs3.token_file=/opt/appmesh-control/tokens/ecs3.token
 node.ecs3.mode=native
 
 # Scenario 4 (ecs4): native command tasks over plain HTTP behind an enterprise
-# microservice gateway. No certificates; the token still authorizes requests.
-node.ecs4.url=http://10.0.0.14:6060
+# gateway, deployed from the portable bundle (pack-bundle.sh). One plaintext
+# port serves REST and WebSocket; no certificates, the token still authorizes.
+node.ecs4.url=http://10.0.0.14:6063
 node.ecs4.token_file=/opt/appmesh-control/tokens/ecs4.token
 node.ecs4.mode=native
 

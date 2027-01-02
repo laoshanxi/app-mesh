@@ -324,3 +324,7 @@ llm-agent-workspace/
 *.cer
 *.jks
 *.p12
+
+# Node task matrix bundle stand-in (pack-bundle.sh output)
+src/integrations/node-task-matrix/bundle*/
+src/integrations/node-task-matrix/run/

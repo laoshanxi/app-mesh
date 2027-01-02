@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 set -euo pipefail
-# Packs the case-6 portable node: copies the App Mesh runtime out of the
-# CI-published image into <dest>/appmesh, adds the python task scripts as
-# <dest>/scripts, carries the curl/openssl tools the runtime shells out to as
+# Packs the portable bundle node (scenarios 4 and 6): copies the App Mesh runtime
+# out of the CI-published image into <dest>/appmesh, adds the python task scripts
+# as <dest>/scripts, carries the curl/openssl tools the runtime shells out to as
 # <dest>/tools, and writes the <dest>/start.sh launcher for a python container.
-#   pack-case6.sh [--image laoshanxi/appmesh:latest] [--dest /data] [--user admin] [--force]
+#   pack-bundle.sh [--image laoshanxi/appmesh:latest] [--dest /data] [--user admin] [--force]
 
 IMAGE=${APPMESH_IMAGE:-laoshanxi/appmesh:latest}
 DEST=/data
@@ -55,7 +55,7 @@ cleanup() {
     if [[ "${DONE}" -eq 1 || ( ! -e "${KEPT}/work" && ! -e "${KEPT}/appmesh.default" ) ]]; then
         rm -rf "${KEPT}" || true
     else
-        echo "pack-case6: kept unrecovered node state in ${KEPT}" >&2
+        echo "pack-bundle: kept unrecovered node state in ${KEPT}" >&2
     fi
     exit "${rc}"
 }
@@ -84,15 +84,16 @@ docker cp "${CID}:/usr/bin/openssl" "${TOOLS_DIR}/bin/openssl"
 LIBS=$(docker run --rm --entrypoint sh "${IMAGE}" -c \
     "ldd /usr/bin/curl /usr/bin/openssl 2>/dev/null | awk '{print \$3}' | grep '^/' |
         grep -v -E 'ld-linux|libc\.so\.6|libm\.so|libdl\.so|libpthread\.so|librt\.so|libresolv\.so' | sort -u")
-[[ -n "${LIBS}" ]] || { echo "pack-case6: empty tool library closure" >&2; exit 1; }
+[[ -n "${LIBS}" ]] || { echo "pack-bundle: empty tool library closure" >&2; exit 1; }
 # -L: the list names soname symlinks (libcurl.so.4 -> libcurl.so.4.8.0); copy the real files.
 while read -r lib; do docker cp -L "${CID}:${lib}" "${TOOLS_DIR}/lib/" >/dev/null; done <<< "${LIBS}"
 
 cat > "${APP_DIR}/appmesh.default" <<EOF
-# Case-6 portable node: plain HTTP, no client certificates.
+# Portable bundle node: plain HTTP on all interfaces, no client certificates.
 APPMESH_REST_SSL_SSLEnabled=false
 APPMESH_REST_RestListenAddress=0.0.0.0
-# The role must exist at startup: uncomment after apply-role.sh wrote task-operator, then restart.
+# Anonymous variant (scenario 6) uncomments after apply-role.sh wrote the role;
+# the token variant (scenario 4) keeps authentication mandatory.
 #APPMESH_REST_AnonymousRoles=task-operator
 EOF
 
@@ -133,7 +134,8 @@ else
     RUN_SPEC="\$(id -u ${RUN_USER}):\$(id -g ${RUN_USER})"
 fi
 echo "packed ${APP_DIR}, ${SCRIPTS_DIR}, ${TOOLS_DIR} and ${DEST}/start.sh from ${IMAGE} (owner ${RUN_USER}); next steps:"
-echo "  docker run -d --name ecs6 --restart always --init -u ${RUN_SPEC} -p 16065:6063 -v ${DEST}:/data python:slim-trixie /data/start.sh"
-echo "  printf '<password>\n' | docker exec -i -u ${RUN_SPEC} ecs6 /data/appmesh/script/appmesh-auth.sh set-initial-password"
-echo "  docker stop ecs6 && sudo ${HERE}/apply-role.sh --file ${APP_DIR}/work/config/authorization.yaml task"
-echo "  uncomment APPMESH_REST_AnonymousRoles in ${APP_DIR}/appmesh.default, then: docker start ecs6"
+echo "  docker run -d --name <node> --restart always --init -u ${RUN_SPEC} -p <host-port>:6063 -v ${DEST}:/data python:slim-trixie /data/start.sh"
+echo "  printf '<password>\n' | docker exec -i -u ${RUN_SPEC} <node> /data/appmesh/script/appmesh-auth.sh set-initial-password"
+echo "  docker stop <node> && sudo ${HERE}/apply-role.sh --file ${APP_DIR}/work/config/authorization.yaml task"
+echo "  scenario 4 (token): docker start <node>, then issue a token (README 7.5)"
+echo "  scenario 6 (anonymous): uncomment APPMESH_REST_AnonymousRoles in ${APP_DIR}/appmesh.default, then: docker start <node>"

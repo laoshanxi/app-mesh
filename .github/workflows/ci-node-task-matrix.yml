@@ -9,7 +9,7 @@ on:
         description: "Run the optional stress probes in test-matrix.sh (D5/O4/O5)"
         type: boolean
         default: false
-      case6:
+      ecs6:
         description: "Also stand up the scenario-6 portable bundle node (ecs6)"
         type: boolean
         default: false
@@ -33,7 +33,7 @@ jobs:
       contents: read
     env:
       NODES: "ecs1 ecs2 ecs3 ecs4 ecs5"
-      HAS_CASE6: ${{ inputs.case6 }}
+      HAS_ECS6: ${{ inputs.ecs6 }}
 
     steps:
       - uses: actions/checkout@v7
@@ -62,29 +62,26 @@ jobs:
             --node ecs5=127.0.0.1,localhost \
             --control control
 
-      # Topology: ecs1/ecs2 use docker-compose.yml (Docker socket mounted, tasks as
-      # containers); ecs3/4/5 use docker-compose.native.yml (no socket, native tasks).
-      # ecs4 is plain HTTP, ecs2/ecs5 one-way TLS, ecs1/ecs3 mTLS. One run dir per node
-      # so the ./work bind mounts do not collide.
-      - name: Start nodes ecs1-ecs5 (docker compose)
+      # Topology: ecs1/2 compose with the Docker socket; ecs3/5 compose native
+      # (mTLS / one-way TLS); ecs4/6 bundle nodes (token / anonymous). One run
+      # dir per node so the bind mounts do not collide.
+      - name: Start nodes ecs1, ecs2, ecs3, ecs5 (docker compose)
         working-directory: ${{ env.MATRIX_DIR }}
         run: |
           set -e
           DOCKER_GID=$(stat -c '%g' /var/run/docker.sock)
-          declare -A PORT=( [ecs1]=16061 [ecs2]=16062 [ecs3]=16063 [ecs4]=16064 [ecs5]=16065 )
+          declare -A PORT=( [ecs1]=16061 [ecs2]=16062 [ecs3]=16063 [ecs5]=16065 )
           declare -A COMPOSE=( [ecs1]=docker-compose.yml [ecs2]=docker-compose.yml \
-            [ecs3]=docker-compose.native.yml [ecs4]=docker-compose.native.yml [ecs5]=docker-compose.native.yml )
-          for node in ecs1 ecs2 ecs3 ecs4 ecs5; do
+            [ecs3]=docker-compose.native.yml [ecs5]=docker-compose.native.yml )
+          for node in ecs1 ecs2 ecs3 ecs5; do
             mkdir -p "run/${node}/work/ssl" "run/${node}/secrets"
             cp "${COMPOSE[$node]}" "run/${node}/docker-compose.yml"
             printf '%s\n' "${ADMIN_PASSWORD}" > "run/${node}/secrets/admin-password"
             chmod 600 "run/${node}/secrets/admin-password"
-            if [ "$node" != ecs4 ]; then
-              cp certs/nodes/"$node"/{ca,server,client}.pem "run/${node}/work/ssl/"
-              cp certs/nodes/"$node"/{server-key,client-key}.pem "run/${node}/work/ssl/"
-              chmod 644 run/"$node"/work/ssl/{ca,server,client}.pem
-              chmod 600 run/"$node"/work/ssl/*-key.pem
-            fi
+            cp certs/nodes/"$node"/{ca,server,client}.pem "run/${node}/work/ssl/"
+            cp certs/nodes/"$node"/{server-key,client-key}.pem "run/${node}/work/ssl/"
+            chmod 644 run/"$node"/work/ssl/{ca,server,client}.pem
+            chmod 600 run/"$node"/work/ssl/*-key.pem
             {
               echo "NODE_NAME=$node"
               echo "COMPOSE_PROJECT_NAME=ntm-$node"
@@ -93,13 +90,12 @@ jobs:
               echo "DOCKER_GID=$DOCKER_GID"
               case "$node" in
                 ecs2|ecs5) echo "VERIFY_CLIENT=false" ;;
-                ecs4) echo "SSL_ENABLED=false" ;;
               esac
             } > "run/${node}/.env"
             docker compose --project-directory "run/${node}" up -d --quiet-pull
           done
 
-      - name: Wait for nodes ecs1-ecs5
+      - name: Wait for nodes ecs1, ecs2, ecs3, ecs5
         working-directory: ${{ env.MATRIX_DIR }}
         run: |
           set -e
@@ -116,10 +112,9 @@ jobs:
           wait_node ecs1 https://127.0.0.1:16061/
           wait_node ecs2 https://127.0.0.1:16062/
           wait_node ecs3 https://127.0.0.1:16063/
-          wait_node ecs4 http://127.0.0.1:16064/
           wait_node ecs5 https://127.0.0.1:16065/
 
-      - name: Bind operator roles
+      - name: Bind operator roles (compose nodes)
         working-directory: ${{ env.MATRIX_DIR }}
         run: |
           set -e
@@ -127,19 +122,19 @@ jobs:
           ./scripts/apply-role.sh ecs1 docker --grant file-upload
           ./scripts/apply-role.sh ecs2 docker
           ./scripts/apply-role.sh ecs3 task
-          ./scripts/apply-role.sh ecs4 task
           ./scripts/apply-role.sh ecs5 task
 
-      - name: Issue control-side credentials
+      - name: Issue control-side credentials (compose nodes)
         working-directory: ${{ env.MATRIX_DIR }}
         run: |
           set -e
           mkdir -p run/control/tokens run/control/secrets
-          for node in ecs2 ecs3 ecs4; do
+          for node in ecs2 ecs3; do
             docker exec "$node" /opt/appmesh/script/appmesh-auth.sh \
               access-token issue appmesh-container-agent 1mo "$node-control" \
               > "run/control/tokens/$node.token"
           done
+          chmod 600 run/control/tokens/*.token
           # ecs1's operator holds file-upload for the file-jail case; local access
           # tokens cannot carry that permission, so ecs1 rides client credentials.
           docker exec ecs1 /opt/appmesh/script/appmesh-auth.sh \
@@ -173,43 +168,96 @@ jobs:
             echo "node.ecs5.key="
           } > run/control/control.properties
 
-      - name: Pack scenario-6 portable bundle
-        if: inputs.case6
+      - name: Pack the ecs4 bundle
         working-directory: ${{ env.MATRIX_DIR }}
-        run: ./scripts/pack-case6.sh --dest ./bundle --user 1001
+        run: |
+          docker pull --quiet laoshanxi/appmesh:latest
+          mkdir -p run/ecs4
+          ./scripts/pack-bundle.sh --dest ./run/ecs4/bundle --user 1001
 
-      # Scenario-6 bootstrap: first boot seeds the admin credential, then the role
-      # binding happens while stopped, and the anonymous role goes live on the reboot.
-      - name: Start node ecs6 (case-6 compose)
-        if: inputs.case6
+      # Bundle bootstrap: first boot seeds the admin credential; the role
+      # binding lands while the daemon is stopped.
+      - name: Start node ecs4 (bundle, token auth)
+        working-directory: ${{ env.MATRIX_DIR }}
+        env:
+          NODE_NAME: ecs4
+          COMPOSE_PROJECT_NAME: ntm-ecs4
+          LISTEN_BIND: 127.0.0.1
+          PUBLIC_PORT: 16064
+          BUNDLE_DIR: ./run/ecs4/bundle
+          BUNDLE_UID: "1001"
+          BUNDLE_GID: "1001"
+        run: |
+          set -e
+          mkdir -p run/control/tokens
+          wait_up() {
+            local code=000
+            for _ in $(seq 1 60); do
+              code=$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:16064/ || true)
+              if [ "$code" != "000" ]; then echo "ecs4 is up ($code)"; return 0; fi
+              sleep 2
+            done
+            echo "ecs4 did not come up"
+            return 1
+          }
+          docker compose -f docker-compose.bundle.yml up -d
+          wait_up
+          printf '%s\n' "${ADMIN_PASSWORD}" | docker exec -i -u 1001:1001 ecs4 \
+            /data/appmesh/script/appmesh-auth.sh set-initial-password
+          docker compose -f docker-compose.bundle.yml stop
+          ./scripts/apply-role.sh --file ./run/ecs4/bundle/appmesh/work/config/authorization.yaml task
+          docker compose -f docker-compose.bundle.yml up -d
+          wait_up
+          docker exec -u 1001:1001 ecs4 /data/appmesh/script/appmesh-auth.sh \
+            access-token issue appmesh-container-agent 1mo ecs4-control \
+            > run/control/tokens/ecs4.token
+          chmod 600 run/control/tokens/ecs4.token
+
+      - name: Pack the ecs6 bundle
+        if: inputs.ecs6
+        working-directory: ${{ env.MATRIX_DIR }}
+        run: ./scripts/pack-bundle.sh --dest ./bundle --user 1001
+
+      # Scenario-6 bootstrap: first boot seeds the admin credential; the anonymous
+      # role goes live on the reboot after the role binding (done while stopped).
+      - name: Start node ecs6 (bundle, anonymous)
+        if: inputs.ecs6
         working-directory: ${{ env.MATRIX_DIR }}
         env:
           NODE_NAME: ecs6
           COMPOSE_PROJECT_NAME: ntm-ecs6
+          LISTEN_BIND: 127.0.0.1
           PUBLIC_PORT: 16066
-          CASE6_UID: "1001"
-          CASE6_GID: "1001"
+          BUNDLE_UID: "1001"
+          BUNDLE_GID: "1001"
         run: |
           set -e
-          docker compose -f docker-compose.case6.yml up -d
-          for _ in $(seq 1 60); do
-            code=$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:16066/ || true)
-            if [ "$code" != "000" ]; then break; fi
-            sleep 2
-          done
+          wait_up() {
+            local code=000
+            for _ in $(seq 1 60); do
+              code=$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:16066/ || true)
+              if [ "$code" != "000" ]; then echo "ecs6 is up ($code)"; return 0; fi
+              sleep 2
+            done
+            echo "ecs6 did not come up"
+            return 1
+          }
+          docker compose -f docker-compose.bundle.yml up -d
+          wait_up
           printf '%s\n' "${ADMIN_PASSWORD}" | docker exec -i -u 1001:1001 ecs6 \
             /data/appmesh/script/appmesh-auth.sh set-initial-password
-          docker compose -f docker-compose.case6.yml stop
+          docker compose -f docker-compose.bundle.yml stop
           ./scripts/apply-role.sh --file ./bundle/appmesh/work/config/authorization.yaml task
           export ANONYMOUS_ROLES=task-operator
           NODES="${NODES} ecs6"
           echo "NODES=$NODES" >> "$GITHUB_ENV"
-          docker compose -f docker-compose.case6.yml up -d
-          for _ in $(seq 1 60); do
-            code=$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:16066/ || true)
-            if [ "$code" != "000" ]; then echo "ecs6 is up ($code)"; break; fi
-            sleep 2
-          done
+          {
+            echo "node.ecs6.url=http://127.0.0.1:16066"
+            echo "node.ecs6.mode=native"
+            echo "node.ecs6.anonymous=true"
+          } >> run/control/control.properties
+          docker compose -f docker-compose.bundle.yml up -d
+          wait_up
 
       - name: Run test matrix
         working-directory: ${{ env.MATRIX_DIR }}
@@ -222,7 +270,10 @@ jobs:
         if: always()
         working-directory: ${{ env.MATRIX_DIR }}
         run: |
-          for node in ecs1 ecs2 ecs3 ecs4 ecs5; do
+          for node in ecs1 ecs2 ecs3 ecs5; do
             docker compose --project-directory "run/${node}" down -v --timeout 30 || true
           done
-          [ "${HAS_CASE6}" = "true" ] && docker compose -f docker-compose.case6.yml down -v --timeout 30 || true
+          COMPOSE_PROJECT_NAME=ntm-ecs4 docker compose -f docker-compose.bundle.yml down -v --timeout 30 || true
+          if [ "${HAS_ECS6}" = "true" ]; then
+            COMPOSE_PROJECT_NAME=ntm-ecs6 docker compose -f docker-compose.bundle.yml down -v --timeout 30 || true
+          fi

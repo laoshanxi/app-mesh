@@ -9,7 +9,7 @@ Six App Mesh nodes run six deployment scenarios. One Java control side drives al
 | 1 | ecs1 | Container, Docker socket mounted | Docker container, one container per task | mTLS | `ampt_` token, `docker-operator` |
 | 2 | ecs2 | Container, Docker socket mounted | Docker container, one container per task | One-way TLS | `ampt_` token, `docker-operator` |
 | 3 | ecs3 | Native (systemd) | Native command (shell, python) | mTLS | `ampt_` token, `task-operator` |
-| 4 | ecs4 | Native (systemd) | Native command (shell, python) | Plain HTTP behind an enterprise gateway | `ampt_` token, `task-operator` |
+| 4 | ecs4 | Portable bundle in `/data` in a python container, non-root | Native command (shell, python) | Plain HTTP behind an enterprise gateway | `ampt_` token, `task-operator` |
 | 5 | ecs5 | Native (systemd) | Native command (shell, python) | One-way TLS | `client_credentials` token, `task-operator` |
 | 6 | ecs6 | Portable bundle in `/data` in a python container, non-root | Native command (python scripts in `/data/scripts`) | Plain HTTP, no authentication | anonymous `system:anonymous`, `task-operator` |
 
@@ -19,7 +19,7 @@ Design rules:
 - Every request carries a Bearer token. A node without TLS (scenario 4) still requires a token; the transport security belongs to the gateway in front of it. Two exceptions exist: the anonymous variant of scenario 5, and scenario 6 (section 5). Both map headerless requests to a role-bearing principal instead of issuing credentials.
 - The engine stays generic. There is no node-level "Docker only" switch. A node without a Docker endpoint rejects Docker applications at registration time.
 - Native nodes never mount the Docker socket and have no Docker group.
-- Scenario 6 ships the runtime and the task scripts as one self-owned directory tree that runs in a container with python3. The daemon and every task run as the same non-root user; a `start.sh` script starts the daemon, no package or service install.
+- The bundle nodes (4, 6) ship the runtime and the task scripts as one self-owned directory tree that runs in a container with python3. The daemon and every task run as the same non-root user; a `start.sh` script starts the daemon, no package or service install.
 
 ## 2. Topology
 
@@ -30,24 +30,24 @@ Design rules:
           mTLS           TLS          mTLS        plain(gw)        TLS         plain(anon)
             │             │             │             │             │             │
       ┌─────▼─────┐ ┌─────▼─────┐ ┌─────▼─────┐ ┌─────▼─────┐ ┌─────▼─────┐ ┌─────▼─────┐
-      │ ecs1 ctr  │ │ ecs2 ctr  │ │ ecs3 nat  │ │ ecs4 nat  │ │ ecs5 nat  │ │ ecs6 ctr  │
+      │ ecs1 ctr  │ │ ecs2 ctr  │ │ ecs3 nat  │ │ ecs4 ctr  │ │ ecs5 nat  │ │ ecs6 ctr  │
       │docker.sock│ │docker.sock│ │ no Docker │ │ no Docker │ │ no Docker │ │ no Docker │
-      │ :6060     │ │ :6060     │ │ :6060     │ │ :6060     │ │ :6060     │ │ /data:6063│
+      │ :6060     │ │ :6060     │ │ :6060     │ │ /data:6063│ │ :6060     │ │ /data:6063│
       └───────────┘ └───────────┘ └───────────┘ └───────────┘ └───────────┘ └───────────┘
 ```
 
 - Scenario 1, 2 nodes manage Docker containers through the mounted Docker socket.
 - Scenario 3, 4, 5, 6 nodes run native applications as child processes of the daemon.
-- Scenario 6 runs the portable bundle in a python3 container as a non-root user; its headerless requests act as the anonymous principal.
+- The bundle nodes (4, 6) run the portable bundle in a python3 container as a non-root user. Scenario 4 requires a bearer token on every request; scenario 6 maps headerless requests to the anonymous principal.
 - Every node is standalone with its own built-in authentication service (Dex, loopback only).
 
 ## 3. Ports
 
 | Port | Component | Published | Notes |
 |---|---|---|---|
-| 6060 | Go agent HTTPS REST | **Only published port** (ecs1-ecs5) | Entry for the control side: TLS + Bearer |
+| 6060 | Go agent HTTPS REST | **Only published port** (ecs1-ecs3, ecs5) | Entry for the control side: TLS + Bearer |
 | 6062 | daemon TCP API | No | Internal agent forwarding |
-| 6063 | daemon WebSocket + REST (plaintext) | **Only published port** (ecs6) | Serves both REST and event subscriptions (`monitor`, section 8.7) |
+| 6063 | daemon WebSocket + REST (plaintext) | **Only published port** (ecs4, ecs6) | Serves both REST and event subscriptions (`monitor`, section 8.7) |
 | 6061 | Prometheus | No | Off by default (0) |
 | 6065-6068 | Dex listeners | No | Loopback only |
 | 443 / 6070 | UI / MCP | Not started | Not deployed |
@@ -114,6 +114,7 @@ Scenario 5 uses the machine credential flow instead of a long-lived token: the c
 
 ```bash
 # Container node:  docker exec ecs1 /opt/appmesh/script/appmesh-auth.sh ...
+# Bundle node:     docker exec ecs4 /data/appmesh/script/appmesh-auth.sh ...
 # Native node:     sudo /opt/appmesh/script/appmesh-auth.sh ...
 appmesh-auth.sh access-token issue appmesh-container-agent 1mo ecs1-control   # prints the token once
 appmesh-auth.sh access-token list
@@ -166,8 +167,8 @@ Termination actions:
 - `--env` and `--secret-env` set the environment; `--secret-env` is stored encrypted.
 - `--interval seconds` re-runs the command periodically; the App stays the single task definition.
 - `health_check_cmd` runs as a process on the node. A native task without a health command is healthy while it runs.
-- Scenario 6 runs every task as the daemon user (for example `admin`): user switching needs root, and without root the daemon cannot set up the cgroup delegation of 6.4.
-- Scenario 6 keeps its task scripts next to the runtime: `/data/appmesh` holds the runtime tree, `/data/scripts` holds the scripts. Tasks reference them by absolute path (`python3 /data/scripts/job.py`).
+- Bundle nodes (4, 6) run every task as the daemon user (for example `admin`): user switching needs root, and without root the daemon cannot set up the cgroup delegation of 6.4.
+- The bundle keeps its task scripts next to the runtime: `/data/appmesh` holds the runtime tree, `/data/scripts` holds the scripts. Bundle tasks reference them by absolute path (`python3 /data/scripts/job.py`).
 
 ### 6.4 Resource Limits (cgroups)
 
@@ -191,9 +192,9 @@ Termination actions:
 ### 7.1 Prerequisites
 
 - ecs1, ecs2: Linux with Docker and the compose plugin.
-- ecs3-ecs5: Linux with systemd (native install).
-- ecs6: Linux with Docker; the pack step copies the runtime out of the image into a non-root-owned directory.
-- ecs6 host: create the daemon user before packing (`useradd -r admin`), and install python3 for the apply-role editor; the task scripts use the container's python3.
+- ecs3, ecs5: Linux with systemd (native install).
+- ecs4, ecs6: Linux with Docker; the pack step copies the runtime out of the image into a non-root-owned directory.
+- Bundle node hosts: create the daemon user before packing (`useradd -r admin`), and install python3 for the apply-role editor; the task scripts use the container's python3.
 - A container without the Docker socket can stand in for local validation.
 - Control side: JDK 11+ and Maven.
 
@@ -221,7 +222,7 @@ sudo docker compose up -d
 
 Scenario 2 adds `VERIFY_CLIENT=false` in `.env`.
 
-### 7.3 Native Nodes (ecs3-ecs5)
+### 7.3 Native Nodes (ecs3, ecs5)
 
 Production (package install):
 
@@ -238,12 +239,6 @@ APPMESH_REST_RestListenAddress=0.0.0.0
 EOF
 
 # ecs5 (TLS): VerifyClient=false.
-
-# ecs4 (plain): SSL off, no certificates.
-sudo tee /opt/appmesh/appmesh.default >/dev/null <<'EOF'
-APPMESH_REST_SSL_SSLEnabled=false
-APPMESH_REST_RestListenAddress=0.0.0.0
-EOF
 
 sudo systemctl enable --now appmesh
 # APPMESH_ADMIN_PASSWORD_FILE belongs to the container entrypoint only; native
@@ -267,9 +262,13 @@ The script stops the service, edits `<WorkDir>/config/authorization.yaml`, write
 ### 7.5 Issue Credentials per Node
 
 ```bash
-# Scenario 1-4 (ampt_ token; run as administrator on the node):
+# Scenarios 1-3 (ampt_ token on compose/systemd nodes):
 docker exec ecs1 /opt/appmesh/script/appmesh-auth.sh \
   access-token issue appmesh-container-agent 1mo ecs1-control > /tmp/ecs1.token
+
+# Scenario 4 (ampt_ token on the bundle node):
+docker exec ecs4 /data/appmesh/script/appmesh-auth.sh \
+  access-token issue appmesh-container-agent 1mo ecs4-control > /tmp/ecs4.token
 
 # Scenario 5 (machine credential for client_credentials):
 docker exec ecs5 /opt/appmesh/script/appmesh-auth.sh \
@@ -292,28 +291,49 @@ cd src/integrations/node-task-matrix/java-control
 mvn -q package dependency:copy-dependencies -DincludeScope=runtime -DoutputDirectory=target/lib
 ```
 
-### 7.7 Portable Bundle Node (ecs6)
+### 7.7 Portable Bundle Nodes (ecs4, ecs6)
 
-Scenario 6 copies the runtime out of the CI-published App Mesh image into a self-owned directory tree instead of installing a package. The runtime lives in `/data/appmesh`, the task scripts in `/data/scripts`, and a container with python3 runs the daemon through `/data/start.sh` as a non-root user. Pull the image, copy the `scripts` and `python-tasks` directories to the node, then:
+The bundle deployment copies the runtime out of the CI-published App Mesh image into a self-owned directory tree instead of installing a package. The runtime lives in `/data/appmesh`, the task scripts in `/data/scripts`, and a container with python3 runs the daemon through `/data/start.sh` as a non-root user. ecs4 and ecs6 pack the same bundle. ecs4 keeps authentication on and issues a token; ecs6 enables the anonymous role. Pull the image, copy the `scripts` and `python-tasks` directories to the node, then pack:
 
 ```bash
-sudo ./scripts/pack-case6.sh --dest /data --user admin
-docker run -d --name ecs6 --restart always --init -u "$(id -u admin):$(id -g admin)" \
-    -p 16065:6063 -v /data:/data python:slim-trixie /data/start.sh   # first boot creates work/
-printf 'strong-admin-password\n' | docker exec -i -u "$(id -u admin):$(id -g admin)" ecs6 \
+sudo ./scripts/pack-bundle.sh --dest /data --user admin
+docker run -d --name ecs4 --restart always --init -u "$(id -u admin):$(id -g admin)" \
+    -p 6063:6063 -v /data:/data python:slim-trixie /data/start.sh   # first boot creates work/
+printf 'strong-admin-password\n' | docker exec -i -u "$(id -u admin):$(id -g admin)" ecs4 \
     /data/appmesh/script/appmesh-auth.sh set-initial-password
-docker stop ecs6
+docker stop ecs4
 sudo ./scripts/apply-role.sh --file /data/appmesh/work/config/authorization.yaml task
+docker start ecs4                                        # token authentication is live here
+docker exec -u "$(id -u admin):$(id -g admin)" ecs4 /data/appmesh/script/appmesh-auth.sh \
+    access-token issue appmesh-container-agent 1mo ecs4-control   # prints once; copy to the control side
+```
+
+ecs6 follows the same steps, but runs `docker run` with `--name ecs6`, and replaces the token step with the anonymous switch:
+
+```bash
 sudo -u admin sed -i 's/^#APPMESH_REST_AnonymousRoles=/APPMESH_REST_AnonymousRoles=/' /data/appmesh/appmesh.default
 docker start ecs6                                        # anonymous access goes live here
 ```
 
-- `pack-case6.sh` copies `/opt/appmesh` out of the image with `docker create` + `docker cp` (`--image`, default `laoshanxi/appmesh:latest`; pull the version you want first), writes `appmesh.default` (plain HTTP, anonymous switch off), writes the `start.sh` launcher, drops the demo apps that need the pip SDK, and chowns the tree to that user.
+- `pack-bundle.sh` copies `/opt/appmesh` out of the image with `docker create` + `docker cp` (`--image`, default `laoshanxi/appmesh:latest`; pull the version you want first), writes `appmesh.default` (plain HTTP, anonymous switch off), writes the `start.sh` launcher, drops the demo apps that need the pip SDK, and chowns the tree to that user.
 - The container only needs python3. `appmesh-auth.sh` and the identity health check shell out to curl and openssl, so the pack step copies both and their libraries out of the image into `tools/` (slim images ship openssl but not curl; glibc stays with the container). `start.sh` puts `tools/bin` on `PATH`, locates the runtime tree from its own path, sources `appmesh.default`, points the work dir and `LD_LIBRARY_PATH` into the bundle, and execs the daemon in the foreground; `--restart always` and `--init` replace a service manager and an init. Tasks inherit `LD_LIBRARY_PATH`, so container python uses the bundled OpenSSL 3.x instead of its own.
-- The anonymous role must exist before the daemon starts with `APPMESH_REST_AnonymousRoles`; the commented switch in `appmesh.default` keeps that ordering explicit. The daemon rewrites the policy file on exit, so `apply-role.sh --file` runs while the container is stopped.
+- ecs4 keeps `APPMESH_REST_AnonymousRoles` off: every request needs a bearer token, and the token carries the role that `apply-role.sh` bound to the principal. The transport security belongs to the gateway in front of the node (section 1).
+- The anonymous role (ecs6) must exist before the daemon starts with `APPMESH_REST_AnonymousRoles`; the commented switch in `appmesh.default` keeps that ordering explicit. The daemon rewrites the policy file on exit, so `apply-role.sh --file` runs while the container is stopped.
 - Non-root removes two capabilities: the daemon cannot set up the cgroup delegation of 6.4 (limits answer 400), and tasks always run as the daemon user.
 - The control side starts the co-located scripts by absolute path: `register-native job "python3 /data/scripts/job.py"` (8.3).
-- Local validation stand-in: run `scripts/pack-case6.sh --dest ./bundle --user <uid>`, then `docker compose -f docker-compose.case6.yml up -d` with `NODE_NAME=ecs6`, `PUBLIC_PORT=16065`, and `CASE6_UID/CASE6_GID` set to the bundle owner. After the first boot run `docker compose -f docker-compose.case6.yml stop`, then `apply-role.sh --file ./bundle/appmesh/work/config/authorization.yaml task`, then set `ANONYMOUS_ROLES=task-operator` and run `docker compose -f docker-compose.case6.yml up -d` again.
+- Local validation stand-in: pack one bundle tree per node (`scripts/pack-bundle.sh --dest ./bundle-ecs4 --user <uid>`), then `docker compose -f docker-compose.bundle.yml up -d` with `COMPOSE_PROJECT_NAME`, `NODE_NAME`, `PUBLIC_PORT`, `BUNDLE_DIR`, and `BUNDLE_UID/BUNDLE_GID` set per node (a distinct project name keeps the two nodes apart). ecs4: keep `ANONYMOUS_ROLES` empty, run the bootstrap above, and issue the token into the control-side `token_file`. ecs6: after the first boot run `docker compose -f docker-compose.bundle.yml stop`, then `apply-role.sh --file <bundle>/appmesh/work/config/authorization.yaml task`, then set `ANONYMOUS_ROLES=task-operator` and start again.
+
+### 7.8 Release Cycle
+
+The token is issued once, at provisioning; every release reuses it.
+
+1. **Pack.** CI publishes the image, and the provisioning job packs it into the bundle with `pack-bundle.sh`. The bundle carries no credential.
+2. **Issue.** The provisioning job runs `appmesh-auth.sh access-token issue` on the node once. The command prints the token once and records its hash in `<WorkDir>/auth/tokens/`.
+3. **Save.** The job writes the printed token into the company secret store (KMS, Vault) and deploys it to the control host as the node `token_file`, owned by the Java user, mode 0600.
+4. **Upgrade.** A release stops the container, refreshes the runtime tree (`appmesh/`, `scripts/`, `tools/`, `start.sh`), and starts the container. `work/` keeps the token hashes and the role binding. Never ship `work/` in the release artifact; the uploaded package must not overwrite it.
+5. **Use.** The Java control side sends the same `token_file`. The daemon reads the token store on every request, so the token keeps working after restarts and releases.
+
+Steps 4 and 5 repeat for every release. No release step touches a credential, and the control-side file stays byte-identical. Only expiry (the issued duration, up to 3650 days) or rotation (`access-token replace`, then refresh the KMS copy and the `token_file`) changes the token, and `FileTokenProvider` picks up a replaced file without a restart.
 
 ## 8. Java Control-Side Usage
 
@@ -352,7 +372,7 @@ Options include `--port --volume --network --env --secret-env --health-cmd --des
 | Register | `register-native worker "python3 -u job.py" --metadata '{"task_id":"T-1"}'` |
 | Environment | `register-native probe 'echo marker=$M; sleep 300' --env M=ok` |
 | Periodic | `register-native tick "echo tick" --interval 2` |
-| Bundled script (scenario 6) | `register-native job "python3 /data/scripts/job.py"` |
+| Bundled script (bundle nodes) | `register-native job "python3 /data/scripts/job.py"` |
 | cgroup limits | `register-native job "..." --memory-mb 512 --cpu-shares 1024` |
 | Kill | `kill <app>` |
 | Task result | `result <app>` (exit code plus log output; exit code needs the task to self-exit) |
@@ -416,7 +436,7 @@ These actions drive one request with explicit cursors, raw run queries, or bound
 - A connection loss prints `NODE OFFLINE` once and retries until the deadline. After a successful re-subscribe it prints `NODE RECOVERED` and reconciles over REST: an observed-live app that exited during the outage prints `EXIT code=N (reconciled)`, a registration that vanished prints `GONE (offline period)`, a survivor prints `INTACT`.
 - A deterministic 4xx answer fails fast; only connection losses reconnect.
 - `kill` deletes the app together with its subscription.
-- The WebSocket port defaults to the REST port, which fits plain daemon-direct nodes such as ecs6 (one plaintext port serves both). Set `node.<name>.ws_port` only when the node publishes the daemon WebSocket on a different port; TLS nodes must publish the daemon WebSocket port because the agent does not forward WebSocket upgrades.
+- The WebSocket port defaults to the REST port, which fits plain daemon-direct nodes such as the bundle nodes ecs4/ecs6 (one plaintext port serves both). Set `node.<name>.ws_port` only when the node publishes the daemon WebSocket on a different port; TLS nodes must publish the daemon WebSocket port because the agent does not forward WebSocket upgrades.
 
 ## 9. Test Matrix
 
@@ -435,7 +455,7 @@ These actions drive one request with explicit cursors, raw run queries, or bound
   - A sync run with multi-MB output (`seq 1 2000000`) truncates the first page; the continuation read at the reply cursor advances and returns different content in a 2 MiB page.
   - An SSE stream with a `stdout_position` past the file size ends quickly on a live app, a sync run stays healthy afterwards, and a finished app answers 417 at once.
   - With `NTM_FILE_OPS=1`, a file upload into the bind-mount work dir succeeds. The workflow grants `file-upload` on ecs1 and drives ecs1 with client credentials, because local access tokens cannot carry that permission.
-- **Scenario 6 specifics on ecs6**: `permissions` reports the `system:anonymous` principal, and the `/data/scripts` tasks run as bundled scripts (one-shot marker, long-running worker, kill).
+- **Bundle-node specifics on ecs4/ecs6**: `permissions` reports the token principal on ecs4 and `system:anonymous` on ecs6; both run the `/data/scripts` tasks as bundled scripts (one-shot marker, long-running worker, kill).
 
 Transport negatives (curl, local ports):
 
@@ -444,17 +464,17 @@ Transport negatives (curl, local ports):
 curl -s -o /dev/null -w '%{http_code}\n' --cacert ca.pem https://127.0.0.1:16060/appmesh/apps
 # Valid TLS without token: 401
 curl -s -o /dev/null -w '%{http_code}\n' --cacert ca.pem https://127.0.0.1:16060/appmesh/apps
-# Plain node: http answers 401, https fails
-curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:16063/appmesh/apps
-# ecs6 plain anonymous: headerless lists applications (200), an invalid bearer answers 401
-curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:16065/appmesh/apps
-curl -s -o /dev/null -w '%{http_code}\n' -H 'Authorization: Bearer ampt_bogus' http://127.0.0.1:16065/appmesh/apps
+# ecs4 plain token node (stand-in port): headerless answers 401; the signed Java client answers 200
+curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:16064/appmesh/apps
+# ecs6 plain anonymous (stand-in port): headerless lists applications (200), an invalid bearer answers 401
+curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:16066/appmesh/apps
+curl -s -o /dev/null -w '%{http_code}\n' -H 'Authorization: Bearer ampt_bogus' http://127.0.0.1:16066/appmesh/apps
 ```
 
 ## 10. Operations
 
 - **Token rotation/revocation**: `access-token replace/revoke <token-id>`. The control side re-reads `token_file` after a 401 or a file change. Machine credentials rotate by changing the secret and updating `secret_file`.
 - **Certificate rotation** (scenario 1-3, 5): replace `work/ssl` (private keys 0600), restart the node, replace the control-side certificates.
-- **Scenario 6**: holds no certificates and no tokens, so rotation does not apply. A version upgrade pulls the new image, re-runs `pack-case6.sh --force`, and restarts the container; `work/` and `appmesh.default` keep their state. Stop the ecs6 container before you run `pack-case6.sh --force`; the daemon has no executable path during the swap window.
+- **Bundle releases (ecs4, ecs6)**: a version upgrade pulls the new image, stops the container, re-runs `pack-bundle.sh --force`, and starts the container again. The pack step replaces only the runtime tree: `work/` (configuration, role binding, issued token hashes) and `appmesh.default` survive, so a release never invalidates the control-side credential. The ecs4 `token_file` stays the same file and keeps working; ecs6 keeps its anonymous access. Token rotation for ecs4 still follows `access-token replace/revoke`. Stop the container before you run `pack-bundle.sh --force`; the daemon has no executable path during the swap window.
 - **Transport change**: adjust `.env` (`VERIFY_CLIENT`, `SSL_ENABLED`) or `/opt/appmesh/appmesh.default` and restart.
 - **One-shot run residue**: a run keeps its App record and container for 60 seconds after exit (`RUN_INSTANCE_EXIT_GRACE_SECONDS`) so the client can fetch the output; then it removes itself. Under sustained high-rate load use `batch-run --cleanup`.
