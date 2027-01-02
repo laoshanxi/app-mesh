@@ -1250,8 +1250,7 @@ void AppMeshDaemon::performShutdown(int exitCode)
 		stopManagedApplications();
 	else
 		LOG_WAR << fname << "Configuration is not initialized, skipping application shutdown";
-	// Exit finalization ran on the ProcessService thread while the apps
-	// stopped; it can be shut down before the workers drain.
+	// shutdown() drains exit finalizations (bounded) so their events flush while the transports still run.
 	ProcessService::instance()->shutdown();
 
 	// Drain the workers before the transports: a queued reply still holds a

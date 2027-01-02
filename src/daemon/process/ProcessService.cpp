@@ -5,6 +5,7 @@
 #endif
 
 #include <algorithm>
+#include <chrono>
 #include <condition_variable>
 #include <exception>
 #include <memory>
@@ -15,6 +16,12 @@
 
 #include "../../common/StreamLogger.h"
 #include "../../common/Utility.h"
+
+namespace
+{
+	// Bounded shutdown grace so queued exit finalizations still dispatch their subscriber events.
+	constexpr auto SHUTDOWN_DRAIN_TIMEOUT = std::chrono::seconds(5);
+}
 
 struct ProcessService::SyncWaiter
 {
@@ -163,6 +170,7 @@ void ProcessService::shutdown()
 		return;
 	}
 	m_workGuard.reset();
+	m_ioContext.run_for(SHUTDOWN_DRAIN_TIMEOUT);
 	m_ioContext.stop();
 	if (m_ioThread.joinable())
 		m_ioThread.join();
@@ -188,11 +196,12 @@ void ProcessService::shutdown()
 	{
 		std::lock_guard lock(m_callbackMutex);
 		m_callbackGuard.reset();
+		m_callbackContext.run_for(SHUTDOWN_DRAIN_TIMEOUT);
 		m_callbackContext.stop();
 		if (m_callbackThread.joinable())
 			m_callbackThread.join();
 	}
-	// The liveness-poll thread stops last, mirroring the callback teardown.
+	// The liveness-poll thread stops last; its exit probes are transient and need no drain.
 	{
 		std::lock_guard lock(m_pollMutex);
 		m_pollGuard.reset();

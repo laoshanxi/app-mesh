@@ -35,7 +35,7 @@ public:
 	/// Run a task on the io thread and wait (direct when already there); exceptions propagate; tasks must take no app locks.
 	/// Callers may hold application locks while they wait, so a task taking one could deadlock.
 	bool dispatchSync(const std::function<void()> &task);
-	/// Stop the service and join threads; best effort, idempotent; pending handlers are dropped.
+	/// Stop the service and join threads; best effort, idempotent; queued work gets a bounded drain before the rest is dropped.
 	void shutdown();
 
 private:
