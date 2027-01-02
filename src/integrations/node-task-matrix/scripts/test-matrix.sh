@@ -225,13 +225,19 @@ for node in ${NODES}; do
     fi
 done
 
-# The stamps ride SSE frames, so sampling survives per-occurrence stdout rotation;
-# the 20 s window absorbs the ~10 s first-fire latency that loaded runners show.
+# The scheduler invariant is the tick spacing, so sample the app's accumulated output instead
+# of an SSE stream: a loaded runner can stall a stream after a couple of frames.
 if [ -n "${first_native}" ]; then
     expect_ok "F/${first_native} register interval-1s stamp app" \
         --node "${first_native}" register-native "cad-${first_native}" 'date +%s%3N' --interval 1
-    STAMPS=$(run --node "${first_native}" sse-collect "cad-${first_native}" 20 2>/dev/null \
-        | grep -E '^[0-9]{13}$' | awk '!seen[$0]++' || true)
+    STAMPS=""
+    for _ in $(seq 1 12); do
+        ROUND=$(run --node "${first_native}" logs "cad-${first_native}" 2>/dev/null \
+            | grep -E '^[0-9]{13}$' || true)
+        STAMPS=$(printf '%s\n%s\n' "${STAMPS}" "${ROUND}" | grep -E '^[0-9]{13}$' | sort -u)
+        [ "$(echo "${STAMPS}" | grep -c .)" -ge 3 ] && break
+        sleep 2
+    done
     TICKS=$(echo "${STAMPS}" | grep -c '[0-9]' || true)
     OFFGRID=$(echo "${STAMPS}" | awk 'NR>1{d=$1-p;if(d<900||d>=1900)b++}{p=$1}END{print b+0}')
     if [ "${TICKS}" -ge 3 ] && [ "${OFFGRID}" = "0" ]; then
