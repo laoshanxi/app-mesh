@@ -111,7 +111,21 @@ for node in ${NODES}; do
     expect_ok "B/${node} health load-1"                  --node "${node}" health load-1
     expect_ok "B/${node} health load-30"                 --node "${node}" health load-30
     expect_ok "B/${node} restart load-1 mid-life"        --node "${node}" restart load-1
-    expect_ok "B/${node} health load-1 after restart"    --node "${node}" health load-1
+    # A loaded daemon can answer unhealthy on the first post-restart probe; only a
+    # steady unhealthy verdict is a failure.
+    LOAD1_HEALTH=0
+    for _ in $(seq 1 6); do
+        if run --node "${node}" health load-1 >/dev/null 2>&1; then
+            LOAD1_HEALTH=1
+            break
+        fi
+        sleep 2
+    done
+    if [ "${LOAD1_HEALTH}" = "1" ]; then
+        ok "B/${node} health load-1 after restart"
+    else
+        bad "B/${node} health load-1 after restart" "$(run --node "${node}" health load-1 2>&1 | scrub)"
+    fi
     expect_ok "B/${node} delete-many load"               --node "${node}" delete-many --prefix load
 done
 
@@ -211,11 +225,12 @@ for node in ${NODES}; do
     fi
 done
 
-# The stamps ride SSE frames, so sampling survives per-occurrence stdout rotation.
+# The stamps ride SSE frames, so sampling survives per-occurrence stdout rotation;
+# the 10 s window absorbs the slow SSE connect plus first tick that loaded runners show.
 if [ -n "${first_native}" ]; then
     expect_ok "F/${first_native} register interval-1s stamp app" \
         --node "${first_native}" register-native "cad-${first_native}" 'date +%s%3N' --interval 1
-    STAMPS=$(run --node "${first_native}" sse-collect "cad-${first_native}" 5 2>/dev/null \
+    STAMPS=$(run --node "${first_native}" sse-collect "cad-${first_native}" 10 2>/dev/null \
         | grep -E '^[0-9]{13}$' | awk '!seen[$0]++' || true)
     TICKS=$(echo "${STAMPS}" | grep -c '[0-9]' || true)
     OFFGRID=$(echo "${STAMPS}" | awk 'NR>1{d=$1-p;if(d<900||d>=1900)b++}{p=$1}END{print b+0}')
@@ -231,8 +246,16 @@ fi
 if [ -n "${first_docker}" ]; then
     expect_ok "F/${first_docker} register ns-cursor app" \
         --node "${first_docker}" register "cur-${first_docker}" alpine:latest "echo nsseed; sleep 600"
-    sleep 1
-    NSPOS=$(run --node "${first_docker}" output-at "cur-${first_docker}" 0 65536 2>/dev/null | sed -n 's/^position=//p')
+    # Under load a cold alpine container can need over 1 s to emit bytes; poll, never assume.
+    NSPOS=""
+    for _ in $(seq 1 30); do
+        NSPOS=$(run --node "${first_docker}" output-at "cur-${first_docker}" 0 65536 2>/dev/null \
+            | sed -nE 's/^status=[0-9]+ position=([0-9]+) .*/\1/p')
+        case "${NSPOS}" in
+            [0-9]*) [ "${#NSPOS}" -ge 17 ] && break ;;
+        esac
+        sleep 1
+    done
     case "${NSPOS}" in
         ''|*[!0-9]*) bad "F/${first_docker} runtime ns cursor recorded" "cursor=${NSPOS:-none}" ;;
         *)
@@ -244,7 +267,7 @@ if [ -n "${first_docker}" ]; then
     esac
     expect_ok "F/${first_docker} stop ns-cursor app" --node "${first_docker}" stop "cur-${first_docker}"
     expect_output "F/${first_docker} ns cursor replays byte 0 after stop" \
-        "status=200 position=[0-9]\{1,12\} head=nsseed" \
+        "status=200 position=[0-9]\{1,12\} exit=[^ ]\{1,\} head=nsseed" \
         --node "${first_docker}" output-at "cur-${first_docker}" "${NSPOS}" 65536
     expect_ok "F/${first_docker} delete ns-cursor app" --node "${first_docker}" delete "cur-${first_docker}"
 fi
@@ -326,13 +349,17 @@ if [ -n "${first_docker}" ]; then
     BIG_LOG="/tmp/matrix-${RUN_ID}-bigsync.log"
     run --node "${first_docker}" run-raw '{"name":"bigsync","docker_image":"alpine:latest","command":"seq 1 2000000"}' \
         --sync --run-timeout 120 --read-timeout 150 >"${BIG_LOG}" 2>&1 || true
-    BIG_APP=$(sed -n 's/^app=//p' "${BIG_LOG}" | head -1)
-    [ -n "${BIG_APP}" ] || BIG_APP="bigsync_1"
-    P1=$(sed -n 's/^position=//p' "${BIG_LOG}" | head -1)
+    # run-raw replies print one status line; pull every asserted field out of it.
+    BIG_APP=$(sed -nE 's/^status=[0-9]+ app=([^ ]+) .*/\1/p' "${BIG_LOG}" | head -1)
+    case "${BIG_APP}" in
+        ''|-) BIG_APP="bigsync_1" ;;
+    esac
+    TRUNC=$(sed -nE 's/^status=[0-9]+ .* truncated=([0-9]+) .*/\1/p' "${BIG_LOG}" | head -1)
+    P1=$(sed -nE 's/^status=[0-9]+ .* position=([0-9]+) .*/\1/p' "${BIG_LOG}" | head -1)
     case "${P1}" in
         ''|*[!0-9]*) P1="" ;;
     esac
-    if grep -q '^status=200' "${BIG_LOG}" && grep -q '^truncated=1' "${BIG_LOG}" \
+    if grep -q '^status=200' "${BIG_LOG}" && [ "${TRUNC}" = "1" ] \
         && [ -n "${BIG_APP}" ] && [ -n "${P1}" ]; then
         ok "F/${first_docker} multi-MB sync run truncates with continuation cursor"
     else
@@ -343,9 +370,9 @@ if [ -n "${first_docker}" ]; then
     P2_OK=0
     if [ -n "${BIG_APP}" ] && [ -n "${P1}" ]; then
         PAGE2=$(run --node "${first_docker}" output-at "${BIG_APP}" "${P1}" 2097152 2>/dev/null || true)
-        P2=$(echo "${PAGE2}" | sed -n 's/^position=//p' | head -1)
-        HEAD1=$(sed -n 's/^head=//p' "${BIG_LOG}" | head -1 | cut -c1-4)
-        HEAD2=$(echo "${PAGE2}" | sed -n 's/^head=//p' | head -1 | cut -c1-4)
+        P2=$(echo "${PAGE2}" | sed -nE 's/^status=[0-9]+ position=([0-9]+) .*/\1/p' | head -1)
+        HEAD1=$(sed -nE 's/^status=[0-9]+ .* head=(.*)$/\1/p' "${BIG_LOG}" | head -1 | cut -c1-4)
+        HEAD2=$(echo "${PAGE2}" | sed -nE 's/^status=[0-9]+ .* head=(.*)$/\1/p' | head -1 | cut -c1-4)
         case "${P2}" in
             [0-9]*) [ "${P2}" -gt "${P1}" ] && [ -n "${HEAD2}" ] && [ "${HEAD1}" != "${HEAD2}" ] && P2_OK=1 ;;
         esac

@@ -92,6 +92,9 @@ jobs:
                 ecs2|ecs5) echo "VERIFY_CLIENT=false" ;;
               esac
             } > "run/${node}/.env"
+            # The entrypoint chmods work/; the container user owns nothing and
+            # holds no capabilities, so the tree must carry the 482 owner up front.
+            sudo chown -R 482:482 "run/${node}/work" "run/${node}/secrets"
             docker compose --project-directory "run/${node}" up -d --quiet-pull
           done
 
@@ -99,20 +102,33 @@ jobs:
         working-directory: ${{ env.MATRIX_DIR }}
         run: |
           set -e
+          # 180s budget: daemons boot slower on hosted runners. A failed node is
+          # diagnosed and the remaining nodes still report their state. The probe
+          # presents the node client certificate: mTLS nodes refuse a bare
+          # handshake, and 000 would then mean the cert, not the daemon.
           wait_node() {
             local node=$1 url=$2 code
-            for _ in $(seq 1 60); do
-              code=$(curl -sk -o /dev/null -w '%{http_code}' "$url" || true)
+            for _ in $(seq 1 90); do
+              # The probe reads the gen-certs copies: chown -R 482 put the
+              # work/ssl private keys out of the runner user's reach.
+              code=$(curl -sk --cert "certs/nodes/${node}/client.pem" \
+                --key "certs/nodes/${node}/client-key.pem" \
+                -o /dev/null -w '%{http_code}' "$url" || true)
               if [ "$code" != "000" ]; then echo "$node is up ($code)"; return 0; fi
               sleep 2
             done
-            echo "$node did not come up"
+            echo "$node did not come up; container state:"
+            docker ps -a --filter "name=${node}" --format '{{.Names}}: {{.Status}}'
+            echo "${node} daemon log tail:"
+            docker logs "${node}" 2>&1 | tail -30 || true
             return 1
           }
-          wait_node ecs1 https://127.0.0.1:16061/
-          wait_node ecs2 https://127.0.0.1:16062/
-          wait_node ecs3 https://127.0.0.1:16063/
-          wait_node ecs5 https://127.0.0.1:16065/
+          FAILED=0
+          wait_node ecs1 https://127.0.0.1:16061/ || FAILED=1
+          wait_node ecs2 https://127.0.0.1:16062/ || FAILED=1
+          wait_node ecs3 https://127.0.0.1:16063/ || FAILED=1
+          wait_node ecs5 https://127.0.0.1:16065/ || FAILED=1
+          [ "${FAILED}" -eq 0 ] || exit 1
 
       - name: Bind operator roles (compose nodes)
         working-directory: ${{ env.MATRIX_DIR }}

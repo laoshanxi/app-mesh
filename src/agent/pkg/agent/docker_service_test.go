@@ -781,7 +781,7 @@ func TestContainerLogsBytesLimit(t *testing.T) {
 	engine.logsByID["tty1"] = []byte("hello\nworld\n")
 	call := newTestService(t, engine)
 
-	readLines := func(container, query string) []string {
+	readLines := func(container, query string) ([]string, bool) {
 		t.Helper()
 		resp, body := call(http.MethodGet, "/"+container+"/logs?"+query, "")
 		if resp.StatusCode != http.StatusOK {
@@ -789,6 +789,7 @@ func TestContainerLogsBytesLimit(t *testing.T) {
 		}
 		var parsed struct {
 			Lines []logLine `json:"lines"`
+			More  bool      `json:"more"`
 		}
 		if err := json.Unmarshal([]byte(body), &parsed); err != nil {
 			t.Fatalf("logs %q: %v", query, err)
@@ -797,24 +798,25 @@ func TestContainerLogsBytesLimit(t *testing.T) {
 		for _, line := range parsed.Lines {
 			texts = append(texts, line.Text)
 		}
-		return texts
+		return texts, parsed.More
 	}
 
 	// Without the parameter the whole stream comes back (backward compatible).
-	if got := readLines("lg2", "tail=all"); len(got) != 2 || got[0] != "first" || got[1] != "second" {
-		t.Fatalf("unlimited logs: %v", got)
+	if got, more := readLines("lg2", "tail=all"); len(got) != 2 || got[0] != "first" || got[1] != "second" || more {
+		t.Fatalf("unlimited logs: %v more=%v", got, more)
 	}
 
 	// The cap stops consumption early; a demuxed frame only survives when the
-	// cap covers it whole, so a short page is a valid outcome.
-	if got := readLines("lg2", "tail=all&bytesLimit=60"); len(got) != 1 || got[0] != "first" {
-		t.Fatalf("capped logs: %v", got)
+	// cap covers it whole, so a short page is a valid outcome. The response
+	// must say whether the cut actually left log behind.
+	if got, more := readLines("lg2", "tail=all&bytesLimit=60"); len(got) != 1 || got[0] != "first" || !more {
+		t.Fatalf("capped logs: %v more=%v", got, more)
 	}
-	if got := readLines("lg2", "tail=all&bytesLimit=0"); len(got) != 0 {
-		t.Fatalf("zero cap: %v", got)
+	if got, more := readLines("lg2", "tail=all&bytesLimit=0"); len(got) != 0 || !more {
+		t.Fatalf("zero cap: %v more=%v", got, more)
 	}
-	if got := readLines("tty1", "tail=all&bytesLimit=5"); len(got) != 1 || got[0] != "hello" {
-		t.Fatalf("capped tty logs: %v", got)
+	if got, more := readLines("tty1", "tail=all&bytesLimit=5"); len(got) != 1 || got[0] != "hello" || !more {
+		t.Fatalf("capped tty logs: %v more=%v", got, more)
 	}
 
 	for _, bad := range []string{"bytesLimit=-1", "bytesLimit=abc"} {

@@ -370,8 +370,10 @@ const std::string AppProcess::startError() const
 	return m_lifecycle->startError;
 }
 
-const std::string AppProcess::getOutputMsg(long *position, int maxSize, bool readLine)
+const std::string AppProcess::getOutputMsg(long *position, int maxSize, bool readLine, bool *moreAfter)
 {
+	if (moreAfter)
+		*moreAfter = false;
 	// m_stdoutFileName is guarded by m_processMutex, not m_outFileMutex.
 	std::string stdoutFileName;
 	{

@@ -65,7 +65,10 @@ public:
 	const std::string startError() const;
 	virtual std::string containerId() const { return std::string(); }
 	virtual const std::string getOutputMsg(long *position = nullptr, int maxSize = APP_STD_OUT_VIEW_DEFAULT_SIZE,
-										   bool readLine = false);
+										   bool readLine = false, bool *moreAfter = nullptr);
+	/// Block (bounded) until the output backend finished draining, so a one-shot reply reflects the whole output.
+	/// `diedAtNs` is the daemon-clock exit observation; no-op by default (native output drains before completion).
+	virtual void waitOutputDrained(std::int64_t diedAtNs) {}
 	/// Inject bytes into a pipe-backed stdin; closePipe sends EOF, a full pipe reports bytes written; returns bytes written.
 	long writeStdin(const std::vector<std::uint8_t> &data, bool closePipe);
 

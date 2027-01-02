@@ -38,6 +38,14 @@ namespace
 	// The pull request outlives its window by this margin so the agent's bounded pull, not the transport, decides the outcome.
 	constexpr long PULL_REQUEST_TIMEOUT_MARGIN_SECONDS = 15;
 
+	// Output drain probe cadence and budget for post-exit replies (see waitOutputDrained()).
+	constexpr auto OUTPUT_DRAIN_PROBE_INTERVAL = std::chrono::milliseconds(250);
+	constexpr int OUTPUT_DRAIN_MAX_PROBES = 24;
+	constexpr int OUTPUT_DRAIN_STABLE_PROBES = 8;
+	// Docker stamps a line when the engine copies it, so a tail stamp reaching the observed exit
+	// (minus stamping slack) means the flush walked past everything the container wrote.
+	constexpr std::int64_t OUTPUT_DRAIN_STAMP_SLACK_NS = 100LL * 1000000;
+
 	constexpr const char *const CONTAINER_SERVICE_BASE = "/appmesh/container";
 
 	// Daemon-only registry credentials never reach the container environment.
@@ -982,8 +990,10 @@ bool DockerApiProcess::oomKilled() const
 	return m_oomKilled.load(std::memory_order_acquire);
 }
 
-const std::string DockerApiProcess::getOutputMsg(long *position, int maxSize, bool readLine)
+const std::string DockerApiProcess::getOutputMsg(long *position, int maxSize, bool readLine, bool *moreAfter)
 {
+	if (moreAfter)
+		*moreAfter = false;
 	const auto containerId = this->containerId();
 	if (!containerId.empty())
 	{
@@ -1006,6 +1016,8 @@ const std::string DockerApiProcess::getOutputMsg(long *position, int maxSize, bo
 		// Each entry: {payload, docker epoch-ns cursor, output start offset, payload end offset}.
 		std::vector<std::tuple<std::string, long, size_t, size_t>> lines;
 		const auto parsed = JSON::parse(resp->text, nullptr);
+		bool logTruncated = parsed.isObject() && HAS_JSON_FIELD(parsed, "more") && parsed["more"].isBool() &&
+							parsed["more"].asBool();
 		if (parsed.isObject() && parsed["lines"].isArray())
 		{
 			for (const auto &line : parsed["lines"])
@@ -1080,6 +1092,8 @@ const std::string DockerApiProcess::getOutputMsg(long *position, int maxSize, bo
 									 : static_cast<int>(delivered);
 			m_outputCursorNs = *position;
 		}
+		if (moreAfter)
+			*moreAfter = logTruncated;
 		return output;
 	}
 
@@ -1114,6 +1128,54 @@ const std::string DockerApiProcess::getOutputMsg(long *position, int maxSize, bo
 			*position = 0;
 		return AppProcess::getOutputMsg(position, maxSize, readLine);
 	}
+}
+
+void DockerApiProcess::waitOutputDrained(std::int64_t diedAtNs)
+{
+	const static char fname[] = "DockerApiProcess::waitOutputDrained() ";
+	const auto containerId = this->containerId();
+	if (containerId.empty() || running())
+		return;
+	// The die report can beat the engine's stdout copy into the log: wait until the log tail stamp
+	// reaches the exit (stamps mark the copy moment); an idle tail covers writes stamped before it.
+	size_t previousSize = 0;
+	std::int64_t previousTailNs = -1;
+	int stableProbes = 0;
+	for (int probe = 0; probe < OUTPUT_DRAIN_MAX_PROBES; ++probe)
+	{
+		const auto resp = requestDockerAgent(web::http::methods::GET, Utility::stringFormat("/%s/logs", containerId.c_str()),
+											 {{"tail", "all"}, {"bytesLimit", std::to_string(APP_STD_OUT_VIEW_DEFAULT_SIZE)}},
+											 nullptr);
+		if (resp->statusCode != web::http::status_codes::OK)
+		{
+			LOG_WAR << fname << "log probe failed <" << resp->statusCode << ">, continuing with the drained state";
+			return;
+		}
+		const auto logs = JSON::parse(resp->text, nullptr);
+		const auto fetched = joinLogLines(logs);
+		if (fetched.size() >= static_cast<size_t>(APP_STD_OUT_VIEW_DEFAULT_SIZE))
+			return;
+		std::int64_t tailNs = 0;
+		if (logs.isObject() && logs["lines"].isArray())
+			for (const auto &line : logs["lines"])
+				if (line.isObject() && HAS_JSON_FIELD(line, "ns") && line["ns"].isIntegral())
+					tailNs = std::max(tailNs, line["ns"].asInt64());
+		if (tailNs >= diedAtNs - OUTPUT_DRAIN_STAMP_SLACK_NS)
+			return;
+		if (fetched.size() == previousSize && tailNs == previousTailNs)
+		{
+			if (++stableProbes >= OUTPUT_DRAIN_STABLE_PROBES)
+				return;
+		}
+		else
+		{
+			stableProbes = 0;
+			previousSize = fetched.size();
+			previousTailNs = tailNs;
+		}
+		std::this_thread::sleep_for(OUTPUT_DRAIN_PROBE_INTERVAL);
+	}
+	LOG_WAR << fname << "log drain still growing after the probe budget, replying with what arrived";
 }
 
 std::optional<int> DockerApiProcess::execHealthProbe(const std::string &cmd)

@@ -678,3 +678,37 @@ func TestSignedRequest401RefreshGate(t *testing.T) {
 		assert.Equal(t, 1, requests, "without a challenge the request must not be replayed")
 	})
 }
+
+// The transport resends an idempotent request verbatim when a reused connection
+// fails; Connection: close keeps each nonce-carrying request off the pool.
+func TestSignedRequestsSendConnectionClose(t *testing.T) {
+	var mu sync.Mutex
+	connections := map[string]string{}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		connections[r.Method] = r.Header.Get("Connection")
+		mu.Unlock()
+		w.WriteHeader(http.StatusOK)
+		if r.Method == http.MethodPut {
+			_, _ = w.Write([]byte(`{"BaseConfig":{"LogLevel":"DEBUG"}}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{}`))
+	}))
+	defer server.Close()
+
+	client, err := NewHTTPClient(Option{AppMeshURI: server.URL,
+		RequestSignatureKeyID: "key-1", RequestSignatureSecret: "secret-1"})
+	require.NoError(t, err)
+	defer client.Close()
+
+	_, err = client.SetLogLevel("DEBUG")
+	require.NoError(t, err)
+	_, err = client.ListLabels()
+	require.NoError(t, err)
+
+	mu.Lock()
+	defer mu.Unlock()
+	assert.Equal(t, "close", connections[http.MethodGet], "the nonce-carrying GET must not ride a pooled connection")
+	assert.Equal(t, "close", connections[http.MethodPut], "the nonce-carrying PUT must not ride a pooled connection")
+}

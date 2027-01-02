@@ -349,6 +349,9 @@ func (h *HTTPRequester) buildRequest(ctx context.Context, method string, apiPath
 	if req.Header.Get(headerNonce) == "" {
 		req.Header.Set(headerNonce, newRequestNonce())
 	}
+	// The transport transparently resends an idempotent request that failed on a
+	// reused connection (same headers, same nonce -> daemon rejects a replay).
+	req.Close = true
 
 	if err := signHTTPRequest(req, queries, signer); err != nil {
 		return nil, err

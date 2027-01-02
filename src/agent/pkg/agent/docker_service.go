@@ -735,13 +735,25 @@ func handleContainerLogs(w http.ResponseWriter, r *http.Request) {
 	}
 	defer reader.Close()
 
+	var limited *limitedLogReader
 	if limit >= 0 {
-		reader = &limitedLogReader{ReadCloser: reader, remain: limit}
+		limited = &limitedLogReader{ReadCloser: reader, remain: limit, cut: limit == 0}
+		reader = limited
 	}
 	text, err := readLogStream(insp, reader)
 	if err != nil {
 		engineError(w, err)
 		return
+	}
+
+	// The cap bounds raw stream bytes (stamps included), so a cut page can hold
+	// far less payload than the limit; peek once to report whether more follows.
+	more := false
+	if limited != nil && limited.cut {
+		var peek [1]byte
+		if n, e := limited.ReadCloser.Read(peek[:]); n > 0 || e != io.EOF {
+			more = true
+		}
 	}
 
 	lines := make([]logLine, 0, 64)
@@ -758,7 +770,7 @@ func handleContainerLogs(w http.ResponseWriter, r *http.Request) {
 		}
 		lines = append(lines, logLine{Ns: ns, Text: line})
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"lines": lines})
+	writeJSON(w, http.StatusOK, map[string]any{"lines": lines, "more": more})
 }
 
 func deleteOwnedContainer(ctx context.Context, cli *client.Client, name, app string, graceSeconds int) (string, error) {
@@ -857,12 +869,12 @@ func readLogStream(insp container.InspectResponse, reader io.ReadCloser) (string
 
 // limitedLogReader cuts a log stream short: once remain bytes have been read,
 // further reads report EOF, so the caller receives the aggregated prefix
-// instead of draining an unbounded stream. What survives is frame-granular
-// (a demuxed frame cut by the cap is dropped whole), so returning less than
-// the cap is a valid outcome for callers that truncate pages anyway.
+// instead of draining an unbounded stream. cut records that the cap engaged;
+// the caller peeks the underlying stream to tell a cut at EOF from more log.
 type limitedLogReader struct {
 	io.ReadCloser
 	remain int64
+	cut    bool
 }
 
 func (r *limitedLogReader) Read(p []byte) (int, error) {
@@ -874,6 +886,9 @@ func (r *limitedLogReader) Read(p []byte) (int, error) {
 	}
 	n, err := r.ReadCloser.Read(p)
 	r.remain -= int64(n)
+	if r.remain <= 0 {
+		r.cut = true
+	}
 	return n, err
 }
 

@@ -611,6 +611,9 @@ public class AppMeshClientWSS extends AppMeshClient {
     private HttpURLConnection createSecureConnection(URL url) throws IOException {
         HttpURLConnection conn = (HttpURLConnection) url.openConnection();
         applySSL(conn);
+        // Same as AppMeshClient.openRequest: no keep-alive reuse (the nonce-carrying GET
+        // download channel must never be silently resent on a stale pooled connection).
+        conn.setRequestProperty("Connection", "close");
         return conn;
     }
 

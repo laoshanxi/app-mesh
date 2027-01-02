@@ -2245,6 +2245,8 @@ std::string Application::startRun(bool onDemand, int timeoutSeconds, const std::
 			subscribeRunCompletion(runId,
 								   [weakProcess, completionRequest, name = m_name](bool abandoned)
 								   {
+									   const auto diedAtNs = std::chrono::duration_cast<std::chrono::nanoseconds>(
+										   std::chrono::system_clock::now().time_since_epoch()).count();
 									   if (abandoned)
 									   {
 										   // The registration was deleted mid-run: say so instead of
@@ -2254,16 +2256,23 @@ std::string Application::startRun(bool onDemand, int timeoutSeconds, const std::
 											   Utility::text2json("run instance was deleted before completion"));
 										   return;
 									   }
-									   if (auto completed = weakProcess.lock())
-									   {
-										   long position = 0;
-										   std::map<std::string, std::string> headers;
-										   const int exitCode = completed->returnValue();
-										   if (exitCode != INVALID_RETURN_CODE)
-											   headers[HTTP_HEADER_KEY_exit_code] = std::to_string(exitCode);
-										   const auto body = completed->getOutputMsg(&position);
-										   headers[HTTP_HEADER_KEY_output_pos] = std::to_string(position);
-										   if (body.size() >= APP_STD_OUT_VIEW_DEFAULT_SIZE)
+										   if (auto completed = weakProcess.lock())
+										   {
+											   long position = 0;
+											   std::map<std::string, std::string> headers;
+											   const int exitCode = completed->returnValue();
+											   if (exitCode != INVALID_RETURN_CODE)
+												   headers[HTTP_HEADER_KEY_exit_code] = std::to_string(exitCode);
+											   // Container backends can report the exit before the engine drained stdout
+											   // into its log; a one-shot reply must reflect the whole output.
+											   completed->waitOutputDrained(diedAtNs);
+											   bool moreAfter = false;
+											   const auto body = completed->getOutputMsg(&position, APP_STD_OUT_VIEW_DEFAULT_SIZE,
+																						 false, &moreAfter);
+											   headers[HTTP_HEADER_KEY_output_pos] = std::to_string(position);
+											   // A raw-capped log page can hold fewer payload bytes than the page size, so
+											   // the agent's cap-hit flag counts as truncation even below the size threshold.
+											   if (body.size() >= APP_STD_OUT_VIEW_DEFAULT_SIZE || moreAfter)
 										   {
 											   headers[HTTP_HEADER_KEY_output_truncated] = "1";
 											   headers[HTTP_HEADER_KEY_X_App_Name] = name;

@@ -613,6 +613,8 @@ public class AppMeshClient implements Closeable {
 
         applyRequestSignature(headers, method.toUpperCase(), path, params, null);
         headers.forEach(connection::setRequestProperty);
+        // Same as openRequest: no keep-alive reuse (stale-connection same-nonce silent resend).
+        connection.setRequestProperty("Connection", "close");
 
         if (bodyBytes != null) {
             connection.setDoOutput(true);
@@ -1445,6 +1447,8 @@ public class AppMeshClient implements Closeable {
         commonHeaders().forEach(connection::setRequestProperty);
         headers.forEach(connection::setRequestProperty);
         applyRequestSignature(connection, "POST", "/appmesh/files");
+        // Same as openRequest: this connection must never be pooled for a later request to reuse.
+        connection.setRequestProperty("Connection", "close");
 
         try (InputStream fis = new FileInputStream(file);
                 OutputStream os = connection.getOutputStream()) {
@@ -2067,6 +2071,9 @@ public class AppMeshClient implements Closeable {
         }
 
         allHeaders.forEach(connection::setRequestProperty);
+        // A reused stale connection makes the JDK silently resend the request with identical
+        // headers (same X-Nonce -> daemon 409 replay); sun.net.http.retryPost is frozen at class init.
+        connection.setRequestProperty("Connection", "close");
 
         if (bodyBytes != null) {
             connection.setDoOutput(true);

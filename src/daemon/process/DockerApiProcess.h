@@ -57,8 +57,12 @@ public:
 	/// True once the engine reported this container as OOM killed.
 	bool oomKilled() const override;
 	/// Get stdout from the agent's log projection, or from this run's archive once the container is gone.
+	/// `moreAfter` reports a capped fetch that left log undelivered: a raw-capped page can hold
+	/// fewer payload bytes than `maxSize` (per-line stamps), so size alone is no truncation signal.
 	const std::string getOutputMsg(long *position = nullptr, int maxSize = APP_STD_OUT_VIEW_DEFAULT_SIZE,
-								   bool readLine = false) override;
+								   bool readLine = false, bool *moreAfter = nullptr) override;
+	/// Bounded wait for the engine to finish copying stdout into the container log after the die report.
+	void waitOutputDrained(std::int64_t diedAtNs) override;
 	/// Health probe inside the container via the exec operation.
 	std::optional<int> execHealthProbe(const std::string &cmd) override;
 	void reportBackendExit() override;

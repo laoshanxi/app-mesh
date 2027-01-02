@@ -2,7 +2,7 @@
 
 Six App Mesh nodes run six deployment scenarios. One Java control side drives all of them: task lifecycle, task metadata, kill control, resource limits, image management, and batch load.
 
-## 1. Scenario Matrix
+## 1. Scenario matrix
 
 | Scenario | Node | Deployment | Task type | Transport | Identity |
 |---|---|---|---|---|---|
@@ -54,7 +54,7 @@ Design rules:
 
 The security group allows only the control-side IP (or the gateway) to reach the published ports.
 
-## 4. TLS Modes
+## 4. TLS modes
 
 The compose files expose the TLS mode through `.env`:
 
@@ -77,7 +77,7 @@ The compose files expose the TLS mode through `.env`:
 - Scenarios 4 and 6 need no certificate.
 - Keep `ca-key.pem` offline. Private keys are mode 0600, certificates 0644.
 
-## 5. Identity and Least Privilege
+## 5. Identity and least privilege
 
 Both operator roles bind the built-in service principal `appmesh-container-agent` (stable, never an administrator). The bound role decides what the token can do.
 
@@ -110,7 +110,7 @@ Neither role holds any administrative permission. Each role manages only the app
 | 5 | Dex `client_credentials` JWT | 30 minutes, auto-renewed by the control side |
 | 6 | None. Headerless requests act as `system:anonymous` | n/a |
 
-Scenario 5 uses the machine credential flow instead of a long-lived token: the control side exchanges the client credential for a short-lived JWT and renews it before expiry. Token commands on the node:
+Scenario 5 uses the machine credential flow instead of a long-lived token. The control side exchanges the client credential for a short-lived JWT and renews it before expiry. Token commands on the node:
 
 ```bash
 # Container node:  docker exec ecs1 /opt/appmesh/script/appmesh-auth.sh ...
@@ -125,11 +125,11 @@ appmesh-auth.sh service-client-secret appmesh-container-agent                  #
 
 `<token-id>` is the hex id from `issue` stderr (or the second field of `ampt_<id>_<secret>`), not the label. Tokens are node-local and stored as SHA-256 hashes (`<WorkDir>/auth/tokens/`, mode 0600).
 
-**Anonymous access (scenario 5 option, scenario 6 default)**: `ANONYMOUS_ROLES=task-operator` (compose `.env`; `APPMESH_REST_AnonymousRoles` in `appmesh.default` on native nodes; engine key `REST.AnonymousRoles`) maps requests without an `Authorization` header to the built-in principal `system:anonymous`, which holds exactly that role. The role must already exist in `authorization.yaml` when the node starts with the option (`apply-role.sh`). The control side then needs no credential: set `node.<name>.anonymous=true` and omit `token_file` and `client_id`. REST calls and one-shot runs work headerless; a request with an invalid bearer still returns 401. Enable this only on a trusted network: every host that reaches the listener holds the role.
+**Anonymous access (scenario 5 option, scenario 6 default)**: `ANONYMOUS_ROLES=task-operator` (compose `.env`; `APPMESH_REST_AnonymousRoles` in `appmesh.default` on native nodes; engine key `REST.AnonymousRoles`) maps requests without an `Authorization` header to the built-in principal `system:anonymous`, which holds exactly that role. The role must already exist in `authorization.yaml` when the node starts with the option (`apply-role.sh`). The control side then needs no credential. Set `node.<name>.anonymous=true` and omit `token_file` and `client_id`. REST calls and one-shot runs work headerless; a request with an invalid bearer still returns 401. Enable this only on a trusted network, because every host that reaches the listener holds the role.
 
-## 6. Task Model
+## 6. Task model
 
-### 6.1 Task Correlation Metadata
+### 6.1 Task correlation metadata
 
 Every task carries a `metadata` JSON object. The control side attaches it at registration (`--metadata '{"task_id":"T-1001","job":"..."}'`; batch actions attach `task/type/mode/control` automatically) and reads it back with `status` or `list`.
 
@@ -137,7 +137,7 @@ Every task carries a `metadata` JSON object. The control side attaches it at reg
 - For native applications the daemon also feeds `metadata` to the process as stdin. Treat it as non-secret and do not combine it with `stdin: pipe` (the daemon rejects that combination).
 - For Docker applications `metadata` doubles as the container definition (`HostConfig` lives there); the task fields coexist with it.
 
-### 6.2 Task Results and Termination
+### 6.2 Task results and termination
 
 The control side retrieves a task result (exit code plus log output) through four channels:
 
@@ -148,7 +148,7 @@ The control side retrieves a task result (exit code plus log output) through fou
 | Registered task, `stop` | Not retrievable (the REST output endpoint reports no code after stop) | `logs <app>` (output files stay) |
 | Registered task, `kill` | Not retrievable; the App is removed and a follow-up 404 confirms the kill | Removed with the App |
 
-Read a result when you need it: `result` and `logs` pull the output endpoint on demand. Held output streams and event subscriptions cost the engine per-chunk forwarding, so this integration holds none; every read returns the full collected output.
+Read a result when you need it; `result` and `logs` pull the output endpoint on demand. Held output streams and event subscriptions cost the engine per-chunk forwarding, so this integration holds none; every read returns the full collected output.
 
 Termination actions:
 
@@ -160,26 +160,26 @@ Termination actions:
 - DELETE removes the application immediately; a follow-up 404 confirms the kill.
 - A self-exited task keeps its App record, so `result` works at any later time (`register-native job "..." ; sleep; result job` returns `exit=N` plus output). A task that exits 0 through `behavior.exit=keepalive` or an interval schedule restarts; only Continuous single-run tasks keep their final code queryable this way.
 
-### 6.3 Native Task Execution
+### 6.3 Native task execution
 
 - A task is a `command` string with `shell: true`. The daemon writes a shell script (`set -e; cd <workdir>; <command>`) and runs it as a child process. The first failing command stops the task with that command's exit code.
 - When the sandbox is active, every application owns a `sandbox_workdir` under `<WorkDir>/workspaces/<principal_hash>/<application>/`. On a root daemon without a non-root execution user the sandbox is off, and the task runs in the application workdir.
 - `--env` and `--secret-env` set the environment; `--secret-env` is stored encrypted.
 - `--interval seconds` re-runs the command periodically; the App stays the single task definition.
 - `health_check_cmd` runs as a process on the node. A native task without a health command is healthy while it runs.
-- Bundle nodes (4, 6) run every task as the daemon user (for example `admin`): user switching needs root, and without root the daemon cannot set up the cgroup delegation of 6.4.
+- Bundle nodes (4, 6) run every task as the daemon user (for example `admin`). User switching needs root; without it the daemon cannot set up the cgroup delegation of 6.4.
 - The bundle keeps its task scripts next to the runtime: `/data/appmesh` holds the runtime tree, `/data/scripts` holds the scripts. Bundle tasks reference them by absolute path (`python3 /data/scripts/job.py`).
 
-### 6.4 Resource Limits (cgroups)
+### 6.4 Resource limits (cgroups)
 
 `register-native --memory-mb N --cpu-shares N` writes `resource_limit.{memory_mb, cpu_shares}`. The daemon enforces the limits with cgroup v1 or v2:
 
 - Enforcement needs cgroup delegation on the host (v2 delegated root, initialized at daemon startup). Without delegation the daemon rejects the registration with HTTP 400 (`resource_limit requires cgroup delegation ...`). Containers without a delegated cgroup hierarchy therefore verify the guard, not the enforcement.
 - A native process that exceeds `memory_mb` is OOM-killed by the kernel (SIGKILL, reported as signal 9). `cpu_shares` is a relative weight (2-262144).
-- The memory limit also disables swap for the task (`memory.swap.max` = 0 on cgroup v2), so swap cannot carry the process past `memory_mb`. Set `memory_virt_mb` for a swap budget: it sets `memory.swap.max` to `memory_virt_mb` - `memory_mb`.
+- The memory limit also disables swap for the task (`memory.swap.max` = 0 on cgroup v2), so swap cannot carry the process past `memory_mb`. Set `memory_virt_mb` for a swap budget; it sets `memory.swap.max` to `memory_virt_mb` - `memory_mb`.
 - Docker applications use `--memory-mb` / `--cpus` instead; they map to `HostConfig.Memory` and `HostConfig.NanoCpus` in the container definition.
 
-### 6.5 Container and Image Management (scenario 1, 2)
+### 6.5 Container and image management (scenario 1, 2)
 
 - Container management reuses the App model. `Docker.HostSecurityPolicy=enforce` (default) rejects privileged mode, host or shared namespaces, unsafe security options, `CapAdd`, publish-all-ports, and host path bind mounts outside the application `sandbox_workdir`.
 - Image APIs: `GET /appmesh/docker/images`, `GET /appmesh/docker/images/inspect?ref=`, `POST /appmesh/docker/images/pull` (credentials apply to this pull only), `DELETE /appmesh/docker/images?ref=`. A synchronous pull holds one REST worker for its whole duration; at most three pulls run at once and further pulls answer 429.
@@ -198,7 +198,7 @@ Termination actions:
 - A container without the Docker socket can stand in for local validation.
 - Control side: JDK 11+ and Maven.
 
-### 7.2 Container Nodes (ecs1, ecs2)
+### 7.2 Container nodes (ecs1, ecs2)
 
 ```bash
 sudo mkdir -p /opt/appmesh-docker/{work/ssl,secrets}
@@ -222,7 +222,7 @@ sudo docker compose up -d
 
 Scenario 2 adds `VERIFY_CLIENT=false` in `.env`.
 
-### 7.3 Native Nodes (ecs3, ecs5)
+### 7.3 Native nodes (ecs3, ecs5)
 
 Production (package install):
 
@@ -249,7 +249,7 @@ sudo systemctl restart appmesh
 
 Local validation stand-in: copy `docker-compose.native.yml` as `docker-compose.yml`, set `NODE_NAME` and `PUBLIC_PORT`, and run `docker compose up -d`.
 
-### 7.4 Bind the Operator Role (once per node)
+### 7.4 Bind the operator role (once per node)
 
 ```bash
 sudo ./scripts/apply-role.sh ecs1 docker                 # container nodes
@@ -259,7 +259,7 @@ sudo ./scripts/apply-role.sh --file /opt/appmesh/work/config/authorization.yaml 
 
 The script stops the service, edits `<WorkDir>/config/authorization.yaml`, writes the role, binds `appmesh-container-agent`, and starts the service (the daemon rewrites the policy on exit, so the edit happens while stopped). It is idempotent and ignores YAML document markers. `--grant perm,perm` appends extra permission keys to the profile, for example `apply-role.sh ecs1 docker --grant file-upload`.
 
-### 7.5 Issue Credentials per Node
+### 7.5 Issue credentials per node
 
 ```bash
 # Scenarios 1-3 (ampt_ token on compose/systemd nodes):
@@ -275,9 +275,9 @@ docker exec ecs5 /opt/appmesh/script/appmesh-auth.sh \
   service-client-secret appmesh-container-agent > /opt/appmesh-control/secrets/ecs5-client.secret
 ```
 
-Copy each artifact to the control side (owner: the Java user, mode 0600). An anonymous scenario 5 node skips this step and section 7.4 stays required: the anonymous principal holds the role that `apply-role.sh` defines.
+Copy each artifact to the control side (owner: the Java user, mode 0600). An anonymous scenario 5 node skips this step, and section 7.4 stays required; the anonymous principal holds the role that `apply-role.sh` defines.
 
-### 7.6 Control-Side Configuration and Build
+### 7.6 Control-side configuration and build
 
 See `java-control/control.properties.example`. Key points:
 
@@ -291,7 +291,7 @@ cd src/integrations/node-task-matrix/java-control
 mvn -q package dependency:copy-dependencies -DincludeScope=runtime -DoutputDirectory=target/lib
 ```
 
-### 7.7 Portable Bundle Nodes (ecs4, ecs6)
+### 7.7 Portable bundle nodes (ecs4, ecs6)
 
 The bundle deployment copies the runtime out of the CI-published App Mesh image into a self-owned directory tree instead of installing a package. The runtime lives in `/data/appmesh`, the task scripts in `/data/scripts`, and a container with python3 runs the daemon through `/data/start.sh` as a non-root user. ecs4 and ecs6 pack the same bundle. ecs4 keeps authentication on and issues a token; ecs6 enables the anonymous role. Pull the image, copy the `scripts` and `python-tasks` directories to the node, then pack:
 
@@ -317,13 +317,13 @@ docker start ecs6                                        # anonymous access goes
 
 - `pack-bundle.sh` copies `/opt/appmesh` out of the image with `docker create` + `docker cp` (`--image`, default `laoshanxi/appmesh:latest`; pull the version you want first), writes `appmesh.default` (plain HTTP, anonymous switch off), writes the `start.sh` launcher, drops the demo apps that need the pip SDK, and chowns the tree to that user.
 - The container only needs python3. `appmesh-auth.sh` and the identity health check shell out to curl and openssl, so the pack step copies both and their libraries out of the image into `tools/` (slim images ship openssl but not curl; glibc stays with the container). `start.sh` puts `tools/bin` on `PATH`, locates the runtime tree from its own path, sources `appmesh.default`, points the work dir and `LD_LIBRARY_PATH` into the bundle, and execs the daemon in the foreground; `--restart always` and `--init` replace a service manager and an init. Tasks inherit `LD_LIBRARY_PATH`, so container python uses the bundled OpenSSL 3.x instead of its own.
-- ecs4 keeps `APPMESH_REST_AnonymousRoles` off: every request needs a bearer token, and the token carries the role that `apply-role.sh` bound to the principal. The transport security belongs to the gateway in front of the node (section 1).
+- ecs4 keeps `APPMESH_REST_AnonymousRoles` off. Every request needs a bearer token, and the token carries the role that `apply-role.sh` bound to the principal. The transport security belongs to the gateway in front of the node (section 1).
 - The anonymous role (ecs6) must exist before the daemon starts with `APPMESH_REST_AnonymousRoles`; the commented switch in `appmesh.default` keeps that ordering explicit. The daemon rewrites the policy file on exit, so `apply-role.sh --file` runs while the container is stopped.
 - Non-root removes two capabilities: the daemon cannot set up the cgroup delegation of 6.4 (limits answer 400), and tasks always run as the daemon user.
 - The control side starts the co-located scripts by absolute path: `register-native job "python3 /data/scripts/job.py"` (8.3).
 - Local validation stand-in: pack one bundle tree per node (`scripts/pack-bundle.sh --dest ./bundle-ecs4 --user <uid>`), then `docker compose -f docker-compose.bundle.yml up -d` with `COMPOSE_PROJECT_NAME`, `NODE_NAME`, `PUBLIC_PORT`, `BUNDLE_DIR`, and `BUNDLE_UID/BUNDLE_GID` set per node (a distinct project name keeps the two nodes apart). ecs4: keep `ANONYMOUS_ROLES` empty, run the bootstrap above, and issue the token into the control-side `token_file`. ecs6: after the first boot run `docker compose -f docker-compose.bundle.yml stop`, then `apply-role.sh --file <bundle>/appmesh/work/config/authorization.yaml task`, then set `ANONYMOUS_ROLES=task-operator` and start again.
 
-### 7.8 Release Cycle
+### 7.8 Release cycle
 
 The token is issued once, at provisioning; every release reuses it.
 
@@ -335,7 +335,7 @@ The token is issued once, at provisioning; every release reuses it.
 
 Steps 4 and 5 repeat for every release. No release step touches a credential, and the control-side file stays byte-identical. Only expiry (the issued duration, up to 3650 days) or rotation (`access-token replace`, then refresh the KMS copy and the `token_file`) changes the token, and `FileTokenProvider` picks up a replaced file without a restart.
 
-## 8. Java Control-Side Usage
+## 8. Java control-side usage
 
 ```bash
 JAVA=/path/to/jdk/bin/java
@@ -354,7 +354,7 @@ Every action runs on all configured nodes unless `--node` selects one. A failure
 | `resources` | CPU load and memory per node |
 | `list` | Applications with image, state, and metadata column |
 
-### 8.2 Container Tasks (scenario 1, 2)
+### 8.2 Container tasks (scenario 1, 2)
 
 | Task | Command |
 |---|---|
@@ -365,7 +365,7 @@ Every action runs on all configured nodes unless `--node` selects one. A failure
 
 Options include `--port --volume --network --env --secret-env --health-cmd --description --metadata --memory-mb --cpus --restart --no-start --registry-*`.
 
-### 8.3 Native Tasks (scenario 3-6)
+### 8.3 Native tasks (scenario 3-6)
 
 | Task | Command |
 |---|---|
@@ -378,7 +378,7 @@ Options include `--port --volume --network --env --secret-env --health-cmd --des
 | Task result | `result <app>` (exit code plus log output; exit code needs the task to self-exit) |
 | One-shot | `run-native "python3 -c 'print(6*7)'" --timeout 60` |
 
-### 8.4 Batch Load (all scenarios)
+### 8.4 Batch load (all scenarios)
 
 | Task | Command |
 |---|---|
@@ -402,11 +402,11 @@ dispatch batch-run: total=100 nodes=2 (split by free memory x cpu headroom)
 - Every task is named `<prefix>-<n>` and carries metadata (`task/type/mode/control`).
 - `batch-run` verifies exit code 0 and the output marker, then prints `ok/badExit/badOutput/failed`, throughput, and latency min/avg/max. `--cleanup` deletes each task App right after verification.
 
-### 8.5 Image Management (scenario 1, 2)
+### 8.5 Image management (scenario 1, 2)
 
 `images`, `image-inspect <ref>`, `image-pull <ref> [--registry server --username u --password-file f]`, `image-remove <ref> [--force]`.
 
-### 8.6 Edge Probes
+### 8.6 Edge probes
 
 These actions drive one request with explicit cursors, raw run queries, or bounded streams. The test matrix uses them in section 9 (group F).
 
@@ -421,7 +421,7 @@ These actions drive one request with explicit cursors, raw run queries, or bound
 
 `output-at` prints one line with the HTTP status, the daemon `X-Output-Position` cursor, the exit code, and the output head. `sse-probe` ends in bounds when the daemon rejects the cursor, ends the stream with an error frame, or closes it; only a stream that stays open fails. `run-raw` prints the status, the `X-App-Name`, `X-Output-Truncated`, and `X-Output-Position` headers, and the body head.
 
-### 8.7 Exit Monitor (example)
+### 8.7 Exit monitor (example)
 
 `monitor` is the exit-monitoring example. It subscribes to app events over the daemon WebSocket (`node.<name>.ws_port`) and prints every transition. Use `logs` or `result` at any time to pull output; the monitor does not duplicate that.
 
@@ -438,7 +438,7 @@ These actions drive one request with explicit cursors, raw run queries, or bound
 - `kill` deletes the app together with its subscription.
 - The WebSocket port defaults to the REST port, which fits plain daemon-direct nodes such as the bundle nodes ecs4/ecs6 (one plaintext port serves both). Set `node.<name>.ws_port` only when the node publishes the daemon WebSocket on a different port; TLS nodes must publish the daemon WebSocket port because the agent does not forward WebSocket upgrades.
 
-## 9. Test Matrix
+## 9. Test matrix
 
 `scripts/test-matrix.sh <control.properties> [node ...]` prints one PASS/FAIL line per case:
 
