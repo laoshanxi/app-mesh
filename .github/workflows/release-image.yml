@@ -1,21 +1,10 @@
 name: "release-image"
 
 on:
-  workflow_dispatch:
-  push:
-    branches: [main]
-    paths:
-      - Dockerfile
-      - .dockerignore
-      - src/integrations/mcp-server/**
-      - .github/workflows/release-image.yml
   workflow_run:
     workflows: ["release-linux"]
     types: [completed]
     branches: [main]
-
-concurrency:
-  group: ${{ github.workflow }}
 
 env:
   DOCKER_REGISTRY: docker.io
@@ -27,7 +16,7 @@ permissions:
 
 jobs:
   build:
-    if: github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success'
+    if: github.event.workflow_run.conclusion == 'success'
     name: Build Platform Image
     timeout-minutes: 120
     strategy:
@@ -54,7 +43,7 @@ jobs:
       - name: Checkout Github code
         uses: actions/checkout@v7
         with:
-          ref: ${{ github.event_name == 'workflow_run' && github.event.workflow_run.head_sha || github.sha }}
+          ref: ${{ github.event.workflow_run.head_sha }}
 
       - name: Login to DockerHub
         uses: docker/login-action@v4

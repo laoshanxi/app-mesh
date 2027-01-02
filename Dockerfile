@@ -1,23 +1,23 @@
 # syntax=docker/dockerfile:1
-FROM laoshanxi/appmesh:build_ubuntu24 AS build_stage
-WORKDIR /workspace/app-mesh
-COPY . .
-RUN cmake -DOPENSSL_ROOT_DIR=/usr/local/ssl -B build -G Ninja && \
-    cmake --build build --target pack --parallel
+# APPMESH_VERSION must match a GitHub release tag that carries the deb packages.
+ARG APPMESH_VERSION=3.0.1
+
+FROM alpine:3.21 AS package_stage
+ARG APPMESH_VERSION
+RUN wget -O /appmesh.deb \
+	"https://github.com/laoshanxi/app-mesh/releases/download/${APPMESH_VERSION}/appmesh_${APPMESH_VERSION}_gcc_13_glibc_2.39_$(uname -m).deb"
 
 FROM python:slim-trixie AS runtime_base
 ARG APPMESH_ID=482
+ARG APPMESH_VERSION
 ENV APPMESH_BaseConfig_DisableExecUser=true
 ENV APPMESH_REST_RestListenAddress=0.0.0.0
 ENV APPMESH_AUTH_MODE=builtin
-COPY --chmod=0755 --from=build_stage /workspace/app-mesh/script/pack/docker-entrypoint.sh /opt/appmesh/script/
-# CACHE_EPOCH busts the install layer: a stage bind-mount's content is not part
-# of the cache key, so pass a new value when the build stage output changes.
-ARG CACHE_EPOCH=0
-RUN --mount=type=bind,from=build_stage,source=/workspace/app-mesh/build,target=/tmp/build \
-	echo "cache epoch ${CACHE_EPOCH}" && \
+COPY --chmod=0755 script/pack/docker-entrypoint.sh /opt/appmesh/script/
+RUN --mount=type=bind,from=package_stage,source=/appmesh.deb,target=/tmp/appmesh.deb \
 	apt-get update && \
-	apt-get install -y --no-install-recommends tini /tmp/build/appmesh*.deb && \
+	apt-get install -y --no-install-recommends tini /tmp/appmesh.deb && \
+	dpkg-query -W appmesh | grep -qw "${APPMESH_VERSION}" && \
 	pip3 install --break-system-packages --no-cache-dir appmesh && \
 	apt-get clean && \
 	rm -rf /var/lib/apt/lists/* /var/cache/* /var/tmp/* \
@@ -49,9 +49,9 @@ STOPSIGNAL SIGTERM
 
 FROM runtime_base AS llm_agent
 USER root
-COPY --from=build_stage /workspace/app-mesh/src/apps/llm-agent/llm_agent/ /opt/appmesh/lib/llm-agent/llm_agent/
-COPY --from=build_stage /workspace/app-mesh/src/apps/llm-agent/requirements.txt /opt/appmesh/lib/llm-agent/requirements.txt
-COPY --from=build_stage /workspace/app-mesh/src/apps/llm-agent/config/llm-agent.yaml /opt/appmesh/apps/llm-agent.yaml
+COPY src/apps/llm-agent/llm_agent/ /opt/appmesh/lib/llm-agent/llm_agent/
+COPY src/apps/llm-agent/requirements.txt /opt/appmesh/lib/llm-agent/requirements.txt
+COPY src/apps/llm-agent/config/llm-agent.yaml /opt/appmesh/apps/llm-agent.yaml
 RUN pip3 install --break-system-packages --no-cache-dir -r /opt/appmesh/lib/llm-agent/requirements.txt && \
     sed -i 's/^enabled: false$/enabled: true/' /opt/appmesh/apps/llm-agent.yaml && \
     chmod 0644 /opt/appmesh/apps/llm-agent.yaml && \
@@ -60,7 +60,7 @@ USER ${APPMESH_ID}:${APPMESH_ID}
 
 FROM runtime_base AS mcp_server
 USER root
-COPY --from=build_stage --chown=appmesh:appmesh /workspace/app-mesh/src/integrations/mcp-server/ /opt/appmesh/integrations/mcp-server/
+COPY --chown=appmesh:appmesh src/integrations/mcp-server/ /opt/appmesh/integrations/mcp-server/
 RUN pip3 install --break-system-packages --no-cache-dir -r /opt/appmesh/integrations/mcp-server/requirements.txt && \
     python3 -c "import fastmcp, appmesh"
 USER ${APPMESH_ID}:${APPMESH_ID}
