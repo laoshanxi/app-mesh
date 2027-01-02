@@ -1525,10 +1525,11 @@ void Application::destroy()
 		m_runtime->suspendSchedule();
 	}
 	// disable() is a no-op when the app was already disabled; removal still stops every run.
+	// A destroyed registration never reports an exit: answer run waiters before the kill, or the
+	// exit flow's completeRun can win the race and answer them with a normal completion instead.
+	this->abandonPendingRunCompletions();
 	this->stopAllProcesses();
 	this->cancelTimer(m_timerRemoveId);
-	// A destroyed registration never reports an exit: answer run waiters here instead of the 408 timer.
-	this->abandonPendingRunCompletions();
 }
 
 void Application::scheduleRemoval(int timeoutSeconds)
