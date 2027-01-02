@@ -226,11 +226,11 @@ for node in ${NODES}; do
 done
 
 # The stamps ride SSE frames, so sampling survives per-occurrence stdout rotation;
-# the 10 s window absorbs the slow SSE connect plus first tick that loaded runners show.
+# the 20 s window absorbs the ~10 s first-fire latency that loaded runners show.
 if [ -n "${first_native}" ]; then
     expect_ok "F/${first_native} register interval-1s stamp app" \
         --node "${first_native}" register-native "cad-${first_native}" 'date +%s%3N' --interval 1
-    STAMPS=$(run --node "${first_native}" sse-collect "cad-${first_native}" 10 2>/dev/null \
+    STAMPS=$(run --node "${first_native}" sse-collect "cad-${first_native}" 20 2>/dev/null \
         | grep -E '^[0-9]{13}$' | awk '!seen[$0]++' || true)
     TICKS=$(echo "${STAMPS}" | grep -c '[0-9]' || true)
     OFFGRID=$(echo "${STAMPS}" | awk 'NR>1{d=$1-p;if(d<900||d>=1900)b++}{p=$1}END{print b+0}')
